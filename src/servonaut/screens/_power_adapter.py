@@ -16,6 +16,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple, Type, Union
 
 from textual.content import Content
 
+from servonaut.i18n import tr
 from servonaut.providers import (
     AWS,
     BUILTIN_ONLY,
@@ -30,12 +31,15 @@ from servonaut.utils.markup import literal
 POWER_ACTIONS: Tuple[str, ...] = ("start", "stop", "reboot")
 
 POWER_HELP: Dict[str, str] = {
-    "start": "Power this server on.",
-    "stop": "Gracefully stop this server.",
-    "reboot": "Reboot this server.",
+    "start": tr("Power this server on."),
+    "stop": tr("Gracefully stop this server."),
+    "reboot": tr("Reboot this server."),
 }
 
-_ACTION_LABELS: Dict[str, str] = {"start": "Start", "stop": "Stop", "reboot": "Reboot"}
+_ACTION_LABELS: Dict[str, str] = {"start": tr("Start"), "stop": tr("Stop"), "reboot": tr("Reboot")}
+
+# The names the confirmation dialog knows the actions by.
+_CONFIRM_IDS: Dict[str, str] = {"start": "Start", "stop": "Stop", "reboot": "Reboot"}  # not-ui: ids of the dialog's wording
 
 # States considered transitional vs terminal during provider power operations.
 _TRANSITIONAL_STATES = frozenset({
@@ -134,15 +138,15 @@ class PowerAdapter:
             "reboot": current == "running",
         }
         if self.is_terminated(current):
-            tips = dict.fromkeys(POWER_ACTIONS, "This server is terminated.")
+            tips = dict.fromkeys(POWER_ACTIONS, tr("This server is terminated."))
         elif current in self.moving_states:
-            busy = "Server is currently {state}.".format(state=current)
+            busy = tr("Server is currently {state}.", state=current)
             tips = dict.fromkeys(POWER_ACTIONS, busy)
         else:
             needs = {
-                "start": "Start needs a stopped server.",
-                "stop": "Stop needs a running server.",
-                "reboot": "Reboot needs a running server.",
+                "start": tr("Start needs a stopped server."),
+                "stop": tr("Stop needs a running server."),
+                "reboot": tr("Reboot needs a running server."),
             }
             tips = {
                 action: POWER_HELP[action] if allowed[action] else needs[action]
@@ -155,12 +159,16 @@ class PowerAdapter:
     def action_label(self, action: str) -> str:
         return _ACTION_LABELS[action]
 
+    def confirm_action(self, action: str) -> str:
+        """*action* as the confirmation dialog knows it."""
+        return _CONFIRM_IDS[action]
+
     def consequence(self, action: str, server: str) -> Optional[str]:
         """The app's sentence on what *action* does, or None to run unasked."""
         if action == "stop":
-            return "This server will shut down and drop any active sessions."
+            return tr("This server will shut down and drop any active sessions.")
         if action == "reboot":
-            return "Active sessions will disconnect while the server restarts."
+            return tr("Active sessions will disconnect while the server restarts.")
         return None
 
     def provider_confirmation(self, action: str, server: str) -> Optional[str]:
@@ -176,64 +184,71 @@ class PowerAdapter:
         return "\n\n".join(filter(None, sentences)) or None
 
     def unavailable_message(self, server: str) -> str:
-        return "{provider} service is unavailable for {server}.".format(
+        return tr(
+            "{provider} service is unavailable for {server}.",
             provider=self.progress_label, server=server,
         )
 
     def in_progress_message(self, action: str, server: str) -> str:
         if action == "start":
-            return "Starting {server}…".format(server=server)
+            return tr("Starting {server}…", server=server)
         if action == "stop":
-            return "Stopping {server}…".format(server=server)
-        return "Rebooting {server}…".format(server=server)
+            return tr("Stopping {server}…", server=server)
+        return tr("Rebooting {server}…", server=server)
 
     def done_message(self, action: str, server: str) -> str:
         if action == "start":
-            return "Started {server}.".format(server=server)
+            return tr("Started {server}.", server=server)
         if action == "stop":
-            return "Stopped {server}.".format(server=server)
-        return "Reboot sent to {server}.".format(server=server)
+            return tr("Stopped {server}.", server=server)
+        return tr("Reboot sent to {server}.", server=server)
 
     def failed_message(self, action: str, server: str, reason: str) -> str:
         if action == "start":
-            return "Could not start {server}: {reason}".format(server=server, reason=reason)
+            return tr("Could not start {server}: {reason}", server=server, reason=reason)
         if action == "stop":
-            return "Could not stop {server}: {reason}".format(server=server, reason=reason)
-        return "Could not reboot {server}: {reason}".format(server=server, reason=reason)
+            return tr("Could not stop {server}: {reason}", server=server, reason=reason)
+        return tr("Could not reboot {server}: {reason}", server=server, reason=reason)
 
     def accepted_message(self, action: str, server: str) -> str:
         """The notice when the outcome cannot be read."""
         if action == "start":
-            return (
+            return tr(
                 "Start for {server} is still in progress; "
-                "the instance list will update on refresh."
-            ).format(server=server)
+                "the instance list will update on refresh.",
+                server=server,
+            )
         if action == "stop":
-            return (
+            return tr(
                 "Stop for {server} is still in progress; "
-                "the instance list will update on refresh."
-            ).format(server=server)
-        return (
+                "the instance list will update on refresh.",
+                server=server,
+            )
+        return tr(
             "Reboot for {server} is still in progress; "
-            "the instance list will update on refresh."
-        ).format(server=server)
+            "the instance list will update on refresh.",
+            server=server,
+        )
 
     def unsettled_message(self, action: str, server: str, state: str) -> str:
         """The notice when the wait ended while the server read *state*."""
         if action == "start":
-            return (
+            return tr(
                 "Start for {server} is still in progress ({state}); "
-                "the instance list will update on refresh."
-            ).format(server=server, state=state)
+                "the instance list will update on refresh.",
+                server=server, state=state,
+            )
         if action == "stop":
-            return (
+            return tr(
                 "Stop for {server} is still in progress ({state}); "
-                "the instance list will update on refresh."
-            ).format(server=server, state=state)
-        return (
+                "the instance list will update on refresh.",
+                server=server, state=state,
+            )
+        return tr(
             "Reboot for {server} is still in progress ({state}); "
-            "the instance list will update on refresh."
-        ).format(server=server, state=state)
+            "the instance list will update on refresh.",
+            server=server, state=state,
+        )
 
 
 class _ServiceAdapter(PowerAdapter):
@@ -268,7 +283,7 @@ class EC2PowerAdapter(_ServiceAdapter):
 
     @property
     def progress_label(self) -> str:
-        return "AWS EC2"
+        return "AWS EC2"  # not-ui: product name
 
     def _arguments(self, row: Mapping[str, Any]) -> Tuple[str, ...]:
         return (str(row.get("id") or ""), str(row.get("region") or ""))
@@ -297,7 +312,7 @@ class HetznerPowerAdapter(_ServiceAdapter):
 
     @property
     def progress_label(self) -> str:
-        return "Hetzner Cloud"
+        return "Hetzner Cloud"  # not-ui: product name
 
     def normalize(self, raw: object) -> Optional[str]:
         cleaned = super().normalize(raw)
@@ -334,14 +349,14 @@ class ContractPowerAdapter(PowerAdapter):
     def button_states(self, state: object) -> Dict[str, Tuple[bool, str]]:
         # A state nobody reported rules nothing out: the provider decides.
         if str(state or "").strip().lower() == "unknown":
-            unreported = "The provider did not report the state of this server."
+            unreported = tr("The provider did not report the state of this server.")
             return dict.fromkeys(self.actions, (True, unreported))
         return super().button_states(state)
 
     def consequence(self, action: str, server: str) -> Optional[str]:
         # A provider added at run time is always asked about, a start included.
         if action == "start":
-            return "This server will be powered on."
+            return tr("This server will be powered on.")
         return super().consequence(action, server)
 
     def accepted_message(self, action: str, server: str) -> str:
@@ -349,10 +364,10 @@ class ContractPowerAdapter(PowerAdapter):
             return super().accepted_message(action, server)
         # Without the state capability nothing was waited for.
         if action == "start":
-            return "Start sent to {server}.".format(server=server)
+            return tr("Start sent to {server}.", server=server)
         if action == "stop":
-            return "Stop sent to {server}.".format(server=server)
-        return "Reboot sent to {server}.".format(server=server)
+            return tr("Stop sent to {server}.", server=server)
+        return tr("Reboot sent to {server}.", server=server)
 
 
 _BUILT_IN: Dict[str, Type[PowerAdapter]] = {

@@ -20,6 +20,7 @@ from textual.timer import Timer
 from textual.widgets import Button, Footer, Input, Label, Static, TextArea
 from textual.worker import Worker, WorkerState
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.providers.descriptors import registered, title_for
 from servonaut.providers.rows import ssh_hints
 from servonaut.services.connection_service import hinted_login
@@ -39,8 +40,8 @@ from servonaut.widgets.dialogs import (
     DialogNotificationSpace,
 )
 from servonaut.screens._fleet_filter import (
-    provider_label,
-    ALL, STATES, STATE_LABELS, STATE_OTHER,
+    group_title, provider_label, state_label,
+    ALL, STATES, STATE_LABELS, STATE_OTHER, STATE_RUNNING, STATE_STOPPED,
     FleetFacets, FleetFilter, facets, next_choice, provider_choices, row_provider, row_state,
     summary,
 )
@@ -51,7 +52,7 @@ from servonaut.widgets.action_button import ActionButton, ActionRole, action_lab
 from servonaut.widgets.fleet_skeleton import FleetSkeleton
 from servonaut.widgets.fleet_values import FleetValueLine, FleetValues, ValueRow, instance_values
 from servonaut.widgets.link_button import LinkButton
-from servonaut.widgets.instance_table import MARK_NEW, MARK_WAS, InstanceTable
+from servonaut.widgets.instance_table import MARK_NEW, InstanceTable, mark_was
 from servonaut.widgets.status_bar import StatusBar
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -93,29 +94,85 @@ _REPORTED_UNAVAILABLE: WeakKeyDictionary[App, set[tuple[str, str, str]]] = WeakK
 
 
 def _refresh_error(provider: str, reason: str) -> str:
-    return "{provider} refresh error: {reason}".format(provider=provider, reason=reason)
+    return tr("{provider} refresh error: {reason}", provider=provider, reason=reason)
 
 
 def _refresh_incomplete(provider: str, reason: str) -> str:
-    return "{provider} refresh incomplete. {reason}".format(provider=provider, reason=reason)
+    return tr("{provider} refresh incomplete. {reason}", provider=provider, reason=reason)
 
 
 def _refresh_fell_back(provider: str, reason: str) -> str:
-    return "{provider} refresh failed: {reason}. Showing cached instances.".format(
+    return tr(
+        "{provider} refresh failed: {reason}. Showing cached instances.",
         provider=provider, reason=_sentence(reason),
     )
 
 
 def _refreshed(provider: str, count: int) -> str:
-    if count == 1:
-        return "{provider} refreshed: 1 instance".format(provider=provider)
-    return "{provider} refreshed: {count} instances".format(provider=provider, count=count)
+    return trn(
+        "{provider} refreshed: {count} instance", "{provider} refreshed: {count} instances",
+        count=count, provider=provider,
+    )
 
 
 def _account_unavailable(provider: str, account: str, reason: str) -> str:
-    return "{provider} account {account} is not available: {reason}".format(
+    return tr(
+        "{provider} account {account} is not available: {reason}",
         provider=provider, account=account, reason=reason,
     )
+
+
+def _no_selection_header() -> str:
+    """The inspector's header while no server is selected."""
+    return f"[bold]{tr('Selected server')}[/bold]\n[dim]{tr('No server selected')}[/dim]"
+
+
+# The chips that count one of the app's own words; a provider chip is its name
+# followed by the number.
+_CHIP_COUNTS = {
+    ("state", ALL): lambda total: tr("All {total}", total=total),
+    ("state", STATE_RUNNING): lambda total: tr("Running {total}", total=total),
+    ("state", STATE_STOPPED): lambda total: tr("Stopped {total}", total=total),
+    ("state", STATE_OTHER): lambda total: tr("Other {total}", total=total),
+    ("provider", "custom"): lambda total: tr("Custom {total}", total=total),
+    ("provider", "shared"): lambda total: tr("Team {total}", total=total),
+}
+
+# The badge of a key or certificate, by kind, with and without an unlocked
+# Vault identity.
+_VAULT_READY = {
+    "ca": lambda: tr("● SSH CA ready"),
+    "team": lambda: tr("● team key ready"),
+    "vault": lambda: tr("● vault key ready"),
+}
+_VAULT_NOT_READY = {
+    "ca": lambda: tr("○ SSH CA · needs Vault setup"),
+    "team": lambda: tr("○ team key · needs Vault setup"),
+    "vault": lambda: tr("○ vault key · needs Vault setup"),
+}
+
+
+def _updated_ago(age: str) -> str:
+    # TRANSLATORS: {age} is a complete phrase such as "just now" or "5 min ago".
+    return tr("Updated {age}", age=age)
+
+
+def _cached_ago(age: str) -> str:
+    # TRANSLATORS: {age} is a complete phrase such as "just now" or "5 min ago".
+    return tr("Cached {age}", age=age)
+
+
+def _failed_with_cache(age: str) -> str:
+    # TRANSLATORS: {age} is a complete phrase such as "just now" or "5 min ago".
+    return tr("Refresh failed · cached {age}", age=age)
+
+
+def _age_within(full: str, message) -> Optional[str]:
+    """The age *full* holds when it is *message* about some age, else None."""
+    before, _, after = message("\0").partition("\0")
+    if not full.startswith(before) or not full.endswith(after):
+        return None
+    return full[len(before):len(full) - len(after)]
 
 
 class FleetSearchInput(Input):
@@ -171,10 +228,14 @@ class FleetChip(Button):
 
     def __init__(self, group: str, value: str, label: str) -> None:
         key = "f" if group == "state" else "p"
-        tooltip = f"Filter the list; press {key} to cycle these choices"
+        tooltip = tr("Filter the list; press {key} to cycle these choices", key=key)
         if group == "state" and value == ALL:
             # The chip row is tight: the key lives in the tooltip, not on the label.
-            tooltip += "; press x to show every server"
+            tooltip = tr(
+                "Filter the list; press {key} to cycle these choices; "
+                "press {all_key} to show every server",
+                key=key, all_key="x",
+            )
         super().__init__(
             Content(label), id=f"chip_{group}_{value}", classes="fleet-chip", compact=True,
             tooltip=tooltip,
@@ -189,12 +250,12 @@ class AddServerModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
 
     DEFAULT_CLASSES = "dialog-screen"
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=False),
-        Binding("c", "press_button('add_server_custom')", "Custom", show=False),
-        Binding("a", "press_button('add_server_aws')", "AWS", show=False),
-        Binding("h", "press_button('add_server_hetzner')", "Hetzner", show=False),
-        Binding("o", "press_button('add_server_ovh')", "OVH", show=False),
-        Binding("p", "press_button('add_srv_connect_provider')", "Connect provider", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=False),
+        Binding("c", "press_button('add_server_custom')", trc("custom server", "Custom"), show=False),
+        Binding("a", "press_button('add_server_aws')", "AWS", show=False),  # not-ui: product name
+        Binding("h", "press_button('add_server_hetzner')", "Hetzner", show=False),  # not-ui: product name
+        Binding("o", "press_button('add_server_ovh')", "OVH", show=False),  # not-ui: product name
+        Binding("p", "press_button('add_srv_connect_provider')", tr("Connect provider"), show=False),
     ]
     DEFAULT_CSS = """
     AddServerModal #add_server_modal {
@@ -227,28 +288,28 @@ class AddServerModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
         has_hetzner = provider_ready(self.app, "hetzner")
         has_ovh = provider_ready(self.app, "ovh")
         choices: list[Button] = [
-            Button(action_label("Custom SSH server", "c"), variant="primary", id="add_server_custom", compact=True),
+            Button(action_label(tr("Custom SSH server"), "c"), variant="primary", id="add_server_custom", compact=True),
         ]
         if has_aws:
-            choices.append(Button(action_label("AWS EC2 instance", "a"), id="add_server_aws", compact=True))
+            choices.append(Button(action_label(tr("AWS EC2 instance"), "a"), id="add_server_aws", compact=True))
         if has_hetzner:
-            choices.append(Button(action_label("Hetzner Cloud server", "h"), id="add_server_hetzner", compact=True))
+            choices.append(Button(action_label(tr("Hetzner Cloud server"), "h"), id="add_server_hetzner", compact=True))
         if has_ovh:
-            choices.append(Button(action_label("OVH Public Cloud instance", "o"), id="add_server_ovh", compact=True))
+            choices.append(Button(action_label(tr("OVH Public Cloud instance"), "o"), id="add_server_ovh", compact=True))
         if not (has_aws and has_hetzner and has_ovh):
-            choices.append(Button(action_label("Connect cloud provider…", "p"), id="add_srv_connect_provider", compact=True))
+            choices.append(Button(action_label(tr("Connect cloud provider…"), "p"), id="add_srv_connect_provider", compact=True))
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Add a server[/bold]", id="add_server_title"),
+            heading=Static(tr("[bold]Add a server[/bold]"), id="add_server_title"),
             body=DialogBody(
                 Static(
-                    "Add an existing SSH host directly or launch a new cloud instance.",
+                    tr("Add an existing SSH host directly or launch a new cloud instance."),
                     id="add_server_text",
                 ),
                 Vertical(*choices, id="add_server_choices"),
             ),
-            actions=DialogActions(Button("Cancel", id="add_server_cancel")),
+            actions=DialogActions(Button(tr("Cancel"), id="add_server_cancel")),
             id="add_server_modal",
         )
 
@@ -318,64 +379,64 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     BINDINGS = [
         # Keys for the empty-fleet card and the "All" chip; they stay out of the
         # footer, which is already full.
-        Binding("x", "press_button('chip_state_all')", "Show all", show=False,
-                tooltip="Clear the state and provider filters"),
-        Binding("C", "press_button('btn_empty_add_custom')", "Add custom server", show=False),
-        Binding("G", "press_button('btn_empty_cloud_settings')", "Cloud settings", show=False),
-        Binding("T", "press_button('btn_empty_teams')", "Teams", show=False),
+        Binding("x", "press_button('chip_state_all')", tr("Show all"), show=False,
+                tooltip=tr("Clear the state and provider filters")),
+        Binding("C", "press_button('btn_empty_add_custom')", tr("Add custom server"), show=False),
+        Binding("G", "press_button('btn_empty_cloud_settings')", tr("Cloud settings"), show=False),
+        Binding("T", "press_button('btn_empty_teams')", tr("Teams"), show=False),
         # A tooltip shows on hovering the footer entry and is the key's
         # description on the help screen.
-        Binding("r", "refresh", "Refresh", show=True,
-                tooltip="Fetch the fleet again from every provider"),
-        Binding("/", "focus_search", "Search", show=True,
-                tooltip="Search instances and keyword scan results"),
-        Binding("f", "filter_state", "State", show=True,
-                tooltip="Cycle the state filter: all, running, stopped, other"),
-        Binding("p", "filter_provider", "Provider", show=True,
-                tooltip="Cycle the provider filter: all, then each provider in the list"),
-        Binding("enter", "select_instance", "Actions", show=True,
-                tooltip="Open the selected server's actions"),
+        Binding("r", "refresh", tr("Refresh"), show=True,
+                tooltip=tr("Fetch the fleet again from every provider")),
+        Binding("/", "focus_search", tr("Search"), show=True,
+                tooltip=tr("Search instances and keyword scan results")),
+        Binding("f", "filter_state", tr("State"), show=True,
+                tooltip=tr("Cycle the state filter: all, running, stopped, other")),
+        Binding("p", "filter_provider", tr("Provider"), show=True,
+                tooltip=tr("Cycle the provider filter: all, then each provider in the list")),
+        Binding("enter", "select_instance", tr("Actions"), show=True,
+                tooltip=tr("Open the selected server's actions")),
         # Explicit footer-visible alternative — DataTable consumes Enter for
         # row-selected, which hides the Enter binding from the footer. ``o``
         # (for "Open") shows up in the footer so users can discover the
         # actions menu without needing to guess that Enter works.
-        Binding("o", "select_instance", "Actions", show=True,
-                tooltip="Open the selected server's actions"),
-        Binding("s", "ssh_connect", "SSH", show=True,
-                tooltip="SSH into the selected server in a new terminal window"),
-        Binding("b", "open_files", "Files", show=True,
-                tooltip="Open Files: this computer and the selected server side by side"),
-        Binding("c", "open_console", "Console", show=True,
-                tooltip="Run commands on the selected server"),
-        Binding("t", "open_files", "Files", show=False),
-        Binding("l", "follow_log", "Logs", show=True,
-                tooltip="Follow a log file of the selected server in Console"),
-        Binding("a", "ai_analysis", "AI", show=True,
-                tooltip="Analyse the selected server's logs with AI"),
-        Binding("m", "open_memory", "Memory", show=True,
-                tooltip="Open the selected server's memory (cached facts)"),
-        Binding("D", "fleet_db_scan", "DB vault", show=True,
-                tooltip="Scan the fleet for database credentials"),
-        Binding("k", "manage_ssh_ref", "SSH ref", show=True,
-                tooltip="Set the Bitwarden SSH key reference of the selected server"),
-        Binding("u", "use_vault_key", "Vault key", show=True,
-                tooltip="Bind a Vault SSH key to the selected server"),
-        Binding("n", "add_server", "Add server", show=True,
-                tooltip="Add a custom server or launch a cloud instance"),
-        Binding("v", "verify_ssh", "Verify", show=True,
-                tooltip="Check that the selected server's SSH key works"),
-        Binding("y", "copy_row", "Copy row", show=True,
-                tooltip="Copy the selected server's details"),
-        Binding("Y", "copy_value", "Copy value", show=True,
-                tooltip="Pick one value of the selected server to copy"),
+        Binding("o", "select_instance", tr("Actions"), show=True,
+                tooltip=tr("Open the selected server's actions")),
+        Binding("s", "ssh_connect", "SSH", show=True,  # not-ui: protocol name
+                tooltip=tr("SSH into the selected server in a new terminal window")),
+        Binding("b", "open_files", tr("Files"), show=True,
+                tooltip=tr("Open Files: this computer and the selected server side by side")),
+        Binding("c", "open_console", tr("Console"), show=True,
+                tooltip=tr("Run commands on the selected server")),
+        Binding("t", "open_files", tr("Files"), show=False),
+        Binding("l", "follow_log", tr("Logs"), show=True,
+                tooltip=tr("Follow a log file of the selected server in Console")),
+        Binding("a", "ai_analysis", tr("AI"), show=True,
+                tooltip=tr("Analyse the selected server's logs with AI")),
+        Binding("m", "open_memory", tr("Memory"), show=True,
+                tooltip=tr("Open the selected server's memory (cached facts)")),
+        Binding("D", "fleet_db_scan", tr("DB vault"), show=True,
+                tooltip=tr("Scan the fleet for database credentials")),
+        Binding("k", "manage_ssh_ref", tr("SSH ref"), show=True,
+                tooltip=tr("Set the Bitwarden SSH key reference of the selected server")),
+        Binding("u", "use_vault_key", tr("Vault key"), show=True,
+                tooltip=tr("Bind a Vault SSH key to the selected server")),
+        Binding("n", "add_server", tr("Add server"), show=True,
+                tooltip=tr("Add a custom server or launch a cloud instance")),
+        Binding("v", "verify_ssh", tr("Verify"), show=True,
+                tooltip=tr("Check that the selected server's SSH key works")),
+        Binding("y", "copy_row", tr("Copy row"), show=True,
+                tooltip=tr("Copy the selected server's details")),
+        Binding("Y", "copy_value", tr("Copy value"), show=True,
+                tooltip=tr("Pick one value of the selected server to copy")),
         # The memory banner's keys work from the fleet table; they are capitals
         # because y and n above are Copy row and Add server.
-        Binding("B", "press_button('memory_prompt_accept')", "Build memory", show=False),
-        Binding("N", "press_button('memory_prompt_dismiss')", "Not now", show=False),
+        Binding("B", "press_button('memory_prompt_accept')", tr("Build memory"), show=False),
+        Binding("N", "press_button('memory_prompt_dismiss')", tr("Not now"), show=False),
         # Only while providers are answering (see check_action); otherwise the
         # key goes on to the focused widget as before.
-        Binding("escape", "cancel_slow_providers", "Cancel slow", show=False,
-                tooltip="Stop waiting for the providers that have not answered"),
+        Binding("escape", "cancel_slow_providers", tr("Cancel slow"), show=False,
+                tooltip=tr("Stop waiting for the providers that have not answered")),
     ]
 
     # The screen opens on the fleet table, so the arrow keys and every
@@ -575,22 +636,22 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     def compose(self) -> ComposeResult:
         """Compose the instance list UI."""
         yield SafeHeader()
-        yield WorkspaceControls("Servers")
+        yield WorkspaceControls(tr("Servers"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="instance_list_container", classes="workspace-content"):
-                yield Static("Search", id="fleet_search_label", markup=False)
+                yield Static(tr("Search"), id="fleet_search_label", markup=False)
                 with Horizontal(id="fleet_search_row"):
                     yield FleetSearchInput(
                         self._shortcut_characters(),
-                        placeholder="Search servers, IPs and keywords…",
+                        placeholder=tr("Search servers, IPs and keywords…"),
                         id="search_input",
                     )
                     add_srv = ActionButton(
-                        "+ Add server",
+                        tr("+ Add server"),
                         key="n",
                         id="fleet_add_server",
-                        tooltip="Add a custom server or launch a cloud instance",
+                        tooltip=tr("Add a custom server or launch a cloud instance"),
                     )
                     add_srv.can_focus = False
                     yield add_srv
@@ -599,13 +660,16 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 # has engaged with the feature. One line, action first: on a
                 # short terminal every row it takes is a row of servers less.
                 banner = Static(
-                    "[bold]🧠 New:[/bold] press [b]m[/b] on a row, or open "
-                    "[b]Fleet memory[/b] in the sidebar, to cache each server's "
-                    "facts for the chat panel and MCP clients.",
+                    tr(
+                        "[bold]🧠 New:[/bold] press [b]{key}[/b] on a row, or open "
+                        "[b]Fleet memory[/b] in the sidebar, to cache each server's "
+                        "facts for the chat panel and MCP clients.",
+                        key="m",
+                    ),
                     id="memory_discover_banner",
                     classes="hidden",
                 )
-                banner.tooltip = (
+                banner.tooltip = tr(
                     "Build a fact cache for every server so the chat panel and "
                     "MCP clients can answer OS / runtime / service questions "
                     "without an SSH round-trip."
@@ -617,44 +681,44 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     with Vertical(id="fleet_table_column"):
                         yield InstanceTable()
                         with Vertical(id="empty_fleet_card"):
-                            yield Static("[bold]No servers in your fleet yet[/bold]", id="empty_fleet_title")
+                            yield Static(tr("[bold]No servers in your fleet yet[/bold]"), id="empty_fleet_title")
                             yield Static(
-                                "Add a custom SSH host, configure cloud providers, or open Teams for shared servers.",
+                                tr("Add a custom SSH host, configure cloud providers, or open Teams for shared servers."),
                                 id="empty_fleet_text",
                             )
                             with Horizontal(id="empty_fleet_actions"):
                                 yield Button(
-                                    action_label("Add custom server", "C"),
+                                    action_label(tr("Add custom server"), "C"),
                                     variant="primary", id="btn_empty_add_custom",
                                 )
-                                yield Button(action_label("Cloud settings", "G"), id="btn_empty_cloud_settings")
-                                yield Button(action_label("Teams", "T"), id="btn_empty_teams")
+                                yield Button(action_label(tr("Cloud settings"), "G"), id="btn_empty_cloud_settings")
+                                yield Button(action_label(tr("Teams"), "T"), id="btn_empty_teams")
                         yield FleetSkeleton(id="fleet_skeleton")
                         yield FleetSummaryLine("", id="fleet_summary", markup=False)
                     with Vertical(id="fleet_inspector", classes="fleet-inspector"):
                         yield Static(
-                            "[bold]Selected server[/bold]\n[dim]No server selected[/dim]",
+                            _no_selection_header(),
                             id="fleet_inspector_header",
                             classes="fleet-inspector-header",
                         )
                         yield self._inspector_button(
-                            "SSH connect", "s", "fleet_btn_ssh", role="primary",
+                            tr("SSH connect"), "s", "fleet_btn_ssh", role="primary",
                         )
                         with Container(id="fleet_inspector_grid", classes="fleet-inspector-grid"):
-                            yield self._inspector_button("Files", "b", "fleet_btn_files")
-                            yield self._inspector_button("Console", "c", "fleet_btn_console")
-                            yield self._inspector_button("Follow log", "l", "fleet_btn_logs")
-                            yield self._inspector_button("Memory", "m", "fleet_btn_memory")
-                            yield self._inspector_button("AI", "a", "fleet_btn_ai")
-                        yield self._inspector_button("All actions", "enter", "fleet_btn_actions")
+                            yield self._inspector_button(tr("Files"), "b", "fleet_btn_files")
+                            yield self._inspector_button(tr("Console"), "c", "fleet_btn_console")
+                            yield self._inspector_button(tr("Follow log"), "l", "fleet_btn_logs")
+                            yield self._inspector_button(tr("Memory"), "m", "fleet_btn_memory")
+                            yield self._inspector_button(tr("AI"), "a", "fleet_btn_ai")
+                        yield self._inspector_button(tr("All actions"), "enter", "fleet_btn_actions")
                         with Horizontal(id="fleet_values_heading"):
-                            yield Static("Details", id="fleet_values_title", markup=False)
+                            yield Static(tr("Details"), id="fleet_values_title", markup=False)
                             yield self._copy_row_button("fleet_copy_row")
                         yield FleetValues(id="fleet_values", classes="fleet-values")
                         yield Static(
-                            "Click a value to copy it", id="fleet_values_hint", markup=False,
+                            tr("Click a value to copy it"), id="fleet_values_hint", markup=False,
                         )
-                yield Label("[bold]Keyword matches:[/bold]", id="keyword_matches_label")
+                yield Label(tr("[bold]Keyword matches:[/bold]"), id="keyword_matches_label")
                 yield VerticalScroll(id="keyword_matches_container")
         with Vertical(id="fleet-bottom"):
             with Horizontal(id="fleet_value_bar"):
@@ -668,18 +732,18 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         with Grid(id="fleet_filters"):
             with Horizontal(id="fleet_chip_row"):
                 with Horizontal(id="fleet_state_chips"):
-                    yield FleetChip("state", ALL, "All")
+                    yield FleetChip("state", ALL, trc("short button label", "All"))
                     for state in STATES:
                         yield FleetChip("state", state, STATE_LABELS[state])
                 with Horizontal(id="fleet_provider_chips"):
                     yield Static("│", classes="fleet-chip-divider", markup=False)
                     for provider in self._provider_choices():
-                        yield FleetChip("provider", provider, title_for(provider))
+                        yield FleetChip("provider", provider, group_title(provider))
             with Horizontal(id="fleet_fresh"):
                 yield Static("", id="fleet_updated", markup=False)
                 refresh = LinkButton(
-                    "Refresh", key="r", id="fleet_refresh",
-                    tooltip="Fetch the fleet again from every provider",
+                    tr("Refresh"), key="r", id="fleet_refresh",
+                    tooltip=tr("Fetch the fleet again from every provider"),
                 )
                 refresh.can_focus = False
                 yield refresh
@@ -688,8 +752,8 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     def _copy_row_button(button_id: str) -> Button:
         """The "Copy row" link beside the values (it keeps the Tab order)."""
         button = LinkButton(
-            "Copy row", key="y", id=button_id, classes="fleet-copy-row",
-            disabled=True, tooltip="Copy the selected server's details",
+            tr("Copy row"), key="y", id=button_id, classes="fleet-copy-row",
+            disabled=True, tooltip=tr("Copy the selected server's details"),
         )
         button.can_focus = False
         return button
@@ -870,7 +934,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         import logging
         logger = logging.getLogger(__name__)
         logger.info("Starting background refresh of instances")
-        self.app.notify("Refreshing instances in background...", severity="information")
+        self.app.notify(tr("Refreshing instances in background..."), severity="information")
 
         inventory = self.app.provider_inventory("aws")
         if inventory is not None:
@@ -1139,8 +1203,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         if not self._reconcile_team_memory():
             self._release_team_memory_hold()
         if found.problems:
+            problems = trc("between list items that hold commas", "; ").join(found.problems)
             self.app.notify(
-                "Some team servers could not be listed: " + "; ".join(found.problems),
+                tr("Some team servers could not be listed: {problems}", problems=problems),
                 severity="warning",
                 markup=False,
             )
@@ -1184,7 +1249,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             if event.worker.error:
                 self._release_team_memory_hold()
                 self.app.notify(
-                    f"OVH refresh error: {event.worker.error}",
+                    _refresh_error("OVH", event.worker.error),
                     severity="error",
                     markup=False,
                 )
@@ -1207,7 +1272,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     )
                 elif new_ovh:
                     self.app.notify(
-                        f"OVH refreshed: {len(new_ovh)} instances",
+                        _refreshed("OVH", len(new_ovh)),
                         severity="information",
                     )
             return
@@ -1220,7 +1285,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 # values, error strings). The project mandates the flag
                 # for any notify with server-controlled interpolation.
                 self.app.notify(
-                    f"Hetzner refresh error: {event.worker.error}",
+                    _refresh_error("Hetzner", event.worker.error),  # not-ui: product name
                     severity="error",
                     markup=False,
                 )
@@ -1238,16 +1303,13 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     # The failed account(s) returned their cache in place of
                     # the fetch. markup=False: the text carries an API error.
                     if getattr(inventory, "last_fetch_partial", False) is True:
-                        message = f"Hetzner refresh incomplete. {fetch_error}"
+                        message = _refresh_incomplete("Hetzner", fetch_error)  # not-ui: product name
                     else:
-                        message = (
-                            f"Hetzner refresh failed: {_sentence(fetch_error)}. "
-                            "Showing cached instances."
-                        )
+                        message = _refresh_fell_back("Hetzner", fetch_error)  # not-ui: product name
                     self.app.notify(message, severity="warning", markup=False)
                 elif new_hetzner:
                     self.app.notify(
-                        f"Hetzner refreshed: {len(new_hetzner)} instances",
+                        _refreshed("Hetzner", len(new_hetzner)),  # not-ui: product name
                         severity="information",
                         markup=False,
                     )
@@ -1298,30 +1360,41 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                         # rows on screen are stale, not the truth.
                         # markup=False: the text carries an SDK error string.
                         if getattr(aws, "last_fetch_partial", False) is True:
-                            message = f"AWS refresh incomplete. {fetch_error}"
+                            message = _refresh_incomplete("AWS", fetch_error)
+                        elif new_instances:
+                            message = _refresh_fell_back("AWS", fetch_error)
                         else:
-                            message = f"AWS refresh failed: {_sentence(fetch_error)}."
-                            if new_instances:
-                                message += " Showing cached instances."
+                            message = tr(
+                                "{provider} refresh failed: {reason}.",
+                                provider="AWS", reason=_sentence(fetch_error),
+                            )
                         self.app.notify(message, severity="warning", markup=False)
                     elif not new_instances and not getattr(aws, "credentials_missing", False):
                         self.app.notify(
-                            "No EC2 instances found in any region.",
+                            tr("No EC2 instances found in any region."),
                             severity="information"
                         )
                     elif is_background and new_instances:
                         diff = len(new_instances) - old_count
-                        if diff != 0:
-                            word = "more" if diff > 0 else "fewer"
-                            self.app.notify(
-                                f"Refreshed: {len(new_instances)} instances ({abs(diff)} {word})",
-                                severity="information"
+                        if diff > 0:
+                            message = trn(
+                                "Refreshed: {count} instance ({change} more)",
+                                "Refreshed: {count} instances ({change} more)",
+                                count=len(new_instances), change=diff,
+                            )
+                        elif diff < 0:
+                            message = trn(
+                                "Refreshed: {count} instance ({change} fewer)",
+                                "Refreshed: {count} instances ({change} fewer)",
+                                count=len(new_instances), change=-diff,
                             )
                         else:
-                            self.app.notify(
-                                f"Refreshed: {len(new_instances)} instances (up to date)",
-                                severity="information"
+                            message = trn(
+                                "Refreshed: {count} instance (up to date)",
+                                "Refreshed: {count} instances (up to date)",
+                                count=len(new_instances),
                             )
+                        self.app.notify(message, severity="information", markup=False)
 
     def _report_duplicate_accounts(self, provider: str) -> None:
         """Say once per session when two accounts list the same servers.
@@ -1339,9 +1412,12 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 continue
             self._reported_duplicate_accounts.add((provider, later))
             self.app.notify(
-                f"{PROVIDER_TITLES.get(provider) or title_for(provider)} accounts '{later}' and "
-                f"'{earlier}' list the same servers; they look like the same "
-                "account configured twice.",
+                tr(
+                    "{provider} accounts '{later}' and '{earlier}' list the same servers; "
+                    "they look like the same account configured twice.",
+                    provider=PROVIDER_TITLES.get(provider) or title_for(provider),
+                    later=later, earlier=earlier,
+                ),
                 severity="warning",
                 markup=False,
             )
@@ -1354,7 +1430,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if worker.error:
             self._release_team_memory_hold()
-            self.app.notify("Could not refresh Hetzner Robot servers.", severity="error")
+            self.app.notify(tr("Could not refresh Hetzner Robot servers."), severity="error")
             return
         self._replace_fleet("hetzner-robot", worker.result or [])
         self._update_table()
@@ -1364,16 +1440,16 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     def _ovh_refresh_warning(self, fetch_error: str) -> str:
         """Wording for an OVH refresh that failed in full or in part."""
         if getattr(self.app.provider_inventory("ovh"), "last_fetch_partial", False) is not True:
-            return f"OVH refresh failed: {_sentence(fetch_error)}. Showing cached instances."
+            return _refresh_fell_back("OVH", fetch_error)
         if self.app.demo_mode:
             # The details name Public Cloud project ids.
-            return (
+            return tr(
                 "OVH refresh incomplete: some sources could not be listed "
                 "(details hidden in demo mode)."
             )
         # Names the failed sources and how many of their rows are cached;
         # every other OVH row is fresh.
-        return f"OVH refresh incomplete. {fetch_error}"
+        return _refresh_incomplete("OVH", fetch_error)
 
     def _handle_fetch_error(self, error: BaseException, is_background: bool) -> None:
         """Handle AWS fetch errors with user-friendly messages.
@@ -1389,22 +1465,22 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         error_msg = str(error)
         if "NoCredentialsError" in error_msg or "credentials" in error_msg.lower():
             self.app.notify(
-                "AWS credentials not found. Please configure AWS credentials.",
+                tr("AWS credentials not found. Please configure AWS credentials."),
                 severity="error"
             )
         elif "EndpointConnectionError" in error_msg or "timed out" in error_msg.lower():
             self.app.notify(
-                "Network error: Unable to connect to AWS. Check your connection.",
+                tr("Network error: Unable to connect to AWS. Check your connection."),
                 severity="error"
             )
         elif "AccessDenied" in error_msg or "UnauthorizedOperation" in error_msg:
             self.app.notify(
-                "Access denied: Check your AWS IAM permissions for EC2.",
+                tr("Access denied: Check your AWS IAM permissions for EC2."),
                 severity="error"
             )
         else:
             self.app.notify(
-                f"Error loading instances: {error_msg}",
+                tr("Error loading instances: {error}", error=error_msg),
                 severity="error",
                 markup=False,
             )
@@ -1570,7 +1646,8 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         glyphs = {"running": ("●", "$text-success"), "stopped": ("●", "$text-error"),
                   STATE_OTHER: ("○", "$text-muted")}
         glyph = glyphs.get(chip.value) if chip.group == "state" else None
-        text = f"{chip.base_label} {number}"
+        counted = _CHIP_COUNTS.get((chip.group, chip.value))
+        text = counted(number) if counted else f"{chip.base_label} {number}"
         if glyph is None:
             return Content(text)
         return Content.assemble(literal(glyph[0], glyph[1]), " ", text)
@@ -1602,12 +1679,18 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
     @staticmethod
     def _inline_age(full: str) -> str:
-        """*full* cut down to the age alone: "5 min ago", or "Refresh failed"."""
-        if full.startswith("Refresh failed"):
-            return "Refresh failed"
-        for prefix in ("Updated ", "Cached ", "cached "):
-            if full.startswith(prefix):
-                return full[len(prefix):]
+        """*full* cut down to the age alone: "5 min ago", or "Refresh failed".
+
+        The words around the age are read from the translated messages
+        themselves, so this holds in every language.
+        """
+        failed = tr("Refresh failed")
+        if full == failed or _age_within(full, _failed_with_cache) is not None:
+            return failed
+        for message in (_updated_ago, _cached_ago):
+            age = _age_within(full, message)
+            if age is not None:
+                return age
         return full
 
     def _cache_ago(self) -> str:
@@ -1619,12 +1702,12 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         """The freshness label; empty while the refresh line already says it."""
         if self._load.active and not self._load.first_run:
             return ""
-        cached = f"cached {self._cache_ago()}" if self._cache_ago() else ""
+        cached = self._cache_ago()
         if self._refresh_failed:
-            return f"Refresh failed · {cached}" if cached else "Refresh failed"
+            return _failed_with_cache(cached) if cached else tr("Refresh failed")
         if self._last_updated is not None:
-            return f"Updated {format_ago(time.time() - self._last_updated)}"
-        return cached.capitalize()
+            return _updated_ago(format_ago(time.time() - self._last_updated))
+        return _cached_ago(cached) if cached else ""
 
     def _set_filter(self, new_filter: FleetFilter) -> None:
         """Apply a new chip selection to the table, the inspector and the chips."""
@@ -1699,7 +1782,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 if row_source(row) in had_rows:
                     marks[identity] = MARK_NEW
             elif known[1] and known[1] != str(row.get("state") or ""):
-                marks[identity] = MARK_WAS.format(state=known[1])
+                marks[identity] = mark_was(known[1])
         if not marks:
             return
         self._marks.update(marks)
@@ -1805,7 +1888,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             reason = reported if isinstance(reported, str) else ""
         if reason and key == "ovh" and self.app.demo_mode:
             # Like the refresh toast: OVH details name Public Cloud project ids.
-            return "could not refresh"
+            return tr("could not refresh")
         return reason
 
     def _render_load(self) -> None:
@@ -1890,9 +1973,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         for btn in self.query("#fleet_inspector Button"):
             btn.disabled = not instance
         if not instance:
-            header.update("[bold]Selected server[/bold]\n[dim]No server selected[/dim]")
+            header.update(_no_selection_header())
             return
-        name = display_name(instance) or str(instance.get("id") or "Unnamed")
+        name = display_name(instance) or str(instance.get("id") or tr("Unnamed"))
         provider = provider_label(instance)
         address = str(
             instance.get("public_ip") or instance.get("private_ip") or instance.get("host")
@@ -1933,41 +2016,41 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         """Whether this computer's Servonaut Vault identity is unlocked (keys and certificates need it)."""
         return getattr(getattr(self.app, "vault_command_service", None), "is_unlocked", False) is True
 
-    def _vault_key_badge(self, label: str) -> Content:
+    def _vault_key_badge(self, kind: str) -> Content:
         """The badge for a key or certificate that needs this computer's Vault identity.
 
         Ready only while the identity is unlocked; otherwise it says what is missing.
         """
         if self._vault_identity_ready():
-            return literal(f"● {label} ready", "$text-success")
-        return literal(f"○ {label} · needs Vault setup", "dim")
+            return literal(_VAULT_READY[kind](), "$text-success")
+        return literal(_VAULT_NOT_READY[kind](), "dim")
 
     def _inspector_key_badge(self, instance: dict) -> Optional[Content]:
         binding = instance.get("credential_binding")
         if instance.get("is_shared") is True:
             if (instance.get("ssh_ca") or {}).get("enrolled"):
-                return self._vault_key_badge("SSH CA")
+                return self._vault_key_badge("ca")
             if isinstance(binding, Mapping) and binding.get("source") == "servonaut_vault":
-                return self._vault_key_badge("team key")
-            return literal("○ Shared · local key", "dim")
+                return self._vault_key_badge("team")
+            return literal(tr("○ Shared · local key"), "dim")
         if (instance.get("ssh_ca") or {}).get("enrolled"):
-            return self._vault_key_badge("SSH CA")
+            return self._vault_key_badge("ca")
         real_id = str(real_instance_id(self.app, instance.get("id")) or instance.get("id") or "")
         personal_bound = getattr(self.app, "_personal_vault_bound_ids", ())
         if (
             isinstance(binding, Mapping) and binding.get("source") == "servonaut_vault"
         ) or (real_id and real_id in personal_bound):
-            return self._vault_key_badge("vault key")
+            return self._vault_key_badge("vault")
         twin = self._matching_team_row(instance)
         if twin is not None:
             if (twin.get("ssh_ca") or {}).get("enrolled"):
                 if self._vault_identity_ready():
-                    return literal("● SSH CA (via team)", "$text-success")
-                return literal("○ SSH CA (via team) · needs Vault setup", "dim")
+                    return literal(tr("● SSH CA (via team)"), "$text-success")
+                return literal(tr("○ SSH CA (via team) · needs Vault setup"), "dim")
             twin_binding = twin.get("credential_binding")
             if isinstance(twin_binding, Mapping) and twin_binding.get("source") == "servonaut_vault":
-                return self._vault_key_badge("team key")
-            return literal("○ Shared · local key", "dim")
+                return self._vault_key_badge("team")
+            return literal(tr("○ Shared · local key"), "dim")
         return None
 
     def _sync_memory_note(self) -> None:
@@ -1986,29 +2069,29 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         """Whether the server's memory (cached facts) is fresh, stale, off or missing."""
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
-            return literal("Memory unavailable", "dim")
+            return literal(tr("Memory unavailable"), "dim")
         from servonaut.screens.fleet_memory import (
             STATUS_FRESH, STATUS_OPT_OUT, STATUS_STALE, compute_memory_status,
         )
         try:
             status = compute_memory_status(instance, memory_service)
         except Exception:  # noqa: BLE001 - a broken memory store must not hide the server
-            return literal("Memory unavailable", "dim")
+            return literal(tr("Memory unavailable"), "dim")
         words = {
-            STATUS_FRESH: ("● Memory fresh", "$text-success"),
-            STATUS_STALE: ("● Memory stale", "$text-warning"),
-            STATUS_OPT_OUT: ("⛔ Memory off", "$text-error"),
+            STATUS_FRESH: (tr("● Memory fresh"), "$text-success"),
+            STATUS_STALE: (tr("● Memory stale"), "$text-warning"),
+            STATUS_OPT_OUT: (tr("⛔ Memory off"), "$text-error"),
         }
-        text, style = words.get(status, ("○ No memory yet", "dim"))
+        text, style = words.get(status, (tr("○ No memory yet"), "dim"))
         return literal(text, style)
 
     @staticmethod
     def _inspector_state_badge(instance: dict) -> Content:
         """The state marker; a server without a state reads as unknown, not running."""
-        state = str(instance.get("state") or "").strip() or "unknown"
+        state = state_label(instance).strip()
         if state == "running":
             return literal(f"● {state}", "$text-success")
-        return literal(f"○ {state}", "dim")
+        return literal(f"○ {state or trc('server state', 'unknown')}", "dim")
 
     def on_input_changed(self, event: Input.Changed) -> None:
         """Handle search input changes with debounce."""
@@ -2039,7 +2122,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             matches = self.app.keyword_store.search(query)
         except Exception as e:
-            self.app.notify(f"Error searching keywords: {e}", severity="error", markup=False)
+            self.app.notify(tr("Error searching keywords: {error}", error=e), severity="error", markup=False)
             matches = []
 
         self._display_keyword_matches(matches)
@@ -2064,7 +2147,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         # hide the content entirely rather than half-redact it.
         if getattr(self.app, "demo_mode", False):
             container.mount(
-                Static(f"[dim]{len(matches)} match(es) hidden in demo mode[/dim]")
+                Static(f"[dim]{tr('{total} match(es) hidden in demo mode', total=len(matches))}[/dim]")
             )
             return
 
@@ -2078,9 +2161,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
             # Scan output is raw text from the server: content, not markup.
             container.mount(Static(Content.assemble(
-                literal(f"Server: {server_id}", "bold"),
+                literal(tr("Server: {server}", server=server_id), "bold"),
                 "\n  ",
-                literal(f"Source: {source}"),
+                literal(tr("Source: {source}", source=source)),
                 "\n  ",
                 literal(content, "dim"),
                 "\n",
@@ -2118,7 +2201,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         if instance:
             self.app.push_screen(ServerActionsScreen(instance))
         else:
-            self.app.notify("No instance selected", severity="warning")
+            self.app.notify(tr("No instance selected"), severity="warning")
 
     def action_manage_ssh_ref(self) -> None:
         """Open the BW SSH ref editor for the selected instance.
@@ -2130,11 +2213,11 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         table = self.query_one(InstanceTable)
         instance = table.get_selected_instance()
         if not instance:
-            self.app.notify("No instance selected", severity="warning")
+            self.app.notify(tr("No instance selected"), severity="warning")
             return
         if not getattr(self.app, "bw_ssh_config_service", None):
             self.app.notify(
-                "BW SSH service unavailable — sign in to manage SSH refs",
+                tr("BW SSH service unavailable — sign in to manage SSH refs"),
                 severity="warning",
             )
             return
@@ -2181,7 +2264,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         table = self.query_one(InstanceTable)
         instance = table.get_selected_instance()
         if not instance:
-            self.app.notify("No instance selected", severity="warning")
+            self.app.notify(tr("No instance selected"), severity="warning")
             return
         # Delegate to ServerActionsScreen's existing verify flow so behaviour
         # stays in lockstep — push the screen, then trigger its action.
@@ -2204,13 +2287,16 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         instance = table.get_selected_instance()
 
         if not instance:
-            self.app.notify("No instance selected", severity="warning")
+            self.app.notify(tr("No instance selected"), severity="warning")
             return None
 
         if _is_aws_row(instance) and instance.get('state') != 'running':
             self.app.notify(
-                f"Instance is {instance.get('state')}. Only running instances can connect.",
-                severity="warning"
+                tr(
+                    "Instance is {state}. Only running instances can connect.",
+                    state=instance.get('state'),
+                ),
+                severity="warning", markup=False,
             )
             return None
 
@@ -2232,7 +2318,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             host = self.app.connection_service.get_target_host(instance, profile)
 
             if not host:
-                self.app.notify("No IP address available for this instance.", severity="error")
+                self.app.notify(tr("No IP address available for this instance."), severity="error")
                 return
 
             proxy_args = []
@@ -2299,11 +2385,11 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             self.app.notify(str(exc), severity="error", markup=False)
             return
         except Exception as e:
-            self.app.notify(f"SSH error: {e}", severity="error", markup=False)
+            self.app.notify(tr("SSH error: {error}", error=e), severity="error", markup=False)
             return
         if self._ssh_connecting:
             self.app.notify(
-                "Still preparing the SSH connection: wait for it to finish.",
+                tr("Still preparing the SSH connection: wait for it to finish."),
                 severity="warning",
                 markup=False,
             )
@@ -2313,7 +2399,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         label = display.get("name") or display.get("id", "instance")
         self._ssh_connecting = True
-        self._set_action_busy_note(f"Preparing the SSH connection for {label}…")
+        self._set_action_busy_note(tr("Preparing the SSH connection for {server}…", server=label))
         self.run_worker(
             self._launch_ssh(display, instance, conn),
             group="ssh_connect", exclusive=True, exit_on_error=False,
@@ -2371,13 +2457,19 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
             if self.app.terminal_service.launch_ssh_in_terminal(ssh_cmd):
                 name = display.get("name") or display.get("id", "instance")
-                via = via_team or (
-                    f" via {profile.bastion_host}" if profile and profile.bastion_host else ""
-                )
-                self.app.notify(
-                    f"SSH session launched for {name}{via}",
-                    markup=False,
-                )
+                if via_team:
+                    launched = tr(
+                        "SSH session launched for {server} with team {team}'s key",
+                        server=name, team=via_team,
+                    )
+                elif profile and profile.bastion_host:
+                    launched = tr(
+                        "SSH session launched for {server} via {host}",
+                        server=name, host=profile.bastion_host,
+                    )
+                else:
+                    launched = tr("SSH session launched for {server}", server=name)
+                self.app.notify(launched, markup=False)
                 self._maybe_show_memory_prompt(display)
                 try:
                     self._maybe_pull_annotations(target)
@@ -2388,7 +2480,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 self.app.notify(
                     terminal_error
                     if isinstance(terminal_error, str) and terminal_error
-                    else "No terminal emulator detected. Set 'terminal_emulator' in settings.",
+                    else tr(
+                        "No terminal emulator detected. Set '{setting}' in settings.",
+                        setting="terminal_emulator",
+                    ),
                     severity="error",
                     markup=False,
                 )
@@ -2396,7 +2491,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             logging.getLogger(__name__).warning("SSH launch refused: %s", exc)
             self.app.notify(str(exc), severity="error", markup=False)
         except Exception as e:
-            self.app.notify(f"SSH error: {e}", severity="error", markup=False)
+            self.app.notify(tr("SSH error: {error}", error=e), severity="error", markup=False)
 
     async def _prepare_quick_ssh_conn(
         self,
@@ -2492,7 +2587,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 return None
 
         if not out.get("host"):
-            self.app.notify("No IP address available for this instance.", severity="error")
+            self.app.notify(tr("No IP address available for this instance."), severity="error")
             return None
         return out
 
@@ -2547,7 +2642,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 )
                 self.app.notify(
                     scrub_for_display(self.app, native_failure_message(
-                        exc, instance, rows, lead="The configured SSH credential could not be used",
+                        exc, instance, rows, lead="The configured SSH credential could not be used",  # not-ui: the service joins it to an English reason
                         vault_advice=False,
                     )),
                     severity="error",
@@ -2558,14 +2653,14 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             if own_row:
                 lost = lost_team_key_hint(instance, vault_runtime)
                 if lost:
-                    text = lost + (" Connecting without it." if resolved is not None else "")
+                    text = f"{lost} {tr('Connecting without it.')}" if resolved is not None else lost
                     self.app.notify(scrub_for_display(self.app, text), severity="warning", markup=False)
 
             team_via = ""
             if own_row and target.get("is_shared") is True:
                 tname = target.get("team_name") or target.get("team_slug") or ""
                 if tname:
-                    team_via = f" with team {tname}'s key"
+                    team_via = str(tname)
 
             if resolved is not None and resolved.source in ("ca", "vault"):
                 if (
@@ -2574,7 +2669,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     or not resolved.known_hosts_path
                 ):
                     self.app.notify(
-                        "The configured Vault SSH credential is incomplete.",
+                        tr("The configured Vault SSH credential is incomplete."),
                         severity="error",
                         markup=False,
                     )
@@ -2607,12 +2702,12 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             if resolved is not None and resolved.source in ("personal", "team"):
                 if not resolved.item_id:
                     self.app.notify(
-                        "Bitwarden ref is missing item_id — re-register via Settings.",
+                        tr("Bitwarden ref is missing item_id — re-register via Settings."),
                         severity="error",
                         markup=False,
                     )
                     return
-                self._set_action_busy_note("Reading the SSH key from Bitwarden…")
+                self._set_action_busy_note(tr("Reading the SSH key from Bitwarden…"))
                 key_path = await _vault_bind.resolve_bw_ssh_key_path(self.app, resolved.item_id)
                 if key_path is None:
                     return
@@ -2781,12 +2876,12 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         provider = instance_provider(instance)
         try:
             if await sync.pull_annotations(iid, name, provider) == "updated":
-                app.notify(f"Annotations updated for {name}", markup=False)
+                app.notify(tr("Annotations updated for {server}", server=name), markup=False)
         except Exception:
             pass
         try:
             if await sync.pull_findings(iid, name, provider) == "updated":
-                app.notify(f"Findings updated for {name}", markup=False)
+                app.notify(tr("Findings updated for {server}", server=name), markup=False)
         except Exception:
             pass
 
@@ -2875,7 +2970,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     def action_copy_value(self) -> None:
         """Move onto the selected server's values to copy one of them."""
         if not self.query_one(InstanceTable).get_selected_instance():
-            self.app.notify("No instance selected", severity="warning")
+            self.app.notify(tr("No instance selected"), severity="warning")
             return
         values = self.query_one(
             "#fleet_values" if self.query_one("#fleet_inspector").display
@@ -2891,7 +2986,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         instance = table.get_selected_instance()
 
         if not instance:
-            self.app.notify("No instance selected", severity="warning")
+            self.app.notify(tr("No instance selected"), severity="warning")
             return
 
         # The same values, in the same order, as the inspector lists them.
@@ -2900,11 +2995,11 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         name = instance.get('name') or instance.get('id', '')
         outcome = copy_text(self.app, text)
         if outcome is CopyOutcome.COPIED:
-            self.app.notify(f"Copied: {name}", markup=False)
+            self.app.notify(tr("Copied: {name}", name=name), markup=False)
         elif outcome is CopyOutcome.SENT_TO_TERMINAL:
-            self.app.notify(f"Sent to the terminal clipboard: {name}", markup=False)
+            self.app.notify(tr("Sent to the terminal clipboard: {name}", name=name), markup=False)
         else:
-            self.app.notify("Clipboard not available", severity="warning")
+            self.app.notify(tr("Clipboard not available"), severity="warning")
 
     def action_ai_analysis(self) -> None:
         """Open AI analysis for selected instance."""
@@ -2925,7 +3020,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         table = self.query_one(InstanceTable)
         instance = table.get_selected_instance()
         if not instance:
-            self.app.notify("Select an instance first.", severity="warning")
+            self.app.notify(tr("Select an instance first."), severity="warning")
             return
         from servonaut.screens.memory import MemoryScreen
         self.app.push_screen(MemoryScreen(instance))
@@ -2934,7 +3029,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         """Open the fleet DB-credential scan over all known instances (B3)."""
         instances = list(self.app.instances or [])
         if not instances:
-            self.app.notify("No instances to scan.", severity="warning")
+            self.app.notify(tr("No instances to scan."), severity="warning")
             return
         from servonaut.screens.db_fleet_scan import DbFleetScanScreen
         self.app.push_screen(DbFleetScanScreen(instances))
@@ -2987,20 +3082,20 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         """Bind a Vault SSH key directly to the selected instance row."""
         if self._vault_binding:
             self.app.notify(
-                "Vault key binding is already in progress.",
+                tr("Vault key binding is already in progress."),
                 severity="warning",
                 markup=False,
             )
             return
         instance = self.query_one(InstanceTable).get_selected_instance()
         if not instance:
-            self.app.notify("No instance selected", severity="warning")
+            self.app.notify(tr("No instance selected"), severity="warning")
             return
         if refuse_unresolved(self.app, instance):
             return
         service = getattr(self.app, "vault_command_service", None)
         if service is None:
-            self.app.notify("Vault services are unavailable.", severity="warning", markup=False)
+            self.app.notify(tr("Vault services are unavailable."), severity="warning", markup=False)
             return
         real = connection_instance(self.app, instance)
 
@@ -3009,17 +3104,17 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             from servonaut.screens.server_actions import VaultBindingModal
 
             self._vault_binding = True
-            self._set_action_busy_note("Opening vault key binding…")
+            self._set_action_busy_note(tr("Opening vault key binding…"))
             try:
                 values = await self.app.push_screen_wait(VaultBindingModal(service, real))
                 if not values:
                     return
-                self._set_action_busy_note("Binding Vault SSH key…")
+                self._set_action_busy_note(tr("Binding Vault SSH key…"))
                 try:
                     result = await apply_vault_binding(self.app, service, real, values)
                 except Exception as exc:
                     self.app.notify(
-                        f"Vault key binding failed: {format_vault_bind_error(exc)}",
+                        tr("Vault key binding failed: {error}", error=format_vault_bind_error(exc)),
                         severity="error",
                         markup=False,
                     )
@@ -3028,7 +3123,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     binding = remember_team_vault_binding(self.app, real, result)
                     if binding is not None:
                         instance["credential_binding"] = binding
-                self.app.notify("Vault key bound.", markup=False)
+                self.app.notify(tr("Vault key bound."), markup=False)
                 self._update_detail_panel()
             finally:
                 self._vault_binding = False

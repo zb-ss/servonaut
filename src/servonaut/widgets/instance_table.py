@@ -9,6 +9,7 @@ from rich.cells import cell_len
 from rich.text import Text
 from textual.color import Color, ColorParseError
 
+from servonaut.i18n import tr, trc
 from servonaut.providers.rows import ssh_hints
 from servonaut.utils.instance_resolver import display_name, row_identity
 from servonaut.services.shared_servers import fold_shared
@@ -45,12 +46,12 @@ class _Column:
 # in the fleet inspector, not here.
 COLUMNS: Sequence[_Column] = (
     _Column("index", "#"),
-    _Column("name", "Name", max_width=32),
-    _Column("state", "State"),
-    _Column("provider", "Provider", max_width=24),
-    _Column("public_ip", "Public IP", max_width=24),
-    _Column("type", "Type", max_width=20),
-    _Column("region", "Region", max_width=16),
+    _Column("name", tr("Name"), max_width=32),
+    _Column("state", tr("State")),
+    _Column("provider", tr("Provider"), max_width=24),
+    _Column("public_ip", tr("Public IP"), max_width=24),
+    _Column("type", tr("Type"), max_width=20),
+    _Column("region", tr("Region"), max_width=16),
     # SSH verify status — at-a-glance BW probe result badge. Shown once any
     # server has a result, so a fleet that never verifies keeps the room.
     _Column("ssh", "SSH", optional=True),
@@ -65,7 +66,7 @@ _GIVE_WAY_ORDER = ("ssh", "region", "type")
 _NAME_MINIMUM = 16
 
 # Shown in the table's bottom border while some columns are out of view.
-SCROLL_HINT = "← → more columns"
+SCROLL_HINT = tr("← → more columns")
 
 
 def _fit(value: str, max_width: Optional[int]) -> Text:
@@ -77,11 +78,17 @@ def _fit(value: str, max_width: Optional[int]) -> Text:
 
 
 # Appended to the State cell of a row a refresh added or changed.
-MARK_NEW = "new"
-MARK_WAS = "was {state}"
+MARK_NEW = trc("fleet row mark", "new")
+
+
+def mark_was(state: str) -> str:
+    """The mark of a row whose state was *state* before the refresh."""
+    return tr("was {state}", state=state)
+
 
 # Marks one of the user's own servers that a team shares too.
-SHARED_MARK = " · shared"
+_SHARED = trc("fleet row mark", "shared")
+SHARED_MARK = f" · {_SHARED}"
 
 
 def _name_cell(
@@ -132,8 +139,13 @@ def _search_fields(instance: dict, shared_with: Sequence[str] = ()) -> List[str]
         instance.get("private_ip"),
         ssh_hints(instance).hostname,
     ]
+    if instance.get("is_shared") is True:
+        # The screens package imports this table, so the import waits.
+        from servonaut.screens._fleet_filter import provider_label
+
+        fields.append(provider_label(instance))
     if shared_with:
-        fields.extend(["shared", *shared_with])
+        fields.extend(["shared", _SHARED, *shared_with])
     return [str(value).lower() for value in fields if value]
 
 
@@ -341,7 +353,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
         self._row_filter = row_filter
 
     def set_marks(self, marks: Dict[str, str], *, redraw: bool = True) -> None:
-        """Mark servers a refresh added (``MARK_NEW``) or changed (``MARK_WAS``).
+        """Mark servers a refresh added (``MARK_NEW``) or changed (``mark_was``).
 
         Keyed by ``row_identity``. Pass ``{}`` to clear them. Unless *redraw* is
         False the rows redraw now, with the cursor kept.
@@ -443,7 +455,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
     ) -> Dict[str, Any]:
         """Every column's cell for one server, by column key."""
         # The screens package imports this table, so the import waits.
-        from servonaut.screens._fleet_filter import provider_label
+        from servonaut.screens._fleet_filter import provider_label, state_label
 
         limits = {column.key: column.max_width for column in COLUMNS}
         cap = self._name_cap if name_cap == -1 else name_cap
@@ -453,7 +465,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
         def plain(key: str, value: Any) -> Text:
             return _fit(str(value or "") or _EMPTY, limits[key])
 
-        state = instance.get("state", "") or ""
+        state = state_label(instance)
         coloured = self._colorize_state(state)
         return {
             "index": str(idx + 1),
@@ -496,7 +508,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
             tint = Color.parse(colours[token]).blend(Color.parse(colours["background"]), 0.8)
         except (KeyError, ColorParseError):
             return text
-        text.stylize(f"on {tint.hex}")
+        text.stylize(f"on {tint.hex}")  # not-ui: style
         return text
 
     def _optional_cell(self, key: str, instance: dict) -> Optional[str]:

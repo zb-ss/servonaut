@@ -48,4 +48,4 @@ async def test_unchanged_aws_fleet_with_a_custom_server_is_up_to_date(tui, seed,
         assert _names(t) == sorted([fleet.APP_1.name, web_1.name])
         if "fewer" in message:
             raise RefreshCountsOtherProviders(message)
-        assert message == "Refreshed: 1 instances (up to date)", message
+        assert message == "Refreshed: 1 instance (up to date)", message

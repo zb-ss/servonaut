@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from e2e.harness.controls import choose
+from e2e.harness.controls import choose, scroll_end_to_text
 from e2e.harness.hetzner_firewalls import (
     EMPTY_PROJECT,
     SHARED_FIREWALL_ID,
@@ -64,8 +64,7 @@ async def test_narrow_firewall_inventory_shows_scoped_attachments_empty_and_unav
         await t.wait_until(lambda: "Label selector role=edge" in detail.render().plain, desc="both kinds of attachments")
         assert f"Direct server ID {STAGING_DIRECT_SERVER_ID}" in detail.render().plain
         assert f"ID {STAGING_SELECTED_SERVER_ID}" in detail.render().plain
-        t.on_screen("#hetzner_firewalls_detail_panel").scroll_end(animate=False)
-        await t.wait_for_text("Effective servers", screen_only=True)
+        await scroll_end_to_text(t, "#hetzner_firewalls_detail_panel", "Effective servers")
         await t.click(MANAGE)
         await t.wait_for_screen("_FirewallChoices")
         assert t.on_screen("#btn_hetzner_firewall_delete").disabled

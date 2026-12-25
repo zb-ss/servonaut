@@ -211,6 +211,8 @@ _KNOWN_INSIDE = {
                      "udp", "enabled"},
     "_team_ai_child": {"Ollama"},
     "_chat_child": {"servonaut"},
+    # Key names (esc) and commands quoted in a sentence: tail -f, ssh -o, pip install.
+    "_fleet_child": {"esc", "Esc", "tail", "ssh", "pip", "install"},
 }
 
 
@@ -247,6 +249,11 @@ def _inside(text: str) -> list[str]:
     ("_cloud_child aws1", 15), ("_cloud_child aws2", 15), ("_cloud_child ovh1", 15), ("_cloud_child ovh2", 15),
     ("_cloud_child ovh3", 15), ("_cloud_child ovh4", 15), ("_team_ai_child teams1", 50),
     ("_team_ai_child teams2", 50), ("_team_ai_child teams3", 25), ("_team_ai_child ai", 30), ("_chat_child", 65),
+    ("_fleet_child list_loading", 6), ("_fleet_child list_outcomes", 7), ("_fleet_child list_selected", 9),
+    ("_fleet_child list_filters", 15), ("_fleet_child server_pages", 20), ("_fleet_child server_dialogs", 13),
+    ("_fleet_child server_actions", 4), ("_fleet_child tools", 22), ("_fleet_child scan_roots", 6),
+    ("_fleet_child findings", 15), ("_fleet_child account", 13), ("_fleet_child bug_report", 9),
+    ("_fleet_child drift", 12), ("_fleet_child app", 1),
 ])
 def test_screens_of_an_area_are_translated_completely(tmp_path: Path, child: str, screens: int) -> None:
     module, *arguments = child.split()

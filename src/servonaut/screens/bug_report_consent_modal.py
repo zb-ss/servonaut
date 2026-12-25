@@ -91,7 +91,10 @@ class BugReportConsentModal(ModalScreen[Optional[BugReportConsent]]):
                 ),
                 Vertical(
                     Checkbox(
-                        tr("Last 200 lines of ~/.servonaut/logs/servonaut.log (secrets are scrubbed)"),
+                        tr(
+                            "Last {limit} lines of {path} (secrets are scrubbed)",
+                            limit=200, path="~/.servonaut/logs/servonaut.log",
+                        ),
                         value=True,
                         compact=True,
                         id="chk-include-logs",

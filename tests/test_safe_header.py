@@ -139,6 +139,24 @@ async def test_safe_header_is_found_and_styled_as_a_header():
         assert header.region.height == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header_type", [Header, SafeHeader])
+async def test_the_icon_says_what_it_opens_in_the_language_of_the_app(header_type, monkeypatch):
+    monkeypatch.setattr("servonaut.widgets.safe_header.tr", lambda text: f"<{text}>")
+
+    class _IconApp(App):
+        def compose(self) -> ComposeResult:
+            yield header_type()
+
+    app = _IconApp()
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.hover("HeaderIcon")
+        await pilot.pause()
+        shown = app.query_one("HeaderIcon").tooltip
+    # The first half shows what the header replaces: Textual's own English text.
+    assert shown == ("Open the command palette" if header_type is Header else "<Open the command palette>")
+
+
 def test_upstream_header_mount_handler_is_the_one_safe_header_replaces():
     """SafeHeader skips Header._on_mount and reimplements what it does.
 
