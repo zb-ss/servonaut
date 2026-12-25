@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from e2e.harness import fleet
-from e2e.harness.controls import choose
+from e2e.harness.controls import choose, scroll_end_to_text
 from e2e.harness.fake_providers.hetzner_volumes import SeedVolume
 from e2e.harness.hetzner_volumes import (
     ATTACHED_FILESYSTEM_GB, ATTACHED_VOLUME, EMPTY_PROJECT, PRIMARY, PRIMARY_VOLUME,
@@ -56,8 +56,7 @@ async def test_narrow_volume_inventory_distinguishes_empty_and_unavailable(tui, 
         detail = await t.wait_for_widget("#hetzner_volumes_detail")
         attachment = f"Attachment · Server ID {fleet.HZ_CACHE_1.server_id}"
         await t.wait_until(lambda: attachment in detail.render().plain, desc="legacy server assignment in volume details")
-        t.on_screen("#hetzner_volumes_detail_panel").scroll_end(animate=False)
-        await t.wait_for_text(str(fleet.HZ_CACHE_1.server_id), screen_only=True)
+        await scroll_end_to_text(t, "#hetzner_volumes_detail_panel", str(fleet.HZ_CACHE_1.server_id))
 
         await select_row(t, TABLE, 0, str(mixed_assignment_id))
         await t.click("#btn_hetzner_volumes_inspect")
