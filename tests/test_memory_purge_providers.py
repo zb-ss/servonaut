@@ -169,3 +169,58 @@ def test_a_folder_that_cannot_be_deleted_does_not_stop_the_rest(
     assert "web-1" in out.err and "Permission denied" in out.err
     assert str(tmp_path) not in out.err
     assert not (tmp_path / "custom" / "web-2").exists()
+
+
+@pytest.fixture
+def two_servers(tmp_path: Path) -> MemoryService:
+    """Memory of two servers whose ids are not their names."""
+    service = _service(tmp_path)
+    for instance_id, name, label in (
+        ("custom-web-1", "web-1", "colo"), ("i-0000000000000002", "db-1", "aws"),
+    ):
+        service._store.save_module(instance_id, "os", {"module": "os"}, label)
+        service.update_index(instance_id, name, label, ["os"])
+    return service
+
+
+def _stored(service: MemoryService) -> list[str]:
+    return sorted(row["instance_id"] for row in service.list_all())
+
+
+@pytest.mark.parametrize("reference", ["web-1", "WEB-1", "custom/web-1", "custom-web-1"])
+def test_purge_finds_a_server_by_its_name(tmp_path: Path, two_servers, reference: str) -> None:
+    assert _purge(two_servers, reference) == 0
+
+    assert _stored(two_servers) == ["i-0000000000000002"]
+    assert not (tmp_path / "colo" / "custom-web-1").exists()
+    assert (tmp_path / "aws" / "i-0000000000000002").is_dir()
+
+
+@pytest.mark.parametrize("reference", ["nobody", "aws/db-1"])
+def test_purge_says_when_nothing_was_stored(two_servers, capsys, reference: str) -> None:
+    assert _purge(two_servers, reference) != 0
+
+    said = capsys.readouterr()
+    assert reference in said.err
+    assert "Purged" not in said.out or "Purged memory for 0" in said.out
+    assert _stored(two_servers) == ["custom-web-1", "i-0000000000000002"]
+
+
+def test_purge_deletes_nothing_when_two_servers_have_the_name(two_servers, capsys) -> None:
+    two_servers._store.save_module("4200003", "os", {"module": "os"}, "hetzner")
+    two_servers.update_index("4200003", "web-1", "hetzner", ["os"])
+
+    assert _purge(two_servers, "web-1") != 0
+
+    said = capsys.readouterr().err
+    assert "custom/web-1" in said and "4200003" in said
+    assert _stored(two_servers) == ["4200003", "custom-web-1", "i-0000000000000002"]
+
+
+def test_the_question_names_the_server_behind_a_name(two_servers, monkeypatch, capsys) -> None:
+    monkeypatch.setattr("builtins.input", lambda _prompt: "no")
+
+    _cmd_purge(argparse.Namespace(all=False, instance="web-1", yes=False), two_servers)
+
+    assert "web-1 (custom-web-1)" in capsys.readouterr().err
+    assert len(_stored(two_servers)) == 2

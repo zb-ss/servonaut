@@ -725,13 +725,16 @@ class MemoryStore:
                     logger.warning("Could not clear module %s: %s", module, exc)
 
     @_record_locked
-    def purge(self, instance_id: str) -> None:
+    def purge(self, instance_id: str) -> bool:
         """Delete every folder filed for *instance_id*, and its index entry.
 
         A custom server's label names its folder and is free text, so the
         folders are found on disk and from the index entry rather than from a
         list of providers. Only plain directories inside the memory root are
         removed; no symlink is followed.
+
+        Returns:
+            Whether anything was stored for *instance_id*.
 
         Raises:
             ValueError: If *instance_id* fails safety validation.
@@ -742,15 +745,19 @@ class MemoryStore:
         instance_id = self._resolve_id(instance_id)
         labels = set(self.find_instance_dirs(instance_id))
         # A label holding "/" nests deeper than the scan looks.
-        recorded = (self.get_index_entry(instance_id) or {}).get("provider")
+        entry = self.get_index_entry(instance_id)
+        recorded = (entry or {}).get("provider")
         if isinstance(recorded, str):
             labels.add(_provider_slug(recorded))
+        found = entry is not None
         for label in sorted(labels):
             folder = self._plain_folder(label, instance_id)
             if folder is not None:
                 shutil.rmtree(folder)
+                found = True
                 logger.debug("Purged memory for %s", instance_id)
         self._remove_from_index(instance_id)
+        return found
 
     def _plain_folder(self, label: str, instance_id: str) -> Optional[Path]:
         """``<root>/<label>/<instance_id>`` if it exists and no step leaves the root."""
