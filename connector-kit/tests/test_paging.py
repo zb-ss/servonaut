@@ -2,6 +2,7 @@ import pytest
 from conftest import Reply, listing
 
 from servonaut_connector import ProviderError, Server, by_cursor, by_link, by_offset, by_page
+from servonaut_connector._errors import SetupError
 
 BASE = "https://api.acme.test/v1"
 ALL = list(range(25))
@@ -42,6 +43,8 @@ def link_header(request):
     (by_page(per_page=10), numbered, 4),
     (by_page(per_page=10, trust_short_pages=True), numbered, 3),
     (by_page(per_page=100), numbered, 4),  # the provider gives fewer than asked for
+    # A size the provider caps: pages as long as the first one go on.
+    (by_page(per_page=100, trust_short_pages=True), numbered, 3),
     (by_offset(per_page=10), offset, 5),
     (by_cursor("marker", "next"), cursor, 3),
     (by_link("links.next"), link_field, 3),
@@ -61,7 +64,7 @@ def test_without_paging_one_request(make_connector, server):
 
 
 def test_the_size_is_asked_for_and_parameters_are_kept(make_connector, server):
-    api = make_connector().api(BASE, paging=by_cursor("marker", "next", size="limit", per_page=10))
+    api = make_connector().api(BASE, paging=by_cursor("marker", "next", size_param="limit", per_page=10))
     server.handle = cursor
     list(api.items("/servers", "data.servers", region="a"))
     assert [r.query for r in server.seen] == [
@@ -222,3 +225,42 @@ def test_fewer_items_than_the_named_total_is_a_failure(make_connector, server):
     })
     with pytest.raises(ProviderError, match="names 5 items and its pages held 2"):
         list(api.items("/servers", "servers"))
+
+
+def test_a_first_page_alone_never_proves_the_end(make_connector, server):
+    api = make_connector().api(BASE, paging=by_page(per_page=100, trust_short_pages=True))
+    server.handle = lambda request: numbered(request, cap=100)
+    assert list(api.items("/servers", "data.servers")) == ALL and len(server.seen) == 2
+
+
+@pytest.mark.parametrize("make", [
+    lambda: by_page(size_param=50), lambda: by_page(page_param=None),
+    lambda: by_page(per_page="100"), lambda: by_page(per_page=0),
+    lambda: by_page(trust_short_pages="yes"), lambda: by_page(total=5),
+    lambda: by_offset(offset_param=0), lambda: by_offset(limit_param=""),
+    lambda: by_cursor(cursor_param=1), lambda: by_cursor(next_field=None),
+    lambda: by_cursor(size_param=10), lambda: by_link(next_field=1),
+    lambda: by_link(max_pages=0),
+])
+def test_a_wrong_paging_option_is_said_at_once(make):
+    with pytest.raises(SetupError):
+        make()
+
+
+def relative(following):
+    def answer(request):
+        start = int(request.query.get("start", 0))
+        link = following.format(start=start + 10) if start < 20 else None
+        return Reply(data={"servers": ALL[start:start + 10], "next": link})
+
+    return answer
+
+
+@pytest.mark.parametrize("following", [
+    "/v1/servers?start={start}", "servers?start={start}", "?start={start}",
+])
+def test_a_relative_next_address_is_read_from_its_page(make_connector, server, following):
+    api = make_connector().api(BASE, paging=by_link("next"))
+    server.handle = relative(following)
+    assert list(api.items("/servers", "servers")) == ALL
+    assert [request.path for request in server.seen] == ["/v1/servers"] * 3

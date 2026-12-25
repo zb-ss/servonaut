@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
-import math
 import os
 import re
 import sys
@@ -13,27 +13,32 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any, TypeVar
 
 from servonaut_connector import _manifest, _stdio, _tools
+from servonaut_connector._api import Api
+from servonaut_connector._auth import Auth
+from servonaut_connector._calls import Calls
 from servonaut_connector._errors import ProviderError, SetupError
 from servonaut_connector._home import private_folder
 from servonaut_connector._listing import Listings
+from servonaut_connector._paging import Following, Numbered
 from servonaut_connector._records import STATES, Server
 from servonaut_connector._scrub import scrubber
 
-if TYPE_CHECKING:
-    from servonaut_connector._api import Api
+F = TypeVar("F", bound=Callable[..., Any])
+V = TypeVar("V", str, bytes)
 
 _LOG_LINES_PER_MINUTE = 60
 _LOG_LINE_MAX = 500
-_ACTIONS = ("start", "stop", "reboot")
-_FAILED = "The connector failed. Its log says where."
 _PLAIN_WORD = re.compile(r"[A-Za-z0-9 _.-]{1,40}")
 _WORDS_LOGGED = 20
+# A longer saved text is a cache, not a secret; searching for all its lines in
+# every answer would cost too much.
+_HIDDEN_TEXT_MAX = 8192
 
 
-class Connector:
+class Connector(Calls):
     """One connector. It reads ``connector.toml`` next to the package's file.
 
     ``connector = Connector(__name__)``
@@ -46,12 +51,14 @@ class Connector:
         self._folder = Path(file).resolve().parent
         self._manifest = _manifest.load(self._folder)
         self._handlers: dict[str, Callable] = {}
-        self._tool_handlers: dict[str, tuple[Callable, dict]] = {}
-        self._listings = Listings(scrubber)
-        self._apis: list["Api"] = []
+        self._tool_handlers: dict[str, tuple[Callable, dict, frozenset[str]]] = {}
+        self._listings = Listings(scrubber, self._faults)
+        self._apis: list[Api] = []
         self._lock = threading.Lock()  # one author call at a time
+        self._testing = False
         self._logged: list[float] = []
         self._unknown_words: set[str] = set()
+        self._reported_fields: set[str] = set()
         self._register_secrets()
 
     # -- settings and files ------------------------------------------------
@@ -101,8 +108,19 @@ class Connector:
             if declared.kind == "secret":
                 scrubber.add(os.environ.get(declared.env, ""))
 
-    def secret(self, value: str) -> str:
-        """Hide a value made at run time: ``token = connector.secret(login())``."""
+    def hide(self, value: V) -> V:
+        """Keep a secret made at run time out of answers and logs.
+
+        ``token = connector.hide(login())``. Takes text or bytes and gives the
+        value back. The settings of kind ``secret`` are hidden without it.
+        """
+        if isinstance(value, str) and value in self._manifest.settings:
+            raise SetupError(
+                "connector.hide() takes a secret value, not the key of a setting. "
+                f"To read that setting call connector.setting({value!r})."
+            )
+        if not isinstance(value, (str, bytes)):
+            raise SetupError("connector.hide() takes text or bytes.")
         scrubber.add(value)
         return value
 
@@ -111,21 +129,25 @@ class Connector:
         """The connector's own folder: ``connector.home / "token"``.
 
         ``<HOME>/.servonaut-connector/<family>``, only for your user, made on
-        first use. A link in its place is refused.
+        first use. A link in its place is refused. The app gives every account
+        a HOME of its own. Other MCP clients don't: there, two accounts of one
+        family share this folder, so don't keep a signed-in session in it
+        under a name that does not tell the accounts apart.
         """
         return private_folder(self._manifest.family)
 
     def save(self, name: str, data: bytes | str) -> Path:
-        """Write a file in ``home`` safely: ``connector.save("token", t)``.
+        """Write a file in ``home`` safely: ``connector.save("token", token)``.
 
         The file is replaced as a whole and only your user can read it (0600).
+        Text is also hidden from answers and logs, as by :meth:`hide`; a text
+        over 8192 characters is not, and bytes are not.
         """
-        if Path(name).name != name or name.startswith(".") or "\\" in name:
-            raise SetupError("connector.save takes a plain file name, without folders.")
-        folder = self.home
-        target = folder / name
-        handle, temporary = tempfile.mkstemp(dir=folder, prefix=".save-")
+        target = self._file(name)
+        handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=".save-")
         try:
+            if isinstance(data, str):
+                self._hide_text(data)
             with os.fdopen(handle, "wb") as stream:
                 stream.write(data.encode("utf-8") if isinstance(data, str) else data)
             _replace(temporary, target)
@@ -133,6 +155,33 @@ class Connector:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(temporary)
         return target
+
+    def load(self, name: str) -> str | None:
+        """The text of a file in ``home``; ``None`` if there is none.
+
+        ``token = connector.load("token")``. The text is hidden from answers
+        and logs, as by :meth:`save`. A file that is not text is ``None`` too.
+        """
+        try:
+            text = self._file(name).read_bytes().decode("utf-8")
+        except FileNotFoundError:
+            return None
+        except UnicodeDecodeError:
+            self.log("connector.load: the file is not text and is not used.")
+            return None
+        self._hide_text(text)
+        return text
+
+    def _file(self, name: str) -> Path:
+        if not name or Path(name).name != name or name.startswith(".") or "\\" in name:
+            raise SetupError("connector.save and load take a plain file name, without folders.")
+        return self.home / name
+
+    def _hide_text(self, text: str) -> None:
+        if len(text) <= _HIDDEN_TEXT_MAX:
+            scrubber.add(text)
+        else:
+            self.log("A long file is not hidden as a whole: hide() the secrets in it.")
 
     def log(self, text: str) -> None:
         """One line to standard error: ``connector.log("token renewed")``."""
@@ -148,40 +197,80 @@ class Connector:
 
     # -- what the author declares ------------------------------------------
 
-    def api(self, base_url: str, **options: Any) -> "Api":
+    def api(
+        self, base_url: str, *, auth: Auth | None = None,
+        paging: Numbered | Following | None = None, timeout: float = 10.0,
+        codes: Mapping[int, str] | None = None, retry_after: str = "Retry-After",
+        retry_after_is: str = "seconds", requests_per_second: float | None = None,
+        max_wait_seconds: float = 3.0, headers: Mapping[str, str] | None = None,
+    ) -> Api:
         """An HTTP client for one provider address.
 
         ``api = connector.api("https://api.example.com/v1", auth=bearer("token"))``
-        """
-        from servonaut_connector._api import Api
 
-        client = Api(self, base_url, **options)
+        ``auth``: ``bearer``, ``header``, ``basic`` or ``signed``.
+        ``paging``: ``by_page``, ``by_offset``, ``by_cursor`` or ``by_link``,
+        used by ``api.items``. ``timeout``: seconds one call may take.
+        ``codes``: the error code for a status, ``{422: "conflict"}``.
+        ``retry_after``: the header that says when the request limit ends, and
+        ``retry_after_is`` what a number in it means: ``"seconds"`` to wait,
+        or ``"timestamp"``, a Unix time (an HTTP date is read in both).
+        ``requests_per_second``: the helper spaces requests out.
+        ``max_wait_seconds``: the longest wait before one retry of a read.
+        ``headers``: sent with every request.
+        """
+        client = Api(
+            self, base_url, auth=auth, paging=paging, timeout=timeout, codes=codes,
+            retry_after=retry_after, retry_after_is=retry_after_is,
+            requests_per_second=requests_per_second,
+            max_wait_seconds=max_wait_seconds, headers=headers,
+        )
         self._apis.append(client)
         return client
 
-    def list_servers(self, function: Callable[[], Iterable[Server]]) -> Callable:
+    def list_servers(self, function: F) -> F:
         """``@connector.list_servers`` returns or yields every server."""
+        _require_plain(function, "list_servers", may_yield=True)
         self._handlers["list"] = function
         return function
 
-    def server_state(self, function: Callable[[str], str]) -> Callable:
-        """``@connector.server_state`` reads one server's state by its id."""
+    def server_state(self, function: F) -> F:
+        """``@connector.server_state`` gives one server's state for its id.
+
+        It returns one of the states of ``Server``; translate the provider's
+        word with :meth:`states`.
+        """
+        _require_plain(function, "server_state")
         self._handlers["state"] = function
         return function
 
-    def power(self, function: Callable[[str, str], None]) -> Callable:
-        """``@connector.power`` does ``start``, ``stop`` or ``reboot`` for an id."""
+    def power(self, function: F) -> F:
+        """``@connector.power`` does ``start``, ``stop`` or ``reboot`` for an id.
+
+        It returns nothing. When the provider refuses, raise ``ProviderError``.
+        """
+        _require_plain(function, "power")
         self._handlers["power"] = function
         return function
 
-    def tool(self, name: str) -> Callable:
-        """``@connector.tool("resize")``: an extra tool named in connector.toml."""
-        def register(function: Callable) -> Callable:
+    def tool(self, name: str, *, free_text: Iterable[str] = ()) -> Callable[[F], F]:
+        """``@connector.tool("resize")``: an extra tool named in connector.toml.
+
+        An agent chooses the arguments. Text with ``/ ? # \\ %`` or a control
+        character, ``.`` and ``..`` are refused, so that a value put into a
+        path can't reach another address. ``free_text=("note",)`` accepts any
+        text for those arguments: quote such a value before it goes into a
+        path, with ``urllib.parse.quote(value, safe="")``.
+        """
+        def register(function: F) -> F:
             if name not in self._manifest.tools:
                 raise SetupError(
                     f"Tool {name!r} is not in connector.toml. Add it under [[tools]].",
                 )
-            self._tool_handlers[name] = (function, _tools.input_schema(name, function))
+            _require_plain(function, f"tool({name!r})")
+            schema = _tools.input_schema(name, function)
+            opened = _tools.check_free_text(name, schema, free_text)
+            self._tool_handlers[name] = (function, schema, opened)
             return function
 
         return register
@@ -190,20 +279,22 @@ class Connector:
         """One part of the listing: ``with connector.scope(region):``."""
         return self._listings.scope(name)
 
-    def states(self, words: Mapping[str, str]) -> Callable[[Any], str]:
-        """A translation of the provider's status words.
+    def states(self, words: Mapping[Any, str]) -> Callable[[Any], str]:
+        """A translation of the provider's status words, numbers or flags.
 
         ``state = connector.states({"active": "running"}); state("active")``
         """
         table = dict(words)
-        wrong = sorted(value for value in table.values() if value not in STATES)
-        if wrong:
+        if not all(value in STATES for value in table.values()):
             raise SetupError(
                 f"connector.states: use only {', '.join(STATES)} on the right side.",
             )
 
         def translate(word: Any) -> str:
-            found = table.get(word) if isinstance(word, str) else None
+            try:
+                found = table.get(word)
+            except TypeError:  # not hashable: a list or a table
+                found = None
             if found is None:
                 self._log_unknown(word)
             return found or "unknown"
@@ -216,9 +307,9 @@ class Connector:
         It is the provider's text, so only a plain, short word without a secret
         is written; it never goes into an answer.
         """
-        plain = isinstance(word, str) and _PLAIN_WORD.fullmatch(word) is not None
-        if plain and scrubber.clean(word) == word:
-            said = f"the status word '{word}'"
+        text = str(word) if isinstance(word, (str, int)) else ""
+        if _PLAIN_WORD.fullmatch(text) and scrubber.clean(text) == text:
+            said = f"the status word '{text}'"
         else:
             said = "an unknown status that is not a plain word"
         if said in self._unknown_words or len(self._unknown_words) >= _WORDS_LOGGED:
@@ -227,22 +318,34 @@ class Connector:
         self.log(f"connector.states does not list {said}. It is shown as unknown.")
 
     def run(self) -> None:
-        """Serve MCP on standard input and output. ``__main__.py`` calls it."""
+        """Serve MCP on standard input and output. ``__main__.py`` calls it.
+
+        Start the connector with ``python -m <package>``: only then is what
+        the package prints while it is imported kept off the protocol.
+        """
         streams = _stdio.protect()
-        self._check_handlers()
+        try:
+            self._check_handlers()
+        except SetupError as error:
+            _stdio.leave(error)
+            raise
+        self._log_unused()
         from servonaut_connector import _mcp
 
         _mcp.serve(self, streams)
 
-    def _check_handlers(self) -> None:
+    def _declared(self) -> dict[str, bool]:
+        """Which functions the manifest's capabilities ask for."""
         capabilities = self._manifest.capabilities
-        needed = {
+        return {
             "list": "list" in capabilities,
             "state": "state" in capabilities,
             "power": any(item.startswith("power.") for item in capabilities),
         }
+
+    def _check_handlers(self) -> None:
         decorators = {"list": "list_servers", "state": "server_state", "power": "power"}
-        for name, is_needed in needed.items():
+        for name, is_needed in self._declared().items():
             if is_needed and name not in self._handlers:
                 raise SetupError(
                     f"connector.toml declares a capability but no function has "
@@ -251,97 +354,14 @@ class Connector:
         for name in set(self._manifest.tools) - set(self._tool_handlers):
             raise SetupError(f'Tool {name!r} has no function. Add @connector.tool("{name}").')
 
-    # -- calls, for the protocol and the test module -----------------------
-
-    def _describe(self) -> dict:
-        return {
-            "contract": _manifest.CONTRACT, "family": self._manifest.family,
-            "version": self._manifest.version,
-            "capabilities": list(self._manifest.capabilities),
-        }
-
-    def _tool_list(self) -> dict[str, tuple[str, dict, str | None]]:
-        """Each tool's description, input schema and effect."""
-        nothing = {"type": "object", "properties": {}}
-        cursor = {"type": "object", "properties": {"cursor": {"type": "string"}}}
-        one = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
-        act = {
-            "type": "object", "required": ["id", "action"],
-            "properties": {"id": {"type": "string"}, "action": {"enum": list(_ACTIONS)}},
-        }
-        found: dict[str, tuple[str, dict, str | None]] = {
-            "servonaut_describe": ("What this connector is and can do.", nothing, "read"),
-            "servonaut_list_servers": ("List the servers, a page at a time.", cursor, "read"),
-        }
-        capabilities = self._manifest.capabilities
-        if "state" in capabilities:
-            found["servonaut_server_state"] = ("Read one server's state.", one, "read")
-        if any(item.startswith("power.") for item in capabilities):
-            found["servonaut_power"] = ("Start, stop or reboot one server.", act, "write")
-        for name, (function, schema) in self._tool_handlers.items():
-            text = (function.__doc__ or name).strip().split("\n")[0]
-            found[name] = (scrubber.line(text, 500), schema, self._manifest.tools[name])
-        return found
-
-    def _call(
-        self, name: str, arguments: dict, gone: threading.Event | None = None,
-    ) -> tuple[dict, bool]:
-        """One tool call: the data to send and whether it failed. Never raises.
-
-        ``gone`` is set when the caller no longer waits for the answer.
-        """
-        try:
-            return self._answer(name, arguments, gone), False
-        except ProviderError as error:
-            return _failure(error), True
-        except BaseException as error:  # noqa: B036 - nothing may reach the protocol
-            self.log(f"{_stdio.describe_error(error, str(self._folder))} (in {name[:40]!r})")
-            return {"error": {"code": "internal", "message": _FAILED}}, True
-
-    def _answer(self, name: str, arguments: dict, gone: threading.Event | None) -> dict:
-        if name not in self._tool_list():
-            raise ProviderError("unsupported", "This connector has no such tool.")
-        if name == "servonaut_describe":
-            return self._describe()
-        with self._lock:
-            # A call that was given up while it waited must not act later.
-            if gone is not None and gone.is_set():
-                raise ProviderError("provider_unavailable", "The call was cancelled.")
-            self._register_secrets()
-            if name == "servonaut_list_servers":
-                return self._list(arguments.get("cursor"))
-            if name == "servonaut_server_state":
-                return self._state(_server_id(arguments))
-            if name == "servonaut_power":
-                return self._power(_server_id(arguments), arguments.get("action"))
-            return self._extra(name, arguments)
-
-    def _list(self, cursor: Any) -> dict:
-        if cursor is not None and not isinstance(cursor, str):
-            raise ProviderError("conflict", "This listing is no longer open. List again.")
-        return self._listings.page(cursor, self._handlers["list"])
-
-    def _state(self, server_id: str) -> dict:
-        state = self._handlers["state"](server_id)
-        return {"state": state if state in STATES else "unknown"}
-
-    def _power(self, server_id: str, action: Any) -> dict:
-        if action not in _ACTIONS or f"power.{action}" not in self._manifest.capabilities:
-            raise ProviderError("unsupported", "This connector can't do that.")
-        self._handlers["power"](server_id, action)
-        return {"accepted": True}
-
-    def _extra(self, name: str, arguments: dict) -> dict:
-        function, schema = self._tool_handlers[name]
-        _tools.check_arguments(schema, arguments)
-        result = function(**arguments)
-        if result is None:
-            result = {"ok": True}
-        elif not isinstance(result, dict):
-            result = {"result": result}
-        data = scrubber.data(result)
-        json.dumps(data, allow_nan=False)
-        return data
+    def _log_unused(self) -> None:
+        decorators = {"state": "server_state", "power": "power"}
+        for name, is_needed in self._declared().items():
+            if not is_needed and name in self._handlers:
+                self.log(
+                    f"connector.toml declares no capability for @connector."
+                    f"{decorators[name]}, so the function is not used.",
+                )
 
     def _busy(self) -> bool:
         return self._lock.locked()
@@ -351,30 +371,25 @@ class Connector:
         self._listings.clear()
         self._logged.clear()
         self._unknown_words.clear()
+        self._reported_fields.clear()
         for client in self._apis:
             client._reset()
 
 
-def _server_id(arguments: dict) -> str:
-    """The id of a call. One that could change a request's path is refused."""
-    value = arguments.get("id")
-    unsafe = (
-        not isinstance(value, str)
-        or not 0 < len(value) <= 512
-        or re.search(r"[\x00-\x20\x7f?#\\]|%2[eEfF]", value) is not None
-        or any(part in (".", "..") for part in value.split("/"))
-    )
-    if unsafe:
-        raise ProviderError("not_found", "There is no such server.")
-    return value
+def _require_plain(function: Callable, decorator: str, may_yield: bool = False) -> None:
+    """Refuse a function that only returns something to run later.
 
-
-def _failure(error: ProviderError) -> dict:
-    found: dict = {"code": error.code, "message": scrubber.line(str(error.message), 500)}
-    if error.retry_after_seconds is not None:
-        # Rounded up, so that nobody asks too early.
-        found["retry_after_seconds"] = math.ceil(error.retry_after_seconds * 10) / 10
-    return {"error": found}
+    The helper calls a handler in a thread of its own and awaits nothing: an
+    ``async def`` would never run, and be taken for done.
+    """
+    targets = (function, getattr(function, "__call__", None))
+    if any(inspect.iscoroutinefunction(t) or inspect.isasyncgenfunction(t) for t in targets):
+        raise SetupError(
+            f"@connector.{decorator}: write a plain 'def', not 'async def'. "
+            "The helper runs it in a thread.",
+        )
+    if not may_yield and any(inspect.isgeneratorfunction(t) for t in targets):
+        raise SetupError(f"@connector.{decorator}: the function can't use 'yield'.")
 
 
 def _replace(source: str, target: Path) -> None:

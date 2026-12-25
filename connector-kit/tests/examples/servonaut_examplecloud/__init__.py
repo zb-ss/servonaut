@@ -5,7 +5,7 @@ connector = Connector(__name__)
 api = connector.api(
     "https://api.examplecloud.test/v1",
     auth=bearer("token"),
-    paging=by_page(page="page", size="per_page", per_page=100),
+    paging=by_page(page_param="page", size_param="per_page", per_page=100),
 )
 state = connector.states({"active": "running", "off": "stopped", "new": "pending", "stopping": "shutting-down"})
 ACTIONS = {"start": "power_on", "stop": "shutdown", "reboot": "reboot"}

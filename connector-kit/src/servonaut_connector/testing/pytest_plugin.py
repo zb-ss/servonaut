@@ -14,6 +14,9 @@ In ``tests/conftest.py``::
         return connector
 
 and in a test: ``assert kit.list_servers()["complete"]``.
+
+In these tests a mistake of the connector is raised, with its text: an
+exception in your code, and a server value the app would not take.
 """
 
 from __future__ import annotations
@@ -30,9 +33,15 @@ _PAGES_MAX = 1000
 
 
 class Kit:
-    """The connector and its stand-in; calls answer as the app would see them."""
+    """The connector and its stand-in.
 
-    def __init__(self, connector: Any, fake: Running) -> None:
+    With ``show_errors`` (the default) a mistake of the connector is raised.
+    With ``show_errors=False`` calls answer exactly as the app would see them.
+    """
+
+    def __init__(self, connector: Any, fake: Running, show_errors: bool = True) -> None:
+        connector._check_handlers()
+        connector._testing = show_errors
         self.connector = connector
         self.fake = fake
 
@@ -87,6 +96,9 @@ def kit_fake(kit_provider: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Run
 
 
 @pytest.fixture
-def kit(kit_fake: Running, kit_connector: Any) -> Kit:
+def kit(kit_fake: Running, kit_connector: Any) -> Iterator[Kit]:
     kit_connector._reset()
-    return Kit(kit_connector, kit_fake)
+    try:
+        yield Kit(kit_connector, kit_fake)
+    finally:
+        kit_connector._testing = False

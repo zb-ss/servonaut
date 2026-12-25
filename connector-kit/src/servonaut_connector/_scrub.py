@@ -19,7 +19,7 @@ REDACTED = "***"
 _MIN_SECRET = 4
 _MIN_DERIVED = 8
 # Values made per request (signatures) are kept only for a while.
-_PASSING_KEPT = 16
+_PASSING_KEPT = 32
 _DEPTH_MAX = 20
 _PERCENT = re.compile(r"%[0-9A-F]{2}")
 _BREAKS = re.compile("[\t\n\r\u2028\u2029]+")
@@ -54,6 +54,12 @@ def _forms(value: str) -> set[str]:
     for item in (value, *list(derived)):
         derived.update(_url_forms(item))
     return {value} | {item for item in derived if len(item) >= _MIN_DERIVED}
+
+
+def _binary_forms(data: bytes) -> set[str]:
+    """The ways bytes that are not text can be written as text."""
+    found = _base64_forms(data) | {data.hex(), data.hex().upper()}
+    return {item for item in found if len(item) >= _MIN_DERIVED}
 
 
 def _parts(value: str) -> set[str]:
@@ -101,8 +107,10 @@ class Scrubber:
         self._passing: deque[set[str]] = deque(maxlen=_PASSING_KEPT)
         self._ordered: tuple[str, ...] | None = None
 
-    def add(self, value: str) -> None:
+    def add(self, value: str | bytes) -> None:
         """Remove ``value`` from now on."""
+        if isinstance(value, (bytes, bytearray)):
+            value = self._add_bytes(bytes(value))
         if not isinstance(value, str) or value in self._values:
             return
         with self._lock:
@@ -110,6 +118,16 @@ class Scrubber:
             for part in _parts(value):
                 self._fixed |= _forms(part)
             self._ordered = None
+
+    def _add_bytes(self, data: bytes) -> str | None:
+        """Bytes that are text are hidden as text; gives that text."""
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            with self._lock:
+                self._fixed |= _binary_forms(data)
+                self._ordered = None
+            return None
 
     def add_passing(self, value: str) -> None:
         """Like :meth:`add`, for a value that only one request has."""

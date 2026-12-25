@@ -1,10 +1,13 @@
 import base64
+import json
 import os
+import tomllib
 from pathlib import Path
 
 import pytest
+from conftest import MANIFEST
 
-from servonaut_connector import ProviderError, Server, bearer
+from servonaut_connector import ProviderError, Server, _manifest, bearer
 from servonaut_connector._errors import SetupError
 
 
@@ -46,7 +49,7 @@ def test_an_undeclared_setting_is_an_error_at_once(make_connector):
     connector = make_connector()
     with pytest.raises(SetupError, match="not a setting in connector.toml"):
         connector.setting("tokn")
-    with pytest.raises(SetupError, match="'tokn' is not a setting"):
+    with pytest.raises(SetupError, match="not its value"):
         connector.api("https://api.acme.test", auth=bearer("tokn"))
 
 
@@ -54,14 +57,14 @@ def test_an_undeclared_setting_is_an_error_at_once(make_connector):
     ("contract = 1", "contract = 2", "speaks contract 1"),
     ('version = "1.2.3"', 'version = "1.2"', "'version'"),
     ('family = "acme"', 'family = "other"', "after the '/'"),
-    ('env = "ACME_DEBUG"', 'env = "PATH"', "sets PATH itself"),
-    ('env = "ACME_DEBUG"', 'env = "SERVONAUT_X"', "sets SERVONAUT_X itself"),
+    ('env = "ACME_DEBUG"', 'env = "PATH"', "own variable name"),
+    ('env = "ACME_DEBUG"', 'env = "SERVONAUT_X"', "own variable name"),
     ('kind = "bool"', 'kind = "int"', "kind"),
-    ('hosts = ["api.acme.test"]', 'hosts = ["{token}"]', "kind url"),
+    ('hosts = ["api.acme.test"]', 'hosts = ["{token}"]', "url setting"),
+    ('hosts = ["api.acme.test"]', 'hosts = ["127.0.0.1"]', "no IP address"),
+    ('id = "community/acme"', 'id = "acme"', "community/acme"),
 ])
 def test_a_manifest_mistake_names_the_field_and_the_file(make_connector, old, new, message):
-    from conftest import MANIFEST
-
     text = MANIFEST.format(capabilities='["list"]', hosts='["api.acme.test"]', extra="")
     with pytest.raises(SetupError, match=message) as caught:
         make_connector(manifest=text.replace(old, new))
@@ -69,8 +72,6 @@ def test_a_manifest_mistake_names_the_field_and_the_file(make_connector, old, ne
 
 
 def test_a_missing_manifest_says_where_to_put_it(tmp_path):
-    from servonaut_connector import _manifest
-
     with pytest.raises(SetupError, match="next to the package's __init__.py"):
         _manifest.load(tmp_path)
 
@@ -113,7 +114,15 @@ def test_states_translate_and_each_unknown_word_is_logged_once(make_connector, c
     assert logged.count("'odd-word'") == 1 and logged.count("'New State_2.0'") == 1
 
 
-@pytest.mark.parametrize("word", ["x" * 41, "a<script>", "one\ntwo", "it's", "", None, 7, {}])
+def test_states_of_numbers_and_flags(make_connector, capsys):
+    state = make_connector().states({1: "running", 0: "stopped"})
+    assert [state(1), state(0), state(7)] == ["running", "stopped", "unknown"]
+    assert "'7'" in capsys.readouterr().err
+    flags = make_connector().states({True: "running", False: "stopped"})
+    assert [flags(True), flags(False), flags([1])] == ["running", "stopped", "unknown"]
+
+
+@pytest.mark.parametrize("word", ["x" * 41, "a<script>", "one\ntwo", "it's", "", None, 1.5, {}])
 def test_a_status_that_is_not_a_plain_word_is_not_written(make_connector, capsys, word):
     state = make_connector().states({"active": "running"})
     assert state(word) == "unknown" and state("b!") == "unknown"
@@ -190,3 +199,35 @@ def test_a_link_in_place_of_the_private_folder_is_refused(
         make_connector().save("token", "t")
     assert not list(elsewhere.rglob("token"))
 
+
+VECTORS = json.loads((Path(__file__).parent / "data" / "manifest-vectors.json").read_bytes())
+
+
+@pytest.mark.parametrize("case", VECTORS["cases"], ids=lambda case: case["name"])
+def test_the_cases_of_the_format(tmp_path, case):
+    data = base64.b64decode(case["toml"])
+    (tmp_path / "connector.toml").write_bytes(data)
+    expected = case["expect"]
+    # The one difference: the format allows any contract, the helper speaks one.
+    if expected["result"] == "valid" and tomllib.loads(data.decode())["contract"] != 1:
+        expected = {"result": "refused", "field": "contract"}
+    if expected["result"] == "valid":
+        assert _manifest.load(tmp_path)
+        return
+    with pytest.raises(SetupError) as caught:
+        _manifest.load(tmp_path)
+    if "field" in expected:
+        assert f"'{expected['field']}' is missing or not right" in str(caught.value)
+
+
+@pytest.mark.parametrize("old, new, example", [
+    ('version = "1.2.3"', 'version = "1.2"', '"1.0.0"'),
+    ('family = "acme"\n', 'family = "other"\n', "after the '/'"),
+    ('hosts = ["api.acme.test"]', 'hosts = []', '["api.acme.com"]'),
+    ('env = "ACME_TOKEN"', 'env = "acme"', '"ACME_TOKEN"'),
+])
+def test_a_manifest_message_shows_an_example(make_connector, old, new, example):
+    text = MANIFEST.format(capabilities='["list"]', hosts='["api.acme.test"]', extra="")
+    with pytest.raises(SetupError) as caught:
+        make_connector(manifest=text.replace(old, new))
+    assert example in str(caught.value) and "matches" not in str(caught.value)

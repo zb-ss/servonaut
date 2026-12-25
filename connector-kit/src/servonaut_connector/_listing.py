@@ -7,16 +7,20 @@ from __future__ import annotations
 
 import contextlib
 import json
+import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 
 from servonaut_connector._errors import ACCOUNT_CODES, ProviderError, SetupError
-from servonaut_connector._records import Server
+from servonaut_connector._records import Fault, Server
 from servonaut_connector._scrub import Scrubber
 
 PAGE_SERVERS = 500
 # The answer goes out twice (as data and as text) and may be 8 MiB at most.
 PAGE_BYTES = 2_500_000
+# The app limits how long a call may take: after this long, one answer holds
+# what there is and the rest follows with the next cursor.
+FILL_SECONDS = 5.0
 _OPEN_LISTINGS = 4
 _PROBLEMS_KEPT = 100
 _BROKEN = "A page of the provider's list could not be read."
@@ -32,11 +36,18 @@ class _Listing:
         self.sent = 0
         self.parts_listed = 0
         self.first_failure: ProviderError | None = None
+        self.left_out: dict[str, int] = {}  # what is wrong with the id: how many
 
     def report(self, scope: str, code: str, message: str) -> None:
         if self.reported < _PROBLEMS_KEPT:
             self.reported += 1
             self.problems.append({"scope": scope, "code": code, "message": message})
+
+    def report_left_out(self) -> None:
+        for problem, number in self.left_out.items():
+            what = "server is not listed: its" if number == 1 else "servers are not listed: their"
+            self.report("", "internal", f"{number} {what} id {problem}.")
+        self.left_out = {}
 
     def close(self) -> None:
         close = getattr(self.source, "close", None)
@@ -45,10 +56,16 @@ class _Listing:
 
 
 class Listings:
-    """The listings that are open, at most four."""
+    """The listings that are open, at most four.
 
-    def __init__(self, secrets: Scrubber) -> None:
+    ``on_faults`` is told about each server with values that don't fit.
+    """
+
+    def __init__(
+        self, secrets: Scrubber, on_faults: Callable[[Server, list[Fault]], None],
+    ) -> None:
         self._secrets = secrets
+        self._on_faults = on_faults
         self._open: dict[str, _Listing] = {}
         self._current: _Listing | None = None
 
@@ -92,6 +109,7 @@ class Listings:
         finally:
             self._current = None
         if not more:
+            listing.report_left_out()
             self._check_end(listing)
         answer: dict = {"servers": servers, "complete": listing.complete}
         answer["problems"], listing.problems = listing.problems, []
@@ -118,11 +136,19 @@ class Listings:
         """Records up to one page, and whether there may be more."""
         page: list[dict] = []
         size = 0
+        taken = 0
+        deadline = time.monotonic() + FILL_SECONDS
         while len(page) < PAGE_SERVERS:
+            # Only between two servers, so that none is lost or read twice.
+            if taken and time.monotonic() >= deadline:
+                break
             record = listing.held or self._next(listing)
             listing.held = None
             if record is None:
                 return page, False
+            taken += 1
+            if not record:  # the server was left out
+                continue
             size += len(json.dumps(record, ensure_ascii=False).encode("utf-8"))
             if page and size > PAGE_BYTES:
                 listing.held = record
@@ -132,13 +158,21 @@ class Listings:
         return page, True
 
     def _next(self, listing: _Listing) -> dict | None:
+        """The next record, ``{}`` for a server left out, ``None`` at the end."""
         assert listing.source is not None
         server = next(listing.source, None)
         if server is None:
             return None
         if not isinstance(server, Server):
             raise SetupError("list_servers must give Server objects, one for each server.")
-        return server.record(self._secrets)
+        record, faults = server._record(self._secrets)
+        if faults:
+            self._on_faults(server, faults)
+        if record is None:
+            listing.complete = False
+            listing.left_out[faults[0].problem] = listing.left_out.get(faults[0].problem, 0) + 1
+            return {}
+        return record
 
     def _check_end(self, listing: _Listing) -> None:
         """A listing of which no part worked is a failure, not an empty list."""

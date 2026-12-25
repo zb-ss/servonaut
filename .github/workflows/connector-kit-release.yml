@@ -2,7 +2,8 @@ name: Connector kit release
 
 # Publishes the servonaut-connector package (connector-kit/). Started by hand:
 # a dry run, the default, builds and checks only. To publish, start it on the
-# tag connector-kit-v<version> with dry_run off.
+# tag connector-kit-v<version> with dry_run off. The tag must be on a commit of
+# master.
 
 on:
   workflow_dispatch:
@@ -27,6 +28,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The whole history: the tag's commit is looked for on master.
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -42,13 +45,19 @@ jobs:
             echo "::error::Publishing version ${version} needs the tag connector-kit-v${version}."
             exit 1
           fi
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/master; then
+            echo "::error::The tag's commit is not on master. Merge it first and tag that commit."
+            exit 1
+          fi
 
       # Built before the test dependencies are installed.
       - name: Build the package
         run: |
           set -euo pipefail
-          python -m pip install build
-          python -m build connector-kit --outdir dist
+          # The build tools and their hashes are locked for the app's own wheel.
+          python -m pip install --disable-pip-version-check --no-input --only-binary=:all: --require-hashes \
+            -r packaging/standalone_cli/requirements/wheel-build-tools.txt
+          python -m build --no-isolation connector-kit --outdir dist
 
       - name: Require that the wheel holds the package and nothing else
         run: |

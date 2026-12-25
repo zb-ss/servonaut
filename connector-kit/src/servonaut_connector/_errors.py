@@ -16,10 +16,14 @@ class ProviderError(Exception):
     """A provider call that failed, in words for people.
 
     ``raise ProviderError("not_found", "There is no such server.")``
+
+    ``status`` is the HTTP status when the helper's client raised the error,
+    so that a connector can tell one refusal from another; else ``None``.
     """
 
     def __init__(
         self, code: str, message: str, retry_after_seconds: float | None = None,
+        *, status: int | None = None,
     ) -> None:
         if code not in CODES:
             raise SetupError(f"ProviderError: the code must be one of {', '.join(CODES)}.")
@@ -27,6 +31,7 @@ class ProviderError(Exception):
         self.code = code
         self.message = message
         self.retry_after_seconds = _seconds(retry_after_seconds)
+        self.status = status
 
 
 def _seconds(value: float | None) -> float | None:
