@@ -363,6 +363,47 @@ def test_a_check_that_runs_the_second_time(tmp_path, work):
     assert run.checks == 2 and not fetch.asked
 
 
+def test_a_python_folder_that_is_a_link_is_not_used(tmp_path, work):
+    elsewhere = tmp_path / "elsewhere"
+    interpreter = _interpreter(elsewhere)
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text(_VERSION)
+    pythons = tmp_path / "root" / "python"
+    pythons.mkdir(parents=True)
+    try:
+        (pythons / f"cpython-{_VERSION}-linked").symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system does not let the test make a link")
+
+    path, fetch = _python(tmp_path, work, _Uv())
+
+    assert fetch.asked and path.parent != interpreter.parent
+    assert interpreter.read_text() == _VERSION
+
+
+def test_a_rename_that_fails_moves_the_others_back(tmp_path, work, monkeypatch):
+    pythons = tmp_path / "root" / "python"
+    for name in (f"cpython-{_VERSION}-one", f"cpython-{_VERSION}-two"):
+        interpreter = _interpreter(pythons / name)
+        interpreter.parent.mkdir(parents=True)
+        interpreter.write_text("3.11.0")
+    real = os.rename
+
+    def _second_fails(source, target):
+        if str(source).endswith("-two"):
+            raise PermissionError("in use")
+        real(source, target)
+
+    monkeypatch.setattr(os, "rename", _second_fails)
+
+    with pytest.raises(PermissionError):
+        _python(tmp_path, work, _Uv())
+
+    assert sorted(p.name for p in pythons.iterdir()) == [
+        f"cpython-{_VERSION}-one", f"cpython-{_VERSION}-two",
+    ]
+
+
 def test_a_folder_that_does_not_work_is_replaced(tmp_path, work):
     broken = _broken(tmp_path)
 

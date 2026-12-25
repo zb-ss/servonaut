@@ -91,7 +91,7 @@ def _edit(store, **changes) -> None:
 
 def test_reading_an_empty_store_makes_nothing(store):
     assert store.usable(_NOW).error == NO_LIST
-    assert store.browse(_NOW) is None and store.blocks() == ()
+    assert store.browse(_NOW) is None and _unknown(store) == NO_LIST
     assert store.index_bytes() is None and store.attempts().last_attempt_at == ""
     assert not store._root.exists()
 
@@ -256,6 +256,50 @@ def test_a_folder_that_is_a_link_is_not_used(store, tmp_path):
         pass
 
 
+def _unknown(store) -> str:
+    with pytest.raises(BlocksUnknown) as caught:
+        store.blocks()
+    return caught.value.code
+
+
+@pytest.mark.parametrize("lose", ["no index yet", "the state file"])
+def test_without_an_accepted_index_nothing_is_known(store, lose):
+    with store.writing(1) as writer:
+        writer.accept_keys(_keys(), _NOW)
+    if lose == "the state file":
+        with store.writing(1) as writer:
+            writer.accept_index(_index(1), _NOW)
+        (store._folder / "state.json").unlink()
+
+    assert _unknown(store) == NO_LIST
+
+
+@pytest.mark.parametrize("name", ["keys file", "index_file"])
+def test_a_name_in_the_state_can_not_leave_the_folder(store, name):
+    _fill(store)
+    if name == "index_file":
+        _edit(store, index_file="../../secret")
+    else:
+        _edit(store, keys={**_document(store)["keys"], "file": "../../secret"})
+
+    assert store.usable(_NOW).error == STATE_DAMAGED
+
+
+def test_a_file_replaced_between_the_two_reads_is_read_again(store, monkeypatch):
+    _fill(store)
+    real, lost = store._read, []
+
+    def _once(name, max_bytes):
+        if name and name.startswith("index-") and not lost:
+            lost.append(name)
+            return None
+        return real(name, max_bytes)
+
+    monkeypatch.setattr(store, "_read", _once)
+
+    assert store.usable(_NOW).view.sequence == 1 and lost
+
+
 def _ids(store) -> list:
     return [block.id for block in store.blocks()]
 
@@ -334,8 +378,7 @@ def test_after_damage_nothing_is_known_until_an_index_is_accepted(store):
     with store.writing(1) as writer:
         writer.accept_keys(_keys(), _NOW)
         writer.note_attempt(_NOW, "unreachable")
-    with pytest.raises(BlocksUnknown):
-        store.blocks()
+    assert _unknown(store) == NO_LIST
     with store.writing(1) as writer:
         writer.accept_index(_index(2), _NOW)
 
@@ -419,3 +462,16 @@ def test_shared_recheck_case(tmp_path, monkeypatch, case):
         answer = reader.recheck(stored.view, InstalledVersion(**case["input"]["installed"]))
         got = {"listed": answer.listed, "blocked": answer.blocked}
     assert got == case["expect"]
+
+
+def test_a_store_folder_that_is_a_link_is_not_read(store):
+    _fill(store, 1, blocked=[_BLOCK])
+    moved = store._folder.with_name("moved")
+    store._folder.rename(moved)
+    try:
+        store._folder.symlink_to(moved, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system does not let the test make a link")
+
+    assert _unknown(store) == STATE_UNREADABLE
+    assert store.index_bytes() is None

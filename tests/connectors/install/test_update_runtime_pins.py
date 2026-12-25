@@ -132,3 +132,14 @@ def test_a_file_that_is_not_the_releases_is_not_pinned(releases, capsys):
 
     assert script.main(arguments) == 1
     assert "not the file" in capsys.readouterr().err and not out.exists()
+
+
+def test_the_whole_run_has_a_time_limit(releases, tmp_path, capsys):
+    site, arguments, out = releases
+    _publish_both(site)
+    voice = tmp_path / "voice.json"
+    limits = {**_VOICE["build_download"], "timeout_seconds": 0}
+    voice.write_text(json.dumps({**_VOICE, "build_download": limits}))
+
+    assert script.main([*arguments, "--voice-pins", str(voice)]) == 1
+    assert "time for the whole run" in capsys.readouterr().err and not out.exists()

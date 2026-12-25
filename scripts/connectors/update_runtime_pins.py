@@ -10,6 +10,8 @@ the release's own digest and hashes the ``uv`` binary inside. The ``uv`` and
 Python versions are those of the voice pins, so that the binary a desktop build
 bundles is the pinned one.
 
+The whole run has ``build_download.timeout_seconds`` of the voice pins.
+
 ``--python-build`` must be the build that this ``uv`` version has in its own
 list for this Python: ``uv`` asks a mirror only for that one, so pins of any
 other build can't be installed.
@@ -25,6 +27,7 @@ import hashlib
 import json
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -124,12 +127,26 @@ class _Source:
         self._api = api_base.rstrip("/")
         self._downloads = download_base.rstrip("/")
         self._limits = limits
+        self._deadline = time.monotonic() + limits["timeout_seconds"]
+
+    def _chunks(self, url: str):
+        """The answer to *url* as it arrives, within the run's time."""
+        timeout = self._limits["socket_timeout_seconds"]
+        with urllib.request.urlopen(url, timeout=timeout) as answer:
+            while chunk := answer.read1(1024 * 1024):
+                if time.monotonic() > self._deadline:
+                    raise PinError("The time for the whole run is up.")
+                yield chunk
 
     def release(self, repository: str, tag: str, min_age_days: int) -> Dict[str, str]:
         """Asset name to SHA-256 of a release older than the cooldown."""
         url = f"{self._api}/repos/{repository}/releases/tags/{tag}"
-        with urllib.request.urlopen(url, timeout=self._limits["socket_timeout_seconds"]) as answer:
-            data = json.loads(answer.read(_METADATA_MAX_BYTES))
+        body = bytearray()
+        for chunk in self._chunks(url):
+            body += chunk
+            if len(body) > _METADATA_MAX_BYTES:
+                raise PinError(f"The description of {repository} {tag} is too large.")
+        data = json.loads(bytes(body))
         published = datetime.fromisoformat(data["published_at"].replace("Z", "+00:00"))
         if datetime.now(timezone.utc) - published < timedelta(days=min_age_days):
             raise PinError(f"{repository} {tag} is younger than {min_age_days} days.")
@@ -142,14 +159,13 @@ class _Source:
     def fetch(self, repository: str, tag: str, name: str, sha256: str, to: Path) -> None:
         url = f"{self._downloads}/{repository}/releases/download/{tag}/{urllib.parse.quote(name)}"
         digest, total = hashlib.sha256(), 0
-        with urllib.request.urlopen(url, timeout=self._limits["socket_timeout_seconds"]) as answer:
-            with to.open("xb") as stream:
-                while chunk := answer.read(1024 * 1024):
-                    total += len(chunk)
-                    if total > self._limits["max_archive_bytes"]:
-                        raise PinError(f"{name} is too large.")
-                    digest.update(chunk)
-                    stream.write(chunk)
+        with to.open("xb") as stream:
+            for chunk in self._chunks(url):
+                total += len(chunk)
+                if total > self._limits["max_archive_bytes"]:
+                    raise PinError(f"{name} is too large.")
+                digest.update(chunk)
+                stream.write(chunk)
         if digest.hexdigest() != sha256:
             raise PinError(f"{name} is not the file the release describes.")
 

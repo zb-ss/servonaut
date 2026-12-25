@@ -275,17 +275,25 @@ def ensure_python(
 
 def _set_aside(pythons: Path, version: str) -> list:
     """Move the folders of *version* out of ``uv``'s way, and say which."""
-    moved = []
-    for folder in _installed_folders(pythons, version):
-        aside = pythons / f"{_ASIDE}{secrets.token_hex(4)}-{folder.name}"
-        os.rename(folder, aside)
-        moved.append((aside, folder))
+    moved: list = []
+    try:
+        for folder in _installed_folders(pythons, version):
+            aside = pythons / f"{_ASIDE}{secrets.token_hex(4)}-{folder.name}"
+            os.rename(folder, aside)
+            moved.append((aside, folder))
+    except BaseException:
+        _move_back(moved)
+        raise
     return moved
 
 
 def _put_back(pythons: Path, version: str, moved: list) -> None:
     for partial in _installed_folders(pythons, version):
         shutil.rmtree(partial, ignore_errors=True)
+    _move_back(moved)
+
+
+def _move_back(moved: list) -> None:
     for aside, folder in moved:
         with contextlib.suppress(OSError):
             os.rename(aside, folder)

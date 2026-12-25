@@ -35,12 +35,13 @@ _LOCAL_HEADER = struct.Struct("<4s5H3L2H")
 _END_RECORD = struct.Struct("<4s4H2LH")
 _LOCAL_SIGNATURE, _END_SIGNATURE = b"PK\x03\x04", b"PK\x05\x06"
 _CENTRAL_HEADER = struct.Struct("<4s6H3L5H2L")
-_CENTRAL_SIGNATURE = b"PK\x01\x02"
 _ZIP64_EXTRA = 0x0001
-_ALL_ONES_32, _ALL_ONES_16 = 0xFFFFFFFF, 0xFFFF
+_ZIP64_LOCATOR_BYTES, _ZIP64_LOCATOR = 20, b"PK\x06\x07"
+_ALL_ONES_16 = 0xFFFF
 _WINDOWS_DEVICES = frozenset(
-    ("con", "prn", "aux", "nul")
-    + tuple(f"{port}{number}" for port in ("com", "lpt") for number in range(10))
+    ("con", "prn", "aux", "nul", "conin$", "conout$", "clock$")
+    # Windows counts the superscript digits one to three as digits here.
+    + tuple(f"{port}{number}" for port in ("com", "lpt") for number in "0123456789¹²³")
 )
 _ENCRYPTED, _SIZES_FOLLOW, _UTF8_NAME = 0x1, 0x8, 0x800
 # A second name for a file, which some unzippers prefer to the first.
@@ -122,19 +123,19 @@ def _unpack(packed: bytes, info: zipfile.ZipInfo) -> bytes:
 
 
 def _check_directory(data: bytes, start: int, end: int, count: int) -> None:
-    """*count* entries from *start* up to *end*, and no other record between."""
+    """What ``zipfile`` does not look at in the *count* entries from *start*."""
     position = start
     for _ in range(count):
         fields = _CENTRAL_HEADER.unpack_from(data, position)
-        packed, size, offset = fields[8], fields[9], fields[16]
         name_length, extra_length, comment_length, disk = fields[10:14]
-        if (
-            fields[0] != _CENTRAL_SIGNATURE or disk
-            or _ALL_ONES_32 in (packed, size, offset)
-        ):
+        if disk:
             raise WheelError("broken_archive")
         position += _CENTRAL_HEADER.size + name_length + extra_length + comment_length
-    if position != end:  # a zip64 record or locator, or a second directory
+    # zipfile silently cuts a last name, extra field or comment that runs past the
+    # directory, and another unzipper reads on. A zip64 locator is looked for right
+    # before the end record, even inside the last entry's comment, and leads to
+    # another directory.
+    if position != end or data[end - _ZIP64_LOCATOR_BYTES:][:4] == _ZIP64_LOCATOR:
         raise WheelError("broken_archive")
 
 
@@ -154,10 +155,12 @@ def _check_layout(data: bytes, entries: List[zipfile.ZipInfo]) -> None:
         signature != _END_SIGNATURE or disk or first or comment
         or here != len(entries) or total != len(entries)
         or total == _ALL_ONES_16
-        or offset != end or offset + size != tail
+        or offset != end
+        # zipfile reads the directory at ``tail - size``, others at ``offset``.
+        or offset + size != tail
     ):
         raise WheelError("broken_archive")
-    _check_directory(data, offset, tail, total)
+    _check_directory(data, offset, tail, len(entries))
 
 
 def _open(data: bytes, max_files: int, max_unpacked_bytes: int) -> List[zipfile.ZipInfo]:
@@ -231,8 +234,6 @@ def _manifest_bytes(data: bytes, entries: List[zipfile.ZipInfo], module: str) ->
         if name not in files:
             raise WheelError("file_missing", name)
     info = files[f"{module}/connector.toml"]
-    if info.file_size > MANIFEST_MAX_BYTES:
-        raise WheelError("manifest_wrong", "size")
     body, end = _check_header(data, info)
     return _unpack(data[body:end], info)
 

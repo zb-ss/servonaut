@@ -29,7 +29,7 @@ from servonaut.connectors.download import (
     fetch_bytes,
 )
 from servonaut.connectors.limits import market_limits_from
-from servonaut.connectors.market import index_store
+from servonaut.connectors.market import fetch, index_store
 from servonaut.connectors.market.fetch import fetch_package
 from servonaut.connectors.market.index_store import IndexStore
 from servonaut.connectors.market.refresh import MarketRefresh, Refreshed, base_url
@@ -556,6 +556,54 @@ def test_the_settings_are_usable_whatever_the_file_says():
     assert limits.package_index_url == "https://pypi.org/simple"
     assert limits.lock_max_pins == 500
     assert limits.market_enabled is False
+
+
+# -- sizes -----------------------------------------------------------------------------
+
+
+def _download(host, tmp_path, body, **options):
+    options = {"sha256": hashlib.sha256(body).hexdigest(), "max_bytes": 1000, **options}
+    download_file(
+        f"{host.url}/x", tmp_path / "x", deadline_seconds=5, socket_timeout=5, **options,
+    )
+
+
+def test_fewer_bytes_than_the_signed_size(host, tmp_path):
+    host.answers["/x"] = Answer(b"short", length=-1)
+
+    with pytest.raises(DownloadError) as caught:
+        _download(host, tmp_path, b"short", size=6)
+
+    assert caught.value.code == "wrong_file" and list(tmp_path.iterdir()) == []
+
+
+def test_a_download_stops_when_it_is_too_large(host, tmp_path):
+    host.answers["/x"] = Answer(b"x" * 100, length=-1)
+
+    with pytest.raises(DownloadError) as caught:
+        _download(host, tmp_path, b"x" * 100, max_bytes=10)
+
+    assert caught.value.code == "too_large"
+
+
+def test_a_list_file_is_not_read_past_its_limit(host):
+    host.answers["/x"] = Answer(b"x" * 1000, length=-1, drip=0.02)
+
+    got = fetch_bytes(f"{host.url}/x", max_bytes=10, deadline_seconds=3, socket_timeout=3)
+
+    assert got.data == b"x" * 11
+
+
+def test_a_file_that_changed_on_the_disk(host, tmp_path, monkeypatch):
+    offered, _, _ = _offered(host)
+    monkeypatch.setattr(
+        fetch, "download_file", lambda url, destination, **_: destination.write_bytes(b"other"),
+    )
+
+    with pytest.raises(DownloadError) as caught:
+        _package(host, offered, tmp_path)
+
+    assert caught.value.code == "package_changed"
 
 
 # -- cancel ----------------------------------------------------------------------------

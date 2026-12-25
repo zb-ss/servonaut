@@ -10,7 +10,7 @@ from typing import Iterator
 
 
 class Answer:
-    """What one path answers. ``length`` overrides the announced size."""
+    """What one path answers. ``length`` overrides the announced size; -1 announces none."""
 
     def __init__(
         self, body: bytes = b"", *, status: int = 200, etag: str = "", headers=None,
@@ -50,7 +50,8 @@ class _Handler(BaseHTTPRequestHandler):
         if answer.etag:
             self.send_header("ETag", answer.etag)
         length = len(answer.body) if answer.length is None else answer.length
-        self.send_header("Content-Length", str(length))
+        if length >= 0:
+            self.send_header("Content-Length", str(length))
         self.end_headers()
 
     def _trickle(self, data: bytes, pause: float) -> None:

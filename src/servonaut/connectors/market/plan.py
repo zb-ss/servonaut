@@ -36,7 +36,8 @@ class PlanRefused(Exception):
             ``no_installable_version``, ``needs_newer_app``,
             ``contract_too_old`` (the author has to update the connector),
             ``blocked``, ``family_built_in``, ``system_unsupported``, ``disk_space``,
-            ``no_newer_version``.
+            ``no_newer_version``, ``record_unreadable`` (what is stored about the
+            installed connector does not read).
         detail: What a sentence about the code names: the reader's error, the
             ids that share a family, the app version needed, the old contract
             number, or the reason of the block. Text of the index: escape it before showing it.
@@ -185,7 +186,12 @@ def _choose(view: IndexView, connector: Connector, computer: Computer,
         return _highest(view, connector, full, computer), False
     if reinstall:
         return _again(view, connector, computer, full, installed.version), False
-    current = _number(installed.version)
+    try:
+        current = _number(installed.version)
+    except ValueError:
+        raise PlanRefused(
+            "record_unreadable", connector.id, version=installed.version,
+        ) from None
     newer = [item for item in full if _number(item.version) > current]
     older = [item for item in full if _number(item.version) < current]
     blocked = _is_blocked(view, installed)

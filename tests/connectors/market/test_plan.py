@@ -246,3 +246,7 @@ def test_no_version_of_the_shared_file_differs_from_itself():
                 assert difference(permissions, permissions).is_empty
                 checked += 1
     assert checked > 50
+
+
+def test_an_installed_record_that_does_not_read():
+    assert _code(installed=_installed("1.0")) == "record_unreadable"

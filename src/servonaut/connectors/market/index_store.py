@@ -13,7 +13,8 @@ lost file, changed key or newer app loses them::
 
 Every later format of the file keeps this part as it is (it may add keys to an
 entry), and an app that does not know the format still reads it. ``null`` means
-"not known". Whoever installs or starts a connector from the marketplace asks
+"not known", which it is until an index was accepted: also without a
+``state.json``, which may have been lost. Whoever installs or starts a connector from the marketplace asks
 :meth:`IndexStore.blocks` first, and does neither while it raises
 :class:`BlocksUnknown`.
 
@@ -75,7 +76,8 @@ class BlocksUnknown(Exception):
     """It can't be said what is blocked. Never the same as "nothing is".
 
     Attributes:
-        code: ``list_damaged``, ``list_unreadable`` or
+        code: ``no_list`` (no index was accepted yet, or the state is gone),
+            ``list_damaged``, ``list_unreadable`` or
             ``written_by_newer_version``.
     """
 
@@ -164,7 +166,7 @@ def _is_document(value: object) -> bool:
 def _empty_document() -> Dict[str, Any]:
     return {
         "format": _FORMAT_VERSION, "keys": None, "sequence": 0, "index_sha256": None,
-        "index_file": None, "blocks": [],
+        "index_file": None, "blocks": None,
     }
 
 
@@ -204,14 +206,14 @@ class IndexStore:
         """The state file. An empty document stands for one that can't be used."""
         data, problem = self._state_bytes()
         if not problem and data is None:
-            return _Loaded(_empty_document(), blocks=[])
+            return _Loaded(_empty_document())
         document: Any = None
         if data is not None:
             with contextlib.suppress(ValueError, RecursionError):
                 document = json.loads(data.decode("utf-8"))
         if _is_document(document):
             return _Loaded(document, blocks=document["blocks"])
-        unknown = {**_empty_document(), "blocks": None}
+        unknown = _empty_document()
         kept = document if isinstance(document, dict) else {}
         version = kept.get("format")
         if type(version) is int and version > _FORMAT_VERSION:
@@ -330,7 +332,7 @@ class IndexStore:
         """
         loaded = self._load()
         if loaded.blocks is None:
-            raise BlocksUnknown(loaded.problem or STATE_DAMAGED)
+            raise BlocksUnknown(loaded.problem or NO_LIST)
         return tuple(map(_block_of, loaded.blocks))
 
     # -- changing ----------------------------------------------------------------
