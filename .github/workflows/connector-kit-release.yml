@@ -1,0 +1,99 @@
+name: Connector kit release
+
+# Publishes the servonaut-connector package (connector-kit/). Started by hand:
+# a dry run, the default, builds and checks only. To publish, start it on the
+# tag connector-kit-v<version> with dry_run off.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check only; publish nothing.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: connector-kit-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Require the version's tag to publish
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          version="$(python -c 'import tomllib; print(tomllib.load(open("connector-kit/pyproject.toml", "rb"))["project"]["version"])')"
+          if [[ "${GITHUB_REF}" != "refs/tags/connector-kit-v${version}" ]]; then
+            echo "::error::Publishing version ${version} needs the tag connector-kit-v${version}."
+            exit 1
+          fi
+
+      # Built before the test dependencies are installed.
+      - name: Build the package
+        run: |
+          set -euo pipefail
+          python -m pip install build
+          python -m build connector-kit --outdir dist
+
+      - name: Require that the wheel holds the package and nothing else
+        run: |
+          python - <<'PY'
+          import glob
+          import sys
+          import zipfile
+
+          (wheel,) = glob.glob("dist/*.whl")
+          tops = {name.split("/")[0] for name in zipfile.ZipFile(wheel).namelist()}
+          extra = sorted(top for top in tops if not top.endswith(".dist-info"))
+          if extra != ["servonaut_connector"]:
+              sys.exit(f"Unexpected top-level names in the wheel: {extra}")
+          PY
+
+      - name: Keep the built files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: connector-kit-dist
+          path: dist/
+          if-no-files-found: error
+
+      - name: Run the tests
+        run: |
+          set -euo pipefail
+          python -m pip install -e "./connector-kit[test]"
+          cd connector-kit
+          python -m pytest --tb=short -q
+
+  publish:
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Trusted publishing: the index accepts this workflow and environment, so
+    # there is no stored token. No code from the repository runs here.
+    environment: connector-kit-pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Receive the built files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: connector-kit-dist
+          path: dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
