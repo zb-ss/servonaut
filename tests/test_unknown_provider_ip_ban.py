@@ -1,4 +1,4 @@
-"""IP-ban configs are only offered for servers of a built-in provider."""
+"""IP-ban configs are never offered for servers of an unrecognised provider."""
 
 from __future__ import annotations
 
@@ -47,13 +47,9 @@ def test_an_unrecognised_server_is_refused_without_a_registry():
     None,
     {},
     {"id": "i-0123456789abcdef0"},
-    {"id": "1", "is_hetzner": True},
-    {"id": "2", "is_hetzner_robot": True},
-    {"id": "vps-1", "is_ovh": True},
-    {"id": "web-1", "is_custom": True, "provider": "examplecloud"},
     {"id": "i-0123456789abcdef0", "is_shared": True, "provider": "Example Team"},
-], ids=["none", "empty", "aws", "hetzner", "robot", "ovh", "custom", "shared"])
-def test_one_account_keeps_every_config_for_built_in_providers(monkeypatch, server):
+], ids=["none", "empty", "aws", "shared"])
+def test_one_account_keeps_every_config_for_aws_and_unlisted_servers(monkeypatch, server):
     service = _service(monkeypatch, "aws")
 
     configs, account = service.configs_for_server(server)
