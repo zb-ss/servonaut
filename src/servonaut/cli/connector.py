@@ -28,12 +28,12 @@ from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec, sys
 from servonaut.connectors.limits import HostLimits, limits_from
 from servonaut.connectors.manifest import Manifest, ManifestError, Setting, load_manifest
 from servonaut.connectors.store import (
-    ORIGIN_FOLDER,
     ConnectorStore,
     Record,
     StoreError,
     new_uid,
 )
+from servonaut.connectors.rules import ORIGIN_FOLDER
 from servonaut.connectors.text import outside_text
 from servonaut.connectors.titles import title_problem
 from servonaut.providers.contract import CONTRACT_VERSION, check_listing
@@ -363,6 +363,11 @@ def _check_may_keep() -> None:
 def _check_publisher(store: ConnectorStore, manifest: Manifest) -> None:
     """Another publisher's connector gets neither the family nor its settings."""
     added = store.record(manifest.family)
+    if added is not None and added.origin != ORIGIN_FOLDER:
+        raise _Refused(
+            f"{added.id} is installed from Servonaut's list, and a folder can't take its "
+            f"place. Run `servonaut connector remove {manifest.family}` first."
+        )
     if added is not None and added.id != manifest.id:
         raise _Refused(
             f"A connector named {manifest.family!r} is already added: {added.id}. Run "
@@ -478,7 +483,8 @@ def _list(args: argparse.Namespace, manager: ConfigManager) -> int:
     if not report["connectors"] and not report["problems"]:
         print("No connector is added.")
     for item in report["connectors"]:
-        print(f"{item['family']}  {item['title']} {item['version']} {registration.UNREVIEWED}")
+        mark = f" {registration.UNREVIEWED}" if item["origin"] == ORIGIN_FOLDER else ""
+        print(f"{item['family']}  {item['title']} {item['version']}{mark}")
         print(f"  {item['origin']}: {item['path']}")
         for account in item["accounts"]:
             print(f"  account {account['label']}: {account['state']}")
@@ -561,7 +567,7 @@ def _remove(args: argparse.Namespace, manager: ConfigManager) -> int:
     if not args.keep_settings:
         accounts.forget_family(family)
     print(f"Removed {_clean(family)}.")
-    if record is not None:
+    if record is not None and record.origin == ORIGIN_FOLDER:
         print(f"The folder {outside_text(record.path, 4 * _SHOWN)} was not touched.")
     return _OK
 

@@ -99,6 +99,10 @@ _LINK_RE = re.compile(rf"https://(?P<host>{_HOST})(?P<path>(?:/[A-Za-z0-9._~-]+)
 _LINK_MAX = 200
 #: A wheel's one top-level package, ``[runtime] module`` in a manifest.
 MODULE_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+#: Where an installed connector came from: a developer's folder, which nobody
+#: reviewed, or the signed list.
+ORIGIN_FOLDER = "folder"
+ORIGIN_INDEX = "index"
 _SETTING_KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _TOOL_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,30}")
 

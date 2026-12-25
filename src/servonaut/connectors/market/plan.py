@@ -21,10 +21,10 @@ from servonaut.connectors.market.model import (
     Version,
 )
 from servonaut.connectors.market.reader import recheck
+from servonaut.connectors.rules import ORIGIN_INDEX
 from servonaut.providers.contract import CONTRACT_VERSION
 
 #: The origin of an install from the index; any other is a developer copy.
-ORIGIN_INDEX = "index"
 _APP_VERSION_RE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)")
 
 

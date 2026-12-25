@@ -23,7 +23,12 @@ from servonaut.connectors import accounts
 from servonaut.connectors import host as host_module
 from servonaut.connectors.launch import system_variables
 from servonaut.connectors.limits import limits_from
-from servonaut.connectors.store import ConnectorStore, default_root
+from servonaut.connectors.store import (
+    ConnectorStore,
+    IndexInstall,
+    default_root,
+    index_record,
+)
 from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 from servonaut.services.cache_service import CacheService
 
@@ -578,3 +583,44 @@ def test_the_command_is_wired_and_not_listed_in_the_help(tmp_path):
     assert done.stdout == "No connector is added.\n"
     helped = _servonaut(tmp_path, "--help").stdout
     assert not [line for line in helped.splitlines() if line.strip().startswith("connector ")]
+
+
+def _from_the_list(cli) -> None:
+    """A record of the signed list in place of a folder one."""
+    install = IndexInstall(
+        release=f"1.0.0-{'a' * 8}{'b' * 8}", wheel_sha256="a" * 64, lock_sha256="b" * 64,
+        key_id="0" * 16, index_sequence=1, keys_version=1, python="3.12.0", uv="1.0.0",
+        tree_sha256="c" * 64,
+    )
+    ConnectorStore(default_root(), 5).add(index_record(
+        default_root(), install, family="hostile", id="acme/hostile", title="Hostile",
+        version="1.0.0", module="hostile", manifest_sha256="0" * 64,
+        added_at="2027-01-01T00:00:00Z",
+    ))
+
+
+def test_what_is_installed_from_the_list_is_not_called_unreviewed(cli):
+    _from_the_list(cli)
+
+    code, text = cli("list")
+
+    assert code == 0 and "hostile  Hostile 1.0.0\n" in text and "unreviewed" not in text
+
+
+def test_a_folder_does_not_take_the_place_of_an_install_from_the_list(cli):
+    _from_the_list(cli)
+    cli.typed("hostile")
+
+    code, text = cli.run("--keep")
+
+    assert code == 1 and "`servonaut connector remove hostile` first" in text
+    assert [record.origin for record in cli.records] == ["index"]
+    assert not cli.starts.exists()
+
+
+def test_removing_an_install_from_the_list_names_no_folder(cli):
+    _from_the_list(cli)
+
+    code, text = cli("remove", "hostile", "--yes")
+
+    assert code == 0 and "was not touched" not in text and cli.records == []

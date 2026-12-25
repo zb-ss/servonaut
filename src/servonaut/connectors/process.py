@@ -8,16 +8,19 @@ is first started.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, List, Optional
+from typing import TYPE_CHECKING, AsyncIterator, Callable, List, Optional
 
 from servonaut.connectors.errors import ConnectorRefused, shown
+from servonaut.connectors.install import releases
 from servonaut.connectors.launch import LaunchSpec
 from servonaut.connectors.limits import HostLimits
 from servonaut.connectors.transport import ProcessInfo, TransportLimits
 from servonaut.providers.contract import ErrorCode, ProviderError
+from servonaut.utils.file_lock import FileLockTimeout
 
 if TYPE_CHECKING:
     from servonaut.connectors.session import ConnectorSession
@@ -33,6 +36,44 @@ def stderr_tail(info: ProcessInfo, limits: TransportLimits, secrets) -> List[str
     cleaned = (shown(line, secrets) for line in lines[-limits.stderr_tail_lines:])
     # Cut after the secrets are out, so that no half of one is left.
     return [line[:limits.stderr_line_max_chars] for line in cleaned if line]
+
+
+def _let_go(held, taking: "asyncio.Future") -> None:
+    """Give back a hold that was taken after nobody waited for it any more."""
+    if not taking.cancelled() and taking.exception() is None:
+        held.__exit__(None, None, None)
+
+
+@contextlib.asynccontextmanager
+async def in_use(spec: LaunchSpec) -> AsyncIterator[None]:
+    """Keep the release of *spec* from being removed while the block runs.
+
+    Raises:
+        ProviderError: The release is gone or can't be held.
+    """
+    ref = spec.release
+    if ref is None:
+        yield
+        return
+    held = releases.hold(ref.root, ref.family, ref.name)
+    # In a thread: it may wait for a removal that is under way.
+    taking = asyncio.ensure_future(asyncio.to_thread(held.__enter__))
+    try:
+        await asyncio.shield(taking)
+    except asyncio.CancelledError:
+        taking.add_done_callback(lambda done: _let_go(held, done))
+        raise
+    except (OSError, FileLockTimeout) as exc:
+        logger.warning("Connector %s: its files can't be held: %s", spec.family, exc)
+        raise ProviderError(
+            ErrorCode.INVALID_SETTINGS,
+            f"The installed files of {spec.manifest.title} can't be used. Try again; "
+            "if it stays, remove the connector and install it again.",
+        ) from None
+    try:
+        yield
+    finally:
+        held.__exit__(None, None, None)
 
 
 class ConnectorProcess:
@@ -109,7 +150,8 @@ class ConnectorProcess:
             logger.warning("Connector %s, account %r: %s", self.spec.family,
                            self.spec.account, notice)
         try:
-            async with open_session(
+            # The hold first and released last: the process ends inside it.
+            async with in_use(self.spec), open_session(
                 self.spec, self.spec.manifest, self._limits, self.info,
                 supervisor=supervisor,
             ) as session:

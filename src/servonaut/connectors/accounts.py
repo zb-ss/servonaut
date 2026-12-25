@@ -21,7 +21,13 @@ from servonaut.connectors.backend import ConnectorBackend
 from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
 from servonaut.connectors.limits import HostLimits, limits_from
 from servonaut.connectors.manifest import Manifest, ManifestError, load_manifest
-from servonaut.connectors.store import ConnectorStore, Record, StoreError, default_root
+from servonaut.connectors.store import (
+    ConnectorStore,
+    Record,
+    StoreError,
+    default_root,
+    release_problem,
+)
 from servonaut.providers.descriptors import AccountsSource, ProviderAccount
 
 if TYPE_CHECKING:
@@ -116,6 +122,9 @@ def spec_for(family: str, uid: str) -> LaunchSpec:
     record = store.record(family)
     if record is None:
         raise StoreError("This connector is not installed any more.")
+    broken = release_problem(record)
+    if broken:  # before a file of it is read
+        raise LaunchError("record_outdated", broken)
     try:
         manifest = load_record_manifest(record)
     except ManifestError as exc:

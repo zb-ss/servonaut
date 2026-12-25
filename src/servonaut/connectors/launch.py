@@ -21,15 +21,16 @@ from urllib.parse import unquote, urlsplit
 
 from servonaut.config.schema import ConnectorAccount
 from servonaut.config.secrets import resolve_secret
+from servonaut.connectors.install.releases import ReleaseRef
 from servonaut.connectors.interpreter import is_own_interpreter
 from servonaut.connectors.limits import HostLimits
 from servonaut.connectors.manifest import Manifest, Setting
-from servonaut.connectors.store import Record, outdated_message
+from servonaut.connectors.store import Record, outdated_message, release_of
 from servonaut.connectors.transport import start_command
 
 _LOCALE = ("LANG", "LC_ALL", "LC_CTYPE")
-_PROXIES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
-_CERTIFICATES = ("SSL_CERT_FILE", "SSL_CERT_DIR")
+PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+CERTIFICATE_VARIABLES = ("SSL_CERT_FILE", "SSL_CERT_DIR")
 _WINDOWS_COPIED = (
     "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMDATA", "USERNAME",
 )
@@ -70,6 +71,7 @@ class LaunchSpec:
     fingerprint: str
     manifest: Manifest = field(repr=False)  # what the started one is checked against
     notices: Tuple[str, ...] = ()  # for the user: what was not passed on
+    release: Optional[ReleaseRef] = None  # to be held while the process runs
 
 
 def build_command(record: Record) -> Tuple[str, ...]:
@@ -79,18 +81,22 @@ def build_command(record: Record) -> Tuple[str, ...]:
         LaunchError: The recorded interpreter is not there, or is the app's own.
     """
     python = record.python
+    again = (
+        "Add the connector again." if record.install is None
+        else "Remove the connector and install it again."
+    )
     # Not resolved: a virtual environment's interpreter is a link, and only
     # the link finds the environment's packages.
     if not (os.path.isabs(python) and os.path.isfile(python) and os.access(python, os.X_OK)):
         raise LaunchError(
             "interpreter_missing",
-            f"The Python that runs {record.title} is missing. Add the connector again.",
+            f"The Python that runs {record.title} is missing. {again}",
         )
     if is_own_interpreter(python):
         raise LaunchError(
             "interpreter_own",
             f"{record.title} is set to run with the Python of Servonaut itself, which "
-            "no connector may. Add it again with an environment of its own.",
+            f"no connector may. {again}",
         )
     return start_command(python, "-m", record.module)
 
@@ -196,7 +202,8 @@ def _encoded(
     return text
 
 
-def _folder_variables(home: Path, os_name: str) -> Dict[str, str]:
+def folder_variables(home: Path, os_name: str) -> Dict[str, str]:
+    """What makes *home* the home and the temporary folder of a process."""
     temporary = str(home / "tmp")
     if os_name != "nt":
         return {"HOME": str(home), "TMPDIR": temporary}
@@ -244,15 +251,15 @@ def _network_variables(
     notices: List[str] = []
     if not limits.pass_proxy_settings:
         return env, hidden, notices
-    names = _PROXIES + _CERTIFICATES
+    names = PROXY_VARIABLES + CERTIFICATE_VARIABLES
     if os_name != "nt":  # Windows names have no case
-        names += tuple(name.lower() for name in _PROXIES)
+        names += tuple(name.lower() for name in PROXY_VARIABLES)
     for name in names:
         value = parent_env.get(name)
         if value is None:
             continue
         # Anything before an "@" may be a user name or password.
-        if name.upper() in _PROXIES and "@" in value:
+        if name.upper() in PROXY_VARIABLES and "@" in value:
             hidden += _proxy_secrets(value)
             if not account.allow_proxy_password:
                 notices.append(
@@ -332,7 +339,7 @@ def build_spec(
     argv = build_command(record)
     network, hidden, notices = _network_variables(account, limits, parent_env, os_name)
     env = {**system_variables(parent_env, os_name), **network}
-    env.update(_folder_variables(home, os_name))
+    env.update(folder_variables(home, os_name))
     secret_keys = set()
     for setting in manifest.settings:
         value = _encoded(account, setting, limits)
@@ -348,5 +355,5 @@ def build_spec(
         env=env, cwd=home, secrets=tuple(dict.fromkeys(hidden)),
         hosts=_hosts(manifest, account),
         fingerprint=_fingerprint(record, manifest, env), manifest=manifest,
-        notices=tuple(notices),
+        notices=tuple(notices), release=release_of(record),
     )

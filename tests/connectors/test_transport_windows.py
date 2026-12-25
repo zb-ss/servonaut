@@ -87,7 +87,7 @@ def jobs(monkeypatch):
         made.append(_StandInJob([], refuse=made.refuse))
         return made[-1]
 
-    monkeypatch.setattr(transport_windows, "_new_job", new_job)
+    monkeypatch.setattr(transport_windows, "new_job", new_job)
     monkeypatch.setattr(transport_windows, "_spawn_options", lambda: {"start_new_session": True})
     return made
 
@@ -150,7 +150,7 @@ async def test_a_job_that_cannot_be_made_starts_nothing(monkeypatch):
     def refuse():
         raise ProcessTreeError("create-job-failed:8")
 
-    monkeypatch.setattr(transport_windows, "_new_job", refuse)
+    monkeypatch.setattr(transport_windows, "new_job", refuse)
     info = ProcessInfo()
 
     with pytest.raises(OSError, match="job could not be made"):

@@ -35,7 +35,7 @@ from servonaut.connectors.errors import (
 )
 from servonaut.connectors.launch import LaunchSpec
 from servonaut.connectors.limits import HostLimits
-from servonaut.connectors.process import ConnectorProcess, stderr_tail
+from servonaut.connectors.process import ConnectorProcess, in_use, stderr_tail
 from servonaut.connectors.restart_policy import Key, RestartPolicy
 from servonaut.connectors.store import ConnectorStore, StoreError, default_root
 from servonaut.connectors.transport import ProcessInfo
@@ -674,7 +674,7 @@ class ConnectorHost:
             supervisor = self._supervisor()
         except StoreError as exc:
             raise ProviderError(ErrorCode.INVALID_SETTINGS, str(exc)) from None
-        async with open_session(
+        async with in_use(spec), open_session(
             spec, spec.manifest, self._limits, info, supervisor=supervisor,
         ) as session:
             seen.started = time.monotonic()

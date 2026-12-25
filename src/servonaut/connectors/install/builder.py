@@ -164,14 +164,13 @@ def _environment(
     root: Path, staging: Path, parent_env: Mapping[str, str], os_name: str,
 ) -> Dict[str, str]:
     """All a command of the installer gets; nothing else of ours reaches it."""
-    # The private names of ``launch`` become public once both live on one branch.
     env = launch.system_variables(parent_env, os_name)
-    names = launch._PROXIES + launch._CERTIFICATES
+    names = launch.PROXY_VARIABLES + launch.CERTIFICATE_VARIABLES
     if os_name != "nt":  # Windows names have no case
-        names += tuple(name.lower() for name in launch._PROXIES)
+        names += tuple(name.lower() for name in launch.PROXY_VARIABLES)
     # As they are: the installer is ours and needs the proxy's password.
     env.update({name: parent_env[name] for name in names if name in parent_env})
-    env.update(launch._folder_variables(staging / "home", os_name))
+    env.update(launch.folder_variables(staging / "home", os_name))
     env.update({
         "UV_NO_CONFIG": "1",
         "UV_CACHE_DIR": str(staging / "cache"),
@@ -184,19 +183,6 @@ def _environment(
         "PYTHONNOUSERSITE": "1",
     })
     return env
-
-
-def _venv_python(venv: Path) -> Path:
-    if sys.platform == "win32":
-        return venv / "Scripts" / "python.exe"
-    return venv / "bin" / "python"
-
-
-def _site_packages(venv: Path, python_version: str) -> Path:
-    if sys.platform == "win32":
-        return venv / "Lib" / "site-packages"
-    minor = ".".join(python_version.split(".")[:2])
-    return venv / "lib" / f"python{minor}" / "site-packages"
 
 
 def _normalised(name: str) -> str:
@@ -215,7 +201,7 @@ def _installed(site: Path) -> set:
 def _check_result(venv: Path, python_version: str, plan: Plan, package: Package) -> None:
     """Exactly the pinned packages and the connector, whatever uv's status said."""
     module = plan.version.release.module
-    site = _site_packages(venv, python_version)
+    site = releases.site_packages(venv, python_version)
     own = (_normalised(module), plan.version.version)
     pinned = {(_normalised(pin.name), pin.version) for pin in package.pins}
     required = {(_normalised(p.name), p.version) for p in package.pins if not p.marker}
@@ -233,7 +219,7 @@ def _check_result(venv: Path, python_version: str, plan: Plan, package: Package)
         raise BuildError("result_wrong", "no connector.toml") from None
     if manifest != package.manifest_bytes:
         raise BuildError("result_wrong", "another connector.toml")
-    if not _venv_python(venv).is_file():
+    if not releases.venv_python(venv).is_file():
         raise BuildError("result_wrong", "no interpreter")
 
 
@@ -325,14 +311,14 @@ class _Build:
         except EndpointOverrideError as exc:
             raise BuildError("bad_index_address", str(exc)) from exc
         self._uv(
-            uv, "pip", "install", "--python", str(_venv_python(venv)),
+            uv, "pip", "install", "--python", str(releases.venv_python(venv)),
             "--require-hashes", "--only-binary", ":all:",
             "--link-mode", "copy", "--default-index", index, "-r", str(requirements),
         )
 
     def _bytecode(self, base: Path, venv: Path) -> None:
         self._begin("bytecode")
-        site = _site_packages(venv, self._tools.python_version)
+        site = releases.site_packages(venv, self._tools.python_version)
         command = (str(base), "-I", "-S", "-B", "-m", "compileall", "-q", str(site))
         try:
             self._runner(command, {})
@@ -366,7 +352,7 @@ class _Build:
         releases.rename_folder(self._staging, target)
         releases.flush(target.parent)
         return Built(
-            name, target, _venv_python(target / "venv"), version.version,
+            name, target, releases.venv_python(target / "venv"), version.version,
             version.wheel_sha256, version.lock_sha256, self._tools.python_version,
             self._tools.uv_version, tree,
         )

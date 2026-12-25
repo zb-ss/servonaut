@@ -119,15 +119,14 @@ class _Tree:
                 raise
 
     def _start_in_job(self, command: Sequence[str], options: dict) -> None:
-        # These private names become public once both live on one branch.
         # Suspended, into the job, then resumed, as a connector is started.
         from servonaut.connectors import transport_windows as windows
 
-        self._job = windows._new_job()
+        self._job = windows.new_job()
         try:
             self.process = subprocess.Popen(
-                command, creationflags=windows._CREATE_SUSPENDED
-                | windows._CREATE_NEW_PROCESS_GROUP | windows._CREATE_NO_WINDOW, **options,
+                command, creationflags=windows.CREATE_SUSPENDED
+                | windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW, **options,
             )
             self._job.adopt(self.process.pid)
         except BaseException:

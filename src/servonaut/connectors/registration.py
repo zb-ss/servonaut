@@ -15,13 +15,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from servonaut.connectors import rules
+from servonaut.connectors.install import releases
 from servonaut.connectors.store import (
     ConnectorStore,
     Record,
     StoreError,
     default_root,
     outdated_message,
+    release_of,
+    release_problem,
 )
+from servonaut.connectors.rules import ORIGIN_FOLDER
 from servonaut.connectors.text import outside_text
 from servonaut.connectors.titles import title_problem
 from servonaut.providers.contract import CONTRACT_VERSION
@@ -141,7 +145,12 @@ def _list_stamp() -> Optional[Tuple[int, int, int]]:
 
 
 def _record_stamps(record: Record) -> tuple:
-    return _stamp(os.path.join(record.path, "connector.toml")), _stamp(record.python)
+    found = _stamp(os.path.join(record.path, "connector.toml")), _stamp(record.python)
+    ref = release_of(record)
+    if ref is None:
+        return found
+    release = releases.release_path(ref.root, ref.family, ref.name)
+    return (*found, _stamp(str(release / releases.RECORD_FILE)))
 
 
 def _state(config: "AppConfig") -> tuple:
@@ -218,6 +227,10 @@ def _usable(accounts) -> Tuple[Dict[str, tuple], list]:
                     f"{record.family!r}. Remove this connector or install a version "
                     "with another name.")
             continue
+        broken = release_problem(record)
+        if broken:  # before a file of it is read
+            _report(record.family, record.title, "record_outdated", broken)
+            continue
         try:
             manifest = accounts.load_record_manifest(record)
         except ManifestError as exc:
@@ -234,7 +247,9 @@ def _usable(accounts) -> Tuple[Dict[str, tuple], list]:
         if not (os.path.isfile(record.python) and os.access(record.python, os.X_OK)):
             # Registered all the same: its accounts keep their cached servers.
             _report(record.family, record.title, "interpreter_missing",
-                    f"The Python that runs {record.title} is missing. Add it again.")
+                    f"The Python that runs {record.title} is missing. "
+                    + ("Add it again." if record.install is None
+                       else "Remove it and install it again."))
         # The bare title: with the mark it would no longer match the name it copies.
         if imitates_a_provider(manifest.title, family=record.family):
             _report(record.family, record.title, "title_taken",
@@ -246,10 +261,11 @@ def _usable(accounts) -> Tuple[Dict[str, tuple], list]:
             _report(record.family, record.title, "title_refused",
                     f"{refused} Its author has to give it another title.")
             continue
-        # Every connector there is comes from a folder, which nobody reviewed.
-        descriptor = ProviderDescriptor(
-            record.family, _marked(manifest.title), manifest.capabilities,
-        )
+        # Nobody reviewed what comes from a folder.
+        title = manifest.title
+        if record.origin == ORIGIN_FOLDER:
+            title = _marked(title)
+        descriptor = ProviderDescriptor(record.family, title, manifest.capabilities)
         wanted[record.family] = (descriptor, manifest)
         _report_tool_names(record, manifest)
     return wanted, stamps

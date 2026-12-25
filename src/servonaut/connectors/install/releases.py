@@ -23,6 +23,7 @@ import shutil
 import stat
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import AbstractSet, Any, Dict, Iterator, Mapping, Optional, Tuple
 
@@ -72,6 +73,37 @@ def release_path(root: Path, family: str, name: str) -> Path:
     if not _NAME_RE.fullmatch(name):
         raise ValueError(f"not a release name: {name!r}")
     return _family_folder(root, family) / name
+
+
+def is_release_name(name: str, version: str, wheel_sha256: str, lock_sha256: str) -> bool:
+    """Whether *name* is one :func:`new_release_name` gives for these."""
+    return bool(
+        _NAME_RE.fullmatch(name)
+        and name.startswith(f"{version}-")
+        and name.endswith(f"-{wheel_sha256[:8]}{lock_sha256[:8]}")
+    )
+
+
+def venv_python(venv: Path) -> Path:
+    if sys.platform == "win32":
+        return venv / "Scripts" / "python.exe"
+    return venv / "bin" / "python"
+
+
+def site_packages(venv: Path, python_version: str) -> Path:
+    if sys.platform == "win32":
+        return venv / "Lib" / "site-packages"
+    minor = ".".join(python_version.split(".")[:2])
+    return venv / "lib" / f"python{minor}" / "site-packages"
+
+
+@dataclass(frozen=True)
+class ReleaseRef:
+    """One installed release, for whoever has to :func:`hold` it."""
+
+    root: Path
+    family: str
+    name: str
 
 
 def new_release_name(
