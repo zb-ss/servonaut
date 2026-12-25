@@ -24,6 +24,9 @@ from .schema import (
     AWSAccount,
     AWSConfig,
     AzureConfig,
+    ConnectorAccount,
+    ConnectorProviderConfig,
+    ConnectorsConfig,
     CustomServer,
     DBProfile,
     GCPAccount,
@@ -32,6 +35,7 @@ from .schema import (
     HetznerConfig,
     HetznerRobotAccount,
     HetznerRobotConfig,
+    HiddenCustomServer,
     IPBanConfig,
     MCPConfig,
     MemoryConfig,
@@ -137,6 +141,43 @@ def _coerce_provider(cls: type, data: Any, label: str, account_cls: type) -> Any
     if 'accounts' in raw:
         raw['accounts'] = accounts
     return _coerce(cls, raw, label)
+
+
+def _coerce_entries(cls: type, data: Any, label: str) -> list:
+    """The dicts of *data* as *cls*; anything else in it is left out."""
+    entries = data if isinstance(data, list) else []
+    kept = [
+        _coerce(cls, entry, f'{label}[{index}]')
+        for index, entry in enumerate(entries) if isinstance(entry, dict)
+    ]
+    if len(kept) != len(entries):
+        # Never the values: they may be credentials.
+        logger.warning("Ignoring malformed %s entries", label)
+    return kept
+
+
+def _with_connector_accounts(entry: Any) -> Any:
+    if not isinstance(entry, dict):
+        return entry
+    accounts = _coerce_entries(
+        ConnectorAccount, entry.get('accounts'), 'connectors.providers.accounts',
+    )
+    return {**entry, 'accounts': accounts}
+
+
+def _coerce_connectors(data: Any) -> ConnectorsConfig:
+    """The ``connectors`` section; a broken value never fails the load."""
+    block = dict(data) if isinstance(data, dict) else {}
+    providers = block.get('providers')
+    block['providers'] = _coerce_entries(
+        ConnectorProviderConfig,
+        [_with_connector_accounts(e) for e in providers] if isinstance(providers, list) else [],
+        'connectors.providers',
+    )
+    block['hidden_custom_servers'] = _coerce_entries(
+        HiddenCustomServer, block.get('hidden_custom_servers'), 'connectors.hidden_custom_servers',
+    )
+    return _coerce(ConnectorsConfig, block, 'connectors')
 
 
 CONFIG_DIR = Path.home() / '.servonaut'
@@ -1587,6 +1628,7 @@ class ConfigManager:
         config_dict['vault'] = vault
         config_dict['ssh'] = ssh_config
         config_dict['voice'] = voice
+        config_dict['connectors'] = _coerce_connectors(raw_data.get('connectors'))
 
         # Warn about dropped keys for debugging
         unknown_keys = set(raw_data.keys()) - valid_fields

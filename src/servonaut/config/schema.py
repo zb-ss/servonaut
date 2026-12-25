@@ -6,9 +6,12 @@ import hmac
 import logging
 import math
 import os
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from secrets import token_bytes
 from typing import Any, List, Dict, Optional, Tuple
+
+from .secrets import resolve_secret
 
 logger = logging.getLogger(__name__)
 
@@ -2098,6 +2101,195 @@ class VaultConfig:
             raise ValueError("vault approval polling maximum is below its initial delay")
 
 
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _mapping(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _texts(value: Any) -> Dict[str, str]:
+    return {key: item for key, item in _mapping(value).items() if isinstance(item, str)}
+
+
+def _entries(value: Any, cls: type) -> list:
+    return [item for item in value if isinstance(item, cls)] if isinstance(value, list) else []
+
+
+def _leaf_texts(value: Any) -> Iterator[str]:
+    """Every text in *value*, however deeply a list or table holds it."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _leaf_texts(item)
+
+
+def _resolved(value: str) -> str:
+    """*value* as the connector gets it: a ``$VAR`` or ``file:`` reference is read."""
+    try:
+        return resolve_secret(value, warn_unreadable=False)
+    except (ValueError, RuntimeError):  # a binary file, an unknown ``~user``
+        return ""
+
+
+@dataclass
+class ConnectorAccount:
+    """One account of a connector, with what its manifest's settings ask for.
+
+    Attributes:
+        uid: Set once when the account is saved; names its private folder.
+        label: Unique across every provider.
+        settings: Values of ``text``, ``url``, ``choice``, ``list`` and ``bool``
+            settings, by key.
+        secrets: Values of ``secret`` settings: the secret, ``$ENV_VAR`` or
+            ``file:/path``.
+        paths: Values of ``file`` settings.
+        allow_proxy_password: Whether a proxy address that holds a user name
+            or password may be passed to this account's connector.
+
+    Which settings are secret is the manifest's word, not this file's, so the
+    ``repr`` shows no value at all.
+    """
+
+    uid: str = ""
+    label: str = ""
+    settings: Dict[str, Any] = field(default_factory=dict)
+    secrets: Dict[str, str] = field(default_factory=dict)
+    paths: Dict[str, str] = field(default_factory=dict)
+    allow_proxy_password: bool = False
+
+    def __post_init__(self) -> None:
+        self.uid = _text(self.uid)
+        self.label = _text(self.label)
+        self.settings = _mapping(self.settings)
+        self.secrets = _texts(self.secrets)
+        self.paths = _texts(self.paths)
+        self.allow_proxy_password = self.allow_proxy_password is True
+
+    def __repr__(self) -> str:
+        return (
+            f"ConnectorAccount(uid={self.uid!r}, label={self.label!r}, "
+            f"settings={sorted(self.settings)}, secrets={sorted(self.secrets)}, "
+            f"paths={sorted(self.paths)}, "
+            f"allow_proxy_password={self.allow_proxy_password!r})"
+        )
+
+    def secret_values(self, secret_keys: Optional[Collection[str]]) -> Tuple[str, ...]:
+        """The values to remove from anything that is shown or logged.
+
+        Args:
+            secret_keys: The settings the manifest marks as secret; None when
+                the manifest can't be read, and every value counts as secret.
+        """
+        if secret_keys is None:
+            held: list = [self.settings, self.secrets, self.paths]
+        else:
+            held = [self.secrets, [self.settings.get(key) for key in secret_keys]]
+        found = (_resolved(value) for value in _leaf_texts(held))
+        return tuple(dict.fromkeys(value for value in found if value))
+
+
+@dataclass
+class ConnectorProviderConfig:
+    """The accounts of one connector family."""
+
+    family: str = ""
+    enabled: bool = True
+    accounts: List[ConnectorAccount] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.family = _text(self.family)
+        # A switch that is not true or false counts as off.
+        self.enabled = self.enabled is True
+        self.accounts = _entries(self.accounts, ConnectorAccount)
+
+
+@dataclass
+class HiddenCustomServer:
+    """A server added by hand that a connector lists too, and is not shown."""
+
+    name: str = ""
+    family: str = ""
+    server_id: str = ""
+
+    def __post_init__(self) -> None:
+        self.name = _text(self.name)
+        self.family = _text(self.family)
+        self.server_id = _text(self.server_id)
+
+
+@dataclass
+class ConnectorsConfig:
+    """Connectors: their accounts and the limits they run under.
+
+    The limits are read through ``servonaut.connectors.limits.limits_from``,
+    which replaces an unusable number and keeps each within its bounds. The
+    whole section stays on this computer and is never synced.
+    """
+
+    enabled: bool = True  # off: installed connectors are ignored
+    providers: List[ConnectorProviderConfig] = field(default_factory=list)
+    hidden_custom_servers: List[HiddenCustomServer] = field(default_factory=list)
+    dismissed_matches: List[str] = field(default_factory=list)
+    pass_proxy_settings: bool = True
+
+    start_timeout_seconds: float = 20.0
+    call_timeout_seconds: float = 20.0
+    listing_timeout_seconds: float = 60.0
+    power_timeout_seconds: float = 30.0
+    tool_call_timeout_seconds: float = 60.0
+    test_timeout_seconds: float = 30.0
+    write_timeout_seconds: float = 5.0
+    idle_stop_seconds: float = 300.0
+    stop_grace_seconds: float = 2.0
+    quit_grace_seconds: float = 0.5
+    kill_grace_seconds: float = 2.0
+    exit_drain_seconds: float = 0.5
+    shutdown_timeout_seconds: float = 5.0
+    restart_limit: int = 3
+    restart_window_seconds: float = 300.0
+    restart_backoff_seconds: float = 2.0
+    restart_backoff_max_seconds: float = 60.0
+    restart_suspend_seconds: float = 600.0
+    max_running_processes: int = 8
+    max_concurrent_calls: int = 4
+    slow_start_warning_seconds: float = 5.0
+    max_message_bytes: int = 8_388_608
+    max_junk_lines: int = 50
+    max_unsolicited_messages_per_minute: int = 600
+    stderr_keep_bytes: int = 65_536
+    max_stderr_bytes_per_minute: int = 4_194_304
+    stderr_tail_lines: int = 20
+    stderr_line_max_chars: int = 400
+    max_page_servers: int = 500
+    max_listing_pages: int = 100
+    max_listing_servers: int = 20_000
+    max_listing_problems: int = 50
+    max_cursor_chars: int = 1024
+    max_retry_after_seconds: int = 3600
+    max_tools: int = 64
+    tool_arguments_max_bytes: int = 65_536
+    tool_output_max_chars: int = 20_000
+    tool_info_max_chars: int = 8000
+    setting_value_max_chars: int = 2048
+    setting_list_max_items: int = 64
+
+    def __post_init__(self) -> None:
+        self.enabled = self.enabled is True
+        self.pass_proxy_settings = self.pass_proxy_settings is True
+        # A family written twice is one family with all those accounts.
+        by_family: Dict[str, ConnectorProviderConfig] = {}
+        for provider in _entries(self.providers, ConnectorProviderConfig):
+            first = by_family.setdefault(provider.family, provider)
+            if first is not provider:
+                first.accounts = [*first.accounts, *provider.accounts]
+        self.providers = list(by_family.values())
+        self.hidden_custom_servers = _entries(self.hidden_custom_servers, HiddenCustomServer)
+        self.dismissed_matches = _entries(self.dismissed_matches, str)
+
+
 @dataclass
 class AppConfig:
     """Main application configuration.
@@ -2299,6 +2491,8 @@ class AppConfig:
     # Provider power action verification polling interval & timeout (seconds).
     power_poll_interval_seconds: float = DEFAULT_POWER_POLL_INTERVAL_SECONDS
     power_poll_timeout_seconds: float = DEFAULT_POWER_POLL_TIMEOUT_SECONDS
+    # Local to this computer; an absent section reads as no connectors.
+    connectors: ConnectorsConfig = field(default_factory=ConnectorsConfig)
 
     def db_profile_for(
         self, instance_id: str, instance_name: str = "",

@@ -84,6 +84,8 @@ LOCAL_ONLY_FIELDS = {
     "command_history_path",
     "ip_ban_audit_path",
     "chat_history_path",
+    # Accounts, their values and the programs they start belong to one computer.
+    "connectors",
 }
 
 # Local journal identities belong to the profile that owns its recovery records.
