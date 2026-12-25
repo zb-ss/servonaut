@@ -71,6 +71,9 @@ class _Service:
     async def list_vaults(self):
         return self.vaults
 
+    async def own_personal_vault_id(self, vaults):
+        return next((str(row["vault_id"]) for row in vaults if row.get("kind") == "personal"), None)
+
     async def ssh_key_choices(self, **kwargs):
         self.key_calls.append(kwargs)
         return self.keys
@@ -1292,3 +1295,32 @@ async def test_inline_import_marks_a_team_vault_for_the_key_note(team, expected)
         ):
             await screen._import_key_bridge()
         assert captured["team_vault"] is expected
+
+
+class _UncheckedPersonalVault(_Service):
+    async def own_personal_vault_id(self, vaults):
+        raise VaultUserError("the vault listed as personal is not your personal vault")
+
+
+@pytest.mark.asyncio
+async def test_the_screen_says_why_the_personal_vault_cannot_be_used() -> None:
+    app = _Host(_UncheckedPersonalVault())
+    async with app.run_test(size=(160, 50)):
+        await wait_until(lambda: "not your personal vault" in _status(app))
+        assert "no personal vault yet" not in _status(app) and _rows(app) == []
+
+
+@pytest.mark.asyncio
+async def test_a_team_vault_stays_usable_when_the_personal_vault_cannot_be_checked() -> None:
+    service = _UncheckedPersonalVault(vaults=[
+        {"vault_id": PERSONAL_VAULT, "label": "Personal", "kind": "personal"},
+        {"vault_id": "tv-1", "kind": "team", "my_grant": {"version": 1}, "team": {"slug": "devs", "name": "Devs"}},
+    ])
+    shared = {"id": "s-shared", "name": "web-1", "hostname": "198.51.100.2", "is_shared": True,
+              "team_slug": "devs", "team_role": "admin", "login": "ubuntu"}
+    app = _Host(service, instances=[shared])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: "not your personal vault" in _status(app))
+        app.screen.query_one("#auto_bind_vault_select", Select).value = "team:devs"
+        await pilot.pause()
+        await wait_until(lambda: any("web-1" in row for row in _rows(app)))

@@ -437,9 +437,8 @@ def test_versions_signed_by_a_members_former_identity_still_verify() -> None:
     assert pins.is_pinned(former)
 
 
-def _member_item(vault, *, author, author_seed):
+def _member_item(vault, *, author, author_seed, item_id="77777777-7777-4777-8777-777777777777"):  # leak-guard:allow — neutral placeholder id
     """A secret item whose content and wrap are both signed by *author*."""
-    item_id = "77777777-7777-4777-8777-777777777777"  # leak-guard:allow — neutral placeholder id
     vault_id = vault["vault_id"]
     version_public = base64.b64decode(vault["versions"][0]["public_key"])
     item_key = b"k" * 32
@@ -593,7 +592,8 @@ async def test_a_granted_member_with_a_stale_pin_is_confirmed_without_a_new_gran
 
 def _summary(item: dict) -> dict:
     """The list metadata the service returns for an item (no ciphertext)."""
-    return {key: item[key] for key in ("item_id", "revision", "author_identity_id", "wrapper_identity_id")}
+    fields = ("item_id", "type", "revision", "key_version", "author_identity_id", "wrapper_identity_id")
+    return {key: item[key] for key in fields}
 
 
 def _rotation_with_items(client, item):
@@ -620,13 +620,12 @@ async def test_rotation_refuses_an_item_signed_by_an_unapproved_identity() -> No
 
     client._pins.observe(member, confirm_changed=True)
 
-    # Approved: nothing more to check, the item is re-wrapped from its metadata.
-    assert await rotation._trusted_items(vault, vault["vault_id"], summaries) == summaries
+    assert await rotation._trusted_items(vault, vault["vault_id"], summaries) == [item]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("removal", ["downgraded", "removed", "never_pinned"])
-async def test_rotation_rewraps_items_of_a_downgraded_removed_or_never_pinned_author_from_metadata(removal: str) -> None:
+async def test_rotation_rewraps_items_of_a_downgraded_removed_or_never_pinned_author(removal: str) -> None:
     client, vault, member, former = _owner_vault_with_reset_member("identity_changed")
     author, seed = former, b"g" * 32
     if removal == "never_pinned":
@@ -641,43 +640,43 @@ async def test_rotation_rewraps_items_of_a_downgraded_removed_or_never_pinned_au
         vault["roster"] = [entry for entry in vault["roster"] if entry.get("user_id") != 3]
     item = _member_item(vault, author=author, author_seed=seed)
     rotation, items = _rotation_with_items(client, item)
-    summary = _summary(item)
 
-    assert await rotation._trusted_items(vault, vault["vault_id"], [summary]) == [summary]
-    items.get_item.assert_not_awaited()
+    assert await rotation._trusted_items(vault, vault["vault_id"], [_summary(item)]) == [item]
+    items.get_item.assert_awaited_once_with(vault["vault_id"], item["item_id"])
 
 
 @pytest.mark.asyncio
-async def test_rotation_rewraps_an_item_whose_author_is_absent_from_the_identity_map() -> None:
+async def test_rotation_stops_at_an_item_whose_author_is_absent_from_the_identity_map() -> None:
     client, vault, member, _former = _owner_vault_with_reset_member("identity_changed")
     item = _member_item(vault, author=member, author_seed=b"e" * 32)
     del vault["identities"][member["identity_id"]]
-    rotation, items = _rotation_with_items(client, item)
+    rotation, _items = _rotation_with_items(client, item)
 
-    assert await rotation._trusted_items(vault, vault["vault_id"], [_summary(item)]) == [_summary(item)]
-    items.get_item.assert_not_awaited()
+    with pytest.raises(VaultRotationBlockedError, match=f"vault item {item['item_id']} could not be verified"):
+        await rotation._trusted_items(vault, vault["vault_id"], [_summary(item)])
 
 
 @pytest.mark.asyncio
-async def test_rotation_fetches_only_the_items_an_unapproved_identity_signed() -> None:
+async def test_rotation_checks_every_live_item_and_skips_deleted_ones() -> None:
     client, vault, member, former = _owner_vault_with_reset_member("identity_changed")
     owner = vault["identities"][_OWNER_ID]
     vault["identities"][former["identity_id"]] = former
-    flagged = _item_wrapped_by(
+    first = _item_wrapped_by(
         vault, _member_item(vault, author=member, author_seed=b"e" * 32), wrapper=owner, wrapper_seed=b"a" * 32,
     )
-    other = {**_member_item(vault, author=former, author_seed=b"g" * 32), "item_id": "99999999-9999-4999-8999-999999999999"}  # leak-guard:allow — neutral placeholder id
-    deleted = {**_summary(other), "item_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "deleted": True}  # leak-guard:allow — neutral placeholder id
-    rotation, items = _rotation_with_items(client, flagged)
+    second = _member_item(
+        vault, author=former, author_seed=b"g" * 32, item_id="99999999-9999-4999-8999-999999999999",  # leak-guard:allow — neutral placeholder id
+    )
+    deleted = {**_summary(second), "item_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "deleted": True}  # leak-guard:allow — neutral placeholder id
+    rotation, items = _rotation_with_items(client, first)
+    items.get_item.side_effect = [first, second]
 
     result = await rotation._trusted_items(
-        vault, vault["vault_id"], [_summary(flagged), _summary(other), deleted],
+        vault, vault["vault_id"], [_summary(first), _summary(second), deleted],
     )
 
-    # The changed identity's item is checked in full (its current wrap is trusted);
-    # the former identity's item is re-wrapped from metadata; deleted ones are dropped.
-    assert result == [flagged, _summary(other)]
-    items.get_item.assert_awaited_once_with(vault["vault_id"], flagged["item_id"])
+    assert result == [first, second]
+    assert [call.args[1] for call in items.get_item.await_args_list] == [first["item_id"], second["item_id"]]
 
 
 @pytest.mark.asyncio
@@ -1383,7 +1382,7 @@ async def test_rotation_refuses_an_item_signed_by_a_never_approved_earlier_ident
 
     scenario.client.approve_identity(scenario.vault, _pending(scenario, _ADMIN_OLD_ID))
 
-    assert await rotation._trusted_items(scenario.vault, scenario.vault["vault_id"], summaries) == summaries
+    assert await rotation._trusted_items(scenario.vault, scenario.vault["vault_id"], summaries) == [item]
 
 
 @pytest.mark.asyncio

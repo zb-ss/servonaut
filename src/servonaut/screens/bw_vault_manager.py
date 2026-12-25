@@ -41,6 +41,7 @@ from servonaut.services.bw_session_service import BwAuthState, BwSessionService
 from servonaut.services.plan_labels import PRICING_URL
 from servonaut.services.ssh_ref_keying import RefKey, read_ref, ref_target
 from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
     DialogActions,
@@ -326,6 +327,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
                         classes="screen-description",
                     )
                 yield Static("", id="bw_vault_mgr_status")
+                yield BusyIndicator()
                 with ActionRow(id="bw_vault_mgr_gate_actions"):
                     yield ActionButton(tr("Open login"), role="primary", id="btn_bw_vault_login")
                     yield ActionButton(tr("Open pricing"), role="primary", id="btn_bw_vault_upgrade")
@@ -871,6 +873,9 @@ class BwVaultManagerScreen(WorkspaceScreen):
                 )
                 self.app.push_screen(VaultScreen())
                 return
+            # Each personal vault is read and verified before it is offered.
+            busy = self.query_one(BusyIndicator)
+            busy.start(tr("Loading your vaults…"))
             try:
                 choices = await vault_svc.vault_choices()
             except Exception as exc:  # noqa: BLE001
@@ -880,6 +885,8 @@ class BwVaultManagerScreen(WorkspaceScreen):
                     markup=False,
                 )
                 return
+            finally:
+                busy.stop()
             if not choices:
                 self.app.notify(
                     tr("Unlock your Servonaut Vault (or request write access) before migrating keys."),

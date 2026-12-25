@@ -27,7 +27,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, MutableMapp
 
 from servonaut.config.manager import ConfigManager
 from servonaut.services.api_client import APIClient
-from servonaut.services.api_client import APIError
+from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.auth_service import AuthService
 from servonaut.services.team_service import TeamService
 from servonaut.utils.validation import ValidationError
@@ -72,7 +72,7 @@ from .grant_processor import GrantProcessor, describe_run
 from .identity_review import IdentityReview, RunAnswers
 from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform
 from .identity_store import IdentityStore
-from .items import APP_KEY_TYPES, VaultItemService, clean_item_name
+from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
 from .personal_targets import CUSTOM_PROVIDER, instance_target, personal_target
@@ -80,7 +80,7 @@ from .known_hosts import TeamKnownHosts
 from servonaut.services.shared_servers import own_twin, team_id_text
 from servonaut.services.ssh_host_keys import trusted_host_keys
 from .roster_pins import RosterPins
-from .rotation import RotationService
+from .rotation import RotationService, listed_member_name, signer_advice
 from .provider import ServonautVaultProvider
 from .ssh_agent import PrivateSshAgent
 from .team_vault_client import (
@@ -88,16 +88,24 @@ from .team_vault_client import (
     VaultIdentityApprovalNeeded,
     VaultRotationBlockedError,
     VaultIdentityMissingError,
+    VaultItemNotTrustedError,
+    VaultItemSignerNotApproved,
     VaultStateError,
     _positive_int,
     _uuid,
     current_identity,
+    is_personal_scope,
     identity_encryption_public,
     identity_signing_seed,
 )
 
 
 logger = logging.getLogger(__name__)
+
+# Why a vault listed as personal can fail its check; other errors are not about the vault.
+_PERSONAL_ROW_FAULTS = (
+    ClientUpdateRequiredError, crypto.IntegrityError, crypto.VaultCryptoError, KeyError, TypeError, ValueError,
+)
 
 _CAP_ITEM_USAGE = "item_usage"
 _CAP_OWN_SERVER_TEAM_KEYS = "own_server_team_keys"
@@ -1225,6 +1233,15 @@ class VaultCommandService:
             if team is not None and owner.get("slug") != team:
                 continue
             personal = vault.get("kind") == "personal"
+            if personal:
+                try:
+                    await self._check_personal_row(vault)
+                except VaultIdentityMissingError:
+                    raise
+                except (VaultUserError, *_PERSONAL_ROW_FAULTS):
+                    # It is left out; the other vaults are still offered.
+                    logger.info("A vault listed as personal was not offered: it could not be verified as yours")
+                    continue
             if (
                 team is None
                 and not personal
@@ -1238,6 +1255,45 @@ class VaultCommandService:
                 "vault_id": vault_id, "label": label, "kind": "personal" if personal else "team",
             }))
         return [choice for _, choice in sorted(choices, key=lambda pair: (pair[0], pair[1]["label"]))]
+
+    async def _check_personal_row(self, row: Mapping[str, Any]) -> None:
+        """Raise why a row listed as personal is not this user's personal vault; one vault read.
+
+        Decided by the verified vault's scope and owner.
+        """
+        vault = await self.vaults.get_vault(str(row.get("vault_id")))
+        if not self.items.is_own_personal_vault(vault):
+            raise VaultUserError("the vault listed as personal is not your personal vault")
+
+    async def own_personal_vault_id(self, vaults: Sequence[Any]) -> str | None:
+        """The user's personal vault among list rows; None when no row is listed as personal.
+
+        When rows are listed as personal and none of them is it, the first
+        row's reason is raised.
+        """
+        first_fault: Exception | None = None
+        for row in vaults:
+            if not isinstance(row, Mapping) or row.get("kind") != "personal":
+                continue
+            try:
+                await self._check_personal_row(row)
+            except VaultIdentityMissingError:
+                raise
+            except (VaultUserError, *_PERSONAL_ROW_FAULTS) as exc:
+                first_fault = first_fault or exc
+                continue
+            return str(row["vault_id"])
+        if first_fault is not None:
+            raise first_fault
+        return None
+
+    async def others_can_read(self, vault_id: str) -> bool:
+        """Whether people other than the user can read the vault; True when that cannot be checked."""
+        try:
+            return not is_personal_scope(await self.vaults.get_vault(vault_id))
+        except Exception as exc:  # a note about who can read must never stop an import
+            logger.debug("Could not check who can read the vault: %s", type(exc).__name__)
+            return True
 
     async def ssh_key_choices(
         self, *, vault_id: str, name_limit: int | None = _NAMED_KEY_CHOICES,
@@ -1830,6 +1886,70 @@ class VaultCommandService:
         now_own = {tuple(target) for target in fresh.get("own_targets") or ()}
         if not now_teams <= shown_teams or not now_own <= shown_own or now_others > shown_others:
             raise VaultUserError(KEY_ASSIGNMENTS_CHANGED)
+
+    async def _unverified_record(self, vault_id: str, item_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The vault and an item of it that this user may remove because it does not verify."""
+        vault = await self.vaults.get_vault(vault_id)
+        if not self.items.is_own_personal_vault(vault) and vault.get("my_role") not in {"owner", "admin"}:
+            raise VaultUserError("only the vault's owner or an admin can remove an unverified item")
+        item = await self.items.get_item(vault_id, item_id)
+        if item.get("deleted") or item.get("deleted_at"):
+            raise VaultUserError("this vault item has already been deleted")
+        item_type = str(item.get("type"))
+        if item_type in APP_KEY_TYPES or self.items.is_signed_app_key(vault, item_id, item):
+            raise VaultUserError("Servonaut's own keys cannot be removed by hand")
+        if self.items.is_older_copy(item_id, item["revision"]):
+            raise VaultUserError("the service answered with an older copy; try again")
+        if str(item.get("item_id")) != item_id:
+            raise VaultUserError("the service answered with another item; try again")
+        try:
+            self.items.verify_for_rewrap(vault, item)
+        except VaultItemSignerNotApproved as exc:
+            # It waits for an approval, not for removal.
+            advice = signer_advice(self.vaults, vault, item_id, item)
+            raise VaultUserError(f"Not removed: {advice}") from exc
+        except VaultItemNotTrustedError:
+            return vault, item
+        hint = ""
+        if item_type in {"ssh_key", "break_glass"}:
+            flag = " --break-glass" if item_type == "break_glass" else ""
+            hint = f". Use `servonaut vault delete {item_id} --vault {vault_id}{flag}` instead"
+        raise VaultUserError(f"this item can be verified on this computer, so it is not removed this way{hint}")
+
+    async def unverified_item(self, vault_id: str, item_id: str) -> dict[str, Any]:
+        """What to show before removing an item that does not verify.
+
+        ``author`` is the name listed for the item's author; None when there is none.
+        """
+        vault, item = await self._unverified_record(vault_id, item_id)
+        author = self._identity_in_vault(vault, str(item.get("author_identity_id")))
+        item_type = str(item.get("type"))
+        return {
+            "item_id": item_id,
+            "type": item_type if item_type in ITEM_TYPES else "unknown type",
+            "author": None if author is None else listed_member_name(vault, author),
+        }
+
+    async def delete_unverified_item(
+        self, vault_id: str, item_id: str, unbind: bool = False,
+        *, servers: Sequence[Mapping[str, Any]] = (),
+    ) -> dict[str, Any]:
+        """Delete an item of any type, except Servonaut's own keys, that does not verify here.
+
+        The item is checked again now. Exposures are not consulted; the
+        service's own refusal of a key in use stands.
+        """
+        _vault, item = await self._unverified_record(vault_id, item_id)
+        checks = await self._key_checks(vault_id, fail_closed=True)
+        if unbind and not checks.can_unbind:
+            raise VaultUserError(UNBIND_NOT_AVAILABLE)
+        await self._delete_key_item(
+            vault_id, item_id, item["revision"], unbind=unbind, checks=checks, servers=servers,
+        )
+        if unbind:
+            # Remembered binding answers may name the deleted key; a reconnect must read them again.
+            self.binding_reads.forget_all()
+        return {"item_id": item_id, "deleted": True}
 
     async def delete_ssh_keys(
         self, *, vault_id: str, item_ids: Sequence[str], servers: Sequence[Mapping[str, Any]],

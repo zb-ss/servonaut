@@ -14,6 +14,8 @@ from .team_vault_client import (
     current_identity,
     identity_encryption_public,
     identity_signing_seed,
+    is_personal_scope,
+    require_current_grant,
 )
 
 
@@ -84,6 +86,10 @@ class GrantProcessor:
     ) -> dict[str, Any]:
         self._vaults.verify_vault(vault)
         vault_key = self._vaults.open_my_grant(vault)
+        if is_personal_scope(vault):
+            # A personal vault is only ever shared with its owner.
+            return describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
+        require_current_grant(vault)
         identity = current_identity(self._vaults._identity_store)
         version = int(vault["current_version"])
         version_record = next(item for item in vault["versions"] if int(item["version"]) == version)

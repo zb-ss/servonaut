@@ -279,6 +279,9 @@ async def test_import_refreshes_selected_vault_counts_before_bitwarden_binding_o
             self.refresh_requested = asyncio.Event()
             self.release_refresh = asyncio.Event()
 
+        async def others_can_read(self, vault_id):
+            return True
+
         async def list_vaults(self):
             self.list_calls += 1
             if self.list_calls == 1:
@@ -307,6 +310,7 @@ async def test_import_refreshes_selected_vault_counts_before_bitwarden_binding_o
         modal_callback = {}
         app.push_screen = lambda _modal, callback: modal_callback.setdefault("imported", callback)
         screen.action_import()
+        await wait_until(lambda: "imported" in modal_callback and not screen._busy_work)
         modal_callback["imported"]({
             "imported": 2,
             "failed": 0,

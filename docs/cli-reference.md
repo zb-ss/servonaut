@@ -689,6 +689,7 @@ servonaut vault import ssh --vault VAULT_ID --path PATH [--name NAME] [--break-g
 servonaut vault import bitwarden --vault VAULT_ID --item BITWARDEN_ITEM_ID [--name NAME]
 servonaut vault rename ITEM_ID --vault VAULT_ID --name NAME
 servonaut vault delete ITEM_ID --vault VAULT_ID [--unbind] [--yes]
+servonaut vault delete ITEM_ID --vault VAULT_ID --unverified [--unbind] [--yes]
 servonaut vault bind SERVER ITEM_ID --vault VAULT_ID --team TEAM [--login USER] (--host-key 'OPENSSH_HOST_KEY' [--host-key ...] | --pin-host-key) --yes
 servonaut vault bind-personal --vault VAULT_ID --item ITEM_ID --provider PROVIDER --instance-id INSTANCE_ID --hostname HOST --login USER --host-key 'OPENSSH_HOST_KEY' [--host-key 'OPENSSH_HOST_KEY' ...]
 servonaut vault auto-bind [--vault VAULT_ID | --team TEAM] [--fetch-host-keys] [--dry-run] [--yes]
@@ -709,6 +710,12 @@ deletes the key, after you confirm the unbind (`--yes` skips the prompt); a key 
 shows no assignments is deleted normally, and `--unbind` only comes into play if the
 service then reports it in use. Importing a key the vault already holds is skipped with a note
 and exit code 0.
+
+A key rotation checks every item and does not run while one cannot be verified on the
+computer that rotates. `delete --unverified` (vault owner or admin, or the owner of a
+personal vault) removes such an item, of any type except Servonaut's own keys; its content
+is lost for everybody. It refuses an item that can be verified, does not look at exposures,
+and asks you to confirm (`--yes` skips the prompt).
 
 With `--json`, `import` prints one object. A stored key is
 `{"imported": true, "item_id": ..., "name": ..., "type": ..., "public_fingerprint": ..., "item": {...}}`
