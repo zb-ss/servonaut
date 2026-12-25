@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,6 +12,7 @@ import pytest
 
 pytest.importorskip("mcp")
 
+from servonaut.app import ServonautApp
 from servonaut.connectors import host as host_module
 from servonaut.connectors import registration
 from servonaut.mcp import server as server_module
@@ -69,6 +71,26 @@ async def test_a_failing_stop_does_not_stop_the_clean_up(monkeypatch, server, ca
     await server_module.run_server()
     server.reconnect_hint.close.assert_awaited_once()
     assert "could not be stopped: OSError" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_app_stops_the_connectors_off_its_own_loop(monkeypatch):
+    threads, order = [], []
+
+    def stop():
+        threads.append(threading.current_thread())
+        order.append("connectors")
+
+    monkeypatch.setattr(host_module, "shutdown_host", stop)
+    app = SimpleNamespace(
+        team_policy=None, vault_command_service=None, _close_file_transfers=AsyncMock(),
+        relay_manager=SimpleNamespace(
+            stop=AsyncMock(side_effect=lambda **_: order.append("relay")),
+        ),
+    )
+    await ServonautApp.on_unmount(app)
+    assert order == ["connectors", "relay"]
+    assert threads != [threading.current_thread()]
 
 
 def test_shutdown_without_a_host_does_nothing(monkeypatch):

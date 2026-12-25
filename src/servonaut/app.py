@@ -1489,6 +1489,10 @@ class ServonautApp(App):
         if self.vault_command_service is not None:
             self.vault_command_service.close()
         await self._close_file_transfers()
+        from servonaut.connectors import registration
+
+        # In a thread: stopping a connector that will not end takes seconds.
+        await asyncio.to_thread(registration.shutdown)
         if self.relay_manager is not None:
             try:
                 await self.relay_manager.stop(grace_seconds=1.0)
