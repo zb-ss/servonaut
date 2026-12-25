@@ -168,6 +168,36 @@ def _collect_secret_categories(obj: Any) -> List[str]:
     return seen
 
 
+def _connector_section(config: Optional[Dict]) -> Dict:
+    """The ``connectors`` section when it holds accounts, else empty."""
+    section = (config or {}).get("connectors") or {}
+    return section if section.get("providers") else {}
+
+
+def _connector_values(section: Dict) -> List:
+    """What connector accounts identify; nothing of it is loaded without any."""
+    if not section:
+        return []
+    try:
+        from servonaut.connectors.known_values import report_values
+
+        return report_values(section)
+    except Exception as exc:  # noqa: BLE001 — the config values are still hidden
+        logger.warning("Bug report: connector files not read: %s", type(exc).__name__)
+        return []
+
+
+def _connector_summaries(section: Dict) -> Any:
+    """Counts and versions per connector; a broken one never fails the report."""
+    try:
+        from servonaut.connectors.known_values import summaries
+
+        return summaries(section)
+    except Exception as exc:  # noqa: BLE001 — a report must still be possible
+        logger.warning("Bug report: connectors not summarised: %s", type(exc).__name__)
+        return f"<omitted: {len(section['providers'])} entries>"
+
+
 def _read_last_traceback(log_path: Path, tail_lines: int) -> Optional[str]:
     """Return the last traceback block in the last *tail_lines* of *log_path*.
 
@@ -297,8 +327,10 @@ class BugReportService:
         except Exception as exc:
             config_error = exc
         # The inventory is needed even without the snapshot: logs name servers.
+        connectors = _connector_section(config_dict)
         self._inventory = InventoryScrubber.from_inventory(
             instances, config_dict, known_hosts, accounts,
+            connector_values=_connector_values(connectors),
         )
 
         raw_config: Optional[Dict] = None
@@ -343,6 +375,8 @@ class BugReportService:
             redacted_config = inventory.scrub_config(
                 _scrub_config_dict(raw_config, self._redactor)
             )
+            if connectors:
+                redacted_config["connectors"]["providers"] = _connector_summaries(connectors)
 
         return BugReportPayload(
             servonaut_version=servonaut_version,

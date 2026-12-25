@@ -3,6 +3,7 @@
 from __future__ import annotations
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import importlib
 import logging
@@ -113,6 +114,22 @@ def _configured_identities(app) -> List[str]:
         from servonaut.services.gcp.known_values import known_values
 
         return list(known_values(manager.get()))
+    except Exception:  # a display helper never breaks a notification
+        return []
+
+
+def _connector_values(app) -> List:
+    """What *app*'s connector accounts identify (demo scrubbing)."""
+    manager = getattr(app, "config_manager", None)
+    if manager is None:
+        return []
+    try:
+        section = manager.get().connectors
+        if not (section.providers or section.hidden_custom_servers or section.dismissed_matches):
+            return []
+        from servonaut.connectors.known_values import known_values
+
+        return known_values(dataclasses.asdict(section))
     except Exception:  # a display helper never breaks a notification
         return []
 
@@ -489,6 +506,7 @@ class ServonautApp(App):
                 redaction, self._instances_pristine or [],
                 [*redaction.real_ids_seen(), *_configured_identities(self)],
                 accounts=_configured_account_labels(self),
+                connector_values=_connector_values(self),
             )
             # Building may hand out stand-ins itself; key on the count after.
             key = (id(redaction), self._fleet_generation, redaction.stand_in_count())
