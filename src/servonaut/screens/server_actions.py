@@ -3089,8 +3089,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         if not aws_bans_protect(self._instance):
             self.app.notify(
                 tr(
-                    "{name} is not listed as an AWS server, so AWS bans cannot protect it. "
-                    "Block the address on the server itself.",
+                    "AWS bans protect listed AWS servers only. "
+                    "Block the address on {name} itself.",
                     name=display_text(self.app, str(self._instance.get("name") or "")),
                 ),
                 severity="warning", markup=False,

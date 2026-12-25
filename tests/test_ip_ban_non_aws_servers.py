@@ -233,7 +233,11 @@ def test_the_server_page_warns_before_opening_the_ban_manager(row, warned):
     app.push_screen.assert_called_once()
     assert app.notify.called is warned
     if warned:
-        assert "not listed as an AWS server" in app.notify.call_args.args[0]
+        said = app.notify.call_args.args[0]
+        assert "listed AWS servers only" in said
+        assert f"on {row['name']} itself" in said
+        # Two rows of the notice area on a narrow terminal.
+        assert len(said) <= 90
 
 
 def test_block_ip_does_not_claim_an_unlisted_site_is_protected():
