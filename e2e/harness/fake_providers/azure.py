@@ -201,6 +201,12 @@ class FakeAzureSubscription:
     fail_after_pages: Optional[int] = None
     truncate: bool = False
     stale_graph: bool = False
+    # Groups that exist without a machine; a machine's group always exists.
+    empty_groups: set[str] = field(default_factory=set)
+
+    def has_group(self, group: str) -> bool:
+        names = [vm.resource_group for vm in self.vms] + list(self.empty_groups)
+        return group.casefold() in (name.casefold() for name in names)
 
     def add(self, vm: FakeAzureVm) -> FakeAzureVm:
         self.vms.append(vm)
@@ -964,8 +970,13 @@ def _add_machine_routes(app: web.Application, cloud: AzureCloud) -> None:
         return web.Response(status=200)
 
     async def permissions(request: web.Request) -> web.Response:
-        login, _subscription = await _reached(request, cloud, "read")
+        login, subscription = await _reached(request, cloud, "read")
         _require_version(request, AUTHORIZATION_API_VERSION)
+        group = request.match_info.get("group")
+        if group is not None and not subscription.has_group(group):
+            raise AzureProblem(
+                404, "ResourceGroupNotFound", f"Resource group '{group}' could not be found.",
+            )
         roles = [["*/read"]] + ([] if login.read_only else [list(_POWER_ROLE_ACTIONS)])
         return web.json_response({"value": [
             {"actions": actions, "notActions": [], "dataActions": [], "notDataActions": []}

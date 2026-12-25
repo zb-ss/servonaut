@@ -114,3 +114,7 @@ def test_the_count_query() -> None:
         "| where type =~ 'microsoft.compute/virtualmachines'\n"
         "| summarize servers = count()"
     )
+
+
+def test_the_count_query_takes_the_group_filter() -> None:
+    assert "resourceGroup in~ ('shop-rg')\n| summarize" in count_query(["shop-rg"])

@@ -654,3 +654,19 @@ def test_the_qa_sandbox_scenario_seeds_five_servers(providers, journey):
     assert AZURE in SCENARIOS and len(entries) == 5
     assert [e.instance_id for e in entries if e.ssh] == [azure_fleet.SHOP_WEB_1]
     assert {e.account for e in entries} == {azure_fleet.PRIMARY, azure_fleet.SECOND}
+
+
+def test_permissions_on_a_group_that_does_not_exist(cloud):
+    token = _machine_token(cloud)
+
+    def ask(group: str) -> httpx.Response:
+        url = (
+            f"/subscriptions/{azure.SHOP_SUBSCRIPTION}/resourceGroups/{group}"
+            "/providers/Microsoft.Authorization/permissions"
+        )
+        return _call(cloud, "GET", url, token, azure.AUTHORIZATION_API_VERSION)
+
+    assert ask("SHOP-RG").status_code == 200
+    assert _error(ask("no-such-rg")) == (404, "ResourceGroupNotFound")
+    _shop(cloud).empty_groups.add("no-such-rg")
+    assert ask("no-such-rg").status_code == 200

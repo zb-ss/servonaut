@@ -98,9 +98,13 @@ def lookup_query(vm_id: str) -> str:
     return f"{_VMS}| where properties.vmId =~ {quoted(vm_id)}\n{_LOOKUP_COLUMNS}"
 
 
-def count_query() -> str:
-    """One row whose ``servers`` counts the machines of the subscriptions asked."""
-    return f"{_VMS}{_COUNT_COLUMNS}"
+def count_query(resource_groups: Sequence[str] = ()) -> str:
+    """One row whose ``servers`` counts the machines :func:`list_query` would list.
+
+    Raises:
+        ValueError: As :func:`list_query`.
+    """
+    return f"{_VMS}{_group_filter(resource_groups)}{_COUNT_COLUMNS}"
 
 
 def _group_filter(resource_groups: Sequence[str]) -> str:

@@ -240,8 +240,13 @@ class ArmSession:
         if failure is not None:
             raise failure
 
-    async def permissions(self, scope: str) -> List[Dict[str, Any]]:
+    async def permissions(
+        self, scope: str, *, deadline: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
         """What the login may do at a subscription or resource group.
+
+        Args:
+            deadline: The event loop time by which all pages must be there.
 
         Raises:
             ValueError: *scope* is neither of the two.
@@ -255,7 +260,8 @@ class ArmSession:
             f"?api-version={AUTHORIZATION_API_VERSION}"
         )
         return await self._collection(
-            url, call=CALL_CHECK, deadline=self._deadline(), subscription=found[1],
+            url, call=CALL_CHECK, deadline=deadline or self._deadline(),
+            subscription=found[1],
         )
 
     async def _collection(
