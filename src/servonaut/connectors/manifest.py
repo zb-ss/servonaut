@@ -32,10 +32,8 @@ INVALID = "manifest_invalid"
 
 _PYTHON_RE = re.compile(r">=3\.(?:0|[1-9][0-9]?)")
 #: The shape of ``[runtime] module``; an install record holds the same.
-MODULE_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
-_SETTING_KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
+MODULE_NAME_RE = rules.MODULE_NAME_RE
 _ENV_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-_TOOL_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,30}")
 _TOML_POSITION = re.compile(r"\(at line [0-9]+, column [0-9]+\)")
 
 
@@ -186,7 +184,7 @@ def _build(data: Mapping[str, Any]) -> Manifest:
     summary = _take(data, "summary", lambda value: rules.is_text(value, 200))
     license_id = _take(data, "license", rules.is_license)
     source = _take(data, "source", rules.is_link)
-    capabilities = frozenset(_take(data, "capabilities", _are_capabilities))
+    capabilities = frozenset(_take(data, "capabilities", rules.are_capabilities))
     python_requires, module = _runtime(data)
     settings = _settings(data)
     tools = _tools(data, "tools" in capabilities)
@@ -210,19 +208,6 @@ def _is_family(value: object, connector_id: str) -> bool:
 
 def _is_array(value: object, minimum: int, maximum: int) -> bool:
     return isinstance(value, list) and minimum <= len(value) <= maximum
-
-
-def _are_different_texts(values: List[Any]) -> bool:
-    return all(isinstance(item, str) for item in values) and len(set(values)) == len(values)
-
-
-def _are_capabilities(value: object) -> bool:
-    return (
-        _is_array(value, 1, 16)
-        and _are_different_texts(value)
-        and "list" in value
-        and rules.CAPABILITIES.issuperset(value)
-    )
 
 
 def _full_match(pattern: "re.Pattern[str]") -> Callable[[object], bool]:
@@ -262,7 +247,7 @@ def _setting(table: Mapping[str, Any]) -> Setting:
         raise _invalid("settings")
     help_text = take("help", lambda value: rules.is_text(value, 200)) if "help" in table else ""
     return Setting(
-        key=take("key", _full_match(_SETTING_KEY_RE)),
+        key=take("key", rules.is_setting_key),
         label=take("label", lambda value: rules.is_text(value, 64)),
         kind=kind,
         env=take("env", _is_env_name),
@@ -286,7 +271,7 @@ def _choices(table: Mapping[str, Any], kind: str) -> Tuple[str, ...]:
     if not (
         _is_array(values, 1, 32)
         and all(rules.is_text(value, 64) for value in values)
-        and _are_different_texts(values)
+        and rules.are_different_texts(values)
     ):
         raise _invalid("settings")
     return tuple(values)
@@ -300,9 +285,7 @@ def _tools(data: Mapping[str, Any], declares_tools: bool) -> Tuple[ToolDecl, ...
 
 
 def _tool(table: Mapping[str, Any]) -> ToolDecl:
-    name = _take(table, "name", _full_match(_TOOL_NAME_RE), "tools")
-    if name.startswith(rules.RESERVED_TOOL_PREFIX):
-        raise _invalid("tools")
+    name = _take(table, "name", rules.is_tool_name, "tools")
     effect = _take(
         table, "effect",
         lambda value: isinstance(value, str) and value in rules.TOOL_EFFECTS, "tools",
@@ -312,12 +295,5 @@ def _tool(table: Mapping[str, Any]) -> ToolDecl:
 
 def _hosts(data: Mapping[str, Any], settings: Tuple[Setting, ...]) -> Tuple[str, ...]:
     """Host names, or ``{key}`` for the host of a ``url`` setting."""
-    placeholders = {f"{{{item.key}}}" for item in settings if item.kind == "url"}
-    values = data.get("hosts")
-    if not (
-        _is_array(values, 1, 32)
-        and _are_different_texts(values)
-        and all(value in placeholders or rules.is_host(value) for value in values)
-    ):
-        raise _invalid("hosts")
-    return tuple(values)
+    url_keys = [item.key for item in settings if item.kind == "url"]
+    return tuple(_take(data, "hosts", lambda value: rules.are_hosts(value, url_keys)))
