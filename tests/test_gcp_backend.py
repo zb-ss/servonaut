@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 
 import httpx
@@ -79,7 +80,50 @@ def test_an_invalid_project_id_is_a_definite_problem() -> None:
     listing = _list(backend(seeded(), SHOP, "Not A Project"))
 
     assert listing.complete is True
-    assert [problem.scope for problem in listing.problems] == ["Not A Project"]
+    assert [problem.scope for problem in listing.problems] == ["Project entry 2"]
+
+
+SECRET = "Zz9~made.up-secret_value/not=an+id"
+
+
+def test_a_rejected_id_is_in_no_problem_notice_log_line_or_cache(tmp_path, caplog) -> None:
+    cache = tmp_path / "gcp_cache.json"
+    provider = CachedProvider(
+        "gcp", backend(seeded(), SHOP, SECRET), cache_path=cache, cache_ttl_seconds=3600,
+        capabilities=frozenset(("list",)),
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        [problem] = _list(backend(seeded(), SHOP, SECRET)).problems
+        asyncio.run(provider.fetch_instances_cached())
+
+    assert "Project entry 2" in provider.last_fetch_error
+    told = " ".join((
+        problem.scope, problem.message, provider.last_fetch_error, caplog.text,
+        cache.read_text(),
+    ))
+    assert SECRET not in told
+
+
+def test_a_rejected_id_is_not_in_the_error_of_a_listing_or_a_search() -> None:
+    listing = _fail(backend(seeded(), SECRET), lambda b: b.list_servers())
+    search = _fail(backend(seeded(), SECRET), lambda b: b.server_state(WEB_ID))
+
+    for error in (listing, search):
+        assert error.code is ErrorCode.INVALID_SETTINGS
+        assert SECRET not in f"{error.message} {error!r} {error.detail}"
+
+
+def test_a_rejected_id_that_ran_out_of_time_is_named_by_its_place() -> None:
+    compute = seeded()
+    compute.slow = {SHOP}
+    target = backend(
+        compute, SHOP, SECRET, listing_timeout_seconds=0.2, max_parallel_projects=1,
+    )
+
+    error = _fail(target, lambda b: b.list_servers())
+
+    assert SECRET not in error.message and SECRET not in str(error.detail)
 
 
 @pytest.mark.parametrize("failure", [
