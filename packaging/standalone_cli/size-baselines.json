@@ -12,25 +12,25 @@
       "max_archive_bytes": 78909315,
       "max_expanded_bytes": 144023031,
       "measurement": {
-        "measured_on": "2026-12-23",
-        "source_commit": "7c6f3f719a2ffb8595229506bdbbf645b3d43269",
-        "wheel_sha256": "cc7a7e491392ba77986897045ca91b31aff3d5269f99a17ce847c63d7c299f90"
+        "measured_on": "2026-12-25",
+        "source_commit": "998189b7d71a44879e5c0a2854f3e12545965e39",
+        "wheel_sha256": "35328439357fd2f7e0996b9edfd04eccebd626a3de44b455d10614dda87eb819"
       },
       "observed": {
-        "archive_bytes": 68616796,
-        "directory_count": 1004,
-        "expanded_regular_bytes": 125237419,
-        "regular_file_count": 2245,
+        "archive_bytes": 69066977,
+        "directory_count": 1005,
+        "expanded_regular_bytes": 125700645,
+        "regular_file_count": 2246,
         "symlink_count": 0
       },
       "rationale": "Reviewed standalone CLI qualification baseline for linux-x64-ubuntu-22.04, re-measured with the cloud sign-in libraries, with 15% headroom.",
       "requirements_lock_sha256": "0ad5fea8f3e93c356164b2f740826e4ecb6f07c9f5489802b19167ca8871cc8d",
       "schema_version": 1,
-      "source_date_epoch": 1798068848,
+      "source_date_epoch": 1798235283,
       "target": "linux-x64-ubuntu-22.04",
       "toolchain": {
         "cyclonedx_bom_version": "7.3.1",
-        "hooks_sha256": "41dc41850fc791397a792ec0259728b28c7002fa16cdf4df603a4deb4b2d8751",
+        "hooks_sha256": "62a509bffdac42c83f8c10f742b5616dd286e9da833ab9453603888627d392df",
         "pyinstaller_hooks_version": "2026.7",
         "pyinstaller_version": "6.22.3",
         "python_implementation": "CPython",
@@ -132,25 +132,25 @@
       "max_archive_bytes": 61933140,
       "max_expanded_bytes": 96201066,
       "measurement": {
-        "measured_on": "2026-12-23",
-        "source_commit": "7c6f3f719a2ffb8595229506bdbbf645b3d43269",
-        "wheel_sha256": "c7e5205e4c1da4430b370840c1de8245b4050dcb82a23242bfa622820bc813c8"
+        "measured_on": "2026-12-25",
+        "source_commit": "998189b7d71a44879e5c0a2854f3e12545965e39",
+        "wheel_sha256": "47b9d2311b94ea68327d0f0f17cdbb4281fa77f1a2e314eb138e500fc47657e8"
       },
       "observed": {
-        "archive_bytes": 53854905,
-        "directory_count": 1025,
-        "expanded_regular_bytes": 83653101,
-        "regular_file_count": 2864,
+        "archive_bytes": 54305116,
+        "directory_count": 1026,
+        "expanded_regular_bytes": 84116627,
+        "regular_file_count": 2865,
         "symlink_count": 0
       },
       "rationale": "Reviewed standalone CLI qualification baseline for windows-x64, re-measured with the cloud sign-in libraries, with 15% headroom.",
       "requirements_lock_sha256": "4215a540a8ebcea256dbb7a55a8aeb8e7f1692da61bc85abe26b0fc3a2107a5a",
       "schema_version": 1,
-      "source_date_epoch": 1798068848,
+      "source_date_epoch": 1798235283,
       "target": "windows-x64",
       "toolchain": {
         "cyclonedx_bom_version": "7.3.1",
-        "hooks_sha256": "aabd8ec1d9c4c19997cea62d7a1d4d640ab66e6c7ffcee5fda9f7c6ca13cbb28",
+        "hooks_sha256": "8ba25144273be620f96ff86f667156b01a4fa2d7752fd140662d8f1c0430471d",
         "pyinstaller_hooks_version": "2026.7",
         "pyinstaller_version": "6.22.3",
         "python_implementation": "CPython",
