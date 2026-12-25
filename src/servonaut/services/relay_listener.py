@@ -31,6 +31,7 @@ from servonaut.services.client_identity import (
     response_is_update_required,
 )
 from servonaut.services.remediation_executor import REMEDIATION_SOURCE
+from servonaut.services.tool_failures import MissingLibraryError, tool_failure
 from servonaut.utils.endpoints import validate_relay_urls
 from servonaut.utils.relay_log import log_relay_event
 
@@ -409,7 +410,7 @@ class RelayListener:
                      Callable[[dict], Awaitable[None]]
                  ] = None) -> None:
         if not HAS_HTTPX_SSE:
-            raise ImportError(
+            raise MissingLibraryError(
                 "httpx-sse required. Install with: pip install 'servonaut[relay]'"
             )
         # Every heartbeat, token fetch and result POST carries a token to one
@@ -1375,8 +1376,7 @@ class RelayListener:
                         )
                         output = ""
             except Exception as exc:  # noqa: BLE001 — must still answer
-                logger.exception("Proactive probe %s failed: %s", tool, exc)
-                error_message = f"probe_execution_failed: {exc}"
+                error_message = f"probe_execution_failed: {tool_failure(exc, tool).text}"
 
         elapsed_ms = int((time.monotonic() - start) * 1000)
         response = CommandResponse(
@@ -1482,10 +1482,7 @@ class RelayListener:
                 try:
                     response = await self._executors.execute(request)
                 except Exception as exc:  # noqa: BLE001 — must still answer
-                    logger.exception(
-                        "Remediation %s failed to execute: %s", verb, exc,
-                    )
-                    error_message = f"remediation_execution_failed: {exc}"
+                    error_message = f"remediation_execution_failed: {tool_failure(exc, verb).text}"
                 else:
                     # Contract §F.3: the CommandResponse status reflects the
                     # RELAY round-trip (did the executor run and reply?), NOT
@@ -1641,8 +1638,7 @@ class RelayListener:
             audit_note = {"note": UNLISTED_SERVER} if unlisted else {}
             result = await svc.ban_ip(ip, config.name, **audit_note)
         except Exception as exc:  # noqa: BLE001 — must still answer
-            logger.exception("block_ip dispatch failed: %s", exc)
-            result = {"success": False, "message": str(exc)}
+            result = {"success": False, "message": tool_failure(exc, "block_ip").text}
 
         message = str(result.get("message") or "")
         applied = result.get("success") or 'already banned' in message.lower()
@@ -1823,8 +1819,7 @@ class RelayListener:
                 action="block",
             )
         except Exception as exc:  # noqa: BLE001 — must still answer
-            logger.exception("rate_limit dispatch failed: %s", exc)
-            res = {"applied": False, "error": str(exc)}
+            res = {"applied": False, "error": tool_failure(exc, "rate_limit").text}
 
         if res.get("applied"):
             extra = {
@@ -1908,8 +1903,8 @@ class RelayListener:
         try:
             response = await self._executors.execute(request)
         except Exception as exc:  # noqa: BLE001 — must still answer
-            logger.exception("on-box block_ip failed to execute: %s", exc)
-            return "error", "", f"remediation_execution_failed: {exc}"
+            failure = tool_failure(exc, "block_ip")
+            return "error", "", f"remediation_execution_failed: {failure.text}"
 
         if response.status == "timeout":
             output = build_remediation_result(
@@ -2029,8 +2024,7 @@ class RelayListener:
             audit_note = {"note": UNLISTED_SERVER} if unlisted else {}
             result = await svc.unban_ip(ip, config.name, **audit_note)
         except Exception as exc:  # noqa: BLE001 — must still answer
-            logger.exception("unblock_ip dispatch failed: %s", exc)
-            result = {"success": False, "message": str(exc)}
+            result = {"success": False, "message": tool_failure(exc, "unblock_ip").text}
 
         message = str(result.get("message") or "")
         applied = result.get("success") or any(m in message.lower() for m in self._UNBAN_IDEMPOTENT_MARKERS)
@@ -2110,8 +2104,8 @@ class RelayListener:
         try:
             response = await self._executors.execute(request)
         except Exception as exc:  # noqa: BLE001 — must still answer
-            logger.exception("on-box unblock_ip failed to execute: %s", exc)
-            return "error", "", f"remediation_execution_failed: {exc}"
+            failure = tool_failure(exc, "unblock_ip")
+            return "error", "", f"remediation_execution_failed: {failure.text}"
 
         if response.status == "timeout":
             output = build_remediation_result(

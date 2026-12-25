@@ -22,6 +22,7 @@ from servonaut.utils.hetzner_placement_actions import (
     prepare_placement_request,
 )
 from servonaut.utils.markup import single_line_text
+from servonaut.services.tool_failures import tool_failure
 
 
 class HetznerPlacementTools:
@@ -112,8 +113,9 @@ class HetznerPlacementTools:
         except UnknownAccountError as exc:
             return self._account_refused(tool, audit, exc)
         except Exception as exc:
-            self._audit.log(tool, audit, "", False, "hetzner_placement_read_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit, "", False, f"hetzner_placement_read_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         if isinstance(result, list):
             self._audit.log(tool, audit, f"{len(result)} placement groups", True)
             return json.dumps([{**row, "account": project} for row in result])
@@ -158,8 +160,9 @@ class HetznerPlacementTools:
             self._audit.log(tool, audit, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit, "", False, "hetzner_placement_write_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit, "", False, f"hetzner_placement_write_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         return self._placement_result(tool, audit, project, result)
 
     def _stage_placement_confirmation(
@@ -228,8 +231,9 @@ class HetznerPlacementTools:
             self._audit.log(tool, audit, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit, "", False, "hetzner_grouped_create_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit, "", False, f"hetzner_grouped_create_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
 
     async def _submit_grouped_server(
         self, tool: str, audit: dict, service: Any, signature: str, arguments: dict, reviewed: str | None,

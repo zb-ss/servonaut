@@ -63,6 +63,7 @@ from servonaut.mcp.guards import (
 from servonaut.services.ai_split_turns import prompt_deadline
 from servonaut.services.memory.ai_origin import servonaut_ai_call
 from servonaut.services.team_rules import TEAM_RULE_REASON, is_team_refusal
+from servonaut.services.tool_failures import tool_failure
 
 if TYPE_CHECKING:
     from servonaut.mcp.audit import AuditTrail
@@ -1261,13 +1262,11 @@ class AIToolBridge(_FloorDangerousMixin):
 
     def _confirm_failed(self, call: ToolCall, exc: BaseException) -> ToolResult:
         """Deny a call whose confirmation callback raised."""
-        logger.error(
-            "confirm_callback raised; treating as denied", exc_info=exc,
-        )
+        failure = tool_failure(exc, call.tool)
         return self._deny_with_audit(
             call,
-            reason=f"confirm_error:{exc.__class__.__name__}",
-            error_message=f"Confirmation prompt failed: {exc}",
+            reason=failure.after(f"confirm_error:{exc.__class__.__name__}"),
+            error_message=f"Confirmation prompt failed: {failure.text}",
         )
 
     def _confirm_deadline(self, call: ToolCall) -> Optional[float]:
@@ -1554,13 +1553,11 @@ class AIToolBridge(_FloorDangerousMixin):
         except asyncio.TimeoutError:
             return self._timeout_with_audit(call)
         except Exception as exc:  # noqa: BLE001
-            logger.exception(
-                "Relay execution raised for tool_call %s", call.tool_call_id,
-            )
+            failure = tool_failure(exc, call.tool)
             return self._error_with_audit(
                 call,
-                reason=f"relay_exception:{exc.__class__.__name__}",
-                error_message=str(exc),
+                reason=failure.after(f"relay_exception:{exc.__class__.__name__}"),
+                error_message=failure.text,
             )
         return self._map_response_to_result(call, response)
 
@@ -1640,13 +1637,11 @@ class AIToolBridge(_FloorDangerousMixin):
                     0, int((time.monotonic() - call_ctx.started_at) * 1000),
                 )
         except Exception as exc:  # noqa: BLE001
-            logger.exception(
-                "Local tool %r raised", call.tool,
-            )
+            failure = tool_failure(exc, call.tool)
             return self._error_with_audit(
                 call,
-                reason=f"local_exception:{exc.__class__.__name__}",
-                error_message=str(exc),
+                reason=failure.after(f"local_exception:{exc.__class__.__name__}"),
+                error_message=failure.text,
             )
 
         text = output if isinstance(output, str) else str(output)
@@ -1720,11 +1715,11 @@ class AIToolBridge(_FloorDangerousMixin):
         try:
             configs = self._ip_ban_service.get_configs()
         except Exception as exc:  # noqa: BLE001
-            logger.exception("ip_ban_status: get_configs failed")
+            failure = tool_failure(exc, call.tool)
             return self._error_with_audit(
                 call,
-                reason="ip_ban_get_configs_failed",
-                error_message=str(exc),
+                reason=f"ip_ban_get_configs_failed: {failure.detail}",
+                error_message=failure.text,
             )
 
         if not configs:
@@ -1755,7 +1750,8 @@ class AIToolBridge(_FloorDangerousMixin):
                     + (f" — {preview}" if preview else "")
                 )
             except Exception as exc:  # noqa: BLE001
-                lines.append(f"- {cfg.name} ({cfg.method}): error — {exc}")
+                problem = tool_failure(exc, call.tool).text
+                lines.append(f"- {cfg.name} ({cfg.method}): error — {problem}")
 
         text = "IP ban status:\n" + "\n".join(lines)
         result = ToolResult(

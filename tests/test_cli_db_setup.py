@@ -24,6 +24,7 @@ from servonaut.cli import db as cli_db
 from servonaut.config.schema import AppConfig
 from servonaut.mcp.guards import CommandGuard
 from servonaut.mcp.tools import ServonautTools
+from servonaut.services.tool_failures import KnownToolError
 
 SHOP_PASSWORD = "pw-shop-fabricated-71c"
 BLOG_PASSWORD = "pw-blog-fabricated-93d"
@@ -316,7 +317,7 @@ def test_a_scan_error_is_reported(capsys):
     box = _Box(SHOP)
 
     async def _fails(*_args, **_kwargs):
-        raise RuntimeError("Connection refused")
+        raise KnownToolError("Connection refused")
 
     box.tools._exec_ssh = _fails  # type: ignore[method-assign]
     assert box.run("web-1", "--source", "ssh", tty=False) == 1
@@ -415,7 +416,7 @@ def test_an_unreachable_server_is_not_reported_as_nothing_found(capsys):
     box = _Box(SHOP)
 
     async def _fails(*_args, **_kwargs):
-        raise RuntimeError("Host key verification failed.")
+        raise KnownToolError("Host key verification failed.")
 
     box.tools._exec_ssh = _fails  # type: ignore[method-assign]
     assert box.run("web-1", tty=False) == 1
@@ -430,7 +431,7 @@ def test_a_local_file_search_path_still_falls_back_to_reading_it(tmp_path, capsy
     box = _Box("")
 
     async def _fails(*_args, **_kwargs):
-        raise RuntimeError("Connection refused")
+        raise KnownToolError("Connection refused")
 
     box.tools._exec_ssh = _fails  # type: ignore[method-assign]
     assert box.run("web-1", "--search-path", str(settings), "--json", tty=False) == 0

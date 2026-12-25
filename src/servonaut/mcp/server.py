@@ -17,6 +17,7 @@ from typing import NoReturn, Optional
 from servonaut.mcp.audit import audit_call_context
 from servonaut.mcp.install_watch import INSTALL_CHANGED_MESSAGE, InstallWatch
 from servonaut.mcp.reconnect import MCPDisplayText, PIPX_GENERATION_CURRENT, PipxReconnectHint
+from servonaut.services.tool_failures import tool_failure
 from servonaut.utils.code_load import code_load_failure, code_load_failure_message
 
 logger = logging.getLogger(__name__)
@@ -492,16 +493,14 @@ async def _dispatch_tool(
                         f"code_load_failed:{type(failure).__name__}",
                     )
                 return [TextContent(type="text", text=f"Error: {code_load_failure_message(failure)}")]
-            # Log the full traceback for diagnosis and bound the returned error.
-            logger.exception("MCP tool %r raised", name)
+            failure = tool_failure(exc, name)
             if audit is not None and call_ctx.logged_count == 0:
                 audit.log(
                     name, _fallback_audit_args(safe_args), "", False,
-                    f"exception:{type(exc).__name__}",
+                    failure.after(f"exception:{type(exc).__name__}"),
                 )
-            return [TextContent(
-                type="text", text=f"tool '{name}' failed: {str(exc)[:500]}",
-            )]
+            text = f"tool '{name}' failed: {failure.text[:500]}" if failure.is_known else f"Error: {failure.text}"
+            return [TextContent(type="text", text=text)]
         content = [TextContent(type="text", text=result)]
         if reconnect is not None and (name == "whoami" or isinstance(result, MCPDisplayText)):
             message = reconnect.message(diagnostic=name in ("whoami", "check_status"))

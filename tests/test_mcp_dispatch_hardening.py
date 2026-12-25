@@ -34,8 +34,8 @@ class TestDispatchHardening:
         )
         out = _run(_dispatch_tool(tools, "whoami", {}))
         assert len(out) == 1
-        assert out[0].text.startswith("tool 'whoami' failed:")
-        assert "backend unreachable" in out[0].text
+        assert out[0].text.startswith("Error: whoami failed with an unexpected RuntimeError.")
+        assert "backend unreachable" not in out[0].text
 
     def test_wrapped_native_credential_update_uses_mcp_instructions(self):
         async def failed_lease(instance_id):

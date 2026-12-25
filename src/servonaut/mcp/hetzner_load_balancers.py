@@ -9,6 +9,7 @@ from servonaut.services.accounts import UnknownAccountError
 from servonaut.services.hetzner_load_balancer_api import action_arguments
 from servonaut.services.hetzner_load_balancer_recovery import validate_marker
 from servonaut.services.vault.display import terminal_safe
+from servonaut.services.tool_failures import tool_failure
 
 
 class HetznerLoadBalancerTools:
@@ -117,8 +118,9 @@ class HetznerLoadBalancerTools:
             self._audit.log(tool, audit, "", False, "validation")
             return f"Error: {terminal_safe(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit, "", False, "hetzner_load_balancer_read_error")
-            return f"Error: {terminal_safe(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit, "", False, f"hetzner_load_balancer_read_error: {fault.detail}")
+            return f"Error: {terminal_safe(fault.text)}"
         return self._lb_result(tool, audit, project, result)
 
     async def _lb_write(self, tool: str, operation: str, account: str, confirm: str, arguments: dict) -> str:
@@ -157,8 +159,9 @@ class HetznerLoadBalancerTools:
             self._audit.log(tool, audit, "", False, "validation")
             return f"Error: {terminal_safe(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit, "", False, "hetzner_load_balancer_write_error")
-            return f"Error: {terminal_safe(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit, "", False, f"hetzner_load_balancer_write_error: {fault.detail}")
+            return f"Error: {terminal_safe(fault.text)}"
         return self._lb_result(tool, audit, project, result)
 
     def _lb_result(self, tool: str, audit: dict, project: str, result: dict | list) -> str:

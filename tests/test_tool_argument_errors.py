@@ -89,7 +89,7 @@ def test_a_type_error_inside_a_tool_is_not_an_argument_error():
 
     text = _mcp(tools, {"instance_id": "web-1", "command": "ls"})
 
-    assert "invalid arguments" not in text and "made-up fault" in text
+    assert "invalid arguments" not in text and "unexpected TypeError" in text
     assert _refused_row(tools)[4] == "exception:TypeError"
 
 

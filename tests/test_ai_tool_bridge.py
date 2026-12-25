@@ -280,7 +280,7 @@ def test_relay_exception_maps_to_error_status_with_error_field():
 
     assert result.status == "error"
     assert result.error is not None
-    assert "ssh died" in result.error
+    assert "unexpected RuntimeError" in result.error
 
 
 # ---------------------------------------------------------------------------
