@@ -1,9 +1,9 @@
 """One Azure account as a provider backend.
 
 A listing covers only the subscriptions the account names. One that the login
-cannot read is reported and the listing is incomplete, so that nothing is
-saved over the cached servers. A query that got no usable answer fails the
-listing as a whole.
+cannot read is a definite answer: it is reported, and the listing of the others
+is complete, so it is cached. A query that got no usable answer fails the
+listing as a whole, which keeps what was cached.
 
 A power action is sent once, to a machine whose ``vmId`` was read from that
 machine immediately before: a name alone may by now belong to another one.
@@ -16,7 +16,7 @@ import dataclasses
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 import httpx
 
@@ -41,8 +41,11 @@ from servonaut.services.azure.query import list_query, lookup_query
 
 logger = logging.getLogger(__name__)
 
-# The states of a subscription whose machines can be read.
-USABLE_SUBSCRIPTION_STATES = ("enabled", "warned")
+# The states of a subscription that is in use.
+USABLE_SUBSCRIPTION_STATES = ("enabled", "warned", "pastdue")
+# Azure still answers reads of these, so their machines are listed beside the
+# problem; it refuses their power actions itself.
+READ_ONLY_SUBSCRIPTION_STATES = ("disabled", "expired")
 _ACTIONS = {
     PowerAction.START: "start",
     # Not ``powerOff``: a machine that is only powered off is still billed.
@@ -82,9 +85,13 @@ def subscription_refusal(
     entry = visible.get(subscription)
     if entry is None:
         return azure_error(AzureReason.NO_SUBSCRIPTION_ACCESS, subscription=subscription)
-    if str(entry.get("state", "")).lower() not in USABLE_SUBSCRIPTION_STATES:
+    if _subscription_state(entry) not in USABLE_SUBSCRIPTION_STATES:
         return azure_error(AzureReason.SUBSCRIPTION_DISABLED, subscription=subscription)
     return None
+
+
+def _subscription_state(entry: Mapping[str, Any]) -> str:
+    return str(entry.get("state", "")).lower()
 
 
 async def visible_subscriptions(
@@ -99,13 +106,16 @@ async def visible_subscriptions(
 
 async def missing_group(
     session: ArmSession, groups: Sequence[str], subscriptions: Sequence[str],
-    *, deadline: float,
+    *, deadline: float, existing: Optional[Set[str]] = None,
 ) -> Optional[AzureError]:
     """The error for the first of *groups* that no subscription has.
 
     Resource Graph answers "nothing" for a group that does not exist. A group
     counts as missing only when every subscription says so; any other answer,
     a refusal too, leaves it alone.
+
+    Args:
+        existing: Gets the lower-cased name of each group that was found.
 
     Raises:
         AzureError: No answer came in time, which says nothing about the group.
@@ -122,6 +132,9 @@ async def missing_group(
                     raise
                 if exc.detail == GROUP_NOT_FOUND:
                     continue
+            else:
+                if existing is not None:
+                    existing.add(group.lower())
             break
         else:
             if subscriptions:
@@ -159,7 +172,13 @@ class AzureBackend:
         )
         self._client = ArmClient(settings, limits, self._tokens, transport=transport)
         self._locations = locations
-        self._held = dict(held_elsewhere or {})
+        # An unusable value is reported as a setting problem, and never repeated.
+        self._held = {
+            value: label for value, label in (held_elsewhere or {}).items()
+            if subscription_problem(value) is None
+        }
+        # Named groups known to exist, so that they are not asked about again.
+        self._seen_groups: Set[str] = set()
 
     # ------------------------------------------------------------------
     # The contract
@@ -176,22 +195,21 @@ class AzureBackend:
         deadline = asyncio.get_running_loop().time() + self._limits.listing_timeout_seconds
         await self._sign_in()
         async with self._client.session() as session:
-            readable, refused = await self._readable(session, subscriptions, deadline)
+            readable, unusable = await self._readable(session, subscriptions, deadline)
             problems.extend(
-                ListingProblem(subscription, error.code, error.message)
-                for subscription, error in refused.items()
+                # The scope names the subscription, so the sentence does not.
+                ListingProblem(subscription, error.code, azure_error(error.reason).message)
+                for subscription, error in unusable.items()
             )
             rows = await session.graph_rows(query, readable, deadline=deadline)
-            if not refused:  # else the group may be in the refused one
+            if len(readable) == len(subscriptions):  # else it may be in one left out
                 await self._require_groups(session, rows, readable, deadline)
             servers, places, unnamed = self._records(rows)
             await self._settle(session, servers, places, deadline)
         if self._locations is not None:
             self._locations.replace(places)
         problems.extend(_without_id(unnamed))
-        # An incomplete listing is not saved, so what was cached of a refused
-        # subscription stays.
-        return ServerListing(tuple(servers.values()), not refused, tuple(problems))
+        return ServerListing(tuple(servers.values()), True, tuple(problems))
 
     async def server_state(self, native_id: str) -> str:
         await self._sign_in()
@@ -237,20 +255,24 @@ class AzureBackend:
         )
 
     def _setting_problems(self) -> List[ListingProblem]:
-        """What the listing leaves out because of the settings."""
+        """What the listing leaves out because of the settings.
+
+        A rejected value is named by its place in the list only: it may be a
+        secret pasted into the wrong field.
+        """
         found = [
-            ListingProblem(value, ErrorCode.INVALID_SETTINGS, problem)
-            for values, check in (
-                (self._settings.subscription_ids, subscription_problem),
-                (self._settings.resource_groups, resource_group_problem),
+            ListingProblem(f"{kind} entry {number}", ErrorCode.INVALID_SETTINGS, problem)
+            for kind, values, check in (
+                ("Subscription", self._settings.subscription_ids, subscription_problem),
+                ("Resource group", self._settings.resource_groups, resource_group_problem),
             )
-            for value in values
+            for number, value in enumerate(values, 1)
             if (problem := check(value)) is not None
         ]
         found.extend(
             ListingProblem(
                 value, ErrorCode.CONFLICT,
-                f"Subscription {value} is already listed by the account {label}. Use one "
+                f"This subscription is already listed by the account {label}. Use one "
                 "account per subscription, or give each account its own resource groups.",
             )
             for value, label in self._held.items()
@@ -295,7 +317,7 @@ class AzureBackend:
     async def _readable(
         self, session: ArmSession, subscriptions: Sequence[str], deadline: float,
     ) -> Tuple[Tuple[str, ...], Dict[str, AzureError]]:
-        """The subscriptions to query, and why each other one is left out.
+        """The subscriptions to query, and what is wrong with the named ones.
 
         Resource Graph answers "nothing" for one the login cannot read, which
         would look like an empty subscription.
@@ -308,7 +330,11 @@ class AzureBackend:
             value: error for value in subscriptions
             if (error := subscription_refusal(value, visible)) is not None
         }
-        readable = tuple(value for value in subscriptions if value not in refused)
+        readable = tuple(
+            value for value in subscriptions
+            if value not in refused
+            or _subscription_state(visible.get(value, {})) in READ_ONLY_SUBSCRIPTION_STATES
+        )
         if not readable:
             raise next(iter(refused.values()))
         return readable, refused
@@ -319,14 +345,23 @@ class AzureBackend:
     ) -> None:
         """Stop for a named group that does not exist: its servers would vanish.
 
-        Only a group without a server is asked about.
+        Only a group never seen is asked about. Without an answer to that the
+        listing stands: its servers were read.
         """
-        found = {str(row.get("resourceGroup", "")).lower() for row in rows}
-        empty = [
+        self._seen_groups.update(str(row.get("resourceGroup", "")).lower() for row in rows)
+        unseen = [
             name for name in self._settings.resource_groups
-            if resource_group_problem(name) is None and name.lower() not in found
+            if resource_group_problem(name) is None
+            and name.lower() not in self._seen_groups
         ]
-        error = await missing_group(session, empty, subscriptions, deadline=deadline)
+        try:
+            error = await missing_group(
+                session, unseen, subscriptions, deadline=deadline,
+                existing=self._seen_groups,
+            )
+        except AzureError as exc:  # no answer came
+            logger.debug("Resource groups cannot be checked: %s", exc.reason.value)
+            return
         if error is not None:
             raise error
 

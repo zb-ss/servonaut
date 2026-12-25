@@ -259,6 +259,7 @@ async def test_the_resource_group_is_on_the_page_and_in_the_question() -> None:
             ProviderDescriptor(
                 "azure", "Azure", CAPABILITIES,
                 project_tag="azure-subscription", group_tag="azure-resource-group",
+                project_is_subscription=True,
             ),
             accounts=lambda _config: [ProviderAccount("main", lambda: backend)],
             builtin=True,
@@ -267,6 +268,8 @@ async def test_the_resource_group_is_on_the_page_and_in_the_question() -> None:
             async with _server_actions(family="azure") as (app, screen, pilot):
                 await wait_until(lambda: bool(screen.query("#btn_power_stop")))
                 assert "Resource group: rg-web" in screen._server_info_text.plain
+                assert "Subscription: sub-a" in screen._server_info_text.plain
+                assert "Project" not in screen._server_info_text.plain
                 short_card = screen._server_info_sections(short=True)[1].plain
                 assert "Resource group: rg-web" in short_card
                 await _press(pilot, "#btn_power_stop")

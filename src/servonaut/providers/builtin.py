@@ -42,6 +42,7 @@ AZURE_DESCRIPTOR = ProviderDescriptor(
     project_tag="azure-subscription",
     # services.azure.mapping.RESOURCE_GROUP_TAG, likewise.
     group_tag="azure-resource-group",
+    project_is_subscription=True,
 )
 
 

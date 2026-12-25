@@ -8,7 +8,7 @@ put back into the form; an empty field keeps the saved one.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from textual.app import ComposeResult
@@ -319,7 +319,7 @@ class _Draft:
     sign_in: str
     tenant: str
     client_id: str
-    secret: str
+    secret: str = field(repr=False)
     ssh_user: str
 
 
@@ -539,17 +539,17 @@ class AzureAccountsSection(ContractAccountsSection):
         values = dict(
             label=draft.label, subscription_ids=draft.subscriptions,
             resource_groups=draft.groups, sign_in=draft.sign_in, tenant_id=draft.tenant,
-            client_id=draft.client_id, client_secret=draft.secret,
-            default_username=draft.ssh_user,
+            client_id=draft.client_id, default_username=draft.ssh_user,
         )
+        # The secret is passed on its own, so that no dict holds it as plain text.
         if primary:
-            updated = replace(config.azure, **values)
+            updated = replace(config.azure, client_secret=draft.secret, **values)
         else:
             accounts = list(config.azure.accounts)
             if index is None:
-                accounts.append(AzureAccount(**values))
+                accounts.append(AzureAccount(client_secret=draft.secret, **values))
             else:
-                accounts[index] = replace(accounts[index], **values)
+                accounts[index] = replace(accounts[index], client_secret=draft.secret, **values)
             updated = replace(config.azure, accounts=accounts)
         self.app.config_manager.update(azure=updated)
         return None

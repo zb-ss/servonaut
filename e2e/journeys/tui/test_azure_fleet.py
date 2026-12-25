@@ -175,7 +175,7 @@ async def test_list_connect_and_power_azure_servers(
         # Stop: Azure's listing keeps the old state and address for a while.
         shop.stale_graph = True
         await _open_server(t, azure_fleet.SHOP_WEB_1)
-        await t.wait_for_text("Resource group", "shop-rg", screen_only=True)
+        await t.wait_for_text("Subscription", "Resource group", "shop-rg", screen_only=True)
         question = await _ask(t, "stop")
         assert "shop-rg" in question, question
         assert "Azure deallocates the server" in question, question

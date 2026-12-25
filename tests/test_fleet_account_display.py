@@ -5,12 +5,17 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+from textual.app import App
+
 from servonaut.config.schema import AppConfig, OVHAccount
 from servonaut.services.connection_service import ConnectionService
 from servonaut.services.redaction_service import RedactionService
 from servonaut.services.report_scrubber import InventoryScrubber
 from servonaut.utils.match_utils import matches_conditions
 from servonaut.widgets.fleet_values import instance_values
+from servonaut.providers.descriptors import calls_project_subscription
+from servonaut.widgets.fleet_values import FleetValues, ValueRow
 from servonaut.widgets.instance_table import _name_cell, _search_fields
 
 QUALIFIED = {"id": "42", "name": "web-1", "is_hetzner": True, "provider": "hetzner",
@@ -83,6 +88,39 @@ class TestSearch:
     def test_a_group_tag_of_another_provider_is_not_searched(self):
         row = dict(SINGLE, tags={"azure-resource-group": "rg-web"})
         assert "rg-web" not in _search_fields(row)
+
+
+    def test_only_azure_calls_its_project_a_subscription(self):
+        azure = {"id": "azure-1", "name": "web-1", "provider": "azure"}
+        google = {"id": "gcp-1", "name": "web-1", "provider": "gcp"}
+        assert calls_project_subscription(azure)
+        assert not calls_project_subscription(google)
+        assert not calls_project_subscription(SINGLE)
+
+
+@pytest.mark.asyncio
+async def test_the_fleet_values_name_the_project_as_the_provider_does() -> None:
+    class Host(App):
+        def compose(self):
+            yield FleetValues()
+
+    rows = {
+        family: {
+            "id": f"{family}-1", "name": "web-1", "provider": family,
+            "tags": {f"{family}-{tag}": "example"},
+        }
+        for family, tag in (("azure", "subscription"), ("gcp", "project"))
+    }
+    async with Host().run_test() as pilot:
+        values = pilot.app.query_one(FleetValues)
+        project = next(row for row in values.query(ValueRow) if row.field == "project")
+        for family, label, widened in (
+            ("azure", "Subscription", True), ("gcp", "Project", False),
+        ):
+            values.set_instance(rows[family])
+            await pilot.pause()
+            assert str(project.query_one(".value-label").visual) == label
+            assert (project.query_one(".value-label").styles.inline.has_rule("width")) is widened
 
 
 class TestMatchConditions:

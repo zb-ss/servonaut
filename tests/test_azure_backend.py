@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 import pytest
 
+from servonaut.providers.cached import CachedProvider
 from servonaut.providers.contract import ErrorCode, PowerAction
 from servonaut.services.azure.backend import AzureBackend, AzureLimits
 from servonaut.services.azure.errors import AzureError, AzureReason
@@ -159,10 +160,15 @@ def test_an_empty_answer_is_a_complete_listing(azure, store) -> None:
     assert store.get(VM_ID) is None
 
 
-@pytest.mark.parametrize("state, code", [
-    (None, ErrorCode.PERMISSION_DENIED), ("Disabled", ErrorCode.CONFLICT),
+@pytest.mark.parametrize("state, code, queried", [
+    (None, ErrorCode.PERMISSION_DENIED, False),
+    ("Deleted", ErrorCode.CONFLICT, False),
+    ("Disabled", ErrorCode.CONFLICT, True),
+    ("Expired", ErrorCode.CONFLICT, True),
 ])
-def test_a_refused_subscription_leaves_the_listing_incomplete(azure, state, code) -> None:
+def test_an_unusable_subscription_leaves_a_complete_listing_with_a_problem(
+    azure, state, code, queried
+) -> None:
     if state is None:
         del azure.subscriptions[OTHER_SUB]
     else:
@@ -170,10 +176,41 @@ def test_a_refused_subscription_leaves_the_listing_incomplete(azure, state, code
 
     listing = run(backend(azure, subscription_ids=(SUB, OTHER_SUB)).list_servers())
 
-    assert not listing.complete
+    assert listing.complete
     assert [server.id for server in listing.servers] == [VM_ID]
     assert [(p.scope, p.code) for p in listing.problems] == [(OTHER_SUB, code)]
-    assert OTHER_SUB.encode() not in azure.bodies[-1]
+    assert (OTHER_SUB.encode() in azure.bodies[-1]) is queried
+
+
+@pytest.mark.parametrize("state", ["Enabled", "Warned", "PastDue"])
+def test_a_subscription_in_use_is_listed_without_a_problem(azure, state) -> None:
+    azure.subscriptions[SUB] = state
+
+    listing = run(backend(azure).list_servers())
+
+    assert listing.problems == () and len(listing.servers) == 1
+
+
+def test_a_refused_subscription_still_lets_the_listing_be_cached(azure, tmp_path) -> None:
+    del azure.subscriptions[OTHER_SUB]
+    cache = tmp_path / "azure_cache.json"
+    provider = CachedProvider(
+        "azure", backend(azure, subscription_ids=(SUB, OTHER_SUB)),
+        cache_path=cache, cache_ttl_seconds=3600, capabilities=frozenset(("list",)),
+    )
+
+    first = run(provider.fetch_instances_cached())
+    asked = len(azure.calls)
+    second = run(provider.fetch_instances_cached())
+
+    assert cache.exists() and len(azure.calls) == asked
+    assert [row["name"] for row in first] == [row["name"] for row in second] == ["web-1"]
+    assert provider.last_fetch_partial
+
+    azure.failing = answer(503)
+    stale = run(provider.fetch_instances_cached(force_refresh=True))
+
+    assert [row["name"] for row in stale] == ["web-1"]
 
 
 def test_no_readable_subscription_fails_the_listing(azure) -> None:
@@ -210,7 +247,7 @@ def test_an_unusable_subscription_is_reported_and_never_sent(azure) -> None:
 
     assert listing.complete
     assert [(p.scope, p.code) for p in listing.problems] == [
-        ("my-shop", ErrorCode.INVALID_SETTINGS)
+        ("Subscription entry 2", ErrorCode.INVALID_SETTINGS)
     ]
     assert not any(b"my-shop" in body for body in azure.bodies)
 
@@ -229,7 +266,7 @@ def test_settings_that_allow_no_query_fail_before_any_request(azure, changes) ->
 def test_only_the_usable_groups_are_queried(azure) -> None:
     listing = run(backend(azure, resource_groups=("rg-a", "bad name'")).list_servers())
 
-    assert [p.scope for p in listing.problems] == ["bad name'"]
+    assert [p.scope for p in listing.problems] == ["Resource group entry 2"]
     query = next(body for body in azure.bodies if b"query" in body)
     assert b"rg-a" in query and b"bad name" not in query
     assert not any("permissions" in call for call in azure.calls)
@@ -258,7 +295,7 @@ def test_a_group_may_sit_in_a_refused_subscription(azure) -> None:
         azure, subscription_ids=(SUB, OTHER_SUB), resource_groups=("rg-b",),
     ).list_servers())
 
-    assert not listing.complete
+    assert listing.complete
 
 
 def test_rows_without_an_id_are_counted_and_repeats_dropped(azure) -> None:
@@ -394,7 +431,7 @@ def test_an_action_without_an_answer_says_the_outcome_is_unknown(azure, store, l
     assert VM_ID in store.acted_since(time.time() - 60)
 
 
-def test_the_group_questions_keep_to_the_listing_limit(azure, store) -> None:
+def test_group_questions_without_an_answer_keep_to_the_limit_and_cost_no_listing(azure, store) -> None:
     async def slow(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/permissions"):
             await asyncio.sleep(0.2)
@@ -406,11 +443,75 @@ def test_the_group_questions_keep_to_the_listing_limit(azure, store) -> None:
     azure.rows = []
 
     started = time.monotonic()
-    error = refused(backend(
+    listing = run(backend(
         azure, store, bounds=limits(listing_timeout_seconds=0.5),
         resource_groups=tuple(f"g{number}" for number in range(8)),
     ).list_servers())
 
-    assert error.reason is AzureReason.TIMEOUT
+    assert listing.complete and listing.servers == () and listing.problems == ()
     assert time.monotonic() - started < 1.2
-    assert store.get(VM_ID) is not None
+
+
+@pytest.mark.parametrize("group", ["rg-a", "rg-empty"])
+def test_a_group_once_seen_is_not_asked_about_again(azure, group) -> None:
+    azure.groups = {group}
+    azure.rows = [row()] if group == "rg-a" else []
+    listed = backend(azure, resource_groups=(group,))
+    run(listed.list_servers())
+    azure.rows, azure.calls = [], []
+
+    listing = run(listed.list_servers())
+
+    assert listing.complete and listing.servers == ()
+    assert not [call for call in azure.calls if call.endswith("/permissions")]
+
+
+def test_a_listing_names_an_unusable_subscription_once(azure) -> None:
+    del azure.subscriptions[OTHER_SUB]
+    listed = backend(azure, subscription_ids=(SUB, OTHER_SUB))
+
+    (problem,) = run(listed.list_servers()).problems
+
+    assert problem.scope == OTHER_SUB and OTHER_SUB not in problem.message
+
+
+def test_a_listing_without_any_readable_subscription_still_names_it(azure) -> None:
+    azure.subscriptions = {}
+
+    error = refused(backend(azure).list_servers())
+
+    assert SUB in error.message
+
+
+def test_a_rejected_value_is_in_no_problem_notice_or_log_line(
+    azure, tmp_path, caplog
+) -> None:
+    secret = "Zz9~made.up-secret_value/not=an+id"
+    provider = CachedProvider(
+        "azure",
+        backend(
+            azure, subscription_ids=(SUB, secret), resource_groups=("rg-a", secret),
+            held={secret: "ops"},
+        ),
+        cache_path=tmp_path / "azure_cache.json", cache_ttl_seconds=3600,
+        capabilities=frozenset(("list",)),
+    )
+    listed = backend(
+        azure, subscription_ids=(SUB, secret), resource_groups=("rg-a", secret),
+        held={secret: "ops"},
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        problems = run(listed.list_servers()).problems
+        run(provider.fetch_instances_cached())
+
+    assert [problem.scope for problem in problems] == [
+        "Subscription entry 2", "Resource group entry 2",
+    ]
+    told = " ".join([
+        *(f"{problem.scope} {problem.message}" for problem in problems),
+        provider.last_fetch_error, caplog.text,
+        (tmp_path / "azure_cache.json").read_text(),
+    ])
+    assert "Subscription entry 2" in provider.last_fetch_error
+    assert secret not in told

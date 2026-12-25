@@ -674,7 +674,7 @@ class AzureAccount:
         resource_groups: Groups to list from. Empty means every group.
         sign_in: ``"machine"`` (this machine's Azure login) or
             ``"client_secret"`` (an app registration). Empty means
-            ``"machine"``.
+            ``"machine"``, unless a client secret is set.
         tenant_id: Directory (tenant) ID or domain.
         client_id: Application (client) ID of the app registration.
         client_secret: The secret, ``$ENV_VAR`` or ``file:`` reference.

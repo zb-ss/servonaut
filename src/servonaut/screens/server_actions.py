@@ -36,7 +36,7 @@ from servonaut.services.ssh_host_keys import (
     trusted_host_keys,
 )
 from servonaut.providers import descriptor_for
-from servonaut.providers.descriptors import group_of, project_of
+from servonaut.providers.descriptors import calls_project_subscription, group_of, project_of
 from servonaut.providers.rows import ssh_hints
 from servonaut.services.connection_service import hinted_login
 from servonaut.services.ssh_ref_keying import read_ref, ref_target
@@ -1717,9 +1717,13 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             project = project_of(self._instance)
             group = group_of(self._instance)
             group_line = [line(tr("Resource group"), group)] if group else []
+            project_label = (
+                tr("Subscription") if calls_project_subscription(self._instance)
+                else tr("Project")
+            )
             identity.extend([
                 line(tr("Instance ID"), field("id", tr("unknown"))),
-                *([line(tr("Project"), project)] if project else []),
+                *([line(project_label, project)] if project else []),
                 *group_line,
                 line(tr("Type"), field("type", "-")),
                 line(tr("Region"), field("region", tr("unknown"))),

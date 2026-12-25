@@ -100,8 +100,9 @@ def subscription_problem(value: str) -> Optional[str]:
     """Why *value* is not a subscription id, or None when it is one."""
     if isinstance(value, str) and SUBSCRIPTION_ID_RE.fullmatch(value):
         return None
+    # The value is not repeated: it may be a secret pasted into the wrong field.
     return (
-        f"{value} is not a subscription ID. Use the ID, such as "
+        "This is not a subscription ID. Use the ID, such as "
         "12345678-1234-1234-1234-123456789abc, not the subscription's name."  # leak-guard:allow, a made-up ID
     )
 
@@ -111,7 +112,7 @@ def resource_group_problem(value: str) -> Optional[str]:
     if isinstance(value, str) and RESOURCE_GROUP_RE.fullmatch(value):
         return None
     return (
-        f"{value} is not a resource group name. Use at most 90 letters, digits, "
+        "This is not a resource group name. Use at most 90 letters, digits, "
         "'-', '_', '.', '(' or ')', not ending in '.'."
     )
 
@@ -166,8 +167,8 @@ def identifying_values(config: "AppConfig") -> Dict[str, Tuple[str, ...]]:
 
 
 def _settings(ref: AccountRef, entry: Any, cloud: str) -> AzureAccountSettings:
-    sign_in = _sign_in(getattr(entry, "sign_in", ""))
     secret = _text(getattr(entry, "client_secret", ""))
+    sign_in = _sign_in(getattr(entry, "sign_in", ""), secret)
     subscriptions = _strings(getattr(entry, "subscription_ids", None))
     return AzureAccountSettings(
         ref=ref,
@@ -182,9 +183,13 @@ def _settings(ref: AccountRef, entry: Any, cloud: str) -> AzureAccountSettings:
     )
 
 
-def _sign_in(value: Any) -> str:
-    """No choice means the machine's login; an unreadable choice never does."""
-    if value in (None, "", SIGN_IN_MACHINE):
+def _sign_in(value: Any, secret: str) -> str:
+    """No choice means the machine's login; an unreadable choice never does.
+
+    Nor does a missing one beside a saved secret: the account belongs to an app
+    registration whose choice was lost, and the machine's login may reach more.
+    """
+    if value == SIGN_IN_MACHINE or (value in (None, "") and not secret):
         return SIGN_IN_MACHINE
     return SIGN_IN_CLIENT_SECRET
 

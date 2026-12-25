@@ -242,7 +242,7 @@ listed and the notice names that one.
 | No access to this subscription | Assign Reader, and check the ID and the directory |
 | This login may not read virtual machines here | Assign the Reader role |
 | Azure does not know this subscription | Check the subscription ID |
-| This subscription is disabled | Re-enable it in the Azure portal |
+| This subscription is disabled | Re-enable it in the Azure portal. Its servers stay in the list, but Azure refuses to start, stop or restart them |
 | Resource Graph is not registered | Register `Microsoft.ResourceGraph` in the subscription |
 | Power actions are not allowed | Assign the power role, if you want those actions |
 | Azure is limiting requests | Wait a minute |
@@ -261,8 +261,13 @@ Bug reports replace the same values and never contain a client secret.
 ## Settings in the config file
 
 The `azure` block of `config.json` is described in the
-[Configuration guide](configuration.md#azure). An older Servonaut version that
-saves the config drops the newer Azure fields, such as the sign-in choice.
+[Configuration guide](configuration.md#azure).
+
+An older Servonaut version does not know the newer Azure fields. If it saves the
+config, it drops them, the client secret included, and an account that used an
+app registration **then signs in with this computer's Azure login**, which may
+be allowed to do more. After going back to a newer version, set up the app
+registration again in Settings before you use Azure.
 
 Azure Government and Azure operated by 21Vianet (China) can be chosen with
 `cloud` in that block. Neither has been tested.

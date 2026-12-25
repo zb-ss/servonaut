@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -520,6 +521,24 @@ def test_every_member_of_the_chain_is_known() -> None:
     assert hasattr(credential, "_successful_credential")
     members = {type(member).__name__ for member in credential.credentials}
     assert members - set(auth._CHAIN_MEMBERS) <= {"FailedDACCredential"}
+
+
+def test_a_library_without_the_answering_member_only_loses_the_hint(monkeypatch) -> None:
+    """The member is named in a private attribute, which a release may drop."""
+    identity = pytest.importorskip("azure.identity")
+
+    class Silent:
+        def __init__(self, **options: object) -> None:
+            pass
+
+        def get_token(self, *scopes: str, **options: object) -> SimpleNamespace:
+            return SimpleNamespace(token="a-token", expires_on=time.time() + 600)
+
+    monkeypatch.setattr(identity, "DefaultAzureCredential", Silent)
+    tokens = source(machine())
+
+    assert token_of(tokens) == "a-token"
+    assert asyncio.run(tokens.identity()) is auth.IdentityKind.UNKNOWN
 
 
 def test_an_app_registration_says_it_is_one() -> None:

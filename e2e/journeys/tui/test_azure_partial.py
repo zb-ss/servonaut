@@ -1,10 +1,10 @@
 """Journey: Azure answers for only part of an account.
 
 The login loses its role on one subscription: the servers of the other are
-listed, the notice names the subscription that could not be read, and what was
-cached before stays cached. A machine that has no ID yet is left out with a
-count and without its name, and a listing that comes in pages is read to the
-end.
+listed and saved, the notice names the subscription that could not be read, and
+its servers are gone from the list, also after a restart. A machine that has no
+ID yet is left out with a count and without its name, and a listing that comes
+in pages is read to the end.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ NO_ACCESS = "No access to this subscription"
 WITHOUT_LAB = [i for i in EVERY_SERVER if i != azure_fleet.LAB_WEB_1]
 
 
-async def test_a_refused_subscription_is_named_and_its_cached_server_kept(
+async def test_a_refused_subscription_is_named_and_its_server_leaves_the_list(
     tui, seed, moto, providers, journey
 ):
     seed_azure(seed, moto, providers, journey)
@@ -41,16 +41,24 @@ async def test_a_refused_subscription_is_named_and_its_cached_server_kept(
         message = await t.wait_for_toast(r"^Azure refresh incomplete\.", severity="warning")
         assert NO_ACCESS in message and azure.LAB_SUBSCRIPTION in message, message
         await t.wait_until(
-            lambda: azure_fleet.LAB_WEB_1 not in rows(t), desc="the refused server is not listed"
+            lambda: azure_fleet.LAB_WEB_1 not in rows(t), desc="the refused server is gone"
         )
         assert set(WITHOUT_LAB) <= set(rows(t))
 
     asked = len(providers.azure.queries)
 
-    # An incomplete listing is not saved over the complete one.
+    # The listing was saved: a restart shows it without asking Azure, and
+    # reading it again still says what could not be listed.
     async with tui() as t:
-        await wait_for_servers(t)
-        assert len(providers.azure.queries) == asked, "rows came from the cache"
+        await wait_for_servers(t, *WITHOUT_LAB)
+        await t.settle()
+        assert azure_fleet.LAB_WEB_1 not in rows(t)
+        inventory = t.app.provider_inventory("azure")
+        listed = await inventory.fetch_instances_cached()
+        assert sorted(row["id"] for row in listed) == sorted(WITHOUT_LAB)
+        assert NO_ACCESS in inventory.last_fetch_error
+        assert azure.LAB_SUBSCRIPTION in inventory.last_fetch_error
+        assert len(providers.azure.queries) == asked, "both reads came from the cache"
 
 
 async def test_a_machine_without_an_id_and_a_paged_listing(

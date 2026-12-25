@@ -78,6 +78,9 @@ DEVICE_PATH_FIELDS = {
 # Key that identifies an entry of a list-scoped secret path across devices.
 _LIST_ENTRY_IDENTITY = "label"
 
+# What says how an Azure account signs in; it belongs to its client secret.
+_AZURE_LOGIN_FIELDS = ("sign_in", "tenant_id", "client_id")
+
 # Machine-specific fields that shouldn't sync (always kept from local).
 LOCAL_ONLY_FIELDS = {
     "hetzner_robot",
@@ -203,6 +206,34 @@ def _restore_key_file_paths(current: dict, remote_data: dict) -> None:
         key = _label_key(entry)
         if key in paths:
             entry["credentials_path"] = paths[key]
+
+
+def _keep_azure_logins(current: dict, remote_data: dict) -> None:
+    """Fill in what a snapshot from an older release does not know of Azure.
+
+    Such a release uploads no sign-in choice. Where this device keeps an
+    account's client secret, the account keeps the login that goes with it;
+    without it the machine's own login, which may reach more, would take over.
+    Only missing fields are filled, so a choice made elsewhere still arrives.
+    """
+    local, remote = current.get("azure"), remote_data.get("azure")
+    if not isinstance(local, dict) or not isinstance(remote, dict):
+        return
+    if local.get("cloud"):  # where a secret is sent
+        remote.setdefault("cloud", local["cloud"])
+    by_label = {
+        _identity(entry): entry for entry in local.get("accounts") or []
+        if _identity(entry) is not None
+    }
+    extras = remote.get("accounts")
+    pairs = [(local, remote)] + [
+        (by_label.get(_identity(entry)), entry)
+        for entry in (extras if isinstance(extras, list) else [])
+    ]
+    for kept, entry in pairs:
+        if isinstance(kept, dict) and isinstance(entry, dict) and kept.get("client_secret"):
+            for name in _AZURE_LOGIN_FIELDS:
+                entry.setdefault(name, kept.get(name, ""))
 
 
 def _materialise(data: dict, parts: List[str]) -> dict:
@@ -624,6 +655,8 @@ class ConfigSyncService(ConfigSyncServiceInterface):
 
         # Before the lists below: one that is kept as a whole has its own paths.
         _restore_key_file_paths(current, remote_data)
+        # After the secrets, which create a block the snapshot does not have.
+        _keep_azure_logins(current, remote_data)
 
         # Preserve user-data lists that are empty in remote. A preserved list
         # is the local copy, so it keeps its local secrets as well.

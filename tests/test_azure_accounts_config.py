@@ -86,7 +86,7 @@ def test_an_unknown_sign_in_never_becomes_the_machine_login(sign_in: object) -> 
 
 
 def test_a_machine_sign_in_carries_no_secret() -> None:
-    config = _config(subscription_ids=[SUB_A], client_secret=SECRET)
+    config = _config(subscription_ids=[SUB_A], sign_in=SIGN_IN_MACHINE, client_secret=SECRET)
     (account,) = azure_accounts(config)
     assert (account.sign_in, account.client_secret) == (SIGN_IN_MACHINE, "")
 
@@ -249,3 +249,14 @@ def test_azure_labels_stay_out_of_the_built_in_account_lists() -> None:
     assert AZURE not in PROVIDERS
     assert AZURE not in [ref.key for ref in all_account_refs(config)]
     assert PROVIDER_TITLES[AZURE] == "Azure"
+
+
+def test_a_saved_secret_without_a_choice_never_uses_the_machine_login() -> None:
+    (account,) = azure_accounts(_config(subscription_ids=[SUB_A], client_secret=SECRET))
+    assert account.sign_in == "client_secret"
+    assert "directory (tenant) ID" in (sign_in_problem(account) or "")
+
+
+def test_a_problem_text_does_not_repeat_the_value() -> None:
+    assert SECRET not in (subscription_problem(SECRET) or "")
+    assert "a b" not in (resource_group_problem("a b") or "")

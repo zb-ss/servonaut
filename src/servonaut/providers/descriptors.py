@@ -73,6 +73,8 @@ class ProviderDescriptor:
     # unique only inside a group (an Azure resource group). For providers
     # shipped with the app.
     group_tag: str = ""
+    # Its users call that project a subscription; screens label it so.
+    project_is_subscription: bool = False
 
 
 # A row carrying several flags belongs to the first of these that matches.
@@ -286,6 +288,12 @@ def project_of(row: Mapping[str, Any]) -> str:
     """The project a registered provider's server belongs to, or an empty text."""
     descriptor = descriptor_for(row)
     return _tag_of(row, descriptor.project_tag) if descriptor else ""
+
+
+def calls_project_subscription(row: Mapping[str, Any]) -> bool:
+    """Whether the project of *row* is to be labelled a subscription."""
+    descriptor = descriptor_for(row)
+    return descriptor is not None and descriptor.project_is_subscription
 
 
 def group_of(row: Mapping[str, Any]) -> str:

@@ -215,8 +215,9 @@ def test_an_operation_address_elsewhere_is_never_requested(header) -> None:
     async def act(session):
         url = await session.vm_action(VM_PLACE, "start")
         await session.wait_operation(url, wait_seconds=1)
+        return "accepted"
 
-    assert failure(fake, act).reason is R.BAD_ANSWER
+    assert use(fake, act) == "accepted"
     assert len(fake.requests) == 1
 
 

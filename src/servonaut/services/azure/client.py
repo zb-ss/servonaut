@@ -224,14 +224,14 @@ class ArmSession:
         """Watch an accepted action for at most *wait_seconds*.
 
         Returning means that no failure was seen: the operation succeeded, is
-        still running, or cannot be watched.
+        still running, or cannot be watched. An address the token may not go
+        to cannot be watched and is never asked; the action was accepted.
 
         Raises:
-            AzureError: The operation failed, or its address is not one the
-                token may go to. The action was accepted either way.
+            AzureError: The operation failed.
         """
         if not same_origin(url, self._base):
-            raise _bad_answer()
+            return
         deadline = asyncio.get_running_loop().time() + wait_seconds
         try:
             failure = await asyncio.wait_for(self._watch(url, deadline), wait_seconds)
