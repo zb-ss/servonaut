@@ -14,13 +14,14 @@ from pathlib import Path
 import pytest
 
 import servonaut
-from servonaut.cli import connector, connector_market
+from servonaut.cli import connector, connector_account, connector_market
 from servonaut.cli import connector_text as text
 from servonaut.connectors import download
 from servonaut.connectors.manifest import ToolDecl
 from servonaut.connectors.market import gate, plan, refresh, service
 from servonaut.connectors.market.index_store import STATE_DAMAGED, STATE_UNREADABLE
 from servonaut.connectors.market.model import IndexSetting, IndexView, Publisher
+from servonaut.connectors.store import default_root
 
 from .market.fake_host import Answer, serving
 from .market.samples import CONNECTOR, VERSION
@@ -36,6 +37,7 @@ from .market.test_service import (  # noqa: F401 - _trust is a fixture
     _record,
     _save_account,
     _trust,
+    _uids,
     _version,
 )
 from .test_index_records import _clean  # noqa: F401 - a fixture
@@ -86,7 +88,9 @@ def test_search_and_info(cli):
     assert code == 0
     assert "community/madecloud" in out and "Made Cloud 1.0.0   Reviewed" in out
     assert "1 connector matches. List of 20 Jan 2027" in out
-    assert cli("search", "nothing")[1].startswith('No connector matches "nothing". The list has 1')
+    assert cli("search", "nothing")[1].startswith(
+        'No connector matches "nothing". The list has 1 connector: ',
+    )
     code, out, _ = cli("info", _FAMILY)
     assert code == 0 and "What it can do:" in out and "Install Made Cloud?" not in out
     _publish("1.0.0", blocked=("1.0.0",))
@@ -197,7 +201,8 @@ def test_verify_list_and_remove(cli):
     cli("install", _ID, answers=["y", "y"])
 
     assert cli("verify", _FAMILY)[:2] == (
-        0, "The files of Made Cloud 1.0.0 are as they were installed.\n",
+        0, "The connector's own files of Made Cloud 1.0.0 are as they were installed. "
+        "The Python it shares with other connectors is not part of this check.\n",
     )
     (Path(_record().path) / "__main__.py").write_text("changed")
     code, out, _ = cli("verify", _ID)
@@ -444,3 +449,87 @@ def test_text_from_the_list_prints_inert():
     # No text from outside starts a line of its own.
     assert not [line for line in shown.split("\n") if line.lstrip().startswith("[bold]")
                 and line not in text.notes(_HOSTILE)]
+
+
+def test_the_day_of_the_list_is_the_day_it_was_accepted(cli, monkeypatch):
+    _publish("1.0.0")
+    later = _NOW + 5 * 86_400
+    monkeypatch.setattr(time, "time", lambda: later)
+
+    assert "List of 20 Jan 2027, checked 21 Jan 2027." in cli("search")[1]
+    monkeypatch.setattr(service.ConnectorMarket, "accepted_at", lambda _self: "")
+    assert "List of 20 Jan 2027.\n" in cli("search")[1]
+
+
+def test_one_connector_that_can_not_be_updated_does_not_end_the_others(cli, monkeypatch):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    _publish("1.0.0", "1.0.1")
+    first = cli.world.market.offer(_ID)
+    broken = replace(first, plan=replace(first.plan, connector=replace(
+        first.plan.connector, id="community/broken", family="broken", title="Broken",
+    )))
+    monkeypatch.setattr(
+        connector_market, "_offers", lambda *_args: [broken, first],
+    )
+
+    code, out, err = cli("update", answers=["y", "y"])
+
+    assert code == 1 and "Updated Made Cloud to 1.0.1." in out
+    assert "community/broken" in err or "Broken" in err, err
+    assert _record().version == "1.0.1"
+
+
+def test_an_account_for_an_installed_connector(cli, monkeypatch):
+    _publish("1.0.0")
+    code, out, _ = cli("install", _ID, answers=["y"])
+    assert "servonaut connector account add madecloud" in out
+    seen = []
+
+    def probed(_record, _manifest, account, _limits):
+        seen.append(account)
+
+    monkeypatch.setattr(connector_account, "_test", probed)
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "made-up-token")
+
+    code, out, err = cli(
+        "account", "add", _FAMILY, "--label", "lab",
+        answers=["https://panel.example.test"],
+    )
+
+    assert (code, err) == (0, "") and "Added the account lab for Made Cloud." in out
+    assert "made-up-token" not in out
+    (account,) = seen
+    assert account.secrets == {"token": "made-up-token"}
+    assert account.settings == {"panel": "https://panel.example.test"}
+    assert _uids() == [account.uid]
+    code, _, err = cli("account", "add", _FAMILY, "--label", "lab")
+    assert code == 1 and "already an account named lab" in err
+    assert cli("account", "remove", _FAMILY, "lab", answers=["no"])[0] == 1
+    assert _uids() == [account.uid]
+    assert cli("account", "remove", _FAMILY, "lab", answers=["lab"])[0] == 0
+    assert _uids() == []
+
+
+def test_an_account_that_does_not_work_is_not_saved(cli, monkeypatch):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "")
+
+    # The stand-in environment holds no interpreter that runs.
+    code, _, err = cli("account", "add", _FAMILY, answers=["https://panel.example.test"])
+
+    assert code == 1 and "did not work, so it was not saved" in err
+    assert _uids() == []
+    assert not list((default_root() / "homes" / _FAMILY).glob("*"))
+
+
+def test_a_required_setting_and_a_terminal(cli, monkeypatch):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+
+    code, _, err = cli("account", "add", _FAMILY, answers=[""])
+    assert code == 1 and "Address is needed" in err and _uids() == []
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    code, _, err = cli("account", "add", _FAMILY)
+    assert code == 1 and "in a terminal" in err

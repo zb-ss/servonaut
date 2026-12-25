@@ -30,3 +30,16 @@ def test_the_group_is_killed_before_the_command_is_collected(tmp_path, monkeypat
 
     assert _runner(tmp_path)([sys.executable, "-c", "print(1)"], {}).strip() == "1"
     assert len(uncollected) == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="ends itself with a signal")
+def test_an_end_by_signal_says_nothing_about_what_was_asked(tmp_path):
+    ends = {"signal": "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+            "status": "raise SystemExit(3)"}
+    ran = {}
+    for name, script in ends.items():
+        with pytest.raises(steps.StepError) as caught:
+            _runner(tmp_path)([sys.executable, "-c", script], {})
+        ran[name] = caught.value.ran
+
+    assert ran == {"signal": False, "status": True}

@@ -125,14 +125,28 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
     listing = actions.add_parser("list", help="Show the added connectors.")
     listing.add_argument("--json", action="store_true", help="Print the result as JSON.")
 
+    _add_account_parser(actions)
+
     remove = actions.add_parser("remove", help="Remove a connector.")
     remove.add_argument("family", help="The connector's name, as `connector list` shows it.")
     remove.add_argument("--keep-settings", action="store_true", help="Keep its accounts.")
     remove.add_argument("--yes", action="store_true", help="Do not ask for confirmation.")
 
 
+def _add_account_parser(actions: argparse._SubParsersAction) -> None:
+    account = actions.add_parser("account", help="Add or remove a connector's account.")
+    verbs = account.add_subparsers(dest="account_command")
+    add = verbs.add_parser("add", help="Add an account; asks for what it needs.")
+    add.add_argument("family", help="The connector's name, as `connector list` shows it.")
+    add.add_argument("--label", help="Name of the account. Default: the connector's name.")
+    remove = verbs.add_parser("remove", help="Remove an account.")
+    remove.add_argument("family")
+    remove.add_argument("label")
+    remove.add_argument("--yes", action="store_true", help="Do not ask for confirmation.")
+
+
 def handle_connector_command(args: argparse.Namespace) -> int:
-    handlers = {"run": _run, "list": _list, "remove": _remove}
+    handlers = {"run": _run, "list": _list, "remove": _remove, "account": _account_command}
     handler = handlers.get(args.connector_command)
     if args.connector_command in _MARKET:
         from servonaut.cli import connector_market
@@ -609,6 +623,15 @@ def _from_list(
             accounts=[item.label for item in (section.accounts if section else [])],
         ),
     }
+
+
+# -- account ---------------------------------------------------------------------
+
+
+def _account_command(args: argparse.Namespace, manager: ConfigManager) -> int:
+    from servonaut.cli import connector_account
+
+    return connector_account.handle(args, manager)
 
 
 # -- remove ----------------------------------------------------------------------

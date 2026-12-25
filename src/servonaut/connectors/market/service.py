@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import os
 import shutil
@@ -36,11 +37,12 @@ from servonaut.connectors.install.builder import (
     build_release,
 )
 from servonaut.connectors.install.pins import PinsError, detect_target, load_pins
+from servonaut.connectors.install.tools import put_back_asides
 from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
 from servonaut.connectors.limits import limits_from, market_limits_from
 from servonaut.connectors.manifest import ManifestError, parse_manifest
 from servonaut.connectors.market import gate, plan as planning
-from servonaut.connectors.market.fetch import fetch_package
+from servonaut.connectors.market.fetch import PACKAGE_CHANGED, fetch_package
 from servonaut.connectors.market.index_store import IndexStore, NewerState
 from servonaut.connectors.market.lockfile import LockError, parse_lock
 from servonaut.connectors.market.model import Connector, IndexView
@@ -227,6 +229,10 @@ class ConnectorMarket:
             raise MarketError("list_unusable")
         return view
 
+    def accepted_at(self) -> str:
+        """When the stored list was accepted, "" if that isn't known."""
+        return self._index().attempts().accepted_at
+
     def search(self, text: str = "") -> List[Connector]:
         """The connectors of the stored list that mention *text*."""
         wanted = text.casefold()
@@ -300,6 +306,8 @@ class ConnectorMarket:
 
     def _sweep(self) -> None:
         releases.sweep(self._root, self._store().named_releases())
+        if releases.is_own_folder(self._root / "python"):
+            put_back_asides(self._root / "python")
         if (self._root / "index").is_dir():
             # A refresh at work sweeps by itself.
             with contextlib.suppress(FileLockTimeout, NewerState, OSError):
@@ -309,7 +317,7 @@ class ConnectorMarket:
     def sweep_leftovers(self) -> None:
         """At app start: remove what was left, unless somebody is installing."""
         staging = self._root / "staging"
-        if not staging.is_dir() or not any(staging.iterdir()):
+        if not releases.is_own_folder(staging) or not any(staging.iterdir()):
             return
         try:
             with _failures(), self._locked():
@@ -340,13 +348,20 @@ class ConnectorMarket:
             if self.offer(offer.plan.connector.id, reinstall=offer.reinstall) != offer:
                 raise MarketError("changed")
             record = self._build(offer.plan, progress or (lambda _step: None), cancel)
+            before = accounts.account_snapshot(self._manager.get())
             try:
                 self._check(offer, record, progress or (lambda _step: None), cancel)
                 self._commit(offer, record)
-            except BaseException:
-                releases.remove_release(self._root, record.family, record.install.release)
-                raise
-            self._follow()
+            except BaseException as exc:
+                recorded = self._is_recorded(record)
+                if recorded is False:
+                    releases.remove_release(
+                        self._root, record.family, record.install.release,
+                    )
+                if not recorded or not isinstance(exc, (Exception, KeyboardInterrupt)):
+                    raise
+                logger.warning("Installed, then interrupted: %r", exc)
+            self._tidy(before)
         return record
 
     def _package(
@@ -359,13 +374,15 @@ class ConnectorMarket:
         wheel, lock = self._fetch(
             plan.version, folder, base=base, limits=limits, cancel=cancel,
         )
+        wheel_bytes = _signed_bytes(wheel, plan.version.wheel_sha256)
+        lock_bytes = _signed_bytes(lock, plan.version.lock_sha256)
         major, minor = tools.python_version.split(".")[:2]
         checked = check_wheel(
-            wheel.read_bytes(), plan.connector, plan.version,
+            wheel_bytes, plan.connector, plan.version,
             python=(int(major), int(minor)), max_files=limits.wheel_max_files,
             max_unpacked_bytes=limits.wheel_max_unpacked_bytes,
         )
-        pins = parse_lock(lock.read_bytes(), max_pins=limits.lock_max_pins)
+        pins = parse_lock(lock_bytes, max_pins=limits.lock_max_pins)
         return Package(wheel, checked.manifest_bytes, pins)
 
     def _managed_tools(self) -> Tools:
@@ -463,10 +480,30 @@ class ConnectorMarket:
         if failed:
             raise MarketError("start_failed", failed, record.version)
 
+    def _is_recorded(self, record: Record) -> Optional[bool]:
+        """Whether ``installed.json`` names the new release: then it stays.
+
+        None when that can't be read. The release stays then too, and a later
+        sweep removes it if nothing names it.
+        """
+        try:
+            named = self._store().named_releases()
+        except StoreError:
+            return None
+        return (record.family, record.install.release) in named
+
+    def _tidy(self, before: list) -> None:
+        """What is left to do once the change is made. It can't undo it."""
+        try:
+            after = accounts.account_snapshot(self._manager.get())
+            accounts.forget_unlisted(before, after)
+            self._follow()
+        except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
+            logger.warning("Cleaning up is left for later: %r", exc)
+
     def _commit(self, offer: Offer, record: Record) -> None:
         """Write the record. Another connector's accounts get new folders first."""
         config = self._manager.get()
-        before = accounts.account_snapshot(config)
         handed = [
             account
             for section in config.connectors.providers
@@ -480,13 +517,12 @@ class ConnectorMarket:
             self._manager.save(config)  # never the old folder for new code
         try:
             self._store().add(record)
-        except StoreError:
-            if handed:
+        except BaseException:
+            if handed and self._is_recorded(record) is False:
                 for account, uid in zip(handed, old):
                     account.uid = uid
                 self._manager.save(config)
             raise
-        accounts.forget_unlisted(before, accounts.account_snapshot(config))
 
     def _follow(self) -> None:
         """Make this process use what is installed now, and drop what is not."""
@@ -541,6 +577,14 @@ class ConnectorMarket:
             except FileNotFoundError:
                 return False
         return found == record.install.tree_sha256
+
+
+def _signed_bytes(path: Path, sha256: str) -> bytes:
+    """The content of *path*, read once: what is checked is what is used."""
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise DownloadError(PACKAGE_CHANGED, path.name)
+    return data
 
 
 def _as_installed(record: Optional[Record]) -> Optional[planning.Installed]:

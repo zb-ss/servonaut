@@ -13,6 +13,7 @@ import errno
 import hashlib
 import logging
 import os
+import re
 import secrets
 import shutil
 import sys
@@ -216,8 +217,22 @@ def _answers(interpreter: Path, version: str, run: Run) -> bool:
     return False
 
 
+def put_back_asides(pythons: Path, version: str = "") -> None:
+    """Give a Python its folder back where an install was killed while replacing it.
+
+    Only where no folder of that name is there; for the install lock's holder.
+    """
+    prefix = re.compile(rf"{re.escape(_ASIDE)}[0-9a-f]{{8}}-(cpython-{re.escape(version)}.*)")
+    for aside in sorted(pythons.glob(f"{_ASIDE}*")):
+        found = prefix.fullmatch(aside.name)
+        if found and not os.path.lexists(pythons / found[1]):
+            with contextlib.suppress(OSError):
+                os.rename(aside, pythons / found[1])
+
+
 def find_python(pythons: Path, version: str, run: Run) -> Optional[Path]:
     """The managed interpreter of *version* below *pythons*, if one works."""
+    put_back_asides(pythons, version)
     for folder in _installed_folders(pythons, version):
         interpreter = _interpreter(folder)
         if interpreter.is_file() and _answers(interpreter, version, run):

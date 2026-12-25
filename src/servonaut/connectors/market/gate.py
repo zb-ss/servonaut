@@ -4,11 +4,10 @@ Nothing here fetches: only the stored list is read, so a refresh elsewhere is
 seen at the next look. Labels, signed titles and blocks come from that list and
 never from the install record or the manifest.
 
-A list that only its age is against still says what it does not list: what was
-stopped as "not listed" stays stopped until a usable list has it again. It
-vouches for nothing, so no label is shown. A list that can't be used for any
-other reason (its key was removed) says nothing either way. The blocks of the
-last accepted list stay in force however old it is.
+What was once judged "not listed" stays stopped until a usable list names it
+again, whatever became of the list since. A list that only its age is against
+also still says what it does not list, and vouches for nothing, so no label is
+shown. The blocks of the last accepted list stay in force however old it is.
 """
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ import os
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, FrozenSet, Optional, Tuple
 
 from servonaut.connectors import rules
 from servonaut.connectors.market import trust_root
@@ -29,6 +28,7 @@ from servonaut.connectors.market.index_store import (
     STATE_UNREADABLE,
     BlocksUnknown,
     IndexStore,
+    NewerState,
 )
 from servonaut.connectors.market.model import (
     Block,
@@ -38,6 +38,7 @@ from servonaut.connectors.market.model import (
 )
 from servonaut.connectors.market.reader import recheck
 from servonaut.connectors.text import outside_text
+from servonaut.utils.file_lock import FileLockTimeout
 
 if TYPE_CHECKING:
     from servonaut.connectors.store import Record
@@ -140,9 +141,13 @@ def reader_settings() -> ReaderSettings:
 
 def judge(
     installed: InstalledVersion, stored: Stored, blocks: Tuple[Block, ...],
-    checked_at: str = "",
+    checked_at: str = "", stopped: FrozenSet[InstalledVersion] = frozenset(),
 ) -> Verdict:
-    """The verdict on *installed* from a stored list and the blocks in force."""
+    """The verdict on *installed* from a stored list and the blocks in force.
+
+    Args:
+        stopped: Versions that were judged "not listed" before.
+    """
     applying = [
         block for block in blocks
         if block.id == installed.id
@@ -154,10 +159,12 @@ def judge(
                 BLOCKED, reason=block.reason, since=block.since, checked_at=checked_at,
             )
     view = stored.view
+    usable = view is not None and not view.out_of_date
+    listed = view is not None and recheck(view, installed).listed
+    if (view is not None and not listed) or (installed in stopped and not usable):
+        return Verdict(NOT_LISTED, checked_at=checked_at)
     if view is None:
         return Verdict(UNANSWERED, checked_at=checked_at)
-    if not recheck(view, installed).listed:
-        return Verdict(NOT_LISTED, checked_at=checked_at)
     if view.out_of_date:  # it releases nothing and vouches for nothing
         return Verdict(UNANSWERED, checked_at=checked_at)
     label, title = "", ""
@@ -185,6 +192,7 @@ class _Read:
     stored: Stored
     blocks: Tuple[Block, ...]
     checked_at: str
+    stopped: FrozenSet[InstalledVersion] = frozenset()
 
 
 # Checking the signatures at every call of a connector would be wasted work.
@@ -236,9 +244,26 @@ def _read(root: Path, now: int) -> _Read:
         stored = Stored(store.browse(now), stored.error)
     read = _Read(
         stamp, settings, now, now, stored, blocks, store.attempts().accepted_at,
+        store.not_listed(),
     )
     _keep(root, read, store)
     return read
+
+
+# Also in memory, for a state file that can't be written at the moment.
+_stopped: Dict[Path, set] = {}
+
+
+def _remember(root: Path, installed: InstalledVersion, kept: FrozenSet) -> None:
+    """Keep a "not listed" verdict beside the blocks, for every later look."""
+    _stopped.setdefault(root, set()).add(installed)
+    if installed in kept:
+        return
+    try:
+        with IndexStore(root, reader_settings()).writing(0) as writer:
+            writer.note_not_listed(installed)
+    except (NewerState, FileLockTimeout, OSError) as exc:  # the next look tries again
+        logger.info("A verdict is not kept yet: %s", exc)
 
 
 def verdict_of(root: Path, record: "Record", now: int) -> Verdict:
@@ -259,4 +284,12 @@ def verdict_of(root: Path, record: "Record", now: int) -> Verdict:
     installed = InstalledVersion(
         record.id, record.version, install.wheel_sha256, install.lock_sha256,
     )
-    return judge(installed, read.stored, read.blocks, read.checked_at)
+    verdict = judge(
+        installed, read.stored, read.blocks, read.checked_at,
+        read.stopped | _stopped.get(root, set()),
+    )
+    if verdict.code == NOT_LISTED:
+        _remember(root, installed, read.stopped)
+    elif verdict.code in (LISTED, WARNED):
+        _stopped.get(root, set()).discard(installed)
+    return verdict

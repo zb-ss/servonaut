@@ -413,3 +413,42 @@ def test_an_unvouched_title_that_claims_a_review_is_not_shown():
     (problem,) = registration.sync(_config())
 
     assert problem.code == "connector_unchecked" and _title_of_provider() == "hostile"
+
+
+# -- what was judged "not listed" is remembered ---------------------------------
+
+
+def _restarted() -> None:
+    gate._reads.clear()
+    gate._stopped.clear()
+
+
+@pytest.mark.parametrize("lost", ["its key", "the file of the list"])
+def test_what_was_dropped_stays_stopped_without_a_list(lost):
+    record = _installed()
+    _publish()
+    _publish(2, entry=_dropped())
+    assert _verdict(record).code == gate.NOT_LISTED
+    if lost == "its key":
+        with IndexStore(default_root(), _SETTINGS).writing(1) as writer:
+            writer.accept_keys(_keys(2, (_Signer(9),)), _NOW)
+    else:
+        for path in (default_root() / "index").glob("index-*.json"):
+            path.unlink()
+    _restarted()
+
+    verdict = _verdict(record)
+
+    assert (verdict.code, verdict.starts) == (gate.NOT_LISTED, False)
+
+
+def test_a_usable_list_that_names_it_again_releases_it():
+    record = _installed()
+    _publish(entry=_dropped())
+    assert _verdict(record).code == gate.NOT_LISTED
+    _publish(2)
+    for path in (default_root() / "index").glob("index-*.json"):
+        path.unlink()  # nobody looked while the list could be used
+    _restarted()
+
+    assert _verdict(record).code == gate.UNANSWERED

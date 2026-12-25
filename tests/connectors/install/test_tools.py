@@ -426,3 +426,15 @@ def test_python_that_can_not_be_put_in_place(tmp_path, work, run, kwargs, code):
     assert caught.value.code == code
     if code == "tool_wrong_file":
         assert not run.installed
+
+
+def test_a_folder_set_aside_by_a_killed_install_comes_back(tmp_path, work):
+    interpreter, _ = _python(tmp_path, work, _Uv())
+    folder = next((tmp_path / "root" / "python").glob(f"cpython-{_VERSION}-*"))
+    folder.rename(folder.with_name(f".aside-{'0' * 8}-{folder.name}"))
+    run = _Uv()
+
+    found, fetch = _python(tmp_path, work, run)
+
+    assert found == interpreter and not fetch.asked and not run.installed
+    assert [p.name for p in folder.parent.iterdir()] == [folder.name]

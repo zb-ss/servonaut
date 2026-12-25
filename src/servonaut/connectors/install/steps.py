@@ -315,4 +315,7 @@ class StepRunner:
         if stopped is not None:
             stopped.output = output
             raise stopped
-        raise StepError(FAILED, f"{name} ended with status {returncode}.", output)
+        failed = StepError(FAILED, f"{name} ended with status {returncode}.", output)
+        # Ended by a signal: it did not get to say anything about what was asked.
+        failed.ran = returncode is not None and returncode >= 0
+        raise failed

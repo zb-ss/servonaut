@@ -59,6 +59,18 @@ def long_path(path: Path) -> str:
     return "\\\\?\\" + text
 
 
+def is_own_folder(path: Path) -> bool:
+    """A folder the app may clear: there, private and no link."""
+    try:
+        check_folder(path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        logger.warning("Nothing is removed below %s: %s", path.name, exc)
+        return False
+    return True
+
+
 def new_staging(root: Path) -> Path:
     """An empty folder for one install; short, for Windows' path limit."""
     staging = private_folder(private_folder(root) / "staging")
@@ -283,10 +295,13 @@ def sweep(root: Path, named: AbstractSet[Tuple[str, str]]) -> None:
 
     Only for the holder of the install lock: every staging folder goes.
     """
-    for leftover in _folders(root / "staging"):
-        remove_tree(leftover)
+    if is_own_folder(root / "staging"):
+        for leftover in _folders(root / "staging"):
+            remove_tree(leftover)
+    if not is_own_folder(root / "releases"):
+        return
     for family in _folders(root / "releases"):
-        if family.is_symlink() or not rules.is_name(family.name):
+        if not rules.is_name(family.name) or not is_own_folder(family):
             continue
         for entry in _folders(family):
             if entry.name.startswith(_GONE_PREFIX):
@@ -301,6 +316,8 @@ def sweep(root: Path, named: AbstractSet[Tuple[str, str]]) -> None:
 def _versions_on_disk(root: Path) -> Optional[set]:
     """The Python of every release there is; None when one does not say."""
     found = set()
+    if os.path.lexists(root / "releases") and not is_own_folder(root / "releases"):
+        return None
     for family in _folders(root / "releases"):
         if family.is_symlink() or not rules.is_name(family.name):
             continue
@@ -349,7 +366,7 @@ def sweep_pythons(
     """
     pythons = root / "python"
     on_disk = _versions_on_disk(root)
-    if on_disk is None or not pythons.is_dir():
+    if on_disk is None or not is_own_folder(pythons):
         return
     used = _folders_used(pythons, interpreters)
     for folder in _folders(pythons):

@@ -214,3 +214,30 @@ def test_a_record_that_does_not_read(tmp_path):
     for damaged in (b"nonsense", b"[]", b'{"id": 1}'):
         (tmp_path / releases.RECORD_FILE).write_bytes(damaged)
         assert releases.read_record(tmp_path) is None
+
+
+@pytest.mark.parametrize("name", ["staging", "releases", "family"])
+def test_the_sweep_deletes_nothing_through_a_link(tmp_path, name):
+    root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
+    kept = elsewhere / "madecloud" / _NAME if name == "releases" else elsewhere / _NAME
+    kept.mkdir(parents=True)
+    releases.private_folder(root)
+    link = root / name
+    if name == "family":
+        releases.private_folder(root / "releases")
+        link = root / "releases" / "madecloud"
+    link.symlink_to(elsewhere, target_is_directory=True)
+
+    releases.sweep(root, set())
+
+    assert kept.is_dir()
+
+
+def test_the_python_sweep_leaves_a_folder_set_aside(tmp_path):
+    root = releases.private_folder(tmp_path / "root")
+    aside = releases.private_folder(root / "python") / f".aside-{'0' * 8}-cpython-3.12.1-x"
+    aside.mkdir()
+
+    releases.sweep_pythons(root, set(), set())
+
+    assert aside.is_dir()

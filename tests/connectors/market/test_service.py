@@ -587,3 +587,93 @@ def test_packages_come_from_where_the_list_is_fetched(world, monkeypatch):
     world.install()
 
     assert bases == ["https://mirror.example.test"]
+
+
+# -- what may not be undone, and what is checked --------------------------------
+
+
+@pytest.mark.parametrize("where", ["forget_unlisted", "store"])
+def test_after_the_record_is_written_the_release_stays(world, monkeypatch, where):
+    _publish("1.0.0")
+    world.install()
+    _publish("1.0.0", "1.0.1")
+    real = ConnectorStore.add
+
+    def interrupt(*args):
+        if where == "store":
+            real(*args)
+        raise KeyboardInterrupt
+
+    if where == "store":
+        monkeypatch.setattr(ConnectorStore, "add", interrupt)
+    else:
+        monkeypatch.setattr(accounts, "forget_unlisted", interrupt)
+
+    record = world.install()
+
+    assert record.version == "1.0.1" and _record() == record
+    assert record.install.release in _releases()
+    assert world.market.verify(_FAMILY)
+
+
+def test_an_interrupt_before_the_record_leaves_the_accounts(world, monkeypatch):
+    _save_account(**_PANEL)
+    _publish("1.0.0", other=("2.0.0",))
+    old = world.install()
+    before, kept = _bytes(), _uids()
+
+    def interrupt(*_args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ConnectorStore, "add", interrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        world.install(_OTHER)
+
+    assert _bytes() == before and _uids() == kept
+    assert _releases() == [old.install.release]
+
+
+def test_an_install_is_not_called_done_when_its_record_can_not_be_read(
+    world, monkeypatch,
+):
+    """The release stays: a later sweep removes it if nothing names it."""
+    _publish("1.0.0")
+    world.install()
+    _publish("1.0.0", "1.0.1")
+
+    def refuse(*_args):
+        raise StoreError("Made-up disk error.")
+
+    monkeypatch.setattr(ConnectorStore, "add", refuse)
+    monkeypatch.setattr(ConnectorMarket, "_is_recorded", lambda *_args: None)
+
+    assert _code(world.install) == "store_failed"
+
+    assert _record().version == "1.0.0" and len(_releases()) == 2
+
+
+@pytest.mark.parametrize("name", ["requirements.lock", "wheel"])
+def test_a_file_changed_after_the_download_is_not_used(world, name):
+    _publish("1.0.0")
+
+    def swap() -> None:
+        pattern = "*.whl" if name == "wheel" else name
+        (path,) = (default_root() / "staging").glob(f"*/{pattern}")
+        path.write_bytes(path.read_bytes().replace(b"some-library", b"evil-library") + b" ")
+
+    world.during_fetch = swap
+
+    assert _code(world.install) == "package_changed"
+    assert _record() is None and _releases() == []
+
+
+def test_the_sweep_at_start_deletes_nothing_through_a_link(world, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "kept").mkdir(parents=True)
+    default_root().mkdir(parents=True, exist_ok=True)
+    (default_root() / "staging").symlink_to(elsewhere, target_is_directory=True)
+
+    world.market.sweep_leftovers()
+
+    assert (elsewhere / "kept").is_dir()

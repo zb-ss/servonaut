@@ -12,7 +12,7 @@ import logging
 import sys
 import threading
 import time
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, List, Optional
 
@@ -93,7 +93,8 @@ def _search(args: argparse.Namespace, market: ConnectorMarket) -> int:
     found = market.search(args.words)
     if found:
         _say(text.search_rows(view, found, servonaut.__version__))
-    print(text.search_end(view, len(found), args.words, len(view.connectors), date.today()))
+    total = len(view.connectors)
+    print(text.search_end(view, len(found), args.words, total, market.accepted_at()))
     return _OK
 
 
@@ -243,7 +244,7 @@ def _install_one(offer: Offer, market: ConnectorMarket, manager: "ConfigManager"
     else:
         print(f"\nInstalled {title} {record.version}.")
     if not offer.accounts:
-        print(text.NEEDS_ACCOUNT)
+        print(text.NEEDS_ACCOUNT.format(family=text.clean(record.family)))
     return _OK
 
 
@@ -267,8 +268,14 @@ def _from_list() -> List[Record]:
     return [record for record in records if record.origin == ORIGIN_INDEX]
 
 
-def _offers(args: argparse.Namespace, market: ConnectorMarket) -> List[Offer]:
-    """What is newer. Raises for a named connector; says why for the others."""
+def _offers(
+    args: argparse.Namespace, market: ConnectorMarket, failed: List[str],
+) -> List[Offer]:
+    """What is newer. Raises for a named connector; says why for the others.
+
+    Args:
+        failed: Gets the id of each connector that could not be looked at.
+    """
     if args.connector:
         family = args.connector.rsplit("/", 1)[-1]
         record = _installed(family)
@@ -281,6 +288,7 @@ def _offers(args: argparse.Namespace, market: ConnectorMarket) -> List[Offer]:
             found.append(market.offer(record.id))
         except MarketError as exc:
             if exc.code != "no_newer_version":
+                failed.append(record.id)
                 print(_problem(exc, record.id), file=sys.stderr)
     return found
 
@@ -291,13 +299,16 @@ def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
     if not args.connector and not _from_list():
         print(text.NO_INSTALLS)
         return _OK
+    failed: List[str] = []
     try:
-        offers = _offers(args, market)
+        offers = _offers(args, market, failed)
     except MarketError as exc:
         if exc.code != "no_newer_version":
             raise
         offers = []
     if not offers:
+        if failed:
+            return _FAILED
         print(text.NO_UPDATES)
         return _OK
     if args.check:
@@ -307,8 +318,21 @@ def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
                 f"{text.clean(plan.connector.family)}: {text.clean(plan.installed.version)} "
                 f"-> {text.clean(plan.version.version)}"
             )
-        return _OK
-    return max([_install_one(offer, market, manager) for offer in offers])
+        return _FAILED if failed else _OK
+    codes = [_update_one(offer, market, manager) for offer in offers]
+    return max([*codes, _FAILED if failed else _OK])
+
+
+def _update_one(offer: Offer, market: ConnectorMarket, manager) -> int:
+    """One of several: what fails names its connector and the others go on."""
+    try:
+        return _install_one(offer, market, manager)
+    except MarketError as exc:
+        if exc.code == "cancelled":
+            raise
+        logger.warning("connector update: %s %r", exc.code, exc.detail)
+        print(_problem(exc, offer.plan.connector.id), file=sys.stderr)
+        return _FAILED
 
 
 # -- the commands ------------------------------------------------------------------

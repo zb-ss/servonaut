@@ -7,7 +7,7 @@ or a file is made one plain line before it stands in a sentence.
 from __future__ import annotations
 
 import urllib.parse
-from datetime import date, datetime
+from datetime import datetime
 from typing import Iterable, List, Optional, Sequence
 
 from servonaut.connectors.market import gate
@@ -33,7 +33,10 @@ STOPPING = "Stopping…"
 NO_UPDATES = "Every connector from the list is up to date."
 NO_INSTALLS = "No connector from the list is installed."
 SAME_PERMISSIONS = "This version may do exactly what the one you have may do."
-NEEDS_ACCOUNT = "It lists no servers until it has an account."
+NEEDS_ACCOUNT = (
+    "It lists no servers until it has an account. Add one with: "
+    "servonaut connector account add {family}"
+)
 STOP_HINT = (
     "Nothing was changed. To start without the saved accounts, remove the old "
     "connector first: servonaut connector remove {family}"
@@ -105,17 +108,21 @@ def search_rows(view: IndexView, found: Sequence[Connector], app: str) -> List[s
     return lines
 
 
-def search_end(view: IndexView, count: int, wanted: str, total: int, today: date) -> str:
+def search_end(view: IndexView, count: int, wanted: str, total: int, accepted: str) -> str:
+    """Args:
+        accepted: When the stored list was accepted, "" if not known.
+    """
     listed = day(view.issued_at)
+    checked = f", checked {day(accepted)}" if accepted else ""
     if not count:
         return (
-            f'No connector matches "{clean(wanted)}". The list has {total} connectors: '
-            "servonaut connector search"
+            f'No connector matches "{clean(wanted)}". The list has {total} '
+            f"connector{'' if total == 1 else 's'}: servonaut connector search"
         )
     noun = "connector matches" if count == 1 else "connectors match"
     old = " It has run out; installing is off until a new one arrives." if view.out_of_date else ""
     return (
-        f"{count} {noun}. List of {listed}, checked {day(today.isoformat())}.{old}\n"
+        f"{count} {noun}. List of {listed}{checked}.{old}\n"
         "Details: servonaut connector info <name from the left column>"
     )
 
@@ -504,11 +511,13 @@ def verdict_block(
 
 
 def verified(name: str, connector_id: str, unchanged: bool) -> str:
+    shared = "The Python it shares with other connectors is not part of this check."
     if unchanged:
-        return f"The files of {clean(name)} are as they were installed."
+        return f"The connector's own files of {clean(name)} are as they were installed. {shared}"
     return (
-        f"The files of {clean(name)} have changed since they were installed. Install it "
-        f"again: servonaut connector install {clean(connector_id)} --reinstall"
+        f"The connector's own files of {clean(name)} have changed since they were "
+        f"installed. Install it again: servonaut connector install {clean(connector_id)} "
+        f"--reinstall\n{shared}"
     )
 
 

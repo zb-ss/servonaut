@@ -31,9 +31,9 @@ import os
 import re
 import stat
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, astuple, dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, Optional, Tuple
 
 from servonaut.connectors.market import reader
 from servonaut.connectors.market.model import (
@@ -41,6 +41,7 @@ from servonaut.connectors.market.model import (
     FileResult,
     HeldKeys,
     IndexView,
+    InstalledVersion,
     ReaderSettings,
     State,
     Stored,
@@ -160,6 +161,15 @@ def _is_document(value: object) -> bool:
         and _is_count(value.get("sequence"))
         and (digest is None or _matches(_SHA256_RE, digest))
         and (index is None or _matches(_INDEX_NAME_RE, index))
+        and _are_identities(value.get("not_listed", []))
+    )
+
+
+def _are_identities(value: object) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(item, list) and len(item) == 4
+        and all(isinstance(text, str) for text in item)
+        for item in value
     )
 
 
@@ -323,6 +333,11 @@ class IndexStore:
         except reader.Refused:
             return None
 
+    def not_listed(self) -> FrozenSet[InstalledVersion]:
+        """Versions a list was found not to have, until one has them again."""
+        kept = self._load().document.get("not_listed", [])
+        return frozenset(InstalledVersion(*item) for item in kept)
+
     def blocks(self) -> Tuple[Block, ...]:
         """The blocks of the last accepted index, however old it is.
 
@@ -421,9 +436,13 @@ class IndexWriter:
             return FileResult("refused", refused.error), None
         name = f"index-{state.sequence}-{state.index_sha256[:16]}.json"
         write_file(self._folder / name, data)
+        listed = {(r.id, r.version, r.wheel_sha256, r.lock_sha256) for r in view.listed}
         self._commit({
             **document, "sequence": state.sequence, "index_sha256": state.index_sha256,
             "index_file": name, "accepted_at": _iso(now),
+            "not_listed": [
+                item for item in document.get("not_listed", []) if tuple(item) not in listed
+            ],
             "blocks": [
                 {**asdict(block), "versions": list(block.versions)}
                 for block in view.blocked
@@ -431,6 +450,14 @@ class IndexWriter:
         })
         self.sweep()
         return FileResult("accepted"), view
+
+    def note_not_listed(self, installed: InstalledVersion) -> None:
+        """Keep that the stored list does not have *installed*."""
+        document = self._base()
+        entry = list(astuple(installed))
+        kept = document.get("not_listed", [])
+        if entry not in kept:
+            self._commit({**document, "not_listed": [*kept, entry]})
 
     def note_attempt(self, now: int, error: str = "") -> None:
         """Keep when a refresh ran and how it ended, for every process to see."""
