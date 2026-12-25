@@ -7055,6 +7055,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         rows = [*self._directory.custom_rows()]
         for provider in ('aws', 'ovh', 'hetzner'):
             rows.extend(self._directory.cached_provider_rows(provider))
+        # A bare-metal server can be a bastion too.
+        rows.extend(self._directory.cached_provider_rows(HETZNER_ROBOT))
         rows.extend(shared)
         return shared, rows
 
