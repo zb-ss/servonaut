@@ -10,7 +10,7 @@ import pytest
 from servonaut.mcp.server import _dispatch_tool
 from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 from servonaut.services.chat_tools import (
-    ChatToolExecutor, argument_problem, schema_rule_problem,
+    ChatToolExecutor, _value_problem, argument_problem, schema_rule_problem,
 )
 from servonaut.services.relay_listener import ensure_probe_error_slug
 from tests.test_ai_tool_bridge import _call, _make_bridge
@@ -186,4 +186,18 @@ def test_a_relay_transfer_without_a_direction_still_downloads():
     bridge = _make_bridge()[0]
     arguments = {"instance_id": "web-1", "local_path": "a", "remote_path": "b"}
     assert bridge._check_relay_arguments(_call(tool="transfer_file", args=arguments)) is None
+
+
+@pytest.mark.parametrize(("value", "given"), [
+    ("x", "string"), (1, "integer"), (1.5, "number"), (True, "boolean"),
+    ([], "array"), ({}, "object"), (None, "null"), (b"x", None),
+])
+def test_types_are_named_as_json_names_them(value, given):
+    # No value fits a type that asks for another one than its own.
+    wanted = "boolean" if given != "boolean" else "string"
+
+    problem = _value_problem({"type": wanted}, value, "lines")
+
+    said = f"lines must be of type {wanted}"
+    assert problem == (f"{said}, not {given}" if given else said)
 

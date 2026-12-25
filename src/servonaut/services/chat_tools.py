@@ -178,17 +178,29 @@ def _type_ok(value: Any, kind: str) -> bool:
     return True if expected is None else isinstance(value, expected)
 
 
+_JSON_NAMES: Dict[type, str] = {
+    str: "string", int: "integer", float: "number", bool: "boolean",
+    list: "array", dict: "object", type(None): "null",
+}
+
+
+def _type_problem(path: str, wanted: str, value: Any) -> str:
+    """Name the types as JSON does; a type JSON does not have is left unnamed."""
+    given = _JSON_NAMES.get(type(value))
+    return f"{path} must be of type {wanted}" + (f", not {given}" if given else "")
+
+
 def _value_problem(spec: Any, value: Any, path: str, allow_unknown: bool = False) -> Optional[str]:
     """Why *value* does not match *spec* (one property's schema), or ``None``."""
     if not isinstance(spec, dict):
         return None
     kind = spec.get("type")
     if isinstance(kind, str) and not _type_ok(value, kind):
-        return f"{path} must be of type {kind}, not {type(value).__name__}"
+        return _type_problem(path, kind, value)
     if isinstance(kind, list) and kind and not any(
         isinstance(name, str) and _type_ok(value, name) for name in kind
     ):
-        return f"{path} must be of type {' or '.join(str(name) for name in kind)}, not {type(value).__name__}"
+        return _type_problem(path, " or ".join(str(name) for name in kind), value)
     if "enum" in spec and value not in spec["enum"]:
         return f"{path} must be one of {', '.join(repr(v) for v in spec['enum'])}"
     if isinstance(value, str) and isinstance(spec.get("maxLength"), int) \
