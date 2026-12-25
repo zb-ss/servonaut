@@ -129,7 +129,9 @@ def open_transport(
         OSError: The process could not be started.
     """
     if sys.platform == "win32":
-        raise OSError("Connectors can't run on Windows yet.")
+        from servonaut.connectors.transport_windows import open_windows
+
+        return open_windows(spec, limits, info)
     from servonaut.connectors.transport_posix import open_posix
 
     return open_posix(spec, limits, info, supervisor)

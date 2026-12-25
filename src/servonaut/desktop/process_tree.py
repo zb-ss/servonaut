@@ -169,7 +169,7 @@ def _create_job_object() -> ctypes.c_void_p:
     return handle
 
 
-def _set_job_limits(job_handle: ctypes.c_void_p) -> None:
+def _set_job_limits(job_handle: ctypes.c_void_p, *, allow_breakaway: bool = True) -> None:
     kernel32 = _kernel32()
     set_info = kernel32.SetInformationJobObject
     set_info.argtypes = [
@@ -181,9 +181,9 @@ def _set_job_limits(job_handle: ctypes.c_void_p) -> None:
     set_info.restype = ctypes.c_bool
 
     info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-    info.BasicLimitInformation.LimitFlags = (
-        _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | _JOB_OBJECT_LIMIT_BREAKAWAY_OK
-    )
+    info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if allow_breakaway:
+        info.BasicLimitInformation.LimitFlags |= _JOB_OBJECT_LIMIT_BREAKAWAY_OK
 
     success = set_info(
         job_handle,
@@ -256,6 +256,53 @@ def _close_handle(handle: ctypes.c_void_p) -> None:
         close_h.argtypes = [ctypes.c_void_p]
         close_h.restype = ctypes.c_bool
         close_h(handle)
+
+
+class KillOnCloseJob:
+    """A Job Object whose processes end when its handle closes."""
+
+    def __init__(self, handle: ctypes.c_void_p) -> None:
+        self._handle: ctypes.c_void_p | None = handle
+
+    def assign(self, pid: int) -> None:
+        """Put the running or suspended process *pid* into the job.
+
+        Raises:
+            ProcessTreeError: Windows refused, or the job is closed.
+        """
+        if self._handle is None:
+            raise ProcessTreeError("job-closed")
+        _assign_process_to_job(self._handle, pid)
+
+    def terminate(self) -> None:
+        """Kill every process in the job; nothing once it is closed."""
+        if self._handle is not None:
+            _terminate_job(self._handle)
+
+    def close(self) -> None:
+        """Close the handle, once."""
+        handle, self._handle = self._handle, None
+        if handle is not None:
+            _close_handle(handle)
+
+
+def create_kill_on_close_job(*, allow_breakaway: bool) -> KillOnCloseJob:
+    """A new kill-on-close job.
+
+    Args:
+        allow_breakaway: Whether a process of the job may start one outside it.
+
+    Raises:
+        ProcessTreeError: Windows refused.
+        OSError: This is not Windows.
+    """
+    handle = _create_job_object()
+    try:
+        _set_job_limits(handle, allow_breakaway=allow_breakaway)
+    except BaseException:
+        _close_handle(handle)
+        raise
+    return KillOnCloseJob(handle)
 
 
 # --- POSIX Owned Process Tree Implementation ---

@@ -5,6 +5,8 @@ connector on the same three pipes and ends everything below it when it is
 signalled or when the lifeline pipe closes, which the kernel does for us if
 the app dies.
 
+The handling of the pipes here is also the Windows transport's.
+
 Only answers to the app's requests, and pings, reach the session. Anything
 else is counted and dropped: the host uses no notifications, and the SDK would
 write their content to the log.
@@ -19,7 +21,9 @@ import os
 import signal
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, List, Optional, Set, Tuple
+from typing import (
+    Any, AsyncContextManager, AsyncIterator, Awaitable, List, Optional, Set, Tuple,
+)
 
 import anyio
 import mcp.types as types
@@ -295,13 +299,17 @@ class _Connection:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._to_session.close()
         self._from_session.close()
-        os.close(self._lifeline)
+        self._release()
         self._info.returncode = self._process.returncode
         # Pipes that something outside our reach still holds are dropped, so
         # that they don't stay open for the life of the app.
         transport = getattr(self._process, "_transport", None)
         if transport is not None:
             transport.close()
+
+    def _release(self) -> None:
+        """Give up what ties the processes to the app, once they are ended."""
+        os.close(self._lifeline)
 
 
 async def _complete(work: Awaitable[Any]) -> None:
@@ -328,12 +336,10 @@ async def _discard(starting: "asyncio.Task[_Connection]") -> None:
     await connection.stop()
 
 
-async def _start(
-    spec: ProcessSpec, limits: TransportLimits, info: ProcessInfo, supervisor: Path,
-) -> _Connection:
+async def _start(creating: Awaitable[_Connection]) -> _Connection:
     # Cancelling a half-made subprocess would kill the supervisor before it
     # could end the connector, so creation is always finished first.
-    starting = asyncio.ensure_future(_Connection.create(spec, limits, info, supervisor))
+    starting = asyncio.ensure_future(creating)
     try:
         return await asyncio.shield(starting)
     except asyncio.CancelledError:
@@ -342,12 +348,17 @@ async def _start(
 
 
 @contextlib.asynccontextmanager
-async def open_posix(
-    spec: ProcessSpec, limits: TransportLimits, info: ProcessInfo, supervisor: Path,
-) -> AsyncIterator[Tuple[Any, Any]]:
-    connection = await _start(spec, limits, info, supervisor)
+async def serve(creating: Awaitable[_Connection]) -> AsyncIterator[Tuple[Any, Any]]:
+    """The session's streams of the connection *creating* makes."""
+    connection = await _start(creating)
     connection.start()
     try:
         yield connection.read_stream, connection.write_stream
     finally:
         await _complete(connection.stop())
+
+
+def open_posix(
+    spec: ProcessSpec, limits: TransportLimits, info: ProcessInfo, supervisor: Path,
+) -> AsyncContextManager[Tuple[Any, Any]]:
+    return serve(_Connection.create(spec, limits, info, supervisor))

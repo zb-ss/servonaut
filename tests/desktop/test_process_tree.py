@@ -607,3 +607,103 @@ def test_windows_spawn_hides_the_child_console(monkeypatch: pytest.MonkeyPatch) 
     sw_hide = 0
     assert startupinfo.dwFlags & startf_useshowwindow
     assert startupinfo.wShowWindow == sw_hide
+
+
+@pytest.mark.parametrize(("allow_breakaway", "flags"), [(False, 0x2000), (True, 0x2800)])
+def test_kill_on_close_job_sets_its_limits(
+    monkeypatch: pytest.MonkeyPatch, allow_breakaway: bool, flags: int,
+) -> None:
+    seen: list[int] = []
+    kernel = MagicMock()
+    kernel.SetInformationJobObject.side_effect = lambda _job, _class, info, _size: (
+        seen.append(info._obj.BasicLimitInformation.LimitFlags) or True
+    )
+    monkeypatch.setattr(process_tree, "_kernel32", lambda: kernel)
+    monkeypatch.setattr(process_tree, "_create_job_object", lambda: 7)
+
+    process_tree.create_kill_on_close_job(allow_breakaway=allow_breakaway)
+
+    assert seen == [flags]
+
+
+def test_kill_on_close_job_is_used_and_closed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple] = []
+    monkeypatch.setattr(process_tree, "_create_job_object", lambda: 7)
+    monkeypatch.setattr(process_tree, "_set_job_limits", lambda _handle, **_: None)
+    monkeypatch.setattr(
+        process_tree, "_assign_process_to_job", lambda handle, pid: calls.append(("assign", pid)),
+    )
+    monkeypatch.setattr(process_tree, "_terminate_job", lambda handle: calls.append(("terminate",)))
+    monkeypatch.setattr(process_tree, "_close_handle", lambda handle: calls.append(("close",)))
+    job = process_tree.create_kill_on_close_job(allow_breakaway=False)
+
+    job.assign(41)
+    job.terminate()
+    job.close()
+    job.close()
+    job.terminate()
+
+    assert calls == [("assign", 41), ("terminate",), ("close",)]
+    with pytest.raises(ProcessTreeError, match="job-closed"):
+        job.assign(42)
+
+
+def test_kill_on_close_job_closes_its_handle_when_the_limits_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed: list[int] = []
+
+    def refuse(_handle: object, **_: object) -> None:
+        raise ProcessTreeError("set-job-limits-failed:5")
+
+    monkeypatch.setattr(process_tree, "_create_job_object", lambda: 7)
+    monkeypatch.setattr(process_tree, "_set_job_limits", refuse)
+    monkeypatch.setattr(process_tree, "_close_handle", closed.append)
+
+    with pytest.raises(ProcessTreeError, match="set-job-limits-failed"):
+        process_tree.create_kill_on_close_job(allow_breakaway=False)
+    assert closed == [7]
+
+
+# Run inside the desktop job: a second job nested in it, without breakaway.
+_NESTED_JOB_SCRIPT = """
+import subprocess, sys
+from servonaut.desktop.process_tree import create_kill_on_close_job
+
+assert sys.stdin.buffer.read(1) == b'g'
+job = create_kill_on_close_job(allow_breakaway=False)
+child = subprocess.Popen(
+    [sys.executable, '-c',
+     "import subprocess, sys, time\n"
+     "sys.stdin.read(1)\n"
+     "try:\n"
+     "    subprocess.Popen([sys.executable, '-c', ''], creationflags=0x01000000)\n"
+     "except OSError:\n"
+     "    print('refused', flush=True)\n"
+     "else:\n"
+     "    print('escaped', flush=True)\n"
+     "time.sleep(60)\n"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+)
+job.assign(child.pid)
+child.stdin.write(b'g')
+child.stdin.flush()
+breakaway = child.stdout.readline().decode().strip()
+job.close()
+child.wait(timeout=10)
+print(breakaway, flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows Job Object execution")
+def test_windows_native_nested_job_keeps_its_processes_and_ends_them() -> None:
+    tree = spawn_desktop_child([sys.executable, "-c", _NESTED_JOB_SCRIPT], platform_name="win32")
+    try:
+        assert tree.stdin is not None and tree.stdout is not None
+        tree.stdin.write(b"g")
+        tree.stdin.flush()
+        assert tree.stdout.readline().decode().strip() == "refused"
+        assert tree.wait(timeout=20) == 0
+    finally:
+        tree.close()
+
