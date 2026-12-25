@@ -1,0 +1,162 @@
+import base64
+
+import pytest
+
+from servonaut_connector import ProviderError, Server, bearer
+from servonaut_connector._errors import SetupError
+
+
+def test_settings_of_every_kind(make_connector, monkeypatch):
+    connector = make_connector()
+    monkeypatch.setenv("ACME_TOKEN", "tok-123456")
+    monkeypatch.setenv("ACME_REGIONS", '["a","b"]')
+    monkeypatch.setenv("ACME_DEBUG", "false")
+    monkeypatch.setenv("ACME_URL", "https://panel.acme.test")
+    assert connector.setting("token") == "tok-123456"
+    assert connector.setting("regions") == ["a", "b"]
+    assert connector.setting("debug") is False
+    assert connector.setting("url") == "https://panel.acme.test"
+
+
+def test_an_absent_optional_setting_is_none(make_connector):
+    connector = make_connector()
+    assert connector.setting("regions") is None
+    assert connector.setting("debug") is None
+
+
+def test_an_absent_required_setting_is_invalid_settings(make_connector):
+    with pytest.raises(ProviderError) as caught:
+        make_connector().setting("token")
+    assert caught.value.code == "invalid_settings"
+
+
+@pytest.mark.parametrize("name, value", [("ACME_REGIONS", "a,b"), ("ACME_DEBUG", "yes")])
+def test_a_setting_in_the_wrong_form(make_connector, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    key = name.partition("_")[2].lower()
+    with pytest.raises(ProviderError) as caught:
+        make_connector().setting(key)
+    assert caught.value.code == "invalid_settings"
+    assert value not in caught.value.message
+
+
+def test_an_undeclared_setting_is_an_error_at_once(make_connector):
+    connector = make_connector()
+    with pytest.raises(SetupError, match="not a setting in connector.toml"):
+        connector.setting("tokn")
+    with pytest.raises(SetupError, match="'tokn' is not a setting"):
+        connector.api("https://api.acme.test", auth=bearer("tokn"))
+
+
+@pytest.mark.parametrize("old, new, message", [
+    ("contract = 1", "contract = 2", "speaks contract 1"),
+    ('version = "1.2.3"', 'version = "1.2"', "'version'"),
+    ('family = "acme"', 'family = "other"', "after the '/'"),
+    ('env = "ACME_DEBUG"', 'env = "PATH"', "sets PATH itself"),
+    ('env = "ACME_DEBUG"', 'env = "SERVONAUT_X"', "sets SERVONAUT_X itself"),
+    ('kind = "bool"', 'kind = "int"', "kind"),
+    ('hosts = ["api.acme.test"]', 'hosts = ["{token}"]', "kind url"),
+])
+def test_a_manifest_mistake_names_the_field_and_the_file(make_connector, old, new, message):
+    from conftest import MANIFEST
+
+    text = MANIFEST.format(capabilities='["list"]', hosts='["api.acme.test"]', extra="")
+    with pytest.raises(SetupError, match=message) as caught:
+        make_connector(manifest=text.replace(old, new))
+    assert "connector.toml" in str(caught.value)
+
+
+def test_a_missing_manifest_says_where_to_put_it(tmp_path):
+    from servonaut_connector import _manifest
+
+    with pytest.raises(SetupError, match="next to the package's __init__.py"):
+        _manifest.load(tmp_path)
+
+
+def test_a_host_that_is_not_listed_refuses_to_start(make_connector):
+    connector = make_connector()
+    with pytest.raises(SetupError, match="evil.acme.test is not listed"):
+        connector.api("https://evil.acme.test/v1")
+    with pytest.raises(SetupError, match="https://"):
+        connector.api("http://api.acme.test/v1")
+
+
+def test_a_wrong_address_of_the_user_fails_the_call_not_the_start(make_connector, monkeypatch):
+    monkeypatch.setenv("ACME_URL", "http://panel.acme.test")
+    connector = make_connector(hosts=("{url}",))
+    api = connector.api(connector.setting("url"))
+    with pytest.raises(ProviderError) as caught:
+        api.get("/servers")
+    assert caught.value.code == "invalid_settings"
+
+
+@pytest.mark.parametrize("fields, message", [
+    ({"id": 5}, "str"),
+    ({"id": "1", "state": "active"}, "connector.states"),
+    ({"id": "1", "type": 3}, "type must be text"),
+    ({"id": "1", "ssh_port": "22"}, "whole number"),
+    ({"id": "1", "tags": ["web"]}, "tags"),
+    ({"id": "1", "tags": {"a": 1}}, "tags"),
+])
+def test_a_wrong_server_fails_where_the_author_sees_it(fields, message):
+    with pytest.raises(SetupError, match=message):
+        Server(**fields)
+
+
+def test_states_translate_and_each_unknown_word_is_logged_once(make_connector, capsys):
+    state = make_connector().states({"active": "running"})
+    words = ["active", "odd-word", "odd-word", "New State_2.0"]
+    assert [state(word) for word in words] == ["running", "unknown", "unknown", "unknown"]
+    logged = capsys.readouterr().err
+    assert logged.count("'odd-word'") == 1 and logged.count("'New State_2.0'") == 1
+
+
+@pytest.mark.parametrize("word", ["x" * 41, "a<script>", "one\ntwo", "it's", "", None, 7, {}])
+def test_a_status_that_is_not_a_plain_word_is_not_written(make_connector, capsys, word):
+    state = make_connector().states({"active": "running"})
+    assert state(word) == "unknown" and state("b!") == "unknown"
+    logged = capsys.readouterr().err.splitlines()
+    assert logged == [
+        "connector.states does not list an unknown status that is not a plain word. "
+        "It is shown as unknown."
+    ]
+
+
+@pytest.mark.parametrize("form", ["plain", "base64", "hex"])
+def test_a_secret_as_status_word_is_not_written(make_connector, monkeypatch, capsys, form):
+    secret = "tok-0123456789"
+    monkeypatch.setenv("ACME_TOKEN", secret)
+    word = {
+        "plain": secret, "hex": secret.encode().hex(),
+        "base64": base64.b64encode(secret.encode()).decode().rstrip("="),
+    }[form]
+    make_connector().states({})(word)
+    logged = capsys.readouterr().err
+    assert word not in logged and "not a plain word" in logged
+
+
+def test_the_number_of_logged_words_is_limited(make_connector, capsys):
+    state = make_connector().states({})
+    for number in range(50):
+        state(f"word{number}")
+    assert len(capsys.readouterr().err.splitlines()) == 20
+    with pytest.raises(SetupError):
+        make_connector().states({"active": "online"})
+
+
+def test_a_capability_without_its_function(make_connector):
+    connector = make_connector()
+    connector.list_servers(lambda: [])
+    with pytest.raises(SetupError, match="@connector.server_state"):
+        connector._check_handlers()
+
+
+def test_save_writes_whole_files_into_the_private_folder(make_connector, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    connector = make_connector()
+    path = connector.save("cache.json", "{}")
+    assert path == tmp_path / "cache.json" and path.read_text() == "{}"
+    assert not list(tmp_path.glob(".save-*"))
+    for name in ("../x", "a/b", ".profile"):
+        with pytest.raises(SetupError):
+            connector.save(name, "x")
