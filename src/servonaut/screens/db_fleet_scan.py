@@ -57,6 +57,8 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
     # commit button row at the global button minimum.
     CHAT_MIN_CONTENT_WIDTH = 66
     CONTENT_NARROW_WIDTH = 84
+    # The arrow keys walk the servers, and the reason below follows them.
+    AUTO_FOCUS = "#fleet_db_table"
 
     BINDINGS = [
         Binding("escape", "back", tr("Back"), show=True),

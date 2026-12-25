@@ -165,6 +165,18 @@ async def test_a_server_that_was_not_scanned_says_why_below_the_table(size):
 
 
 @pytest.mark.asyncio
+async def test_the_arrow_keys_reach_the_reason_without_a_click():
+    app = _fleet_app()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        screen, table = await _scanned(app)
+        assert app.focused is table
+        await pilot.press("down")
+        await wait_until(lambda: table.cursor_row == 1)
+        await wait_until(lambda: screen.query_one("#fleet_db_reason", Static).display)
+
+
+@pytest.mark.asyncio
 async def test_no_reason_line_while_the_scan_runs():
     app = _fleet_app()
     held = asyncio.Event()
