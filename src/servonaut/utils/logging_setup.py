@@ -26,6 +26,11 @@ _NOISY_LOGGERS: Final = (
     "botocore", "boto3", "urllib3", "textual", "httpx", "httpcore",
     "mcp.client.streamable_http", "google",
 )
+# The Azure sign-in libraries write tenant and client ids and request addresses
+# at DEBUG, INFO and WARNING, so no level of theirs is safe to keep. A failed
+# sign-in reaches the log through the app's own messages.
+_SILENCED_LOGGERS: Final = ("azure", "msal", "msal_extensions")
+_SILENT: Final = logging.CRITICAL + 1
 
 
 def warn_stderr(message: str) -> None:
@@ -85,4 +90,6 @@ def configure_rotating_log(
     )
     for name in _NOISY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
+    for name in _SILENCED_LOGGERS:
+        logging.getLogger(name).setLevel(_SILENT)
     return log_file

@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
+from servonaut.config.secrets import is_secret_ref
 from servonaut.services.redaction_service import RedactionService
 
 # Config sections that list the user's servers, logins or accounts. The
@@ -37,6 +38,8 @@ INVENTORY_SECTIONS: tuple = (
     "gcp.accounts.project_ids",  # list entries share one dotted path
     "azure.subscription_ids",
     "azure.resource_groups",
+    "azure.accounts.subscription_ids",
+    "azure.accounts.resource_groups",
     # Paths the user chose: directory names often name a site or customer.
     "default_scan_paths",
     "log_viewer_default_paths",
@@ -49,6 +52,18 @@ OMITTED_FIELDS: tuple = (
     "ovh.client_id",
     "gcp.credentials_path",
     "gcp.accounts.credentials_path",
+    # Left out by path: a label or login that is an ordinary word is not
+    # replaced in text, and here it still says whose account this is.
+    "azure.label",
+    "azure.tenant_id",
+    "azure.client_id",
+    "azure.client_secret",
+    "azure.default_username",
+    "azure.accounts.label",
+    "azure.accounts.tenant_id",
+    "azure.accounts.client_id",
+    "azure.accounts.client_secret",
+    "azure.accounts.default_username",
     "ai_system_prompt",
     "memory.ai_enhancement_prompt",
     "bw_vault_folder",
@@ -524,11 +539,8 @@ class _IdentifierCollector:
                 self.add_id(instance_id)
         for instance_id in _mapping(_mapping(config, "memory"), "per_server_overrides"):
             self.add_id(instance_id)
-        for path in ("ovh.cloud_project_ids", "azure.subscription_ids"):
-            for value in _values(config, path):
-                self.add_id(value)
-        for value in _values(config, "azure.resource_groups"):
-            self.add_name(value)
+        for value in _values(config, "ovh.cloud_project_ids"):
+            self.add_id(value)
         for path in ("ovh.client_id", "aws.control_plane_external_id"):
             self.add_id(_value(config, path))
         for key_path in (
@@ -561,6 +573,26 @@ class _IdentifierCollector:
                 self.add_username(account.get("default_username"))
         self.add_name(_value(config, "aws.profile"))
         self._add_gcp_accounts(config)
+        self._add_azure_accounts(config)
+
+    def _add_azure_accounts(self, config: Dict[str, Any]) -> None:
+        """The ``azure`` block is the first account; its list holds the others."""
+        block = _mapping(config, "azure")
+        for account in [block, *_items(config, "azure.accounts")]:
+            self.add_account(account.get("label"))
+            for subscription_id in _values(account, "subscription_ids"):
+                self.add_id(subscription_id)
+            for group in _values(account, "resource_groups"):
+                self.add_name(group)
+            self.add_id(account.get("tenant_id"))
+            self.add_id(account.get("client_id"))
+            self.add_username(account.get("default_username"))
+            self.add_secret(account.get("client_secret"))
+
+    def add_secret(self, value: Any) -> None:
+        """A secret written in the config; a reference to one is not secret."""
+        if isinstance(value, str) and not is_secret_ref(value.strip()):
+            self.add(value, lambda _: "<redacted>")
 
     def _add_gcp_accounts(self, config: Dict[str, Any]) -> None:
         """The ``gcp`` block is the first account; its list holds the others."""

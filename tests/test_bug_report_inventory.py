@@ -21,6 +21,7 @@ from servonaut.config.schema import (
     ConnectionProfile,
     CustomServer,
     DBProfile,
+    AzureAccount,
     GCPAccount,
     IPBanConfig,
 )
@@ -194,6 +195,7 @@ def test_every_inventory_section_exists_in_the_config_schema() -> None:
 
     config = AppConfig()
     config.gcp.accounts = [GCPAccount()]  # to check the paths inside a list
+    config.azure.accounts = [AzureAccount()]
     snapshot = dataclasses.asdict(config)
     for path in INVENTORY_SECTIONS + OMITTED_FIELDS:
         node = snapshot

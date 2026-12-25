@@ -43,6 +43,8 @@ SENSITIVE_FIELDS = {
     "ovh.client_id",
     "ovh.client_secret",
     "hetzner.api_token",
+    "azure.client_secret",
+    "azure.accounts[].client_secret",
     # Object-storage S3 credentials — stripped before upload so a leaked
     # passphrase + ciphertext cannot expose live bucket credentials.
     "aws.object_storage.access_key",
@@ -108,6 +110,7 @@ PRESERVE_ON_EMPTY_FIELDS = {
     "hetzner.accounts",
     "ovh.accounts",
     "gcp.accounts",
+    "azure.accounts",
 }
 
 
