@@ -13,6 +13,8 @@ from servonaut.connectors.suite.checks.base import FAILED, PASSED, SKIPPED, WARN
 from servonaut.providers.contract import CONTRACT_VERSION
 
 NOT_RUN = "not_run"
+# A real account's ids, names and output stay out of the JSON.
+_LEFT_OUT = "Run without --json to read what it found."
 EXIT_CODES = {PASSED: 0, FAILED: 1, NOT_RUN: 2}
 
 
@@ -48,10 +50,10 @@ class Report:
         for item in self.results:
             lines.append(f"{item.status:<8} {item.name}")
             if item.status == FAILED:
-                lines += [f"         {item.message}", f"         Why: {item.why}",
-                          f"         Do: {item.fix}"]
+                lines += [f"         {line}" for line in item.message.split("\n")]
+                lines += [f"         Why: {item.why}", f"         Do: {item.fix}"]
             elif item.status in (WARNING, SKIPPED):
-                lines.append(f"         {item.message}")
+                lines += [f"         {line}" for line in item.message.split("\n")]
         counts = Counter(item.status for item in self.results)
         lines.append(", ".join(
             f"{counts[status]} {status}" for status in (PASSED, FAILED, WARNING, SKIPPED)
@@ -59,6 +61,10 @@ class Report:
         if self.error:
             lines.append(f"The test could not run: {self.error}")
         return lines
+
+    def _told(self, item: Result) -> str:
+        found = item.status in (FAILED, WARNING)
+        return _LEFT_OUT if self.mode == "live" and found else item.message
 
     def data(self) -> Dict[str, Any]:
         counts = Counter(item.status for item in self.results)
@@ -75,11 +81,11 @@ class Report:
                 status: counts[status] for status in (PASSED, FAILED, WARNING, SKIPPED)
             },
             "checks": [
-                {"name": item.name, "status": item.status, "message": item.message,
+                {"name": item.name, "status": item.status, "message": self._told(item),
                  "fix": item.fix}
                 for item in self.results
             ],
         }
         if self.error:
-            data["error"] = self.error
+            data["error"] = _LEFT_OUT if self.mode == "live" else self.error
         return data

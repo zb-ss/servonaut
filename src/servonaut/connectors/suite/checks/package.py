@@ -9,7 +9,7 @@ from typing import Optional
 from servonaut.connectors.manifest import MODULE_NAME_RE
 from servonaut.connectors.suite.bench import Bench
 from servonaut.connectors.suite.checks.base import (
-    Check, Outcome, failed, passed, skipped,
+    FAKE, LIVE, RUN, Check, Outcome, failed, passed, skipped,
 )
 from servonaut.connectors.titles import title_problem
 
@@ -24,7 +24,10 @@ _PROJECT_MAX_BYTES = 1 << 20
 
 async def layout(bench: Bench) -> Outcome:
     package = bench.project.package
-    for name in ("__init__.py", "__main__.py"):
+    names = ("__init__.py", "__main__.py")
+    if bench.real and not any((package / name).is_file() for name in names):
+        return skipped("The package is installed from somewhere else.")
+    for name in names:
         if not (package / name).is_file():
             return failed(f"There is no {name} next to connector.toml in {package}.")
     return passed()
@@ -76,21 +79,22 @@ CHECKS = (
         "package.layout", "The manifest or __main__.py not inside the package.",
         "The app runs the package with -m and reads connector.toml next to it.",
         "Put connector.toml, __init__.py and __main__.py together in src/<module>/.",
-        layout,
+        layout, FAKE + LIVE + RUN,
     ),
     Check(
         "package.manifest", "Any field of connector.toml that breaks a rule.",
         "The app does not use a connector whose manifest it can't read.",
         "Correct the field. The documentation lists the rule of each one.", manifest,
+        FAKE + LIVE + RUN,
     ),
     Check(
         "package.names", "A project, a package and a module that are named differently.",
         "An installed connector is found by these names.",
-        "Use one name for all three; - and _ count as the same.", names,
+        "Use one name for all three; - and _ count as the same.", names, FAKE + LIVE + RUN,
     ),
     Check(
         "package.title", "A title that claims a review or starts like a built-in provider.",
         "The app refuses such a title, so that nobody takes the connector for its own.",
-        "Choose a title without that word.", title,
+        "Choose a title without that word.", title, FAKE + LIVE + RUN,
     ),
 )

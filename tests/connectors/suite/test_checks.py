@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import replace
 
 import pytest
 
-from servonaut.connectors.suite.checks import CHECKS
+from servonaut.connectors.suite.bench import default_limits
+from servonaut.connectors.suite.checks import CHECKS, errors, power
+from servonaut.connectors.suite.checks.base import FAKE
 from servonaut.connectors.suite.runner import run_checks
 
 from .projects import Sloppy
 
-NAMES = [check.name for check in CHECKS]
+NAMES = [check.name for check in CHECKS if FAKE in check.modes]
 
 
 def run(project: Sloppy, *only: str):
@@ -25,7 +28,7 @@ def one(project: Sloppy, name: str):
     return run(project, name)[name]
 
 
-def test_a_good_connector_passes_every_check(tmp_path):
+def test_a_good_connector_passes_every_check(tmp_path, short_waits):
     results = run(Sloppy(tmp_path))
     assert list(results) == NAMES
     assert {name: item.status for name, item in results.items()} == dict.fromkeys(NAMES, "passed")
@@ -35,7 +38,8 @@ def test_a_good_connector_passes_every_check(tmp_path):
     ("version", "start.describe",
      "It describes itself as version 9.9.9; connector.toml says 1.0.0."),
     ("capabilities", "start.describe",
-     "It describes the capabilities list, tools; connector.toml says list, state, tools."),
+     "It describes the capabilities list, tools; connector.toml says list, power.start, "
+     "power.stop, state, tools."),
     ("family", "start.describe", "Sloppy says it is another connector."),
     ("extra_tool", "start.tools",
      "It offers the tool wipe, which connector.toml does not list. Agents will not get it."),
@@ -47,12 +51,55 @@ def test_a_good_connector_passes_every_check(tmp_path):
      "With the optional setting zone not set, listing failed."),
     ("shared", "process.twice",
      "Two copies ran at the same time and one failed afterwards: RuntimeError"),
+    ("drop_page", "list.all-servers",
+     "The provider has 1203 servers and the connector listed 200. Missing, for example: "
+     "1200, 1201, 1202. A further page of the provider's list was probably not fetched."),
+    ("twice_listed", "list.once", "The server 1000 is listed twice."),
+    ("big_page", "list.pages",
+     "One answer held 1203 servers. At most 500 are allowed; give the rest with "
+     "`next_cursor`."),
+    ("cursor_repeat", "list.pages", "A page cursor was used twice."),
+    ("no_complete", "list.complete-stated",
+     'A page of the server list has no "complete" that is true or false.'),
+    ("partial", "list.partial-is-said",
+     "The provider failed while the servers were listed, but the connector answered "
+     '"complete" with 200 of 1203. The app would then forget the missing servers. Fail '
+     'the listing, or answer "complete": false with a problem.'),
+    ("part_lost", "list.part-fails",
+     "The region part-a failed and the connector lost the servers of the other regions "
+     "as well. List each part separately."),
+    ("bad_record", "list.records",
+     "The app would leave out the server 1000: Not listed because its public_ip is not "
+     "valid."),
+    ("chatty", "list.quiet", None),
+    ("name_id", "list.ids-stable",
+     "The server named web-0 had the id web-0 and, after it was renamed, web-0-renamed. "
+     "An id must never change: keys, notes and memory are stored under it. Use the "
+     "provider's permanent id."),
+    ("local_id", "list.ids-accounts",
+     "Two accounts both have a server with the id 1000. Make the id unique, for example "
+     "with the project in front."),
+    ("active", "list.states",
+     'The state "active" is not one of: running, stopped, pending, shutting-down, '
+     "terminated, unknown."),
+    ("wrong_state", "list.states",
+     '1001 is stopped at the provider; the connector says "running".\n'
+     '1007 is stopped at the provider; the connector says "running".'),
+    ("state_differs", "state.matches",
+     "Asked for 1000, the connector says terminated; the listing said running."),
+    ("unknown_id", "state.unknown-id",
+     "Asked for a server that does not exist, it answered unknown. Answer not_found."),
     ("stays", "process.ends",
      "It was still running 2 s after the app closed the connection."),
 ])
 def test_a_fault_fails_its_check(tmp_path, fault, name, message):
     result = one(Sloppy(tmp_path, fault), name)
-    assert (result.status, result.message) == ("failed", message)
+    assert result.status == "failed", result.message
+    if message is None:  # the count depends on where the app stopped it
+        assert result.message.startswith("It sent ")
+        assert result.message.endswith("Above 600 a minute the app stops the connector.")
+    else:
+        assert result.message == message
     assert result.why and result.fix
 
 
@@ -67,11 +114,7 @@ def test_an_optional_setting_the_stand_in_gives_is_named(tmp_path):
 
 
 def test_a_listing_that_always_fails_is_not_blamed_on_a_setting(tmp_path):
-    project = Sloppy(tmp_path)
-    project.fake(project.folder.joinpath("tests", "fake_api.py").read_text().replace(
-        "ok = self.headers", "ok = False and self.headers",
-    ))
-    result = one(project, "start.optional")
+    result = one(Sloppy(tmp_path, "broken_listing"), "start.optional")
     assert (result.status, result.message) == (
         "skipped", "Listing fails with the optional settings set, too.",
     )
@@ -87,7 +130,86 @@ def test_a_connector_that_does_not_start(tmp_path):
         "missing a library: acme-sdk"
     )
     skipped = [name for name in NAMES[5:]]
+    assert len(skipped) > 20
     assert {results[name].status for name in skipped} == {"skipped"}
+
+
+_SAID = 'The provider said "come back in 60 seconds". The connector answered '
+
+
+@pytest.fixture
+def short_waits(monkeypatch):
+    """The checks' waits, made short for a stand-in and a connector that are quick."""
+    monkeypatch.setattr(errors, "HANG_SECONDS", 4.0)
+    monkeypatch.setattr(power, "_SLOW_SECONDS", 3.0)
+
+
+@pytest.mark.parametrize("fault, name, message", [
+    ("retry_power", "power.once",
+     "For one call the provider got the start request 2 times. Never repeat a request "
+     "that changes something: a second reboot is a second outage."),
+    ("power_lies", "power.effect",
+     'The connector answered "accepted", but the provider got no request to start 1000.'),
+    ("accept_refused", "power.refused",
+     'The provider refused, and the connector answered "accepted". Answer conflict with '
+     "a short sentence."),
+    ("does_reboot", "power.undeclared",
+     "connector.toml does not declare power.reboot, but the connector rebooted 1000."),
+    ("401_internal", "error.credentials",
+     "With a wrong credential it answered internal. Answer auth_failed, so that the "
+     "user is asked to sign in again."),
+    ("403_auth", "error.forbidden",
+     "The provider said the credential may not do this (403); the connector answered "
+     "auth_failed."),
+    ("down_internal", "error.down",
+     "The provider was down; the connector answered internal. Answer "
+     "provider_unavailable, so that the app tries again soon."),
+    ("no_timeout", "error.hangs",
+     "The provider did not answer and the connector was still waiting after 4 s. Put a "
+     "time limit on every request."),
+    ("empty_ok", "error.garbage",
+     "The provider sent something that is not JSON, and the connector answered with an "
+     "empty, complete list."),
+    ("bad_shape", "error.shape",
+     'A failure must be a normal answer with isError and {"error": {"code", '
+     '"message"}}. This one had no error object.'),
+    ("no_wait", "limit.reported", _SAID + "rate_limited without retry_after_seconds."),
+    ("forgetful", "limit.respected",
+     "The connector asked the provider 1 more times before the time it was told to wait."),
+    ("hammer", "limit.calm",
+     'One call made 6 requests while the provider kept saying "too many".'),
+    ("leak_errors", "secret.errors",
+     "The API token is in an error message."),
+    ("leak_stderr", "secret.errors", "The API token is in the error output."),
+    ("leak_name", "secret.fields", "The API token is in the tags of a server."),
+    ("follows", "secret.redirect",
+     "The provider redirected to another address and the connector sent the credential "
+     "there."),
+    ("other_host", "hosts.declared",
+     "It contacts stats.example.test, which connector.toml does not list under hosts."),
+])
+def test_a_wrong_answer_to_a_fault_fails_its_check(tmp_path, short_waits, fault, name, message):
+    result = one(Sloppy(tmp_path, fault), name)
+    assert (result.status, result.message) == ("failed", message)
+    assert "made-up-token" not in str(result)
+
+
+def test_a_credential_in_the_address_is_a_warning(tmp_path):
+    result = one(Sloppy(tmp_path, "in_query"), "secret.address")
+    assert result.status == "warning"
+    assert result.message.startswith("The credential is sent in the address")
+
+
+@pytest.mark.parametrize("fault, name", [
+    ("retry_power", "power.once"),
+    ("leak_errors", "secret.errors"),
+    ("forgetful", "limit.respected"),
+])
+def test_one_wrong_answer_fails_one_check(tmp_path, short_waits, fault, name):
+    report = asyncio.run(run_checks(Sloppy(tmp_path, fault).folder))
+    assert not report.error, report.error
+    assert [item.name for item in report.results if item.status == "failed"] == [name]
+    assert "made-up-token" not in "\n".join(report.lines()) + str(report.data())
 
 
 def test_a_slow_first_answer_is_a_warning(tmp_path):
@@ -131,8 +253,77 @@ def test_a_wrong_package_fails_before_anything_runs(tmp_path, name, change, mess
     assert project.started() == []
 
 
+@pytest.mark.parametrize("fault, name", [
+    ("drop_page", "list.all-servers"),
+    ("name_id", "list.ids-stable"),
+    ("active", "list.states"),
+])
+def test_one_mistake_fails_one_check(tmp_path, fault, name):
+    results = run(Sloppy(tmp_path, fault))
+    assert [key for key, item in results.items() if item.status == "failed"] == [name]
+
+
+@pytest.mark.parametrize("fault, name, message", [
+    ("odd_id", "list.ids-plain",
+     "The id srv:1000 holds characters outside A-Z a-z 0-9 . _ -, or is too long. The "
+     "app will show a hash instead."),
+    ("no_address", "list.addresses",
+     "No server has an address, so Servonaut can't connect to any of them over SSH."),
+])
+def test_what_is_only_a_warning(tmp_path, fault, name, message):
+    result = one(Sloppy(tmp_path, fault), name)
+    assert (result.status, result.message) == ("warning", message)
+
+
+def test_a_listing_that_is_too_large(tmp_path):
+    limits = replace(default_limits(), max_listing_bytes=200_000)
+    report = asyncio.run(run_checks(
+        Sloppy(tmp_path, "huge").folder, only=["list.size"], limits=limits,
+    ))
+    (result,) = report.results
+    assert result.status == "failed"
+    assert result.message == (
+        "The listing of 1203 servers is larger than 0.2 MB. Leave out what Servonaut "
+        "has no field for."
+    )
+
+
+def test_a_stand_in_without_the_control_address(command_free_fake):
+    report = asyncio.run(run_checks(command_free_fake, only=["list.all-servers"]))
+    assert report.exit_code == 2
+    assert "does not answer /__kit__/" in report.error
+
+
+@pytest.fixture
+def command_free_fake(tmp_path):
+    project = Sloppy(tmp_path)
+    fake = project.folder / "tests" / "fake_api.py"
+    project.fake(fake.read_text().replace('"/__kit__/"', '"/other/"'))
+    return project.folder
+
+
+def test_a_listing_that_fails_is_said_once(tmp_path):
+    results = run(Sloppy(tmp_path, "broken_listing"))
+    assert results["list.all-servers"].message == "Listing 0 servers failed: RuntimeError"
+
+
 def test_a_secret_is_not_shown(tmp_path):
     report = asyncio.run(run_checks(Sloppy(tmp_path, "leak").folder, only=["start.runs"]))
     said = "\n".join(report.lines()) + str(report.data())
     assert "missing a library" in said and "<redacted>" in said
     assert "made-up-token" not in said and "bWFkZS11cC10b2tlbi" not in said
+
+
+@pytest.mark.parametrize("fault, cause", [
+    ("big_page", "list.pages"), ("cursor_repeat", "list.pages"),
+    ("chatty", "list.quiet"), ("huge", "list.size"),
+])
+def test_a_stopped_listing_points_to_the_check_that_says_why(tmp_path, fault, cause):
+    limits = default_limits()
+    if fault == "huge":
+        limits = replace(limits, max_listing_bytes=200_000)
+    report = asyncio.run(run_checks(
+        Sloppy(tmp_path, fault).folder, only=["list.all-servers"], limits=limits,
+    ))
+    (result,) = report.results
+    assert result.message == f"Listing 1203 servers failed. See {cause}."

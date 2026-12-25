@@ -209,6 +209,16 @@ class ConnectorSession:
             )
         return await self._request(tool, arguments, timeout)
 
+    async def answer(
+        self, tool: str, arguments: Dict[str, Any], timeout: float,
+    ) -> types.CallToolResult:
+        """A result as it came: no capability check and no cleaning.
+
+        For the connector tests, which judge the connector and not the app.
+        Nothing it returns may be shown.
+        """
+        return await self._send_request(tool, arguments, timeout)
+
     async def call_tool(
         self, tool: str, arguments: Dict[str, Any], timeout: float,
     ) -> ToolAnswer:

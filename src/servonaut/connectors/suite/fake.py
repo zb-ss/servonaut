@@ -73,6 +73,22 @@ def _is_account(account: object) -> bool:
     )
 
 
+def end_group(process: asyncio.subprocess.Process) -> None:
+    """Kill the process and what it started, if anything of it is still there.
+
+    Once it was waited for and its group is empty, the number may be another
+    program's, so nothing is sent then.
+    """
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        if os.name != "posix":
+            if process.returncode is None:
+                process.kill()
+            return
+        if process.returncode is not None:
+            os.killpg(process.pid, 0)  # raises when nobody is left
+        os.killpg(process.pid, signal.SIGKILL)
+
+
 async def _end(process: asyncio.subprocess.Process) -> None:
     assert process.stdin is not None
     process.stdin.close()
@@ -82,11 +98,7 @@ async def _end(process: asyncio.subprocess.Process) -> None:
         pass
     finally:
         # Also its children, and also when this is being cancelled.
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            if os.name == "posix":
-                os.killpg(process.pid, signal.SIGKILL)
-            else:
-                process.kill()
+        end_group(process)
 
 
 def _last_lines(errors: Any) -> str:

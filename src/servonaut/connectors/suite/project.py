@@ -11,6 +11,7 @@ from typing import List, Optional
 
 from servonaut.connectors.accounts import MANIFEST_NAME
 from servonaut.connectors.interpreter import is_own_interpreter, venv_python
+from servonaut.connectors.launch import _system_variables
 from servonaut.connectors.limits import HostLimits
 from servonaut.connectors.manifest import Manifest
 from servonaut.connectors.store import ORIGIN_FOLDER, Record
@@ -109,7 +110,8 @@ def check_python_version(python: str, manifest: Manifest, limits: HostLimits) ->
     try:
         done = subprocess.run(
             command, capture_output=True, text=True, check=True,
-            timeout=limits.start_timeout_seconds, env={"PATH": os.defpath},
+            timeout=limits.start_timeout_seconds,
+            env=_system_variables(os.environ, os.name),
         )
         found = tuple(int(part) for part in done.stdout.split())
         if len(found) != 2:

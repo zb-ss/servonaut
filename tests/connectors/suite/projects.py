@@ -19,7 +19,7 @@ version = "1.0.0"
 summary = "Misbehaves on request."
 license = "MIT"
 source = "https://example.test/sloppy"
-capabilities = ["list", "state", "tools"]
+capabilities = ["list", "state", "tools", "power.start", "power.stop"]
 hosts = ["api.example.test"]
 
 [runtime]
@@ -66,8 +66,12 @@ class Sloppy:
     def write(self, path: Path, text: str) -> None:
         path.write_text(text, encoding="utf-8")
 
-    def fault(self, fault: str) -> None:
-        self.write(self.package / "fault.py", f"FAULT = {fault!r}\nPIDS = {str(self.pids)!r}\n")
+    def fault(self, fault: str, api: str = "") -> None:
+        """*api* is where a real account's connector asks, with no test variable."""
+        self.write(
+            self.package / "fault.py",
+            f"FAULT = {fault!r}\nAPI = {api!r}\nPIDS = {str(self.pids)!r}\n",
+        )
 
     def fake(self, code: str) -> None:
         self.write(self.folder / "tests" / "fake_api.py", code)

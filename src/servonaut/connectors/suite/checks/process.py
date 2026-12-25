@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
-import signal
 from typing import Any, Optional
 
 from servonaut.connectors.errors import ConnectorRefused
 from servonaut.connectors.launch import LaunchSpec
-from servonaut.connectors.suite.bench import Bench
+from servonaut.connectors.suite.bench import Bench, Listed
 from servonaut.connectors.suite.checks.base import (
-    Check, Outcome, failed, passed, skipped,
+    FAKE, LIVE, Check, Outcome, failed, passed, skipped,
 )
-from servonaut.providers.contract import ProviderError
+from servonaut.connectors.suite.fake import end_group
+from servonaut.connectors.transport import ProcessInfo
+from servonaut.providers.contract import ErrorCode, ProviderError
 
 # How long a child of an ended connector is waited for.
 _CHILD_SECONDS = 1.0
@@ -35,16 +35,20 @@ async def package(bench: Bench) -> Outcome:
 
 async def twice(bench: Bench) -> Outcome:
     visit = await bench.visit()
-    if visit.listing is None:
+    if visit.listed is None or visit.listed.listing is None:
         return skipped(_NO_LISTING)
     home = bench.folder()
     spec = await bench.spec(home=home)
     try:
         async with bench.connector(spec) as first, bench.connector(spec) as second:
             for _round in range(2):
-                await asyncio.gather(
-                    bench.list_servers(spec, first), bench.list_servers(spec, second),
+                both = await asyncio.gather(
+                    bench.list_in(spec, first, Listed(ProcessInfo())),
+                    bench.list_in(spec, second, Listed(ProcessInfo())),
                 )
+                for listed in both:
+                    if listed.listing is None:
+                        raise ProviderError(ErrorCode.INTERNAL, listed.error)
     except (ConnectorRefused, ProviderError) as exc:
         return failed(
             "Two copies ran at the same time and one failed afterwards: "
@@ -116,11 +120,7 @@ async def _watched_end(spec: LaunchSpec, start: float, stop: float) -> Outcome:
     except (asyncio.TimeoutError, ValueError, AttributeError, ConnectionError):
         return skipped("It did not answer the start of a session.")
     finally:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            if os.name == "posix":
-                os.killpg(process.pid, signal.SIGKILL)
-            elif process.returncode is None:
-                process.kill()
+        end_group(process)
         await process.wait()
 
 
@@ -137,7 +137,7 @@ CHECKS = (
     Check(
         "process.package", "A file written into the package folder.",
         "An update replaces that folder, and it may be read only.",
-        "Write only below HOME and the temporary folder.", package,
+        "Write only below HOME and the temporary folder.", package, FAKE + LIVE,
     ),
     Check(
         "process.twice", "Two processes of one account that break each other's files.",
@@ -148,5 +148,6 @@ CHECKS = (
         "process.ends", "A connector, or a program it started, that stays running.",
         "The app ends it by force, and what it was doing is cut off.",
         "End when standard input closes, and stop the programs you started.", ends,
+        FAKE + LIVE,
     ),
 )

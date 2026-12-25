@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from servonaut.connectors.errors import ConnectorRefused
 from servonaut.connectors.session import CONTRACT_TOOLS, OUTPUT_SCHEMA_WARNING
-from servonaut.connectors.suite.bench import Bench, Visit
+from servonaut.connectors.suite.bench import Bench, Listed, Visit
+from servonaut.connectors.tools import name_problems
 from servonaut.connectors.suite.checks.base import (
-    Check, Outcome, failed, passed, skipped, warning,
+    FAKE, LIVE, RUN, Check, Outcome, failed, found, passed, skipped, warning,
 )
-from servonaut.connectors.transport import INTERPRETER_FLAGS
+from servonaut.connectors.transport import INTERPRETER_FLAGS, ProcessInfo
 from servonaut.providers.contract import ProviderError
 
 #: The time the connector contract gives for the first answer.
@@ -68,16 +69,19 @@ async def tools(bench: Bench) -> Outcome:
     if not visit.started:
         return skipped(_NOT_STARTED)
     declared = {tool.name for tool in manifest.tools}
-    for name in sorted(set(visit.tools) - declared - set(CONTRACT_TOOLS)):
-        return failed(
-            f"It offers the tool {bench.clean(name, 64)}, which connector.toml does not "
-            "list. Agents will not get it."
-        )
-    for name in sorted(declared - set(visit.tools)):
-        return failed(f"connector.toml lists the tool {name}, which it does not offer.")
+    messages = [message for _code, message in name_problems(manifest)]
+    messages += [
+        f"It offers the tool {bench.clean(name, 64)}, which connector.toml does not "
+        "list. Agents will not get it."
+        for name in sorted(set(visit.tools) - declared - set(CONTRACT_TOOLS))
+    ]
+    messages += [
+        f"connector.toml lists the tool {name}, which it does not offer."
+        for name in sorted(declared - set(visit.tools))
+    ]
     if OUTPUT_SCHEMA_WARNING in visit.warnings:
-        return failed("A tool declares an output schema.", "Declare no output schema.")
-    return passed()
+        messages.append("A tool declares an output schema.")
+    return found(messages)
 
 
 async def time_to_answer(bench: Bench) -> Outcome:
@@ -103,10 +107,10 @@ async def _lists(bench: Bench, keys: set, values: dict) -> bool:
     spec = await bench.spec(keys, values=values)
     try:
         async with bench.connector(spec) as session:
-            await bench.list_servers(spec, session)
+            listed = await bench.list_in(spec, session, Listed(ProcessInfo()))
     except (ConnectorRefused, ProviderError):
         return False
-    return True
+    return listed.listing is not None
 
 
 def _placeholders(settings: list) -> dict:
@@ -149,29 +153,30 @@ CHECKS = (
         "not declare.",
         "A connector that does not start gives the user nothing.",
         "Install what it needs into its environment and read only declared settings.",
-        runs,
+        runs, FAKE + LIVE + RUN,
     ),
     Check(
         "start.describe", "A version, family or capabilities that differ from the manifest.",
         "The app trusts connector.toml and refuses or ignores what differs.",
-        "Keep one of the two and read it from there.", describe,
+        "Keep one of the two and read it from there.", describe, FAKE + LIVE + RUN,
     ),
     Check(
         "start.tools", "A missing tool, an unlisted tool or an output schema.",
         "The app offers only what connector.toml lists.",
         "List every tool of your own under [[tools]], and offer every listed one.", tools,
+        FAKE + LIVE + RUN,
     ),
     Check(
         "start.time", "More than five seconds to the first answer (a warning).",
         "A command that looks a server up may give up before the connector is ready.",
         "Do slow work, such as signing in, on the first call that needs it.",
-        time_to_answer,
+        time_to_answer, FAKE + LIVE,
     ),
     Check(
         "start.stdout", "Anything on standard output that is not MCP.",
         "Standard output belongs to the protocol; the app stops a connector that "
         "writes much else there.",
-        "Use standard error for notes.", stdout,
+        "Use standard error for notes.", stdout, FAKE + LIVE + RUN,
     ),
     Check(
         "start.optional", "A failure when an optional setting has no variable.",

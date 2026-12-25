@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
-from servonaut.connectors.suite.bench import Bench, CouldNotRun, Skip
+from servonaut.connectors.launch import LaunchSpec
+from servonaut.connectors.limits import HostLimits
+from servonaut.connectors.suite.bench import Bench, CouldNotRun, Skip, Visit
 from servonaut.connectors.suite.checks import CHECKS
-from servonaut.connectors.suite.checks.base import FAILED, SKIPPED, WARNING, Check, Outcome
+from servonaut.connectors.suite.checks.base import (
+    FAILED, FAKE, LIVE, RUN, SKIPPED, WARNING, Check, Outcome,
+)
 from servonaut.connectors.suite.fake import FakeError
-from servonaut.connectors.suite.project import ProjectError, find_project
+from servonaut.connectors.suite.project import Project, ProjectError, find_project
 from servonaut.connectors.suite.report import Report, Result
 
 
@@ -39,18 +43,55 @@ async def _one(check: Check, bench: Bench) -> Result:
         ) from exc
 
 
+async def run_group(bench: Bench, mode: str) -> List[Result]:
+    """The checks of one mode, against a bench that is open."""
+    return [await _one(check, bench) for check in CHECKS if mode in check.modes]
+
+
+async def run_for_account(
+    project: Project, spec: LaunchSpec, limits: HostLimits,
+) -> Tuple[Visit, List[Result]]:
+    """What ``connector run`` prints from: one visit with the account's settings."""
+    async with Bench(project, limits=limits, spec=spec) as bench:
+        visit = await bench.visit()
+        return visit, await run_group(bench, RUN)
+
+
 async def run_checks(
     folder: Path, python: Optional[str] = None, only: Sequence[str] = (),
+    limits: Optional[HostLimits] = None,
 ) -> Report:
     """Every check, or those named in *only*, against the folder's stand-in."""
-    chosen = [check for check in CHECKS if not only or check.name in only]
-    results: List[Result] = []
-    error, manifest = "", None
     try:
-        async with Bench(find_project(folder), python) as bench:
-            manifest = bench.manifest
+        bench = Bench(find_project(folder), python, limits)
+    except ProjectError as exc:
+        return Report((), error=str(exc))
+    return await _report(bench, _chosen(FAKE, only), "fake")
+
+
+async def run_live(
+    project: Project, spec: LaunchSpec, only: Sequence[str] = (),
+    expect: Optional[int] = None, try_wrong: bool = False,
+) -> Report:
+    """The checks that only read, with a real account."""
+    bench = Bench(project, spec=spec, live=True, expect=expect, try_wrong=try_wrong)
+    return await _report(bench, _chosen(LIVE, only), "live")
+
+
+def _chosen(mode: str, only: Sequence[str]) -> List[Check]:
+    return [
+        check for check in CHECKS
+        if mode in check.modes and (not only or check.name in only)
+    ]
+
+
+async def _report(bench: Bench, chosen: List[Check], mode: str) -> Report:
+    results: List[Result] = []
+    error = ""
+    try:
+        async with bench:
             for check in chosen:
                 results.append(await _one(check, bench))
     except (CouldNotRun, FakeError, ProjectError) as exc:
         error = str(exc)
-    return Report(tuple(results), manifest, error)
+    return Report(tuple(results), bench.manifest, error, mode)

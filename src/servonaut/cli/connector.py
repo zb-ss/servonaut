@@ -16,7 +16,7 @@ import sys
 import tempfile
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
@@ -32,6 +32,7 @@ from servonaut.connectors.store import (
     new_uid,
 )
 from servonaut.connectors.suite.project import (
+    Project,
     ProjectError,
     check_python_version,
     find_interpreter,
@@ -113,6 +114,24 @@ def _add_test_parser(actions: argparse._SubParsersAction) -> None:
         "--only", action="append", default=[], metavar="CHECK", help="Run this check only.",
     )
     test.add_argument("--explain", metavar="CHECK", help="Say what a check is about.")
+    test.add_argument(
+        "--live", action="store_true",
+        help="Run the checks that only read, against the real provider.",
+    )
+    test.add_argument("--account", help="With --live: a saved account's name.")
+    test.add_argument(
+        "--set", action="append", default=[], metavar="KEY=VALUE", dest="values",
+        help="With --live: a setting of an account that is not saved.",
+    )
+    test.add_argument(
+        "--expect-servers", type=int, metavar="N",
+        help="With --live: how many servers the account has.",
+    )
+    test.add_argument(
+        "--try-wrong-credential", action="store_true",
+        help="With --live: also sign in once with a wrong secret.",
+    )
+    test.set_defaults(label=None)
     test.add_argument("--json", action="store_true", help="Print the result as JSON.")
 
 
@@ -158,13 +177,24 @@ def _test(args: argparse.Namespace) -> int:
             print(f"Error: there is no check {_clean(name)}. The checks: {names}.",
                   file=sys.stderr)
             return _NOT_RUN
+    given = args.account or args.values or args.expect_servers is not None
+    if not args.live and (given or args.try_wrong_credential):
+        print("Error: --account, --set, --expect-servers and --try-wrong-credential "
+              "go with --live.", file=sys.stderr)
+        return _NOT_RUN
     if args.explain:
         check = find_check(args.explain)
         print(f"{check.name}\nCatches: {check.catches}\nWhy: {check.why}\nDo: {check.fix}")
         return _OK
     try:
         folder = Path(args.folder).expanduser().resolve()
-        report = asyncio.run(run_checks(folder, args.python, args.only))
+        if args.live:
+            report = _test_live(args, folder)
+        else:
+            report = asyncio.run(run_checks(folder, args.python, args.only))
+    except (_Refused, ProjectError, StoreError, ManifestError, LaunchError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return _NOT_RUN
     except KeyboardInterrupt:
         print("\nStopped. Nothing was changed.", file=sys.stderr)
         return _NOT_RUN
@@ -176,6 +206,46 @@ def _test(args: argparse.Namespace) -> int:
     return report.exit_code
 
 
+def _test_live(args: argparse.Namespace, folder: Path) -> Any:
+    """``--live``: the only test that reads the user's config, for the account."""
+    from servonaut.connectors.suite.bench import default_limits
+    from servonaut.connectors.suite.runner import run_live
+
+    config = ConfigManager().get()
+    limits = default_limits()
+    project = find_project(folder)
+    manifest, record = _from_folder(project, args.python, limits)
+    if args.account:
+        _check_publisher(_store(limits), manifest)
+    account = _account(args, config, manifest)
+    if args.account:
+        _confirm_account_use(_store(limits).record(manifest.family), record, account.label)
+    with tempfile.TemporaryDirectory(prefix="servonaut-connector-") as home:
+        (Path(home) / "tmp").mkdir()
+        # Proxy settings are the user's: the provider may be reachable only so.
+        spec = build_spec(
+            record, manifest, account, limits_from(config), os.environ, Path(home),
+        )
+        return asyncio.run(run_live(
+            project, spec, args.only, args.expect_servers, args.try_wrong_credential,
+        ))
+
+
+def _from_folder(
+    project: Project, python: Optional[str], limits: HostLimits,
+) -> Tuple[Manifest, Record]:
+    """The manifest and record of a folder that may be run."""
+    manifest = load_manifest(project.manifest_path)
+    if manifest.contract != CONTRACT_VERSION:
+        raise _Refused(f"{manifest.title} needs a newer version of Servonaut.")
+    refused = title_problem(manifest.title)
+    if refused:
+        raise _Refused(f"{refused} Give it another title in connector.toml.")
+    interpreter = find_interpreter(python, project.root)
+    check_python_version(interpreter, manifest, limits)
+    return manifest, new_record(project.package, interpreter, manifest)
+
+
 # -- run -------------------------------------------------------------------------
 
 
@@ -183,19 +253,11 @@ def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
     config = manager.get()
     limits = limits_from(config)
     project = find_project(Path(args.folder).expanduser().resolve())
-    manifest = load_manifest(project.manifest_path)
-    if manifest.contract != CONTRACT_VERSION:
-        raise _Refused(f"{manifest.title} needs a newer version of Servonaut.")
-    refused = title_problem(manifest.title)
-    if refused:
-        raise _Refused(f"{refused} Give it another title in connector.toml.")
     if args.keep:
         _check_may_keep()
+    manifest, record = _from_folder(project, args.python, limits)
     if args.keep or args.account:
         _check_publisher(_store(limits), manifest)
-    python = find_interpreter(args.python, project.root)
-    check_python_version(python, manifest, limits)
-    record = new_record(project.package, python, manifest)
     account = _account(args, config, manifest)
     if args.account:
         _confirm_account_use(_store(limits).record(manifest.family), record, account.label)
@@ -204,7 +266,7 @@ def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
     with tempfile.TemporaryDirectory(prefix="servonaut-connector-") as home:
         (Path(home) / "tmp").mkdir()
         spec = build_spec(record, manifest, account, limits, os.environ, Path(home))
-        clean = _check(spec, limits)
+        clean = _check(project, spec, limits)
     if args.keep:
         if clean is None:
             raise _Refused("The connector did not work, so it was not added.")
@@ -269,16 +331,22 @@ def _ask_secrets(account: ConnectorAccount, manifest: Manifest) -> None:
         account.secrets[setting.key] = getpass.getpass(f"{_clean(setting.label)}: ")
 
 
-def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
-    """Start it once and print what it did.
+def _check(project: Project, spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
+    """Start it once, run the checks that need no stand-in and print what it did.
 
     Returns:
         None when it did not work, False when it works but breaks the contract
         somewhere, True when nothing was found.
     """
-    from servonaut.connectors.host import get_host
+    # Imported here: these load ``mcp``, which every start must not need.
+    from servonaut.connectors.process import stderr_tail
+    from servonaut.connectors.suite.bench import CouldNotRun
+    from servonaut.connectors.suite.runner import run_for_account
 
-    report = asyncio.run(get_host(limits).probe(spec, full=True))
+    try:
+        visit, results = asyncio.run(run_for_account(project, spec, limits))
+    except CouldNotRun as exc:
+        raise _Refused(str(exc)) from None
     manifest = spec.manifest
     print(f"{manifest.title} {registration.UNREVIEWED}, {manifest.id} {manifest.version}")
     # The spec's hosts: an address the user gave stands where the manifest has ``{key}``.
@@ -286,32 +354,29 @@ def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
     print(f"Contacts, by its own account: {hosts}")
     for notice in spec.notices:
         print(f"Note: {notice}")
-    findings: List[str] = []
-    if report.described is not None:
-        print("Can: " + ", ".join(sorted(report.described.capabilities)))
-        findings += report.described.warnings
-    if report.listing is not None:
-        findings += _print_listing(spec.family, report.listing)
-    if report.complete_unstated:
-        findings.append('A page of the server list has no "complete" that is true or false.')
-    if manifest.tools:  # names an agent would not be offered
-        from servonaut.connectors.tools import name_problems
-
-        findings += [message for _code, message in name_problems(manifest)]
-    _print_timings(report, limits)
-    for line in report.stderr_tail:
+    if visit.described is not None:
+        print("Can: " + ", ".join(sorted(manifest.capabilities)))
+    if visit.listed is not None and visit.listed.listing is not None:
+        _print_listing(spec.family, visit.listed.listing)
+    _print_timings(visit, limits)
+    for line in stderr_tail(visit.info, limits.transport, spec.secrets):
         print(f"  it wrote: {line}")
-    if report.error is not None:
-        print(f"Failed: {_clean(report.error.message)}")
+    failure = visit.failure or (str(visit.error) if visit.error else "")
+    if failure:
+        print(f"Failed: {_clean(failure)}")
         return None
+    findings = [
+        line for item in results if item.status == "failed"
+        for line in item.message.split("\n")
+    ]
     for finding in findings:
         print(f"Contract finding: {_clean(finding)}")
     print("No findings." if not findings else f"Findings: {len(findings)}.")
     return not findings
 
 
-def _print_listing(family: str, listing: Any) -> List[str]:
-    """Print the servers and problems; returns the contract findings."""
+def _print_listing(family: str, listing: Any) -> None:
+    """Print the servers and problems."""
     checked, rejected = check_listing(family, listing)
     print(f"Servers: {len(checked.servers)}")
     if not checked.complete:
@@ -327,15 +392,14 @@ def _print_listing(family: str, listing: Any) -> List[str]:
     for problem in checked.problems:
         if problem not in rejected:
             print(f"Problem ({problem.code.value}): {_clean(problem.message)}")
-    return [problem.message for problem in rejected]
 
 
-def _print_timings(report: Any, limits: HostLimits) -> None:
-    started = report.start_seconds
+def _print_timings(visit: Any, limits: HostLimits) -> None:
+    started = visit.start_seconds
     if started is None:
-        print(f"Took {report.seconds:.1f} s.")
+        print(f"Took {visit.seconds:.1f} s.")
         return
-    print(f"Started in {started:.1f} s, {report.seconds:.1f} s in all.")
+    print(f"Started in {started:.1f} s, {visit.seconds:.1f} s in all.")
     if started > limits.slow_start_warning_seconds:
         print(
             "Warning: it starts slowly. A command that looks a server up may give up "

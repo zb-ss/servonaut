@@ -100,6 +100,7 @@ class ProcessInfo:
     returncode: Optional[int] = None
     failure: Optional[TransportLimit] = None
     junk_lines: int = 0
+    messages: int = 0  # that answer nothing the app asked
     stderr_bytes: int = 0
     stderr: bytearray = field(default_factory=bytearray)
     # Set before leaving the context when the app is quitting.

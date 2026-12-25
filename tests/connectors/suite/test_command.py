@@ -17,10 +17,14 @@ import pytest
 import servonaut
 from servonaut.cli import connector as connector_cli
 from servonaut.cli.connector import add_connector_parser, handle_connector_command
+from servonaut.connectors.suite.checks import CHECKS
+from servonaut.connectors.suite.checks.base import FAKE
 
 from ..processes import alive
 from ..session_setup import child_environment
 from .projects import Sloppy
+
+FAKE_CHECKS = sum(FAKE in check.modes for check in CHECKS)
 
 
 @pytest.fixture
@@ -51,7 +55,7 @@ def test_it_passes_with_code_0_and_runs_nothing_in_itself(command, tmp_path):
     project = Sloppy(tmp_path)
     code, out, _ = command(str(project.folder))
     assert code == 0, out
-    assert out.endswith("13 passed, 0 failed, 0 warning, 0 skipped\n")
+    assert out.endswith(f"{FAKE_CHECKS} passed, 0 failed, 0 warning, 0 skipped\n")
     assert "sloppy" not in sys.modules
     ran = project.started()
     assert ran and os.getpid() not in [pid for pid, _ in ran]
@@ -84,7 +88,9 @@ def test_the_json_shape(command, tmp_path):
     )
     assert data["servonaut"] == servonaut.__version__
     assert list(data["connector"]) == ["id", "version", "manifest_sha256"]
-    assert data["counts"] == {"passed": 12, "failed": 1, "warning": 0, "skipped": 0}
+    assert data["counts"] == {
+        "passed": FAKE_CHECKS - 1, "failed": 1, "warning": 0, "skipped": 0,
+    }
     assert {key for check in data["checks"] for key in check} == {
         "name", "status", "message", "fix",
     }

@@ -176,6 +176,7 @@ class _Connection:
         else:
             wanted = False
         if not wanted:
+            self._info.messages += 1
             if self._unsolicited.exceeded_by(1):
                 self._fail("too_many_messages")
                 return
