@@ -42,10 +42,24 @@ from servonaut.services.azure.query import list_query, lookup_query
 logger = logging.getLogger(__name__)
 
 # The states of a subscription that is in use.
-USABLE_SUBSCRIPTION_STATES = ("enabled", "warned", "pastdue")
-# Azure still answers reads of these, so their machines are listed beside the
-# problem; it refuses their power actions itself.
-READ_ONLY_SUBSCRIPTION_STATES = ("disabled", "expired")
+USABLE_SUBSCRIPTION_STATES = ("enabled", "pastdue")
+# Azure allows only reads of these. Their machines are asked for and listed
+# beside the problem, as long as Azure still returns them; it refuses their
+# power actions itself.
+READ_ONLY_SUBSCRIPTION_STATES = ("warned", "disabled", "expired")
+_STATE_REASONS = {
+    "warned": AzureReason.SUBSCRIPTION_WARNED,
+    "deleted": AzureReason.SUBSCRIPTION_DELETED,
+}
+# After these, asking about fewer subscriptions would not help.
+_NOT_ABOUT_SUBSCRIPTIONS = (
+    AzureReason.TIMEOUT, AzureReason.UNREACHABLE, AzureReason.TLS,
+    AzureReason.RATE_LIMITED, AzureReason.SIGN_IN_REFUSED, AzureReason.OTHER,
+)
+_NOT_QUERIED = (
+    "Azure refused to list the servers while this subscription was asked about, so "
+    "they are not shown."
+)
 _ACTIONS = {
     PowerAction.START: "start",
     # Not ``powerOff``: a machine that is only powered off is still billed.
@@ -85,9 +99,11 @@ def subscription_refusal(
     entry = visible.get(subscription)
     if entry is None:
         return azure_error(AzureReason.NO_SUBSCRIPTION_ACCESS, subscription=subscription)
-    if _subscription_state(entry) not in USABLE_SUBSCRIPTION_STATES:
-        return azure_error(AzureReason.SUBSCRIPTION_DISABLED, subscription=subscription)
-    return None
+    state = _subscription_state(entry)
+    if state in USABLE_SUBSCRIPTION_STATES:
+        return None
+    reason = _STATE_REASONS.get(state, AzureReason.SUBSCRIPTION_DISABLED)
+    return azure_error(reason, subscription=subscription)
 
 
 def _subscription_state(entry: Mapping[str, Any]) -> str:
@@ -196,14 +212,13 @@ class AzureBackend:
         await self._sign_in()
         async with self._client.session() as session:
             readable, unusable = await self._readable(session, subscriptions, deadline)
-            problems.extend(
-                # The scope names the subscription, so the sentence does not.
-                ListingProblem(subscription, error.code, azure_error(error.reason).message)
-                for subscription, error in unusable.items()
+            rows, queried = await self._query(session, query, readable, unusable, deadline)
+            problems.extend(_unusable_problems(unusable, set(readable) - set(queried)))
+            unchecked = await self._require_groups(
+                session, rows, queried, deadline,
+                all_read=len(queried) == len(subscriptions),
             )
-            rows = await session.graph_rows(query, readable, deadline=deadline)
-            if len(readable) == len(subscriptions):  # else it may be in one left out
-                await self._require_groups(session, rows, readable, deadline)
+            problems.extend(unchecked)
             servers, places, unnamed = self._records(rows)
             await self._settle(session, servers, places, deadline)
         if self._locations is not None:
@@ -339,14 +354,39 @@ class AzureBackend:
             raise next(iter(refused.values()))
         return readable, refused
 
+    async def _query(
+        self, session: ArmSession, query: str, readable: Tuple[str, ...],
+        unusable: Mapping[str, AzureError], deadline: float,
+    ) -> Tuple[Tuple[Dict[str, Any], ...], Tuple[str, ...]]:
+        """The rows, and the subscriptions they were asked of.
+
+        One request names all of them. Should Azure refuse it for a read-only
+        one, the others are asked once more, so that they are not lost with it.
+        """
+        try:
+            return await session.graph_rows(query, readable, deadline=deadline), readable
+        except AzureError as exc:
+            usable = tuple(value for value in readable if value not in unusable)
+            if exc.reason in _NOT_ABOUT_SUBSCRIPTIONS or usable in ((), readable):
+                raise
+            logger.warning(
+                "Azure refused the query (%s); asking without the read-only subscriptions",
+                exc.reason.value,
+            )
+        return await session.graph_rows(query, usable, deadline=deadline), usable
+
     async def _require_groups(
         self, session: ArmSession, rows: Sequence[Mapping[str, Any]],
-        subscriptions: Sequence[str], deadline: float,
-    ) -> None:
+        subscriptions: Sequence[str], deadline: float, *, all_read: bool,
+    ) -> List[ListingProblem]:
         """Stop for a named group that does not exist: its servers would vanish.
 
-        Only a group never seen is asked about. Without an answer to that the
-        listing stands: its servers were read.
+        Only a group never seen is asked about. A group is known to be missing
+        only when every subscription was read and answered; otherwise the
+        listing stands and says which groups could not be checked.
+
+        Raises:
+            AzureError: A named group does not exist.
         """
         self._seen_groups.update(str(row.get("resourceGroup", "")).lower() for row in rows)
         unseen = [
@@ -360,10 +400,12 @@ class AzureBackend:
                 existing=self._seen_groups,
             )
         except AzureError as exc:  # no answer came
-            logger.debug("Resource groups cannot be checked: %s", exc.reason.value)
-            return
-        if error is not None:
+            return [_unchecked(unseen, self._seen_groups, exc.code)]
+        if error is None:
+            return []
+        if all_read:
             raise error
+        return [_unchecked(unseen, self._seen_groups, ErrorCode.CONFLICT)]
 
     def _records(
         self, rows: Sequence[Mapping[str, Any]],
@@ -448,6 +490,33 @@ class AzureBackend:
                     self._locations.add(vm_id, place)
                 return place, machine
         raise azure_error(AzureReason.SERVER_NOT_FOUND)
+
+
+def _unusable_problems(
+    unusable: Mapping[str, AzureError], not_queried: Set[str],
+) -> List[ListingProblem]:
+    """One problem per subscription that cannot be fully used."""
+    # The scope names the subscription, so the sentence does not.
+    return [
+        ListingProblem(
+            subscription, error.code,
+            azure_error(error.reason).message
+            + (f" {_NOT_QUERIED}" if subscription in not_queried else ""),
+        )
+        for subscription, error in unusable.items()
+    ]
+
+
+def _unchecked(
+    named: Sequence[str], seen: Set[str], code: ErrorCode,
+) -> ListingProblem:
+    groups = ", ".join(name for name in named if name.lower() not in seen)
+    return ListingProblem(
+        "", code,
+        f"These resource groups could not be checked: {groups}. If a name is wrong, "
+        "its servers are missing from this list. Check the names in Settings, Azure, "
+        "and refresh the list.",
+    )
 
 
 async def _machine(

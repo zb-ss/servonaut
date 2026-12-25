@@ -62,6 +62,8 @@ class AzureReason(str, Enum):
     NO_SUBSCRIPTION_ACCESS = "no_subscription_access"
     SUBSCRIPTION_NOT_FOUND = "subscription_not_found"
     SUBSCRIPTION_DISABLED = "subscription_disabled"
+    SUBSCRIPTION_WARNED = "subscription_warned"
+    SUBSCRIPTION_DELETED = "subscription_deleted"
     PROVIDER_NOT_REGISTERED = "provider_not_registered"
     RATE_LIMITED = "rate_limited"
     NO_CAPACITY = "no_capacity"
@@ -147,6 +149,16 @@ _SENTENCES: Dict[AzureReason, Tuple[ErrorCode, str]] = {
         ErrorCode.CONFLICT,
         "This subscription is disabled. Re-enable it in the Azure portal.",
     ),
+    _R.SUBSCRIPTION_WARNED: (
+        ErrorCode.CONFLICT,
+        "Azure has put a warning on this subscription and made it read-only, so its "
+        "servers cannot be started, stopped or restarted. See the subscription in the "
+        "Azure portal.",
+    ),
+    _R.SUBSCRIPTION_DELETED: (
+        ErrorCode.CONFLICT,
+        "This subscription has been deleted. Remove it from the account in Settings, Azure.",
+    ),
     _R.PROVIDER_NOT_REGISTERED: (
         ErrorCode.INVALID_SETTINGS,
         "Resource Graph is not registered in this subscription. Register "
@@ -198,7 +210,8 @@ _SENTENCES: Dict[AzureReason, Tuple[ErrorCode, str]] = {
 # The reasons whose sentence says "this subscription" or "here".
 _ABOUT_SUBSCRIPTION = frozenset((
     _R.NO_ROLE, _R.NO_POWER_ROLE, _R.NO_SUBSCRIPTION_ACCESS, _R.SUBSCRIPTION_NOT_FOUND,
-    _R.SUBSCRIPTION_DISABLED, _R.PROVIDER_NOT_REGISTERED,
+    _R.SUBSCRIPTION_DISABLED, _R.SUBSCRIPTION_WARNED, _R.SUBSCRIPTION_DELETED,
+    _R.PROVIDER_NOT_REGISTERED,
 ))
 _SECRET_NUMBERS = {
     7000215: _R.INVALID_SECRET,

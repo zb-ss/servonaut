@@ -160,7 +160,7 @@ fields.
 | `label` | string | `""` | Account name; empty shows as `azure`, or `azure-2` when another account uses that name |
 | `subscription_ids` | array | `[]` | Subscriptions to list |
 | `resource_groups` | array | `[]` | Resource groups to list; empty means all |
-| `sign_in` | string | `""` | `machine` or `client_secret`; empty means `machine` |
+| `sign_in` | string | `""` | `machine` or `client_secret`; empty means `machine`, or `client_secret` when a client secret is saved |
 | `tenant_id` | string | `""` | Directory (tenant) ID or domain |
 | `client_id` | string | `""` | Application (client) ID of the app registration |
 | `client_secret` | string | `""` | The secret, `$ENV_VAR` or `file:` reference. Never synced |

@@ -87,7 +87,9 @@ Notes:
   They take an
   `identifier` and an optional `account`, and need the `standard` guard level.
   They refuse AWS, Hetzner and OVH servers, which have their own tools. They
-  return once the provider accepted the action. On Google Cloud, stop releases
+  return once the provider accepted the action. While part of a provider's list
+  is missing they act only on a server named by its ID, because another server
+  may have the same name. On Google Cloud, stop releases
   a temporary public IP address, and reboot is a hard reset without an
   operating system shutdown. On Azure, stop deallocates the server (a dynamic
   public IP address and the temporary disk are lost), and the action may still be

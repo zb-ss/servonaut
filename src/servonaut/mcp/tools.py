@@ -251,6 +251,40 @@ def _in_other_account(server: str, account: str, wanted: str) -> str:
     )
 
 
+# Longest part of a listing's problem text quoted in a refusal.
+_PARTIAL_REASON_CHARS = 200
+
+
+def _partial_warning(label: str, problem: str) -> str:
+    return (
+        f"\n\nWarning: the {label} inventory was only partly refreshed. "
+        f"{problem}"
+    )
+
+
+def _named_by_id(reference: str, instance: Mapping[str, Any]) -> bool:
+    """Whether *reference* is the server's id, alone or behind its account."""
+    needle = reference.strip().lower()
+    instance_id = str(instance.get('id') or '').lower()
+    return needle in (instance_id, f"{row_account_key(instance)}/{instance_id}")
+
+
+def _name_not_unique(
+    reference: str, provider: str, problem: str, instance_id: str,
+) -> str:
+    reason = terminal_safe(problem)
+    if len(reason) > _PARTIAL_REASON_CHARS:
+        reason = reason[:_PARTIAL_REASON_CHARS].rstrip() + "..."
+    return (
+        "Error: nothing was sent. The {provider} list is incomplete ({reason}), so "
+        "another server may also be named {name!r}. To act on the one that was "
+        "found, use its ID: {instance_id}"
+    ).format(
+        provider=provider, reason=reason, name=reference.strip(),
+        instance_id=terminal_safe(instance_id),
+    )
+
+
 def _no_account_for(server: str) -> str:
     return "Error: no account that can act on {server} is available.".format(server=server)
 
@@ -1125,8 +1159,22 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(
                 tool_name, args, audit_result, False, 'instance_not_found',
             )
-            return None, f"Instance not found: {instance_id}"
+            return None, f"Instance not found: {instance_id}{self._partial_warnings()}"
         return instance, None
+
+    def _partial_problem(self, inventory: Any) -> str:
+        """Why *inventory*'s last listing left something out, or an empty text."""
+        if getattr(inventory, "last_fetch_partial", False) is not True:
+            return ""
+        return str(getattr(inventory, "last_fetch_error", None) or "")
+
+    def _partial_warnings(self) -> str:
+        """One warning per provider whose servers may not all be listed."""
+        return "".join(
+            _partial_warning(title_for(provider), problem)
+            for provider, inventory in self._provider_inventories().items()
+            if (problem := self._partial_problem(inventory))
+        )
 
     def _team_guard(self, instance: Dict) -> Optional[TeamGuard]:
         """The guard agents run under on *instance*: None unless a team shares it."""
@@ -1330,12 +1378,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             if only_provider is not None and provider != only_provider:
                 continue
             fetch_error = getattr(service, "last_fetch_error", None)
-            if getattr(service, "last_fetch_partial", False) is True and fetch_error:
+            if self._partial_problem(service):
                 # Only the named sources are stale; the other rows are fresh.
-                result += (
-                    f"\n\nWarning: the {label} inventory was only partly refreshed. "
-                    f"{fetch_error}"
-                )
+                result += _partial_warning(label, fetch_error)
             elif isinstance(fetch_error, str) and fetch_error:
                 result += (
                     f"\n\nWarning: the {label} inventory could not be refreshed "
@@ -7213,6 +7258,13 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         if f"power.{action.value}" not in descriptor.capabilities:
             self._audit.log(tool_name, payload, '', False, 'unsupported_action')
             return _unsupported_action(action, provider)
+
+        problem = self._partial_problem(self._provider_inventories().get(family))
+        if problem and not _named_by_id(identifier, instance):
+            self._audit.log(tool_name, payload, '', False, 'partial_inventory')
+            return _name_not_unique(
+                identifier, provider, problem, str(instance.get('id') or ''),
+            )
 
         wanted = (account or '').strip()
         if wanted and wanted.lower() != row_account_key(instance):

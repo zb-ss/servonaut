@@ -208,3 +208,14 @@ def test_a_machine_sign_in_chosen_on_another_device_still_arrives(tmp_path):
     (account,) = _pull_azure(tmp_path, local, remote)
 
     assert (account.sign_in, account.tenant_id, account.client_secret) == ("machine", "", "")
+
+
+def test_an_empty_choice_from_another_device_keeps_the_app_registration(tmp_path):
+    local = dict(_AZURE_APP, client_secret="$AZURE_SECRET")
+    remote = {"subscription_ids": [_AZURE_SUB], "sign_in": "", "tenant_id": "", "client_id": ""}
+
+    (account,) = _pull_azure(tmp_path, local, remote)
+
+    assert (account.sign_in, account.tenant_id, account.client_id, account.client_secret) == (
+        "client_secret", "example.onmicrosoft.com", _AZURE_SUB, "$AZURE_SECRET",
+    )

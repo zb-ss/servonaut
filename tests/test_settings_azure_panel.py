@@ -740,3 +740,11 @@ def test_a_rejected_value_is_named_by_its_place_in_the_result() -> None:
     )
 
     assert any(line.startswith("Subscription entry 2  ") for line in lines)
+
+
+def test_the_secret_typed_into_the_form_is_in_no_repr() -> None:
+    draft = azure_settings._Draft(
+        "ops", [], [], "client_secret", "example.onmicrosoft.com", "app", "made-up-value", "",
+    )
+
+    assert "made-up-value" not in repr(draft)

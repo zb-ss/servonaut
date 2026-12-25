@@ -157,7 +157,8 @@ Server names, `label/name` references and the other rules for accounts are in
 The **Resource groups** field limits an account to some groups, separated by
 commas. Empty means all groups. A group that exists in none of the account's
 subscriptions is reported as a mistake, so a typing error does not leave you
-with an empty list.
+with an empty list. When that cannot be checked, because Azure does not answer
+or a subscription is left out, the list says which groups were not checked.
 
 ## SSH
 
@@ -218,9 +219,9 @@ AI agents get the same actions as the `server_start`, `server_stop` and
 
 ## How fresh the list is
 
-The list comes from Azure Resource Graph, which can lag behind by about a
-minute. After a start, stop or restart from Servonaut, it reads that server's
-state from the machine itself for a short while.
+The list comes from Azure Resource Graph, which lags behind a change, usually
+within a minute or two. After a start, stop or restart from Servonaut, it reads
+that server's state from the machine itself for a short while.
 
 ## When something goes wrong
 
@@ -242,7 +243,9 @@ listed and the notice names that one.
 | No access to this subscription | Assign Reader, and check the ID and the directory |
 | This login may not read virtual machines here | Assign the Reader role |
 | Azure does not know this subscription | Check the subscription ID |
-| This subscription is disabled | Re-enable it in the Azure portal. Its servers stay in the list, but Azure refuses to start, stop or restart them |
+| This subscription is disabled | Re-enable it in the Azure portal. Its servers stay in the list as long as Azure still returns them, but Azure refuses to start, stop or restart them |
+| Azure has put a warning on this subscription | See the subscription in the Azure portal. Until then it is read-only: listed, but no start, stop or restart |
+| This subscription has been deleted | Remove it from the account |
 | Resource Graph is not registered | Register `Microsoft.ResourceGraph` in the subscription |
 | Power actions are not allowed | Assign the power role, if you want those actions |
 | Azure is limiting requests | Wait a minute |

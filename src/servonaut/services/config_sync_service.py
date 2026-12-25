@@ -215,6 +215,7 @@ def _keep_azure_logins(current: dict, remote_data: dict) -> None:
     account's client secret, the account keeps the login that goes with it;
     without it the machine's own login, which may reach more, would take over.
     Only missing fields are filled, so a choice made elsewhere still arrives.
+    Where the other device never made a choice, empty fields count as missing.
     """
     local, remote = current.get("azure"), remote_data.get("azure")
     if not isinstance(local, dict) or not isinstance(remote, dict):
@@ -232,8 +233,10 @@ def _keep_azure_logins(current: dict, remote_data: dict) -> None:
     ]
     for kept, entry in pairs:
         if isinstance(kept, dict) and isinstance(entry, dict) and kept.get("client_secret"):
+            chose = bool(entry.get("sign_in"))
             for name in _AZURE_LOGIN_FIELDS:
-                entry.setdefault(name, kept.get(name, ""))
+                if name not in entry or not (chose or entry[name]):
+                    entry[name] = kept.get(name, "")
 
 
 def _materialise(data: dict, parts: List[str]) -> dict:

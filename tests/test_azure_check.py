@@ -246,3 +246,25 @@ def test_a_rejected_value_is_named_by_its_place_in_the_report() -> None:
     row = report.subscriptions[1]
     assert (row.subscription_id, row.entry) == ("Subscription entry 2", 2)
     assert secret not in repr(report)
+
+
+def test_a_past_due_subscription_passes_the_test(azure) -> None:
+    azure.visible = {SUB: "PastDue"}
+
+    (only,) = check(azure).subscriptions
+
+    assert (only.reason, only.servers, only.power) == (None, 3, True)
+
+
+@pytest.mark.parametrize("state, reason", [
+    ("Warned", AzureReason.SUBSCRIPTION_WARNED),
+    ("Deleted", AzureReason.SUBSCRIPTION_DELETED),
+    ("Disabled", AzureReason.SUBSCRIPTION_DISABLED),
+])
+def test_a_subscription_that_cannot_be_used_says_which_way(azure, state, reason) -> None:
+    azure.visible = {SUB: state}
+
+    (only,) = check(azure).subscriptions
+
+    assert only.reason is reason
+    assert ("Re-enable" in only.message) is (state == "Disabled")

@@ -16,7 +16,9 @@ import pytest
 from servonaut.config.schema import AppConfig, MCPConfig
 from servonaut.mcp.guards import CommandGuard
 from servonaut.mcp.tools import ServonautTools
-from servonaut.providers.contract import ErrorCode, PowerAction, ProviderError
+from servonaut.providers.contract import (
+    ErrorCode, ListingProblem, PowerAction, ProviderError,
+)
 from servonaut.services.accounts.registry import AccountRegistry, UnknownAccountError
 
 from .contract_fakes import (  # noqa: F401
@@ -361,6 +363,51 @@ def test_a_provider_that_cannot_be_listed_keeps_the_other_servers(registered_fak
 
     assert "api-1" in out
     assert "the ExampleCloud inventory" in out and "Token refused." in out
+
+
+def _leave_an_account_partial(fake, label: str = "lab") -> None:
+    """Make *label*'s listing report that part of it could not be read."""
+    backend = fake.backends[label]
+    backend.complete = False
+    backend.problems = [
+        ListingProblem("zone b", ErrorCode.PERMISSION_DENIED, "A part could not be read."),
+    ]
+
+
+@pytest.mark.parametrize("reference", ["web-1", "prod/web-1", "WEB-1"])
+def test_a_name_is_refused_while_the_list_is_incomplete(registered_fake, reference):  # noqa: F811
+    registered_fake.backends["lab"].servers = []
+    _leave_an_account_partial(registered_fake)
+    tools = _tools()
+
+    out = _call(tools, "stop", reference, "prod" if "/" in reference else "")
+
+    assert out.startswith("Error: nothing was sent. The ExampleCloud list is incomplete (")
+    assert "another server may also be named" in out
+    assert out.endswith("use its ID: examplecloud-101")
+    assert _audit(tools) == ("server_stop", False, "partial_inventory")
+    _assert_no_provider_call(tools, registered_fake)
+
+
+@pytest.mark.parametrize("reference", ["examplecloud-101", "prod/examplecloud-101"])
+def test_an_id_still_acts_while_the_list_is_incomplete(registered_fake, reference):  # noqa: F811
+    _leave_an_account_partial(registered_fake)
+    tools = _tools()
+
+    _call(tools, "stop", reference)
+
+    assert registered_fake.backends["prod"].power_calls == [("101", PowerAction.STOP)]
+
+
+def test_a_server_not_found_in_an_incomplete_list_says_so(registered_fake):  # noqa: F811
+    _leave_an_account_partial(registered_fake)
+    tools = _tools()
+
+    out = _call(tools, "stop", "examplecloud-999")
+
+    assert out.startswith("Instance not found: examplecloud-999\n\nWarning: the ExampleCloud ")
+    assert "A part could not be read." in out
+    assert _audit(tools) == ("server_stop", False, "instance_not_found")
 
 
 def _cancel_during(tools, service, method: str) -> None:

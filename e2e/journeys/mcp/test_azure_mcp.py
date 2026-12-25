@@ -178,3 +178,43 @@ async def test_a_refusal_by_azure_is_named_in_the_audit_row(
     assert "may not start, stop or restart this server" in failed, failed
     assert _web_1(providers).power == "running"
     assert _outcomes(sandbox)[-1] == ("server_stop", False, "provider_error:permission_denied")
+
+
+def _age_the_azure_cache(sandbox) -> None:
+    """Make the next lookup ask Azure again."""
+    for path in (sandbox.home / ".servonaut").glob("azure_cache*.json"):
+        data = json.loads(path.read_text())
+        data["timestamp"] = "2000-01-01T00:00:00"
+        path.write_text(json.dumps(data))
+
+
+async def test_a_name_is_not_acted_on_while_a_subscription_is_missing(
+    mcp, journey, fake_cloud, providers, sshd
+):
+    sandbox = _home(journey, fake_cloud, providers, sshd)
+    async with mcp(sandbox) as session:
+        both = await session.call("server_stop", {"identifier": "web-1"})
+
+    providers.azure.subscriptions[azure.LAB_SUBSCRIPTION].hidden = True
+    _age_the_azure_cache(sandbox)
+    async with mcp(sandbox) as session:
+        await session.call("list_instances")
+        by_name = await session.call("server_stop", {"identifier": "web-1"})
+        missing = await session.call("server_stop", {"identifier": azure_fleet.LAB_WEB_1})
+        sent_before_the_id = _power_requests(providers)
+        by_id = await session.call("server_stop", {"identifier": azure_fleet.SHOP_WEB_1})
+
+    assert "matches 2 servers" in both, both
+    assert by_name.startswith("Error: nothing was sent. The Azure list is incomplete ("), by_name
+    assert by_name.endswith(f"use its ID: {azure_fleet.SHOP_WEB_1}"), by_name
+    assert missing.startswith(f"Instance not found: {azure_fleet.LAB_WEB_1}"), missing
+    assert "Warning: the Azure inventory was only partly refreshed." in missing
+    assert sent_before_the_id == []
+    assert "accepted the request" in by_id, by_id
+    assert _power_requests(providers) == [(azure_fleet.PRIMARY, "web-1/deallocate")]
+    assert [row for row in _outcomes(sandbox) if row[0] == "server_stop"] == [
+        ("server_stop", False, "ambiguous_instance"),
+        ("server_stop", False, "partial_inventory"),
+        ("server_stop", False, "instance_not_found"),
+        ("server_stop", True, ""),
+    ]

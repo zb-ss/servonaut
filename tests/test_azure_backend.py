@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any, Dict, List, Optional
@@ -75,6 +76,8 @@ class Azure:
         self.groups = {"rg-a"}
         self.action: Any = None
         self.failing: Optional[httpx.Response] = None
+        # Resource Graph refuses any query that names one of these.
+        self.not_queryable: set = set()
         self.calls: List[str] = []
         self.bodies: List[bytes] = []
 
@@ -97,6 +100,8 @@ class Azure:
                 for key, state in self.subscriptions.items()
             ]})
         if path.endswith("/providers/Microsoft.ResourceGraph/resources"):
+            if self.not_queryable & set(json.loads(request.content)["subscriptions"]):
+                return refusal(409, "ReadOnlyDisabledSubscription")
             return self.failing or page(self.rows)
         if path.endswith("/permissions"):
             group = path.split("/resourceGroups/")[1].split("/")[0]
@@ -163,6 +168,7 @@ def test_an_empty_answer_is_a_complete_listing(azure, store) -> None:
 @pytest.mark.parametrize("state, code, queried", [
     (None, ErrorCode.PERMISSION_DENIED, False),
     ("Deleted", ErrorCode.CONFLICT, False),
+    ("Warned", ErrorCode.CONFLICT, True),
     ("Disabled", ErrorCode.CONFLICT, True),
     ("Expired", ErrorCode.CONFLICT, True),
 ])
@@ -182,7 +188,7 @@ def test_an_unusable_subscription_leaves_a_complete_listing_with_a_problem(
     assert (OTHER_SUB.encode() in azure.bodies[-1]) is queried
 
 
-@pytest.mark.parametrize("state", ["Enabled", "Warned", "PastDue"])
+@pytest.mark.parametrize("state", ["Enabled", "PastDue"])
 def test_a_subscription_in_use_is_listed_without_a_problem(azure, state) -> None:
     azure.subscriptions[SUB] = state
 
@@ -448,7 +454,8 @@ def test_group_questions_without_an_answer_keep_to_the_limit_and_cost_no_listing
         resource_groups=tuple(f"g{number}" for number in range(8)),
     ).list_servers())
 
-    assert listing.complete and listing.servers == () and listing.problems == ()
+    assert listing.complete and listing.servers == ()
+    assert ["could not be checked" in problem.message for problem in listing.problems] == [True]
     assert time.monotonic() - started < 1.2
 
 
@@ -515,3 +522,69 @@ def test_a_rejected_value_is_in_no_problem_notice_or_log_line(
     ])
     assert "Subscription entry 2" in provider.last_fetch_error
     assert secret not in told
+
+
+def test_a_query_refused_for_a_disabled_subscription_is_asked_again_without_it(azure) -> None:
+    azure.subscriptions[OTHER_SUB] = "Disabled"
+    azure.not_queryable = {OTHER_SUB}
+
+    listing = run(backend(azure, subscription_ids=(SUB, OTHER_SUB)).list_servers())
+
+    assert listing.complete and [server.id for server in listing.servers] == [VM_ID]
+    (problem,) = listing.problems
+    assert problem.scope == OTHER_SUB and "they are not shown" in problem.message
+    assert len([call for call in azure.calls if "ResourceGraph" in call]) == 2
+
+
+def test_a_query_refused_without_a_read_only_subscription_is_not_asked_again(azure) -> None:
+    azure.not_queryable = {OTHER_SUB}
+
+    refused(backend(azure, subscription_ids=(SUB, OTHER_SUB)).list_servers())
+
+    assert len([call for call in azure.calls if "ResourceGraph" in call]) == 1
+
+
+def test_a_group_that_cannot_be_checked_is_named_in_the_listing(azure) -> None:
+    azure.rows = []
+    azure.failing = None
+    original = azure._handle
+
+    def unanswered(request):
+        if request.url.path.endswith("/permissions"):
+            raise httpx.ConnectTimeout("no answer", request=request)
+        return original(request)
+
+    azure._handle = unanswered
+
+    listing = run(backend(azure, resource_groups=("rg-typo",)).list_servers())
+
+    assert listing.complete and listing.servers == ()
+    (problem,) = listing.problems
+    assert "could not be checked: rg-typo." in problem.message
+
+
+@pytest.mark.parametrize("group, noted", [("rg-typo", True), ("rg-empty", False)])
+def test_a_group_is_not_called_missing_while_a_subscription_is_left_out(
+    azure, group, noted,
+) -> None:
+    del azure.subscriptions[OTHER_SUB]
+    azure.rows = []
+    azure.groups.add("rg-empty")
+
+    listing = run(backend(
+        azure, subscription_ids=(SUB, OTHER_SUB), resource_groups=(group,),
+    ).list_servers())
+
+    said = [p.message for p in listing.problems if "could not be checked" in p.message]
+    assert bool(said) is noted
+
+
+@pytest.mark.parametrize("header", ["Azure-AsyncOperation", "Location"])
+def test_an_accepted_action_with_its_operation_elsewhere_is_no_failure(
+    azure, store, header,
+) -> None:
+    azure.action = httpx.Response(202, headers={header: "https://example.invalid/operation"})
+
+    run(backend(azure, store).power(VM_ID, PowerAction.STOP))
+
+    assert [call.rsplit("/", 1)[-1] for call in azure.posted()] == ["deallocate"]
