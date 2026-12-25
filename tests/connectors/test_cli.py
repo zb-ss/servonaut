@@ -117,6 +117,23 @@ def test_run_reports_and_saves_nothing(cli, tmp_path):
     assert host_module.host_if_started() is None
 
 
+@pytest.mark.parametrize("given, shown", [
+    (("--set", "api_url=https://api.example.test:8443/v1"), "api.example.test"),
+    ((), "no address"),
+])
+def test_run_shows_the_host_of_an_address_setting(cli, given, shown):
+    path = cli.folder / "connector.toml"
+    text = path.read_text().replace('hosts = ["example.test"]', 'hosts = ["{api_url}"]')
+    path.write_text(
+        text + '[[settings]]\nkey = "api_url"\nlabel = "API"\nkind = "url"\n'
+        'env = "HOSTILE_URL"\n'
+    )
+    code, text = cli.run(*given)
+    assert code == 0, text
+    assert f"Contacts, by its own account: {shown}\n" in text
+    assert "{api_url}" not in text
+
+
 @pytest.mark.parametrize("case, expected", [
     ("bad_record", "Contract finding:"),
     ("exit_on_start", "Failed: Hostile did not start."),

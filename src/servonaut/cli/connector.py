@@ -251,7 +251,9 @@ def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
     report = asyncio.run(get_host(limits).probe(spec, full=True))
     manifest = spec.manifest
     print(f"{manifest.title} {registration.UNREVIEWED}, {manifest.id} {manifest.version}")
-    print(f"Contacts, by its own account: {', '.join(manifest.hosts)}")
+    # The spec's hosts: an address the user gave stands where the manifest has ``{key}``.
+    hosts = ", ".join(_clean(host) for host in spec.hosts) or "no address"
+    print(f"Contacts, by its own account: {hosts}")
     for notice in spec.notices:
         print(f"Note: {notice}")
     findings: List[str] = []
