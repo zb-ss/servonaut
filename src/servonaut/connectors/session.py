@@ -24,6 +24,7 @@ from servonaut.connectors import rules
 from servonaut.connectors.errors import ConnectorRefused, NoAnswer, error_code, shown
 from servonaut.connectors.launch import LaunchSpec
 from servonaut.connectors.limits import HostLimits
+from servonaut.connectors.log_privacy import connector_records
 from servonaut.connectors.manifest import Manifest
 from servonaut.connectors.text import outside_text
 from servonaut.connectors.transport import ProcessInfo, open_transport
@@ -300,12 +301,14 @@ async def open_session(
     started = False
     try:
         transport = open_transport(spec, limits.transport, info, supervisor=supervisor)
-        async with transport as (read, write):
-            async with ClientSession(read, write) as client:
-                session = ConnectorSession(client, spec, manifest, limits, info)
-                await session.start()
-                started = True
-                yield session
+        # Around the client, so that the tasks it starts are inside too.
+        with connector_records():
+            async with transport as (read, write):
+                async with ClientSession(read, write) as client:
+                    session = ConnectorSession(client, spec, manifest, limits, info)
+                    await session.start()
+                    started = True
+                    yield session
     except BaseException as exc:
         inner = _unwrapped(exc)
         ours = isinstance(inner, (ProviderError, ConnectorRefused))
