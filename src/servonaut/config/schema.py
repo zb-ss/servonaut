@@ -661,11 +661,60 @@ class GCPConfig:
 
 
 @dataclass
-class AzureConfig:
-    """Azure VM configuration."""
-    enabled: bool = False
+class AzureAccount:
+    """An additional Azure account.
+
+    The provider block itself (:class:`AzureConfig`) is the first account;
+    entries in ``AzureConfig.accounts`` are the extra ones.
+
+    Attributes:
+        label: Name shown for this account and used in ``label/name``
+            server references. Unique across every provider.
+        subscription_ids: Subscriptions whose virtual machines are listed.
+        resource_groups: Groups to list from. Empty means every group.
+        sign_in: ``"machine"`` (this machine's Azure login) or
+            ``"client_secret"`` (an app registration). Empty means
+            ``"machine"``.
+        tenant_id: Directory (tenant) ID or domain.
+        client_id: Application (client) ID of the app registration.
+        client_secret: The secret, ``$ENV_VAR`` or ``file:`` reference.
+        default_username: SSH username. Empty uses the app's default.
+    """
+
+    label: str = ""
     subscription_ids: List[str] = field(default_factory=list)
     resource_groups: List[str] = field(default_factory=list)
+    sign_in: str = ""
+    tenant_id: str = ""
+    client_id: str = ""
+    client_secret: str = field(default="", repr=False)
+    default_username: str = ""
+
+
+@dataclass
+class AzureConfig:
+    """Azure VM configuration.
+
+    ``subscription_ids`` to ``default_username`` describe the first account
+    (see :class:`AzureAccount`); the rest applies to every account.
+    """
+    enabled: bool = False
+    subscription_ids: List[str] = field(default_factory=list)
+    resource_groups: List[str] = field(default_factory=list)  # empty = all
+    label: str = ""  # empty shows as "azure"
+    sign_in: str = ""  # "machine", "client_secret" or empty
+    tenant_id: str = ""
+    client_id: str = ""
+    client_secret: str = field(default="", repr=False)
+    default_username: str = ""
+    cloud: str = "public"  # "public", "usgov" or "china"
+    accounts: List[AzureAccount] = field(default_factory=list)
+    request_timeout_seconds: float = 20.0
+    sign_in_timeout_seconds: float = 30.0
+    operation_wait_seconds: float = 5.0
+    listing_timeout_seconds: float = 60.0  # one listing of an account
+    state_settle_seconds: float = 120.0  # after a power action
+    page_size: int = 1000  # Azure allows 1 to 1000
 
 
 DEFAULT_HEARTBEAT_REJECTION_ALERT_AFTER = 3

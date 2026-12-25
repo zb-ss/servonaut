@@ -15,6 +15,7 @@ def test_account_titles_are_unchanged() -> None:
         "ovh": "OVH",
         "hetzner-robot": "Hetzner Robot",
         "gcp": "Google Cloud",
+        "azure": "Azure",
     }
 
 

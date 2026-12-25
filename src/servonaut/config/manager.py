@@ -23,6 +23,7 @@ from .schema import (
     AppConfig,
     AWSAccount,
     AWSConfig,
+    AzureAccount,
     AzureConfig,
     CustomServer,
     DBProfile,
@@ -1547,7 +1548,10 @@ class ConfigManager:
         aws = _coerce_provider(AWSConfig, raw_data.get('aws', {}), 'aws', AWSAccount)
 
         gcp = _coerce_provider(GCPConfig, raw_data.get('gcp', {}), 'gcp', GCPAccount)
-        azure = _coerce(AzureConfig, raw_data.get('azure', {}), 'azure')
+        azure_data = raw_data.get('azure')
+        azure = _coerce_provider(
+            AzureConfig, azure_data if isinstance(azure_data, dict) else {}, 'azure', AzureAccount,
+        )
         memory = _coerce(MemoryConfig, raw_data.get('memory', {}), 'memory')
         vault = _coerce(VaultConfig, raw_data.get('vault', {}), 'vault')
         ssh_config = _coerce(SSHConfig, raw_data.get('ssh', {}), 'ssh')
