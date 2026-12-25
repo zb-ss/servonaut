@@ -26,6 +26,7 @@ ALL_WORKFLOWS = sorted(WORKFLOWS.glob("*.yml"))
 # packaging workflows and the local composite action carry their own pins.
 SHA_PINNED_WORKFLOWS = (
     "ci.yml",
+    "connector-kit-release.yml",
     "desktop-probe.yml",
     "leak-guard.yml",
     "publish.yml",
@@ -622,3 +623,17 @@ def test_ci_coverage_shards_get_a_longer_per_test_timeout() -> None:
     (step,) = [s for s in _steps(jobs["unit"]) if "name: Run tests with coverage" in s]
     assert "--timeout=180" in step
     assert "--cov=servonaut" in step
+
+
+def test_the_connector_kit_is_published_only_on_request_without_a_token() -> None:
+    source = (WORKFLOWS / "connector-kit-release.yml").read_text(encoding="utf-8")
+    assert _top_level_block(source, "on")[0] == "workflow_dispatch:"
+    assert "type: boolean\n        default: true\n" in source
+    assert "secrets." not in source
+    jobs = _jobs(source)
+    assert "id-token" not in jobs["build"]
+    publish = jobs["publish"]
+    assert "if: ${{ !inputs.dry_run }}" in publish
+    assert "environment: connector-kit-pypi" in publish
+    assert "permissions:\n      id-token: write\n" in publish
+    assert "actions/checkout@" not in publish and "run:" not in publish

@@ -230,7 +230,8 @@ def test_requests_per_second(server, connector):
     start = time.monotonic()
     for _ in range(4):
         api.get("/x")
-    assert time.monotonic() - start >= 0.29
+    # Windows measures time in steps of about 16 ms.
+    assert time.monotonic() - start >= 0.25
 
 
 @pytest.mark.parametrize("auth, name, value", [

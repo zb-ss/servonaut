@@ -15,6 +15,8 @@ from conftest import EXAMPLES, Reply
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from servonaut_connector._stdio import place
+
 SOURCE = Path(__file__).parents[1] / "src"
 TOKEN = "fake-token-0123456789"
 NOISY = '''\
@@ -263,3 +265,17 @@ def test_a_cancelled_call_that_still_waits_is_never_carried_out(tmp_path):
         process.kill()
         process.wait()
     assert not (root / "noisy" / "powered").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a right on Windows")
+def test_the_authors_own_line_is_named_when_the_folder_is_reached_through_a_link(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "own.py").write_text("import json\n\ndef read():\n    json.loads('x')\n")
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    names: dict = {}
+    source = str(tmp_path / "link" / "own.py")
+    exec(compile((real / "own.py").read_text(), source, "exec"), names)
+    with pytest.raises(ValueError) as caught:
+        names["read"]()
+    assert place(caught.value.__traceback__, str(real)).startswith("own.py, line 4")

@@ -1,4 +1,6 @@
 import base64
+import os
+from pathlib import Path
 
 import pytest
 
@@ -152,11 +154,39 @@ def test_a_capability_without_its_function(make_connector):
 
 
 def test_save_writes_whole_files_into_the_private_folder(make_connector, monkeypatch, tmp_path):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     connector = make_connector()
+    assert not list(tmp_path.glob(".servonaut-connector"))  # only on first use
     path = connector.save("cache.json", "{}")
-    assert path == tmp_path / "cache.json" and path.read_text() == "{}"
-    assert not list(tmp_path.glob(".save-*"))
+    folder = tmp_path / ".servonaut-connector" / "acme"
+    assert path == folder / "cache.json" and path.read_text() == "{}"
+    assert connector.save("cache.json", b"new").read_bytes() == b"new"
+    assert [item.name for item in folder.iterdir()] == ["cache.json"]
     for name in ("../x", "a/b", ".profile"):
         with pytest.raises(SetupError):
             connector.save(name, "x")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such modes")
+def test_only_the_user_can_read_the_private_folder(make_connector, monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / ".servonaut-connector").mkdir(mode=0o755)
+    path = make_connector().save("token", "t")
+    modes = [item.stat().st_mode & 0o777 for item in (path, path.parent, path.parent.parent)]
+    assert modes == [0o600, 0o700, 0o700]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a right on Windows")
+@pytest.mark.parametrize("linked", [".servonaut-connector", ".servonaut-connector/acme"])
+def test_a_link_in_place_of_the_private_folder_is_refused(
+    make_connector, monkeypatch, tmp_path, linked,
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / linked).parent.mkdir(exist_ok=True)
+    (tmp_path / linked).symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(SetupError, match="is a link or not a folder"):
+        make_connector().save("token", "t")
+    assert not list(elsewhere.rglob("token"))
+

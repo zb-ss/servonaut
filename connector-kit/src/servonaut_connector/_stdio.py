@@ -56,7 +56,10 @@ def _keep(number: int, mode: str) -> BinaryIO:
 def place(trace: TracebackType | None, folder: str = "") -> str:
     """Where an error happened, without its text; ``folder`` is preferred."""
     frames = traceback.extract_tb(trace)
-    own = [frame for frame in frames if folder and frame.filename.startswith(folder)]
+    # The real path: a traceback may name a file through a link or, on Windows,
+    # by a short folder name.
+    inside = os.path.join(os.path.realpath(folder), "") if folder else ""
+    own = [f for f in frames if inside and os.path.realpath(f.filename).startswith(inside)]
     if not (own or frames):
         return "an unknown place"
     frame = (own or frames)[-1]

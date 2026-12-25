@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from servonaut_connector import _manifest, _stdio, _tools
 from servonaut_connector._errors import ProviderError, SetupError
+from servonaut_connector._home import private_folder
 from servonaut_connector._listing import Listings
 from servonaut_connector._records import STATES, Server
 from servonaut_connector._scrub import scrubber
@@ -107,15 +108,23 @@ class Connector:
 
     @property
     def home(self) -> Path:
-        """The connector's private folder."""
-        return Path.home()
+        """The connector's own folder: ``connector.home / "token"``.
+
+        ``<HOME>/.servonaut-connector/<family>``, only for your user, made on
+        first use. A link in its place is refused.
+        """
+        return private_folder(self._manifest.family)
 
     def save(self, name: str, data: bytes | str) -> Path:
-        """Write a file in the private folder safely: ``connector.save("token", t)``."""
+        """Write a file in ``home`` safely: ``connector.save("token", t)``.
+
+        The file is replaced as a whole and only your user can read it (0600).
+        """
         if Path(name).name != name or name.startswith(".") or "\\" in name:
             raise SetupError("connector.save takes a plain file name, without folders.")
-        target = self.home / name
-        handle, temporary = tempfile.mkstemp(dir=self.home, prefix=".save-")
+        folder = self.home
+        target = folder / name
+        handle, temporary = tempfile.mkstemp(dir=folder, prefix=".save-")
         try:
             with os.fdopen(handle, "wb") as stream:
                 stream.write(data.encode("utf-8") if isinstance(data, str) else data)
