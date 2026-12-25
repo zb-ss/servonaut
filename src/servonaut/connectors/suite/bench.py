@@ -1,0 +1,341 @@
+"""Starts a connector for the checks, the way the app starts it.
+
+The same classes as in the app do the work (``launch``, ``session``,
+``backend``), with the default limits: a result does not depend on the user's
+config file.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import json
+import os
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import (
+    Any, AsyncIterator, Collection, Dict, List, Mapping, Optional, Set, Tuple,
+)
+from urllib.parse import quote
+
+from servonaut.config.schema import AppConfig, ConnectorAccount
+from servonaut.connectors.backend import ConnectorBackend
+from servonaut.connectors.errors import ConnectorRefused, hiding, without
+from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
+from servonaut.connectors.limits import HostLimits, limits_from
+from servonaut.connectors.manifest import Manifest, ManifestError, load_manifest
+from servonaut.connectors.session import DESCRIBE, ConnectorSession, open_session
+from servonaut.connectors.store import ConnectorStore, StoreError
+from servonaut.connectors.suite.fake import Fake, started_fake
+from servonaut.connectors.suite.project import (
+    Project, check_python_version, find_interpreter, new_record,
+)
+from servonaut.connectors.transport import ProcessInfo
+from servonaut.providers.contract import ProviderError, ServerListing
+
+TEST_API = "SERVONAUT_CONNECTOR_TEST_API"
+_UID = "0" * 32
+_SHOWN = 600
+_TAIL_LINES = 5
+
+
+class CouldNotRun(Exception):
+    """The test itself can't go on; nothing is said about the connector."""
+
+
+class Skip(Exception):
+    """A check that can't be made here, and why."""
+
+
+def default_limits() -> HostLimits:
+    # Proxy variables are left out: the stand-in is on this computer.
+    return replace(limits_from(AppConfig()), pass_proxy_settings=False)
+
+
+@dataclass
+class Visit:
+    """One start and one listing, which several checks look at."""
+
+    info: ProcessInfo
+    seconds: float = 0.0  # until the start checks were through
+    error: Optional[Exception] = None  # why it did not start
+    tools: Tuple[str, ...] = ()
+    warnings: Tuple[str, ...] = ()
+    described: Optional[dict] = None  # what servonaut_describe answered
+    listing: Optional[ServerListing] = None
+    list_error: str = ""
+
+    @property
+    def started(self) -> bool:
+        return self.error is None
+
+
+def _forms(value: str) -> List[str]:
+    """A secret as a connector may repeat it."""
+    data = value.encode("utf-8", "replace")
+    return [
+        value, base64.b64encode(data).decode("ascii"),
+        base64.urlsafe_b64encode(data).decode("ascii"), data.hex(), quote(value, safe=""),
+    ]
+
+
+class _Caller:
+    def __init__(self, session: ConnectorSession) -> None:
+        self._session = session
+
+    async def call(
+        self, spec: LaunchSpec, tool: str, arguments: Dict[str, Any], timeout: float,
+    ) -> dict:
+        return await self._session.call(tool, arguments, timeout)
+
+
+class Bench:
+    """What the checks of one project work with. Use it as ``async with``."""
+
+    def __init__(
+        self, project: Project, python: Optional[str] = None,
+        limits: Optional[HostLimits] = None,
+    ) -> None:
+        self.project = project
+        self.limits = limits or default_limits()
+        self.manifest: Optional[Manifest] = None
+        self.manifest_problem = ""
+        try:
+            self.manifest = load_manifest(project.manifest_path)
+        except ManifestError as exc:
+            self.manifest_problem = str(exc)
+        self._given_python = python
+        self._python = ""
+        self._secrets: Set[str] = set()
+        self._fake: Optional[Fake] = None
+        self._visit: Optional[Visit] = None
+        self._watched: Dict[Path, dict] = {}
+
+    async def __aenter__(self) -> "Bench":
+        self._work = tempfile.TemporaryDirectory(prefix="servonaut-connector-test-")
+        self._stack = contextlib.AsyncExitStack()
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        try:
+            await self._stack.__aexit__(*exc)
+        finally:
+            self._work.cleanup()
+
+    # -- what there is --------------------------------------------------------
+
+    def need_manifest(self) -> Manifest:
+        if self.manifest is None:
+            raise Skip("connector.toml can't be read.")
+        return self.manifest
+
+    @property
+    def python(self) -> str:
+        """The connector's Python; finding it starts nothing of the connector."""
+        if not self._python:
+            python = find_interpreter(self._given_python, self.project.root)
+            check_python_version(python, self.need_manifest(), self.limits)
+            self._python = python
+        return self._python
+
+    async def fake(self) -> Fake:
+        """The stand-in, started when a check first needs it."""
+        if self._fake is None:
+            home = self.folder()
+            context = started_fake(
+                self.python, self.project.fake_path, home,
+                self.limits.start_timeout_seconds,
+            )
+            self._fake = await self._stack.enter_async_context(context)
+        return self._fake
+
+    def folder(self) -> Path:
+        """A new empty private folder."""
+        home = Path(tempfile.mkdtemp(dir=self._work.name))
+        (home / "tmp").mkdir()
+        return home
+
+    # -- what may be shown ------------------------------------------------------
+
+    def clean(self, value: object, limit: int = _SHOWN) -> str:
+        """A connector's or stand-in's text: one line, without secrets."""
+        if not isinstance(value, str):
+            value = str(value)
+        return without(value, hiding(tuple(self._secrets)), limit, 4 * limit)
+
+    def last_lines(self, info: ProcessInfo) -> str:
+        lines = [self.clean(line, 200) for line in info.stderr_tail(self.limits.transport)]
+        kept = [line for line in lines if line][-_TAIL_LINES:]
+        if not kept:
+            return "It wrote nothing to its error output."
+        return "Its last lines: " + " | ".join(kept)
+
+    # -- starting ---------------------------------------------------------------
+
+    def _account(
+        self, fake: Fake, keys: Optional[Collection[str]], values: Mapping[str, str],
+    ) -> ConnectorAccount:
+        """The stand-in's account; *keys* names the optional settings to set."""
+        account = ConnectorAccount(uid=_UID, label="test")
+        given = {**values, **fake.accounts[0]}
+        for setting in self.need_manifest().settings:
+            value = given.get(setting.env)
+            if not setting.required and keys is not None and setting.key not in keys:
+                continue
+            if value is None:
+                if setting.required:
+                    raise CouldNotRun(
+                        f"tests/fake_api.py gives no value for the required setting "
+                        f"{setting.key} ({setting.env})."
+                    )
+                continue
+            _put(account, setting.kind, setting.key, value)
+            if setting.kind == "secret":
+                self._secrets.update(_forms(value))
+        return account
+
+    async def spec(
+        self, keys: Optional[Collection[str]] = None, home: Optional[Path] = None,
+        values: Optional[Mapping[str, str]] = None,
+    ) -> LaunchSpec:
+        """What is started. *values* (variable: text) adds to the stand-in's own."""
+        manifest, fake = self.need_manifest(), await self.fake()
+        record = new_record(self.project.package, self.python, manifest)
+        try:
+            spec = build_spec(
+                record, manifest, self._account(fake, keys, values or {}), self.limits, os.environ,
+                home or self.folder(),
+            )
+        except LaunchError as exc:
+            raise CouldNotRun(self.clean(str(exc))) from None
+        return replace(spec, env={**spec.env, TEST_API: fake.url})
+
+    def _supervisor(self) -> Path:
+        store = ConnectorStore(
+            Path(self._work.name) / "host", self.limits.transport.write_timeout_seconds,
+        )
+        try:
+            return store.supervisor_file()
+        except StoreError as exc:
+            raise CouldNotRun(str(exc)) from None
+
+    @contextlib.asynccontextmanager
+    async def connector(
+        self, spec: LaunchSpec, info: Optional[ProcessInfo] = None,
+    ) -> AsyncIterator[ConnectorSession]:
+        """A started connector; it is stopped when the block ends.
+
+        Raises:
+            ConnectorRefused, ProviderError: As in the app.
+        """
+        async with open_session(
+            spec, spec.manifest, self.limits, info or ProcessInfo(),
+            supervisor=self._supervisor(),
+        ) as session:
+            yield session
+
+    async def list_servers(
+        self, spec: LaunchSpec, session: ConnectorSession,
+    ) -> ServerListing:
+        """Every page, put together as the app does it."""
+        backend = ConnectorBackend(
+            spec.manifest.title, lambda: spec, session.described.capabilities,
+            self.limits, _Caller(session),
+        )
+        return await backend.list_servers()
+
+    async def visit(self) -> Visit:
+        """The first start and listing; made once."""
+        if self._visit is None:
+            await self.watch()
+            spec = await self.spec()
+            visit = Visit(ProcessInfo())
+            began = time.monotonic()
+            try:
+                async with self.connector(spec, visit.info) as session:
+                    visit.seconds = time.monotonic() - began
+                    await self._look(spec, session, visit)
+            except (ConnectorRefused, ProviderError) as exc:
+                visit.error = exc
+            self._visit = visit
+        return self._visit
+
+    async def _look(self, spec: LaunchSpec, session: ConnectorSession, visit: Visit) -> None:
+        visit.tools = tuple(sorted(session.described.tools))
+        visit.warnings = session.described.warnings
+        try:
+            visit.described = await session.call(
+                DESCRIBE, {}, self.limits.call_timeout_seconds,
+            )
+            if "list" in session.described.capabilities:
+                visit.listing = await self.list_servers(spec, session)
+        except ProviderError as exc:
+            visit.list_error = self.clean(exc.message)
+
+    # -- what is written where nothing should be --------------------------------
+
+    def _installed_folder(self) -> Optional[Path]:
+        """Where the connector's module is, without importing it."""
+        code = (
+            "import importlib.util, sys; s = importlib.util.find_spec(sys.argv[1]); "
+            "print(s.submodule_search_locations[0] if s and "
+            "s.submodule_search_locations else '')"
+        )
+        command = [self.python, "-I", "-B", "-c", code, self.need_manifest().module]
+        try:
+            done = subprocess.run(
+                command, capture_output=True, text=True, check=True,
+                timeout=self.limits.start_timeout_seconds, env={"PATH": os.defpath},
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        found = done.stdout.strip()
+        return Path(found) if found else None
+
+    async def watch(self) -> None:
+        """Note the package folders' files, before the connector first runs."""
+        if not self._watched:
+            folders = [self.project.package, await asyncio.to_thread(self._installed_folder)]
+            for folder in folders:
+                if folder is not None:
+                    self._watched[folder.resolve()] = _files(folder.resolve())
+
+    def written(self) -> List[str]:
+        """Files of the package folders that are new or changed since."""
+        return sorted({
+            name
+            for folder, before in self._watched.items()
+            for name, seen in _files(folder).items() if before.get(name) != seen
+        })
+
+
+def _files(folder: Path) -> Dict[str, Tuple[int, int]]:
+    found = {}
+    for path in folder.rglob("*"):
+        if "__pycache__" in path.parts or ".venv" in path.parts or not path.is_file():
+            continue
+        status = path.stat()
+        found[path.relative_to(folder).as_posix()] = (status.st_size, status.st_mtime_ns)
+    return found
+
+
+def _put(account: ConnectorAccount, kind: str, key: str, value: str) -> None:
+    if kind == "secret":
+        account.secrets[key] = value
+    elif kind == "file":
+        account.paths[key] = value
+    elif kind == "bool":
+        account.settings[key] = value == "true"
+    elif kind == "list":
+        try:
+            account.settings[key] = json.loads(value)
+        except ValueError:
+            raise CouldNotRun(
+                f"tests/fake_api.py gives {key}, a list, as text that is not JSON."
+            ) from None
+    else:
+        account.settings[key] = value

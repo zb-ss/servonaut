@@ -1,18 +1,17 @@
-"""``servonaut connector``: try a connector from a folder, list and remove.
+"""``servonaut connector``: try and test a connector from a folder, list, remove.
 
 ``run`` is for who writes a connector: it starts it once, checks its answers
 as the app does and prints a report. It saves nothing unless asked to.
+``test`` runs the named checks against the project's stand-in provider.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import datetime
 import getpass
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from dataclasses import replace
@@ -23,22 +22,27 @@ from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
 from servonaut.config.schema import AppConfig, ConnectorAccount, ConnectorProviderConfig
 from servonaut.connectors import accounts, registration
-from servonaut.connectors.interpreter import is_own_interpreter, venv_python
 from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
 from servonaut.connectors.limits import HostLimits, limits_from
 from servonaut.connectors.manifest import Manifest, ManifestError, Setting, load_manifest
 from servonaut.connectors.store import (
-    ORIGIN_FOLDER,
     ConnectorStore,
     Record,
     StoreError,
     new_uid,
 )
+from servonaut.connectors.suite.project import (
+    ProjectError,
+    check_python_version,
+    find_interpreter,
+    find_project,
+    new_record,
+)
 from servonaut.connectors.text import outside_text
 from servonaut.connectors.titles import title_problem
 from servonaut.providers.contract import CONTRACT_VERSION, check_listing
 
-_OK, _FAILED = 0, 1
+_OK, _FAILED, _NOT_RUN = 0, 1, 2
 _SHOWN = 200  # characters of one text from a connector
 
 _TRUST = """\
@@ -61,12 +65,6 @@ What Servonaut does not do:
 
 Continue only if you trust the author and the source."""
 
-_MAKE_ENVIRONMENT = (
-    "Make one in the connector's folder with `{python} -m venv .venv` and then "
-    "`{inside} -m pip install -e .`, or name another Python with --python."
-)
-
-
 class _Refused(Exception):
     """What the command can't do, in words for the user."""
 
@@ -77,7 +75,7 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
     actions = connector.add_subparsers(dest="connector_command")
 
     run = actions.add_parser("run", help="Start a connector from a folder and check it.")
-    run.add_argument("folder", help="The folder that holds connector.toml.")
+    run.add_argument("folder", help="The connector's project folder.")
     run.add_argument(
         "--python",
         help="The Python the connector is installed into. Default: the folder's .venv.",
@@ -94,22 +92,42 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
     listing = actions.add_parser("list", help="Show the added connectors.")
     listing.add_argument("--json", action="store_true", help="Print the result as JSON.")
 
+    _add_test_parser(actions)
+
     remove = actions.add_parser("remove", help="Remove a connector.")
     remove.add_argument("family", help="The connector's name, as `connector list` shows it.")
     remove.add_argument("--keep-settings", action="store_true", help="Keep its accounts.")
     remove.add_argument("--yes", action="store_true", help="Do not ask for confirmation.")
 
 
+def _add_test_parser(actions: argparse._SubParsersAction) -> None:
+    test = actions.add_parser(
+        "test", help="Check a connector against its stand-in for the provider.",
+    )
+    test.add_argument("folder", nargs="?", default=".", help="The project folder.")
+    test.add_argument(
+        "--python",
+        help="The Python the connector is installed into. Default: the folder's .venv.",
+    )
+    test.add_argument(
+        "--only", action="append", default=[], metavar="CHECK", help="Run this check only.",
+    )
+    test.add_argument("--explain", metavar="CHECK", help="Say what a check is about.")
+    test.add_argument("--json", action="store_true", help="Print the result as JSON.")
+
+
 def handle_connector_command(args: argparse.Namespace) -> int:
+    if args.connector_command == "test":
+        return _test(args)  # reads neither the config nor any secret
     handlers = {"run": _run, "list": _list, "remove": _remove}
     handler = handlers.get(args.connector_command)
     if handler is None:
-        print("Usage: servonaut connector {run,list,remove}", file=sys.stderr)
+        print("Usage: servonaut connector {run,test,list,remove}", file=sys.stderr)
         return 2
     manager = ConfigManager(Path(args.config) if getattr(args, "config", None) else None)
     try:
         return handler(args, manager)
-    except (_Refused, StoreError, ManifestError, LaunchError) as exc:
+    except (_Refused, ProjectError, StoreError, ManifestError, LaunchError) as exc:
         print(f"Error: {outside_text(str(exc), 4 * _SHOWN)}", file=sys.stderr)
         return _FAILED
     except (EOFError, KeyboardInterrupt):
@@ -127,14 +145,45 @@ def _clean(value: object) -> str:
     return outside_text(value, _SHOWN)
 
 
+# -- test ------------------------------------------------------------------------
+
+
+def _test(args: argparse.Namespace) -> int:
+    # Imported here: the checks load ``mcp``, which every start must not need.
+    from servonaut.connectors.suite.runner import CHECKS, find_check, run_checks
+
+    for name in [*args.only, *([args.explain] if args.explain else [])]:
+        if find_check(name) is None:
+            names = ", ".join(check.name for check in CHECKS)
+            print(f"Error: there is no check {_clean(name)}. The checks: {names}.",
+                  file=sys.stderr)
+            return _NOT_RUN
+    if args.explain:
+        check = find_check(args.explain)
+        print(f"{check.name}\nCatches: {check.catches}\nWhy: {check.why}\nDo: {check.fix}")
+        return _OK
+    try:
+        folder = Path(args.folder).expanduser().resolve()
+        report = asyncio.run(run_checks(folder, args.python, args.only))
+    except KeyboardInterrupt:
+        print("\nStopped. Nothing was changed.", file=sys.stderr)
+        return _NOT_RUN
+    if args.json:
+        print(json.dumps(report.data(), indent=2))
+    else:
+        for line in report.lines():
+            print(line)
+    return report.exit_code
+
+
 # -- run -------------------------------------------------------------------------
 
 
 def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
     config = manager.get()
     limits = limits_from(config)
-    folder = Path(args.folder).expanduser().resolve()
-    manifest = load_manifest(folder / accounts.MANIFEST_NAME)
+    project = find_project(Path(args.folder).expanduser().resolve())
+    manifest = load_manifest(project.manifest_path)
     if manifest.contract != CONTRACT_VERSION:
         raise _Refused(f"{manifest.title} needs a newer version of Servonaut.")
     refused = title_problem(manifest.title)
@@ -144,9 +193,9 @@ def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
         _check_may_keep()
     if args.keep or args.account:
         _check_publisher(_store(limits), manifest)
-    python = _interpreter(args.python, folder)
-    _check_version(python, manifest, limits)
-    record = _record(folder, python, manifest)
+    python = find_interpreter(args.python, project.root)
+    check_python_version(python, manifest, limits)
+    record = new_record(project.package, python, manifest)
     account = _account(args, config, manifest)
     if args.account:
         _confirm_account_use(_store(limits).record(manifest.family), record, account.label)
@@ -162,55 +211,6 @@ def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
         _keep(args, manager, record, None if args.account else account)
         return _OK  # added, which is what was asked for; the findings are shown
     return _OK if clean else _FAILED
-
-
-def _interpreter(given: Optional[str], folder: Path) -> str:
-    """The Python named, else the one of the folder's ``.venv``; never the app's."""
-    default = venv_python(folder)
-    how = _MAKE_ENVIRONMENT.format(
-        python="py" if os.name == "nt" else "python3",
-        inside=default.relative_to(folder),
-    )
-    if not given and not os.path.isfile(default):
-        raise _Refused(f"The folder has no .venv. {how}")
-    # Not resolved: only the link finds a virtual environment's packages.
-    python = os.path.abspath(os.path.expanduser(given or str(default)))
-    if not (os.path.isfile(python) and os.access(python, os.X_OK)):
-        raise _Refused(f"{python} is not a program that can be run.")
-    if is_own_interpreter(python):
-        raise _Refused(
-            f"{python} is the Python of Servonaut itself, and no connector may run in "
-            f"it. {how}"
-        )
-    return python
-
-
-def _check_version(python: str, manifest: Manifest, limits: HostLimits) -> None:
-    """The interpreter is at least what ``runtime.python`` (">=3.N") asks for."""
-    command = [python, "-I", "-c", "import sys; print(*sys.version_info[:2])"]
-    try:
-        done = subprocess.run(
-            command, capture_output=True, text=True, check=True,
-            timeout=limits.start_timeout_seconds, env={"PATH": os.defpath},
-        )
-        found = tuple(int(part) for part in done.stdout.split())
-        if len(found) != 2:
-            raise ValueError
-    except (OSError, ValueError, subprocess.SubprocessError):
-        raise _Refused(f"The version of {python} could not be read.") from None
-    wanted = manifest.python_requires.removeprefix(">=")
-    if found < tuple(int(part) for part in wanted.split(".")):
-        raise _Refused(f"{manifest.title} needs Python {wanted} or newer.")
-
-
-def _record(folder: Path, python: str, manifest: Manifest) -> Record:
-    now = datetime.datetime.now(datetime.timezone.utc)
-    return Record(
-        family=manifest.family, id=manifest.id, title=manifest.title,
-        version=manifest.version, origin=ORIGIN_FOLDER, path=str(folder), python=python,
-        module=manifest.module, manifest_sha256=manifest.sha256,
-        added_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    )
 
 
 def _section(config: AppConfig, family: str) -> Optional[ConnectorProviderConfig]:

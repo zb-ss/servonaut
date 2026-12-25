@@ -40,7 +40,8 @@ DESCRIBE = "servonaut_describe"
 LIST_SERVERS = "servonaut_list_servers"
 SERVER_STATE = "servonaut_server_state"
 POWER = "servonaut_power"
-_CONTRACT_TOOLS = (DESCRIBE, LIST_SERVERS, SERVER_STATE, POWER)
+CONTRACT_TOOLS = (DESCRIBE, LIST_SERVERS, SERVER_STATE, POWER)
+OUTPUT_SCHEMA_WARNING = "It declares an output schema, which it should not."
 # What the client reports when no answer arrived, its own deadline included.
 _LOST_CODES = (types.CONNECTION_CLOSED, 408)
 _CLOSED = (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream)
@@ -136,14 +137,14 @@ class ConnectorSession:
         if missing:
             raise self._refused("tools", "does not offer the tools its manifest needs")
         answer = await self._request(DESCRIBE, {}, self._limits.start_timeout_seconds)
-        warnings = ["It declares an output schema, which it should not."] * declared_schema
+        warnings = [OUTPUT_SCHEMA_WARNING] * declared_schema
         return self._checked(
             answer, str(initialized.protocolVersion), tools, warnings,
         )
 
     async def _tool_names(self) -> Tuple[FrozenSet[str], bool]:
         """The connector's tools, and whether one declares an output schema."""
-        limit = self._limits.max_tools + len(_CONTRACT_TOOLS)
+        limit = self._limits.max_tools + len(CONTRACT_TOOLS)
         names: set = set()
         declared_schema = False
         cursor: Optional[str] = None
@@ -241,7 +242,7 @@ class ConnectorSession:
     def _require_own(self, tool: str) -> None:
         if (
             "tools" not in self.described.capabilities
-            or tool in _CONTRACT_TOOLS
+            or tool in CONTRACT_TOOLS
             or tool not in self.described.tools
         ):
             raise ProviderError(
