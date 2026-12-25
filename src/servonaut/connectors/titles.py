@@ -12,6 +12,8 @@ from servonaut.utils.invisible_text import visible_text
 # Words that say someone checked it, or that it comes with the app.
 _CLAIMS = ("official", "verified", "reviewed", "certified", "servonaut")
 _BETWEEN_WORDS = re.compile(r"[\W_]+")
+# They say that nobody checked it. Only written in one piece and in plain letters.
+_HONEST = frozenset(("unofficial", "unreviewed", "unverified", "uncertified"))
 
 
 def _words(text: str) -> List[str]:
@@ -21,15 +23,23 @@ def _words(text: str) -> List[str]:
     return [word for word in _BETWEEN_WORDS.split(visible_text(plain.casefold())) if word]
 
 
+def _without_honest_words(title: str) -> str:
+    parts = re.split(r"([\W_]+)", title)
+    return "".join(
+        " " if part.isascii() and part.lower() in _HONEST else part for part in parts
+    )
+
+
 def title_problem(title: str) -> Optional[str]:
     """Why *title* can't be used; None when it can.
 
     It may not claim a review or an origin, nor begin with the name of a
     provider the app has built in.
     """
-    words = _words(title)
-    if any(claim in "".join(words) for claim in _CLAIMS):
+    claimed = "".join(_words(_without_honest_words(title)))
+    if any(claim in claimed for claim in _CLAIMS):
         return f"The title {title!r} claims a review or an origin it does not have."
+    words = _words(title)
     names = {"".join(_words(name)) for name in builtin_provider_names()}
     # Joined, so that a name typed with spaces in it is still found.
     if any("".join(words[:count]) in names for count in range(1, len(words) + 1)):

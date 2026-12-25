@@ -58,7 +58,7 @@ class Sloppy:
         self.write(self.package / "__main__.py", "from . import main\n\nmain()\n")
         self.write(self.package / "connector.toml", MANIFEST)
         self.fault(fault)
-        self.write(folder / "pyproject.toml", '[project]\nname = "sloppy"\n')
+        self.write(folder / "pyproject.toml", '[project]\nname = "sloppy"\nversion = "1.0.0"\n')
         (folder / "tests").mkdir()
         self.fake(f"PIDS = {str(self.pids)!r}\n" + (HERE / "sloppy_fake.py").read_text("utf-8"))
         self._environment()

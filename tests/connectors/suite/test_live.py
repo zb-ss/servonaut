@@ -104,8 +104,15 @@ def test_the_json_holds_counts_only(live):
     assert "web-0" not in out and "1000" not in out
     failed = [item for item in data["checks"] if item["status"] == "failed"]
     assert [item["message"] for item in failed] == [
-        "Run without --json to read what it found.",
+        "What it found is in the error output.",
     ]
+
+
+def test_the_person_reads_the_messages_beside_the_json(live):
+    code, out, err = live("--json", fault="bad_record")
+    assert json.loads(out)["result"] == "failed" and code == 1
+    assert "failed   list.records" in err and "1 failed" in err
+    assert "failed   " not in out
 
 
 def test_a_secret_typed_on_the_command_line_is_code_2(live):

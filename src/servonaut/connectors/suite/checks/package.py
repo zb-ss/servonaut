@@ -7,6 +7,7 @@ import sys
 from typing import List, Optional
 from urllib.parse import urlsplit
 
+from servonaut.connectors.guide import MANIFEST_RULES_URL
 from servonaut.connectors.manifest import MODULE_NAME_RE
 from servonaut.connectors.suite.bench import Bench
 from servonaut.connectors.suite.checks.base import (
@@ -42,15 +43,16 @@ async def manifest(bench: Bench) -> Outcome:
     return failed(bench.manifest_problem) if bench.manifest is None else passed()
 
 
-def _project_name(bench: Bench) -> Optional[str]:
+def _project_table(bench: Bench) -> dict:
+    """``[project]`` of pyproject.toml; empty when it can't be read."""
     path = bench.project.root / "pyproject.toml"
     try:
         with path.open("rb") as stream:
             data = tomllib.loads(stream.read(_PROJECT_MAX_BYTES).decode("utf-8"))
-        name = data["project"]["name"]
+        table = data["project"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return None
-    return name if isinstance(name, str) else None
+        return {}
+    return table if isinstance(table, dict) else {}
 
 
 async def names(bench: Bench) -> Outcome:
@@ -64,12 +66,25 @@ async def names(bench: Bench) -> Outcome:
         return failed(
             f"connector.toml names the module {declared} and the package is {folder}."
         )
-    project = _project_name(bench)
-    if project is None:
+    project = _project_table(bench).get("name")
+    if not isinstance(project, str):
         return passed() if in_package else skipped("There is no project name to compare.")
     if _SEPARATORS.sub("_", project).lower() != declared:
         return failed(
             f"The project is called {bench.clean(project, 100)} and the package {declared}."
+        )
+    return passed()
+
+
+async def version(bench: Bench) -> Outcome:
+    declared = bench.need_manifest().version
+    built = _project_table(bench).get("version")
+    if not isinstance(built, str):
+        return skipped("pyproject.toml gives no version itself, so none can be compared.")
+    if built != declared:
+        return failed(
+            f"pyproject.toml says version {bench.clean(built, 64)} and connector.toml "
+            f"says {declared}."
         )
     return passed()
 
@@ -116,13 +131,18 @@ CHECKS = (
     Check(
         "package.manifest", "Any field of connector.toml that breaks a rule.",
         "The app does not use a connector whose manifest it can't read.",
-        "Correct the field. The documentation lists the rule of each one.", manifest,
+        f"Correct the field. Every field's rule: {MANIFEST_RULES_URL}", manifest,
         FAKE + LIVE + RUN,
     ),
     Check(
         "package.names", "A project, a package and a module that are named differently.",
         "An installed connector is found by these names.",
         "Use one name for all three; - and _ count as the same.", names, FAKE + LIVE + RUN,
+    ),
+    Check(
+        "package.version", "Another version in pyproject.toml than in connector.toml.",
+        "The package and the connector would be released under two versions.",
+        "Write the same version in both files.", version, FAKE + LIVE + RUN,
     ),
     Check(
         "package.title", "A title that claims a review or starts like a built-in provider.",

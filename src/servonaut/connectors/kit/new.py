@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional
 
 from servonaut.connectors import rules
+from servonaut.connectors.guide import GUIDE_URL, OWN_NAME_URL, SUBMIT_URL
 from servonaut.connectors.titles import title_problem
 
 AUTHS = ("bearer", "header", "basic", "signed")
@@ -111,7 +112,7 @@ QUESTIONS = (
     ),
     Question(
         "publisher", "--publisher",
-        "Publisher name (a company's name needs proof when you submit it)",
+        f"Publisher name (what it means: {OWN_NAME_URL})",
         lambda family: "community", _publisher_problem,
     ),
     Question(
@@ -230,6 +231,7 @@ def _values(found: Mapping[str, str], helper: str) -> Dict[str, str]:
         "summary_toml": json.dumps(summary, ensure_ascii=False),
         "helper_toml": json.dumps(helper, ensure_ascii=False),
         "year": str(datetime.date.today().year),
+        "guide": GUIDE_URL, "submit_url": SUBMIT_URL, "own_name_url": OWN_NAME_URL,
     }
 
 

@@ -44,5 +44,6 @@ def test_the_example_passes_every_check(tmp_path):
     # It declares all three actions, so there is no undeclared one to try.
     # Its host ends in .test, as a made-up provider's has to.
     assert wrong == [
-        ("package.placeholders", "warning"), ("power.undeclared", "skipped"),
+        ("package.version", "skipped"), ("package.placeholders", "warning"),
+        ("power.undeclared", "skipped"),
     ], report.lines()

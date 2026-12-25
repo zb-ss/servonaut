@@ -322,6 +322,31 @@ servonaut ai provider reset && servonaut ai quota
 
 ---
 
+## `servonaut connector`
+
+Write a connector for a provider that is not built in, test it and add it.
+The [connector guide](connectors/1-what-a-connector-is.md) explains each step.
+Without a command it shows this list.
+
+```bash
+servonaut connector new acme-cloud           # make a new project
+servonaut connector test .                   # check it against its stand-in
+servonaut connector run . --keep             # try it and add it
+servonaut connector list
+servonaut connector remove acme-cloud
+```
+
+| Command | What it does | Main options |
+|---|---|---|
+| `new <name>` | Makes the project of a new connector. Installs nothing and uses no network. | `--yes`, `--folder`, `--helper`, one option per question |
+| `run <folder>` | Starts the connector once with real settings and prints what it found. With `--keep` it adds it. | `--set KEY=VALUE`, `--account`, `--label`, `--python` |
+| `test [folder]` | Runs the named checks, against the project's stand-in or, with `--live`, reading from the provider. | `--only`, `--explain`, `--json`, `--live` |
+| `list` | Shows the added connectors and their accounts. | `--json` |
+| `remove <name>` | Removes a connector. | `--keep-settings`, `--yes` |
+
+`new` ends with code 2 when it made nothing. `test` ends with 0 when no check
+failed, 1 when one failed and 2 when it could not run.
+
 ## `servonaut connect`
 
 Manage the Mercure SSE relay listener. Required for hosted AI agents and

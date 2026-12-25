@@ -27,7 +27,8 @@ version = "1.4.0"
 
 The connector tells Servonaut the version from `connector.toml`. The check
 `start.describe` fails when a connector says another version than its
-manifest. No check compares `pyproject.toml`.
+manifest. The check `package.version` fails when `pyproject.toml` says another
+one. It is skipped when `pyproject.toml` takes the version from elsewhere.
 
 ## What a user does to get your update
 

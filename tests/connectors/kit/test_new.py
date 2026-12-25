@@ -223,10 +223,24 @@ def test_a_folder_in_use_is_said_before_any_question(monkeypatch, tmp_path, caps
     assert "is a file" in capsys.readouterr().err
 
 
-def test_new_is_not_listed_in_the_help_yet():
+def test_connector_without_a_command_shows_the_commands(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
     parser = argparse.ArgumentParser()
     add_connector_parser(parser.add_subparsers())
-    assert "Make the project" not in parser.format_help()
+    assert "Write, test and add connectors." in parser.format_help()
+    assert handle_connector_command(parser.parse_args(["connector"])) == 2
+    said = capsys.readouterr().err
+    assert all(f"  {name}" in said or f" {name} " in said for name in
+               ("new", "run", "test", "list", "remove"))
+
+
+def test_nothing_promises_a_place_to_submit_to():
+    made = new.project_files(defaults(), new.helper_requirement())
+    asked = " ".join(question.text for question in new.QUESTIONS)
+    for text in (asked, made["README.md"], made["AGENTS.md"]):
+        assert "submit it" not in text.lower() and "needs proof" not in text
+    assert "/7-publish-under-your-own-name.md" in asked
+    assert "/4-submit-a-connector.md" in made["README.md"]
 
 
 def test_the_printed_line_names_the_folder(monkeypatch, tmp_path, capsys):

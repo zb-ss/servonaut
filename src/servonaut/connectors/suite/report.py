@@ -14,7 +14,7 @@ from servonaut.providers.contract import CONTRACT_VERSION
 
 NOT_RUN = "not_run"
 # A real account's ids, names and output stay out of the JSON.
-_LEFT_OUT = "Run without --json to read what it found."
+_LEFT_OUT = "What it found is in the error output."
 EXIT_CODES = {PASSED: 0, FAILED: 1, NOT_RUN: 2}
 
 

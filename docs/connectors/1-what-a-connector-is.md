@@ -44,7 +44,7 @@ passed   package.layout
 passed   package.manifest
 ...
 passed   process.ends
-45 passed, 0 failed, 1 warning, 2 skipped
+46 passed, 0 failed, 1 warning, 2 skipped
 ```
 
 The third command downloads `pytest` and the helper package

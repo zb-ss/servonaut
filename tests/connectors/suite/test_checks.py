@@ -257,6 +257,8 @@ def test_a_program_left_behind_is_found(tmp_path):
     ("package.names", ('module = "sloppy"', 'module = "other"'),
      "connector.toml names the module other and the package is sloppy."),
     ("package.names", "project", "The project is called tidy-cloud and the package sloppy."),
+    ("package.version", "version",
+     "pyproject.toml says version 1.0.1 and connector.toml says 1.0.0."),
     ("package.title", ('title = "Sloppy"', 'title = "Sloppy Official"'),
      "The title 'Sloppy Official' claims a review or an origin it does not have."),
 ])
@@ -267,6 +269,11 @@ def test_a_wrong_package_fails_before_anything_runs(tmp_path, name, change, mess
         (project.package / "__main__.py").unlink()
     elif change == "project":
         project.write(project.folder / "pyproject.toml", '[project]\nname = "tidy-cloud"\n')
+    elif change == "version":
+        project.write(
+            project.folder / "pyproject.toml",
+            '[project]\nname = "sloppy"\nversion = "1.0.1"\n',
+        )
     else:
         project.manifest(*change)
     result = one(project, name)
@@ -370,3 +377,21 @@ def test_what_is_left_of_the_template_is_a_warning(tmp_path, change, message):
     result = one(project, "package.placeholders")
     assert (result.status, result.message) == ("warning", message)
     assert project.started() == []
+
+
+@pytest.mark.parametrize("table", ['dynamic = ["version"]', ""])
+def test_a_version_that_comes_from_elsewhere_is_not_compared(tmp_path, table):
+    project = Sloppy(tmp_path)
+    project.write(project.folder / "pyproject.toml", f'[project]\nname = "sloppy"\n{table}\n')
+    result = one(project, "package.version")
+    assert (result.status, result.message) == (
+        "skipped", "pyproject.toml gives no version itself, so none can be compared.",
+    )
+
+
+def test_the_manifest_remedy_gives_the_address_of_the_rules(tmp_path):
+    project = Sloppy(tmp_path)
+    project.manifest('version = "1.0.0"', 'version = "one"')
+    fix = one(project, "package.manifest").fix
+    assert fix.endswith("/docs/connectors/2-write-a-connector.md#connectortoml-the-rule-of-every-field")
+    assert fix.split()[-1].startswith("https://")

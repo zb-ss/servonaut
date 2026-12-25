@@ -82,8 +82,12 @@ class _Refused(Exception):
 
 
 def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register ``servonaut connector``. No help text: it is not listed yet."""
-    connector = subparsers.add_parser("connector")
+    """Register ``servonaut connector``."""
+    connector = subparsers.add_parser(
+        "connector", help="Write, test and add connectors.",
+        description="A connector lets Servonaut work with the servers of one more provider.",
+    )
+    connector.set_defaults(connector_parser=connector)
     actions = connector.add_subparsers(dest="connector_command")
 
     run = actions.add_parser("run", help="Start a connector from a folder and check it.")
@@ -168,7 +172,7 @@ def handle_connector_command(args: argparse.Namespace) -> int:
     handlers = {"run": _run, "list": _list, "remove": _remove}
     handler = handlers.get(args.connector_command)
     if handler is None:
-        print("Usage: servonaut connector {new,run,test,list,remove}", file=sys.stderr)
+        args.connector_parser.print_help(sys.stderr)
         return 2
     manager = ConfigManager(Path(args.config) if getattr(args, "config", None) else None)
     try:
@@ -256,9 +260,10 @@ def _test(args: argparse.Namespace) -> int:
         return _NOT_RUN
     if args.json:
         print(json.dumps(report.data(), indent=2))
-    else:
+    # The JSON of a real account leaves the messages out; the person still reads them.
+    if not args.json or args.live:
         for line in report.lines():
-            print(line)
+            print(line, file=sys.stderr if args.json else sys.stdout)
     return report.exit_code
 
 

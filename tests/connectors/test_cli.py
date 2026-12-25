@@ -573,9 +573,9 @@ def _servonaut(tmp_path: Path, *words: str) -> subprocess.CompletedProcess:
     )
 
 
-def test_the_command_is_wired_and_not_listed_in_the_help(tmp_path):
+def test_the_command_is_wired_and_listed_in_the_help(tmp_path):
     done = _servonaut(tmp_path, "connector", "list")
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout == "No connector is added.\n"
     helped = _servonaut(tmp_path, "--help").stdout
-    assert not [line for line in helped.splitlines() if line.strip().startswith("connector ")]
+    assert [line for line in helped.splitlines() if line.strip().startswith("connector ")]

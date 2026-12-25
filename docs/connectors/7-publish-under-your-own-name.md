@@ -25,9 +25,8 @@ Nothing. Anybody can write any publisher into a manifest, and Servonaut does
 not check it. That is one reason why every connector added from a folder is
 shown as `(unreviewed)`, yours too.
 
-`servonaut connector new <name>` says that a company's name needs proof when
-you submit a connector. Submitting is not open yet, and how that proof is given
-is not published. This guide promises nothing about it.
+Publishing in a marketplace is not open yet. Whether and how a name can be
+proven there is not published. This guide promises nothing about it.
 
 What you can do today is publish the source code where your customers
 already trust you: under your company's account on a code hosting site, with
@@ -41,8 +40,10 @@ every connector:
 
 - A title that claims a review or an origin. It can't hold `official`,
   `verified`, `reviewed`, `certified` or `servonaut`: not with other
-  capitals, accents or spaces, and not inside a longer word.
-  `Acme Unofficial` is refused too.
+  capitals, accents or spaces, and not inside a longer word. Four words that
+  say the opposite are allowed: `unofficial`, `unreviewed`, `unverified` and
+  `uncertified`, each written in one piece and in plain letters. `Acme
+  Unofficial` is fine; `Acme Un-official` is refused.
 - A title that begins with the name of a provider that is built into
   Servonaut, such as AWS, Azure, Google Cloud, Hetzner or OVH.
 

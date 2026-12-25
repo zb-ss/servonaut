@@ -109,8 +109,10 @@ read. No check here starts, stops or reboots a server.
 If an AI agent builds the connector, the person runs this command and types
 the secret. The agent never needs it.
 
-With `--json`, the messages of failed checks and warnings are left out, so
-that real names and ids stay out of a log. Run without `--json` to read them.
+With `--live --json`, the JSON on standard output leaves out the messages of
+failed checks and warnings, so that real names and ids are not saved with it.
+You read them on standard error, where the report is printed as without
+`--json`.
 
 ## Run the tests in CI
 
@@ -147,8 +149,9 @@ can't find is on
 | Check | Runs | Finds | Why it matters | What to do |
 |---|---|---|---|---|
 | `package.layout` | T L R | The manifest or `__main__.py` not inside the package. | The app runs the package with `-m` and reads `connector.toml` next to it. | Put `connector.toml`, `__init__.py` and `__main__.py` together in `src/<module>/`. |
-| `package.manifest` | T L R | Any field of `connector.toml` that breaks a rule. | The app does not use a connector whose manifest it can't read. | Correct the field. The documentation lists the rule of each one. |
+| `package.manifest` | T L R | Any field of `connector.toml` that breaks a rule. | The app does not use a connector whose manifest it can't read. | Correct the field. [Page 2](2-write-a-connector.md#connectortoml-the-rule-of-every-field) has every field's rule. |
 | `package.names` | T L R | A project, a package and a module that are named differently. | An installed connector is found by these names. | Use one name for all three; - and _ count as the same. |
+| `package.version` | T L R | Another version in `pyproject.toml` than in `connector.toml`. | The package and the connector would be released under two versions. | Write the same version in both files. |
 | `package.title` | T L R | A title that claims a review or starts like a built-in provider. | The app refuses such a title, so that nobody takes the connector for its own. | Choose a title without that word. |
 | `package.placeholders` | T L R | What is left of the made-up provider of a new project. | A connector that still names it has not been built for a real provider. | Use the provider's hosts and your source address, and give every row of `docs/evidence.md` its source. |
 

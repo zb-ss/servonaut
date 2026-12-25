@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Servonaut — Interactive TUI for managing AWS EC2 SSH connections."""
 __version__ = '2.38.0'
+#: Where the source and the documentation are.
+REPOSITORY_URL = "https://github.com/zb-ss/servonaut"
 
 
 def get_version() -> str:
