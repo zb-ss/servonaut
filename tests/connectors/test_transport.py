@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import subprocess
+import shutil
 import sys
 import time
 import tracemalloc
@@ -653,8 +654,8 @@ async def test_a_connector_starts_in_its_private_home_with_what_it_is_given(tmp_
     home = ConnectorStore(tmp_path / "connectors", 1.0).private_home("hostile", "0" * 32)
     record = Record(
         family="hostile", id="acme/hostile", title="Hostile", version="1.0.0",
-        origin="folder", path=str(tmp_path), python=sys.executable, module="hostile",
-        manifest_sha256="0" * 64, added_at="2026-01-01",
+        origin="folder", path=str(tmp_path), python=shutil.which("cmd" if os.name == "nt" else "sh"),
+        module="hostile", manifest_sha256=MANIFEST.sha256, added_at="2026-01-01",
     )
     built = build_spec(
         record, MANIFEST, ConnectorAccount(uid="0" * 32, label="lab"),

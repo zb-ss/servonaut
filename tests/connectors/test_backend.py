@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 
 import pytest
@@ -386,3 +387,32 @@ async def test_a_real_power_call_that_is_lost_is_sent_once(tmp_path, case):
         error = await _fails(backend.power("srv-1", PowerAction.START))
     assert "not known whether the start worked" in error.message
     assert calls.read_text().split().count("servonaut_power") == 1
+
+
+async def test_an_id_that_hides_characters_is_left_out(tmp_path):
+    hidden = ("srv\u200b1", "srv\U000e00691", "srv\n1", "srv\u202e1")
+    servers = [_server(number + 2, id=value) for number, value in enumerate(hidden)]
+    listing = validate_listing("hostile", await _listed(tmp_path, _page(_server(1), *servers)))
+    assert [server.id for server in listing.servers] == ["srv-1"]
+    assert listing.complete and len(listing.problems) == len(hidden)
+
+
+async def test_the_accounts_secret_is_not_in_a_server_field(tmp_path):
+    token = "made-up-token-123456"
+    server = _server(
+        1, name=f"a {token} b", type=token, region=f"x{token[:6]}\u200b{token[6:]}",
+        tags={f"k-{token}": "v", "key": f"v-{token}", "long": "y" * 900},
+    )
+    listing = await _listed(tmp_path, _page(server), launch=replace(spec("good", tmp_path), secrets=(token,)))
+    (record,) = listing.servers
+    shown = json.dumps([record.name, record.type, record.region, dict(record.tags)])
+    assert token not in shown and "<redacted>" in record.name
+    assert len(record.tags["long"]) == 900  # not cut to the length of a message
+
+
+async def test_all_pages_together_have_a_size(tmp_path):
+    pages = [_page(_server(number, name="n" * 200), next_cursor=str(number))
+             for number in range(1, 4)]
+    failure = await _fails(_listed(tmp_path, *pages, _page(), max_listing_bytes=700))
+    assert failure.code is ErrorCode.INTERNAL and "more data" in failure.message
+    assert len((await _listed(tmp_path, *pages, _page(), max_listing_bytes=4000)).servers) == 3

@@ -55,6 +55,7 @@ _BOUNDS: Dict[str, Tuple[Number, Number]] = {
     "max_page_servers": (1, 500),
     "max_listing_pages": (1, 1000),
     "max_listing_servers": (1, 100_000),
+    "max_listing_bytes": (65_536, 256 * _MIB),
     "max_listing_problems": (1, 500),
     "max_cursor_chars": (16, 1024),
     "max_retry_after_seconds": (1, _DAY),
@@ -92,6 +93,7 @@ class HostLimits:
     max_page_servers: int
     max_listing_pages: int
     max_listing_servers: int
+    max_listing_bytes: int
     max_listing_problems: int
     max_cursor_chars: int
     max_retry_after_seconds: int

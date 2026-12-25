@@ -144,6 +144,14 @@ def _title_key(text: str) -> str:
     return "".join(visible_text(unicodedata.normalize("NFKC", text).casefold()).split())
 
 
+def builtin_provider_names() -> Tuple[str, ...]:
+    """Every id, title and alias of the providers the app has or may ship."""
+    names = [*BUILTIN_ONLY, *_BUILTIN_ONLY_TITLES]
+    for descriptor in _LEGACY:
+        names += (descriptor.id, descriptor.title, *descriptor.aliases)
+    return tuple(names)
+
+
 def imitates_a_provider(title: str, *, builtin: bool = False, family: str = "") -> bool:
     """Whether *title* could be read as another provider's name.
 

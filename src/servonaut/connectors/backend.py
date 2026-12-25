@@ -7,13 +7,25 @@ checks every provider's listing goes through (``providers.contract``).
 
 from __future__ import annotations
 
+import json
 import time
 from itertools import islice
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Protocol
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+)
 
-from servonaut.connectors.errors import NoAnswer, error_code, shown
+from servonaut.connectors.errors import NoAnswer, error_code, hiding, shown, without
 from servonaut.connectors.launch import LaunchError, LaunchSpec
 from servonaut.connectors.limits import HostLimits
+from servonaut.connectors.rules import FORBIDDEN_IN_TEXT
 from servonaut.connectors.store import StoreError
 from servonaut.connectors.text import outside_text
 from servonaut.providers.contract import (
@@ -66,7 +78,7 @@ class LaunchRefused(ProviderError):
         self.launch_code = error.code
 
 
-def _tags(value: Any) -> Any:
+def _tags(value: Any, hidden: Sequence[str]) -> Any:
     """At most the contract's tags; False for what makes the record unusable."""
     if not isinstance(value, dict):
         return False
@@ -78,29 +90,35 @@ def _tags(value: Any) -> Any:
             return False
         # Too long is left out before any work is done on it.
         if len(key) <= _TAG_KEY_MAX and len(text) <= _TAG_VALUE_MAX:
-            tags[outside_text(key, _TAG_KEY_MAX)] = outside_text(text, _TAG_VALUE_MAX)
+            name = without(key, hidden, _TAG_KEY_MAX, _TAG_KEY_MAX)
+            tags[name] = without(text, hidden, _TAG_VALUE_MAX, _TAG_VALUE_MAX)
     return tags
 
 
-def _field(name: str, value: Any) -> Any:
+def _field(name: str, value: Any, hidden: Sequence[str]) -> Any:
     if name == "tags":
-        return _tags(value)
+        return _tags(value, hidden)
     if isinstance(value, (dict, list)):
         return False  # not a value of any field, and of any size
     if not isinstance(value, str):
         return value
     if name in _CUT:
-        return outside_text(value[:_CUT[name] * _RAW_PER_KEPT], _CUT[name])
+        return without(value, hidden, _CUT[name], _CUT[name] * _RAW_PER_KEPT)
     value = value[:_REFUSE_ABOVE.get(name, 0) + 1]
+    # An id is never changed, so one that hides something is refused: two
+    # servers would otherwise look alike.
+    if name == "id" and FORBIDDEN_IN_TEXT.search(value):
+        return False
     return "unknown" if name == "state" and value not in SERVER_STATES else value
 
 
-def _record(entry: Any) -> ServerRecord:
+def _record(entry: Any, hidden: Sequence[str]) -> ServerRecord:
     """The known fields of *entry*, each of a bounded size."""
     known = (*_CUT, *_REFUSE_ABOVE, "ssh_port", "tags")
     values = entry if isinstance(entry, dict) else {}
     return ServerRecord.from_mapping({
-        name: _field(name, values[name]) for name in known if values.get(name) is not None
+        name: _field(name, values[name], hidden)
+        for name in known if values.get(name) is not None
     })
 
 
@@ -119,6 +137,8 @@ class _Listing:
         self._servers: List[ServerRecord] = []
         self._problems: List[ListingProblem] = []
         self._complete = True
+        self._bytes = 0
+        self._hidden = hiding(spec.secrets)
         for notice in spec.notices:
             self.report(ErrorCode.INVALID_SETTINGS, notice)
 
@@ -128,6 +148,7 @@ class _Listing:
 
     def add(self, page: Mapping[str, Any]) -> Optional[str]:
         """Take one page in; the cursor of the next one, if there is one."""
+        self._count(page)
         servers = page.get("servers")
         if not isinstance(servers, list):
             raise _unreadable(self._title, "a page without a list of servers")
@@ -137,10 +158,17 @@ class _Listing:
             or total > self._limits.max_listing_servers
         ):
             raise _unreadable(self._title, "more servers than the app accepts")
-        self._servers.extend(_record(entry) for entry in servers)
+        self._servers.extend(_record(entry, self._hidden) for entry in servers)
         self._add_problems(page.get("problems"))
         self._complete = self._complete and page.get("complete") is True
         return self._next_cursor(page.get("next_cursor"))
+
+    def _count(self, page: Mapping[str, Any]) -> None:
+        """The pages may be only so large together."""
+        text = json.dumps(page, ensure_ascii=False, separators=(",", ":"))
+        self._bytes += len(text.encode("utf-8", "surrogatepass"))
+        if self._bytes > self._limits.max_listing_bytes:
+            raise _unreadable(self._title, "more data than the app accepts")
 
     def _add_problems(self, problems: Any) -> None:
         """Only as many entries are read as there is room to keep."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import shlex
@@ -92,10 +93,14 @@ def _install(tmp_path, family="hostile", title="Hostile", *, manifest=None, **ch
     record = Record(
         family=family, id=f"acme/{family}", title=title, version="1.0.0", origin="folder",
         path=str(folder), python=str(python), module="hostile",
-        manifest_sha256="0" * 64, added_at="2026-01-01T00:00:00Z",
+        manifest_sha256=_digest(folder), added_at="2026-01-01T00:00:00Z",
     )
     ConnectorStore(default_root(), 5).add(replace(record, **changes))
     return folder
+
+
+def _digest(folder: Path) -> str:
+    return hashlib.sha256((folder / "connector.toml").read_bytes()).hexdigest()
 
 
 def _account(label="lab", number=1, token="made-up-token"):
@@ -320,7 +325,8 @@ def test_a_change_made_while_reading_is_read_next_time(tmp_path, monkeypatch, wh
     if what == "a connector is added":
         assert titles["sound"] == "Sound (unreviewed)"
     else:
-        assert titles["hostile"] == "Renamed (unreviewed)"
+        assert "hostile" not in titles  # read again, and no longer what was added
+        assert _codes(_config()) == {"hostile": "record_outdated"}
 
 
 @pytest.mark.parametrize("title", ["Google Cloud", "Azure"])
@@ -337,7 +343,7 @@ def test_two_connectors_of_one_title_leave_the_first(tmp_path):
     assert _codes() == {"second": "family_taken"}
     config = _config()
     config.connectors.enabled = True
-    (folder := tmp_path / "first" / "connector.toml").write_text(folder.read_text() + "\n")
+    os.utime(tmp_path / "first" / "connector.toml", ns=(1, 1))  # read again
     assert _codes(config) == {"second": "family_taken"}
     assert "first" in _families()
 
@@ -450,3 +456,31 @@ def test_without_a_connector_nothing_is_loaded_or_written(tmp_path):
     )
     assert done.returncode == 0, done.stderr[-2000:]
     assert not list(tmp_path.rglob("connectors"))
+
+
+@pytest.mark.parametrize("title", [
+    "Hostile Official", "VERIFIED cloud", "Re viewed", "Certified.Hosting",
+    "Servonaut Cloud", "Ｏfficial", "Offícial", "Hetzner Cloud", "AWS EC2",
+    "Amazon Web Services", "a w s Lab", "Hetzner-Robot plus", "Google Cloud beta",
+])
+def test_a_title_that_claims_too_much_is_not_used(tmp_path, title):
+    _install(tmp_path, title=title)
+    assert _codes() == {"hostile": "title_refused"}
+    assert "hostile" not in _families()
+
+
+@pytest.mark.parametrize("title", ["Hetznerian", "Awstats", "My AWS helper", "Office Cloud"])
+def test_a_title_that_only_resembles_is_used(tmp_path, title):
+    _install(tmp_path, title=title)
+    assert _codes() == {} and "hostile" in _families()
+
+
+def test_a_manifest_edited_after_it_was_added_is_not_used(tmp_path):
+    folder = _install(tmp_path)
+    assert _codes(_config()) == {}
+    manifest = folder / "connector.toml"
+    manifest.write_text(manifest.read_text().replace('"Hostile"', '"Hostile Two"'))
+    (problem,) = registration.sync(_config())
+    assert problem.code == "record_outdated"
+    assert f"servonaut connector run {folder} --keep" in problem.message
+    assert "hostile" not in _families()

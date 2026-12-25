@@ -246,6 +246,91 @@ def _added(cli) -> None:
     assert code == 0, text
 
 
+def test_keep_needs_a_terminal(cli, monkeypatch):
+    cli.typed("hostile")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    code, text = cli.run("--keep")
+    assert code == 1 and "at a terminal" in text
+    assert cli.records == [] and not cli.starts.exists()
+
+
+def test_keep_does_not_hand_the_family_to_another_publisher(cli):
+    _added(cli)
+    cli.manifest("acme/hostile", "mallory/hostile")
+    cli.typed("hostile")
+    before = cli.starts.read_text()
+    code, text = cli.run("--keep")
+    assert code == 1 and "`servonaut connector remove hostile` first" in text
+    assert [record.id for record in cli.records] == ["acme/hostile"]
+    assert cli.starts.read_text() == before
+
+
+def test_keep_says_what_changes_and_who_gets_it(cli, tmp_path):
+    _added(cli)
+    old = cli.python
+    moved = tmp_path / "moved"
+    shutil.copytree(cli.folder, moved)
+    cli.folder = moved
+    cli.typed("hostile")
+    code, text = cli("run", str(moved), "--python", old, "--label", "second", "--keep")
+    assert code == 0, text
+    assert "This changes what is run:" in text
+    assert f"folder: {tmp_path / 'connector'} -> {moved}" in text
+    assert "It gets the settings saved for these accounts: lab" in text
+
+
+def test_keep_says_nothing_about_changes_for_a_new_connector(cli):
+    cli.typed("hostile")
+    text = cli.run("--keep")[1]
+    assert "This changes" not in text and "saved for these accounts" not in text
+
+
+def test_the_trust_text_says_what_happens_to_a_proxy_password(cli):
+    cli.typed("hostile")
+    assert "only\n    when the saved account allows it" in cli.run("--keep")[1]
+
+
+@pytest.mark.parametrize("title", ["Hostile (Official)", "Hetzner Hostile"])
+def test_run_tells_the_author_about_a_title(cli, title):
+    cli.manifest('title = "Hostile"', f'title = "{title}"')
+    code, text = cli.run()
+    assert code == 1 and "Give it another title" in text
+    assert not cli.starts.exists()
+
+
+def test_run_uses_the_folders_environment(cli):
+    code, text = cli("run", str(cli.folder))
+    assert code == 1 and "The folder has no .venv" in text and "-m venv .venv" in text
+    assert not cli.starts.exists()
+    inside = cli.folder / ".venv" / "bin"
+    inside.mkdir(parents=True)
+    shutil.copy(cli.python, inside / "python")
+    code, text = cli("run", str(cli.folder))
+    assert code == 0, text
+    assert cli.starts.exists()
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_run_refuses_the_apps_own_python(cli, tmp_path, linked):
+    python = sys.executable
+    if linked:
+        python = str(tmp_path / "linked-python")
+        os.symlink(sys.executable, python)
+    code, text = cli("run", str(cli.folder), "--python", python)
+    assert code == 1 and "Python of Servonaut itself" in text
+    assert not cli.starts.exists()
+
+
+def test_remove_cleans_the_folder_it_names(cli, tmp_path):
+    named = tmp_path / "odd\x1b[2Jname"
+    cli.folder.rename(named)
+    cli.folder, cli.python = named, str(named / "python-good")
+    cli.python = cli.script("good")
+    _added(cli)
+    code, text = cli("remove", "hostile", "--yes")
+    assert code == 0 and "was not touched" in text and "\x1b" not in text
+
+
 def test_list_shows_connectors_accounts_and_problems(cli):
     assert cli("list") == (0, "No connector is added.\n")
     _added(cli)

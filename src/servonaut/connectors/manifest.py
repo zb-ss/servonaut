@@ -9,11 +9,12 @@ fixed order, and the first failure is reported. Unknown keys are ignored.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import stat
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
@@ -93,6 +94,7 @@ class Manifest:
     settings: Tuple[Setting, ...]
     tools: Tuple[ToolDecl, ...]
     hosts: Tuple[str, ...]
+    sha256: str = ""  # of the file it was read from
 
 
 def load_manifest(path: Path) -> Manifest:
@@ -110,7 +112,8 @@ def parse_manifest(data: bytes) -> Manifest:
     Raises:
         ManifestError: *data* is not a valid manifest.
     """
-    return _build(_parse_toml(data))
+    manifest = _build(_parse_toml(data))
+    return replace(manifest, sha256=hashlib.sha256(data).hexdigest())
 
 
 def _unreadable(message: str) -> ManifestError:

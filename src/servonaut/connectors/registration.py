@@ -15,8 +15,15 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from servonaut.connectors import rules
-from servonaut.connectors.store import ConnectorStore, Record, StoreError, default_root
+from servonaut.connectors.store import (
+    ConnectorStore,
+    Record,
+    StoreError,
+    default_root,
+    outdated_message,
+)
 from servonaut.connectors.text import outside_text
+from servonaut.connectors.titles import title_problem
 from servonaut.providers.contract import CONTRACT_VERSION
 from servonaut.providers.descriptors import (
     ProviderDescriptor,
@@ -44,7 +51,8 @@ class RegistrationProblem:
         code: ``list_unreadable``, ``record_invalid``, ``family_reserved``,
             ``family_taken``, ``manifest_unreadable``, ``manifest_invalid``,
             ``manifest_too_large``, ``contract_unsupported``,
-            ``record_outdated``, ``title_taken`` or ``interpreter_missing``.
+            ``record_outdated``, ``title_taken``, ``title_refused`` or
+            ``interpreter_missing``.
         message: For the user; safe to show.
     """
 
@@ -208,11 +216,9 @@ def _usable(accounts) -> Tuple[Dict[str, tuple], list]:
             _report(record.family, record.title, "contract_unsupported",
                     f"{record.title} needs a newer version of Servonaut.")
             continue
-        if (manifest.id, manifest.family, manifest.module) != (
-            record.id, record.family, record.module,
-        ):
-            _report(record.family, record.title, "record_outdated",
-                    f"{record.title} has changed since it was added. Add it again.")
+        changed = outdated_message(record, manifest)
+        if changed:
+            _report(record.family, record.title, "record_outdated", changed)
             continue
         if not (os.path.isfile(record.python) and os.access(record.python, os.X_OK)):
             # Registered all the same: its accounts keep their cached servers.
@@ -223,6 +229,11 @@ def _usable(accounts) -> Tuple[Dict[str, tuple], list]:
             _report(record.family, record.title, "title_taken",
                     f"{record.title} has the name of another provider, so it is not "
                     "used. Its author has to give it another title.")
+            continue
+        refused = title_problem(manifest.title)
+        if refused:
+            _report(record.family, record.title, "title_refused",
+                    f"{refused} Its author has to give it another title.")
             continue
         # Every connector there is comes from a folder, which nobody reviewed.
         descriptor = ProviderDescriptor(
