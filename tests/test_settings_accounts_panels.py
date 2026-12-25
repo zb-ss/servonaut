@@ -883,6 +883,10 @@ async def test_a_refused_aws_account_shows_why_under_its_field(
         await pilot.pause()
         await _press(pilot, app.panel, "btn_aws_account_add")
         await _fill_aws_form(pilot, app.panel, label, profile, regions)
+        # Where a user is when they press Save: at the end of the form.
+        save = app.panel.query_one("#btn_aws_account_save", Button)
+        save.scroll_visible(animate=False, immediate=True)
+        await pilot.pause()
         await _press(pilot, app.panel, "btn_aws_account_save")
         await pilot.pause()
 
@@ -890,7 +894,12 @@ async def test_a_refused_aws_account_shows_why_under_its_field(
         row = app.panel.query_one(f"#{field_id}").parent
         assert error.display
         assert error.region.y == row.region.bottom + row.styles.margin.bottom
-        assert app.screen.region.contains_region(error.region)
+        window = app.panel.query_one("#aws_account_form").parent
+        while window.max_scroll_y == 0 and window.parent is not None:
+            window = window.parent
+        for shown in (row, error):
+            assert app.screen.region.contains_region(shown.region)
+            assert window.region.contains_region(shown.region)
         theme = app.get_css_variables()
         strip = error.render_line(0)
         colors = {
