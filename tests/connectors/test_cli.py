@@ -24,6 +24,7 @@ from servonaut.connectors import host as host_module
 from servonaut.connectors.launch import system_variables
 from servonaut.connectors.limits import limits_from
 from servonaut.connectors.store import ConnectorStore, default_root
+from servonaut.connectors.suite import project
 from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 from servonaut.services.cache_service import CacheService
 
@@ -179,7 +180,7 @@ def test_run_asks_the_version_with_what_a_connector_gets(cli, monkeypatch):
         seen.append(options["env"])
         return real(command, **options)
 
-    monkeypatch.setattr(connector_cli.subprocess, "run", recorded)
+    monkeypatch.setattr(project.subprocess, "run", recorded)
     assert cli.run()[0] == 0
     assert seen == [system_variables(os.environ, os.name)]
 

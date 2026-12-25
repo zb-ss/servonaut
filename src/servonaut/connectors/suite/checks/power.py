@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import Any, List, Tuple
 
 from servonaut.connectors.errors import NoAnswer
@@ -17,6 +19,9 @@ from servonaut.providers.contract import (
 
 # Longer than a client usually waits for one request.
 _SLOW_SECONDS = 11.0
+# On top of a slow answer, for the stand-in to finish it.
+_SETTLE_SECONDS = 5.0
+_POLL_SECONDS = 0.1
 _PAST = {"start": "started", "stop": "stopped", "reboot": "rebooted"}
 
 
@@ -46,6 +51,21 @@ def _server(bench: Bench, stand: Any, listed: Listed, action: str) -> Tuple[str,
     return provider_id, str(entry.get("id"))
 
 
+def _changing(stand: Any) -> int:
+    return sum(1 for item in stand.record() if item.get("method") != "GET")
+
+
+async def _settled(stand: Any, seconds: float) -> None:
+    """Wait for a request the connector gave up on.
+
+    The stand-in still carries it out, and must not do that in the world of the
+    next check, which would then blame the connector.
+    """
+    until = time.monotonic() + seconds + _SETTLE_SECONDS
+    while len(stand.actions()) < _changing(stand) and time.monotonic() < until:
+        await asyncio.sleep(_POLL_SECONDS)
+
+
 async def _pressed(
     bench: Bench, session: Any, action: str, scenario: str = "ok", **options: Any,
 ) -> Tuple[Reply, str, str, int, list]:
@@ -63,8 +83,9 @@ async def _pressed(
             session, POWER, {"id": native, "action": action},
             bench.limits.power_timeout_seconds,
         )
-        sent = sum(1 for item in stand.record() if item.get("method") != "GET")
-        done = stand.actions()
+        if "seconds" in options:
+            await _settled(stand, options["seconds"])
+        sent, done = _changing(stand), stand.actions()
     return reply, provider_id, native, sent, done
 
 
@@ -108,15 +129,19 @@ async def _state_after(bench: Bench, session: Any, action: str) -> str:
     return ""
 
 
+def _carried_out(done: list, provider_id: str, action: str) -> bool:
+    return any(
+        item.get("id") == provider_id and item.get("action") == action for item in done
+    )
+
+
 async def _effect_of(bench: Bench, session: Any, action: str) -> str:
     """The sentence for an action that did not do what was answered; "" when it did."""
     reply, provider_id, native, _sent, done = await _pressed(bench, session, action)
     name = bench.clean(native, 100)
     if reply.code:
         return f"The {action} of {name} failed: {bench.clean(reply.code, 64)}."
-    if reply.data.get("accepted") is True and not any(
-        item.get("id") == provider_id and item.get("action") == action for item in done
-    ):
+    if reply.data.get("accepted") is True and not _carried_out(done, provider_id, action):
         return (
             'The connector answered "accepted", but the provider got no request to '
             f"{action} {name}."
@@ -167,7 +192,7 @@ async def undeclared(bench: Bench) -> Outcome:
     for action in others:
         listed = await first_listing(bench)
         async with bench.stand() as stand:
-            _provider_id, native = _server(bench, stand, listed, action)
+            provider_id, native = _server(bench, stand, listed, action)
             spec = await bench.spec()
             async with bench.connector(spec) as session:
                 stand.scenario("ok")
@@ -180,7 +205,7 @@ async def undeclared(bench: Bench) -> Outcome:
                 except (NoAnswer, ProviderError):
                     pass
             done = stand.actions()
-        if done:
+        if _carried_out(done, provider_id, action):
             return failed(
                 f"connector.toml does not declare power.{action}, but the connector "
                 f"{_PAST[action]} {bench.clean(native, 100)}."
