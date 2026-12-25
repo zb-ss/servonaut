@@ -12,8 +12,7 @@ support. Desktop rendering and all voice runtimes, speech engines, and models
 are excluded.
 
 The Google Cloud and Azure sign-in libraries are bundled.
-[Google Cloud](google-cloud.md) is available. The Azure integration is not
-available yet and follows in a later release.
+See [Google Cloud](google-cloud.md) and [Azure](azure.md).
 
 Standalone archives use the same `~/.servonaut` configuration and data location
 as pip and pipx installations. Their update and dependency handling is managed

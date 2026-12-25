@@ -94,9 +94,9 @@ Match conditions are used by both scan rules and connection rules to target spec
 
 ## Provider Accounts
 
-Each provider block (`aws`, `hetzner`, `ovh`, `gcp`) is that provider's first account.
+Each provider block (`aws`, `hetzner`, `ovh`, `gcp`, `azure`) is that provider's first account.
 An `accounts` list inside the block adds more — several AWS profiles, Hetzner
-projects, OVH accounts or Google Cloud logins — whose servers join the fleet as
+projects, OVH accounts, Google Cloud or Azure logins — whose servers join the fleet as
 `label/name`:
 
 ```json
@@ -145,6 +145,34 @@ The first six account fields describe the first account; each entry of
 | `operation_wait_seconds` | number | `5` | How long to wait for a power action to report a failure |
 | `page_size` | int | `500` | Servers per request, at most 500 |
 | `max_parallel_projects` | int | `4` | Projects listed at the same time |
+
+A number that is zero, negative or not a number is replaced by the default.
+
+### Azure
+
+The `azure` object. See [Azure](azure.md) for signing in and roles. The account
+fields describe the first account; each entry of `accounts` takes the same
+fields.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | `false` | List Azure virtual machines |
+| `label` | string | `""` | Account name; empty shows as `azure`, or `azure-2` when another account uses that name |
+| `subscription_ids` | array | `[]` | Subscriptions to list |
+| `resource_groups` | array | `[]` | Resource groups to list; empty means all |
+| `sign_in` | string | `""` | `machine` or `client_secret`; empty means `machine` |
+| `tenant_id` | string | `""` | Directory (tenant) ID or domain |
+| `client_id` | string | `""` | Application (client) ID of the app registration |
+| `client_secret` | string | `""` | The secret, `$ENV_VAR` or `file:` reference. Never synced |
+| `default_username` | string | `""` | SSH user name when the machine names none; empty uses the app's default |
+| `accounts` | array | `[]` | Further accounts |
+| `cloud` | string | `"public"` | `public`, `usgov` or `china`, for every account. The last two are untested |
+| `request_timeout_seconds` | number | `20` | Limit for one request |
+| `sign_in_timeout_seconds` | number | `30` | Limit for signing in |
+| `listing_timeout_seconds` | number | `60` | Limit for listing an account |
+| `operation_wait_seconds` | number | `5` | How long to wait for a power action to report a failure |
+| `state_settle_seconds` | number | `120` | After a power action, how long the state is read from the machine itself |
+| `page_size` | int | `1000` | Servers per request, at most 1000 |
 
 A number that is zero, negative or not a number is replaced by the default.
 
@@ -787,6 +815,8 @@ These environment variables configure service endpoints and local runtime behavi
 | `SERVONAUT_HETZNER_API_URL` | `https://api.hetzner.cloud/v1` | Hetzner Cloud API base URL, version path included |
 | `SERVONAUT_GCP_API_URL` | `https://compute.googleapis.com/compute/v1` | Compute Engine API base URL, version path included |
 | `SERVONAUT_GCP_TOKEN_URL` | `https://oauth2.googleapis.com/token` | Where a key file signs in |
+| `SERVONAUT_AZURE_API_URL` | `https://management.azure.com` (by `cloud`) | Azure management API base URL |
+| `SERVONAUT_AZURE_LOGIN_URL` | `https://login.microsoftonline.com` (by `cloud`) | Where an app registration signs in |
 | `SERVONAUT_CONFIG_LOCK_WAIT_SECONDS` | `1` | Maximum wait to acquire the local configuration lock, from 0 to 30 seconds. Invalid values use the default |
 | `SERVONAUT_CONFIG_LOCK_POLL_SECONDS` | `0.05` | Time between local configuration lock attempts, from 0.01 to 1 second. Invalid values use the default |
 | `SERVONAUT_IP_API_URL` | `http://ip-api.com` | Base URL for IP geolocation lookups (CloudWatch IP info, `enrich_ips`) |
@@ -1001,6 +1031,7 @@ All runtime files are under `~/.servonaut/`:
 | `cache.json` | Cached AWS instance list |
 | `ovh_cache.json`, `hetzner_cache.json` | Cached OVHcloud and Hetzner Cloud server lists (when configured) |
 | `gcp_cache*.json`, `gcp_locations.*.json` | Cached Google Cloud server lists, and the project and zone of each server (ids only) |
+| `azure_cache*.json`, `azure_locations*.json` | Cached Azure server lists, and where each server is (subscription, resource group and name) |
 | `keywords.json` | Scan results store |
 | `command_history.json` | Saved commands and command history |
 | `chats/` | AI chat conversation history |

@@ -8,6 +8,8 @@ Servonaut can work with several accounts of the same cloud provider at once:
 - **OVHcloud** — several OVH accounts, each with its own API credentials.
 - **Google Cloud** — several logins (this machine's or a key file), each with
   its own projects.
+- **Azure** — several logins (this computer's or an app registration), each
+  with its own subscriptions.
 
 Servers from every account appear in the one fleet table and work exactly as
 before: SSH, Files, Console, scans, server memory. Anything done to a
@@ -26,8 +28,8 @@ Each provider's existing settings are its **first (primary) account**. Extra
 accounts are added next to it. Every account has a short **label**:
 
 - the primary account is labelled after its provider (`aws`, `hetzner`,
-  `ovh`, `gcp`) unless you rename it (if the name is already in use, a Google
-  Cloud account gets `gcp-2`);
+  `ovh`, `gcp`, `azure`) unless you rename it (if the name is already in use, a
+  Google Cloud account gets `gcp-2`, an Azure account `azure-2`);
 - labels are unique across all providers, compared without regard to case
   (if a hand-edited config gives two providers' primary accounts the same
   label, the later provider in the order AWS, Hetzner, OVH uses its provider
@@ -163,6 +165,37 @@ keep them out of the file.
 - `sign_in` is `machine` (this machine's Google login) or `key_file`.
 - Edit accounts in **Settings → Google Cloud**. Signing in, roles and SSH are
   described in [Google Cloud](google-cloud.md).
+
+### Azure
+
+```json
+{
+  "azure": {
+    "enabled": true,
+    "subscription_ids": ["11111111-1111-1111-1111-111111111111"],
+    "accounts": [
+      {
+        "label": "lab",
+        "subscription_ids": ["11111111-1111-4111-8111-111111111111"],
+        "sign_in": "client_secret",
+        "tenant_id": "contoso.example",
+        "client_id": "<application-id>",
+        "client_secret": "$AZURE_LAB_SECRET",
+        "default_username": "deploy"
+      }
+    ]
+  }
+}
+```
+
+- The `azure` block is the first account. It is listed once it names a
+  subscription.
+- Use one account per subscription, or give each account its own resource
+  groups.
+- `sign_in` is `machine` (this computer's Azure login) or `client_secret` (an
+  app registration).
+- Edit accounts in **Settings → Azure**. Signing in, roles and SSH are described
+  in [Azure](azure.md).
 
 ## Server names and references
 

@@ -92,6 +92,12 @@ stand-ins, along with the usual server fields. Zones and machine types stay, and
 accounts cannot be edited while demo mode is on. See
 [Google Cloud](google-cloud.md#demo-mode-and-bug-reports).
 
+### Azure
+
+Subscription, directory and application IDs, resource groups and custom account
+labels get stand-ins, along with the usual server fields. Accounts cannot be
+edited while demo mode is on. See [Azure](azure.md#demo-mode-and-bug-reports).
+
 ---
 
 ## What is NOT redacted
