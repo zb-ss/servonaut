@@ -441,7 +441,7 @@ async def test_nothing_is_left_when_the_app_is_killed(pids, tmp_path, case):
         app.kill()
         app.wait(timeout=10)
         app.stdout.close()
-    await _all_gone(started)
+    await _all_gone(_surely_ended(started))
 
 
 @_KNOWN_DAEMON_GAP
