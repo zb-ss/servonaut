@@ -90,7 +90,12 @@ def _enabled_accounts(config: "AppConfig") -> List[Tuple[str, int, ConnectorAcco
     ]
 
 
-def _spec_for(family: str, uid: str) -> LaunchSpec:
+def enabled_accounts(config: "AppConfig", family: str) -> List[ConnectorAccount]:
+    """The accounts of *family* that are switched on, in their order."""
+    return [item for name, _index, item in _enabled_accounts(config) if name == family]
+
+
+def spec_for(family: str, uid: str) -> LaunchSpec:
     """The process of one account as its settings are now.
 
     Raises:
@@ -137,7 +142,7 @@ def _backend(
     if problem:
         raise ValueError(problem)
     return ConnectorBackend(
-        title, functools.partial(_spec_for, family, uid), capabilities,
+        title, functools.partial(spec_for, family, uid), capabilities,
         limits, _Host(limits),
     )
 
@@ -194,7 +199,7 @@ def live_fingerprints(config: "AppConfig") -> Dict[Tuple[str, str], str]:
     live: Dict[Tuple[str, str], str] = {}
     for family, _index, account in _enabled_accounts(config):
         try:
-            spec = _spec_for(family, account.uid)
+            spec = spec_for(family, account.uid)
         except (StoreError, LaunchError) as exc:
             logger.debug("No process for a %s account: %s", family, exc)
             continue
@@ -210,7 +215,7 @@ def account_state(config: "AppConfig", family: str, uid: str) -> str:
             if (family, index) in connector_account_problems(config):
                 return "label_invalid"
             try:
-                _spec_for(family, uid)
+                spec_for(family, uid)
             except LaunchError as exc:
                 return exc.code
             except StoreError:

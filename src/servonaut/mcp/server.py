@@ -392,6 +392,16 @@ def _fallback_audit_args(arguments: dict) -> dict:
     return {"argument_names": sorted(str(k) for k in arguments.keys())}
 
 
+def _connector_handler(tools, name: str):
+    """What answers *name* when a connector offers it; None otherwise."""
+    from servonaut.connectors.tools import ConnectorTools
+
+    connectors = getattr(tools, "connector_tools", None)
+    if not isinstance(connectors, ConnectorTools):
+        return None
+    return connectors.handler(name)
+
+
 async def _dispatch_tool(
     tools,
     name: str,
@@ -445,11 +455,15 @@ async def _dispatch_tool(
             if audit is not None:
                 audit.log(name, _fallback_audit_args(safe_args), "", False, "install_changed")
             return [TextContent(type="text", text=INSTALL_CHANGED_MESSAGE)]
+        connector = None
         if name not in TOOL_SCHEMAS:
-            if audit is not None:
-                audit.log(name, _fallback_audit_args(safe_args), "", False, "unknown_tool")
-            return [TextContent(type="text", text=f"Unknown tool: {name}")]
-        handler = getattr(tools, name, None)
+            connector = _connector_handler(tools, name)
+            if connector is None:
+                if audit is not None:
+                    audit.log(name, _fallback_audit_args(safe_args), "", False, "unknown_tool")
+                return [TextContent(type="text", text=f"Unknown tool: {name}")]
+        # A connector's name is never looked up on ``tools``.
+        handler = connector or getattr(tools, name, None)
         if handler is None:
             if audit is not None:
                 audit.log(name, _fallback_audit_args(safe_args), "", False, "handler_unavailable")
@@ -557,7 +571,8 @@ _BASE_INSTRUCTIONS = (
     "ovh_create_instance, ovh_delete_instance, ovh_start_instance, "
     "ovh_stop_instance, ovh_reboot_instance, transfer_file, "
     "ip_ban_set (bans/unbans an IP — affects live traffic), "
-    "run_command (when the command itself mutates state). Read-only "
+    "run_command (when the command itself mutates state), and every "
+    "<family>_<tool> of a community connector. Read-only "
     "tools (list_*, check_status, get_*, *_list_*, whoami, "
     "cloudwatch_*, cloudtrail_*) do NOT require confirmation.\n"
     "\n"
@@ -634,7 +649,13 @@ def create_mcp_server():
 
     @server.list_tools()
     async def list_tools():
-        return mcp_tool_list(
+        connectors = tools.connector_tools
+        offered = [
+            Tool(name=item.name, description=item.description(), inputSchema=item.schema())
+            for item in connectors.offered()
+        ]
+        return offered + mcp_tool_list(
+            have_connector_tools=connectors.has_tools(),
             have_ovh=have_ovh,
             have_hetzner=have_hetzner,
             have_hetzner_robot=tools.has_hetzner_robot,

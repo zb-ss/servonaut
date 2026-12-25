@@ -22,6 +22,7 @@ from servonaut.config.manager import ConfigManager
 from servonaut.connectors import host as host_module
 from servonaut.connectors.limits import limits_from
 from servonaut.connectors.store import ConnectorStore, default_root
+from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 from servonaut.services.cache_service import CacheService
 
 from .session_setup import HOSTILE
@@ -132,6 +133,18 @@ def test_run_shows_the_host_of_an_address_setting(cli, given, shown):
     assert code == 0, text
     assert f"Contacts, by its own account: {shown}\n" in text
     assert "{api_url}" not in text
+
+
+def test_run_tells_the_author_about_a_tool_agents_would_not_get(cli, monkeypatch):
+    monkeypatch.setitem(TOOL_SCHEMAS, "hostile_resize", TOOL_SCHEMAS["whoami"])
+    path = cli.folder / "connector.toml"
+    text = path.read_text().replace('"power.reboot"]', '"power.reboot", "tools"]')
+    path.write_text(text + '[[tools]]\nname = "resize"\neffect = "read"\n')
+
+    code, printed = cli.run()
+
+    assert code == 1, printed
+    assert "Contract finding: The tool 'hostile_resize' of Hostile is not offered" in printed
 
 
 @pytest.mark.parametrize("case, expected", [

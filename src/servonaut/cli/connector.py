@@ -264,6 +264,10 @@ def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
         findings += _print_listing(spec.family, report.listing)
     if report.complete_unstated:
         findings.append('A page of the server list has no "complete" that is true or false.')
+    if manifest.tools:  # names an agent would not be offered
+        from servonaut.connectors.tools import name_problems
+
+        findings += [message for _code, message in name_problems(manifest)]
     _print_timings(report, limits)
     for line in report.stderr_tail:
         print(f"  it wrote: {line}")

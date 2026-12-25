@@ -2273,6 +2273,7 @@ class ConnectorsConfig:
     tool_arguments_max_bytes: int = 65_536
     tool_output_max_chars: int = 20_000
     tool_info_max_chars: int = 8000
+    max_open_tool_confirmations: int = 16
     setting_value_max_chars: int = 2048
     setting_list_max_items: int = 64
 

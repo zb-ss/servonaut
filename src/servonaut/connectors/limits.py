@@ -62,6 +62,7 @@ _BOUNDS: Dict[str, Tuple[Number, Number]] = {
     "tool_arguments_max_bytes": (1024, _MIB),
     "tool_output_max_chars": (1000, 200_000),
     "tool_info_max_chars": (500, 100_000),
+    "max_open_tool_confirmations": (1, 256),
     "setting_value_max_chars": (64, 65_536),
     "setting_list_max_items": (1, 1000),
 }
@@ -99,6 +100,7 @@ class HostLimits:
     tool_arguments_max_bytes: int
     tool_output_max_chars: int
     tool_info_max_chars: int
+    max_open_tool_confirmations: int
     setting_value_max_chars: int
     setting_list_max_items: int
 

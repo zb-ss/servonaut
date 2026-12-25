@@ -14,7 +14,7 @@ import secrets
 import time
 from collections import deque
 from pathlib import PurePosixPath
-from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Deque, Dict, List, Mapping, Optional, Tuple
 
 from servonaut.config.accounts import AWS, HETZNER, HETZNER_ROBOT, OVH, PROVIDER_TITLES, primary_label
 from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig, mutation_confirm_ttl_seconds
@@ -128,6 +128,9 @@ from servonaut.utils.remote_shell import shell_quote
 from servonaut.utils.ssh_option_policy import SSHOptionRefused
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from servonaut.connectors.tools import ConnectorTools
 
 
 # Headers agents may override on api_request. Everything else is dropped
@@ -474,6 +477,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                  shared_memory_reader=None,
                  team_merge=None) -> None:
         self._config_manager = config_manager
+        self._connector_tools: Optional["ConnectorTools"] = None  # made when asked
         # Runs the team-copy merge before a memory tool reads or changes a
         # record (a HeadlessTeamMerge). None in the app, which runs its own.
         self._team_merge = team_merge
@@ -612,6 +616,21 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         from servonaut.config.accounts import aws_enabled
 
         return aws_enabled(self._config_manager.get())
+
+    @property
+    def connector_tools(self) -> "ConnectorTools":
+        """The tools of installed connectors; one object for the session."""
+        if self._connector_tools is None:
+            from servonaut.connectors.tools import ConnectorTools
+
+            self._connector_tools = ConnectorTools(
+                self._config_manager.get, self._guard, self._audit,
+            )
+        return self._connector_tools
+
+    async def connector_tool_info(self, tool: str) -> str:
+        """What a connector says about one of its tools."""
+        return await self.connector_tools.info(tool)
 
     def refusal(self, name: str) -> Optional[str]:
         """Why tool *name* cannot run now (audited), or None.

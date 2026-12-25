@@ -21,7 +21,9 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Coroutine, Dict, List, Mapping, Optional, Set
+from typing import (
+    TYPE_CHECKING, Any, Callable, Coroutine, Dict, List, Mapping, Optional, Set,
+)
 
 from servonaut.connectors.backend import ConnectorBackend, read_first_page
 from servonaut.connectors.errors import ConnectorRefused, NoAnswer
@@ -32,6 +34,9 @@ from servonaut.connectors.restart_policy import Key, RestartPolicy
 from servonaut.connectors.store import ConnectorStore, StoreError, default_root
 from servonaut.connectors.transport import ProcessInfo
 from servonaut.providers.contract import ErrorCode, ProviderError, ServerListing
+
+if TYPE_CHECKING:  # loading the session loads the MCP client
+    from servonaut.connectors.session import ToolAnswer
 
 THREAD_NAME = "connector-host"
 # Calls that only read: a caller that is cancelled can drop them. Any other
@@ -163,6 +168,23 @@ class ConnectorHost:
         """
         return await self._on_host(lambda: self._call(spec, tool, arguments, timeout))
 
+    async def call_tool(
+        self, spec: LaunchSpec, tool: str, arguments: Dict[str, Any], timeout: float,
+    ) -> "ToolAnswer":
+        """:meth:`call` for one of the connector's own tools.
+
+        It may change things, so once sent it is carried to its end.
+        """
+        return await self._on_host(
+            lambda: self._call(spec, tool, arguments, timeout, ask="call_tool"),
+        )
+
+    async def tool_info(self, spec: LaunchSpec, tool: str, timeout: float) -> dict:
+        """What the connector says about one of its own tools."""
+        return await self._on_host(
+            lambda: self._call(spec, tool, {}, timeout, ask="tool_info"),
+        )
+
     async def probe(self, spec: LaunchSpec, *, full: bool = False) -> ProbeReport:
         """Test an account with a process of its own, which is stopped again.
 
@@ -234,12 +256,13 @@ class ConnectorHost:
 
     async def _call(
         self, spec: LaunchSpec, tool: str, arguments: Dict[str, Any], timeout: float,
-    ) -> dict:
+        *, ask: str = "call",
+    ) -> Any:
         process = await self._process_for(spec, timeout)
         session = await self._session_of(process)
         # Until the request is sent, a cancel takes the call out of the queue.
         await self._queue_for_slot(process, timeout)
-        sending = self._send(process, session, tool, arguments, timeout)
+        sending = self._send(process, getattr(session, ask), tool, arguments, timeout)
         if tool in _ABANDONABLE:
             return await sending
         return await asyncio.shield(self._spawn(sending))
@@ -333,12 +356,12 @@ class ConnectorHost:
         return ""
 
     async def _send(
-        self, process: ConnectorProcess, session: Any, tool: str,
+        self, process: ConnectorProcess, invoke: Callable[..., Coroutine], tool: str,
         arguments: Dict[str, Any], timeout: float,
-    ) -> dict:
+    ) -> Any:
         """The request itself; the slot is held until it is over."""
         try:
-            return await self._answer(process, session.call(tool, arguments, timeout))
+            return await self._answer(process, invoke(tool, arguments, timeout))
         except NoAnswer as exc:
             if exc.stop_process and not process.stopping:
                 process.fail()
@@ -347,7 +370,7 @@ class ConnectorHost:
             process.slots.release()
             self._finished(process)
 
-    async def _answer(self, process: ConnectorProcess, request: Coroutine) -> dict:
+    async def _answer(self, process: ConnectorProcess, request: Coroutine) -> Any:
         """*request*'s answer, or NoAnswer once the process is gone without one.
 
         The client does not always tell a waiting call that its session ended.

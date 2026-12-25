@@ -64,6 +64,10 @@ SETTING_KINDS: FrozenSet[str] = frozenset(
 TOOL_EFFECTS: FrozenSet[str] = frozenset(("read", "write"))
 #: A connector tool can't look like one of the calls every connector answers.
 RESERVED_TOOL_PREFIX = "servonaut_"
+#: The longest tool name an agent is offered. Some model APIs refuse a request
+#: with a name over 64 characters, and clients put their own prefix before it,
+#: so one long name would break every tool of a session.
+AGENT_TOOL_NAME_MAX = 48
 
 #: Environment names a setting can't be passed as: the app sets or copies them,
 #: or they change how the process is loaded.

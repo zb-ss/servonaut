@@ -10,7 +10,6 @@ next to it.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 import sysconfig
@@ -53,11 +52,6 @@ def install(directory: Path, child_env: Mapping[str, str]) -> Path:
         child_env: The environment of the journey's children, whose guard
             settings the connector gets too.
     """
-    if importlib.util.find_spec("mcp") is None:
-        # A failure, not a skip: a journey that did not run proves nothing.
-        raise AssertionError(
-            "The connector journeys need the MCP SDK: pip install -e '.[test,e2e]'."
-        )
     root = directory / "connector-venv"
     venv.EnvBuilder(symlinks=True, with_pip=False).create(root)
     packages = Path(sysconfig.get_path("purelib", vars={"base": str(root)}))

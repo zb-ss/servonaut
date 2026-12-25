@@ -28,6 +28,7 @@ from servonaut.providers.descriptors import (
 
 if TYPE_CHECKING:
     from servonaut.config.schema import AppConfig
+    from servonaut.connectors.manifest import Manifest
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,9 @@ class RegistrationProblem:
         code: ``list_unreadable``, ``record_invalid``, ``family_reserved``,
             ``family_taken``, ``manifest_unreadable``, ``manifest_invalid``,
             ``manifest_too_large``, ``contract_unsupported``,
-            ``record_outdated``, ``title_taken`` or ``interpreter_missing``.
+            ``record_outdated``, ``title_taken``, ``interpreter_missing``,
+            ``tool_name_taken`` or ``tool_name_too_long``. With the last two the
+            connector is used, without that one tool.
         message: For the user; safe to show.
     """
 
@@ -73,6 +76,15 @@ def sync(config: "AppConfig") -> List[RegistrationProblem]:
         except Exception as exc:  # noqa: BLE001 - connectors never stop the app
             logger.warning("The connectors could not be set up: %s", type(exc).__name__)
         return list(_problems)
+
+
+def usable() -> List[Tuple[Record, "Manifest"]]:
+    """The connectors registered at the last :func:`sync`, each with its manifest."""
+    with _lock:
+        return [
+            (record, _ours[record.family][1])
+            for record in _records if record.family in _ours
+        ]
 
 
 def reconcile(config: "AppConfig") -> None:
@@ -229,7 +241,18 @@ def _usable(accounts) -> Tuple[Dict[str, tuple], list]:
             record.family, _marked(manifest.title), manifest.capabilities,
         )
         wanted[record.family] = (descriptor, manifest)
+        _report_tool_names(record, manifest)
     return wanted, stamps
+
+
+def _report_tool_names(record: Record, manifest: "Manifest") -> None:
+    """The tools agents are not offered because of their names."""
+    if not manifest.tools:
+        return
+    from servonaut.connectors.tools import name_problems
+
+    for code, message in name_problems(manifest):
+        _report(record.family, record.title, code, message)
 
 
 def _apply(wanted: Dict[str, tuple]) -> None:
