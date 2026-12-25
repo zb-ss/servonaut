@@ -34,7 +34,10 @@ from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 _OPTIONS_VERSION = 1
 _PR_SET_CHILD_SUBREAPER = 36
-_STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+# By name: Windows, where this file never runs, has no SIGHUP to read it with.
+_STOP_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGTERM", "SIGINT", "SIGHUP") if hasattr(signal, name)
+)
 # How long to sleep while waiting for something to happen.
 _POLL_SECONDS = 0.02
 # How long processes that were sent SIGKILL are waited for.
