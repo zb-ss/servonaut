@@ -11,8 +11,10 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Callable, Collection, Dict, Iterable, List, Optional, Tuple
 
+from servonaut.i18n import tr, trc
 from servonaut.providers.descriptors import descriptor_for, registered, title_for
 from servonaut.screens._demo_resolve import row_source
+from servonaut.services.shared_servers import SHARED_STATE, is_shared_row
 
 ALL = "all"
 
@@ -22,9 +24,9 @@ STATE_STOPPED = "stopped"
 STATE_OTHER = "other"
 STATES = (STATE_RUNNING, STATE_STOPPED, STATE_OTHER)
 STATE_LABELS: Dict[str, str] = {
-    STATE_RUNNING: "Running",
-    STATE_STOPPED: "Stopped",
-    STATE_OTHER: "Other",
+    STATE_RUNNING: tr("Running"),
+    STATE_STOPPED: tr("Stopped"),
+    STATE_OTHER: tr("Other"),
 }
 
 # Built-in provider filter values, in the order the chips and the ``p`` key go
@@ -44,15 +46,43 @@ def provider_choices(
     return (*PROVIDERS, *(f for f in added if has_accounts is None or has_accounts(f)))
 
 
+def group_title(provider: str) -> str:
+    """The name of a provider group; the app's own groups are translated."""
+    if provider == "custom":
+        return trc("custom server", "Custom")
+    if provider == "shared":
+        return tr("Team")
+    if descriptor_for(provider) is None:
+        return tr("Unknown")
+    return title_for(provider)
+
+
 def row_state(row: dict) -> str:
     """The state group of a row: running, stopped, or other (pending, unknown, ...)."""
     state = str(row.get("state") or "").strip().lower()
     return state if state in (STATE_RUNNING, STATE_STOPPED) else STATE_OTHER
 
 
+def state_label(row: dict) -> str:
+    """What the State column shows: the provider's own word, or that a team shares the server."""
+    state = str(row.get("state") or "")
+    if state == SHARED_STATE and is_shared_row(row):
+        return trc("fleet row mark", "shared")
+    return state
+
+
 def row_provider(row: dict) -> str:
     """The provider group of a row (a custom server counts as custom, whatever its label)."""
     return row_source(row)
+
+
+def _team_label(row: dict) -> str:
+    """The label of a team server: its own one, unless that only says which team it is from."""
+    team = str(row.get("team_name") or "").strip()
+    label = str(row.get("provider") or "").strip()
+    if label not in ("", "Team", f"Team {team}"):
+        return label
+    return tr("Team {team}", team=team) if team else tr("Team")
 
 
 def provider_label(row: dict) -> str:
@@ -62,13 +92,15 @@ def provider_label(row: dict) -> str:
     "Team" when it has none), as does a server of an unrecognised provider
     ("Unknown" when it has none).
     """
+    if is_shared_row(row):
+        return _team_label(row)
     group = row_provider(row)
     if group in ("aws", "ovh", "hetzner", "hetzner-robot"):
         return PROVIDER_LABELS[group]
     descriptor = descriptor_for(group)
     if descriptor is not None and not descriptor.legacy:
         return descriptor.title
-    return str(row.get("provider") or "").strip() or title_for(group)
+    return str(row.get("provider") or "").strip() or group_title(group)
 
 
 @dataclass(frozen=True)
@@ -108,7 +140,7 @@ class FleetFilter:
         if self.state != ALL:
             parts.append(STATE_LABELS.get(self.state, self.state))
         if self.provider != ALL:
-            parts.append(title_for(self.provider))
+            parts.append(group_title(self.provider))
         return parts
 
 
@@ -171,11 +203,16 @@ def summary(
     """
     filters = active.describe()
     if query:
-        filters = [*filters, "search"]
-    parts = [
-        f"Showing {shown} of {total}",
-        "filters: " + (", ".join(filters) if filters else "none"),
-    ]
+        filters = [*filters, trc("active filter", "search")]
+    if filters:
+        named = trc("between items of a list", ", ").join(filters)
+        listed = tr("filters: {filters}", filters=named)
+    else:
+        listed = tr("filters: none")
+    parts = [tr("Showing {shown} of {total}", shown=shown, total=total), listed]
     if hint:
-        parts += ["f cycle state filter", "p cycle provider"]
+        parts += [
+            tr("{key} cycle state filter", key="f"),
+            tr("{key} cycle provider", key="p"),
+        ]
     return " · ".join(parts)

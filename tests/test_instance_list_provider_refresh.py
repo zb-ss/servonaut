@@ -217,7 +217,7 @@ def _finish_background_refresh(screen, app, aws_rows):
 @pytest.mark.parametrize(
     "aws_rows, expected",
     [
-        ([AWS_ROW], "Refreshed: 1 instances (up to date)"),
+        ([AWS_ROW], "Refreshed: 1 instance (up to date)"),
         ([AWS_ROW, {"id": "i-2", "name": "app-2"}], "Refreshed: 2 instances (1 more)"),
     ],
 )
@@ -242,7 +242,7 @@ def test_refresh_toast_reports_a_removed_aws_instance():
     screen._instances = [AWS_ROW, {"id": "i-2", "name": "app-2"}, CUSTOM_ROW]
 
     message = _finish_background_refresh(screen, app, [dict(AWS_ROW)])
-    assert message == "Refreshed: 1 instances (1 fewer)"
+    assert message == "Refreshed: 1 instance (1 fewer)"
 
 
 def _finish_provider_refresh(screen, app, name, rows):
@@ -280,7 +280,7 @@ def test_one_provider_refresh_gives_one_toast():
         for state in (WorkerState.PENDING, WorkerState.RUNNING, WorkerState.SUCCESS):
             screen.on_worker_state_changed(SimpleNamespace(worker=worker, state=state))
 
-    assert [c.args[0] for c in app.notify.call_args_list] == ["Hetzner refreshed: 1 instances"]
+    assert [c.args[0] for c in app.notify.call_args_list] == ["Hetzner refreshed: 1 instance"]
 
 
 def test_failed_hetzner_refresh_is_reported_as_cached_rows():
@@ -334,7 +334,7 @@ def test_successful_hetzner_refresh_reports_the_count():
 
     calls = _finish_provider_refresh(screen, app, "hetzner_refresh", [dict(HETZNER_ROW)])
 
-    assert [c.args[0] for c in calls] == ["Hetzner refreshed: 1 instances"]
+    assert [c.args[0] for c in calls] == ["Hetzner refreshed: 1 instance"]
 
 
 @pytest.mark.parametrize(

@@ -45,7 +45,8 @@ from servonaut.utils.ssh_utils import run_ssh
 from servonaut.services.live_stats_service import LiveStatsError
 from servonaut.utils.live_stats_panel import format_live_stats
 from servonaut.utils.ssh_names import SSHRefusal
-from servonaut.utils.markup import literal, scrub
+from servonaut.utils.markup import literal, message_content, scrub
+from servonaut.i18n import tr, trc
 from servonaut.utils.memory_panel import render_memory_panel
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets._layout_refit import LayoutRefitMixin
@@ -57,6 +58,7 @@ from servonaut.widgets.dialogs import (
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.screens._busy_work import BusyJob, BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._fleet_filter import provider_label
 from servonaut.screens._vault_bind import resolve_bw_ssh_key_path
 from servonaut.services.vault.auto_bind import MATCHED_BY_KEY_FILE, MATCHED_BY_KEY_PAIR, match_ssh_key
 from servonaut.config.schema import (
@@ -105,38 +107,50 @@ _WIDE_FOOTER_KEYS = ("l", "8")
 # The cards stack into one column when the content column is narrower than this.
 _STACK_CARDS_BELOW = 96
 
-_LIVE_ALREADY_UPDATING = "Monitoring is already updating"
+# Why connecting once left this machine without the server's host key, when ssh gave no reason.
+_HOST_KEY_NOT_RECORDED: dict[str, str] = {
+    "unreachable": tr(
+        "Could not record this server's host key: Could not connect to the server. Connect to it once with SSH "
+        "and check its fingerprint, or paste verified host keys below."
+    ),
+    "nothing recorded": tr(
+        "Could not record this server's host key: the connection worked, but no host key was recorded for it. "
+        "Connect to it once with SSH and check its fingerprint, or paste verified host keys below."
+    ),
+}
+
+_LIVE_ALREADY_UPDATING = tr("Monitoring is already updating")
 
 # Seconds a failed one-off sample stays on the live card before it clears.
 _SAMPLE_ERROR_SECONDS = 6.0
 
 _ACTION_HELP: dict[str, str] = {
-    "btn_files": "Browse this computer and the server side by side, and copy files between them.",
-    "btn_console": "Run commands and follow logs on this server.",
-    "btn_ssh": "Open a full SSH session in a new terminal window.",
-    "btn_memory": "Build / view the AI-queryable fact cache, notes and agent findings for this server.",
-    "btn_findings": "Open this server's findings inbox: proactive monitoring findings and their triage.",
-    "btn_logs": "Follow a log file in Console (tail -f).",
-    "btn_scan": "View keyword scan results collected from this server.",
-    "btn_db_creds": "Scan this server for DB credentials and store them in your secret vault.",
-    "btn_ai_analysis": "Analyze log text with AI (OpenAI, Anthropic, or Ollama).",
-    "btn_ban_ip": "Ban or unban an offending IP address via WAF, security group, or NACL.",
-    "btn_manage_ssh_ref": "Choose, edit, or remove the Bitwarden SSH key for this server.",
-    "btn_use_vault_key": "Bind a verified native-vault SSH key to this server.",
-    "btn_local_key": "Set or inspect the local SSH key file mapped to this server.",
-    "btn_edit_server_details": "Edit this custom server's host, port, username, SSH key, or options.",
-    "btn_verify_ssh": "Run a local SSH probe and report the result.",
-    "btn_ovh_reinstall": "Reinstall this OVH server with a new OS image.",
-    "btn_ovh_resize": "Change the VPS model or Cloud flavor.",
-    "btn_ovh_snapshots": "Create, restore, or delete snapshots.",
-    "btn_hetzner_snapshot_create": "Create a billed snapshot of this server's disk.",
-    "btn_ovh_firewall": "Manage VPS firewall rules.",
-    "btn_back": "Return to the instance list.",
-    "btn_live": "Start or stop live CPU, memory and disk polling over SSH.",
-    "btn_live_refresh": "Take one CPU, memory, disk and uptime sample over SSH, without starting the poll.",
-    "btn_copy_id": "Copy this server's instance ID to the clipboard.",
-    "btn_copy_summary": "Copy the identity and connection details shown here.",
-    "btn_share_team": "Share this server with one of your teams.",
+    "btn_files": tr("Browse this computer and the server side by side, and copy files between them."),
+    "btn_console": tr("Run commands and follow logs on this server."),
+    "btn_ssh": tr("Open a full SSH session in a new terminal window."),
+    "btn_memory": tr("Build / view the AI-queryable fact cache, notes and agent findings for this server."),
+    "btn_findings": tr("Open this server's findings inbox: proactive monitoring findings and their triage."),
+    "btn_logs": tr("Follow a log file in Console ({command}).", command="tail -f"),
+    "btn_scan": tr("View keyword scan results collected from this server."),
+    "btn_db_creds": tr("Scan this server for DB credentials and store them in your secret vault."),
+    "btn_ai_analysis": tr("Analyze log text with AI (OpenAI, Anthropic, or Ollama)."),
+    "btn_ban_ip": tr("Ban or unban an offending IP address via WAF, security group, or NACL."),
+    "btn_manage_ssh_ref": tr("Choose, edit, or remove the Bitwarden SSH key for this server."),
+    "btn_use_vault_key": tr("Bind a verified native-vault SSH key to this server."),
+    "btn_local_key": tr("Set or inspect the local SSH key file mapped to this server."),
+    "btn_edit_server_details": tr("Edit this custom server's host, port, username, SSH key, or options."),
+    "btn_verify_ssh": tr("Run a local SSH probe and report the result."),
+    "btn_ovh_reinstall": tr("Reinstall this OVH server with a new OS image."),
+    "btn_ovh_resize": tr("Change the VPS model or Cloud flavor."),
+    "btn_ovh_snapshots": tr("Create, restore, or delete snapshots."),
+    "btn_hetzner_snapshot_create": tr("Create a billed snapshot of this server's disk."),
+    "btn_ovh_firewall": tr("Manage VPS firewall rules."),
+    "btn_back": tr("Return to the instance list."),
+    "btn_live": tr("Start or stop live CPU, memory and disk polling over SSH."),
+    "btn_live_refresh": tr("Take one CPU, memory, disk and uptime sample over SSH, without starting the poll."),
+    "btn_copy_id": tr("Copy this server's instance ID to the clipboard."),
+    "btn_copy_summary": tr("Copy the identity and connection details shown here."),
+    "btn_share_team": tr("Share this server with one of your teams."),
 }
 
 logger = logging.getLogger(__name__)
@@ -148,13 +162,25 @@ def _tip(button_id: str) -> str:
 
 #: Display names of the credential sources a binding can name.
 _CREDENTIAL_SOURCE_LABELS: dict[str, str] = {
-    "servonaut_vault": "Servonaut Vault",
-    "bitwarden": "Bitwarden",
+    "servonaut_vault": "Servonaut Vault",  # not-ui: product name
+    "bitwarden": "Bitwarden",  # not-ui: product name
+}
+
+# The notices of a copy: confirmed, or only sent to the terminal.
+_COPY_NOTICES: dict[str, tuple[str, str]] = {
+    "instance_id": (
+        tr("Copied the instance ID to the clipboard."),
+        tr("Sent the instance ID to the terminal clipboard (via terminal)."),
+    ),
+    "summary": (
+        tr("Copied the server summary to the clipboard."),
+        tr("Sent the server summary to the terminal clipboard (via terminal)."),
+    ),
 }
 
 #: Binding source of a native Servonaut Vault key.
 _VAULT_SOURCE = "servonaut_vault"
-_TEAM_VAULT_UNCHECKED = "the team's vault could not be checked"
+_TEAM_VAULT_UNCHECKED = "the team's vault could not be checked"  # not-ui: marks the case, worded where shown
 
 
 def credential_source_label(source: object) -> Optional[str]:
@@ -185,7 +211,8 @@ def _can_bind_team(row: Mapping[str, Any]) -> bool:
 
 def _team_key_label(row: Mapping[str, Any]) -> str:
     """The unescaped scope label; callers scrub and escape it for display."""
-    return f"Team key for {row.get('team_name') or row.get('team_slug') or 'team'}"
+    team = row.get("team_name") or row.get("team_slug") or trc("unnamed team", "team")
+    return tr("Team key for {team}", team=team)
 
 
 def _card_actions(*buttons: ActionButton) -> ActionRow:
@@ -207,7 +234,7 @@ class VaultBindingScopeModal(ModalScreen[Optional[str]]):
     DEFAULT_CSS = """
     VaultBindingScopeModal #vault_scope_choices { height: auto; max-height: 12; }
     """
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=False)]
 
     def __init__(self, teams: list[dict[str, Any]]) -> None:
         super().__init__()
@@ -223,19 +250,22 @@ class VaultBindingScopeModal(ModalScreen[Optional[str]]):
             binding = row.get("credential_binding")
             has_vault_binding = isinstance(binding, Mapping) and binding.get("source") == _VAULT_SOURCE
             if not allowed:
-                reason = "Only a team owner or admin can set the team's key."
+                reason = tr("Only a team owner or admin can set the team's key.")
             elif has_vault_binding:
-                reason = f"Replaces the key everyone in {name} uses now."
+                reason = tr("Replaces the key everyone in {team} uses now.", team=name)
             else:
-                reason = "Team members connect to this server with this key."
+                reason = tr("Team members connect to this server with this key.")
+            title = tr("Everyone in team {team}", team=name)
             option = Option(
-                Text(f"Everyone in team {name}\n{reason}"),
+                Text(f"{title}\n{reason}"),
                 disabled=not allowed,
             )
             options.append(option)
             if allowed:
                 self._scopes[option] = row["team_slug"]
-        personal = Option(Text("Just me\nOnly you use this key; the team is not affected."))
+        title = tr("Just me")
+        reason = tr("Only you use this key; the team is not affected.")
+        personal = Option(Text(f"{title}\n{reason}"))
         options.append(personal)
         self._scopes[personal] = ""
         return options
@@ -243,9 +273,9 @@ class VaultBindingScopeModal(ModalScreen[Optional[str]]):
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Who is this key for?[/bold]"),
+            heading=Static(tr("[bold]Who is this key for?[/bold]")),
             body=OptionList(*self._options(), id="vault_scope_choices"),
-            actions=DialogActions(Button("Cancel", id="vault_scope_cancel")),
+            actions=DialogActions(Button(tr("Cancel"), id="vault_scope_cancel")),
             id="vault_scope_modal",
         )
 
@@ -281,8 +311,8 @@ class OwnKeyUpdateModal(ButtonKeysMixin, ModalScreen[bool]):
 
     DEFAULT_CLASSES = "dialog-screen"
     BINDINGS = [
-        Binding("escape", "keep", "Keep mine", show=False),
-        Binding("u", "press_button('own_key_update')", "Update mine", show=False),
+        Binding("escape", "keep", tr("Keep mine"), show=False),
+        Binding("u", "press_button('own_key_update')", tr("Update mine"), show=False),
     ]
 
     def __init__(self, body: str) -> None:
@@ -292,12 +322,12 @@ class OwnKeyUpdateModal(ButtonKeysMixin, ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Also update your own key for this server?[/bold]"),
+            heading=Static(tr("[bold]Also update your own key for this server?[/bold]")),
             # Logins and names come from servers and other users: inert text.
             body=DialogBody(Static(Text(self._body), id="own_key_body")),
             actions=DialogActions(
-                Button("Keep mine", id="own_key_keep"),
-                Button(action_label("Update mine", "u"), id="own_key_update", variant="primary"),
+                Button(tr("Keep mine"), id="own_key_keep"),
+                Button(action_label(tr("Update mine"), "u"), id="own_key_update", variant="primary"),
                 id="own_key_buttons",
             ),
             id="own_key_modal",
@@ -324,8 +354,8 @@ class ConfirmSshVerifyModal(ButtonKeysMixin, ModalScreen[bool]):
     DEFAULT_CLASSES = "dialog-screen"
 
     BINDINGS = [
-        Binding("escape", "action_cancel", "Cancel", show=False),
-        Binding("y", "press_button('btn_ssh_verify_confirm')", "Confirm", show=False),
+        Binding("escape", "action_cancel", tr("Cancel"), show=False),
+        Binding("y", "press_button('btn_ssh_verify_confirm')", tr("Confirm"), show=False),
     ]
 
     def __init__(self, host: str, has_ref: bool, *, vault: bool = False) -> None:
@@ -346,38 +376,38 @@ class ConfirmSshVerifyModal(ButtonKeysMixin, ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         """Compose the confirm modal."""
         safe_host = escape(self._host)
+        will = tr("This will:")
+        connect = tr("run {command} to test connectivity", command="ssh -o BatchMode=yes")
         if self._vault:
-            body_text = (
-                f"About to check SSH to [bold]{safe_host}[/bold] with this "
-                "server's Servonaut Vault key.\n\n"
-                "This will:\n"
-                "  (1) load the key into a private, short-lived SSH agent\n"
-                "  (2) run ssh -o BatchMode=yes to test connectivity"
+            intro = tr(
+                "About to check SSH to [bold]{host}[/bold] with this "
+                "server's Servonaut Vault key.",
+                host=safe_host,
             )
-            confirm_label = "Verify"
+            load = tr("load the key into a private, short-lived SSH agent")
+            body_text = f"{intro}\n\n{will}\n  (1) {load}\n  (2) {connect}"
+            confirm_label = tr("Verify")
         elif self._has_ref:
-            body_text = (
-                f"About to run a local SSH probe against [bold]{safe_host}[/bold].\n\n"
-                "This will:\n"
-                "  (1) resolve the Bitwarden item ref\n"
-                "  (2) run ssh -o BatchMode=yes to test connectivity\n"
-                "  (3) report the result to the server audit log"
-            )
-            confirm_label = "Verify"
+            intro = tr("About to run a local SSH probe against [bold]{host}[/bold].", host=safe_host)
+            resolve = tr("resolve the Bitwarden item ref")
+            report = tr("report the result to the server audit log")
+            body_text = f"{intro}\n\n{will}\n  (1) {resolve}\n  (2) {connect}\n  (3) {report}"
+            confirm_label = tr("Verify")
         else:
-            body_text = (
-                f"No SSH ref is stored for [bold]{safe_host}[/bold].\n\n"
+            intro = tr("No SSH ref is stored for [bold]{host}[/bold].", host=safe_host)
+            question = tr(
                 "Would you like to add one so Servonaut can verify "
                 "SSH connectivity via Bitwarden?"
             )
-            confirm_label = "Add SSH Ref"
+            body_text = f"{intro}\n\n{question}"
+            confirm_label = tr("Add SSH Ref")
 
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Verify SSH[/bold]", id="ssh_verify_modal_title"),
+            heading=Static(tr("[bold]Verify SSH[/bold]"), id="ssh_verify_modal_title"),
             body=DialogBody(Static(body_text, id="ssh_verify_modal_body")),
             actions=DialogActions(
-                Button("Cancel", variant="default", id="btn_ssh_verify_cancel"),
+                Button(tr("Cancel"), variant="default", id="btn_ssh_verify_cancel"),
                 Button(action_label(confirm_label, "y"), variant="primary", id="btn_ssh_verify_confirm"),
                 classes="ssh_verify_actions_row",
             ),
@@ -427,11 +457,11 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
     AUTO_FOCUS = ""
     # The dialog is full of search and login fields: ctrl+ keys only.
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=False),
-        Binding("ctrl+n", "press_button('vault_bind_create_vault')", "Create vault", show=False),
-        Binding("ctrl+o", "press_button('vault_bind_import_key')", "Import SSH key", show=False),
-        Binding("ctrl+t", "press_button('vault_bind_fetch_host_key')", "Fetch host key", show=False),
-        Binding("ctrl+s", "press_button('vault_bind_confirm')", "Bind", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=False),
+        Binding("ctrl+n", "press_button('vault_bind_create_vault')", tr("Create vault"), show=False),
+        Binding("ctrl+o", "press_button('vault_bind_import_key')", tr("Import SSH key"), show=False),
+        Binding("ctrl+t", "press_button('vault_bind_fetch_host_key')", tr("Fetch host key"), show=False),
+        Binding("ctrl+s", "press_button('vault_bind_confirm')", tr("Bind"), show=False),
     ]
 
     def __init__(
@@ -487,48 +517,48 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         self._login = login
         rows: list[Any] = [
             Static(escape(self.scrub_for_display(self._scope_text())), id="vault_bind_scope"),
-            Label("Vault"),
-            Input(placeholder="Search vaults…", id="vault_bind_vault_search"),
-            Select([], prompt="Loading vaults…", id="vault_bind_vault", disabled=True),
+            Label(tr("Vault")),
+            Input(placeholder=tr("Search vaults…"), id="vault_bind_vault_search"),
+            Select([], prompt=tr("Loading vaults…"), id="vault_bind_vault", disabled=True),
             Horizontal(
-                Button(action_label("Create vault…", "ctrl+n"), id="vault_bind_create_vault"),
+                Button(action_label(tr("Create vault…"), "ctrl+n"), id="vault_bind_create_vault"),
                 id="vault_bind_vault_actions",
                 classes="-hidden",
             ),
-            Label("SSH key"),
-            Input(placeholder="Search keys by name or fingerprint…", id="vault_bind_item_search"),
-            Select([], prompt="Choose a vault first", id="vault_bind_item", disabled=True),
+            Label(tr("SSH key")),
+            Input(placeholder=tr("Search keys by name or fingerprint…"), id="vault_bind_item_search"),
+            Select([], prompt=tr("Choose a vault first"), id="vault_bind_item", disabled=True),
             Horizontal(
-                Button(action_label("Import SSH key…", "ctrl+o"), id="vault_bind_import_key", disabled=True),
+                Button(action_label(tr("Import SSH key…"), "ctrl+o"), id="vault_bind_import_key", disabled=True),
                 id="vault_bind_key_actions",
                 classes="-hidden",
             ),
             Static("", id="vault_bind_match"),
-            Label("Login user"),
-            Input(value=self._login_for_display(), placeholder="Login user", id="vault_bind_login"),
+            Label(tr("Login user")),
+            Input(value=self._login_for_display(), placeholder=tr("Login user"), id="vault_bind_login"),
         ]
         if not self._shows_host_keys:
-            rows.append(Input(placeholder="Verified OpenSSH host keys, comma separated (optional)", id="vault_bind_host_keys"))
+            rows.append(Input(placeholder=tr("Verified OpenSSH host keys, comma separated (optional)"), id="vault_bind_host_keys"))
         else:
             rows.extend((
-                Static("Checking the host keys this machine trusts…", id="vault_bind_trusted"),
-                Button(action_label("Fetch host key", "ctrl+t"), id="vault_bind_fetch_host_key", classes="-hidden"),
+                Static(tr("Checking the host keys this machine trusts…"), id="vault_bind_trusted"),
+                Button(action_label(tr("Fetch host key"), "ctrl+t"), id="vault_bind_fetch_host_key", classes="-hidden"),
             ))
             if not self._team:
-                rows.append(Checkbox("I checked these fingerprints: pin them", value=False, id="vault_bind_use_trusted",
+                rows.append(Checkbox(tr("I checked these fingerprints: pin them"), value=False, id="vault_bind_use_trusted",
                                      disabled=True, classes="-hidden"))
             rows.append(
-                Input(placeholder="Or paste verified OpenSSH host keys, comma separated", id="vault_bind_host_keys"),
+                Input(placeholder=tr("Or paste verified OpenSSH host keys, comma separated"), id="vault_bind_host_keys"),
             )
         rows.append(Static("", id="vault_bind_message"))
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Use vault key[/bold]"),
+            heading=Static(tr("[bold]Use vault key[/bold]")),
             body=DialogBody(*rows),
             status=BusyIndicator(id="vault_bind_busy"),
             actions=DialogActions(
-                Button(action_label("Cancel", "esc"), id="vault_bind_cancel"),
-                Button(action_label("Bind", "ctrl+s"), variant="primary", id="vault_bind_confirm"),
+                Button(action_label(tr("Cancel"), "esc"), id="vault_bind_cancel"),
+                Button(action_label(tr("Bind"), "ctrl+s"), variant="primary", id="vault_bind_confirm"),
                 id="vault_bind_footer",
             ),
             size="large",
@@ -580,8 +610,8 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
 
     def _scope_text(self) -> str:
         if self._team:
-            return f"Shared server in team {self._team_label()}: everyone in the team uses this key."
-        return "Your server: the key is used only by you."
+            return tr("Shared server in team {team}: everyone in the team uses this key.", team=self._team_label())
+        return tr("Your server: the key is used only by you.")
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -630,19 +660,26 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
                 self._login_edited = True
             return
         pickers = {
-            "vault_bind_vault_search": ("#vault_bind_vault", self._vault_choices, "vault_id", "vaults"),
-            "vault_bind_item_search": ("#vault_bind_item", self._key_choices, "item_id", "keys"),
+            "vault_bind_vault_search": ("#vault_bind_vault", self._vault_choices, "vault_id"),
+            "vault_bind_item_search": ("#vault_bind_item", self._key_choices, "item_id"),
         }
         picker = pickers.get(event.input.id or "")
         if picker is None:
             return
-        selector, choices, key, noun = picker
+        selector, choices, key = picker
         if not choices:
             return  # nothing loaded yet: the picker keeps saying what it waits for
         shown = self._show_options(selector, choices, key)
         select = self.query_one(selector, Select)
         query = event.value.strip()
-        select.prompt = f"No {noun} match “{query}”" if query and not shown else f"Choose {'a vault' if noun == 'vaults' else 'an SSH key'}"
+        if query and not shown:
+            select.prompt = (
+                tr("No vaults match “{query}”", query=query)
+                if key == "vault_id"
+                else tr("No keys match “{query}”", query=query)
+            )
+        else:
+            select.prompt = tr("Choose a vault") if key == "vault_id" else tr("Choose an SSH key")
         if query and len(shown) == 1 and select.value != shown[0][key]:
             select.value = shown[0][key]
 
@@ -668,17 +705,19 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             return False
 
     def _no_trusted_keys_text(self, failure: str | None) -> str:
+        if failure in _HOST_KEY_NOT_RECORDED:
+            return _HOST_KEY_NOT_RECORDED[failure]
         if failure:
             # ssh's own last line may lack the full stop the next sentence needs.
             reason = failure.strip().rstrip(".")
-            return (f"Could not record this server's host key: {reason}. Connect to it once with SSH "
-                    "and check its fingerprint, or paste verified host keys below.")
+            return tr("Could not record this server's host key: {reason}. Connect to it once with SSH "
+                      "and check its fingerprint, or paste verified host keys below.", reason=reason)
         if self._can_fetch_host_key:
-            return ("This machine has no host key for this server yet. Fetch host key connects to it "
-                    "once, as SSH does, and records it; then check its fingerprint here. Or paste "
-                    "verified host keys below.")
-        return ("This machine has no host key for this server yet: connect to it once with SSH, then "
-                "open this dialog again to check and pin its fingerprint, or paste verified host keys below.")
+            return tr("This machine has no host key for this server yet. Fetch host key connects to it "
+                      "once, as SSH does, and records it; then check its fingerprint here. Or paste "
+                      "verified host keys below.")
+        return tr("This machine has no host key for this server yet: connect to it once with SSH, then "
+                  "open this dialog again to check and pin its fingerprint, or paste verified host keys below.")
 
     async def _fetch_host_key(self) -> None:
         """Connect to the server once so its host key is recorded, then show it."""
@@ -690,15 +729,13 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         login = None if self._own is not None else self._login_value() or None
         self._say("")
         try:
-            with self._busy.running("Connecting once to record the server's host key…",
+            with self._busy.running(tr("Connecting once to record the server's host key…"),
                                     hold=(*_BIND_BUTTON, "#vault_bind_fetch_host_key")):
                 failure = await visit(target, login=login)
         except Exception:
             logger.debug("Recording the host key for the vault binding failed", exc_info=True)
-            failure = "Could not connect to the server."
-        await self._load_trusted_host_keys(
-            failure=failure or "the connection worked, but no host key was recorded for it.",
-        )
+            failure = "unreachable"  # not-ui: a key of _HOST_KEY_NOT_RECORDED
+        await self._load_trusted_host_keys(failure=failure or "nothing recorded")  # not-ui: as above
         if self._trusted_keys:
             try:
                 self.query_one("#vault_bind_use_trusted" if not self._team else "#vault_bind_confirm").focus()
@@ -708,13 +745,13 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
     def _missing_host_keys_text(self) -> str:
         """What pins a server of your own, given what this machine trusts for it."""
         if self._trusted_keys:
-            return ("A server of your own needs its host keys pinned: tick \"I checked these fingerprints\" "
-                    "or paste verified host keys.")
+            return tr("A server of your own needs its host keys pinned: tick \"I checked these fingerprints\" "
+                      "or paste verified host keys.")
         if self._can_fetch_host_key:
-            return ("A server of your own needs its host keys pinned: use Fetch host key and check its "
-                    "fingerprint, or paste verified host keys.")
-        return ("A server of your own needs its host keys pinned: connect to it once with SSH first, "
-                "or paste verified host keys.")
+            return tr("A server of your own needs its host keys pinned: use Fetch host key and check its "
+                      "fingerprint, or paste verified host keys.")
+        return tr("A server of your own needs its host keys pinned: connect to it once with SSH first, "
+                  "or paste verified host keys.")
 
     def _show_trusted(self, text: str) -> None:
         self._trusted_text = text
@@ -739,7 +776,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         select = self.query_one("#vault_bind_vault", Select)
         self._creatable_vaults = []
         try:
-            with self._busy.running("Loading your vaults…", hold=_BIND_BUTTON):
+            with self._busy.running(tr("Loading your vaults…"), hold=_BIND_BUTTON):
                 choices = await self._service.vault_choices(team=self._team)
                 if self._can_create_vaults():
                     try:
@@ -764,25 +801,31 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             from servonaut.services.vault.errors import vault_failure_reason
 
             select.set_options([])
-            select.prompt = "Vaults could not be loaded"
-            self._say(f"Could not load your vaults ({vault_failure_reason(exc)}).")
+            select.prompt = tr("Vaults could not be loaded")
+            self._say(tr("Could not load your vaults ({reason}).", reason=vault_failure_reason(exc)))
             return
         vault_actions = self.query_one("#vault_bind_vault_actions", Horizontal)
         create_btn = self.query_one("#vault_bind_create_vault", Button)
         vault_actions.set_class(not self._creatable_vaults, "-hidden")
         create_btn.variant = "primary" if (not choices and self._creatable_vaults) else "default"
         if not choices:
-            select.prompt = "No vault available"
+            select.prompt = tr("No vault available")
             self.query_one("#vault_bind_key_actions", Horizontal).add_class("-hidden")
             if self._team:
+                team = self._team_label()
                 msg = (
-                    f"Team {self._team_label()} has no vault you can read yet: "
-                    + ("use Create vault below." if self._creatable_vaults else "an owner or admin must create it first.")
+                    tr("Team {team} has no vault you can read yet: use Create vault below.", team=team)
+                    if self._creatable_vaults
+                    else tr(
+                        "Team {team} has no vault you can read yet: an owner or admin must create it first.",
+                        team=team,
+                    )
                 )
             else:
                 msg = (
-                    "No vault holds keys your own servers can use yet: "
-                    + ("use Create vault below." if self._creatable_vaults else "create your personal vault first.")
+                    tr("No vault holds keys your own servers can use yet: use Create vault below.")
+                    if self._creatable_vaults
+                    else tr("No vault holds keys your own servers can use yet: create your personal vault first.")
                 )
             self._say(msg)
             if self._creatable_vaults:
@@ -790,7 +833,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             return
         self._vault_choices = choices
         self._show_options("#vault_bind_vault", choices, "vault_id")
-        select.prompt = "Choose a vault"
+        select.prompt = tr("Choose a vault")
         select.disabled = False
         personal = [choice for choice in choices if choice.get("kind") == "personal"]
         chosen_id: str | None = None
@@ -819,7 +862,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         self._show_match("")
         select = self.query_one("#vault_bind_item", Select)
         select.set_options([])
-        select.prompt = "Loading SSH keys…"
+        select.prompt = tr("Loading SSH keys…")
         select.disabled = True
         can_import = self._can_import_keys()
         key_actions = self.query_one("#vault_bind_key_actions", Horizontal)
@@ -829,7 +872,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         try:
             # Each key's name is decrypted locally, so a full vault takes a moment.
             with self._busy.running(
-                "Loading this vault's SSH keys… this can take a few seconds",
+                tr("Loading this vault's SSH keys… this can take a few seconds"),
                 hold=(*_BIND_BUTTON, "#vault_bind_import_key"),
             ):
                 choices = await self._service.ssh_key_choices(vault_id=vault_id)
@@ -838,19 +881,23 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
                 return
             from servonaut.services.vault.errors import vault_failure_reason
 
-            select.prompt = "SSH keys could not be loaded"
+            select.prompt = tr("SSH keys could not be loaded")
             self._keys_for = None
             # Clear the vault so choosing it again (even the only one) retries.
             self.query_one("#vault_bind_vault", Select).clear()
-            self._say(f"Could not load the SSH keys ({vault_failure_reason(exc)}). Choose the vault again to retry.")
+            self._say(tr(
+                "Could not load the SSH keys ({reason}). Choose the vault again to retry.",
+                reason=vault_failure_reason(exc),
+            ))
             return
         if seq != self._keys_load_seq:
             return
         if not choices:
-            select.prompt = "No SSH key in this vault"
+            select.prompt = tr("No SSH key in this vault")
             self._say(
-                "This vault has no SSH key yet: "
-                + ("use Import SSH key below." if can_import else "import an SSH key first.")
+                tr("This vault has no SSH key yet: use Import SSH key below.")
+                if can_import
+                else tr("This vault has no SSH key yet: import an SSH key first.")
             )
             if can_import:
                 import_btn.disabled = False
@@ -860,7 +907,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         self._say("")
         self._key_choices = choices
         shown = self._show_options("#vault_bind_item", choices, "item_id")
-        select.prompt = "Choose an SSH key"
+        select.prompt = tr("Choose an SSH key")
         select.disabled = False
         if can_import:
             import_btn.disabled = False
@@ -872,21 +919,26 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         else:
             match = match_ssh_key(self._instance, choices)
             if match is not None and match.ambiguous:
-                self._show_match(f"Several different keys are named “{match.name}”: choose the right one.")
+                self._show_match(tr("Several different keys are named “{name}”: choose the right one.", name=match.name))
             elif match is not None and any(choice["item_id"] == match.item_id for choice in shown):
                 self._matched_item = match.item_id
                 select.value = match.item_id
-                named_like = {
-                    MATCHED_BY_KEY_PAIR: "the server's key pair", MATCHED_BY_KEY_FILE: "the server's key file",
-                }.get(match.matched_by, "the server")
-                self._show_match(f"Chose “{match.name}”: it is named like {named_like}.")
+                chosen = {
+                    MATCHED_BY_KEY_PAIR: lambda name: tr(
+                        "Chose “{name}”: it is named like the server's key pair.", name=name
+                    ),
+                    MATCHED_BY_KEY_FILE: lambda name: tr(
+                        "Chose “{name}”: it is named like the server's key file.", name=name
+                    ),
+                }.get(match.matched_by, lambda name: tr("Chose “{name}”: it is named like the server.", name=name))
+                self._show_match(chosen(match.name))
             elif len(choices) == 1:
                 select.value = choices[0]["item_id"]
         self._focus_loaded(select)
 
     async def _create_vault_inline(self) -> None:
         if not self._creatable_vaults or not self._can_create_vaults():
-            self._say("No creatable vault is available for this scope.")
+            self._say(tr("No creatable vault is available for this scope."))
             return
         from servonaut.screens.vault import VaultCreateModal
         from servonaut.services.vault.errors import vault_failure_reason
@@ -895,10 +947,10 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         if not isinstance(choice, Mapping):
             return
         try:
-            with self._busy.running("Creating the vault…", hold=(*_BIND_BUTTON, "#vault_bind_create_vault")):
+            with self._busy.running(tr("Creating the vault…"), hold=(*_BIND_BUTTON, "#vault_bind_create_vault")):
                 created = await self._service.create_vault(team=choice.get("team"), name=None, grant_policy="auto")
         except Exception as exc:
-            self._say(f"Could not create the vault ({vault_failure_reason(exc)}).")
+            self._say(tr("Could not create the vault ({reason}).", reason=vault_failure_reason(exc)))
             return
         self._keys_for = None
         self._say("")
@@ -911,7 +963,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         vault_id = self.query_one("#vault_bind_vault", Select).value
         offered_vaults = {choice["vault_id"] for choice in self._vault_choices}
         if not isinstance(vault_id, str) or vault_id not in offered_vaults:
-            self._say("Choose a vault first.")
+            self._say(tr("Choose a vault first."))
             return
         chosen = next((choice for choice in self._vault_choices if choice.get("vault_id") == vault_id), {})
         vault_name = chosen.get("label") or ""
@@ -954,7 +1006,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         host = str(host or "")
         port = port if isinstance(port, int) and not isinstance(port, bool) else None
         try:
-            with self._busy.running("Reading the host keys this machine trusts…", hold=_BIND_BUTTON):
+            with self._busy.running(tr("Reading the host keys this machine trusts…"), hold=_BIND_BUTTON):
                 keys = await asyncio.to_thread(trusted_host_keys, self._instance, host, port) if host else []
                 if not keys and host and self._own is not None:
                     keys = await asyncio.to_thread(trusted_host_keys, self._own, host, port)
@@ -981,8 +1033,8 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             return
         fetch.add_class("-hidden")
         self._trusted_keys = list(keys)
-        heading = (f"Host keys this machine trusts for {host}, pinned for the team unless you paste others:"
-                   if self._team else f"Host keys this machine trusts for {host}:")
+        heading = (tr("Host keys this machine trusts for {host}, pinned for the team unless you paste others:", host=host)
+                   if self._team else tr("Host keys this machine trusts for {host}:", host=host))
         self._show_trusted(heading + "\n" + "\n".join(
             f"  {crypto.ssh_public_fingerprint(key)}" for key in keys
         ))
@@ -1075,15 +1127,15 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             not isinstance(vault_id, str) or not isinstance(item_id, str)
             or vault_id not in offered_vaults or vault_id != self._keys_for or item_id not in offered_keys
         ):
-            self._say("Choose a vault and an SSH key first.")
+            self._say(tr("Choose a vault and an SSH key first."))
             return
         login = self._login_value()
         if not self._team and not login:
-            self._say("A server of your own needs the login user the key is for.")
+            self._say(tr("A server of your own needs the login user the key is for."))
             return
         port = self._instance.get("port", 22)
         if not self._team and (isinstance(port, bool) or not isinstance(port, int)):
-            self._say("This server's SSH port is not a number: fix it in Custom Servers first.")
+            self._say(tr("This server's SSH port is not a number: fix it in Custom Servers first."))
             return
         typed = [key.strip() for key in self.query_one("#vault_bind_host_keys", Input).value.split(",") if key.strip()]
         if self._team:
@@ -1112,8 +1164,8 @@ class TeamTargetModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, Any]]]):
     AUTO_FOCUS = "#team_target_select"
     # A Select has focus, so the key is a ctrl+ one.
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=False),
-        Binding("ctrl+s", "press_button('team_target_confirm')", "Continue", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=False),
+        Binding("ctrl+s", "press_button('team_target_confirm')", tr("Continue"), show=False),
     ]
     DEFAULT_CSS = """
     TeamTargetModal #team_target_modal {
@@ -1151,22 +1203,23 @@ class TeamTargetModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, Any]]]):
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Share server with a team[/bold]", id="team_target_title"),
+            heading=Static(tr("[bold]Share server with a team[/bold]"), id="team_target_title"),
             body=DialogBody(
                 Static(
-                    "Choose the team where you are an owner or admin.",
+                    tr("Choose the team where you are an owner or admin."),
                     id="team_target_text",
                 )
             ),
             status=Select(
                 options,
+                prompt=tr("Select"),
                 value=0 if options else Select.BLANK,
                 allow_blank=not bool(options),
                 id="team_target_select",
             ),
             actions=DialogActions(
-                Button("Cancel", id="team_target_cancel"),
-                Button(action_label("Continue", "ctrl+s"), variant="primary", id="team_target_confirm"),
+                Button(tr("Cancel"), id="team_target_cancel"),
+                Button(action_label(tr("Continue"), "ctrl+s"), variant="primary", id="team_target_confirm"),
             ),
             id="team_target_modal",
         )
@@ -1230,46 +1283,46 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
     # them on a wide terminal (see ``_sync_footer_keys``). Every other key works
     # but stays out of the footer.
     BINDINGS = [
-        Binding("s", "action_3", "SSH", show=True),
-        Binding("c", "action_2", "Console", show=True),
-        Binding("b", "action_1", "Files", show=True),
-        Binding("t", "action_4", "Files", show=False),
-        Binding("1", "action_1", "Files", show=False),
-        Binding("2", "action_2", "Console", show=False),
-        Binding("3", "action_3", "SSH", show=False),
-        Binding("4", "action_4", "Files", show=False),
-        Binding("5", "action_5", "Keyword scan", show=False),
-        Binding("6", "action_6", "Logs", show=False),
-        Binding("7", "action_7", "AI analysis", show=False),
-        Binding("8", "action_8", "Ban IP", show=False),
-        Binding("a", "action_7", "AI analysis", show=False),
-        Binding("k", "manage_ssh_ref", "Bitwarden key", show=False),
-        Binding("e", "edit_custom_server", "Edit server", show=False),
-        Binding("S", "share_with_team", "Share with team", show=False),
-        Binding("m", "open_memory", "Memory", show=False),
-        Binding("d", "scan_db_creds", "Scan DB", show=False),
-        Binding("f", "open_findings", "Findings", show=False),
-        Binding("l", "action_6", "Logs", show=False),
-        Binding("w", "toggle_live", "Monitoring", show=False),
-        Binding("W", "toggle_live", "Monitoring", show=False),
-        Binding("R", "refresh_live", "Refresh stats", show=False),
-        Binding("r", "manage_ssh_ref", "Bitwarden key", show=False),
-        Binding("v", "verify_ssh", "Verify SSH", show=False),
-        Binding("u", "use_vault_key", "Vault key", show=False),
-        Binding("question_mark", "app.show_help", "All keys", show=True),
-        Binding("9", "back", "Back", show=False),
-        Binding("escape", "back", "Back", show=False),
+        Binding("s", "action_3", "SSH", show=True),  # not-ui: product name
+        Binding("c", "action_2", tr("Console"), show=True),
+        Binding("b", "action_1", tr("Files"), show=True),
+        Binding("t", "action_4", tr("Files"), show=False),
+        Binding("1", "action_1", tr("Files"), show=False),
+        Binding("2", "action_2", tr("Console"), show=False),
+        Binding("3", "action_3", "SSH", show=False),  # not-ui: product name
+        Binding("4", "action_4", tr("Files"), show=False),
+        Binding("5", "action_5", tr("Keyword scan"), show=False),
+        Binding("6", "action_6", tr("Logs"), show=False),
+        Binding("7", "action_7", tr("AI analysis"), show=False),
+        Binding("8", "action_8", tr("Ban IP"), show=False),
+        Binding("a", "action_7", tr("AI analysis"), show=False),
+        Binding("k", "manage_ssh_ref", tr("Bitwarden key"), show=False),
+        Binding("e", "edit_custom_server", tr("Edit server"), show=False),
+        Binding("S", "share_with_team", tr("Share with team"), show=False),
+        Binding("m", "open_memory", tr("Memory"), show=False),
+        Binding("d", "scan_db_creds", tr("Scan DB"), show=False),
+        Binding("f", "open_findings", tr("Findings"), show=False),
+        Binding("l", "action_6", tr("Logs"), show=False),
+        Binding("w", "toggle_live", tr("Monitoring"), show=False),
+        Binding("W", "toggle_live", tr("Monitoring"), show=False),
+        Binding("R", "refresh_live", tr("Refresh stats"), show=False),
+        Binding("r", "manage_ssh_ref", tr("Bitwarden key"), show=False),
+        Binding("v", "verify_ssh", tr("Verify SSH"), show=False),
+        Binding("u", "use_vault_key", tr("Vault key"), show=False),
+        Binding("question_mark", "app.show_help", tr("All keys"), show=True),
+        Binding("9", "back", tr("Back"), show=False),
+        Binding("escape", "back", tr("Back"), show=False),
         # Provider cards: the key does nothing on a server whose card is not shown.
-        Binding("z", "press_button('btn_ovh_resize')", "Resize", show=False),
-        Binding("n", "press_button('btn_ovh_snapshots')", "Snapshots", show=False),
-        Binding("F", "press_button('btn_ovh_firewall')", "Firewall", show=False),
-        Binding("I", "press_button('btn_ovh_reinstall')", "Reinstall OS", show=False),
-        Binding("g", "press_button('btn_power_start')", "Start", show=False),
-        Binding("x", "press_button('btn_power_stop')", "Stop", show=False),
-        Binding("X", "press_button('btn_power_reboot')", "Reboot", show=False),
-        Binding("L", "press_button('btn_local_key')", "Local key", show=False),
-        Binding("i", "press_button('btn_copy_id')", "Copy ID", show=False),
-        Binding("y", "press_button('btn_copy_summary')", "Copy summary", show=False),
+        Binding("z", "press_button('btn_ovh_resize')", tr("Resize"), show=False),
+        Binding("n", "press_button('btn_ovh_snapshots')", tr("Snapshots"), show=False),
+        Binding("F", "press_button('btn_ovh_firewall')", tr("Firewall"), show=False),
+        Binding("I", "press_button('btn_ovh_reinstall')", tr("Reinstall OS"), show=False),
+        Binding("g", "press_button('btn_power_start')", tr("Start"), show=False),
+        Binding("x", "press_button('btn_power_stop')", tr("Stop"), show=False),
+        Binding("X", "press_button('btn_power_reboot')", tr("Reboot"), show=False),
+        Binding("L", "press_button('btn_local_key')", tr("Local key"), show=False),
+        Binding("i", "press_button('btn_copy_id')", tr("Copy ID"), show=False),
+        Binding("y", "press_button('btn_copy_summary')", tr("Copy summary"), show=False),
     ]
 
     DEFAULT_CSS = """
@@ -1356,9 +1409,9 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 if existing is None:
                     await row.mount(
                         ActionButton(
-                            "Share with team",
+                            tr("Share with team"),
                             "S",
-                            short="Share",
+                            short=tr("Share"),
                             id="btn_share_team",
                             tooltip=_tip("btn_share_team"),
                         )
@@ -1393,12 +1446,12 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         if self._instance.get('is_ovh'):
             self.query_one("#sa-overview").mount(
                 Vertical(
-                    Static("[bold]OVH[/bold]", classes="sa-card-title"),
+                    Static("[bold]OVH[/bold]", classes="sa-card-title"),  # not-ui: product name
                     _card_actions(
-                        ActionButton("Resize / upgrade", "z", short="Resize", id="btn_ovh_resize", tooltip=_tip("btn_ovh_resize")),
-                        ActionButton("Snapshots", "n", id="btn_ovh_snapshots", tooltip=_tip("btn_ovh_snapshots")),
-                        ActionButton("Firewall", "F", id="btn_ovh_firewall", tooltip=_tip("btn_ovh_firewall")),
-                        ActionButton("Reinstall OS", "I", id="btn_ovh_reinstall", role="error", tooltip=_tip("btn_ovh_reinstall")),
+                        ActionButton(tr("Resize / upgrade"), "z", short=tr("Resize"), id="btn_ovh_resize", tooltip=_tip("btn_ovh_resize")),
+                        ActionButton(tr("Snapshots"), "n", id="btn_ovh_snapshots", tooltip=_tip("btn_ovh_snapshots")),
+                        ActionButton(tr("Firewall"), "F", id="btn_ovh_firewall", tooltip=_tip("btn_ovh_firewall")),
+                        ActionButton(tr("Reinstall OS"), "I", id="btn_ovh_reinstall", role="error", tooltip=_tip("btn_ovh_reinstall")),
                     ),
                     id="sa-provider",
                     classes="sa-section",
@@ -1413,7 +1466,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                     _card_actions(
                         *self._power_buttons(power),
                         *([ActionButton(
-                            "Create snapshot", id="btn_hetzner_snapshot_create",
+                            tr("Create snapshot"), id="btn_hetzner_snapshot_create",
                             tooltip=_tip("btn_hetzner_snapshot_create"),
                         )] if self._instance.get("is_hetzner") is True else []),
                     ),
@@ -1447,8 +1500,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             controls.set_context(self._workspace_context())
 
     def _workspace_context(self) -> str:
-        name = display_name(self._instance) or self._instance.get("id") or "server"
-        return f"Server actions · {log_safe(self.app, name)}"
+        name = display_name(self._instance) or self._instance.get("id") or trc("unnamed server", "server")
+        return tr("Server actions · {server}", server=log_safe(self.app, name))
 
     def on_key(self, event) -> None:
         """Handle arrow key navigation between buttons.
@@ -1493,11 +1546,11 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 )
                 # Toolbar: the primary actions, always one row
                 yield ActionRow(
-                    ActionButton("← Fleet", "esc", short="← Fleet", id="btn_back", tooltip=_tip("btn_back")),
+                    ActionButton(tr("← Fleet"), "esc", short=tr("← Fleet"), id="btn_back", tooltip=_tip("btn_back")),
                     Static("", classes="sa-toolbar-spacer"),
-                    ActionButton("Files", "b", id="btn_files", tooltip=_tip("btn_files")),
-                    ActionButton("Console", "c", id="btn_console", tooltip=_tip("btn_console")),
-                    ActionButton("SSH connect", "s", id="btn_ssh", role="primary", tooltip=_tip("btn_ssh")),
+                    ActionButton(tr("Files"), "b", id="btn_files", tooltip=_tip("btn_files")),
+                    ActionButton(tr("Console"), "c", id="btn_console", tooltip=_tip("btn_console")),
+                    ActionButton(tr("SSH connect"), "s", id="btn_ssh", role="primary", tooltip=_tip("btn_ssh")),
                     id="action_buttons",
                     prefer_one_line=True,
                 )
@@ -1508,16 +1561,16 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                             Vertical(
                                 Static(identity, id="server_identity"),
                                 _card_actions(
-                                    ActionButton("Copy instance ID", "i", short="Copy ID", id="btn_copy_id", tooltip=_tip("btn_copy_id")),
-                                    ActionButton("Copy summary", "y", short="Summary", id="btn_copy_summary", tooltip=_tip("btn_copy_summary")),
+                                    ActionButton(tr("Copy instance ID"), "i", short=tr("Copy ID"), id="btn_copy_id", tooltip=_tip("btn_copy_id")),
+                                    ActionButton(tr("Copy summary"), "y", short=tr("Summary"), id="btn_copy_summary", tooltip=_tip("btn_copy_summary")),
                                 ),
                                 *(
                                     (
                                         _card_actions(
                                             ActionButton(
-                                                "Edit server…",
+                                                tr("Edit server…"),
                                                 "e",
-                                                short="Edit",
+                                                short=tr("Edit"),
                                                 id="btn_edit_server_details",
                                                 tooltip=_tip("btn_edit_server_details"),
                                             ),
@@ -1533,12 +1586,12 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                             Vertical(
                                 Static(connection, id="server_info"),
                                 _card_actions(
-                                    ActionButton("Use vault key", "u", short="Vault key", id="btn_use_vault_key", tooltip=_tip("btn_use_vault_key")),
-                                    ActionButton("Bitwarden key", "r", short="BW key", id="btn_manage_ssh_ref", tooltip=_tip("btn_manage_ssh_ref")),
+                                    ActionButton(tr("Use vault key"), "u", short=tr("Vault key"), id="btn_use_vault_key", tooltip=_tip("btn_use_vault_key")),
+                                    ActionButton(tr("Bitwarden key"), "r", short=tr("BW key"), id="btn_manage_ssh_ref", tooltip=_tip("btn_manage_ssh_ref")),
                                 ),
                                 _card_actions(
-                                    ActionButton("Local key…", "L", short="Local", id="btn_local_key", tooltip=_tip("btn_local_key")),
-                                    ActionButton("Verify SSH", "v", short="Verify", id="btn_verify_ssh", tooltip=_tip("btn_verify_ssh")),
+                                    ActionButton(tr("Local key…"), "L", short=trc("short button label", "Local"), id="btn_local_key", tooltip=_tip("btn_local_key")),
+                                    ActionButton(tr("Verify SSH"), "v", short=tr("Verify"), id="btn_verify_ssh", tooltip=_tip("btn_verify_ssh")),
                                 ),
                                 id="card_network",
                                 classes="sa-section",
@@ -1549,25 +1602,25 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                             _card(
                                 "card_live",
                                 Static(self._live_stats_idle_text(), id="live_stats"),
-                                ActionButton("Start monitoring", "w", id="btn_live", tooltip=_tip("btn_live")),
-                                ActionButton("Refresh", id="btn_live_refresh", tooltip=_tip("btn_live_refresh")),
+                                ActionButton(tr("Start monitoring"), "w", id="btn_live", tooltip=_tip("btn_live")),
+                                ActionButton(tr("Refresh"), id="btn_live_refresh", tooltip=_tip("btn_live_refresh")),
                             ),
                             _card(
                                 "card_memory",
-                                Static("[bold]Memory[/bold]\n\n[dim]Loading cached facts…[/dim]", id="memory_panel"),
-                                ActionButton("Open memory", "m", short="Memory", id="btn_memory", tooltip=_tip("btn_memory")),
-                                ActionButton("Findings", "f", id="btn_findings", tooltip=_tip("btn_findings")),
+                                Static(tr("[bold]Memory[/bold]\n\n[dim]Loading cached facts…[/dim]"), id="memory_panel"),
+                                ActionButton(tr("Open memory"), "m", short=tr("Memory"), id="btn_memory", tooltip=_tip("btn_memory")),
+                                ActionButton(tr("Findings"), "f", id="btn_findings", tooltip=_tip("btn_findings")),
                             ),
                             id="sa-monitoring",
                         ),
                         Vertical(
-                            Static("[bold]Diagnostics & security[/bold]", classes="sa-card-title"),
+                            Static(tr("[bold]Diagnostics & security[/bold]"), classes="sa-card-title"),
                             _card_actions(
-                                ActionButton("Follow log", "l", short="Logs", id="btn_logs", tooltip=_tip("btn_logs")),
-                                ActionButton("AI log analysis", "7", short="AI analysis", id="btn_ai_analysis", tooltip=_tip("btn_ai_analysis")),
-                                ActionButton("Keyword scan", "5", short="Scan", id="btn_scan", tooltip=_tip("btn_scan")),
-                                ActionButton("Scan DB", "d", id="btn_db_creds", tooltip=_tip("btn_db_creds")),
-                                ActionButton("Ban IP…", "8", id="btn_ban_ip", role="error", tooltip=_tip("btn_ban_ip")),
+                                ActionButton(tr("Follow log"), "l", short=tr("Logs"), id="btn_logs", tooltip=_tip("btn_logs")),
+                                ActionButton(tr("AI log analysis"), "7", short=tr("AI analysis"), id="btn_ai_analysis", tooltip=_tip("btn_ai_analysis")),
+                                ActionButton(tr("Keyword scan"), "5", short=tr("Scan"), id="btn_scan", tooltip=_tip("btn_scan")),
+                                ActionButton(tr("Scan DB"), "d", id="btn_db_creds", tooltip=_tip("btn_db_creds")),
+                                ActionButton(tr("Ban IP…"), "8", id="btn_ban_ip", role="error", tooltip=_tip("btn_ban_ip")),
                             ),
                             id="sa-diagnostics",
                             classes="sa-section",
@@ -1602,12 +1655,12 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             shown = literal(value) if isinstance(value, str) else value
             return Content.assemble(Content.styled(f"{label}:", "dim"), " ", shown)
 
-        name = display_name(self._instance) or "Unnamed"
-        public_ip = field("public_ip", "N/A")
+        name = display_name(self._instance) or tr("Unnamed")
+        public_ip = field("public_ip", tr("N/A"))
         identity: list[Content] = []
         network: list[Content] = []
         state: Content = self._colorize_state(self._instance.get("state", "unknown"))
-        provider = field("provider", "AWS" if is_aws_row(self._instance) else "Unknown")
+        provider = field("provider", "AWS" if is_aws_row(self._instance) else tr("Unknown"))
         contract = is_contract_row(self._instance)
         hostname = ""
         if contract:
@@ -1616,63 +1669,64 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         facts: list[str] = []
         if self._instance.get("is_shared") is True:
             team = field("team_name", "")
-            provider = field("provider", f"Team {team}".rstrip())
-            state = Content.styled("N/A (shared by the team)", "dim")
+            provider = provider_label(self._instance)
+            state = Content.styled(tr("N/A (shared by the team)"), "dim")
             # The provider label ("Team <name>") usually names the team already.
             facts = [team] if team and team not in provider else []
-            identity.append(line("Team", field("team_name", "-")))
+            identity.append(line(tr("Team"), field("team_name", "-")))
             network.extend([
-                line("Host", public_ip),
-                line("Port", field("port", "22")),
-                line("Team login", field("login_user", "-")),
+                line(tr("Host"), public_ip),
+                line(tr("Port"), field("port", "22")),
+                line(tr("Team login"), field("login_user", "-")),
             ])
         elif self._instance.get("is_ovh"):
             provider = "OVH"
-            kind = field("provider_type", "unknown").upper()
+            provider_type = self._instance.get("provider_type")
+            kind = str(provider_type).upper() if provider_type else tr("UNKNOWN")
             facts = [f"{kind} {field('type', '-')}", field("region", "-")]
             identity.extend([
-                line("ID", field("id", "unknown")),
-                line("Type", f"{kind} — {field('type', '-')}"),
-                line("Region", field("region", "-")),
-                line("OS", field("os", "-")),
-                line("RAM", f"{field('ram_gb', '-')} GB"),
+                line(tr("ID"), field("id", tr("unknown"))),
+                line(tr("Type"), f"{kind} — {field('type', '-')}"),
+                line(tr("Region"), field("region", "-")),
+                line(tr("OS"), field("os", "-")),
+                line(tr("RAM"), tr("{size} GB", size=field("ram_gb", "-"))),
             ])
-            network.append(line("Public IP", public_ip))
+            network.append(line(tr("Public IP"), public_ip))
             reverse_dns = self._display_reverse_dns()
             if reverse_dns:
-                network.append(line("Reverse DNS", reverse_dns))
-            network.append(line("Private IP", field("private_ip", "N/A")))
+                network.append(line(tr("Reverse DNS"), reverse_dns))
+            network.append(line(tr("Private IP"), field("private_ip", tr("N/A"))))
         elif self._instance.get("is_custom"):
-            provider = field("provider", "custom")
-            state = Content.styled("N/A (custom server)", "dim")
+            provider = field("provider", trc("server kind", "custom"))
+            state = Content.styled(tr("N/A (custom server)"), "dim")
             facts = [field("group", "-")]
             identity.extend([
-                line("ID", field("id", "unknown")),
-                line("Provider", provider),
-                line("Group", field("group", "-")),
+                line(tr("ID"), field("id", tr("unknown"))),
+                line(tr("Provider"), provider),
+                line(tr("Group"), field("group", "-")),
             ])
             network.extend([
-                line("Host", public_ip),
-                line("Port", field("port", "22")),
-                line("Username", field("username", "root")),
+                line(tr("Host"), public_ip),
+                line(tr("Port"), field("port", "22")),
+                line(tr("Username"), field("username", "root")),
             ])
         else:
-            facts = [field("type", "-"), field("region", "unknown")]
+            facts = [field("type", "-"), field("region", tr("unknown"))]
             project = project_of(self._instance)
             identity.extend([
-                line("Instance ID", field("id", "unknown")),
-                *([line("Project", project)] if project else []),
-                line("Type", field("type", "-")),
-                line("Region", field("region", "unknown")),
+                line(tr("Instance ID"), field("id", tr("unknown"))),
+                *([line(tr("Project"), project)] if project else []),
+                line(tr("Type"), field("type", "-")),
+                line(tr("Region"), field("region", tr("unknown"))),
             ])
             network.extend([
-                line("Public IP", public_ip),
-                line("Private IP", field("private_ip", "N/A")),
+                line(tr("Public IP"), public_ip),
+                line(tr("Private IP"), field("private_ip", tr("N/A"))),
             ])
             if hostname:
-                network.append(line("Hostname", hostname))
+                network.append(line(tr("Hostname"), hostname))
 
-        path = Content.styled("Direct connection", "dim")
+        path = Content.styled(tr("Direct connection"), "dim")
         path_is_bastion = False
         target = public_ip
         if not any(self._instance.get(key) for key in ("is_shared", "is_custom", "is_ovh")):
@@ -1681,9 +1735,9 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 bastion = str(profile.bastion_host)
                 if self.app.demo_mode and self.app.redaction_service:
                     bastion = self.app.redaction_service.redact_host(bastion)
-                path = Content.assemble(Content.styled("via", "dim"), " ", literal(bastion))
+                path = message_content(tr("[dim]via[/dim] {bastion}", bastion="${bastion}"), bastion=bastion)
                 path_is_bastion = True
-                target = field("private_ip", "N/A")
+                target = field("private_ip", tr("N/A"))
         if hostname:
             # A server without an address is reached by its host name.
             target = self.app.connection_service.get_target_host(
@@ -1694,12 +1748,12 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             )
         if short:
             network = [
-                Content.assemble(line("Target", target), Content.styled(" · ", "dim"), path),
+                Content.assemble(line(tr("Target"), target), Content.styled(" · ", "dim"), path),
                 self._credential_source_line(),
             ]
         else:
             network.extend([
-                Content(""), path, line("Target", target),
+                Content(""), path, line(tr("Target"), target),
                 self._credential_source_line(),
             ])
         if short:
@@ -1714,12 +1768,12 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             route, self._shared_with_suffix(),
         )]
         if self._instance.get("account_qualified"):
-            heading.append(line("Account", field("account", "-")))
+            heading.append(line(tr("Account"), field("account", "-")))
         gap = "\n" if short else "\n\n"
         return (
             Content("\n").join(heading),
-            Content.assemble(Content.styled("Identity", "bold"), gap, Content("\n").join(identity)),
-            Content.assemble(Content.styled("Network · SSH", "bold"), gap, Content("\n").join(network)),
+            Content.assemble(Content.styled(tr("Identity"), "bold"), gap, Content("\n").join(identity)),
+            Content.assemble(Content.styled(tr("Network · SSH"), "bold"), gap, Content("\n").join(network)),
         )
 
     def _shared_with_suffix(self) -> Content:
@@ -1735,8 +1789,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         ]
         if not teams:
             return Content("")
-        label = scrub_for_display(self.app, ", ".join(teams))
-        return Content.assemble(Content.styled(" · ", "dim"), literal(f"shared with {label}"))
+        label = scrub_for_display(self.app, trc("between items of a list", ", ").join(teams))
+        return Content.assemble(Content.styled(" · ", "dim"), literal(tr("shared with {teams}", teams=label)))
 
     def _sharing_teams(self) -> list[dict[str, Any]]:
         """The real shared row for each team also sharing this own server."""
@@ -1754,19 +1808,19 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
     def _credential_source_line(self) -> Content:
         """Describe the configured SSH credential without exposing its reference."""
-        label = credential_source_label(self._binding_source()) or "Automatic resolution"
+        label = credential_source_label(self._binding_source()) or tr("Automatic resolution")
         if self._binding_source() == _VAULT_SOURCE:
             scope = (
                 _team_key_label(self._instance)
-                if self._instance.get("is_shared") is True else "Your key"
+                if self._instance.get("is_shared") is True else tr("Your key")
             )
             label += f" · {scrub_for_display(self.app, scope)}"
         for row in self._sharing_teams():
             binding = row.get("credential_binding")
             if isinstance(binding, Mapping) and binding.get("source") == _VAULT_SOURCE:
                 scope = scrub_for_display(self.app, _team_key_label(row))
-                label += f"; {scope} (Servonaut Vault)"
-        return Content.assemble(Content.styled("SSH credential:", "dim"), " ", literal(label))
+                label = tr("{credential}; {scope} (Servonaut Vault)", credential=label, scope=scope)
+        return Content.assemble(Content.styled(tr("SSH credential:"), "dim"), " ", literal(label))
 
     def _binding_source(self) -> Optional[str]:
         """The credential source this screen bound or looked up, else the row's (team servers)."""
@@ -1907,14 +1961,18 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
-            panel.update("[bold]Memory[/bold]\n\n[dim]Server memory is unavailable.[/dim]")
+            panel.update(tr("[bold]Memory[/bold]\n\n[dim]Server memory is unavailable.[/dim]"))
             return
 
         instance_id = str(self._instance.get("id") or "")
         instance_name = self._instance.get("name") or ""
         try:
             if memory_service.is_memory_disabled(instance_id, instance_name):
-                panel.update("[bold]Memory[/bold]\n\n[dim]Memory is disabled for this server.[/dim]\n[dim]Press m to review its settings.[/dim]")
+                panel.update(tr(
+                    "[bold]Memory[/bold]\n\n[dim]Memory is disabled for this server.[/dim]\n"
+                    "[dim]Press {key} to review its settings.[/dim]",
+                    key="m",
+                ))
                 return
         except Exception:  # noqa: BLE001
             pass
@@ -1923,10 +1981,14 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             modules = memory_service.get_all_modules(instance_id, self._provider_for_memory())
         except Exception as exc:  # noqa: BLE001
             logger.debug("get_all_modules failed for %s: %s", instance_id, exc)
-            panel.update("[bold]Memory[/bold]\n\n[$text-warning]Could not load cached facts.[/$text-warning]\n[dim]Press m to open memory and try again.[/dim]")
+            panel.update(tr(
+                "[bold]Memory[/bold]\n\n[$text-warning]Could not load cached facts.[/$text-warning]\n"
+                "[dim]Press {key} to open memory and try again.[/dim]",
+                key="m",
+            ))
             return
 
-        text = render_memory_panel(modules, title="Memory")
+        text = render_memory_panel(modules, title=tr("Memory"))
         # Demo mode: the snapshot can embed paths / hostnames / versions from
         # the probed server — scrub before rendering, same posture as the
         # Memory screen and Console.
@@ -2033,7 +2095,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             button = self.query_one("#btn_live", ActionButton)
         except NoMatches:
             return
-        button.set_text("Stop monitoring" if self._live_on else "Start monitoring")
+        button.set_text(tr("Stop monitoring") if self._live_on else tr("Start monitoring"))
         self._sync_refresh_button()
 
     def sync_workspace_controls(self) -> None:
@@ -2093,34 +2155,35 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         from servonaut.utils.platform_utils import copy_to_clipboard
 
         if copy_to_clipboard(text):
-            self.app.notify(f"Copied {what} to the clipboard.", markup=False)
+            self.app.notify(_COPY_NOTICES[what][0], markup=False)
             return
         # Only the terminal's clipboard sequence ran: nothing confirms it arrived.
         self.app.copy_to_clipboard(text)
-        self.app.notify(f"Sent {what} to the terminal clipboard (via terminal).", markup=False)
+        self.app.notify(_COPY_NOTICES[what][1], markup=False)
 
     def action_copy_instance_id(self) -> None:
         """Copy the instance ID as displayed (so demo mode stays redacted)."""
         for line in self._displayed_identity_lines():
             label, _, value = line.partition(":")
-            if label.strip() in ("Instance ID", "ID") and value.strip():
-                self._copy_to_clipboard(value.strip(), "the instance ID")
+            if label.strip() in (tr("Instance ID"), tr("ID")) and value.strip():
+                self._copy_to_clipboard(value.strip(), "instance_id")
                 return
-        self.app.notify("This server has no instance ID to copy.", severity="warning", markup=False)
+        self.app.notify(tr("This server has no instance ID to copy."), severity="warning", markup=False)
 
     def action_copy_summary(self) -> None:
         """Copy the identity and connection details shown on the cards."""
-        self._copy_to_clipboard(self._server_info_text.plain, "the server summary")
+        self._copy_to_clipboard(self._server_info_text.plain, "summary")
 
     def _live_stats_idle_text(self) -> str:
         """Text shown in the live-stats pane while polling is off."""
+        title = tr("Live via SSH")
+        off = trc("setting state", "Off")
         if self._short_cards:
-            return "[bold]Live via SSH[/bold]  [dim]Off[/dim]\n[dim]CPU, memory, disk, uptime[/dim]"
-        return (
-            "[bold]Live via SSH[/bold]  [dim]Off[/dim]\n\n"
-            "[dim]CPU, memory, load, disk and uptime appear here.\n"
-            "Press [b]w[/b] to start monitoring over SSH.[/dim]"
-        )
+            facts = tr("CPU, memory, disk, uptime")
+            return f"[bold]{title}[/bold]  [dim]{off}[/dim]\n[dim]{facts}[/dim]"
+        about = tr("CPU, memory, load, disk and uptime appear here.")
+        start = tr("Press [b]{key}[/b] to start monitoring over SSH.", key="w")
+        return f"[bold]{title}[/bold]  [dim]{off}[/dim]\n\n[dim]{about}\n{start}[/dim]"
 
     def action_toggle_live(self) -> None:
         """Toggle the live resource-stats poller on/off."""
@@ -2130,7 +2193,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
         if getattr(self.app, "live_stats_service", None) is None:
             self.app.notify(
-                "SSH monitoring is unavailable.",
+                tr("SSH monitoring is unavailable."),
                 severity="warning",
                 markup=False,
             )
@@ -2141,7 +2204,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         self._live_on = True
         self._sync_live_button()
         try:
-            self.query_one("#live_stats", Static).update("[bold]Live via SSH[/bold]\n\n[$text-accent]Connecting…[/$text-accent]\n[dim]Press w to cancel.[/dim]")
+            self.query_one("#live_stats", Static).update(tr(
+                "[bold]Live via SSH[/bold]\n\n[$text-accent]Connecting…[/$text-accent]\n[dim]Press {key} to cancel.[/dim]",
+                key="w",
+            ))
         except Exception:  # noqa: BLE001
             pass
         self.run_worker(
@@ -2155,7 +2221,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         if self._live_on or self._sampling:
             return
         if getattr(self.app, "live_stats_service", None) is None:
-            self.app.notify("SSH monitoring is unavailable.", severity="warning", markup=False)
+            self.app.notify(tr("SSH monitoring is unavailable."), severity="warning", markup=False)
             return
         if not self._validate_instance_connection():
             return
@@ -2163,7 +2229,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         self._sampling = True
         self._sync_refresh_button()
         self._set_live_text(Content.assemble(
-            Content.styled("Live via SSH", "bold"), "\n\n", Content.styled("Sampling…", "$text-accent"),
+            Content.styled(tr("Live via SSH"), "bold"), "\n\n", Content.styled(tr("Sampling…"), "$text-accent"),
         ))
         self.run_worker(self._sample_once(), group="live_sample", exclusive=True)
 
@@ -2171,14 +2237,15 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         """One collect() over SSH; errors show briefly, then the idle text returns."""
         service = self.app.live_stats_service
         try:
-            with self._busy.running("Sampling over SSH…"):
+            with self._busy.running(tr("Sampling over SSH…")):
                 stats = await service.collect(self._instance)
-            text = format_live_stats(stats, note=f"sampled {datetime.now().strftime('%H:%M:%S')}")
+            sampled = tr("sampled {time}", time=datetime.now().strftime("%H:%M:%S"))
+            text = format_live_stats(stats, note=sampled)
         except LiveStatsError as exc:
             self._show_sample_error(str(exc))
         except Exception as exc:  # noqa: BLE001 - a sample must never take the app down
             logger.warning("Live stats sample failed: %s", type(exc).__name__, exc_info=True)
-            self._show_sample_error("The sample failed. See the log for details.")
+            self._show_sample_error(tr("The sample failed. See the log for details."))
         else:
             self._cancel_sample_timer()
             self._set_live_text(text)
@@ -2233,15 +2300,15 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 self._set_live_text(format_live_stats(stats))
         except LiveStatsError as exc:
             self._set_live_text(Content.assemble(
-                literal(str(exc), "$text-error"), "\n", Content.styled("Press w to retry.", "dim"),
+                literal(str(exc), "$text-error"), "\n", Content.styled(tr("Press {key} to retry.", key="w"), "dim"),
             ))
             self._live_on = False
             self._sync_live_button()
         except Exception as exc:  # noqa: BLE001 - a poll must never take the app down
             logger.warning("Live stats poll failed: %s", type(exc).__name__, exc_info=True)
             self._set_live_text(Content.assemble(
-                literal("The poll failed. See the log for details.", "$text-error"),
-                "\n", Content.styled("Press w to retry.", "dim"),
+                literal(tr("The poll failed. See the log for details."), "$text-error"),
+                "\n", Content.styled(tr("Press {key} to retry.", key="w"), "dim"),
             ))
             self._live_on = False
             self._sync_live_button()
@@ -2394,7 +2461,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         except (UnknownAccountError, ValueError):
             service = None
         if service is None or server_id < 1:
-            self.notify("The snapshot source project or server is unavailable.", severity="error")
+            self.notify(tr("The snapshot source project or server is unavailable."), severity="error")
             return
 
         from servonaut.screens.hetzner_image_dialogs import HetznerSnapshotCreateModal
@@ -2429,8 +2496,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             state = self._instance.get('state', 'unknown')
             if state != 'running':
                 self.app.notify(
-                    f"Instance is {state}. Only running instances can be connected to.",
-                    severity="warning"
+                    tr("Instance is {state}. Only running instances can be connected to.", state=state),
+                    severity="warning", markup=False,
                 )
                 logger.warning("Attempted connection to non-running instance: %s", state)
                 return False
@@ -2442,7 +2509,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             connection_instance(self.app, self._instance)
         ).hostname:
             self.app.notify(
-                "Instance has no IP address available.",
+                tr("Instance has no IP address available."),
                 severity="error"
             )
             logger.error("Instance missing both public and private IP")
@@ -2474,7 +2541,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         """
         if self._busy.holds("#btn_ssh"):
             self.app.notify(
-                "Still preparing the SSH connection: wait for it to finish.",
+                tr("Still preparing the SSH connection: wait for it to finish."),
                 severity="warning",
                 markup=False,
             )
@@ -2508,7 +2575,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         catch crash-left files older than 24 h.
         """
         # Resolving can unlock a vault key or ask Bitwarden: seconds, not instant.
-        with self._busy.running("Preparing the SSH connection…", hold=("#btn_ssh",)) as job:
+        with self._busy.running(tr("Preparing the SSH connection…"), hold=("#btn_ssh",)) as job:
             await self._resolve_and_launch_ssh(job)
 
     async def _ssh_ref_resolver(self) -> Any:
@@ -2593,7 +2660,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             or not resolved.known_hosts_path
         ):
             self.app.notify(
-                "The configured Vault SSH credential is incomplete.",
+                tr("The configured Vault SSH credential is incomplete."),
                 severity="error",
                 markup=False,
             )
@@ -2604,7 +2671,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         # Connect exactly where the pinned known_hosts entry points.
         host = getattr(resolved.lease, "target_host", None) or host
         if not host:
-            self.app.notify("No IP address available for this instance.", severity="error")
+            self.app.notify(tr("No IP address available for this instance."), severity="error")
             return None
         try:
             proxy_args = self.app.connection_service.get_proxy_args(profile, hop=hop) if profile else []
@@ -2647,7 +2714,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
         # Demo mode redacts the row we display; connect to the real record.
         instance = connection_instance(self.app, self._instance)
-        name = instance.get("name") or instance.get("id", "instance")
+        name = instance.get("name") or instance.get("id", trc("unnamed server", "instance"))
 
         resolver = await self._ssh_ref_resolver()
         own_row = instance.get("is_shared") is not True
@@ -2676,7 +2743,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 self._vault_binding_source = None
                 if self.is_mounted:
                     self._render_server_info()
-                text = lost + (" Connecting without it." if resolved is not None else "")
+                note = tr("Connecting without it.")
+                text = f"{lost} {note}" if resolved is not None else lost
                 self.app.notify(scrub_for_display(self.app, text), severity="warning", markup=False)
 
         if resolved is None:
@@ -2685,7 +2753,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 surface="tui",
             )
             self.app.notify(
-                hint or "No SSH key configured for this instance. Press u to bind a Vault key or open Local SSH keys.",
+                hint or tr(
+                    "No SSH key configured for this instance. Press {key} to bind a Vault key or open Local SSH keys.",
+                    key="u",
+                ),
                 severity="warning",
                 markup=False,
             )
@@ -2721,10 +2792,9 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             ok, hop = await self._bastion_hop(instance)
             if not ok:
                 return
-        via_team = ""
+        via_team = None
         if own_row and instance.get("is_shared") is True:
-            team = instance.get("team_name") or instance.get("team_slug") or ""
-            via_team = f" with team {team}'s key"
+            via_team = instance.get("team_name") or instance.get("team_slug") or ""
 
         if source in ("ca", "vault"):
             ssh_cmd = self._native_ssh_command(instance, resolved, hop=hop)
@@ -2733,16 +2803,21 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             if self.app.terminal_service.launch_ssh_in_terminal(ssh_cmd):
                 # The terminal is detached. The runtime owns this lease and
                 # keeps its private agent alive until process shutdown/TTL.
-                self.app.notify(
-                    f"Connected{via_team} (resolution tier: {source}): {name}",
-                    markup=False,
+                connected = (
+                    tr("Connected (resolution tier: {tier}): {server}", tier=source, server=name)
+                    if via_team is None
+                    else tr(
+                        "Connected with team {team}'s key (resolution tier: {tier}): {server}",
+                        team=via_team, tier=source, server=name,
+                    )
                 )
+                self.app.notify(connected, markup=False)
             else:
                 terminal_error = getattr(self.app.terminal_service, "last_error", None)
                 self.app.notify(
                     terminal_error
                     if isinstance(terminal_error, str) and terminal_error
-                    else "Could not launch the terminal.",
+                    else tr("Could not launch the terminal."),
                     severity="error",
                     markup=False,
                 )
@@ -2752,14 +2827,17 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             # BW path — resolve key body via bw CLI, write persistent tmpfile
             if not resolved.item_id:
                 self.app.notify(
-                    "Bitwarden key reference is missing its item ID — press r (Bitwarden key) "
-                    "to select the key again, or open Secrets → Bitwarden SSH vault.",
+                    tr(
+                        "Bitwarden key reference is missing its item ID — press {key} (Bitwarden key) "
+                        "to select the key again, or open Secrets → Bitwarden SSH vault.",
+                        key="r",
+                    ),
                     severity="error",
                     markup=False,
                 )
                 return
 
-            self._busy.say(job, "Reading the SSH key from Bitwarden…")
+            self._busy.say(job, tr("Reading the SSH key from Bitwarden…"))
             key_path = await resolve_bw_ssh_key_path(self.app, resolved.item_id)
             if key_path is None:
                 return
@@ -2801,7 +2879,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             tier_label = "personal" if source == "personal" else "team"
             if self.app.terminal_service.launch_ssh_in_terminal(ssh_cmd):
                 self.app.notify(
-                    f"Connected via BW (resolution tier: {tier_label}): {name}",
+                    tr("Connected via BW (resolution tier: {tier}): {server}", tier=tier_label, server=name),
                     markup=False,
                 )
                 logger.info(
@@ -2813,7 +2891,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 self.app.notify(
                     terminal_error
                     if isinstance(terminal_error, str) and terminal_error
-                    else "Could not detect terminal emulator. Set 'terminal_emulator' in settings.",
+                    else tr(
+                        "Could not detect terminal emulator. Set '{setting}' in settings.",
+                        setting="terminal_emulator",
+                    ),
                     severity="error",
                     markup=False,
                 )
@@ -2897,7 +2978,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
                     if not host:
                         self.app.notify(
-                            "No IP address available for this instance.", severity="error",
+                            tr("No IP address available for this instance."), severity="error",
                         )
                         return
 
@@ -2918,7 +2999,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                         proxy_args=proxy_args, port=ssh_hints(instance).port,
                         extra_options=extra_options,
                     )
-                    via = f" via {profile.bastion_host}" if profile and profile.bastion_host else ""
+                    via = profile.bastion_host if profile and profile.bastion_host else ""
                     logger.info(
                         "SSH connect: host=%s, user=%s, key=%s, proxy=%s, profile=%s",
                         host, username, key_path,
@@ -2928,27 +3009,35 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
                 if self.app.terminal_service.launch_ssh_in_terminal(ssh_cmd):
                     self.app.notify(
-                        f"Local SSH fallback selected (resolution tier: local): {name}",
+                        tr("Local SSH fallback selected (resolution tier: local): {server}", server=name),
                         severity="warning",
                         markup=False,
                     )
                     if not is_aws_row(instance):
                         self.app.notify(
-                            f"Connected via local ~/.ssh: {name}",
+                            tr("Connected via local {path}: {server}", path="~/.ssh", server=name),
                             markup=False,
                         )
                     else:
                         via_str = via if not instance.get("is_ovh") and not instance.get("is_custom") and not instance.get("is_hetzner") else ""  # noqa: E501
-                        self.app.notify(
-                            f"Connected via local ~/.ssh: {name}{via_str}",
-                            markup=False,
+                        connected = (
+                            tr(
+                                "Connected via local {path}: {server} via {bastion}",
+                                path="~/.ssh", server=name, bastion=via_str,
+                            )
+                            if via_str
+                            else tr("Connected via local {path}: {server}", path="~/.ssh", server=name)
                         )
+                        self.app.notify(connected, markup=False)
                 else:
                     terminal_error = getattr(self.app.terminal_service, "last_error", None)
                     self.app.notify(
                         terminal_error
                         if isinstance(terminal_error, str) and terminal_error
-                        else "Could not detect terminal emulator. Set 'terminal_emulator' in settings.",
+                        else tr(
+                            "Could not detect terminal emulator. Set '{setting}' in settings.",
+                            setting="terminal_emulator",
+                        ),
                         severity="error",
                         markup=False,
                     )
@@ -2960,7 +3049,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             except Exception as exc:
                 logger.error("Error launching SSH terminal: %s", exc, exc_info=True)
                 self.app.notify(
-                    f"Error launching SSH: {exc}",
+                    tr("Error launching SSH: {error}", error=exc),
                     markup=False,
                     severity="error",
                 )
@@ -3090,7 +3179,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         if adapter is not None and op in adapter.actions:
             return False
         self.app.notify(
-            "Power actions are not available for this server.",
+            tr("Power actions are not available for this server."),
             severity="warning",
             markup=False,
         )
@@ -3244,7 +3333,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         if self._refuse_without_power_actions(op):
             return
         adapter = self._power_adapter()
-        shown_name = display_name(self._instance) or str(self._instance.get("id") or "server")
+        shown_name = display_name(self._instance) or str(self._instance.get("id") or trc("unnamed server", "server"))
 
         real = connection_instance(self.app, self._instance)
         try:
@@ -3266,9 +3355,11 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         if consequence is not None:
             confirmed = await confirm_power_action(
                 self.app,
-                action=adapter.action_label(op),
+                action=adapter.confirm_action(op),
                 server_name=shown_name,
-                provider=", ".join(filter(None, (adapter.progress_label, project))),
+                provider=trc("between items of a list", ", ").join(
+                    filter(None, (adapter.progress_label, project))
+                ),
                 consequence=consequence,
             )
             if not confirmed:
@@ -3355,7 +3446,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             return
         count = self._findings_count
         shown = "99+" if count > _FINDINGS_SHOWN_MAX else str(count)
-        label = f"Findings {shown}" if count else "Findings"
+        label = tr("Findings {total}", total=shown) if count else tr("Findings")
         button.set_text(label, short=label)
 
     def action_open_findings(self) -> None:
@@ -3388,7 +3479,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         """Share this server directly with a team via Teams service."""
         if self._busy.holds("#btn_share_team"):
             self.app.notify(
-                "Sharing this server with a team is still in progress: wait for it to finish.",
+                tr("Sharing this server with a team is still in progress: wait for it to finish."),
                 severity="warning",
                 markup=False,
             )
@@ -3396,7 +3487,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         if self._refuse_if_unresolved():
             return
         if self._instance.get("is_shared") is True:
-            self.app.notify("This server is already a team shared server.", severity="information")
+            self.app.notify(tr("This server is already a team shared server."), severity="information")
             return
         auth = getattr(self.app, "auth_service", None)
         team_svc = getattr(self.app, "team_service", None)
@@ -3406,7 +3497,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             or not auth.has_feature("team_workspaces")
             or team_svc is None
         ):
-            self.app.notify("Team workspaces are unavailable in this session.", severity="warning")
+            self.app.notify(tr("Team workspaces are unavailable in this session."), severity="warning")
             return
         self.run_worker(self._share_with_team_flow(team_svc), group="team_share", exclusive=True)
 
@@ -3431,7 +3522,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         # Starting again would cancel the binding midway (the worker is exclusive).
         if self._busy.holds("#btn_use_vault_key"):
             self.app.notify(
-                "The vault key is still being bound: wait for it to finish.",
+                tr("The vault key is still being bound: wait for it to finish."),
                 severity="warning",
                 markup=False,
             )
@@ -3442,7 +3533,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         async def flow() -> None:
             service = getattr(self.app, "vault_command_service", None)
             if service is None:
-                self.app.notify("Vault services are unavailable.", severity="warning", markup=False)
+                self.app.notify(tr("Vault services are unavailable."), severity="warning", markup=False)
                 return
             instance = connection_instance(self.app, self._instance)
             # Set when a team's key is bound to this server of your own.
@@ -3462,7 +3553,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                     own, instance = instance, target
             server = str(instance.get("id") or "")
             if not server:
-                self.app.notify("This server has no usable identifier.", severity="error", markup=False)
+                self.app.notify(tr("This server has no usable identifier."), severity="error", markup=False)
                 return
             values = await self.app.push_screen_wait(VaultBindingModal(service, instance, own_instance=own))
             if not values:
@@ -3472,7 +3563,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             ) is None:
                 return
             host_keys = [key.strip() for key in values["host_keys"].split(",") if key.strip()]
-            job = self._busy.begin("Binding the vault key to this server…", hold=("#btn_use_vault_key",))
+            job = self._busy.begin(tr("Binding the vault key to this server…"), hold=("#btn_use_vault_key",))
             try:
                 if values["team"]:
                     # Without typed keys, the keys this machine already trusts are pinned.
@@ -3484,7 +3575,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 else:
                     if not host_keys:
                         self.app.notify(
-                            "Personal-server binding requires verified OpenSSH host keys.",
+                            tr("Personal-server binding requires verified OpenSSH host keys."),
                             severity="warning",
                             markup=False,
                         )
@@ -3500,14 +3591,14 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                     login = values["login"] or instance.get("username")
                     if not hostname:
                         self.app.notify(
-                            "This server has no address to connect to, so no vault key can be bound to it.",
+                            tr("This server has no address to connect to, so no vault key can be bound to it."),
                             severity="warning",
                             markup=False,
                         )
                         return
                     if not isinstance(port, int) or not isinstance(login, str) or not login:
                         self.app.notify(
-                            "The personal server needs a numeric port and login user.",
+                            tr("The personal server needs a numeric port and login user."),
                             severity="warning",
                             markup=False,
                         )
@@ -3525,29 +3616,37 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             except Exception as exc:
                 from servonaut.services.vault.errors import HostKeysNeeded, vault_failure_reason
 
-                reason = (
-                    "this machine does not trust a host key for the server yet: use Fetch host key "
-                    "(or connect to it once) and check its fingerprint, or paste verified host keys"
-                    if isinstance(exc, HostKeysNeeded) else vault_failure_reason(exc)
-                )
+                if isinstance(exc, HostKeysNeeded):
+                    reason = (
+                        "this machine does not trust a host key for the server yet: use Fetch host key "  # not-ui: log line
+                        "(or connect to it once) and check its fingerprint, or paste verified host keys"
+                    )
+                    notice = tr(
+                        "Vault key binding failed: this machine does not trust a host key for the server yet: "
+                        "use Fetch host key (or connect to it once) and check its fingerprint, "
+                        "or paste verified host keys"
+                    )
+                else:
+                    reason = vault_failure_reason(exc)
+                    notice = tr("Vault key binding failed: {reason}", reason=reason)
                 # Kept for later: the notice goes once it is closed.
                 logger.warning(
                     "Vault key binding failed for %s: %s",
                     log_safe(self.app, display_name(instance) or "server"), log_safe(self.app, reason),
                 )
-                self.app.notify(f"Vault key binding failed: {reason}", severity="error", markup=False)
+                self.app.notify(notice, severity="error", markup=False)
                 return
             finally:
                 self._busy.end(job)
             source = result.get("source") if isinstance(result, dict) else None
             source = source if isinstance(source, str) and source else _VAULT_SOURCE
-            label = credential_source_label(source) or "Servonaut Vault"
+            label = credential_source_label(source) or "Servonaut Vault"  # not-ui: product name
             if values["team"]:
                 self._remember_team_binding(instance, result)
                 scope = _team_key_label(instance)
             else:
                 self._vault_binding_source = source
-                scope = "Your key"
+                scope = tr("Your key")
             # The other SSH paths must not reuse a lease for the previous key.
             leases = getattr(self.app, "vault_lease_cache", None)
             if leases is not None:
@@ -3557,7 +3656,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             if self.is_mounted:
                 self._render_server_info()
             scope = scrub_for_display(self.app, scope)
-            message = f"Vault key bound. {scope}: {label}."
+            message = tr("Vault key bound. {scope}: {source}.", scope=scope, source=label)
             if selected_team and self._instance.get("is_shared") is not True:
                 own = await self._own_binding_after_team_bind(service, values, result)
                 if own:
@@ -3596,16 +3695,16 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         same_key = bool(team.get("public_fingerprint")) and (
             personal.get("public_fingerprint") == team.get("public_fingerprint")
         )
-        kept = f"You still connect with your own key, as {own_login}." if own_login else (
-            "You still connect with your own key."
+        kept = tr("You still connect with your own key, as {login}.", login=own_login) if own_login else (
+            tr("You still connect with your own key.")
         )
         if same_key and own_login == team_login:
-            return "You keep connecting with your key."
+            return tr("You keep connecting with your key.")
         host_keys = [key for key in team.get("host_keys") or [] if isinstance(key, str) and key]
         destination, port = service.ssh_destination(own)
         if not team_login or not host_keys or not destination or not isinstance(port, int):
             return kept
-        job = self._busy.begin("Checking your own key for this server…", hold=("#btn_use_vault_key",))
+        job = self._busy.begin(tr("Checking your own key for this server…"), hold=("#btn_use_vault_key",))
         try:
             refusal = await service.own_server_key_refusal_for(vault_id=values["vault_id"])
         except Exception:  # noqa: BLE001 - unknown, so the update is not offered
@@ -3614,18 +3713,32 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         finally:
             self._busy.end(job)
         if refusal is not None:
-            return f"{kept} Updating it to the team's key was not offered: {refusal}."
-        changes = [
-            change for change, differs in (
-                ("the team's key", not same_key), (f"the login {team_login}", own_login != team_login),
-            ) if differs
-        ]
-        body = (
-            f"You connect to this server with your own vault key{f', as {own_login}' if own_login else ''}. "
-            f"The team key you just set logs in as {team_login}.\n\n"
-            f"Update your own binding to {' and '.join(changes)}? "
-            "It pins the same host keys as the team key."
+            not_offered = (
+                tr("Updating it to the team's key was not offered: the team's vault could not be checked.")
+                if refusal == _TEAM_VAULT_UNCHECKED
+                else tr("Updating it to the team's key was not offered: {reason}.", reason=refusal)
+            )
+            return f"{kept} {not_offered}"
+        current = (
+            tr("You connect to this server with your own vault key, as {login}.", login=own_login)
+            if own_login
+            else tr("You connect to this server with your own vault key.")
         )
+        team_logs_in = tr("The team key you just set logs in as {login}.", login=team_login)
+        if same_key:
+            question = tr(
+                "Update your own binding to the login {login}? It pins the same host keys as the team key.",
+                login=team_login,
+            )
+        elif own_login == team_login:
+            question = tr("Update your own binding to the team's key? It pins the same host keys as the team key.")
+        else:
+            question = tr(
+                "Update your own binding to the team's key and the login {login}? "
+                "It pins the same host keys as the team key.",
+                login=team_login,
+            )
+        body = f"{current} {team_logs_in}\n\n{question}"
         if not await self.app.push_screen_wait(OwnKeyUpdateModal(scrub_for_display(self.app, body))):
             return kept
         custom = own.get("is_custom") is True
@@ -3637,11 +3750,12 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 hostname=str(destination), port=port, login=team_login, host_keys=host_keys,
             )
         except Exception as exc:  # noqa: BLE001 — the team key is bound either way
-            return f"Your own key was not updated ({vault_failure_reason(exc)}). {kept}"
+            failed = tr("Your own key was not updated ({reason}).", reason=vault_failure_reason(exc))
+            return f"{failed} {kept}"
         leases = getattr(self.app, "vault_lease_cache", None)
         if leases is not None:
             leases.forget(own)
-        return f"Your own key now uses the team's key, as {team_login}."
+        return tr("Your own key now uses the team's key, as {login}.", login=team_login)
 
     def _team_binding_target(
         self, slug: str, *, server: Optional[str] = None,
@@ -3656,8 +3770,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         ):
             return target
         self.app.notify(
-            "This team is no longer available for binding. "
-            "Only a team owner or admin can set its key.",
+            tr(
+                "This team is no longer available for binding. "
+                "Only a team owner or admin can set its key."
+            ),
             severity="warning", markup=False,
         )
         return None
@@ -3676,7 +3792,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         """Fetch existing ref then open SshRefEditorModal in add or edit mode."""
         if not getattr(self.app, "bw_ssh_config_service", None):
             self.app.notify(
-                "BW SSH service not available (sign in required)",
+                tr("BW SSH service not available (sign in required)"),
                 severity="warning",
                 markup=False,
             )
@@ -3702,9 +3818,11 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 # A ref IS stored, but the server couldn't decrypt it — don't
                 # collapse this to "no ref" and open the editor in add mode.
                 self.app.notify(
-                    "An SSH ref is stored for this instance, but the server "
-                    "could not decrypt it (the vault key or enrollment likely "
-                    "changed). Re-enroll this device or re-save the ref to fix.",
+                    tr(
+                        "An SSH ref is stored for this instance, but the server "
+                        "could not decrypt it (the vault key or enrollment likely "
+                        "changed). Re-enroll this device or re-save the ref to fix."
+                    ),
                     severity="error",
                     markup=False,
                 )
@@ -3753,7 +3871,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         bw_service = getattr(self.app, "bw_ssh_config_service", None)
         if bw_service is None:
             self.app.notify(
-                "SSH verify requires a Servonaut account. Sign in via Settings → Login.",
+                tr("SSH verify requires a Servonaut account. Sign in via Settings → Login."),
                 severity="warning",
                 markup=False,
             )
@@ -3788,9 +3906,11 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 # A ref IS stored, but the server couldn't decrypt it — don't
                 # collapse this to "no ref" and reopen the editor.
                 self.app.notify(
-                    "An SSH ref is stored for this instance, but the server "
-                    "could not decrypt it (the vault key or enrollment likely "
-                    "changed). Re-enroll this device or re-save the ref to fix.",
+                    tr(
+                        "An SSH ref is stored for this instance, but the server "
+                        "could not decrypt it (the vault key or enrollment likely "
+                        "changed). Re-enroll this device or re-save the ref to fix."
+                    ),
                     severity="error",
                     markup=False,
                 )
@@ -3824,9 +3944,11 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             # holds no local copy of the item id (see get_personal_instance_ref
             # fallbacks). Probe still runs with local keys; say so.
             self.app.notify(
-                "A stored SSH ref exists but its vault item isn't available on "
-                "this device — using the local fallback (resolution tier: local) "
-                "for verification. Re-save the ref here to enable Bitwarden-backed verify.",
+                tr(
+                    "A stored SSH ref exists but its vault item isn't available on "
+                    "this device — using the local fallback (resolution tier: local) "
+                    "for verification. Re-save the ref here to enable Bitwarden-backed verify."
+                ),
                 severity="warning",
                 markup=False,
             )
@@ -3849,7 +3971,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             from servonaut.services.api_client import APIError
             if isinstance(exc, APIError) and exc.status == 402:
                 self.app.notify(
-                    "SSH verify reporting requires a paid Servonaut plan.",
+                    tr("SSH verify reporting requires a paid Servonaut plan."),
                     severity="warning",
                     markup=False,
                 )
@@ -3879,9 +4001,9 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
         # Surface the result.
         _status_labels = {
-            "verified": "SSH verified successfully.",
-            "not_found": "SSH probe: host not found or unreachable.",
-            "auth_failed": "SSH probe: authentication failed.",
+            "verified": tr("SSH verified successfully."),
+            "not_found": tr("SSH probe: host not found or unreachable."),
+            "auth_failed": tr("SSH probe: authentication failed."),
         }
         host_key_message = getattr(self, "_ssh_probe_host_key_message", None)
         if host_key_message:
@@ -3890,7 +4012,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 host_key_message, severity="error", markup=False, timeout=20,
             )
         else:
-            label = _status_labels.get(status, f"SSH probe status: {status}")
+            label = _status_labels.get(status, tr("SSH probe status: {status}", status=status))
             self.app.notify(label, markup=False)
 
         # Refresh the instance list table if it's behind this screen.
@@ -3927,7 +4049,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             return
         if resolved is None or resolved.source not in ("ca", "vault"):
             self.app.notify(
-                "This server's Servonaut Vault key could not be loaded, so SSH was not checked.",
+                tr("This server's Servonaut Vault key could not be loaded, so SSH was not checked."),
                 severity="error",
                 markup=False,
             )
@@ -3946,24 +4068,26 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             proc = await asyncio.to_thread(run_ssh, cmd, capture_output=True, timeout=15)
         except subprocess.TimeoutExpired:
             self.app.notify(
-                "The SSH check with the Servonaut Vault key timed out.", severity="error", markup=False
+                tr("The SSH check with the Servonaut Vault key timed out."), severity="error", markup=False
             )
             return
         except FileNotFoundError:
-            self.app.notify("ssh binary not found on PATH — cannot run probe.", severity="error", markup=False)
+            self.app.notify(tr("ssh binary not found on PATH — cannot run probe."), severity="error", markup=False)
             return
         if proc.returncode == 0:
-            self.app.notify("SSH verified with the Servonaut Vault key.", markup=False)
+            self.app.notify(tr("SSH verified with the Servonaut Vault key."), markup=False)
         elif proc.returncode == 255:
             self.app.notify(
-                "SSH with the Servonaut Vault key failed: the server could not be reached, "
-                "or its host key does not match the pinned one.",
+                tr(
+                    "SSH with the Servonaut Vault key failed: the server could not be reached, "
+                    "or its host key does not match the pinned one."
+                ),
                 severity="error",
                 markup=False,
             )
         else:
             self.app.notify(
-                f"SSH with the Servonaut Vault key failed (exit {proc.returncode}).",
+                tr("SSH with the Servonaut Vault key failed (exit {code}).", code=proc.returncode),
                 severity="error",
                 markup=False,
             )
@@ -4065,7 +4189,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         except FileNotFoundError:
             # ssh binary not on PATH
             self.app.notify(
-                "ssh binary not found on PATH — cannot run probe.",
+                tr("ssh binary not found on PATH — cannot run probe."),
                 severity="error",
                 markup=False,
             )

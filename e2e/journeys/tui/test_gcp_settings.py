@@ -68,10 +68,8 @@ def _seed(seed, providers) -> None:
     gcp_fleet.install_sign_ins(seed.home, providers)
 
 
-async def test_two_accounts_from_switched_off_to_tested(tui, seed, providers):
+async def test_two_accounts_from_switched_off_to_listed(tui, seed, providers):
     _seed(seed, providers)
-    cloud = providers.gcp
-    shop = cloud.projects[gcp.SHOP_PROJECT]
 
     async with tui() as t:
         assert providers.requests("gcp") == []
@@ -107,6 +105,18 @@ async def test_two_accounts_from_switched_off_to_tested(tui, seed, providers):
         await t.wait_for_toast(f"Saved the Google Cloud account {gcp_fleet.SECOND}.")
         await _fleet(t, contains={gcp_fleet.WEB_1, gcp_fleet.DB_1, gcp_fleet.BUILD_1})
 
+    assert providers.requests("gcp", method="POST", path=r".*/(start|stop|reset|resume)") == []
+
+
+async def test_the_connection_test_of_each_account(tui, seed, providers):
+    seed.cache(fleet.cache_rows(fleet.APP_1), fresh=True)
+    seed.config(gcp=gcp_fleet.gcp_config(project_ids=[gcp.SHOP_PROJECT]))
+    gcp.seed_fleet(providers.gcp)
+    gcp_fleet.install_sign_ins(seed.home, providers)
+    cloud = providers.gcp
+    shop = cloud.projects[gcp.SHOP_PROJECT]
+
+    async with tui() as t:
         await _open_settings_panel(t, "gcp")
         assert list(await _loaded_accounts(t, "gcp")) == [gcp_fleet.PRIMARY, gcp_fleet.SECOND]
         await _focus(t, "#gcp_accounts_table")
