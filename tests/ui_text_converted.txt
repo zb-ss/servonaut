@@ -129,6 +129,7 @@ screens/settings/accounts.py
 screens/settings/aws_accounts.py
 screens/settings/base.py
 screens/settings/forms.py
+screens/settings/gcp_accounts.py
 screens/settings/hetzner_robot.py
 screens/settings/panels/ai_chat.py
 screens/settings/panels/ai_provider.py
@@ -140,6 +141,7 @@ screens/settings/panels/cloudtrail.py
 screens/settings/panels/cloudwatch.py
 screens/settings/panels/connections.py
 screens/settings/panels/custom_servers.py
+screens/settings/panels/gcp.py
 screens/settings/panels/general.py
 screens/settings/panels/hetzner.py
 screens/settings/panels/history_paths.py

@@ -25,6 +25,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, DataTable, Static
 
 from servonaut.config.accounts import (
+    GCP,
     HETZNER_ROBOT,
     PROVIDER_TITLES,
     PROVIDERS,
@@ -34,6 +35,7 @@ from servonaut.config.accounts import (
     primary_label,
     primary_label_problems,
 )
+from servonaut.providers.descriptors import title_for
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import shown_label
 from servonaut.widgets.action_button import action_label
@@ -147,6 +149,8 @@ def taken_labels(
     taken: Dict[str, str] = {}
     include_robot = config.hetzner_robot.enabled is True or (skip and skip[0] == HETZNER_ROBOT)
     providers = (*PROVIDERS, HETZNER_ROBOT) if include_robot else PROVIDERS
+    if config.gcp.enabled is True or (skip and skip[0] == GCP):
+        providers = (*providers, GCP)
     for provider in providers:
         block = provider_block(config, provider)
         title = PROVIDER_TITLES[provider]
@@ -250,7 +254,8 @@ def shown_text(app: Any, config: Any, text: str) -> str:
     if redaction is None or not text:
         return text
     names: Dict[str, str] = {}
-    for provider in (*PROVIDERS, HETZNER_ROBOT):
+    google = (GCP,) if config.gcp.enabled is True else ()
+    for provider in (*PROVIDERS, HETZNER_ROBOT, *google):
         block = provider_block(config, provider)
         primary = primary_label(provider, config)
         names[primary] = shown_label(app, primary)
@@ -434,7 +439,7 @@ def refresh_provider_fleet(app: Any, provider: str) -> None:
 
 
 async def _refresh_in_background(app: Any, provider: str) -> None:
-    title = PROVIDER_TITLES[provider]
+    title = title_for(provider)
     config = app.config_manager.get()
     try:
         rows, error = await reload_provider_fleet(app, provider)

@@ -36,6 +36,7 @@ from servonaut.services.ssh_host_keys import (
     trusted_host_keys,
 )
 from servonaut.providers import descriptor_for
+from servonaut.providers.descriptors import project_of
 from servonaut.providers.rows import ssh_hints
 from servonaut.services.connection_service import hinted_login
 from servonaut.services.ssh_ref_keying import read_ref, ref_target
@@ -1711,8 +1712,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             ])
         else:
             facts = [field("type", "-"), field("region", tr("unknown"))]
+            project = project_of(self._instance)
             identity.extend([
                 line(tr("Instance ID"), field("id", tr("unknown"))),
+                *([line(tr("Project"), project)] if project else []),
                 line(tr("Type"), field("type", "-")),
                 line(tr("Region"), field("region", tr("unknown"))),
             ])
@@ -3358,12 +3361,16 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             return
 
         consequence = adapter.confirmation(op, shown_name)
+        # Two projects may each hold a server of this name.
+        project = project_of(self._instance)
         if consequence is not None:
             confirmed = await confirm_power_action(
                 self.app,
                 action=adapter.confirm_action(op),
                 server_name=shown_name,
-                provider=adapter.progress_label,
+                provider=trc("between items of a list", ", ").join(
+                    filter(None, (adapter.progress_label, project))
+                ),
                 consequence=consequence,
             )
             if not confirmed:

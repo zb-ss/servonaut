@@ -423,10 +423,11 @@ jobs:
   native-runtime:
     name: ${{ matrix.os }} / Python 3.12 focused runtime
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, macos-15-intel, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -456,6 +457,13 @@ jobs:
           tests/test_runtime_integration.py
           tests/packaging/test_standalone_artifact_filesystem_windows.py
           tests/packaging/test_standalone_sbom_normalize.py::test_native_windows_generation_normalizes_full_syft_file_component_path
+
+      # Connectors are processes: how they start and end differs per system.
+      - name: Run native connector tests
+        run: >-
+          python -m pytest --tb=short -q --timeout=120
+          tests/connectors
+          tests/desktop/test_process_tree.py
 
       - name: Run native Windows process containment test
         if: runner.os == 'Windows'

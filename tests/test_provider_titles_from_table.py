@@ -14,6 +14,7 @@ def test_account_titles_are_unchanged() -> None:
         "hetzner": "Hetzner",
         "ovh": "OVH",
         "hetzner-robot": "Hetzner Robot",
+        "gcp": "Google Cloud",
     }
 
 
@@ -30,4 +31,4 @@ def test_demo_mode_shows_public_provider_labels(label: str) -> None:
 
 
 def test_demo_mode_still_hides_a_hetzner_robot_account_label() -> None:
-    assert redaction_service._PROVIDER_ACCOUNT_LABELS == frozenset({"aws", "hetzner", "ovh"})
+    assert redaction_service._PROVIDER_ACCOUNT_LABELS == frozenset({"aws", "gcp", "hetzner", "ovh"})

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import socket
 import stat
@@ -512,3 +513,89 @@ def test_a_tls_failure_is_an_answer(make, backend) -> None:
     with pytest.raises(ProviderError) as caught:
         _run(make().fetch_instances_cached())
     assert caught.value.code == ErrorCode.INTERNAL
+
+
+def test_a_complete_listing_with_problems_is_saved_and_reported(
+    make, backend, cache, registered_fake,  # noqa: F811
+) -> None:
+    provider = make(secrets=("tok-123",))
+    backend.problems = [
+        ListingProblem("eu", ErrorCode.PERMISSION_DENIED, "Not allowed for tok-123."),
+    ]
+    rows = _run(provider.fetch_instances_cached())
+    assert [r["name"] for r in rows] == ["web-1"]
+    assert provider.get_cached_instances() == rows and provider.is_cache_fresh()
+    assert provider.last_fetch_error == "eu: Not allowed for <redacted>."
+    assert provider.last_fetch_partial is True
+    assert provider.last_fetch_exception is None
+
+    backend.problems = []
+    _run(provider.fetch_instances_cached(force_refresh=True))
+    assert (provider.last_fetch_error, provider.last_fetch_partial) == (None, False)
+
+
+def test_problems_and_left_out_servers_are_reported_together(
+    make, backend, registered_fake,  # noqa: F811
+) -> None:
+    backend.servers.append(record("102", "web-2", ssh_port="x"))
+    backend.problems = [ListingProblem("", ErrorCode.NOT_FOUND, "No such part.")]
+    provider = make()
+    _run(provider.fetch_instances_cached())
+    assert provider.last_fetch_error == (
+        "No such part.; One ExampleCloud server was left out of the list. "
+        "Not listed because its ssh_port is not valid."
+    )
+    assert provider.is_cache_fresh()
+
+
+def _unreadable_project(backend: FakeBackend) -> None:
+    backend.problems = (
+        ListingProblem("shop", ErrorCode.PERMISSION_DENIED, "No access, token tok-123."),
+    )
+
+
+def test_another_reader_of_the_cache_learns_what_was_not_listed(
+    make, backend, cache,
+) -> None:
+    _unreadable_project(backend)
+    writer = make(secrets=("tok-123",))
+    rows = _run(writer.fetch_instances_cached())
+    assert "tok-123" not in cache.read_text(encoding="utf-8")
+
+    reader = make()
+    assert _run(reader.fetch_instances_cached()) == rows
+    assert backend.list_calls == 1
+    assert reader.last_fetch_error == writer.last_fetch_error
+    assert reader.last_fetch_error.startswith("shop: No access")
+    assert reader.last_fetch_partial is True
+
+    # A later clean listing takes the problem out of the file again.
+    backend.problems = ()
+    _run(writer.fetch_instances_cached(force_refresh=True))
+    _run(reader.fetch_instances_cached())
+    assert reader.last_fetch_error is None
+    assert reader.last_fetch_partial is False
+
+
+def test_expiring_the_cache_keeps_what_was_not_listed(make, backend, cache) -> None:
+    _unreadable_project(backend)
+    provider = make()
+    rows = _run(provider.fetch_instances_cached())
+    _run(provider.power(rows[0], PowerAction.STOP))
+
+    assert json.loads(cache.read_text(encoding="utf-8"))["problem"] == (
+        provider.last_fetch_error
+    )
+
+
+@pytest.mark.parametrize("problem", [None, 7, ["shop"], ""])
+def test_a_cache_without_a_usable_problem_reads_as_clean(make, cache, problem) -> None:
+    _run(make().fetch_instances_cached())
+    data = json.loads(cache.read_text(encoding="utf-8"))
+    assert "problem" not in data
+    cache.write_text(json.dumps({**data, "problem": problem}), encoding="utf-8")
+
+    provider = make()
+    assert _run(provider.fetch_instances_cached())
+    assert provider.last_fetch_error is None
+    assert provider.last_fetch_partial is False

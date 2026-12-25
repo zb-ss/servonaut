@@ -14,6 +14,7 @@ import gc
 import hashlib
 import importlib.metadata
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -495,6 +496,7 @@ def _run_diagnostics() -> dict[str, bool]:
     _require_metadata()
     probe_textual_widgets()
     _probe_sdks()
+    probe_connectors()
     _probe_crypto()
     _probe_ca_bundle()
     _probe_keyring()
@@ -532,6 +534,38 @@ def _probe_mcp_sdk() -> None:
             raise ValueError
     except Exception:
         raise _SelftestFailure("diagnostic-sdk-mcp") from None
+
+
+def probe_connectors() -> None:
+    """What running a connector needs from a build.
+
+    The script a connector's own interpreter runs ships as a file, the
+    transport modules are imported by name only when a connector starts, and
+    the log guard tells the MCP library's records by their paths, which a
+    frozen build writes differently.
+    """
+    try:
+        from mcp import ClientSession
+
+        from servonaut.connectors import session  # noqa: F401
+        from servonaut.connectors.log_privacy import connector_records
+        from servonaut.connectors.store import ConnectorStore
+
+        transport = "transport_windows" if sys.platform == "win32" else "transport_posix"
+        importlib.import_module(f"servonaut.connectors.{transport}")
+        with tempfile.TemporaryDirectory() as folder:
+            supervisor = ConnectorStore(Path(folder) / "connectors", 1.0).supervisor_file()
+            compile(supervisor.read_bytes(), "supervisor", "exec")
+        # The path this build records, and the relative one a frozen build has.
+        paths = (ClientSession.__init__.__code__.co_filename, "mcp/shared/session.py")
+        with connector_records():
+            records = [logging.getLogger("artifact-selftest").makeRecord(
+                "artifact-selftest", logging.WARNING, path, 0, "artifact-canary", (), None,
+            ) for path in paths]
+        if any("artifact-canary" in record.getMessage() for record in records):
+            raise ValueError
+    except Exception:
+        raise _SelftestFailure("diagnostic-connectors") from None
 
 
 def _probe_ovh_metadata() -> None:

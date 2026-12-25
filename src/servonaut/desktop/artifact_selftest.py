@@ -41,6 +41,7 @@ from servonaut._artifact_selftest import (
     _write_result,
     isolated_home,
     probe_boto3_resources,
+    probe_connectors,
     probe_textual_widgets,
 )
 from servonaut.desktop.webview_startup import private_webview_options
@@ -98,6 +99,7 @@ def _run_isolated_check(initial_runtime: object, check: str) -> dict[str, object
             probe_textual_widgets()
             # The window lists AWS instances through boto3 resources at start.
             probe_boto3_resources()
+            probe_connectors()
             resources = _verify_resources(runtime)
             voice = _verify_voice_payload(runtime)
             config_path, cache_path, expected = _create_fixtures(runtime.data_root)

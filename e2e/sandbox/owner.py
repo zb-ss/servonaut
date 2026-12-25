@@ -602,6 +602,7 @@ class Owner:
                 **endpoints.cloudtrail_env(self.cloudtrail),
                 **endpoints.providers_env(self.providers),
                 **endpoints.contract_env(self.providers),
+                **endpoints.gcp_env(self.providers, sandbox.home),
             },
         )
         if self.agent_tmp is not None:

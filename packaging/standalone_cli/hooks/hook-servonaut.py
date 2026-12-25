@@ -4,7 +4,10 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 datas = collect_data_files(
     "servonaut",
+    # A connector's own interpreter runs this script, so it ships as a file.
+    include_py_files=True,
     includes=[
+        "connectors/supervisor.py",
         "*.css",
         "*.tcss",
         "styles/**/*.tcss",

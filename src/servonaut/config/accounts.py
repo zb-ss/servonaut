@@ -27,6 +27,7 @@ from servonaut.config.schema import (
     OVHAccount,
     OVHConfig,
 )
+from servonaut.connectors.rules import is_name, is_reserved_family
 from servonaut.providers import title_for
 
 if TYPE_CHECKING:
@@ -36,11 +37,13 @@ AWS = "aws"
 HETZNER = "hetzner"
 HETZNER_ROBOT = "hetzner-robot"
 OVH = "ovh"
+GCP = "gcp"
 PROVIDERS: Tuple[str, ...] = (AWS, HETZNER, OVH)
 
 # Display names used in messages ("Hetzner · staging: ...").
 PROVIDER_TITLES: Dict[str, str] = {
-    provider: title_for(provider) for provider in (AWS, HETZNER, OVH, HETZNER_ROBOT)
+    provider: title_for(provider)
+    for provider in (AWS, HETZNER, OVH, HETZNER_ROBOT, GCP)
 }
 
 LABEL_RE = re.compile(
@@ -53,7 +56,7 @@ class AccountRef:
     """Identifies one provider account.
 
     Attributes:
-        provider: ``"aws"``, ``"hetzner"`` or ``"ovh"``.
+        provider: The provider family, such as ``"aws"`` or ``"gcp"``.
         label: Display label, unique across all providers (case-insensitive).
         primary: True for the account described by the provider block itself.
     """
@@ -133,7 +136,14 @@ def _primary_labels(config: "AppConfig") -> Dict[str, str]:
             label = provider
         taken.add(label.lower())
         labels[provider] = label
-    labels[HETZNER_ROBOT] = _robot_primary_label(config, taken)
+    labels[HETZNER_ROBOT] = _robot_primary_label(config, set(taken))
+    # Last, so that it never takes a label another provider holds.
+    if config.hetzner_robot.enabled is True:
+        taken.add(labels[HETZNER_ROBOT].lower())
+        taken.update(_extra_label_keys(config.hetzner_robot))
+    for block in (config.aws, config.hetzner, config.ovh):
+        taken.update(_extra_label_keys(block))
+    labels[GCP] = _gcp_primary_label(config, taken)
     return labels
 
 
@@ -153,6 +163,29 @@ def _robot_primary_label(config: "AppConfig", taken: set[str]) -> str:
     label, index = HETZNER_ROBOT, 2
     while label in taken:
         label = f"{HETZNER_ROBOT}-{index}"
+        index += 1
+    return label
+
+
+def _gcp_primary_label(config: "AppConfig", taken: set[str]) -> str:
+    # Read defensively: a hand-edited block must not break the other labels.
+    block = config.gcp
+    configured = block.label.strip() if isinstance(block.label, str) else ""
+    if (
+        configured
+        and configured.lower() not in taken
+        and _primary_label_problem(GCP, configured) is None
+    ):
+        return configured
+    extras = block.accounts if isinstance(block.accounts, list) else []
+    used = taken | {
+        extra.label.strip().lower()
+        for extra in extras
+        if isinstance(getattr(extra, "label", None), str)
+    }
+    label, index = GCP, 2
+    while label in used:
+        label = f"{GCP}-{index}"
         index += 1
     return label
 
@@ -309,6 +342,7 @@ def all_account_refs(config: "AppConfig") -> List[AccountRef]:
     refs.extend(ref for ref, _ in ovh_accounts(config))
     if config.hetzner_robot.enabled is True:
         refs.extend(ref for ref, _ in hetzner_robot_accounts(config))
+    refs.extend(connector_account_refs(config))
     return refs
 
 
@@ -445,3 +479,62 @@ def usable_extra_indexes(config: "AppConfig", provider: str) -> List[int]:
     if provider == HETZNER_ROBOT:
         entries[provider] = config.hetzner_robot.accounts
     return [i for i in range(len(entries[provider])) if (provider, i) not in problems]
+
+
+# ---------------------------------------------------------------------------
+# Connector accounts
+# ---------------------------------------------------------------------------
+
+
+def _connector_providers(config: "AppConfig"):
+    """The connector sections that name a family a connector can have."""
+    return [
+        provider for provider in config.connectors.providers
+        if is_name(provider.family) and not is_reserved_family(provider.family)
+    ]
+
+
+def connector_account_refs(config: "AppConfig") -> List[AccountRef]:
+    """Every configured connector account; a family's first one is its primary."""
+    return [
+        AccountRef(provider.family, account.label.strip(), index == 0)
+        for provider in _connector_providers(config)
+        for index, account in enumerate(provider.accounts)
+    ]
+
+
+def _labels_in_use(config: "AppConfig") -> set[str]:
+    """What a connector account can't be called: the other providers' labels."""
+    connectors = {ref.provider for ref in connector_account_refs(config)}
+    taken = {ref.key for ref in all_account_refs(config) if ref.provider not in connectors}
+    # The names the other providers' first accounts have by default.
+    taken.update((*PROVIDERS, HETZNER_ROBOT, GCP, "azure"))
+    if config.gcp.enabled is True:
+        taken.add(primary_label(GCP, config).lower())
+        taken.update(
+            extra.label.strip().lower() for extra in config.gcp.accounts
+            if isinstance(extra.label, str)
+        )
+    return taken
+
+
+def connector_account_problems(config: "AppConfig") -> Dict[Tuple[str, int], str]:
+    """Why a connector account's label can't be used, by ``(family, index)``.
+
+    Labels are unique across every provider, compared case-insensitively.
+    The accounts of the built-in providers keep theirs; among connector
+    accounts the first holder keeps it.
+    """
+    problems: Dict[Tuple[str, int], str] = {}
+    taken = _labels_in_use(config)
+    for provider in _connector_providers(config):
+        for index, account in enumerate(provider.accounts):
+            label = account.label.strip()
+            problem = label_problem(label)
+            if problem is None and label.lower() in taken:
+                problem = f"account label {label!r} is already used by another account"
+            if problem is None:
+                taken.add(label.lower())
+            else:
+                problems[(provider.family, index)] = problem
+    return problems

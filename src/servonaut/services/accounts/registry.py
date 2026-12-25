@@ -39,6 +39,7 @@ from servonaut.config.accounts import (
     all_account_refs,
     aws_accounts,
     aws_enabled,
+    connector_account_refs,
     describe_account_problems,
     hetzner_accounts,
     hetzner_robot_accounts,
@@ -48,6 +49,7 @@ from servonaut.config.accounts import (
     primary_label,
 )
 from servonaut.config.hetzner_identity import effective_project_id
+from servonaut.connectors import registration
 from servonaut.providers.descriptors import (
     SHARED,
     UNKNOWN,
@@ -225,8 +227,11 @@ class AccountRegistry:
         self._build_hetzner(state, skipped)
         self._build_ovh(state, skipped)
         self._build_hetzner_robot(state, skipped)
+        # Installed connectors become providers before their accounts are built.
+        registration.sync(config)
         self._build_contract(state)
         self._state = state
+        registration.reconcile(config)
 
     def cached_aws_servers(self) -> int:
         """How many servers the AWS accounts' caches hold, switched on or off."""
@@ -364,9 +369,19 @@ class AccountRegistry:
             # Filled while building, so a failure's message can be scrubbed.
             secrets: List[str] = []
             try:
+                entries = list(accounts_source(descriptor.id)(state.config))
+                # A provider nobody set up costs nothing: no label check, and
+                # none of the modules its accounts need.
+                if not entries:
+                    continue
                 if taken is None:
-                    taken = {ref.key for ref in all_account_refs(state.config)}
-                _build_registered(state, descriptor, taken, secrets)
+                    # Not the connectors' own, or each would be refused as
+                    # used; the others keep their labels against them.
+                    own = set(connector_account_refs(state.config))
+                    taken = {
+                        ref.key for ref in all_account_refs(state.config) if ref not in own
+                    }
+                _build_registered(state, descriptor, entries, taken, secrets)
             except Exception as exc:  # noqa: BLE001 - one provider never breaks another
                 logger.warning(
                     "%s is not available: %s", descriptor.title, _failure_reason(exc, secrets),
@@ -684,6 +699,7 @@ def _account_setup_failed(title: str, label: str, reason: str) -> str:
 def _build_registered(
     state: _RegistryState,
     descriptor: ProviderDescriptor,
+    entries: List[ProviderAccount],
     taken: set[str],
     secrets: List[str],
 ) -> None:
@@ -691,6 +707,9 @@ def _build_registered(
 
     An account whose backend cannot be built is unavailable on its own. Every
     account's secrets are added to *secrets* before anything else is read.
+
+    Args:
+        entries: The accounts the registration lists, the primary one first.
 
     Raises:
         Exception: The registration's account list cannot be used; nothing of
@@ -700,7 +719,6 @@ def _build_registered(
     from servonaut.services.cache_service import CacheService
 
     family = descriptor.id
-    entries: List[ProviderAccount] = list(accounts_source(family)(state.config))
     for entry in entries:
         if isinstance(entry, ProviderAccount):
             secrets.extend(secret_values(entry.secrets))

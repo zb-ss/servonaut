@@ -406,3 +406,12 @@ def test_a_server_without_an_address_shows_its_host_name(registered_fake):  # no
     assert "Hostname:   web-1.lab.example" in status
     # The other account's server has an address and no host name.
     assert "Hostname" not in _run(tools.check_status("prod/web-1"))
+
+
+def test_a_server_of_a_registered_provider_can_be_a_bastion(registered_fake):  # noqa: F811
+    tools = _tools()
+    _run(tools._accounts.fleet(registered_fake.family).fetch_instances_cached())
+
+    _team_rows, rows = _run(tools.connection_rows())
+
+    assert "examplecloud-202" in [row["id"] for row in rows]

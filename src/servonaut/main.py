@@ -1483,7 +1483,7 @@ def _run_connect(args: argparse.Namespace) -> None:
 
 _TEXT_SUBCOMMANDS = frozenset({
     'ai', 'hetzner', 'secrets', 'vault', 'ca', 'ssh', 'servers', 'team',
-    'db', 'memory', 'login', 'logout', 'connect', 'mcp',
+    'db', 'memory', 'login', 'logout', 'connect', 'mcp', 'connector',
 })
 
 
@@ -1814,6 +1814,10 @@ def _main() -> None:
     add_login_parser(subparsers)
     add_logout_parser(subparsers)
 
+    # ---- connector subcommand (add a server provider from a folder) ----
+    from servonaut.cli.connector import add_connector_parser
+    add_connector_parser(subparsers)
+
     args = parser.parse_args()
 
     # Top-level --ai-provider / --no-tools flags propagate via env vars so
@@ -1834,6 +1838,7 @@ def _main() -> None:
     if subcommand in {
         'ai', 'hetzner', 'secrets', 'vault', 'ca', 'ssh',
         'servers', 'team', 'db', 'theme', 'memory', 'login', 'logout', 'mcp',
+        'connector',
     }:
         from servonaut.runtime import detect_runtime
         from servonaut.services.client_identity import configure_client_identity
@@ -1892,6 +1897,11 @@ def _main() -> None:
     if getattr(args, 'subcommand', None) == 'mcp':
         _setup_logging(debug=args.debug)
         sys.exit(handle_mcp_command(args))
+
+    if getattr(args, 'subcommand', None) == 'connector':
+        _setup_logging(debug=args.debug)
+        from servonaut.cli.connector import handle_connector_command
+        sys.exit(handle_connector_command(args))
 
     if getattr(args, 'subcommand', None) == 'memory':
         _setup_logging(debug=args.debug)

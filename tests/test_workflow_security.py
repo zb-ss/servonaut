@@ -376,6 +376,22 @@ def test_ci_runs_native_job_object_containment_only_on_windows() -> None:
     assert 'tests/desktop/test_process_tree.py::test_windows_native_job_object_reclaims_child_and_grandchild' in step
 
 
+def test_ci_runs_the_connector_tests_on_every_native_runner() -> None:
+    job = _jobs((WORKFLOWS / 'ci.yml').read_text(encoding='utf-8'))['native-runtime']
+    assert 'os: [macos-latest, macos-15-intel, windows-latest]' in job
+    steps = _steps(job)
+    names = [next(
+        (line for line in step.splitlines() if 'name:' in line), '') for step in steps]
+    step = next(step for step in steps if 'name: Run native connector tests' in step)
+    assert ' '.join(step.split()).endswith(
+        'run: >- python -m pytest --tb=short -q --timeout=120'
+        ' tests/connectors tests/desktop/test_process_tree.py'
+    )
+    assert 'if:' not in step
+    position = steps.index(step)
+    assert 'name: Run native runtime tests' in names[position - 1]
+
+
 def test_ci_runs_the_browser_journeys_in_their_own_job() -> None:
     jobs = _jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
     # Together the two end-to-end jobs run every pull-request journey once.

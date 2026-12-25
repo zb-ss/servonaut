@@ -1257,12 +1257,13 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
     ),
     "server_stop": _server_power_tool(
         "Stop a running server of a connected provider.",
-        "Its services go offline until it is started again. Confirm with the user "
-        "before calling.",
+        "Its services go offline until it is started again. On Google Cloud a "
+        "temporary public IP address is released. Confirm with the user before calling.",
     ),
     "server_reboot": _server_power_tool(
         "Reboot a server of a connected provider.",
-        "Its services are interrupted while it restarts. Confirm with the user "
+        "Its services are interrupted while it restarts. On Google Cloud this is a "
+        "hard reset without an operating system shutdown. Confirm with the user "
         "before calling.",
     ),
 

@@ -722,6 +722,9 @@ async def run_server() -> None:
         ):
             await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
+        from servonaut.connectors import registration
+
+        registration.shutdown()
         reconnect = getattr(server, "reconnect_hint", None)
         if reconnect is not None:
             await reconnect.close()

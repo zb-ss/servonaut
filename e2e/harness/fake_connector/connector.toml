@@ -1,0 +1,34 @@
+contract = 1
+id = "journey/journeycloud"
+family = "journeycloud"
+title = "Journey Cloud"
+version = "1.0.0"
+summary = "A stand-in provider for the end-to-end journeys."
+license = "MIT"
+source = "https://example.test/journey-cloud"
+capabilities = ["list", "state", "power.start", "power.stop", "power.reboot"]
+hosts = ["{api_url}"]
+
+[runtime]
+python = ">=3.10"
+module = "journey_cloud_connector"
+
+[[settings]]
+key = "api_url"
+label = "API address"
+kind = "url"
+env = "JOURNEY_CLOUD_URL"
+required = true
+
+[[settings]]
+key = "token"
+label = "Token"
+kind = "secret"
+env = "JOURNEY_CLOUD_TOKEN"
+required = true
+
+[[settings]]
+key = "linger"
+label = "Stay after the app closes the connection"
+kind = "bool"
+env = "JOURNEY_CLOUD_LINGER"
