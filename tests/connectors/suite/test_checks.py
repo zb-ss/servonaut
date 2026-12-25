@@ -12,6 +12,7 @@ from servonaut.connectors.suite.bench import default_limits
 from servonaut.connectors.suite.checks import CHECKS, errors, power
 from servonaut.connectors.suite.checks.base import FAKE
 from servonaut.connectors.suite.runner import run_checks
+from servonaut.connectors.suite.stand import Stand
 
 from .projects import Sloppy
 
@@ -210,6 +211,26 @@ def test_one_wrong_answer_fails_one_check(tmp_path, short_waits, fault, name):
     assert not report.error, report.error
     assert [item.name for item in report.results if item.status == "failed"] == [name]
     assert "made-up-token" not in "\n".join(report.lines()) + str(report.data())
+
+
+def test_a_check_ends_only_when_the_stand_in_is_done(tmp_path, short_waits, monkeypatch):
+    """A request the connector gave up on must not act in the next check's world."""
+    running, reset = [], Stand.reset
+
+    def noted(stand):
+        sent = [item for item in stand.record() if item["method"] != "GET"]
+        running.append(len(sent) - len(stand.actions()))
+        reset(stand)
+
+    monkeypatch.setattr(Stand, "reset", noted)
+    assert one(Sloppy(tmp_path), "power.once").status == "passed"
+    assert running and not any(running)
+
+
+def test_only_the_action_that_was_asked_for_counts_as_undeclared(tmp_path, monkeypatch):
+    late = [{"id": "1000", "action": "start"}, {"id": "1001", "action": "reboot"}]
+    monkeypatch.setattr(Stand, "actions", lambda stand: late)
+    assert one(Sloppy(tmp_path), "power.undeclared").status == "passed"
 
 
 def test_a_slow_first_answer_is_a_warning(tmp_path):
