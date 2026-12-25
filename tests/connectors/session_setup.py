@@ -43,11 +43,17 @@ def limits(**changes) -> HostLimits:
     )
 
 
+def _system() -> dict:
+    """What Python on Windows can't start without."""
+    name = "SYSTEMROOT"
+    return {name: os.environ[name]} if name in os.environ else {}
+
+
 def spec(case: str, folder: Path, *, secrets=(), notices=(), **env: str) -> LaunchSpec:
     return LaunchSpec(
         family="hostile", account="lab", uid="0" * 32,
         argv=start_command(sys.executable, str(HOSTILE), case),
-        env={"PATH": os.defpath, "HOSTILE_STARTS": "1", **env}, cwd=folder,
+        env={**_system(), "PATH": os.defpath, "HOSTILE_STARTS": "1", **env}, cwd=folder,
         secrets=secrets, hosts=(), fingerprint="made-up", manifest=MANIFEST,
         notices=notices,
     )

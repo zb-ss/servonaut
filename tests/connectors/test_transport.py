@@ -24,6 +24,10 @@ from mcp import types
 from mcp.shared.message import SessionMessage
 
 import servonaut
+from servonaut.config.schema import AppConfig, ConnectorAccount
+from servonaut.connectors.launch import build_spec
+from servonaut.connectors.limits import limits_from
+from servonaut.connectors.store import ConnectorStore, Record
 from servonaut.connectors.transport import (
     ProcessInfo,
     TransportLimit,
@@ -32,13 +36,13 @@ from servonaut.connectors.transport import (
     start_command,
 )
 
-if sys.platform != "win32":
-    from servonaut.connectors import transport_posix
+from servonaut.connectors import transport_posix
 
-pytestmark = [
-    pytest.mark.skipif(sys.platform == "win32", reason="POSIX only"),
-    pytest.mark.asyncio,
-]
+from .processes import alive as _alive
+from .processes import kill as _kill
+from .session_setup import MANIFEST
+
+pytestmark = pytest.mark.asyncio
 
 _HOSTILE = Path(__file__).with_name("hostile_connector.py")
 # Where the package under test was imported from, for the helper app.
@@ -46,6 +50,9 @@ _SRC = Path(servonaut.__file__).resolve().parents[1]
 # Generous, so that a loaded machine does not fail a passing run.
 _BOUND = 20.0
 _LIMITS = TransportLimits(stop_grace_seconds=1.0, kill_grace_seconds=2.0)
+_posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="needs the supervisor, POSIX signals or a POSIX layout",
+)
 _KNOWN_DAEMON_GAP = pytest.mark.xfail(
     sys.platform == "darwin", strict=True,
     reason="macOS: a detached child whose parent has exited is not found",
@@ -59,22 +66,15 @@ class _Spec:
     cwd: Optional[Path] = None
 
 
+def _environment(**env: str) -> dict:
+    base = {"PATH": os.defpath}
+    if "SYSTEMROOT" in os.environ:  # Python on Windows can't start without it
+        base["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    return {**base, **env}
+
+
 def _spec(case: str, **env: str) -> _Spec:
-    return _Spec(
-        start_command(sys.executable, str(_HOSTILE), case), {"PATH": os.defpath, **env},
-    )
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    try:
-        state = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()[0]
-    except OSError:
-        return sys.platform != "linux"
-    return state != b"Z"
+    return _Spec(start_command(sys.executable, str(_HOSTILE), case), _environment(**env))
 
 
 async def _until(condition, message: str = "condition not reached") -> None:
@@ -97,7 +97,10 @@ class _Pids:
         return str(path)
 
     def read(self, path: str) -> dict:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        pids = json.loads(Path(path).read_text(encoding="utf-8"))
+        # Without a supervisor the connector's parent is the app: here, this
+        # very test run, which must neither be waited for nor killed.
+        return {name: pid for name, pid in pids.items() if pid != os.getpid()}
 
     async def reported(self, path: str) -> dict:
         await _until(Path(path).exists, "the connector did not start")
@@ -117,8 +120,8 @@ def pids(tmp_path):
     left = [pid for pid in reported.all() if _alive(pid)]
     for pid in left:  # only ids that this test's connectors reported
         with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
-    if sys.platform == "linux":
+            _kill(pid)
+    if sys.platform in ("linux", "win32"):
         assert left == [], "processes were left behind"
 
 
@@ -168,6 +171,7 @@ async def test_calls_are_answered():
     assert not _alive(info.pid)
 
 
+@_posix_only
 async def test_environment_and_handles_are_exactly_those_given(monkeypatch):
     spec = _spec("env_dump", DO_TOKEN="made-up", LANG="C")
     extra = os.open(os.devnull, os.O_RDONLY)
@@ -224,7 +228,8 @@ import json, sys
 sys.stdin.readline()
 answer = {"jsonrpc": "2.0", "id": 1, "result": {"pad": ""}}
 answer["result"]["pad"] = "x" * (int(sys.argv[1]) - len(json.dumps(answer)))
-print(json.dumps(answer), flush=True)
+sys.stdout.buffer.write(json.dumps(answer).encode() + b"\\n")
+sys.stdout.flush()
 sys.stdin.readline()
 """
 
@@ -367,6 +372,7 @@ async def test_stdout_held_open_after_the_exit(pids):
     assert info.failure is None
 
 
+@_posix_only
 async def test_a_killed_supervisor_takes_the_connector_along(pids):
     path = pids.path()
     async with _connected(_spec("good", HOSTILE_PIDS=path)) as (_, info):
@@ -382,7 +388,8 @@ async def test_grandchildren_are_gone(pids, how):
     path = pids.path()
     async with _connected(_spec("grandchild", HOSTILE_PIDS=path)) as (session, _):
         started = await pids.reported(path)
-        assert set(started) == {"connector", "supervisor", "child", "daemon"}
+        supervisor = set() if sys.platform == "win32" else {"supervisor"}
+        assert set(started) == {"connector", "child", "daemon"} | supervisor
         assert all(map(_alive, started.values()))
         if how == "crash":
             with pytest.raises(McpError):
@@ -394,7 +401,7 @@ async def test_grandchildren_are_gone(pids, how):
 _APP = """
 import asyncio, sys
 from mcp import ClientSession
-from test_transport import _LIMITS, _call, _connected, _spec
+from tests.connectors.test_transport import _call, _connected, _spec
 
 async def main(case, pid_file):
     async with _connected(_spec(case, HOSTILE_PIDS=pid_file)) as (session, _):
@@ -410,8 +417,8 @@ asyncio.run(main(*sys.argv[1:]))
 @pytest.mark.parametrize("case", ["grandchild", "ignore_close"])
 async def test_nothing_is_left_when_the_app_is_killed(pids, tmp_path, case):
     path = pids.path()
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(_SRC), str(_HOSTILE.parent)]),
-           "HOME": str(tmp_path)}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(_SRC), str(_HOSTILE.parents[2])]),
+           "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
     app = subprocess.Popen(
         [sys.executable, "-c", _APP, case, path], env=env, stdout=subprocess.PIPE,
     )
@@ -501,6 +508,8 @@ async def test_a_second_cancel_does_not_cut_the_stop_short(pids):
 
 @pytest.fixture
 def signals(monkeypatch):
+    if sys.platform == "win32":
+        pytest.skip("Windows ends connectors by their job, not by signals")
     """Every signal the app process sends, as ``(function, number of the target)``."""
     sent: list = []
     for name in ("kill", "killpg"):
@@ -539,6 +548,7 @@ async def test_a_connector_that_closes_its_output_and_lives_on():
     assert not _alive(info.pid)
 
 
+@_posix_only
 async def test_packages_of_the_connector_do_not_run_in_the_supervisor(tmp_path):
     venv.EnvBuilder(with_pip=False, symlinks=True).create(tmp_path / "venv")
     python = tmp_path / "venv" / "bin" / "python"
@@ -621,3 +631,63 @@ async def test_answers_the_session_refuses(case, error):
 async def test_every_limit_code_has_a_message():
     for code, message in TransportLimit.MESSAGES.items():
         assert str(TransportLimit(code)) == message
+
+
+async def test_no_handle_of_the_app_is_passed_on():
+    read_end, write_end = os.pipe()
+    os.set_inheritable(write_end, True)
+    try:
+        async with _connected(_spec("good")):
+            os.close(write_end)
+            write_end = None
+            # Ends at once unless the connector holds the other end too.
+            read = asyncio.get_running_loop().run_in_executor(None, os.read, read_end, 1)
+            assert await asyncio.wait_for(asyncio.shield(read), _BOUND) == b""
+    finally:
+        if write_end is not None:
+            os.close(write_end)
+        os.close(read_end)
+
+
+async def test_a_connector_starts_in_its_private_home_with_what_it_is_given(tmp_path):
+    home = ConnectorStore(tmp_path / "connectors", 1.0).private_home("hostile", "0" * 32)
+    record = Record(
+        family="hostile", id="acme/hostile", title="Hostile", version="1.0.0",
+        origin="folder", path=str(tmp_path), python=sys.executable, module="hostile",
+        manifest_sha256="0" * 64, added_at="2026-01-01",
+    )
+    built = build_spec(
+        record, MANIFEST, ConnectorAccount(uid="0" * 32, label="lab"),
+        limits_from(AppConfig()), os.environ, home,
+    )
+    spec = _Spec(_spec("env_dump").argv, built.env, built.cwd)
+
+    async with _connected(spec) as (session, info):
+        dumped = (await _call(session)).structuredContent
+
+    seen = {name.upper(): value for name, value in dumped["env"].items()}
+    given = {name.upper(): value for name, value in built.env.items()}
+    assert {name: seen.get(name) for name in given} == given
+    # macOS and its frameworks add these of their own accord.
+    added = {"__CF_USER_TEXT_ENCODING", "LC_CTYPE"} if sys.platform == "darwin" else set()
+    assert set(seen) - set(given) <= added
+    assert os.path.realpath(dumped["cwd"]) == os.path.realpath(home)
+    assert seen["USERPROFILE" if os.name == "nt" else "HOME"] == str(home)
+    assert info.failure is None
+
+
+async def test_the_interpreter_of_a_virtual_environment(pids, tmp_path):
+    # On Windows its python.exe is a launcher that starts the real one.
+    venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(tmp_path / "venv")
+    folder, name = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
+    path = pids.path()
+    argv = start_command(str(tmp_path / "venv" / folder / name), str(_HOSTILE), "grandchild")
+
+    async with _connected(_Spec(argv, _environment(HOSTILE_PIDS=path, HOSTILE_STARTS="1"))) as (session, info):
+        described = await _call(session)
+        started = await pids.reported(path)
+
+    assert described.structuredContent["family"] == "hostile"
+    assert started["connector"] != info.pid
+    await _all_gone({**started, "launcher": info.pid})
+

@@ -46,12 +46,13 @@ asyncio.run(main())
 
 def _log_of(tmp_path: Path, debug: str, guarded: str) -> str:
     env = {
-        **os.environ, "HOME": str(tmp_path),
+        **os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
         "PYTHONPATH": os.pathsep.join((str(_ROOT / "src"), str(_ROOT))),
     }
     done = subprocess.run(
         [sys.executable, "-c", _SESSION, str(tmp_path), str(_WRAPPER), debug, guarded],
-        env=env, cwd=_ROOT, capture_output=True, text=True, timeout=90,
+        env=env, cwd=_ROOT, capture_output=True, encoding="utf-8", errors="replace",
+        timeout=90,
     )
     assert done.returncode == 0, done.stderr[-2000:]
     log = (tmp_path / "servonaut.log").read_text(encoding="utf-8")

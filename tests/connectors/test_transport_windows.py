@@ -10,7 +10,9 @@ import asyncio
 import contextlib
 import os
 import signal
+import subprocess
 import sys
+import time
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
@@ -21,7 +23,9 @@ from mcp import ClientSession, McpError
 
 from servonaut.connectors import transport, transport_windows
 from servonaut.connectors.transport import ProcessInfo, TransportLimits, start_command
-from servonaut.desktop.process_tree import ProcessTreeError
+from servonaut.utils.windows_job import ProcessTreeError, create_kill_on_close_job
+
+from .processes import alive
 
 pytestmark = pytest.mark.asyncio
 
@@ -99,20 +103,12 @@ async def _connected(case: str, limits: TransportLimits = _LIMITS, info=None):
             yield session, info
 
 
-def _gone(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    return False
-
-
 async def test_calls_are_answered_and_the_job_ends_with_the_session(jobs):
     async with _connected("good") as (session, info):
         answer = await session.call_tool("servonaut_describe", {})
 
     assert answer.structuredContent["family"] == "hostile"
-    assert info.failure is None and info.returncode == 0 and _gone(info.pid)
+    assert info.failure is None and info.returncode == 0 and not alive(info.pid)
     # Taken in before anything is said to it; ended and closed afterwards.
     assert jobs[0].events == ["adopt", "terminate", "close"]
 
@@ -121,7 +117,7 @@ async def test_a_connector_that_ignores_the_stop_is_terminated(jobs):
     async with _connected("ignore_close") as (_, info):
         pass
 
-    assert _gone(info.pid) and info.returncode != 0
+    assert not alive(info.pid) and info.returncode != 0
     assert jobs[0].events[-2:] == ["terminate", "close"]
 
 
@@ -136,7 +132,7 @@ async def test_a_broken_limit_terminates_the_job(jobs, case, code):
 
     assert info.failure is not None and info.failure.code == code
     assert "terminate" in jobs[0].events and jobs[0].events[-1] == "close"
-    assert _gone(info.pid)
+    assert not alive(info.pid)
 
 
 async def test_a_process_that_gets_no_job_is_killed_and_the_start_fails(jobs):
@@ -147,7 +143,7 @@ async def test_a_process_that_gets_no_job_is_killed_and_the_start_fails(jobs):
             pass
 
     assert jobs[0].events == ["adopt", "close"]
-    assert _gone(jobs[0].pid)
+    assert not alive(jobs[0].pid)
 
 
 async def test_a_job_that_cannot_be_made_starts_nothing(monkeypatch):
@@ -185,7 +181,7 @@ async def test_cancelling_the_start_leaves_nothing(jobs):
 
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert jobs[0].events[-1] == "close" and _gone(jobs[0].pid)
+    assert jobs[0].events[-1] == "close" and not alive(jobs[0].pid)
 
 
 async def test_the_connector_starts_suspended_without_a_window_in_its_own_group():
@@ -227,3 +223,47 @@ async def test_native_a_connector_that_ignores_the_stop_is_terminated():
         pass
 
     assert info.returncode is not None and info.returncode != 0
+
+
+@_native
+async def test_native_closing_the_job_kills_what_its_process_started(tmp_path):
+    pid_file = tmp_path / "grandchild.pid"
+    # Starts its own child only once it is in the job.
+    script = (
+        "import subprocess, sys, time, pathlib\n"
+        "sys.stdin.read(1)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\n"
+        "time.sleep(120)\n"
+    )
+    job = create_kill_on_close_job(allow_breakaway=False)
+    parent = subprocess.Popen(
+        [sys.executable, "-c", script, str(pid_file)], stdin=subprocess.PIPE,
+    )
+    try:
+        job.assign(parent.pid)
+        parent.stdin.write(b"g")
+        parent.stdin.flush()
+        deadline = time.monotonic() + _BOUND
+        while not (pid_file.exists() and pid_file.read_text()):
+            assert time.monotonic() < deadline, "the child was not started"
+            await asyncio.sleep(0.02)
+        grandchild = int(pid_file.read_text())
+        assert alive(parent.pid) and alive(grandchild)
+
+        job.close()
+
+        parent.wait(timeout=_BOUND)
+        while alive(grandchild):
+            assert time.monotonic() < deadline, "the grandchild outlived the job"
+            await asyncio.sleep(0.02)
+    finally:
+        job.close()
+        parent.kill()
+
+
+async def test_the_job_can_be_ended_from_outside_the_loop(jobs):
+    async with _connected("good") as (_, info):
+        info.end_now()
+        assert jobs[0].events == ["adopt", "terminate"]
+

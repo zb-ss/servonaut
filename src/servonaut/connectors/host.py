@@ -205,10 +205,12 @@ class ConnectorHost:
             self._thread.join(_JOIN_SECONDS)
 
     def _signal_what_is_left(self) -> None:
-        """Without the loop: have each supervisor end its processes."""
+        """Without the loop: end each connector's processes."""
         for process in tuple(self._all):
             pid, ended = process.info.pid, process.info.returncode is not None
-            if os.name == "posix" and pid is not None and not ended:
+            if process.info.end_now is not None:
+                process.info.end_now()
+            elif os.name == "posix" and pid is not None and not ended:
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(pid, signal.SIGTERM)
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import sys
 from dataclasses import replace
 
 import pytest
@@ -18,10 +17,7 @@ from servonaut.providers.contract import ErrorCode, ProviderError
 
 from .session_setup import BOUND, CAPABILITIES, MANIFEST, limits, spec, started
 
-pytestmark = [
-    pytest.mark.skipif(sys.platform == "win32", reason="POSIX only"),
-    pytest.mark.asyncio,
-]
+pytestmark = pytest.mark.asyncio
 
 _STATE = ("servonaut_server_state", {"id": "srv-1"})
 

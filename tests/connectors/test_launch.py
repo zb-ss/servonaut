@@ -211,7 +211,7 @@ def test_a_value_that_can_not_be_passed_on(tmp_path, key, value):
 
 def test_an_unreadable_secret_file_is_not_named_in_the_error(tmp_path):
     binary = tmp_path / "made-up-name"
-    binary.write_bytes(b"\xff\xfe")
+    binary.write_bytes(b"\xff\xfe\x81")  # no text in UTF-8 nor in cp1252
     account = _account(secrets={"token": f"file:{binary}"})
     message = _refused(tmp_path, "setting_invalid", account=account)
     assert "made-up-name" not in message
@@ -219,6 +219,7 @@ def test_an_unreadable_secret_file_is_not_named_in_the_error(tmp_path):
 
 def test_a_file_setting_is_a_full_path(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", "/srv/me")
+    monkeypatch.setenv("USERPROFILE", "/srv/me")  # what Windows expands "~" to
     spec = _spec(tmp_path, _account(paths={"ca": "~/ca.pem"}))
     assert spec.env["EXAMPLE_CA"] == "/srv/me/ca.pem"
     _refused(tmp_path, "setting_invalid", account=_account(paths={"ca": "ca.pem"}))
@@ -380,7 +381,7 @@ sys.stdin.read()
 """
 
 
-@pytest.mark.skipif(os.name != "posix", reason="the Windows transport is not built yet")
+@pytest.mark.skipif(os.name != "posix", reason="builds a POSIX virtual environment")
 def test_what_a_started_connector_sees(tmp_path, monkeypatch):
     environment = tmp_path / "environment"
     venv.EnvBuilder(symlinks=True).create(environment)
@@ -410,6 +411,9 @@ def test_what_a_started_connector_sees(tmp_path, monkeypatch):
 
     asyncio.run(run())
     report = json.loads(seen.read_text())
+    # macOS adds these of its own accord.
+    for name in ("__CF_USER_TEXT_ENCODING", "__PYVENV_LAUNCHER__"):
+        report["env"].pop(name, None)
     assert report["env"] == dict(spec.env)
     assert report["fds"] == []
     assert Path(report["cwd"]) == home.resolve()

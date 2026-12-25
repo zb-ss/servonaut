@@ -14,6 +14,7 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,7 +23,7 @@ from servonaut.connectors import host as host_module
 from servonaut.connectors.backend import ConnectorBackend
 from servonaut.connectors.errors import NoAnswer
 from servonaut.connectors.host import THREAD_NAME, ConnectorHost
-from servonaut.connectors.transport import SUPERVISOR_PATH, TransportLimits
+from servonaut.connectors.transport import SUPERVISOR_PATH, ProcessInfo, TransportLimits
 from servonaut.providers.contract import ErrorCode, PowerAction, ProviderError
 
 from .session_setup import BOUND, CAPABILITIES, limits, spec
@@ -616,3 +617,17 @@ assert [thread.name for thread in threading.enumerate()] == ["MainThread"]
 async def test_without_a_call_no_thread_and_no_mcp(tmp_path):
     done = _run_apart(_LAZY, tmp_path)
     assert done.returncode == 0, done.stderr[-2000:]
+
+
+async def test_a_stuck_loop_still_ends_the_jobs_at_quit():
+    """Windows: there is no supervisor to signal, so the job is told itself."""
+    ended = []
+    connector_host = ConnectorHost(limits(), lambda: SUPERVISOR_PATH)
+    connector_host._all = [SimpleNamespace(
+        info=ProcessInfo(end_now=lambda: ended.append(True)),
+    )]
+
+    connector_host._signal_what_is_left()
+
+    assert ended == [True]
+

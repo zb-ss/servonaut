@@ -25,6 +25,7 @@ from servonaut.desktop.process_tree import (
     launch_and_handshake_desktop_child,
     spawn_desktop_child,
 )
+from servonaut.utils import windows_job
 
 
 def _bind_loopback() -> socket.socket:
@@ -618,24 +619,24 @@ def test_kill_on_close_job_sets_its_limits(
     kernel.SetInformationJobObject.side_effect = lambda _job, _class, info, _size: (
         seen.append(info._obj.BasicLimitInformation.LimitFlags) or True
     )
-    monkeypatch.setattr(process_tree, "_kernel32", lambda: kernel)
-    monkeypatch.setattr(process_tree, "_create_job_object", lambda: 7)
+    monkeypatch.setattr(windows_job, "_kernel32", lambda: kernel)
+    monkeypatch.setattr(windows_job, "_create_job_object", lambda: 7)
 
-    process_tree.create_kill_on_close_job(allow_breakaway=allow_breakaway)
+    windows_job.create_kill_on_close_job(allow_breakaway=allow_breakaway)
 
     assert seen == [flags]
 
 
 def test_kill_on_close_job_is_used_and_closed_once(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple] = []
-    monkeypatch.setattr(process_tree, "_create_job_object", lambda: 7)
-    monkeypatch.setattr(process_tree, "_set_job_limits", lambda _handle, **_: None)
+    monkeypatch.setattr(windows_job, "_create_job_object", lambda: 7)
+    monkeypatch.setattr(windows_job, "_set_job_limits", lambda _handle, **_: None)
     monkeypatch.setattr(
-        process_tree, "_assign_process_to_job", lambda handle, pid: calls.append(("assign", pid)),
+        windows_job, "_assign_process_to_job", lambda handle, pid: calls.append(("assign", pid)),
     )
-    monkeypatch.setattr(process_tree, "_terminate_job", lambda handle: calls.append(("terminate",)))
-    monkeypatch.setattr(process_tree, "_close_handle", lambda handle: calls.append(("close",)))
-    job = process_tree.create_kill_on_close_job(allow_breakaway=False)
+    monkeypatch.setattr(windows_job, "_terminate_job", lambda handle: calls.append(("terminate",)))
+    monkeypatch.setattr(windows_job, "_close_handle", lambda handle: calls.append(("close",)))
+    job = windows_job.create_kill_on_close_job(allow_breakaway=False)
 
     job.assign(41)
     job.terminate()
@@ -656,19 +657,19 @@ def test_kill_on_close_job_closes_its_handle_when_the_limits_fail(
     def refuse(_handle: object, **_: object) -> None:
         raise ProcessTreeError("set-job-limits-failed:5")
 
-    monkeypatch.setattr(process_tree, "_create_job_object", lambda: 7)
-    monkeypatch.setattr(process_tree, "_set_job_limits", refuse)
-    monkeypatch.setattr(process_tree, "_close_handle", closed.append)
+    monkeypatch.setattr(windows_job, "_create_job_object", lambda: 7)
+    monkeypatch.setattr(windows_job, "_set_job_limits", refuse)
+    monkeypatch.setattr(windows_job, "_close_handle", closed.append)
 
     with pytest.raises(ProcessTreeError, match="set-job-limits-failed"):
-        process_tree.create_kill_on_close_job(allow_breakaway=False)
+        windows_job.create_kill_on_close_job(allow_breakaway=False)
     assert closed == [7]
 
 
 # Run inside the desktop job: a second job nested in it, without breakaway.
 _NESTED_JOB_SCRIPT = """
 import subprocess, sys
-from servonaut.desktop.process_tree import create_kill_on_close_job
+from servonaut.utils.windows_job import create_kill_on_close_job
 
 assert sys.stdin.buffer.read(1) == b'g'
 job = create_kill_on_close_job(allow_breakaway=False)

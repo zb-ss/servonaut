@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from dataclasses import replace
 
 import pytest
@@ -24,7 +23,6 @@ from servonaut.providers.contract import (
 from .session_setup import CAPABILITIES, SessionCaller, limits, spec, started
 
 pytestmark = pytest.mark.asyncio
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 
 
 class _Caller:
@@ -276,14 +274,12 @@ async def _listing(backend):
     return validate_listing("hostile", await backend.list_servers())
 
 
-@posix_only
 async def test_a_real_listing_of_two_pages(tmp_path):
     listing = await _through("paged", tmp_path, _listing)
     assert [server.id for server in listing.servers] == ["srv-1", "srv-2"]
     assert listing.complete
 
 
-@posix_only
 async def test_a_real_second_page_that_fails(tmp_path):
     error = await _fails(_through("page_fails", tmp_path, _listing))
     assert error.code is ErrorCode.RATE_LIMITED
@@ -297,7 +293,6 @@ class _StartingCaller:
             return await session.call(tool, arguments, timeout)
 
 
-@posix_only
 async def test_a_connector_that_exits_while_starting_has_sent_no_power_call(tmp_path):
     calls = tmp_path / "calls"
     # ``HOSTILE_STARTS`` empty: it exits at ``servonaut_describe``.
@@ -354,14 +349,12 @@ async def test_only_so_many_tags_are_read(tmp_path, cleaned):
         assert len(cleaned) <= 201 and max(cleaned) <= 1024
 
 
-@posix_only
 @pytest.mark.parametrize("case", ["huge_page", "repeat_cursor", "long_cursor"])
 async def test_a_real_listing_that_is_refused(tmp_path, case):
     error = await _fails(_through(case, tmp_path, _listing))
     assert error.code is ErrorCode.INTERNAL
 
 
-@posix_only
 async def test_a_real_listing_without_end(tmp_path):
     launch = spec("huge_listing", tmp_path)
     async with started(launch) as (session, _info):
@@ -370,13 +363,11 @@ async def test_a_real_listing_without_end(tmp_path):
     assert "more pages" in error.message
 
 
-@posix_only
 async def test_a_real_bad_record(tmp_path):
     listing = await _through("bad_record", tmp_path, _listing)
     assert len(listing.servers) == 1 and listing.complete and len(listing.problems) == 1
 
 
-@posix_only
 async def test_real_markup_comes_out_inert(tmp_path):
     listing = await _through("markup", tmp_path, _listing)
     (server,) = listing.servers
@@ -386,7 +377,6 @@ async def test_real_markup_comes_out_inert(tmp_path):
         assert text and not {"\x1b", "\x07", "\u202e", "\u200b"} & set(text)
 
 
-@posix_only
 @pytest.mark.parametrize("case", ["hang", "crash"])
 async def test_a_real_power_call_that_is_lost_is_sent_once(tmp_path, case):
     calls = tmp_path / "calls"

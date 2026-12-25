@@ -18,7 +18,7 @@ from typing import Any, AsyncContextManager, Dict, Protocol, Tuple
 
 from servonaut.connectors.transport import ProcessInfo, ProcessSpec, TransportLimits
 from servonaut.connectors.transport_posix import _Connection, serve
-from servonaut.desktop.process_tree import ProcessTreeError, create_kill_on_close_job
+from servonaut.utils.windows_job import ProcessTreeError, create_kill_on_close_job
 
 # Process creation flags of the Win32 API.
 _CREATE_SUSPENDED = 0x00000004
@@ -116,7 +116,7 @@ class _JobConnection(_Connection):
             if isinstance(exc, ProcessTreeError):
                 raise OSError(f"The connector could not be put in its job: {exc}.") from exc
             raise
-        info.pid = process.pid
+        info.pid, info.end_now = process.pid, job.terminate
         return cls(process, job, limits, info)
 
     def _kill_group(self) -> None:

@@ -107,6 +107,9 @@ class ProcessInfo:
     # Called when the connection ends by itself, or a limit ends it. It can
     # also come while the context is being left.
     on_end: Optional[Callable[[], None]] = None
+    # Ends the processes from any thread, when the loop can't be asked to;
+    # only Windows has a handle that allows it.
+    end_now: Optional[Callable[[], None]] = None
 
     def stderr_tail(self, limits: TransportLimits) -> List[str]:
         """The last lines of the error output, fit to show.
