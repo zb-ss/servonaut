@@ -413,7 +413,7 @@ async def test_what_can_not_be_started_is_said(tmp_path):
     assert "missing" in await session.call()
     session.config.connectors.providers[0].accounts[0].secrets["token"] = "$NOT_SET_ANYWHERE"
     python.with_name("away").rename(python)
-    assert "is empty" in await session.call()
+    assert "has no value" in await session.call()
     assert session.reasons == ["connector_unavailable", "account_unavailable"]
 
 
