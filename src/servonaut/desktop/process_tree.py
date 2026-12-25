@@ -165,9 +165,13 @@ class PosixProcessTree:
 
     def kill_all(self, timeout: float) -> bool:
         """Kill every process left in the group; True once none remains."""
+        deadline = time.monotonic() + timeout
         self._signal_group(signal.SIGKILL)
         self._wait_for_group_exit(timeout=timeout)
-        return not self._signal_group(0)
+        # macOS refuses a signal to an exiting child before it can be collected.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self._proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+        return self._proc.poll() is not None and not self._signal_group(0)
 
     def _signal_group(self, sig: int) -> bool:
         """Signal the owned process group; False once no member can be signalled."""
@@ -600,7 +604,11 @@ def launch_and_handshake_desktop_child(
 
     try:
         if target_platform == "nt":
-            listener_data = listener.share(tree.pid)
+            try:
+                listener_data = listener.share(tree.pid)
+            except OSError as exc:
+                # Windows refuses to share with a child that has already ended.
+                raise _classify_write_failure(exc, tree.poll) from exc
             start_listener = WindowsSharedListener(data=listener_data)
         else:
             start_listener = PosixListener(fd=listener.fileno())
