@@ -1,0 +1,494 @@
+"""Install, update and remove through the facade, with a stand-in for uv and the host.
+
+``child`` is run by a second process: it installs and stops at a named step,
+until a file appears or somebody kills it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+import servonaut
+from servonaut.config.manager import ConfigManager
+from servonaut.config.schema import ConnectorAccount, ConnectorProviderConfig
+from servonaut.connectors import accounts
+from servonaut.connectors import host as host_module
+from servonaut.connectors.install import releases
+from servonaut.connectors.limits import limits_from
+from servonaut.connectors.market import gate, service
+from servonaut.connectors.market.index_store import IndexStore
+from servonaut.connectors.market.service import ConnectorMarket, MarketError
+from servonaut.connectors.store import ConnectorStore, StoreError, default_root
+
+from ..install.test_builder import _Tools
+from ..session_setup import child_environment
+from ..test_index_records import _clean, _installed  # noqa: F401 - _clean is a fixture
+from .samples import MANIFEST, MODULE, files, wheel
+from .test_index_store import _keys
+from .test_reader import (
+    _NOW,
+    _ORIGIN,
+    _SETTINGS,
+    _canonical,
+    _connector,
+    _payload,
+    _SIGNING,
+)
+
+_ID, _OTHER, _FAMILY = "community/madecloud", "other/madecloud", "madecloud"
+_LOCK = f"some-library==2.0 \\\n    --hash=sha256:{'c' * 64}\n".encode()
+_UID = "1" * 32
+_PANEL = {"panel": "https://panel.example.test"}
+
+
+def _wheel(connector_id: str, number: str) -> bytes:
+    manifest = MANIFEST.replace('"1.0.0"', f'"{number}"').replace(_ID, connector_id)
+    contents = {
+        name.replace("1.0.0", number): data.replace(b"1.0.0", number.encode())
+        for name, data in files(manifest).items()
+    }
+    return wheel(contents)
+
+
+def _version(connector_id: str, number: str) -> dict:
+    folder = f"{_ORIGIN}/packages/{connector_id}/{number}/"
+    data = _wheel(connector_id, number)
+    return {
+        "version": number, "contract": 1,
+        "min_app_version": "2.0.0", "source_commit": "c" * 40,
+        "capabilities": ["list", "tools"], "hosts": ["api.example.test", "{panel}"],
+        "settings": [
+            {"key": "panel", "label": "Address", "kind": "url", "required": True},
+            {"key": "token", "label": "Token", "kind": "secret", "required": False},
+        ],
+        "tools": [{"name": "look", "effect": "read"}],
+        "reviewed_at": "2027-01-19T15:00:00Z", "published_at": "2027-01-20T09:00:00Z",
+        "wheel": {
+            "url": f"{folder}{MODULE}-{number}-py3-none-any.whl", "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        },
+        "lock": {
+            "url": f"{folder}requirements.lock", "size": len(_LOCK),
+            "sha256": hashlib.sha256(_LOCK).hexdigest(),
+        },
+    }
+
+
+_sequence = [0]
+
+
+def _publish(*numbers, other=(), blocked=()) -> None:
+    """A newly signed list with these versions; *blocked* is ``number`` of the first."""
+    entries = [
+        _connector(
+            _FAMILY, *[_version(connector_id, number) for number in found],
+            id=connector_id, title="Made Cloud", summary="A made-up provider.",
+            source="https://git.example.test/x/madecloud",
+        )
+        for connector_id, found in ((_ID, numbers), (_OTHER, other)) if found
+    ]
+    blocks = [{
+        "id": _ID, "family": _FAMILY, "title": "Made Cloud", "versions": [number],
+        "action": "disable", "reason": "Made-up reason.", "since": "2027-01-20T09:00:00Z",
+    } for number in blocked]
+    store = IndexStore(default_root(), _SETTINGS)
+    with store.writing(5) as writer:
+        writer.accept_keys(_keys(), _NOW)
+        sequence = store.state().sequence + 1
+        payload = _payload(*entries, sequence=sequence, blocked=blocks)
+        result, _ = writer.accept_index(_SIGNING.file(_canonical(payload)), _NOW)
+    assert result.result == "accepted", result.error
+
+
+def _fetch(version, folder, *, base, limits, cancel=None):
+    connector_id = "/".join(version.release.wheel_url.split("/")[-4:-2])
+    path = folder / version.release.wheel_url.rsplit("/", 1)[-1]
+    path.write_bytes(_wheel(connector_id, version.version))
+    lock = folder / "requirements.lock"
+    lock.write_bytes(_LOCK)
+    return path, lock
+
+
+class _World:
+    """The facade with its stand-ins, and what it was asked and started."""
+
+    def __init__(self, tools_folder: Path) -> None:
+        self.tools = _Tools(tools_folder)
+        self.asked: list = []
+        self.started: list = []
+        self.fetched: list = []
+        self.failure = ""
+        self.during_fetch = self.during_start = lambda: None
+        self.market = ConnectorMarket(
+            ConfigManager(), tools=self.tools, fetch=self._fetched,
+            start_check=self._starts,
+        )
+
+    def _fetched(self, version, folder, **named):
+        self.fetched.append(version.version)
+        found = _fetch(version, folder, **named)
+        self.during_fetch()
+        return found
+
+    def _starts(self, spec) -> str:
+        self.started.append(spec)
+        self.during_start()
+        return self.failure
+
+    def install(self, wanted=_ID, *, no=(), **named):
+        def ask(question, offer):
+            self.asked.append(question)
+            return question not in no
+
+        return self.market.install(self.market.offer(wanted), ask, **named)
+
+
+@pytest.fixture(autouse=True)
+def _trust(monkeypatch):
+    monkeypatch.setattr(gate, "reader_settings", lambda: _SETTINGS)
+    monkeypatch.setattr(time, "time", lambda: _NOW)
+    gate._reads.clear()
+    yield
+    gate._reads.clear()
+
+
+@pytest.fixture
+def world(tmp_path) -> _World:
+    return _World(tmp_path / "fake")
+
+
+def _save_account(**settings) -> None:
+    manager = ConfigManager()
+    config = manager.get()
+    config.connectors.providers = [ConnectorProviderConfig(
+        family=_FAMILY, accounts=[ConnectorAccount(uid=_UID, label="lab", settings=settings)],
+    )]
+    manager.save(config)
+
+
+def _uids() -> list:
+    config = ConfigManager().load()
+    return [a.uid for s in config.connectors.providers for a in s.accounts]
+
+
+def _record():
+    return ConnectorStore(default_root(), 5).record(_FAMILY)
+
+
+def _bytes() -> bytes:
+    return (default_root() / "installed.json").read_bytes()
+
+
+def _releases() -> list:
+    folder = default_root() / "releases" / _FAMILY
+    if not folder.is_dir():
+        return []
+    return sorted(p.name for p in folder.iterdir() if p.name[0].isdigit()
+                  and not p.name.endswith(".use"))
+
+
+def _staging() -> list:
+    return list((default_root() / "staging").glob("*"))
+
+
+def _code(call) -> str:
+    with pytest.raises(MarketError) as caught:
+        call()
+    return caught.value.code
+
+
+def _usable_release() -> bool:
+    accounts.use_config(ConfigManager().load())
+    return bool(accounts.spec_for(_FAMILY, _UID).argv)
+
+
+def test_a_first_install_asks_once_and_records_what_it_verified(world):
+    _publish("1.0.0")
+
+    record = world.install()
+
+    assert world.asked == ["install"] and world.started == []
+    assert _record() == record and record.version == "1.0.0"
+    assert _releases() == [record.install.release] and _staging() == []
+    assert record.install.key_id == _SIGNING.key_id
+    assert world.market.verify(_FAMILY)
+    (Path(record.path) / "__main__.py").write_text("changed")
+    assert not world.market.verify(_FAMILY)
+
+
+def test_a_no_changes_nothing(world):
+    _publish("1.0.0")
+
+    assert world.install(no=("install",)) is None
+
+    assert world.fetched == [] and _record() is None and _releases() == []
+
+
+def test_an_update_starts_the_new_version_once_and_drops_the_old(world):
+    _save_account(**_PANEL)
+    _publish("1.0.0")
+    old = world.install()
+    kept = _uids()
+    _publish("1.0.0", "1.0.1")
+    world.asked.clear()
+
+    new = world.install()
+
+    assert world.asked == ["update"] and new.version == "1.0.1"
+    (spec,) = world.started
+    assert spec.uid == "0" * 32 and spec.release.name == new.install.release
+    assert not (default_root() / "homes" / _FAMILY / spec.uid).exists()
+    assert _releases() == [new.install.release] != [old.install.release]
+    assert _uids() == kept  # the same publisher keeps the folders
+
+
+@pytest.mark.parametrize("settings", [_PANEL, {}], ids=["set", "a required one missing"])
+def test_a_failed_start_check_leaves_the_old_version(world, settings):
+    _save_account(**_PANEL)
+    _publish("1.0.0")
+    old = world.install()
+    _save_account(**settings)
+    _publish("1.0.0", "1.0.1")
+    before, world.failure = _bytes(), "It did not answer."
+
+    with pytest.raises(MarketError) as caught:
+        world.install()
+
+    assert (caught.value.code, caught.value.detail) == ("start_failed", "It did not answer.")
+    assert len(world.started) == 1  # also with a setting missing
+    assert _bytes() == before and _releases() == [old.install.release]
+    assert world.market.verify(_FAMILY)
+    _save_account(**_PANEL)
+    assert _usable_release()
+
+
+@pytest.mark.parametrize("no, asked", [
+    ((), ["replace_publisher", "pass_accounts"]),
+    (("replace_publisher",), ["replace_publisher"]),
+    (("pass_accounts",), ["replace_publisher", "pass_accounts"]),
+], ids=["yes and yes", "no", "yes and no"])
+def test_another_publisher_gets_the_accounts_only_after_two_yeses(world, no, asked):
+    _save_account(**_PANEL)
+    _publish("1.0.0", other=("2.0.0",))
+    old = world.install()
+    before, config = _bytes(), ConfigManager()._config_path.read_bytes()
+    world.asked.clear()
+    world.fetched.clear()
+    kept = _uids()
+
+    record = world.install(_OTHER, no=no)
+
+    assert world.asked == asked
+    if no:
+        assert record is None and world.fetched == []
+        assert _bytes() == before and ConfigManager()._config_path.read_bytes() == config
+        assert _releases() == [old.install.release]
+    else:
+        assert record.id == _OTHER and _record() == record
+        assert _uids() != kept  # a new folder for another program
+
+
+def test_a_record_that_can_not_be_written_leaves_the_accounts_as_they_were(
+    world, monkeypatch,
+):
+    _save_account(**_PANEL)
+    _publish("1.0.0", other=("2.0.0",))
+    old = world.install()
+    before, kept = _bytes(), _uids()
+
+    def refuse(_store, _record):
+        raise StoreError("Made-up disk error.")
+
+    monkeypatch.setattr(ConnectorStore, "add", refuse)
+
+    assert _code(lambda: world.install(_OTHER)) == "store_failed"
+
+    assert _bytes() == before and _uids() == kept
+    assert _releases() == [old.install.release]
+
+
+def test_saved_accounts_without_a_record_need_their_own_yes(world):
+    _save_account(**_PANEL)
+    _publish("1.0.0")
+
+    assert world.install(no=("pass_accounts",)) is None
+
+    assert world.asked == ["install", "pass_accounts"] and _record() is None
+
+
+def test_a_lower_version_only_when_the_installed_one_is_blocked(world):
+    _publish("1.0.1")
+    world.install()
+    _publish("1.0.0", "1.0.1")
+    assert _code(lambda: world.market.offer(_ID)) == "no_newer_version"
+
+    _publish("1.0.0", "1.0.1", blocked=("1.0.1",))
+    offer = world.market.offer(_ID)
+
+    assert offer.plan.lower and offer.plan.version.version == "1.0.0"
+    assert world.install().version == "1.0.0"
+
+
+@pytest.mark.parametrize("when", ["during_fetch", "during_start"])
+def test_a_block_that_arrives_during_the_install_stops_it(world, when):
+    _publish("1.0.0")
+    old = world.install()
+    _publish("1.0.0", "1.0.1")
+    before = _bytes()
+    setattr(world, when, lambda: _publish("1.0.0", "1.0.1", blocked=("1.0.1",)))
+
+    assert _code(world.install) == "connector_blocked"
+
+    assert _bytes() == before and _releases() == [old.install.release]
+    assert len(world.started) == (when == "during_start")
+
+
+def test_a_list_that_moved_after_the_question_is_not_installed_from(world):
+    _publish("1.0.0")
+    offer = world.market.offer(_ID)
+    _publish("1.0.0", "1.0.1")
+
+    assert _code(lambda: world.market.install(offer, lambda *_: True)) == "changed"
+    assert world.fetched == []
+
+
+def test_a_cancelled_install_leaves_nothing(world):
+    _publish("1.0.0")
+    cancel = threading.Event()
+    world.during_fetch = cancel.set
+
+    assert _code(lambda: world.install(cancel=cancel)) == "cancelled"
+
+    assert _record() is None and _releases() == [] and _staging() == []
+
+
+# -- two processes --------------------------------------------------------------
+
+
+def child(step: str, flag: str, tools: str) -> None:
+    """Install, and wait at *step* until *flag* is there."""
+    gate.reader_settings = lambda: _SETTINGS
+    time.time = lambda: _NOW
+    world = _World(Path(tools))
+
+    def stop() -> None:
+        Path(flag + ".there").write_text("")
+        while not Path(flag).exists():
+            time.sleep(0.01)
+
+    setattr(world, step, stop)
+    world.install()
+
+
+@contextlib.contextmanager
+def _second_process(step: str, tmp_path: Path):
+    flag = tmp_path / "go"
+    tests = Path(__file__).parents[3]
+    env = child_environment(Path.home(), Path(servonaut.__file__).parents[1], tests)
+    script = f"from {__name__} import child; child({step!r}, {str(flag)!r}, {str(tmp_path / 'child')!r})"
+    process = subprocess.Popen([sys.executable, "-c", script], env=env, cwd=tests,
+                               stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(3000):
+            if Path(f"{flag}.there").exists():
+                break
+            assert process.poll() is None, process.communicate()[1]
+            time.sleep(0.01)
+        else:
+            pytest.fail("the second process did not get there")
+        yield process, flag
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=30)
+
+
+def test_only_one_install_at_a_time(world, tmp_path):
+    _publish("1.0.0")
+
+    with _second_process("during_fetch", tmp_path) as (process, flag):
+        assert _code(world.install) == "busy"
+        assert _code(lambda: world.market.remove(_FAMILY)) == "busy"
+        assert _staging()  # nothing of the other one is swept
+        flag.write_text("")
+        process.wait(timeout=30)
+
+    assert process.returncode == 0 and _record().version == "1.0.0"
+
+
+@pytest.mark.parametrize("step", ["during_fetch", "during_start"])
+def test_a_killed_install_counts_for_nothing_and_is_cleaned_up(world, tmp_path, step):
+    _publish("1.0.0")
+    old = world.install()
+    _publish("1.0.0", "1.0.1")
+    before = _bytes()
+
+    with _second_process(step, tmp_path) as (process, _flag):
+        process.kill()
+
+    assert _bytes() == before
+    left = _staging() if step == "during_fetch" else _releases()[1:]
+    assert left
+    world.failure = "stop here"
+    assert _code(world.install) == "start_failed"
+    assert _releases() == [old.install.release] and _staging() == []
+
+
+# -- removal and the sweep ------------------------------------------------------
+
+
+def test_remove_leaves_a_release_in_use_for_the_next_sweep(world):
+    _save_account(**_PANEL)
+    _publish("1.0.0")
+    record = world.install()
+    name = record.install.release
+
+    with releases.hold(default_root(), _FAMILY, name):
+        world.market.remove(_FAMILY)
+        assert _record() is None and _releases() == [name] and _uids() == []
+    assert _code(lambda: world.market.remove(_FAMILY)) == "not_installed"
+
+    assert _releases() == []
+
+
+def test_the_sweep_keeps_what_a_record_it_can_not_use_names(world):
+    _publish("1.0.0")
+    name = world.install().install.release
+    path = default_root() / "installed.json"
+    data = json.loads(path.read_text())
+    data["connectors"][0]["origin"] = "of a newer version"
+    path.write_text(json.dumps(data))
+    (default_root() / "staging" / "left").mkdir()
+
+    world.market.sweep_leftovers()
+
+    assert _releases() == [name] and _staging() == []
+    assert _code(lambda: world.market.offer(_ID)) == "record_unreadable"
+
+
+# -- the start check as it is ---------------------------------------------------
+
+
+def test_the_start_check_asks_the_connector_to_describe_itself_only(monkeypatch):
+    monkeypatch.setattr(gate, "verdict_of", lambda *_: gate.Verdict(gate.LISTED))
+    _installed()
+    accounts.use_config(ConfigManager().get())
+    config = ConfigManager().get()
+    config.connectors.providers = [ConnectorProviderConfig(
+        family="hostile", accounts=[ConnectorAccount(uid=_UID, label="lab")],
+    )]
+    accounts.use_config(config)
+    spec = accounts.spec_for("hostile", _UID)
+
+    assert service._start_check(spec, limits_from(config)) == ""
+    report = host_module.get_host(limits_from(config))
+    assert report.states() == []  # stopped again

@@ -562,7 +562,7 @@ def _remove(args: argparse.Namespace, manager: ConfigManager) -> int:
         _confirm_removal(family, args.keep_settings)
         manager.load()  # as above: not what the file held before the question
     if not args.keep_settings:
-        _remove_accounts(manager, family)
+        accounts.remove_family_accounts(manager, family)
     store.remove(family)
     if not args.keep_settings:
         accounts.forget_family(family)
@@ -581,14 +581,3 @@ def _confirm_removal(family: str, keeps_settings: bool) -> None:
     print(f"This removes {what}.")
     if input(f"Type the connector's name ({family}) to continue: ") != family:
         raise _Refused("The name does not match. Nothing was removed.")
-
-
-def _remove_accounts(manager: ConfigManager, family: str) -> None:
-    config = manager.get()
-    before = accounts.account_snapshot(config)
-    config.connectors.providers = [
-        item for item in config.connectors.providers if item.family != family
-    ]
-    manager.save(config)
-    # Only once it is saved: the accounts are then really gone.
-    accounts.forget_unlisted(before, accounts.account_snapshot(config))

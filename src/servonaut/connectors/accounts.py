@@ -33,6 +33,7 @@ from servonaut.connectors.store import (
 from servonaut.providers.descriptors import AccountsSource, ProviderAccount
 
 if TYPE_CHECKING:
+    from servonaut.config.manager import ConfigManager
     from servonaut.config.schema import AppConfig
     from servonaut.connectors.market.gate import Verdict
 
@@ -286,6 +287,18 @@ def forget_unlisted(before: List[SavedAccount], after: List[SavedAccount]) -> No
             _delete_cache(item.family, item.label.lower())
         if (item.family, item.uid) not in kept:
             _remove_home(item.family, item.uid)
+
+
+def remove_family_accounts(manager: "ConfigManager", family: str) -> None:
+    """Delete the saved accounts of a connector and what is kept for them."""
+    config = manager.get()
+    before = account_snapshot(config)
+    config.connectors.providers = [
+        item for item in config.connectors.providers if item.family != family
+    ]
+    manager.save(config)
+    # Only once it is saved: the accounts are then really gone.
+    forget_unlisted(before, account_snapshot(config))
 
 
 def forget_family(family: str) -> None:

@@ -346,6 +346,7 @@ def build_spec(
     record: Record, manifest: Manifest, account: ConnectorAccount, limits: HostLimits,
     parent_env: Mapping[str, str], home: Path, *, os_name: str = os.name,
     verdict: Optional["Verdict"] = None, keeping: bool = False,
+    require_settings: bool = True,
 ) -> LaunchSpec:
     """The process of one account. Nothing is started and nothing is written.
 
@@ -356,6 +357,8 @@ def build_spec(
         verdict: Of the signed list, needed for an install from it. It is not
             part of the fingerprint: a warning or an old list restarts nothing.
         keeping: Ask for what may go on running, not for a start.
+        require_settings: Without it a setting that is missing or unusable is
+            left out, to see whether a new version starts at all.
 
     Raises:
         LaunchError: The record, the interpreter, a setting or the verdict of
@@ -369,7 +372,12 @@ def build_spec(
     env.update(folder_variables(home, os_name))
     secret_keys = set()
     for setting in manifest.settings:
-        value = _encoded(account, setting, limits)
+        try:
+            value = _encoded(account, setting, limits)
+        except LaunchError:
+            if require_settings:
+                raise
+            value = None
         if setting.kind == "secret":
             secret_keys.add(setting.key)
         if value is not None:

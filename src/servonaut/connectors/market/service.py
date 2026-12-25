@@ -1,0 +1,542 @@
+"""Install, update, remove and check connectors of the signed list.
+
+The one way in for the commands and the screens. It asks through a callback,
+returns values and raises :class:`MarketError` with a code; the sentences are
+the caller's. Nothing here refreshes the list, and every method blocks: call it
+off an event loop.
+
+One install lock is held while anything on disk changes. The write of
+``installed.json`` is the only step that makes a release count: what ends
+earlier leaves what was installed before, and the next holder of the lock
+removes the rest.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import shutil
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Iterator, List, Optional, Tuple
+
+import servonaut
+from servonaut.connectors import accounts, registration
+from servonaut.connectors.download import Cancelled, DownloadError
+from servonaut.connectors.install import releases
+from servonaut.connectors.install.builder import (
+    BuildError,
+    ManagedTools,
+    Package,
+    Tools,
+    build_release,
+)
+from servonaut.connectors.install.pins import PinsError, detect_target, load_pins
+from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
+from servonaut.connectors.limits import limits_from, market_limits_from
+from servonaut.connectors.manifest import ManifestError, parse_manifest
+from servonaut.connectors.market import gate, plan as planning
+from servonaut.connectors.market.fetch import fetch_package
+from servonaut.connectors.market.index_store import IndexStore
+from servonaut.connectors.market.lockfile import LockError, parse_lock
+from servonaut.connectors.market.model import Connector, IndexView
+from servonaut.connectors.market.refresh import DISABLED, NOT_OPEN
+from servonaut.connectors.market.wheel import WheelError, check_wheel
+from servonaut.connectors.private_files import private_folder
+from servonaut.connectors.store import (
+    ConnectorStore,
+    IndexInstall,
+    Record,
+    StoreError,
+    default_root,
+    index_record,
+    new_uid,
+)
+from servonaut.utils.file_lock import FileLock, FileLockTimeout
+
+if TYPE_CHECKING:
+    from servonaut.config.manager import ConfigManager
+    from servonaut.config.schema import ConnectorAccount
+
+logger = logging.getLogger(__name__)
+
+# The account a start check runs as: its folder is made for the check only.
+_CHECK_UID = "0" * 32
+_LOCK_POLL_SECONDS = 0.05
+
+#: Called with a question's name and the offer; True is the user's yes.
+Ask = Callable[[str, "Offer"], bool]
+Progress = Callable[[str], None]
+#: Starts a connector once; returns why it did not work, or "".
+StartCheck = Callable[[LaunchSpec], str]
+
+
+class MarketError(Exception):
+    """Why nothing was changed.
+
+    Attributes:
+        code: A refusal of :class:`~.plan.PlanRefused`, a code of
+            :class:`~..install.builder.BuildError` or of a download, or one of
+            ``busy``, ``cancelled``, ``changed`` (something moved between the
+            question and the install), ``package_wrong``, ``lock_invalid``,
+            ``start_failed``, ``connector_blocked``, ``connector_not_listed``,
+            ``connector_unchecked``, ``not_installed``, ``not_from_list``,
+            ``store_failed``, ``disabled`` or ``not_open``.
+        detail: What a sentence about it names. Text from outside: clean it
+            before showing it.
+    """
+
+    def __init__(self, code: str, detail: str = "", version: str = "") -> None:
+        super().__init__(f"{code} {detail!r}" if detail else code)
+        self.code = code
+        self.detail = detail
+        self.version = version
+
+
+@dataclass(frozen=True)
+class Offer:
+    """What would be installed, for the question before it.
+
+    Attributes:
+        changes: Against what the family has now; None for a first install, or
+            when the installed manifest can't be read.
+        accounts: The labels of the accounts saved for the family.
+    """
+
+    plan: planning.Plan
+    changes: Optional[planning.Difference]
+    accounts: Tuple[str, ...]
+    reinstall: bool = False
+
+    @property
+    def other_publisher(self) -> bool:
+        """Whether saved accounts would go to another connector than they were for."""
+        installed = self.plan.installed
+        return installed is None or installed.id != self.plan.connector.id
+
+    def questions(self) -> Tuple[str, ...]:
+        """What needs a yes, in order.
+
+        ``install`` or ``update``, or for a replacement
+        ``replace_publisher`` or ``replace_developer_copy``; then
+        ``pass_accounts`` when saved accounts would go to another connector.
+        """
+        first = {
+            "other_publisher_installed": "replace_publisher",
+            "developer_copy_installed": "replace_developer_copy",
+        }.get(self.plan.question, "update" if self.plan.installed else "install")
+        handed = self.accounts and self.other_publisher
+        return (first, "pass_accounts") if handed else (first,)
+
+
+def _start_check(spec: LaunchSpec, limits) -> str:
+    """The new version has to describe itself; no sign-in is needed for that."""
+    from servonaut.connectors.host import get_host
+
+    report = asyncio.run(get_host(limits).probe(spec, describe_only=True))
+    return report.error.message if report.error else ""
+
+
+@contextlib.contextmanager
+def _failures() -> Iterator[None]:
+    """Every expected failure of a step as a :class:`MarketError`."""
+    try:
+        yield
+    except planning.PlanRefused as exc:
+        raise MarketError(exc.code, exc.detail, exc.version) from exc
+    except (BuildError, DownloadError) as exc:
+        raise MarketError(exc.code, exc.detail) from exc
+    except WheelError as exc:
+        raise MarketError("package_wrong", f"{exc.reason} {exc.detail}".strip()) from exc
+    except LockError as exc:
+        raise MarketError("lock_invalid", str(exc)) from exc
+    except Cancelled as exc:
+        raise MarketError("cancelled") from exc
+    except PinsError as exc:
+        raise MarketError("system_unsupported", str(exc)) from exc
+    except StoreError as exc:
+        raise MarketError("store_failed", str(exc)) from exc
+    except OSError as exc:
+        raise MarketError("store_failed", exc.strerror or type(exc).__name__) from exc
+
+
+class ConnectorMarket:
+    """The marketplace as this computer can use it."""
+
+    def __init__(
+        self, config_manager: "ConfigManager", *, tools: Optional[Tools] = None,
+        fetch: Callable = fetch_package, start_check: Optional[StartCheck] = None,
+        base_url: str = "",
+    ) -> None:
+        """
+        Args:
+            tools: The installer and Python; the pinned ones by default.
+            base_url: Where packages are fetched from; the signed list's
+                origin by default, see :func:`~.refresh.base_url`.
+        """
+        self._manager = config_manager
+        self._tools = tools
+        self._fetch = fetch
+        self._start_check = start_check
+        self._base_url = base_url
+        self._root = default_root()
+
+    # -- reading ------------------------------------------------------------------
+
+    def _store(self) -> ConnectorStore:
+        limits = limits_from(self._manager.get())
+        return ConnectorStore(self._root, limits.transport.write_timeout_seconds)
+
+    def _index(self) -> IndexStore:
+        return IndexStore(self._root, gate.reader_settings())
+
+    def _open(self) -> None:
+        if not market_limits_from(self._manager.get()).market_enabled:
+            raise MarketError(DISABLED)
+        if not gate.reader_settings().recovery_keys:
+            raise MarketError(NOT_OPEN)
+
+    def search(self, text: str = "") -> List[Connector]:
+        """The connectors of the stored list that mention *text*."""
+        self._open()
+        view = self._index().browse(int(time.time()))
+        if view is None:
+            raise MarketError("list_unusable")
+        wanted = text.casefold()
+        return [
+            item for item in view.connectors
+            if wanted in f"{item.id}\n{item.title}\n{item.summary}".casefold()
+        ]
+
+    def _installed(self, family: str) -> Optional[Record]:
+        records, unusable = self._store().scan()
+        if family in unusable:
+            raise MarketError("record_unreadable", family)
+        return next((item for item in records if item.family == family), None)
+
+    def _labels(self, family: str) -> Tuple[str, ...]:
+        return tuple(
+            account.label
+            for section in self._manager.get().connectors.providers
+            if section.family == family for account in section.accounts
+        )
+
+    def _computer(self) -> planning.Computer:
+        folder = self._root
+        while not folder.exists():
+            folder = folder.parent
+        supported = self._tools is not None or (
+            load_pins().for_target(detect_target()) is not None
+        )
+        return planning.Computer(
+            servonaut.__version__, supported, shutil.disk_usage(folder).free,
+            market_limits_from(self._manager.get()).install_min_free_bytes,
+        )
+
+    def offer(self, wanted: str, *, reinstall: bool = False) -> Offer:
+        """What installing *wanted*, an id or a family, would do now.
+
+        Raises:
+            MarketError: Why it can't be done.
+        """
+        self._open()
+        with _failures():
+            family = wanted.rsplit("/", 1)[-1]
+            record = self._installed(family)
+            stored = self._index().usable(int(time.time()))
+            plan = planning.make_plan(
+                stored, wanted, self._computer(), _as_installed(record),
+                reinstall=reinstall,
+            )
+            return Offer(
+                plan, _changes(record, plan, stored.view),
+                self._labels(plan.connector.family), reinstall,
+            )
+
+    # -- changing -----------------------------------------------------------------
+
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """The install lock, with what an install that ended early left removed."""
+        self._root.parent.mkdir(parents=True, exist_ok=True)
+        private_folder(self._root)
+        lock = FileLock(self._root / "install.lock", private_dir=True)
+        try:
+            lock.acquire(0, _LOCK_POLL_SECONDS)
+        except FileLockTimeout:
+            raise MarketError("busy") from None
+        try:
+            self._sweep()
+            yield
+        finally:
+            lock.release()
+
+    def _sweep(self) -> None:
+        releases.sweep(self._root, self._store().named_releases())
+
+    def sweep_leftovers(self) -> None:
+        """At app start: remove what was left, unless somebody is installing."""
+        staging = self._root / "staging"
+        if not staging.is_dir() or not any(staging.iterdir()):
+            return
+        try:
+            with _failures(), self._locked():
+                pass
+        except MarketError as exc:
+            logger.info("Connector leftovers stay for now: %s", exc.code)
+
+    def install(
+        self, offer: Offer, ask: Ask, *, progress: Optional[Progress] = None,
+        cancel: Optional[threading.Event] = None,
+    ) -> Optional[Record]:
+        """Ask, then build the offered version and make it the installed one.
+
+        Also the update: the version that runs stays in use until the new one
+        has started once and is recorded.
+
+        Returns:
+            The new record, or None when a question was answered with no.
+
+        Raises:
+            MarketError: Why nothing was changed.
+        """
+        for question in offer.questions():
+            if not ask(question, offer):
+                return None
+        with _failures(), self._locked():
+            self._manager.load()  # the questions may have been open for long
+            if self.offer(offer.plan.connector.id, reinstall=offer.reinstall) != offer:
+                raise MarketError("changed")
+            record = self._build(offer.plan, progress or (lambda _step: None), cancel)
+            try:
+                self._check(offer, record, progress or (lambda _step: None), cancel)
+                self._commit(offer, record)
+            except BaseException:
+                releases.remove_release(self._root, record.family, record.install.release)
+                raise
+            self._follow()
+        return record
+
+    def _package(
+        self, plan: planning.Plan, folder: Path, tools: Tools,
+        cancel: Optional[threading.Event],
+    ) -> Package:
+        """Download the wheel and the lock file, and check both."""
+        limits = market_limits_from(self._manager.get())
+        base = self._base_url or gate.reader_settings().origin
+        wheel, lock = self._fetch(
+            plan.version, folder, base=base, limits=limits, cancel=cancel,
+        )
+        major, minor = tools.python_version.split(".")[:2]
+        checked = check_wheel(
+            wheel.read_bytes(), plan.connector, plan.version,
+            python=(int(major), int(minor)), max_files=limits.wheel_max_files,
+            max_unpacked_bytes=limits.wheel_max_unpacked_bytes,
+        )
+        pins = parse_lock(lock.read_bytes(), max_pins=limits.lock_max_pins)
+        return Package(wheel, checked.manifest_bytes, pins)
+
+    def _managed_tools(self) -> Tools:
+        pins = load_pins()
+        target = pins.for_target(detect_target())
+        if target is None:
+            raise MarketError("system_unsupported")
+        limits = market_limits_from(self._manager.get())
+        return ManagedTools(self._root, limits, pins, target)
+
+    def _build(
+        self, plan: planning.Plan, progress: Progress,
+        cancel: Optional[threading.Event],
+    ) -> Record:
+        """A release in place, and the record that would name it."""
+        tools = self._tools or self._managed_tools()
+        # The stored list the hashes came from, noted before anything can change it.
+        stored = self._index().usable(int(time.time()))
+        keys = self._index().state().keys
+        if stored.view is None or keys is None:
+            raise MarketError("list_unusable", stored.error)
+        folder = releases.new_staging(self._root)
+        try:
+            progress("download")
+            package = self._package(plan, folder, tools, cancel)
+            built = build_release(
+                plan, package, root=self._root, tools=tools, cancel=cancel,
+                limits=market_limits_from(self._manager.get()),
+                progress=lambda step, _done, _total: progress(step),
+            )
+        finally:
+            releases.remove_tree(folder)
+        install = IndexInstall(
+            release=built.name, wheel_sha256=built.wheel_sha256,
+            lock_sha256=built.lock_sha256, key_id=stored.view.key_id,
+            index_sequence=stored.view.sequence, keys_version=keys.version,
+            python=built.python_version, uv=built.uv_version,
+            tree_sha256=built.tree_sha256,
+        )
+        return index_record(
+            self._root, install, family=plan.connector.family, id=plan.connector.id,
+            title=plan.connector.title, version=built.version,
+            module=plan.version.release.module,
+            manifest_sha256=parse_manifest(package.manifest_bytes).sha256,
+            added_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        )
+
+    def _still_listed(self, record: Record) -> "gate.Verdict":
+        """The list, as it is now, has to vouch for the new release."""
+        verdict = gate.verdict_of(self._root, record, int(time.time()))
+        if verdict.code not in (gate.LISTED, gate.WARNED):
+            problem = verdict.problem(record)
+            raise MarketError(problem[0] if problem else "list_unusable", verdict.reason)
+        return verdict
+
+    def _check(
+        self, offer: Offer, record: Record, progress: Progress,
+        cancel: Optional[threading.Event],
+    ) -> None:
+        """Before the switch: still listed, and a replacement starts."""
+        verdict = self._still_listed(record)
+        if offer.plan.installed is not None:
+            progress("start_check")
+            self._started_once(record, verdict)
+        if cancel is not None and cancel.is_set():
+            raise MarketError("cancelled")
+        self._still_listed(record)
+
+    def _check_account(self, family: str) -> "ConnectorAccount":
+        """The settings of one saved account, under the check's own folder."""
+        from servonaut.config.schema import ConnectorAccount
+
+        saved = accounts.enabled_accounts(self._manager.get(), family)
+        if not saved:
+            return ConnectorAccount(uid=_CHECK_UID, label="start check")
+        return ConnectorAccount(**{**vars(saved[0]), "uid": _CHECK_UID})
+
+    def _started_once(self, record: Record, verdict: "gate.Verdict") -> None:
+        config = self._manager.get()
+        limits, store = limits_from(config), self._store()
+        manifest = accounts.load_record_manifest(record)
+        store.remove_home(record.family, _CHECK_UID)  # of a check that was killed
+        try:
+            spec = build_spec(
+                record, manifest, self._check_account(record.family), limits,
+                os.environ, store.private_home(record.family, _CHECK_UID),
+                verdict=verdict, require_settings=False,
+            )
+            check = self._start_check or (lambda item: _start_check(item, limits))
+            failed = check(spec)
+        except (LaunchError, ManifestError) as exc:
+            failed = str(exc)
+        finally:
+            store.remove_home(record.family, _CHECK_UID)
+        if failed:
+            raise MarketError("start_failed", failed, record.version)
+
+    def _commit(self, offer: Offer, record: Record) -> None:
+        """Write the record. Another connector's accounts get new folders first."""
+        config = self._manager.get()
+        before = accounts.account_snapshot(config)
+        handed = [
+            account
+            for section in config.connectors.providers
+            if section.family == record.family and offer.other_publisher
+            for account in section.accounts
+        ]
+        old = [account.uid for account in handed]
+        if handed:
+            for account in handed:
+                account.uid = new_uid()
+            self._manager.save(config)  # never the old folder for new code
+        try:
+            self._store().add(record)
+        except StoreError:
+            if handed:
+                for account, uid in zip(handed, old):
+                    account.uid = uid
+                self._manager.save(config)
+            raise
+        accounts.forget_unlisted(before, accounts.account_snapshot(config))
+
+    def _follow(self) -> None:
+        """Make this process use what is installed now, and drop what is not."""
+        config = self._manager.get()
+        registration.sync(config)
+        registration.reconcile(config)
+        try:
+            self._sweep()
+        except (OSError, StoreError) as exc:  # the change itself is made
+            logger.warning("Old connector files stay for now: %s", exc)
+
+    def remove(self, family: str, *, keep_settings: bool = False) -> None:
+        """Remove a connector; the caller has asked.
+
+        Releases a process still runs from stay for a later sweep.
+
+        Raises:
+            MarketError: ``busy``, ``not_installed`` or ``store_failed``.
+        """
+        with _failures(), self._locked():
+            self._manager.load()
+            store = self._store()
+            records, unusable = store.scan()
+            known = family in unusable or any(item.family == family for item in records)
+            if not known and not self._labels(family):
+                raise MarketError("not_installed", family)
+            if not keep_settings:
+                accounts.remove_family_accounts(self._manager, family)
+            store.remove(family)
+            if not keep_settings:
+                accounts.forget_family(family)
+            self._follow()
+
+    def verify(self, family: str) -> bool:
+        """Whether the files of an installed release are as they were built.
+
+        Raises:
+            MarketError: ``not_installed``, ``not_from_list`` or ``store_failed``.
+        """
+        with _failures():
+            record = self._installed(family)
+            if record is None:
+                raise MarketError("not_installed", family)
+            if record.install is None:
+                raise MarketError("not_from_list", family)
+            name = record.install.release
+            release = releases.release_path(self._root, family, name)
+            try:
+                with releases.hold(self._root, family, name):
+                    found = releases.tree_digest(release / "venv")
+            except FileNotFoundError:
+                return False
+        return found == record.install.tree_sha256
+
+
+def _as_installed(record: Optional[Record]) -> Optional[planning.Installed]:
+    if record is None:
+        return None
+    install = record.install
+    hashes = (install.wheel_sha256, install.lock_sha256) if install else ()
+    return planning.Installed(record.id, record.version, record.origin, *hashes)
+
+
+def _changes(
+    record: Optional[Record], plan: planning.Plan, view: IndexView,
+) -> Optional[planning.Difference]:
+    if record is None:
+        return None
+    try:
+        manifest = accounts.load_record_manifest(record)
+    except ManifestError:
+        return None
+    # A label is the list's word, so only an install from it has one.
+    label = next((
+        item.label for item in view.connectors
+        if record.install is not None and item.id == record.id
+    ), "")
+    return planning.difference(
+        planning.installed_permissions(manifest, label),
+        planning.offered_permissions(plan.version.release, plan.connector.label),
+    )

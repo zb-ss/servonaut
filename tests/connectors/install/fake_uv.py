@@ -123,6 +123,7 @@ def _venv(target: pathlib.Path) -> None:
     (target / SITE).mkdir(parents=True)
     (target / INTERPRETER).parent.mkdir(parents=True, exist_ok=True)
     (target / INTERPRETER).write_bytes(b"made-up interpreter")
+    (target / INTERPRETER).chmod(0o755)
 
 
 def _distribution(site: pathlib.Path, name: str, version: str) -> None:

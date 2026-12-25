@@ -240,19 +240,22 @@ class ConnectorHost:
             lambda: self._call(spec, tool, {}, timeout, ask="tool_info"), limit,
         )
 
-    async def probe(self, spec: LaunchSpec, *, full: bool = False) -> ProbeReport:
+    async def probe(
+        self, spec: LaunchSpec, *, full: bool = False, describe_only: bool = False,
+    ) -> ProbeReport:
         """Test an account with a process of its own, which is stopped again.
 
         A success ends a back-off or suspension of the account.
 
         Args:
             full: List every page, not only the first.
+            describe_only: List nothing, which needs no sign-in.
         """
         limit = self._longest(
             self._limits.test_timeout_seconds,
             self._limits.listing_timeout_seconds if full else 0,
         )
-        return await self._on_host(lambda: self._probe(spec, full), limit)
+        return await self._on_host(lambda: self._probe(spec, full, describe_only), limit)
 
     def states(self) -> List[ProcessState]:
         """The processes there are. Blocks: not for an event loop's thread."""
@@ -650,7 +653,9 @@ class ConnectorHost:
 
     # -- the test of an account ------------------------------------------------
 
-    async def _probe(self, spec: LaunchSpec, full: bool) -> ProbeReport:
+    async def _probe(
+        self, spec: LaunchSpec, full: bool, describe_only: bool,
+    ) -> ProbeReport:
         info, began = ProcessInfo(), time.monotonic()
         described = listing = error = None
         seen = _Seen()
@@ -659,7 +664,7 @@ class ConnectorHost:
             limit += self._limits.listing_timeout_seconds
         try:
             described, listing = await asyncio.wait_for(
-                self._visit(spec, info, full, seen), limit,
+                self._visit(spec, info, full, seen, describe_only), limit,
             )
         except asyncio.TimeoutError:
             error = _unavailable(f"{spec.manifest.title} did not finish the test in time.")
@@ -678,6 +683,7 @@ class ConnectorHost:
 
     async def _visit(
         self, spec: LaunchSpec, info: ProcessInfo, full: bool, seen: _Seen,
+        describe_only: bool,
     ) -> tuple:
         from servonaut.connectors.session import open_session  # loads ``mcp``
 
@@ -689,6 +695,8 @@ class ConnectorHost:
             spec, spec.manifest, self._limits, info, supervisor=supervisor,
         ) as session:
             seen.started = time.monotonic()
+            if describe_only:
+                return session.described, None
             return session.described, await self._listing(spec, session, full, seen)
 
     async def _listing(

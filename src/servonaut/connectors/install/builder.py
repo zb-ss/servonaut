@@ -47,7 +47,12 @@ from servonaut.connectors.install.tools import (
     has_hash,
 )
 from servonaut.connectors.limits import MarketLimits
-from servonaut.connectors.market.lockfile import LockError, Pin, write_requirements
+from servonaut.connectors.market.lockfile import (
+    LockError,
+    Pin,
+    normalised,
+    write_requirements,
+)
 from servonaut.connectors.market.plan import Plan
 from servonaut.connectors.private_files import private_folder, write_file
 from servonaut.utils.endpoints import EndpointOverrideError, validate_endpoint_url
@@ -185,16 +190,12 @@ def _environment(
     return env
 
 
-def _normalised(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower()
-
-
 def _installed(site: Path) -> set:
     """``(name, version)`` of every package the environment says it holds."""
     found = set()
     for entry in site.glob("*.dist-info"):
         name, _, version = entry.name[: -len(".dist-info")].rpartition("-")
-        found.add((_normalised(name), version))
+        found.add((normalised(name), version))
     return found
 
 
@@ -202,9 +203,9 @@ def _check_result(venv: Path, python_version: str, plan: Plan, package: Package)
     """Exactly the pinned packages and the connector, whatever uv's status said."""
     module = plan.version.release.module
     site = releases.site_packages(venv, python_version)
-    own = (_normalised(module), plan.version.version)
-    pinned = {(_normalised(pin.name), pin.version) for pin in package.pins}
-    required = {(_normalised(p.name), p.version) for p in package.pins if not p.marker}
+    own = (normalised(module), plan.version.version)
+    pinned = {(normalised(pin.name), pin.version) for pin in package.pins}
+    required = {(normalised(p.name), p.version) for p in package.pins if not p.marker}
     found = _installed(site)
     extra, missing = found - pinned - {own}, (required | {own}) - found
     if extra or missing:

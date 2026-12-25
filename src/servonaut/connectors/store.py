@@ -25,7 +25,7 @@ import uuid
 from dataclasses import asdict, dataclass, fields
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Iterator, List, Optional, Set, Tuple
 
 from servonaut.connectors import rules
 from servonaut.connectors.manifest import MODULE_NAME_RE, Manifest
@@ -341,6 +341,23 @@ class ConnectorStore:
             else:
                 found.setdefault(record.family, record)
         return list(found.values()), unusable
+
+    def named_releases(self) -> Set[Tuple[str, str]]:
+        """``(family, release)`` of every record, also of one that can't be used.
+
+        What a newer version of the app wrote must keep its files.
+
+        Raises:
+            StoreError: The list can't be read at all.
+        """
+        found = set()
+        for entry in self._entries():
+            install = entry.get("install") if isinstance(entry, dict) else None
+            if isinstance(install, dict):
+                named = entry.get("family"), install.get("release")
+                if all(isinstance(value, str) for value in named):
+                    found.add(named)
+        return found
 
     def record(self, family: str) -> Optional[Record]:
         return next((item for item in self.records() if item.family == family), None)
