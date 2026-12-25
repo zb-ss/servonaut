@@ -27,7 +27,7 @@ def _names(t) -> set[str]:
 
 
 async def test_run_keep_list_fleet_and_remove(
-    tui, seed, cli, moto, providers, journey, forget_connectors  # noqa: F811
+    tui, seed, cli, servonaut_cmd, moto, providers, journey, forget_connectors  # noqa: F811
 ):
     from servonaut.screens.instance_list import FleetChip
 
@@ -55,9 +55,9 @@ async def test_run_keep_list_fleet_and_remove(
 
     for account in (main, lab):
         kept = fake_connector.add_account(
-            cli, journey, sandbox, python, providers.contract_url, account
+            servonaut_cmd, journey, sandbox, python, providers.contract_url, account
         )
-        assert "Added Journey Cloud (unreviewed)." in kept.stdout, kept.describe()
+        assert "Added Journey Cloud (unreviewed)." in kept.text, kept.text
 
     listed = cli(sandbox, "connector", "list")
     assert f"account {main.label}: ready" in listed.stdout, listed.describe()

@@ -45,6 +45,7 @@ _REFUSE_ABOVE = {
     "id": 512, "state": 128, "public_ip": 128, "private_ip": 128,
     "hostname": 253, "ssh_username": 64,
 }
+_AS_IS = ("id", "hostname", "ssh_username")
 _MAX_TAGS = 100
 _TAGS_LOOKED_AT = 2 * _MAX_TAGS
 # Raw characters read for each one kept, for what cleaning takes out.
@@ -105,8 +106,10 @@ def _field(name: str, value: Any, hidden: Sequence[str]) -> Any:
     if name in _CUT:
         return without(value, hidden, _CUT[name], _CUT[name] * _RAW_PER_KEPT)
     value = value[:_REFUSE_ABOVE.get(name, 0) + 1]
-    # An id is never changed, so one that hides something is refused: two
-    # servers would otherwise look alike.
+    # These are used as they are, so a secret can't be taken out of one. An id
+    # that hides something is refused too: two servers would look alike.
+    if name in _AS_IS and any(needle in value for needle in hidden):
+        return False
     if name == "id" and FORBIDDEN_IN_TEXT.search(value):
         return False
     return "unknown" if name == "state" and value not in SERVER_STATES else value

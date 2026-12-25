@@ -31,6 +31,7 @@ from servonaut.connectors.process import ConnectorProcess, stderr_tail
 from servonaut.connectors.restart_policy import Key, RestartPolicy
 from servonaut.connectors.store import ConnectorStore, StoreError, default_root
 from servonaut.connectors.transport import ProcessInfo
+from servonaut.providers.asked import ASKED_BY_USER
 from servonaut.providers.contract import ErrorCode, ProviderError, ServerListing
 
 THREAD_NAME = "connector-host"
@@ -38,6 +39,8 @@ THREAD_NAME = "connector-host"
 # call, once sent, is carried to its end.
 _ABANDONABLE = ("servonaut_describe", "servonaut_list_servers", "servonaut_server_state")
 _JOIN_SECONDS = 1.0
+# Lets a request's own time limit end it, and be counted, before the caller's.
+_SETTLE_SECONDS = 0.1
 
 
 @dataclass(frozen=True)
@@ -138,7 +141,7 @@ class ConnectorHost:
         finally:
             loop.close()
 
-    async def _on_host(self, work: Callable[[], Coroutine]) -> Any:
+    async def _on_host(self, work: Callable[[], Coroutine], limit: float) -> Any:
         # Checked and handed over under one lock: all that gets in is queued
         # before the closing, and so is answered.
         with self._lock:
@@ -148,8 +151,29 @@ class ConnectorHost:
             if asyncio.get_running_loop() is loop:
                 raise RuntimeError("The connector host can't call itself.")
             future = asyncio.run_coroutine_threadsafe(self._tracked(work()), loop)
-        # Cancelling the caller cancels the work on the host's loop too.
-        return await asyncio.wrap_future(future)
+        return await self._awaited(asyncio.wrap_future(future), limit)
+
+    @staticmethod
+    async def _awaited(answer: "asyncio.Future", limit: float) -> Any:
+        """*answer*, unless the host's loop is stuck and will never give it."""
+        try:
+            done, _ = await asyncio.wait({answer}, timeout=limit)
+        except asyncio.CancelledError:
+            answer.cancel()  # which cancels the work on the host's loop too
+            raise
+        if not done:
+            answer.cancel()
+            raise NoAnswer(
+                ErrorCode.PROVIDER_UNAVAILABLE,
+                "The app's connector thread does not answer. Restart Servonaut.",
+            )
+        return answer.result()
+
+    def _longest(self, *waits: float) -> float:
+        """More than work with these waits takes on a loop that is not stuck."""
+        transport = self._limits.transport
+        ending = transport.stop_grace_seconds + 2 * transport.kill_grace_seconds
+        return sum(waits) + ending + self._limits.shutdown_timeout_seconds
 
     async def call(
         self, spec: LaunchSpec, tool: str, arguments: Dict[str, Any], timeout: float,
@@ -161,7 +185,9 @@ class ConnectorHost:
             ProviderError: Anything else; the connector reports it, or it did
                 not get the request.
         """
-        return await self._on_host(lambda: self._call(spec, tool, arguments, timeout))
+        # Room, a slot and the answer may each take the call's own time.
+        limit = self._longest(self._limits.start_timeout_seconds, 3 * timeout)
+        return await self._on_host(lambda: self._call(spec, tool, arguments, timeout), limit)
 
     async def probe(self, spec: LaunchSpec, *, full: bool = False) -> ProbeReport:
         """Test an account with a process of its own, which is stopped again.
@@ -171,7 +197,11 @@ class ConnectorHost:
         Args:
             full: List every page, not only the first.
         """
-        return await self._on_host(lambda: self._probe(spec, full))
+        limit = self._longest(
+            self._limits.test_timeout_seconds,
+            self._limits.listing_timeout_seconds if full else 0,
+        )
+        return await self._on_host(lambda: self._probe(spec, full), limit)
 
     def states(self) -> List[ProcessState]:
         """The processes there are. Blocks: not for an event loop's thread."""
@@ -235,14 +265,44 @@ class ConnectorHost:
     async def _call(
         self, spec: LaunchSpec, tool: str, arguments: Dict[str, Any], timeout: float,
     ) -> dict:
+        # A call that only reads has one time for everything. Any other call
+        # keeps its whole time for the answer once it is sent.
+        read = tool in _ABANDONABLE
+        deadline = time.monotonic() + timeout if read else None
         process = await self._process_for(spec, timeout)
-        session = await self._session_of(process)
+        session = await self._session_of(process, deadline)
         # Until the request is sent, a cancel takes the call out of the queue.
-        await self._queue_for_slot(process, timeout)
+        wait = timeout
+        if deadline is not None:
+            wait = max(deadline - time.monotonic(), _SETTLE_SECONDS)
+        await self._queue_for_slot(process, wait)
         sending = self._send(process, session, tool, arguments, timeout)
-        if tool in _ABANDONABLE:
-            return await sending
-        return await asyncio.shield(self._spawn(sending))
+        if deadline is None:
+            return await asyncio.shield(self._spawn(sending))
+        return await self._until(deadline, sending, process.title, timeout)
+
+    async def _until(
+        self, deadline: float, sending: Coroutine, title: str, timeout: float,
+    ) -> dict:
+        """A read's answer by *deadline*.
+
+        A request that is late for its caller keeps its own time, after which
+        a connector that hangs is stopped.
+        """
+        request = self._spawn(sending)
+        left = max(deadline - time.monotonic(), 0) + _SETTLE_SECONDS
+        try:
+            done, _ = await asyncio.wait({request}, timeout=left)
+        except asyncio.CancelledError:
+            request.cancel()
+            raise
+        if done:
+            return request.result()
+        request.add_done_callback(lambda task: task.cancelled() or task.exception())
+        raise NoAnswer(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            f"{title} did not answer within {timeout:g} seconds.",
+        )
 
     async def _process_for(self, spec: LaunchSpec, timeout: float) -> ConnectorProcess:
         key, deadline = _key(spec), time.monotonic() + timeout
@@ -256,7 +316,9 @@ class ConnectorHost:
                 # The old one has ended before the new one gets a call.
                 await asyncio.wait([self._replacing[key]])
                 continue
-            self._policy.check(key, spec.fingerprint, spec.manifest.title)
+            self._policy.check(
+                key, spec.fingerprint, spec.manifest.title, asked=ASKED_BY_USER.get(),
+            )
             if len(self._all) < self._limits.max_running_processes:
                 return self._start(spec)
             await self._make_room(deadline)
@@ -269,16 +331,31 @@ class ConnectorHost:
         except StoreError as exc:
             raise ProviderError(ErrorCode.INVALID_SETTINGS, str(exc)) from None
         process = ConnectorProcess(spec, self._limits, supervisor, self._failed, self._gone)
+        process.ready.add_done_callback(lambda _ready: self._started(process))
         self._processes[_key(spec)] = process
         self._all.add(process)
         return process
 
-    async def _session_of(self, process: ConnectorProcess) -> Any:
+    def _started(self, process: ConnectorProcess) -> None:
+        """What holds also when every caller has stopped waiting for the start."""
+        error = process.ready.exception()
+        if isinstance(error, ConnectorRefused):
+            self._policy.refuse(_key(process.spec), process.spec.fingerprint, str(error))
+        self._start_idle_timer(process)
+
+    async def _session_of(
+        self, process: ConnectorProcess, deadline: Optional[float],
+    ) -> Any:
+        """The session, once started. Past *deadline* the start goes on for others."""
         process.waiting += 1
         try:
-            return await asyncio.shield(process.ready)
+            left = None if deadline is None else max(deadline - time.monotonic(), 0)
+            # ``wait`` leaves the future alone, whatever happens to this caller.
+            done, _ = await asyncio.wait({process.ready}, timeout=left)
+            if not done:
+                raise _unavailable(f"{process.title} is still starting. Try again.")
+            return process.ready.result()
         except ConnectorRefused as exc:
-            self._policy.refuse(_key(process.spec), process.spec.fingerprint, str(exc))
             raise ProviderError(ErrorCode.INVALID_SETTINGS, str(exc)) from None
         except asyncio.CancelledError:
             if process.waiting == 1 and not process.ready.done():

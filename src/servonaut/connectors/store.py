@@ -324,7 +324,15 @@ class ConnectorStore:
         Raises:
             StoreError: A level of the way to it is a link; nothing is deleted.
         """
-        parts = self._home_parts(family, uid)
+        self._remove_folder(self._home_parts(family, uid))
+
+    def remove_family_homes(self, family: str) -> None:
+        """Delete the private folders of every account of a connector."""
+        if not rules.is_name(family) or rules.is_reserved_family(family):
+            raise StoreError("This is not a connector's name.")
+        self._remove_folder(("homes", family))
+
+    def _remove_folder(self, parts: tuple) -> None:
         with _disk_errors("Removing the connector's private folder"):
             folder = self._root
             try:

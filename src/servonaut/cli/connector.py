@@ -17,7 +17,7 @@ import sys
 import tempfile
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
@@ -141,12 +141,16 @@ def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
     if refused:
         raise _Refused(f"{refused} Give it another title in connector.toml.")
     if args.keep:
-        _check_may_keep(_store(limits), manifest)
+        _check_may_keep()
+    if args.keep or args.account:
+        _check_publisher(_store(limits), manifest)
     python = _interpreter(args.python, folder)
     _check_version(python, manifest, limits)
     record = _record(folder, python, manifest)
     account = _account(args, config, manifest)
-    if args.keep and not args.account:
+    if args.account:
+        _confirm_account_use(_store(limits).record(manifest.family), record, account.label)
+    elif args.keep:
         _check_label(config, manifest.family, account)
     with tempfile.TemporaryDirectory(prefix="servonaut-connector-") as home:
         (Path(home) / "tmp").mkdir()
@@ -337,19 +341,45 @@ def _print_timings(report: Any, limits: HostLimits) -> None:
 # -- run --keep ------------------------------------------------------------------
 
 
-def _check_may_keep(store: ConnectorStore, manifest: Manifest) -> None:
-    """Before anything runs: someone can answer, and no other publisher's is replaced."""
+def _check_may_keep() -> None:
+    """Before anything runs: someone can answer."""
     if not sys.stdin.isatty():
         raise _Refused(
             "Adding a connector needs your answer at a terminal. Run this there, or "
             "leave out --keep to only try the connector."
         )
+
+
+def _check_publisher(store: ConnectorStore, manifest: Manifest) -> None:
+    """Another publisher's connector gets neither the family nor its settings."""
     added = store.record(manifest.family)
     if added is not None and added.id != manifest.id:
         raise _Refused(
             f"A connector named {manifest.family!r} is already added: {added.id}. Run "
             f"`servonaut connector remove {manifest.family}` first."
         )
+
+
+def _confirm_account_use(added: Optional[Record], record: Record, label: str) -> None:
+    """Saved settings go to what was not added only when the user says so.
+
+    The folder as it was added runs without a question.
+    """
+    changes = _replaced(added, record)
+    if added is not None and not changes:
+        return
+    if added is None:
+        print(f"No connector named {record.family!r} is added, but accounts are saved for it.")
+    for line in changes:
+        print(line)
+    print(
+        f"The folder {outside_text(record.path, 4 * _SHOWN)} gets the settings saved "
+        f"for the account {_clean(label)}."
+    )
+    if not sys.stdin.isatty():
+        raise _Refused("That needs your answer at a terminal. Nothing was run.")
+    if input(f"Type the connector's name ({record.family}) to continue: ") != record.family:
+        raise _Refused("The name does not match. Nothing was run.")
 
 
 def _check_label(config: AppConfig, family: str, account: ConnectorAccount) -> None:
@@ -383,6 +413,7 @@ def _keep(
         print(f"It gets the settings saved for these accounts: {labels}")
     if input(f"Type the connector's name ({record.family}) to continue: ") != record.family:
         raise _Refused("The name does not match. Nothing was saved.")
+    manager.load()  # the question may have been open for a long time
     store.add(record)
     if account is not None:
         _save_account(manager, record.family, account)
@@ -449,11 +480,12 @@ def _list(args: argparse.Namespace, manager: ConfigManager) -> int:
 def _listed(config: AppConfig) -> Dict[str, Any]:
     problems = registration.sync(config)
     records = _store(limits_from(config)).records()
+    problems = [*problems, *_not_added(config, records, {item.family for item in problems})]
     return {
         "connectors": [_listed_connector(config, record) for record in records],
         "problems": [
             {
-                "family": item.family, "code": item.code,
+                "family": _clean(item.family), "code": item.code,
                 "message": outside_text(item.message, 4 * _SHOWN),
             }
             for item in problems
@@ -463,6 +495,23 @@ def _listed(config: AppConfig) -> Dict[str, Any]:
             for item in config.connectors.hidden_custom_servers
         ],
     }
+
+
+def _not_added(
+    config: AppConfig, records: List[Record], reported: Set[str],
+) -> List[registration.RegistrationProblem]:
+    """Accounts that are saved for a connector which is not added."""
+    added = {record.family for record in records} | reported
+    return [
+        registration.RegistrationProblem(
+            section.family, section.family, "not_added",
+            f"Accounts are saved for {section.family!r}, but no connector of that name is "
+            "added. Add it again with `servonaut connector run <folder> --keep`, or drop "
+            f"them with `servonaut connector remove {section.family}`.",
+        )
+        for section in config.connectors.providers
+        if section.accounts and section.family not in added
+    ]
 
 
 def _listed_connector(config: AppConfig, record: Record) -> Dict[str, Any]:
@@ -493,9 +542,12 @@ def _remove(args: argparse.Namespace, manager: ConfigManager) -> int:
         raise _Refused(f"There is no connector named {family!r}.")
     if not args.yes:
         _confirm_removal(family, args.keep_settings)
+        manager.load()  # as above: not what the file held before the question
     if not args.keep_settings:
         _remove_accounts(manager, family)
     store.remove(family)
+    if not args.keep_settings:
+        accounts.forget_family(family)
     print(f"Removed {_clean(family)}.")
     if record is not None:
         print(f"The folder {outside_text(record.path, 4 * _SHOWN)} was not touched.")

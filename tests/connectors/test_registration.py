@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -34,9 +33,7 @@ from servonaut.providers import (
 from servonaut.providers.contract import ProviderError
 from servonaut.services.accounts.registry import AccountRegistry
 
-from .session_setup import HOSTILE
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+from .session_setup import child_environment, hostile_environment
 
 _MANIFEST = """
 contract = 1
@@ -86,13 +83,10 @@ def _install(tmp_path, family="hostile", title="Hostile", *, manifest=None, **ch
     (folder / "connector.toml").write_text(
         _MANIFEST.format(family=family, title=title) if manifest is None else manifest,
     )
-    python = folder / "python"
-    run = shlex.join((sys.executable, str(HOSTILE), "good"))
-    python.write_text(f"#!/bin/sh\nHOSTILE_STARTS=1 exec {run}\n")
-    python.chmod(0o700)
+    python = hostile_environment(tmp_path / f"env-{family}")
     record = Record(
         family=family, id=f"acme/{family}", title=title, version="1.0.0", origin="folder",
-        path=str(folder), python=str(python), module="hostile",
+        path=str(folder), python=python, module="hostile",
         manifest_sha256=_digest(folder), added_at="2026-01-01T00:00:00Z",
     )
     ConnectorStore(default_root(), 5).add(replace(record, **changes))
@@ -451,7 +445,7 @@ def test_without_a_connector_nothing_is_loaded_or_written(tmp_path):
     source = Path(servonaut.__file__).resolve().parents[1]
     done = subprocess.run(
         [sys.executable, "-c", _PLAIN], capture_output=True, text=True, timeout=60,
-        env={"PATH": os.defpath, "HOME": str(tmp_path), "PYTHONPATH": str(source)},
+        env=child_environment(tmp_path, source),
         check=False,
     )
     assert done.returncode == 0, done.stderr[-2000:]

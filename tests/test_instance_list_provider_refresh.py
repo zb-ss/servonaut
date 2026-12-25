@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from textual.worker import WorkerState
 
+from servonaut.providers.asked import ASKED_BY_USER
 from servonaut.screens.instance_list import InstanceListScreen
 
 AWS_ROW = {"id": "i-1", "name": "app-1", "state": "running"}
@@ -413,3 +415,21 @@ def test_a_failed_provider_load_does_not_fold_team_memory():
     with _with_app(app):
         screen.on_worker_state_changed(SimpleNamespace(worker=worker, state=WorkerState.ERROR))
     app.reconcile_team_memory.assert_not_called()
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_provider_listing_knows_whether_the_user_asked_for_it(asked):
+    seen: list[bool] = []
+
+    async def listing(force_refresh: bool = False) -> list:
+        seen.append(ASKED_BY_USER.get())
+        return []
+
+    app = _app(aws_fresh=True)
+    app.hetzner_service.fetch_instances_cached = listing
+    screen, _started = _screen(app)
+    screen.run_worker = lambda work, **_kwargs: asyncio.run(work)
+    with _with_app(app):
+        screen._fetch_registered_instances("hetzner", asked=asked)
+    assert seen == [asked]
+    assert ASKED_BY_USER.get() is False

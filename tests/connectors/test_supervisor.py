@@ -19,7 +19,9 @@ from servonaut.connectors.transport import (
     supervisor_command,
 )
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the supervisor is POSIX; Windows uses a job object",
+)
 
 # As ``/bin/ps -axo pid=,ppid=,pgid=`` prints it on macOS.
 _PS_OUTPUT = """\

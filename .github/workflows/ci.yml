@@ -423,6 +423,7 @@ jobs:
   native-runtime:
     name: ${{ matrix.os }} / Python 3.12 focused runtime
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

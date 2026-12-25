@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional
 from servonaut.config.accounts import account_cache_path, connector_account_problems
 from servonaut.config.schema import ConnectorAccount
 from servonaut.config.secrets import resolve_secret
+from servonaut.connectors import rules
 from servonaut.connectors.backend import ConnectorBackend
 from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
 from servonaut.connectors.limits import HostLimits, limits_from
@@ -246,6 +247,32 @@ def forget_unlisted(before: List[SavedAccount], after: List[SavedAccount]) -> No
             _remove_home(item.family, item.uid)
 
 
+def forget_family(family: str) -> None:
+    """Drop what is left of a removed connector, listed in the settings or not.
+
+    Nothing is done for a name no connector can have: it may be a provider's.
+    """
+    from servonaut.services.cache_service import CacheService
+
+    if not rules.is_name(family) or rules.is_reserved_family(family):
+        return
+    try:
+        ConnectorStore(default_root(), 0).remove_family_homes(family)
+    except StoreError as exc:
+        logger.warning("%s", exc)
+    stem = f"{family}_cache."  # the dot keeps a longer name's files out
+    for cache in Path(CacheService.CACHE_PATH).parent.glob(f"{stem}*"):
+        if cache.name.startswith(stem) and cache.name.endswith((".json", ".json.listing")):
+            _unlink(cache)
+
+
+def _unlink(cache: Path) -> None:
+    try:
+        cache.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Failed to delete a server cache: %s", exc)
+
+
 def _delete_cache(family: str, key: str) -> None:
     from servonaut.services.cache_service import CacheService
 
@@ -253,10 +280,7 @@ def _delete_cache(family: str, key: str) -> None:
     base = str(Path(CacheService.CACHE_PATH).with_name(f"{family}_cache.json"))
     cache = Path(account_cache_path(base, key)).expanduser()
     for path in (cache, cache.with_name(cache.name + ".listing")):
-        try:
-            path.unlink(missing_ok=True)
-        except OSError as exc:
-            logger.warning("Failed to delete a server cache: %s", exc)
+        _unlink(path)
 
 
 def _remove_home(family: str, uid: str) -> None:

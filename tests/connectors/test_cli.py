@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -19,15 +18,14 @@ from servonaut.cli import connector as connector_cli
 from servonaut.cli.connector import add_connector_parser, handle_connector_command
 from servonaut.config.accounts import account_cache_path
 from servonaut.config.manager import ConfigManager
+from servonaut.connectors import accounts
 from servonaut.connectors import host as host_module
 from servonaut.connectors.limits import limits_from
 from servonaut.connectors.store import ConnectorStore, default_root
 from servonaut.services.cache_service import CacheService
 
-from .session_setup import HOSTILE
+from .session_setup import child_environment, hostile_environment
 from .test_registration import _MANIFEST, _forget
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +45,7 @@ class _Cli:
         self.starts = tmp_path / "starts"
         self._capsys = capsys
         self._monkeypatch = monkeypatch
+        self._environments: dict = {}
         self.manifest()
         self.python = self.script("good")
 
@@ -55,18 +54,11 @@ class _Cli:
         (self.folder / "connector.toml").write_text(text.replace(old, new) if old else text)
 
     def script(self, case: str) -> str:
-        """An interpreter that answers the version check and runs the connector."""
-        path = self.folder / f"python-{case}"
-        real = shlex.quote(sys.executable)
-        hostile = shlex.join((sys.executable, str(HOSTILE), case))
-        path.write_text(
-            "#!/bin/sh\n"
-            f'case "$*" in *version_info*) exec {real} "$@";; esac\n'
-            f"echo started >> {shlex.quote(str(self.starts))}\n"
-            f"HOSTILE_STARTS=1 exec {hostile}\n"
-        )
-        path.chmod(0o700)
-        return str(path)
+        """The Python of an environment that runs the connector as *case*."""
+        root = self.folder.parent / f"env-{case}"
+        if root not in self._environments:
+            self._environments[root] = hostile_environment(root, case, str(self.starts))
+        return self._environments[root]
 
     def typed(self, *answers: str) -> None:
         """Answers at a terminal."""
@@ -237,6 +229,60 @@ def test_keep_saves_nothing_when_refused(cli, words, case, answer, expected):
     assert cli.records == [] and cli.accounts == []
 
 
+# -- run --account ----------------------------------------------------------------
+
+
+def _moved(cli, tmp_path) -> Path:
+    moved = tmp_path / "moved"
+    shutil.copytree(cli.folder, moved)
+    return moved
+
+
+def test_the_added_folder_runs_an_account_without_a_question(cli, monkeypatch):
+    _added(cli)
+    cli.typed()
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    code, text = cli.run("--account", "lab")
+    assert code == 0, text
+    assert "to continue" not in text
+
+
+@pytest.mark.parametrize("how", ["folder", "Python", "no record"])
+def test_saved_settings_go_elsewhere_only_after_the_name(cli, tmp_path, monkeypatch, how):
+    _added(cli)
+    folder, python = cli.folder, cli.python
+    if how == "folder":
+        folder = _moved(cli, tmp_path)
+    elif how == "Python":
+        python = cli.script("slow")
+    else:
+        ConnectorStore(default_root(), 5).remove("hostile")
+    words = ("run", str(folder), "--python", python, "--account", "lab")
+    before = cli.starts.read_text()
+    cli.typed("hostile")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    code, text = cli(*words)
+    assert code == 1 and "at a terminal" in text
+    assert "settings saved for the account lab" in text
+    cli.typed("host")
+    code, text = cli(*words)
+    assert code == 1 and "Nothing was run" in text
+    assert cli.starts.read_text() == before
+    cli.typed("hostile")
+    cli(*words)
+    assert cli.starts.read_text() != before
+
+
+def test_another_publisher_gets_no_saved_settings(cli):
+    _added(cli)
+    cli.manifest("acme/hostile", "mallory/hostile")
+    before = cli.starts.read_text()
+    cli.typed("hostile")
+    code, text = cli.run("--account", "lab")
+    assert code == 1 and "`servonaut connector remove hostile` first" in text
+    assert cli.starts.read_text() == before
+
+
 # -- list and remove ------------------------------------------------------------------
 
 
@@ -302,15 +348,15 @@ def test_run_uses_the_folders_environment(cli):
     code, text = cli("run", str(cli.folder))
     assert code == 1 and "The folder has no .venv" in text and "-m venv .venv" in text
     assert not cli.starts.exists()
-    inside = cli.folder / ".venv" / "bin"
-    inside.mkdir(parents=True)
-    shutil.copy(cli.python, inside / "python")
+    hostile_environment(cli.folder / ".venv", starts=str(cli.starts))
     code, text = cli("run", str(cli.folder))
     assert code == 0, text
     assert cli.starts.exists()
 
 
-@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("linked", [False, pytest.param(True, marks=pytest.mark.skipif(
+    sys.platform == "win32", reason="a symbolic link needs a right Windows does not give",
+))])
 def test_run_refuses_the_apps_own_python(cli, tmp_path, linked):
     python = sys.executable
     if linked:
@@ -321,11 +367,11 @@ def test_run_refuses_the_apps_own_python(cli, tmp_path, linked):
     assert not cli.starts.exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows allows no such file name")
 def test_remove_cleans_the_folder_it_names(cli, tmp_path):
     named = tmp_path / "odd\x1b[2Jname"
     cli.folder.rename(named)
-    cli.folder, cli.python = named, str(named / "python-good")
-    cli.python = cli.script("good")
+    cli.folder = named
     _added(cli)
     code, text = cli("remove", "hostile", "--yes")
     assert code == 0 and "was not touched" in text and "\x1b" not in text
@@ -372,6 +418,79 @@ def test_remove_can_keep_the_settings(cli):
     assert cli.records == [] and len(cli.accounts) == 1
 
 
+def test_remove_leaves_no_folder_or_cache_of_the_family(cli, tmp_path):
+    _added(cli)
+    homes = default_root() / "homes"
+    cache_dir = Path(CacheService.CACHE_PATH).parent
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    gone = [homes / "hostile" / ("a" * 32), homes / "hostile" / ("b" * 32)]
+    for folder in [*gone, homes / "hostilecloud" / ("c" * 32)]:
+        folder.mkdir(parents=True, exist_ok=True)
+    mine = ["hostile_cache.json", "hostile_cache.old.json", "hostile_cache.old.json.listing"]
+    others = ["hostilecloud_cache.json", "hostile_cache_notes.txt", "hostile_cache.txt"]
+    for name in [*mine, *others]:
+        (cache_dir / name).write_text("{}")
+    assert cli("remove", "hostile", "--yes")[0] == 0
+    assert not (homes / "hostile").exists() and (homes / "hostilecloud").is_dir()
+    assert [name for name in mine if (cache_dir / name).exists()] == []
+    assert [name for name in others if (cache_dir / name).exists()] == others
+    for name in others:
+        (cache_dir / name).unlink()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a symbolic link needs a right")
+def test_remove_follows_no_link(cli, tmp_path):
+    _added(cli)
+    outside = tmp_path / "outside"
+    (outside / "kept").mkdir(parents=True)
+    homes = default_root() / "homes"
+    homes.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(homes / "hostile", ignore_errors=True)
+    os.symlink(outside, homes / "hostile")
+    assert cli("remove", "hostile", "--yes")[0] == 0
+    assert (outside / "kept").is_dir()
+
+
+@pytest.mark.parametrize("family", ["aws", "..", "a/b", "hetzner"])
+def test_nothing_is_forgotten_for_a_name_no_connector_has(family):
+    cache_dir = Path(CacheService.CACHE_PATH).parent
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache = cache_dir / "hetzner_cache.json"
+    cache.write_text("{}")
+    accounts.forget_family(family)
+    assert cache.exists()
+    cache.unlink()
+
+
+def test_list_names_accounts_whose_connector_is_not_added(cli):
+    _added(cli)
+    ConnectorStore(default_root(), 5).remove("hostile")
+    code, text = cli("list")
+    assert code == 0 and "Accounts are saved for 'hostile'" in text
+    assert "servonaut connector remove hostile" in text
+    report = json.loads(cli("list", "--json")[1])
+    assert [(item["family"], item["code"]) for item in report["problems"]] == [
+        ("hostile", "not_added"),
+    ]
+
+
+def test_keep_does_not_undo_what_was_saved_at_the_question(cli):
+    _added(cli)
+
+    def answer(prompt: str = "") -> str:
+        outside = ConfigManager(cli.config_path)
+        config = outside.load()
+        config.default_username = "made-up"
+        outside.save(config)
+        return "hostile"
+
+    cli.typed()
+    cli._monkeypatch.setattr("builtins.input", answer)
+    assert cli.run("--label", "second", "--keep")[0] == 0
+    assert ConfigManager(cli.config_path).get().default_username == "made-up"
+    assert [account.label for account in cli.accounts] == ["lab", "second"]
+
+
 def test_remove_needs_a_name_it_knows_and_a_yes(cli, monkeypatch):
     code, text = cli("remove", "nothing", "--yes")
     assert code == 1 and "no connector named" in text
@@ -389,7 +508,7 @@ def _servonaut(tmp_path: Path, *words: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-m", "servonaut.main", *words],
         capture_output=True, text=True, timeout=60, check=False,
-        env={"PATH": os.defpath, "HOME": str(tmp_path), "PYTHONPATH": str(source)},
+        env=child_environment(tmp_path, source),
     )
 
 

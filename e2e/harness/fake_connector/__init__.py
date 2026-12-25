@@ -18,11 +18,12 @@ import time
 import venv
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 import pytest
 
 from e2e.harness.processes import armed_records, belongs_to_sandbox, stop_sandbox_pid
+from e2e.harness.terminal import TerminalRun, run_in_terminal
 
 FOLDER = Path(__file__).resolve().parent
 FAMILY = "journeycloud"
@@ -77,23 +78,26 @@ def install(directory: Path, child_env: Mapping[str, str]) -> Path:
 
 
 def add_account(
-    cli: Callable[..., Any], journey: Any, sandbox: Any, python: Path, api_url: str,
+    command: Sequence[str], journey: Any, sandbox: Any, python: Path, api_url: str,
     account: Any, *settings: str,
-) -> Any:
+) -> TerminalRun:
     """``connector run --keep`` for one account of the fake provider.
 
-    The token is given as ``file:/path`` and the connector's name is typed at
-    the question whether to trust it.
+    The token is given as ``file:/path`` and the connector's name is typed, on a
+    terminal, at the question whether to trust it.
     """
     token = sandbox.home / f"{account.label}.token"
     token.write_text(account.token, encoding="utf-8")
     values = [f"api_url={api_url}", f"token=file:{token}", *settings]
-    result = cli(
-        sandbox, "connector", "run", str(FOLDER), "--python", str(python),
-        *[word for value in values for word in ("--set", value)],
-        "--keep", "--label", account.label, stdin=f"{FAMILY}\n",
+    result = run_in_terminal(
+        [*command, "connector", "run", str(FOLDER), "--python", str(python),
+         *[word for value in values for word in ("--set", value)],
+         "--keep", "--label", account.label],
+        env=journey.child_env(sandbox), cwd=sandbox.base,
+        until=lambda output: "to continue: " in output, keys=f"{FAMILY}\n".encode(),
+        description=f"Add {account.label} of the connector",
     )
-    assert result.returncode == 0, result.describe()
+    assert result.returncode == 0, result.text
     return result
 
 

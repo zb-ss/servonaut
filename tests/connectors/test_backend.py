@@ -15,6 +15,7 @@ from servonaut.connectors.launch import LaunchError
 from servonaut.connectors.store import StoreError
 from servonaut.connectors.text import outside_text
 from servonaut.providers.contract import (
+    check_listing,
     ErrorCode,
     PowerAction,
     ProviderError,
@@ -416,3 +417,17 @@ async def test_all_pages_together_have_a_size(tmp_path):
     failure = await _fails(_listed(tmp_path, *pages, _page(), max_listing_bytes=700))
     assert failure.code is ErrorCode.INTERNAL and "more data" in failure.message
     assert len((await _listed(tmp_path, *pages, _page(), max_listing_bytes=4000)).servers) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["id", "hostname", "ssh_username"])
+async def test_a_server_with_a_secret_in_a_field_used_as_it_is_is_left_out(tmp_path, field):
+    token = "made-up-token"
+    holding = [_server(number, **{field: f"a-{token}"}) for number in (1, 2)]
+    launch = replace(spec("good", tmp_path), secrets=(token,))
+    listing = await _listed(tmp_path, _page(*holding, _server(3)), launch=launch)
+    checked, rejected = check_listing("hostile", listing)
+    assert [server.id for server in checked.servers] == [_server(3)["id"]]
+    assert checked.complete and len(rejected) == 2
+    assert all(field in item.message or field == "id" for item in rejected)
+    assert token not in repr(rejected) + repr(checked)

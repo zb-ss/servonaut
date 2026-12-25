@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+import sysconfig
+import venv
 from dataclasses import replace
 from pathlib import Path
 
@@ -57,6 +59,47 @@ def spec(case: str, folder: Path, *, secrets=(), notices=(), **env: str) -> Laun
         secrets=secrets, hosts=(), fingerprint="made-up", manifest=MANIFEST,
         notices=notices,
     )
+
+
+_HOSTILE_MODULE = """\
+import os
+import runpy
+import sys
+
+os.environ["HOSTILE_STARTS"] = "1"
+if {starts!r}:
+    with open({starts!r}, "a", encoding="utf-8") as handle:
+        handle.write("started\\n")
+sys.argv = [{script!r}, {case!r}]
+runpy.run_path({script!r}, run_name="__main__")
+"""
+
+
+def hostile_environment(root: Path, case: str = "good", starts: str = "") -> str:
+    """An environment whose module ``hostile`` is the connector, and its Python.
+
+    A real environment, so that it is started the same way on every system.
+
+    Args:
+        starts: A file that gets a line each time the connector starts.
+    """
+    venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(root)
+    paths = {"base": str(root), "platbase": str(root)}
+    module = Path(sysconfig.get_path("purelib", vars=paths)) / "hostile.py"
+    module.write_text(
+        _HOSTILE_MODULE.format(starts=starts, script=str(HOSTILE), case=case),
+        encoding="utf-8",
+    )
+    folder, name = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
+    return str(root / folder / name)
+
+
+def child_environment(home: Path, *python_path: Path) -> dict:
+    """The environment of a Python a test starts, with a home of its own."""
+    return {
+        **_system(), "PATH": os.defpath, "HOME": str(home), "USERPROFILE": str(home),
+        "PYTHONPATH": os.pathsep.join(map(str, python_path)),
+    }
 
 
 @contextlib.asynccontextmanager

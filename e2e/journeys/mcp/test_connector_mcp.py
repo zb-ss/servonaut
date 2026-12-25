@@ -24,7 +24,7 @@ MAIN = f"{contract.PRIMARY_ACCOUNT}/web-1"
 LAB = f"{contract.SECOND_ACCOUNT}/web-1"
 
 
-def _home(journey, fake_cloud, providers, cli, *settings):
+def _home(journey, fake_cloud, providers, command, *settings):
     """A home with the connector added for both accounts."""
     from servonaut.config.schema import MCPConfig
 
@@ -36,7 +36,7 @@ def _home(journey, fake_cloud, providers, cli, *settings):
     python = fake_connector.install(journey.directory, journey.child_env(sandbox))
     for account in providers.contract.all():
         fake_connector.add_account(
-            cli, journey, sandbox, python, providers.contract_url, account, *settings
+            command, journey, sandbox, python, providers.contract_url, account, *settings
         )
     return sandbox
 
@@ -47,9 +47,9 @@ def _shown(listing: str) -> set[str]:
 
 @pytest.mark.asyncio
 async def test_list_and_reboot_then_the_session_ends(
-    mcp, journey, fake_cloud, providers, cli, forget_connectors  # noqa: F811
+    mcp, journey, fake_cloud, providers, servonaut_cmd, forget_connectors  # noqa: F811
 ):
-    sandbox = _home(journey, fake_cloud, providers, cli)
+    sandbox = _home(journey, fake_cloud, providers, servonaut_cmd)
 
     async with mcp(sandbox) as session:
         names = await session.tool_names()
@@ -80,7 +80,7 @@ def _send(app: InteractiveCli, request_id, method: str, params: dict) -> None:
 def test_a_killed_app_leaves_no_connector_process(
     journey, fake_cloud, providers, cli, servonaut_cmd, forget_connectors  # noqa: F811
 ):
-    sandbox = _home(journey, fake_cloud, providers, cli, "linger=true")
+    sandbox = _home(journey, fake_cloud, providers, servonaut_cmd, "linger=true")
     before = len(fake_connector.started(journey.armed_log))
 
     with InteractiveCli.start(

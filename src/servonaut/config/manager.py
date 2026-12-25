@@ -165,6 +165,15 @@ def _with_connector_accounts(entry: Any) -> Any:
     return {**entry, 'accounts': accounts}
 
 
+# What the file held when a ``connectors`` section was read or written, kept on
+# the section itself so that it follows a config that is replaced or reloaded.
+_ON_DISK = "_on_disk"
+
+
+def _remember_connectors(section: ConnectorsConfig) -> None:
+    setattr(section, _ON_DISK, asdict(section))
+
+
 def _coerce_connectors(data: Any) -> ConnectorsConfig:
     """The ``connectors`` section; a broken value never fails the load."""
     block = dict(data) if isinstance(data, dict) else {}
@@ -596,6 +605,7 @@ class ConfigManager:
         if not self._config_path.exists():
             logger.info("No config file found at %s, using defaults", self._config_path)
             self._config = AppConfig()
+            _remember_connectors(self._config.connectors)
             if self._uses_hetzner_identity():
                 primary_id = self._primary_recovery_id("", create=write)
                 self._config.hetzner.recovery_project_id = primary_id or None
@@ -670,6 +680,7 @@ class ConfigManager:
             )
             logger.error("Config JSON parse error: %s", self._load_error)
             self._config = AppConfig()
+            _remember_connectors(self._config.connectors)
             return self._config
         except Exception as e:
             self._load_error = (
@@ -678,6 +689,7 @@ class ConfigManager:
             )
             logger.error("Config load error: %s", self._load_error)
             self._config = AppConfig()
+            _remember_connectors(self._config.connectors)
             return self._config
 
     def _primary_recovery_id(self, configured: Any, *, create: bool) -> str:
@@ -911,6 +923,25 @@ class ConfigManager:
             logger.error("Error saving config: %s", e)
             raise
 
+    def _keep_outside_connectors(self, config: AppConfig) -> None:
+        """Take over what another process wrote into ``connectors``.
+
+        ``servonaut connector`` writes this one section while the app is open.
+        When the app has not changed it since it was read, the file's is the
+        newer one; otherwise what the app holds wins.
+        """
+        section = config.connectors
+        if getattr(section, _ON_DISK, None) != asdict(section):
+            return
+        try:
+            stored = self._read_identity_source().get("connectors")
+        except OSError as exc:
+            logger.warning("Could not read the saved connector settings: %s", exc)
+            return
+        if isinstance(stored, dict):
+            config.connectors = _coerce_connectors(stored)
+            _remember_connectors(config.connectors)
+
     @staticmethod
     def _require_same_project_scope(data: dict, saved: dict) -> None:
         if project_scope_settings(data) != project_scope_settings(saved):
@@ -933,6 +964,7 @@ class ConfigManager:
         self, config: AppConfig, *, changes: dict[str, Any] | None = None,
     ) -> AppConfig:
         revision, previous = self._config_revision()
+        self._keep_outside_connectors(config)
         data = self._serialize(config)
         if not self._stores_project_fields(data, previous):
             self._remove_unsaved_project_fields(data)
@@ -951,6 +983,7 @@ class ConfigManager:
         else:
             self._create_backup()
         self._write_config_revision(json.dumps(data, indent=2).encode("utf-8"), revision)
+        _remember_connectors(config.connectors)
         return self._initialize_hetzner_identity(saved, data, write=False)
 
     def _raw_config_bytes(self) -> bytes | None:
@@ -984,12 +1017,14 @@ class ConfigManager:
         data["hetzner"].pop(RETIRED_PROJECTS_FIELD, None)
 
     def _save_locked(self, config: AppConfig, *, from_sync: bool = False) -> None:
+        self._keep_outside_connectors(config)
         data = self._serialize(config)
         previous = self._read_identity_source()
         if not self._stores_project_fields(data, previous):
             self._remove_unsaved_project_fields(data)
             self._create_backup()
             _write_json_secure(self._config_path, data)
+            _remember_connectors(config.connectors)
             return
         primary = hetzner_block(previous or data).get(PROJECT_ID_FIELD, "")
         known_version = str(config.version) == str(CONFIG_VERSION)
@@ -1010,6 +1045,7 @@ class ConfigManager:
         )
         self._create_backup()
         _write_json_secure(self._config_path, data)
+        _remember_connectors(config.connectors)
         durable = (
             _sync_config_directory(self._config_path)
             and self._commit_config_recovery_identity(data, primary_id, create_anchor=known_version)
@@ -1428,7 +1464,7 @@ class ConfigManager:
             else:
                 updated = self._save_without_identity_updates(updated, changes=changes)
                 written = [field.name for field in fields(AppConfig)]
-            for key in written:
+            for key in {*written, "connectors"}:  # the save may have taken it over
                 setattr(config, key, getattr(updated, key))
             return config
 
@@ -1629,6 +1665,7 @@ class ConfigManager:
         config_dict['ssh'] = ssh_config
         config_dict['voice'] = voice
         config_dict['connectors'] = _coerce_connectors(raw_data.get('connectors'))
+        _remember_connectors(config_dict['connectors'])
 
         # Warn about dropped keys for debugging
         unknown_keys = set(raw_data.keys()) - valid_fields
