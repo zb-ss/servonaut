@@ -91,8 +91,8 @@ def test_an_address_of_the_same_origin_is_followed(url) -> None:
     "https://management.azure.com:8443/operations/1",
     "https://management.azure.com.example.com/x",
     "https://management.azure.com./x",
-    "https://management.azure.com@example.com/x",
-    "https://user@management.azure.com/x",
+    "https://management.azure.com@example.com/x",  # leak-guard:allow, a made-up address
+    "https://user@management.azure.com/x",  # leak-guard:allow, a made-up address
     "https://example.com\\@management.azure.com/x",
     "https://example.com#@management.azure.com/x",
     "https://management.azure.com /x",
