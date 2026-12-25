@@ -21,6 +21,7 @@ add a thin wrapper here — but treat ``ServonautTools`` as the truth.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import uuid
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
@@ -207,8 +208,9 @@ def _value_problem(spec: Any, value: Any, path: str, allow_unknown: bool = False
 
 def _object_problem(
     schema: Dict[str, Any], value: Dict[str, Any], prefix: str = "",
-    allow_unknown: bool = False,
+    allow_unknown: bool = False, allow_nested_unknown: Optional[bool] = None,
 ) -> Optional[str]:
+    nested = allow_unknown if allow_nested_unknown is None else allow_nested_unknown
     properties = schema.get("properties") or {}
     unknown = sorted(str(k) for k in value if k not in properties)
     if unknown and not allow_unknown:
@@ -218,7 +220,7 @@ def _object_problem(
     for name, item in value.items():
         if name not in properties:
             continue
-        problem = _value_problem(properties[name], item, f"{prefix}{name}", allow_unknown)
+        problem = _value_problem(properties[name], item, f"{prefix}{name}", nested)
         if problem:
             return problem
     return None
@@ -252,6 +254,7 @@ def tidy_arguments(tool_name: str, arguments: Any) -> Any:
 
 def argument_problem(
     tool_name: str, arguments: Any, *, allow_unknown: bool = False,
+    full_schema: bool = False,
 ) -> Optional[str]:
     """Why *arguments* do not fit *tool_name*'s declared schema, or ``None``.
 
@@ -260,7 +263,13 @@ def argument_problem(
     handler would read as true) or an argument the tool does not declare is
     refused, so what is approved is what runs. With *allow_unknown* an
     argument the tool does not declare is left to the handler (the types of
-    the declared ones are still checked).
+    the declared ones are still checked). *full_schema* is the MCP server,
+    which also runs :func:`schema_rule_problem`: the schema's required
+    arguments must be there, and inside an object only what the schema
+    forbids is refused. The chats check for missing arguments against the
+    handler instead (:func:`missing_problem`). A misnamed or missing argument
+    is answered with the list of the allowed ones; no answer ever holds a
+    value.
     """
     from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 
@@ -269,7 +278,103 @@ def argument_problem(
     schema = (TOOL_SCHEMAS.get(tool_name) or {}).get("schema")
     if not isinstance(schema, dict):
         return None
-    return _object_problem(schema, arguments, allow_unknown=allow_unknown)
+    problem = _object_problem(
+        schema, arguments, allow_unknown=allow_unknown,
+        allow_nested_unknown=allow_unknown or full_schema,
+    )
+    missing = missing_arguments_text(
+        [name for name in schema.get("required") or () if name not in arguments]
+    ) if full_schema else None
+    misnamed = missing or (not allow_unknown and set(arguments) - set(schema.get("properties") or {}))
+    text = "; ".join(part for part in (problem, missing) if part)
+    if not text:
+        return None
+    return f"{text}. {allowed_arguments_text(schema)}" if misnamed else text
+
+
+def missing_problem(tool_name: str, handler: Any, arguments: Dict[str, Any]) -> Optional[str]:
+    """What *handler* can't be called without and *arguments* lack, or ``None``.
+
+    Checked against the signature before the call, so that a ``TypeError``
+    from inside the tool is never taken for a missing argument.
+    """
+    try:
+        parameters = inspect.signature(handler).parameters.values()
+    except (TypeError, ValueError):
+        return None
+    named = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    missing = missing_arguments_text([
+        p.name for p in parameters
+        if p.kind in named and p.default is inspect.Parameter.empty and p.name not in arguments
+    ])
+    schema = _schema_of(tool_name)
+    if missing is None or schema is None:
+        return missing
+    return f"{missing}. {allowed_arguments_text(schema)}"
+
+
+def _schema_of(tool_name: str) -> Optional[Dict[str, Any]]:
+    from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
+
+    return (TOOL_SCHEMAS.get(tool_name) or {}).get("schema")
+
+
+def missing_arguments_text(names: List[str]) -> Optional[str]:
+    if not names:
+        return None
+    plural = "s" if len(names) > 1 else ""
+    return f"missing required argument{plural} {', '.join(names)}"
+
+
+def allowed_arguments_text(schema: Dict[str, Any]) -> str:
+    required = set(schema.get("required") or ())
+    names = [
+        f"{name} (required)" if name in required else name
+        for name in schema.get("properties") or {}
+    ]
+    return f"Allowed arguments: {', '.join(names)}" if names else "It takes no arguments"
+
+
+_LIMIT_TEXTS = {
+    "minimum": "must be at least {}",
+    "maximum": "must be at most {}",
+    "minLength": "must not be shorter than {} characters",
+}
+
+
+def _exactly_one_of(error: Any) -> Optional[str]:
+    """For a tool that takes one of several arguments, their names."""
+    if error.validator != "oneOf" or error.absolute_path:
+        return None
+    options = [option.get("required") for option in error.validator_value]
+    if not all(options):
+        return None
+    return f"give exactly one of {', '.join(' and '.join(names) for names in options)}"
+
+
+def schema_rule_problem(tool_name: str, arguments: Dict[str, Any]) -> Optional[str]:
+    """What the full JSON Schema check finds beyond :func:`argument_problem`.
+
+    The library's own messages quote the value, which can be a secret, so the
+    answer is worded from the schema alone.
+    """
+    from jsonschema.exceptions import best_match
+    from jsonschema.validators import validator_for
+
+    from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
+
+    schema = TOOL_SCHEMAS[tool_name]["schema"]
+    error = best_match(validator_for(schema)(schema).iter_errors(arguments))
+    if error is None:
+        return None
+    choices = _exactly_one_of(error)
+    if choices:
+        return choices
+    where = error.absolute_path[0] if error.absolute_path else "the call"
+    template = _LIMIT_TEXTS.get(error.validator)
+    if template:
+        return f"{where} {template.format(error.validator_value)}"
+    return f"{where} does not fit the schema (rule {error.validator!r})"
 
 
 #: What the model is told when its arguments do not fit the tool.
@@ -454,8 +559,11 @@ class ChatToolExecutor:
         if tool_name not in self._allowed_names:
             return f"Unknown tool: {tool_name}"
         arguments = tidy_arguments(tool_name, arguments)
-        problem = argument_problem(tool_name, arguments)
+        problem = argument_problem(tool_name, arguments) or missing_problem(
+            tool_name, getattr(self._tools, tool_name, None), arguments,
+        )
         if problem:
+            self._audit_invalid_arguments(tool_name, arguments, conversation_id)
             return INVALID_ARGUMENTS_TEXT.format(tool=tool_name, problem=problem)
         key = _call_key(tool_name, arguments)
         if declined is not None and key in declined:
@@ -661,6 +769,22 @@ class ChatToolExecutor:
             return rendered if checked_again[0] else None
         except Exception:  # noqa: BLE001 — unsure means "ask"
             return None
+
+    def _audit_invalid_arguments(
+        self, tool_name: str, arguments: Any, conversation_id: str,
+    ) -> None:
+        """One audit row with the argument names only; never raises."""
+        audit = getattr(self._tools, "_audit", None)
+        if audit is None:
+            return
+        names = sorted(str(k) for k in arguments) if isinstance(arguments, dict) else []
+        try:
+            audit.log(
+                tool_name, {"argument_names": names}, "", False, "invalid_arguments",
+                source=AUDIT_SOURCE, conversation_id=conversation_id, provider="own_key",
+            )
+        except Exception:  # noqa: BLE001 — audit must not block the chat
+            logger.exception("Failed to audit refused chat tool call %s", tool_name)
 
     def _audit_confirm(
         self, call: Any, result: str, allowed: bool, reason: str, **extras: Any,

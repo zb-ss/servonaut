@@ -424,13 +424,13 @@ class TestUnsupportedArgumentTolerance:
         assert result.status == "ok"
         assert "ignored" not in result.result
 
-    def test_missing_required_argument_still_fails_as_bad_args(self):
+    def test_missing_required_argument_is_named(self):
         bridge, _ = self._bridge_with_real_signature()
         result = run(bridge.handle_tool_call(
             self._call({"hours_ahead": 24})
         ))
         assert result.status == "error"
-        assert "Invalid arguments" in (result.error or result.result or "")
+        assert "missing required argument instance_id" in (result.error or "")
 
     def test_mock_handlers_keep_receiving_everything(self):
         """A **kwargs-shaped handler (mocks included) is never filtered."""

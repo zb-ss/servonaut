@@ -920,7 +920,7 @@ class AIToolBridge(_FloorDangerousMixin):
 
         # 0a. The arguments must fit the tool's declared schema (a value of the
         # wrong type is refused), so what is shown for approval is what runs.
-        invalid = self._check_argument_types(call)
+        invalid = self._check_argument_types(call) or self._check_relay_arguments(call)
         if invalid is not None:
             return invalid
 
@@ -1042,6 +1042,38 @@ class AIToolBridge(_FloorDangerousMixin):
             call,
             reason="invalid_arguments",
             error_message=INVALID_ARGUMENTS_TEXT.format(tool=call.tool, problem=problem),
+        )
+
+    def _check_relay_arguments(self, call: ToolCall) -> Optional[ToolResult]:
+        """Refuse a relay call that lacks what nothing can stand in for.
+
+        Before anyone is asked to approve it. The server may be named by any
+        of the target aliases, and ``direction`` has a default.
+        """
+        if call.tool not in _RELAY_TOOL_TO_TYPE:
+            return None
+        from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
+        from servonaut.services.chat_tools import (
+            INVALID_ARGUMENTS_TEXT, allowed_arguments_text, missing_arguments_text,
+        )
+
+        schema = (TOOL_SCHEMAS.get(call.tool) or {}).get("schema")
+        required = (schema or {}).get("required") or ("instance_id",)
+        names = [
+            name for name in required
+            if name not in ("instance_id", "direction") and call.args.get(name) in (None, "")
+        ]
+        if not any(call.args.get(key) for key in self._TARGET_ARG_KEYS):
+            names.insert(0, "instance_id")
+        missing = missing_arguments_text(names)
+        if missing is None:
+            return None
+        if schema:
+            missing = f"{missing}. {allowed_arguments_text(schema)}"
+        return self._error_with_audit(
+            call,
+            reason="invalid_arguments",
+            error_message=INVALID_ARGUMENTS_TEXT.format(tool=call.tool, problem=missing),
         )
 
     def _readonly_allowlist(self) -> List[str]:
@@ -1591,6 +1623,10 @@ class AIToolBridge(_FloorDangerousMixin):
                 call.tool, dropped_args,
             )
 
+        refused = self._refuse_missing_arguments(call, handler_name, handler, accepted_args)
+        if refused is not None:
+            return refused
+
         captured_telemetry: Dict[str, Any] = {}
         try:
             with audit_call_context(
@@ -1603,18 +1639,6 @@ class AIToolBridge(_FloorDangerousMixin):
                 captured_telemetry["duration_ms"] = max(
                     0, int((time.monotonic() - call_ctx.started_at) * 1000),
                 )
-        except TypeError as exc:
-            # Still reachable: a missing required argument, or a value of
-            # a shape the handler body rejects. Surface it so the model
-            # can retry with corrected arguments.
-            logger.warning(
-                "Local tool %r argument mismatch: %s", call.tool, exc,
-            )
-            return self._error_with_audit(
-                call,
-                reason="bad_args",
-                error_message=f"Invalid arguments for {call.tool}: {exc}",
-            )
         except Exception as exc:  # noqa: BLE001
             logger.exception(
                 "Local tool %r raised", call.tool,
@@ -1658,6 +1682,24 @@ class AIToolBridge(_FloorDangerousMixin):
             extra_telemetry=captured_telemetry,
         )
         return result
+
+    def _refuse_missing_arguments(
+        self, call: ToolCall, handler_name: str, handler: Any, args: Dict[str, Any],
+    ) -> Optional[ToolResult]:
+        """Answer a call that lacks an argument *handler* can't do without.
+
+        Checked here, after the target aliases are applied.
+        """
+        from servonaut.services.chat_tools import INVALID_ARGUMENTS_TEXT, missing_problem
+
+        missing = missing_problem(handler_name, handler, args)
+        if missing is None:
+            return None
+        return self._error_with_audit(
+            call,
+            reason="invalid_arguments",
+            error_message=INVALID_ARGUMENTS_TEXT.format(tool=call.tool, problem=missing),
+        )
 
     async def _execute_ip_ban_status(self, call: ToolCall) -> ToolResult:
         """Minimal local handler for the ``ip_ban_status`` tool.

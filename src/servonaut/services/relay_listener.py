@@ -158,7 +158,7 @@ def ensure_probe_error_slug(message: str) -> str:
     head = msg.split(":", 1)[0].strip()
     if re.fullmatch(r"[a-z][a-z0-9_]{2,39}", head) and "_" in head:
         return msg
-    if msg.startswith("Invalid arguments"):
+    if msg.startswith(("Invalid arguments", "Not run: invalid arguments")):
         return f"invalid_probe_args: {msg}"
     return f"probe_failed: {msg}"
 

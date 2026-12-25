@@ -7,15 +7,16 @@ rather than what Servonaut does.
 from __future__ import annotations
 
 import contextvars
+from types import SimpleNamespace
 
 import pytest
 from rich.panel import Panel
 from textual.app import App, ComposeResult
 from textual.containers import Container, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Static
+from textual.widgets import Button, Input, Static
 
-from e2e.harness.pilot import TuiDriver
+from e2e.harness.pilot import KEYS_KEPT, JourneyTimeout, TuiDriver
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
@@ -103,3 +104,39 @@ async def test_screen_only_text_leaves_out_the_screen_behind_a_modal(journey):
         own = await t.wait_for_text("Delete the server?", screen_only=True)
         assert "web-2" in everything
         assert "web-2" not in own
+
+
+class _Form(App):
+    def compose(self) -> ComposeResult:
+        yield Input(id="name")
+        yield Input(id="passphrase", password=True)
+
+
+async def test_a_timeout_names_the_focus_and_the_last_keys(journey):
+    app = _Form()
+    async with app.run_test(size=(60, 10)) as pilot:
+        t = TuiDriver(app, pilot, [], journey.staging)
+        app.query_one("#name", Input).focus()
+        await t.type("x" * KEYS_KEPT + "web")
+        await pilot.press("tab")  # sent past the driver: noted all the same
+        await t.type("zq")
+
+        with pytest.raises(JourneyTimeout) as caught:
+            await t.wait_until(lambda: False, timeout=0.1, desc="nothing")
+
+    message = str(caught.value)
+    assert "focus=Input#passphrase" in message
+    # What went into the password field is not told, and only the last keys are.
+    kept = ["x"] * (KEYS_KEPT - 6) + ["w", "e", "b", "tab", "*", "*"]
+    assert f"last_keys={kept}" in message
+
+
+async def test_a_pilot_that_presses_no_keys_still_gets_a_timeout_message(journey):
+    """The desktop driver: its input comes from the browser."""
+    app = _Form()
+    async with app.run_test(size=(60, 10)) as pilot:
+        t = TuiDriver(app, SimpleNamespace(pause=pilot.pause), [], journey.staging)
+        app.query_one("#name", Input).focus()
+
+        with pytest.raises(JourneyTimeout, match=r"focus=Input#name last_keys=\[\]"):
+            await t.wait_until(lambda: False, timeout=0.1, desc="nothing")

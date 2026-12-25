@@ -102,7 +102,9 @@ class TestDispatch:
 
         audit = MagicMock()
         tools = SimpleNamespace(run_command=run_command, _audit=audit)
-        out = asyncio.run(_dispatch_tool(tools, "run_command", {"instance_id": "web-1"}))
+        out = asyncio.run(_dispatch_tool(
+            tools, "run_command", {"instance_id": "web-1", "command": "uptime"},
+        ))
         assert out[0].text.startswith(
             "Error: Servonaut could not load part of its own code (zipimport.ZipImportError)"
         )
