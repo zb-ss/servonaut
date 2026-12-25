@@ -508,6 +508,12 @@ def providers(
     journey.env_overrides.update(
         {key: value for key, value in gcp_env.items() if key.startswith("SERVONAUT_")}
     )
+    azure_env = endpoints.azure_env(server, journey.ctx.sandbox.home)
+    for key, value in azure_env.items():
+        monkeypatch.setenv(key, value)
+    journey.env_overrides.update(
+        {key: value for key, value in azure_env.items() if key.startswith("SERVONAUT_")}
+    )
     yield server
     server.write_log(journey.staging / "fake_providers_requests.jsonl")
 

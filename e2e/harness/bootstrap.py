@@ -52,6 +52,7 @@ GUARD_MODULE = "_servonaut_e2e_netguard"
 # dependencies (the e2e and provider extras), and how to get it.
 REQUIRED_MODULES = (
     "moto", "aiohttp", "mcp", "textual_serve", "playwright", "hcloud", "ovh", "google.auth",
+    "azure.identity",
 )
 INSTALL_HINT = "pip install -e '.[test,e2e,hetzner,ovh,gcp,azure]'"
 
@@ -189,6 +190,33 @@ def _is_installed(name: str) -> bool:
         return False
 
 
+def _narrows_credentials(identity_package: Path) -> bool:
+    """Whether the Azure sign-in library can be limited to the ``az`` login.
+
+    Read from its source: importing it here would hide whether the application
+    imports it.
+    """
+    source = identity_package / "_credentials" / "default.py"
+    try:
+        return "azureclicredential" in source.read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
+def _assert_azure_identity_stays_local() -> None:
+    """Refuse a library that would ignore ``AZURE_TOKEN_CREDENTIALS``.
+
+    Without it a test could sign in with the developer's real Azure login.
+    """
+    if not _is_installed("azure.identity"):
+        return  # reported as missing by missing_modules
+    spec = importlib.util.find_spec("azure.identity")
+    if not _narrows_credentials(Path(spec.origin).parent):
+        raise HermeticityError(
+            f"azure-identity is too old to be kept local; upgrade it: {INSTALL_HINT}"
+        )
+
+
 def missing_modules(extra: tuple[str, ...] = ()) -> list[str]:
     """The modules of the ``e2e`` and provider extras that are not installed."""
     return [name for name in (*REQUIRED_MODULES, *extra) if not _is_installed(name)]
@@ -284,6 +312,14 @@ def _dead_gcp_env(home: Path) -> dict[str, str]:
     return endpoints.gcp_env(nowhere, home)
 
 
+def _dead_azure_env(home: Path) -> dict[str, str]:
+    """``endpoints.azure_env`` with nothing behind it (the fakes replace it)."""
+    from e2e.harness import endpoints
+
+    nowhere = SimpleNamespace(azure_api_url=DEAD_HTTP_URL, azure_login_url=DEAD_HTTP_URL)
+    return endpoints.azure_env(nowhere, home)
+
+
 def _service_env(home: Path, ca_cert: Path) -> dict[str, str]:
     """Cloud SDKs and Servonaut endpoints: fake credentials, refused endpoints.
 
@@ -312,6 +348,9 @@ def _service_env(home: Path, ca_cert: Path) -> dict[str, str]:
         # Google Cloud: refused token and Compute endpoints, no metadata
         # server probe, and the gcloud login of this home only.
         **_dead_gcp_env(home),
+        # Azure: refused sign-in and management endpoints, and no login but a
+        # fake ``az`` on PATH.
+        **_dead_azure_env(home),
     }
     if sys.platform == "darwin":
         # macOS trust evaluation ignores SSL_CERT_FILE, so pip (truststore)
@@ -480,6 +519,7 @@ def bootstrap(root: Optional[Path] = None) -> E2EContext:
     if _CONTEXT is not None:
         return _CONTEXT
     _assert_servonaut_not_imported()
+    _assert_azure_identity_stays_local()
     atexit.register(teardown)
     original_env = dict(os.environ)
     _lift_inherited_guard()

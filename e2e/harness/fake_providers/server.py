@@ -4,7 +4,8 @@ One instance per test process (session scope); journeys call :meth:`reset`
 between tests. It serves stand-ins for the Hetzner Cloud API under
 ``/hetzner/v1`` and the OVHcloud API under ``/ovh`` (``/ovh/1.0`` for
 ``ovh-eu``), and for Google's token endpoint and Compute Engine API under
-``/gcp`` (see ``gcp.py``). A made-up provider behind the provider contract is
+``/gcp`` (see ``gcp.py``), and for Azure's sign-in and management hosts under
+``/azure`` (see ``azure.py``). A made-up provider behind the provider contract is
 served under ``/contract/v1`` (see ``contract.py``). Each provider has a primary account and can have more, each
 answering its own credentials (:meth:`add_hetzner_project`,
 :meth:`add_ovh_account`). Every request is logged with credentials redacted
@@ -30,7 +31,7 @@ from typing import Any, Optional
 from aiohttp import web
 
 from e2e.harness.fake_cloud.log import RequestLog, redact
-from e2e.harness.fake_providers import contract, gcp, hetzner, hetzner_robot, hetzner_storage_boxes, ovh
+from e2e.harness.fake_providers import azure, contract, gcp, hetzner, hetzner_robot, hetzner_storage_boxes, ovh
 from e2e.harness.fake_providers.accounts import ACCOUNT
 
 _START_TIMEOUT_SECONDS = 15
@@ -46,7 +47,7 @@ class AcceptedResponseHold:
 
 
 class FakeProviders:
-    """Local stand-in for the Hetzner Cloud, OVHcloud and Google Cloud APIs."""
+    """Local stand-in for the Hetzner Cloud, OVHcloud, Google Cloud and Azure APIs."""
 
     def __init__(self) -> None:
         self.hetzner_projects = hetzner.HetznerProjects()
@@ -55,6 +56,7 @@ class FakeProviders:
         self.ovh_accounts = ovh.OvhAccounts()
         self.contract = contract.ContractAccounts()
         self.gcp = gcp.GcpCloud()
+        self.azure = azure.AzureCloud()
         # The primary accounts, which single-account journeys seed directly.
         self.hetzner = self.hetzner_projects.primary
         self.ovh = self.ovh_accounts.primary
@@ -106,6 +108,15 @@ class FakeProviders:
     def gcp_token_url(self) -> str:
         return f"{self.url}{gcp.TOKEN_PATH}"
 
+    @property
+    def azure_api_url(self) -> str:
+        """Base URL of the Azure management API."""
+        return f"{self.url}{azure.ARM_PREFIX}"
+
+    @property
+    def azure_login_url(self) -> str:
+        return f"{self.url}{azure.LOGIN_PREFIX}"
+
     def ovh_endpoint_url(self, endpoint: str) -> str:
         """Base URL of the python-ovh endpoint name *endpoint* (``ovh-ca``, ...)."""
         return f"{self.url}{ovh.endpoint_prefix(endpoint)}"
@@ -145,6 +156,7 @@ class FakeProviders:
         self.ovh_accounts.reset()
         self.contract.reset()
         self.gcp.reset()
+        self.azure.reset()
         self._log.clear()
         with self._hold_lock:
             self._post_response_holds.clear()
@@ -168,7 +180,7 @@ class FakeProviders:
     ) -> list[dict]:
         """Logged requests, oldest first.
 
-        *provider* is ``"hetzner"``, ``"ovh"``, ``"gcp"`` or ``"contract"``; *path* is a regular
+        *provider* is ``"hetzner"``, ``"ovh"``, ``"gcp"``, ``"azure"`` or ``"contract"``; *path* is a regular
         expression matched in full against the path below the provider's
         base URL (``/servers/42/actions/reboot``, ``/vps``); *account* is the
         label of the account a request reached (a refused request has none).
@@ -220,6 +232,7 @@ class FakeProviders:
         ovh.add_routes(app, self.ovh_accounts)
         contract.add_routes(app, self.contract)
         gcp.add_routes(app, self.gcp)
+        azure.add_routes(app, self.azure)
         return app
 
     @staticmethod
@@ -236,6 +249,10 @@ class FakeProviders:
         if path.startswith(gcp.PREFIX + "/"):
             # Compute calls are logged below the API base, the token call as /token.
             return gcp.PROVIDER, None, path.removeprefix(gcp.COMPUTE_PREFIX).removeprefix(gcp.PREFIX)
+        if path.startswith(azure.PREFIX + "/"):
+            # Logged below the management or sign-in base: /subscriptions, /{tenant}/oauth2/...
+            api_path = path.removeprefix(azure.ARM_PREFIX).removeprefix(azure.LOGIN_PREFIX)
+            return azure.PROVIDER, None, api_path
         ovh_path = ovh.split_path(path)
         if ovh_path is not None:
             return "ovh", *ovh_path
@@ -322,4 +339,6 @@ def _not_found(provider: str, path: str) -> web.Response:
         return ovh.error_response(404, f"not provided by FakeProviders: {path}")
     if provider == gcp.PROVIDER:
         return gcp.not_found(path).response()
+    if provider == azure.PROVIDER:
+        return azure.not_found(path).response()
     return web.json_response({"error": "not provided by FakeProviders"}, status=404)

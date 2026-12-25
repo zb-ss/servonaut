@@ -105,6 +105,25 @@ def gcp_env(server: Any, home: Path) -> dict[str, str]:
     }
 
 
+def azure_env(server: Any, home: Path) -> dict[str, str]:
+    """Azure on the FakeProviders server, for a process living in *home*.
+
+    The first two send the sign-in and management calls to the fake. The others
+    keep the sign-in library local: of its sources only the ``az`` command,
+    which the sandbox's PATH provides as a fake (or not at all), no
+    environment credential, and no CLI settings but the sandbox home's.
+    """
+    return {
+        "SERVONAUT_AZURE_API_URL": server.azure_api_url,
+        "SERVONAUT_AZURE_LOGIN_URL": server.azure_login_url,
+        "AZURE_TOKEN_CREDENTIALS": "azureclicredential",
+        "AZURE_CONFIG_DIR": str(home / ".azure"),
+        "AZURE_CLIENT_ID": "",
+        "AZURE_CLIENT_SECRET": "",
+        "AZURE_TENANT_ID": "",
+    }
+
+
 def contract_env(server: Any) -> dict[str, str]:
     """Register the fake contract provider with *server*'s accounts; {} without any."""
     accounts = [
