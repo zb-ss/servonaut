@@ -308,10 +308,12 @@ async def test_a_failed_listing_keeps_the_cached_rows_and_says_why(
 
         assert _names(app) == BOTH
         assert (
-            f"{TITLE} refresh failed: prod: The key was refused.; "
+            f"{TITLE} refresh failed: prod: The key was refused; "
             "lab: The key was refused. Showing cached instances."
         ) in app.toasts
-        assert f"{TITLE} · stale: prod: The key was refused." in _status(app)
+        assert (
+            f"{TITLE} · stale: prod: The key was refused; lab: The key was refused."
+        ) in _status(app)
 
 
 @pytest.mark.asyncio
