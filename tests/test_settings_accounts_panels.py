@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 import boto3
 import pytest
 from textual.app import App
+from textual.color import Color
 from textual.widgets import Button, DataTable, Input, Select, Static
 
 from servonaut.config.manager import ConfigManager
@@ -865,3 +866,35 @@ class TestSaveRunsOnce:
             await pilot.pause()
             await pilot.pause()
             assert len(saves) == 1
+
+
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)], ids=["wide", "narrow"])
+@pytest.mark.parametrize("label,profile,regions,field_id", [
+    ("aws", "prod-admin", "", "aws_account_label"),
+    ("staging", "missing", "", "aws_account_profile"),
+    ("staging", "staging-ro", "nowhere", "aws_account_regions"),
+], ids=["label", "profile", "regions"])
+async def test_a_refused_aws_account_shows_why_under_its_field(
+    tmp_path, monkeypatch, size, label, profile, regions, field_id
+) -> None:
+    _profiles(monkeypatch, ["prod-admin", "staging-ro"])
+    app = Host(AwsPanel, _manager(tmp_path, _aws_config()))
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause()
+        await _press(pilot, app.panel, "btn_aws_account_add")
+        await _fill_aws_form(pilot, app.panel, label, profile, regions)
+        await _press(pilot, app.panel, "btn_aws_account_save")
+        await pilot.pause()
+
+        error = app.panel.query_one("#aws_account_form_error", Static)
+        row = app.panel.query_one(f"#{field_id}").parent
+        assert error.display
+        assert error.region.y == row.region.bottom + row.styles.margin.bottom
+        assert app.screen.region.contains_region(error.region)
+        theme = app.get_css_variables()
+        strip = error.render_line(0)
+        colors = {
+            segment.style.color.get_truecolor().hex.lower()
+            for segment in strip if segment.text.strip()
+        }
+        assert colors == {Color.parse(theme["text-error"]).hex6.lower()}
