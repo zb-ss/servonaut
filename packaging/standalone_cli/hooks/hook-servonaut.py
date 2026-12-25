@@ -4,7 +4,14 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 datas = collect_data_files(
     "servonaut",
-    includes=["*.css", "*.tcss", "styles/**/*.tcss", "styles/cache.json", "data/*.txt"],
+    includes=[
+        "*.css",
+        "*.tcss",
+        "styles/**/*.tcss",
+        "styles/cache.json",
+        "data/*.txt",
+        "locale/**/*.mo",
+    ],
 )
 
 # Settings panels are intentionally imported lazily from the static registry so

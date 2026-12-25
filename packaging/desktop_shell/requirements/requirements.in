@@ -17,6 +17,8 @@ tomli>=2 ; python_version < "3.11"
 mcp>=1.30.0,<2
 ovh
 hcloud>=2.0
+google-auth[requests]>=2.40
+azure-identity>=1.20
 
 # Desktop-exclusive runtime dependencies.
 textual-serve==1.1.3

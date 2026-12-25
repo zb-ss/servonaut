@@ -37,7 +37,9 @@ from scripts.standalone_cli.toc_policy import validate_toc_policy
 if TYPE_CHECKING:
     from scripts.standalone_cli.sbom_normalize import SupplyChainEvidence
 
-_POLICY_MAX_BYTES = 1_000_000
+# Bounds the reading of this repository's own policy files. The reviewed warnings
+# take about 1 KB each, for every target.
+_POLICY_MAX_BYTES = 2_000_000
 _NORMALIZATION_POLICY_PATH = (
     Path(__file__).resolve().parents[2]
     / "packaging"
