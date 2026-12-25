@@ -16,17 +16,20 @@ import os
 import secrets
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
 from servonaut.config.schema import ConnectorAccount
 from servonaut.config.secrets import resolve_secret
-from servonaut.connectors.install.releases import ReleaseRef
 from servonaut.connectors.interpreter import is_own_interpreter
 from servonaut.connectors.limits import HostLimits
 from servonaut.connectors.manifest import Manifest, Setting
 from servonaut.connectors.store import Record, outdated_message, release_of
 from servonaut.connectors.transport import start_command
+
+if TYPE_CHECKING:  # loaded only for an install from the list
+    from servonaut.connectors.install.releases import ReleaseRef
+    from servonaut.connectors.market.gate import Verdict
 
 _LOCALE = ("LANG", "LC_ALL", "LC_CTYPE")
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
@@ -48,7 +51,8 @@ class LaunchError(Exception):
 
     Attributes:
         code: ``record_outdated``, ``interpreter_missing``,
-            ``interpreter_own`` or ``setting_invalid``.
+            ``interpreter_own``, ``setting_invalid``, ``connector_blocked``,
+            ``connector_not_listed`` or ``connector_unchecked``.
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -71,7 +75,7 @@ class LaunchSpec:
     fingerprint: str
     manifest: Manifest = field(repr=False)  # what the started one is checked against
     notices: Tuple[str, ...] = ()  # for the user: what was not passed on
-    release: Optional[ReleaseRef] = None  # to be held while the process runs
+    release: Optional["ReleaseRef"] = None  # to be held while the process runs
 
 
 def build_command(record: Record) -> Tuple[str, ...]:
@@ -321,9 +325,27 @@ def _check_record(record: Record, manifest: Manifest) -> None:
         raise LaunchError("record_outdated", changed)
 
 
+def _check_verdict(record: Record, verdict: Optional["Verdict"], keeping: bool) -> None:
+    """What the signed list says about an install from it has to allow this.
+
+    Without an answer nothing of it runs. *keeping* asks what a running process
+    should be, which only a verdict that stops it takes away.
+    """
+    if record.install is None:
+        return
+    if verdict is None:
+        raise LaunchError(
+            "connector_unchecked",
+            f"{record.title} has not been checked against the list of connectors.",
+        )
+    if verdict.stops or not (verdict.starts or keeping):
+        raise LaunchError(*verdict.problem(record))
+
+
 def build_spec(
     record: Record, manifest: Manifest, account: ConnectorAccount, limits: HostLimits,
     parent_env: Mapping[str, str], home: Path, *, os_name: str = os.name,
+    verdict: Optional["Verdict"] = None, keeping: bool = False,
 ) -> LaunchSpec:
     """The process of one account. Nothing is started and nothing is written.
 
@@ -331,10 +353,15 @@ def build_spec(
         parent_env: The app's own environment, of which only the listed
             variables are copied.
         home: The account's private folder, from ``ConnectorStore.private_home``.
+        verdict: Of the signed list, needed for an install from it. It is not
+            part of the fingerprint: a warning or an old list restarts nothing.
+        keeping: Ask for what may go on running, not for a start.
 
     Raises:
-        LaunchError: The record, the interpreter or a setting can't be used.
+        LaunchError: The record, the interpreter, a setting or the verdict of
+            the list stands against it.
     """
+    _check_verdict(record, verdict, keeping)
     _check_record(record, manifest)
     argv = build_command(record)
     network, hidden, notices = _network_variables(account, limits, parent_env, os_name)

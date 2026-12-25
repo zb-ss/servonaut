@@ -147,7 +147,7 @@ def _requirement(name: str, marker: str, hashes: Iterable[str]) -> str:
     return f"{name}{condition}{hashed}\n"
 
 
-def _normalised(name: str) -> str:
+def normalised(name: str) -> str:
     """As an installer compares names (PEP 503): ``a__b`` is ``a-b``."""
     return re.sub(r"[-_.]+", "-", name).lower().strip("-")
 
@@ -167,10 +167,10 @@ def write_requirements(pins: Iterable[Pin], wheel_path: Path, wheel_sha256: str)
     module = PurePath(wheel_path).name.split("-", 1)[0]
     if not rules.MODULE_NAME_RE.fullmatch(module) or not _SHA256_RE.fullmatch(wheel_sha256):
         raise ValueError("not a verified wheel")
-    own = _normalised(module)
+    own = normalised(module)
     lines = []
     for pin in pins:
-        if _normalised(pin.name) == own:
+        if normalised(pin.name) == own:
             raise LockError(INVALID, "The lock file pins the connector's own package.")
         lines.append(_requirement(f"{pin.name}=={pin.version}", pin.marker, pin.hashes))
     wheel = f"{module} @ {PurePath(wheel_path).as_uri()}"

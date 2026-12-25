@@ -268,6 +268,12 @@ class ConnectorHost:
             if self._loop is not None and not self._closed:
                 self._loop.call_soon_threadsafe(self._reconcile, dict(live))
 
+    def stop_family(self, family: str) -> None:
+        """Stop every process of a connector; its calls get the stop grace."""
+        with self._lock:
+            if self._loop is not None and not self._closed:
+                self._loop.call_soon_threadsafe(self._stop_family, family)
+
     def shutdown(self, timeout: Optional[float] = None) -> None:
         """Stop every process within *timeout*, and the thread. Final."""
         with self._lock:
@@ -611,6 +617,11 @@ class ConnectorHost:
             if live.get(key) != process.spec.fingerprint:
                 self._replace(key, process)
         self._policy.keep(live)
+
+    def _stop_family(self, family: str) -> None:
+        for key, process in list(self._processes.items()):
+            if key[0] == family:
+                self._replace(key, process)
 
     async def _states(self) -> List[ProcessState]:
         def status(process: ConnectorProcess) -> str:

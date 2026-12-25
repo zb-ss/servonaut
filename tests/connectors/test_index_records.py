@@ -6,11 +6,14 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+
+import servonaut
 
 from servonaut.config.schema import AppConfig, ConnectorAccount, ConnectorProviderConfig
 from servonaut.connectors import accounts, registration
@@ -19,6 +22,7 @@ from servonaut.connectors.install import releases
 from servonaut.connectors.launch import LaunchError, build_spec
 from servonaut.connectors.limits import limits_from
 from servonaut.connectors.manifest import parse_manifest
+from servonaut.connectors.market import gate
 from servonaut.connectors.rules import ORIGIN_FOLDER
 from servonaut.connectors.store import (
     ConnectorStore,
@@ -35,7 +39,7 @@ from servonaut.connectors.tools import ConnectorTool
 from servonaut.providers import registered
 from servonaut.services.accounts.registry import AccountRegistry
 
-from .session_setup import HOSTILE, _HOSTILE_MODULE, hostile_environment
+from .session_setup import HOSTILE, _HOSTILE_MODULE, child_environment, hostile_environment
 
 _WHEEL, _LOCK, _TREE = "a" * 64, "b" * 64, "c" * 64
 _RELEASE = f"1.0.0-{_WHEEL[:8]}{_LOCK[:8]}"
@@ -71,6 +75,15 @@ def _clean():
     _forget()
     yield
     _forget()
+
+
+@pytest.fixture(autouse=True)
+def _listed_by_the_list(monkeypatch):
+    """As if a usable list vouched for every install: the list is not the subject here."""
+    monkeypatch.setattr(
+        gate, "verdict_of",
+        lambda root, record, now: gate.Verdict(gate.LISTED, "reviewed", "Made Up"),
+    )
 
 
 def _install_info(**changes) -> IndexInstall:
@@ -244,7 +257,7 @@ def test_a_good_release_starts():
     spec = build_spec(
         record, parse_manifest(_MANIFEST.format(version="1.0.0").encode()),
         ConnectorAccount(uid=f"{1:032x}", label="lab"), limits_from(AppConfig()), {},
-        default_root(),
+        default_root(), verdict=gate.Verdict(gate.LISTED),
     )
     assert spec.argv[0] == record.python and spec.release == release_of(record)
 
@@ -377,3 +390,33 @@ def test_unreviewed_is_said_of_a_folder_only(origin, marked):
 
     assert ("unreviewed" in tool.description()) is marked
     assert ("community" in tool.named()) is marked
+
+
+# -- without an install from the list ------------------------------------------
+
+
+def test_a_folder_connector_loads_no_marketplace_module(tmp_path):
+    script = """
+import sys
+from pathlib import Path
+from servonaut.config.schema import AppConfig
+from servonaut.connectors import registration
+from servonaut.connectors.store import ConnectorStore, Record, default_root
+
+ConnectorStore(default_root(), 5).add(Record(
+    family="hostile", id="acme/hostile", title="H", version="1.0.0", origin="folder",
+    path=sys.argv[1], python=sys.executable, module="hostile",
+    manifest_sha256="0" * 64, added_at="2027-01-01T00:00:00Z",
+))
+registration.sync(AppConfig())
+registration.reconcile(AppConfig())
+loaded = [n for n in sys.modules if ".connectors.market" in n or ".connectors.install" in n]
+assert not loaded, loaded
+assert not (default_root() / "index").exists()
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True,
+        env=child_environment(tmp_path, Path(servonaut.__file__).parents[1]), timeout=60,
+    )
+
+    assert done.returncode == 0, done.stderr

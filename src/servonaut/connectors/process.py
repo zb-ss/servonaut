@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, AsyncIterator, Callable, List, Optional
 
 from servonaut.connectors.errors import ConnectorRefused, shown
-from servonaut.connectors.install import releases
 from servonaut.connectors.launch import LaunchSpec
 from servonaut.connectors.limits import HostLimits
 from servonaut.connectors.transport import ProcessInfo, TransportLimits
@@ -55,6 +54,8 @@ async def in_use(spec: LaunchSpec) -> AsyncIterator[None]:
     if ref is None:
         yield
         return
+    from servonaut.connectors.install import releases
+
     held = releases.hold(ref.root, ref.family, ref.name)
     # In a thread: it may wait for a removal that is under way.
     taking = asyncio.ensure_future(asyncio.to_thread(held.__enter__))

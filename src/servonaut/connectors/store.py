@@ -25,10 +25,9 @@ import uuid
 from dataclasses import asdict, dataclass, fields
 from importlib import resources
 from pathlib import Path
-from typing import Any, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Iterator, List, Optional, Tuple
 
 from servonaut.connectors import rules
-from servonaut.connectors.install import releases
 from servonaut.connectors.manifest import MODULE_NAME_RE, Manifest
 from servonaut.connectors.rules import ORIGIN_FOLDER, ORIGIN_INDEX
 from servonaut.connectors.private_files import (
@@ -41,6 +40,9 @@ from servonaut.connectors.private_files import (
 from servonaut.runtime import data_root_for_home
 from servonaut.utils.atomic_file import write_json_atomic
 from servonaut.utils.file_lock import FileLock
+
+if TYPE_CHECKING:  # loaded only for an install from the list
+    from servonaut.connectors.install import releases
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +103,8 @@ def index_record(root: Path, install: IndexInstall, **named: str) -> Record:
     Raises:
         ValueError: The family or the release is not a name the app makes.
     """
+    from servonaut.connectors.install import releases
+
     venv = releases.release_path(root, named["family"], install.release) / "venv"
     return Record(
         origin=ORIGIN_INDEX,
@@ -115,6 +119,8 @@ def release_of(record: Record) -> Optional[releases.ReleaseRef]:
     """The release *record* runs from; None for a connector from a folder."""
     if record.install is None:
         return None
+    from servonaut.connectors.install import releases
+
     venv = Path(record.python).parents[1]  # <release>/venv/<bin>/python
     root = venv.parents[3]  # <root>/releases/<family>/<release>
     return releases.ReleaseRef(root, record.family, record.install.release)
@@ -135,6 +141,8 @@ def release_problem(record: Record) -> Optional[str]:
     ref = release_of(record)
     if ref is None:
         return None
+    from servonaut.connectors.install import releases
+
     folder = releases.release_path(ref.root, ref.family, ref.name)
     levels = [ref.root, folder.parent.parent, folder.parent, folder]
     for part in Path(record.path).relative_to(folder).parts:
@@ -199,6 +207,8 @@ def _texts(value: object) -> bool:
 
 
 def _is_install(install: IndexInstall, version: str) -> bool:
+    from servonaut.connectors.install import releases
+
     return (
         _texts(install)
         and all(type(n) is int and n >= 0 for n in (install.index_sequence, install.keys_version))
