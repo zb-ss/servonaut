@@ -8,6 +8,7 @@ import time
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
+from servonaut.i18n import tr, trn
 from servonaut.utils.markup import escape_markup as escape
 
 from textual.app import ComposeResult
@@ -15,6 +16,7 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer
 from textual.content import Content
 from textual.screen import ModalScreen
+from textual.style import Style as TextualStyle
 from textual.timer import Timer
 from textual.widgets import Button, Footer, Input, Static
 from textual.worker import Worker
@@ -23,13 +25,9 @@ from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._account_refresh import account_check_due, refresh_account
 from servonaut.screens._browser import browser_window_available, launch_browser, open_browser_url
 from servonaut.services import device_flow
-from servonaut.services.plan_coverage import (
-    OPEN_BILLING_LABEL,
-    REDUNDANT_OFFER_TEXT,
-    PlanCoverage,
-)
-from servonaut.services.plan_labels import FEATURE_LABELS, billing_url
-from servonaut.utils.markup import web_link
+from servonaut.services.plan_coverage import PlanCoverage
+from servonaut.services.plan_labels import billing_url
+from servonaut.utils.markup import inert_text, is_web_url, message_content
 from servonaut.utils.endpoints import API_URL_ENV, EndpointOverrideError, endpoint_override_errors
 from servonaut.utils.platform_utils import CopyOutcome, copy_text
 from servonaut.widgets.busy_indicator import BusyIndicator
@@ -42,7 +40,7 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 logger = logging.getLogger(__name__)
 
 # Shown with a refused SERVONAUT_API_URL, where a normal logout cannot revoke.
-_LOCAL_SIGN_OUT_HINT = (
+_LOCAL_SIGN_OUT_HINT = tr(
     "To sign out without contacting the server, use "
     "'Sign out on this device only'."
 )
@@ -68,11 +66,41 @@ _ADMIN_ONLY_FEATURES = {
     "allow_dangerous_ai_tools",
 }
 
-# Human-readable feature names for the Account screen (shared with every
-# other message that names a feature). Unreleased features are filtered out
-# so the user doesn't see things they can't use yet, even if the backend's
-# plan map still lists them.
-_FEATURE_LABELS = FEATURE_LABELS
+# Human-readable feature names for the Account screen: the names in
+# ``plan_labels`` (a test keeps the two in step), in the app's language.
+# Unreleased features are filtered out so the user doesn't see things they
+# can't use yet, even if the backend's plan map still lists them.
+_FEATURE_LABELS = {
+    "config_sync": tr("Config sync across machines"),
+    "premium_ai": tr("Premium AI providers"),
+    "team_workspaces": tr("Team workspaces"),
+    "memory_sync": tr("Memory Sync (encrypted memory backup)"),
+    "memory_drift": tr("Drift detection across re-probes"),
+    "memory_digest": tr("Periodic email digests of memory changes"),
+    "memory_team_share": tr("Share encrypted memory with team-mates"),
+    "memory_ai_summary": tr("AI-generated memory summaries"),
+    "memory_compliance_export": tr("Signed compliance export tarball"),
+    "secrets_management": tr("Secrets management"),
+    "secrets_team_shared": tr("Team-shared secrets"),
+    "personal_vault": tr("Personal vault for SSH keys and secrets"),
+    "team_vault": tr("Team vault shared with your team"),
+    "ssh_ca": tr("SSH certificates for team servers"),
+    "proactive_monitoring": tr("Proactive monitoring and findings"),
+}
+
+
+def _with_address(message: str, url: str) -> Content:
+    """*message* with its ``${address}`` shown as a clickable web address."""
+    content = message_content(message, address=url)
+    shown = inert_text(url)
+    start = content.plain.find(shown)
+    if start < 0:
+        return content
+    end = start + len(shown)
+    content = content.stylize("$text-accent", start, end)
+    if not is_web_url(url):
+        return content
+    return content.stylize(TextualStyle(link=url), start, end)
 
 
 class PassphraseModal(ModalScreen[Optional[str]]):
@@ -82,26 +110,29 @@ class PassphraseModal(ModalScreen[Optional[str]]):
     Dismisses with the passphrase string, or None on cancel.
     """
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
 
-    def __init__(self, confirm: bool = False, title: str = "Enter sync passphrase") -> None:
+    def __init__(self, confirm: bool = False, title: str = tr("Enter sync passphrase")) -> None:
         super().__init__(classes="dialog-screen")
         self._confirm = confirm
         self._title = title
 
     def compose(self) -> ComposeResult:
         from servonaut.services import config_crypto
-        hint = (
-            f"Minimum {config_crypto.MIN_PASSPHRASE_LEN} characters. "
-            "Warning: if you forget this passphrase, synced data cannot be recovered."
+        hint = trn(
+            "Minimum {count} character. "
+            "Warning: if you forget this passphrase, synced data cannot be recovered.",
+            "Minimum {count} characters. "
+            "Warning: if you forget this passphrase, synced data cannot be recovered.",
+            count=config_crypto.MIN_PASSPHRASE_LEN,
         )
         widgets: list = [
             Static(hint, id="passphrase_hint"),
-            SecretInput(placeholder="passphrase", id="input_passphrase"),
+            SecretInput(placeholder=tr("passphrase"), id="input_passphrase"),
         ]
         if self._confirm:
             widgets.append(
-                SecretInput(placeholder="confirm passphrase", id="input_passphrase_confirm")
+                SecretInput(placeholder=tr("confirm passphrase"), id="input_passphrase_confirm")
             )
         yield DialogNotificationSpace()
         yield DialogFrame(
@@ -109,8 +140,8 @@ class PassphraseModal(ModalScreen[Optional[str]]):
             body=DialogBody(*widgets),
             status=Static("", id="passphrase_error"),
             actions=DialogActions(
-                Button("OK", variant="primary", id="btn_passphrase_ok"),
-                Button("Cancel", id="btn_passphrase_cancel"),
+                Button(tr("OK"), variant="primary", id="btn_passphrase_ok"),
+                Button(tr("Cancel"), id="btn_passphrase_cancel"),
                 id="passphrase_buttons",
             ),
             id="passphrase_container",
@@ -138,15 +169,18 @@ class PassphraseModal(ModalScreen[Optional[str]]):
         error_widget = self.query_one("#passphrase_error", Static)
 
         if len(value) < config_crypto.MIN_PASSPHRASE_LEN:
-            error_widget.update(
-                f"[$text-error]Passphrase must be at least {config_crypto.MIN_PASSPHRASE_LEN} characters.[/$text-error]"
+            too_short = trn(
+                "Passphrase must be at least {count} character.",
+                "Passphrase must be at least {count} characters.",
+                count=config_crypto.MIN_PASSPHRASE_LEN,
             )
+            error_widget.update(f"[$text-error]{too_short}[/$text-error]")
             return
 
         if self._confirm:
             confirm_value = self.query_one("#input_passphrase_confirm", Input).value
             if value != confirm_value:
-                error_widget.update("[$text-error]Passphrases do not match.[/$text-error]")
+                error_widget.update(f"[$text-error]{tr('Passphrases do not match.')}[/$text-error]")
                 return
 
         self.dismiss(value)
@@ -170,15 +204,15 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
     """
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("l", "press_button('btn_login')", "Log in", show=True),
-        Binding("c", "press_button('btn_cancel_login')", "Cancel login", show=True),
-        Binding("b", "press_button('btn_open_browser')", "Open browser", show=True),
-        Binding("y", "press_button('btn_copy_code')", "Copy code", show=True),
-        Binding("o", "press_button('btn_logout')", "Log out", show=True),
-        Binding("x", "press_button('btn_logout_local')", "Sign out here", show=True),
-        Binding("r", "press_button('btn_refresh_account')", "Refresh account", show=True),
-        Binding("s", "press_button('btn_login_sync_config')", "Config snapshots", show=False),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("l", "press_button('btn_login')", tr("Log in"), show=True),
+        Binding("c", "press_button('btn_cancel_login')", tr("Cancel login"), show=True),
+        Binding("b", "press_button('btn_open_browser')", tr("Open browser"), show=True),
+        Binding("y", "press_button('btn_copy_code')", tr("Copy code"), show=True),
+        Binding("o", "press_button('btn_logout')", tr("Log out"), show=True),
+        Binding("x", "press_button('btn_logout_local')", tr("Sign out here"), show=True),
+        Binding("r", "press_button('btn_refresh_account')", tr("Refresh account"), show=True),
+        Binding("s", "press_button('btn_login_sync_config')", tr("Config snapshots"), show=False),
     ]
 
     CHAT_REFLOW = True
@@ -211,22 +245,30 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls('Servonaut account')
+        yield WorkspaceControls(tr('Servonaut account'))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 Container(
                     Horizontal(
-                        Static("[bold]Servonaut account[/bold]", id="login_title"),
-                        Static("Checking sign-in status…", id="account_state_summary"),
+                        Static(f"[bold]{tr('Servonaut account')}[/bold]", id="login_title"),
+                        Static(tr("Checking sign-in status…"), id="account_state_summary"),
                         id="account_heading",
                     ),
-                    Static("Manage browser sign-in, your plan and the features available to this account.", id="account_overview"),
+                    Static(
+                        tr("Manage browser sign-in, your plan and the features available to this account."),
+                        id="account_overview",
+                    ),
 
                     # No httpx / service unavailable
                     Static(
-                        "[$text-warning]Authentication is unavailable.[/$text-warning]\n"
-                        "Install httpx to enable: [dim]pip install 'servonaut[pro]'[/dim]",
+                        "\n".join((
+                            f"[$text-warning]{tr('Authentication is unavailable.')}[/$text-warning]",
+                            tr(
+                                "Install httpx to enable: [dim]{command}[/dim]",
+                                command=escape("pip install 'servonaut[pro]'"),  # not-ui: a command
+                            ),
+                        )),
                         id="no_httpx_notice",
                         classes="login_notice"
                     ),
@@ -234,25 +276,27 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                     # Logged-out state
                     Container(
                         Container(
-                            Static("[bold]Account features[/bold]", classes="account_section_heading"),
+                            Static(f"[bold]{tr('Account features')}[/bold]", classes="account_section_heading"),
                             Static(
-                                "Log in to unlock cloud features:\n\n"
-                                "  [$text-success]✓[/$text-success] Config sync across machines\n"
-                                "  [$text-success]✓[/$text-success] MCP relay — let AI agents "
-                                "dispatch commands to this machine",
+                                f"{tr('Log in to unlock cloud features:')}\n\n"
+                                f"  [$text-success]✓[/$text-success] {tr('Config sync across machines')}\n"
+                                "  [$text-success]✓[/$text-success] "
+                                f"{tr('MCP relay — let AI agents dispatch commands to this machine')}",
                                 id="login_description",
                             ),
                             classes="account_panel",
                         ),
                         Container(
-                            Static("[bold]Browser sign-in[/bold]", classes="account_section_heading"),
+                            Static(f"[bold]{tr('Browser sign-in')}[/bold]", classes="account_section_heading"),
                             Static(
-                                "Opens your browser to sign in or create your account, "
-                                "with a one-time code filled in. Without a browser here, "
-                                "you get an address and the code to use on any device.",
+                                tr(
+                                    "Opens your browser to sign in or create your account, "
+                                    "with a one-time code filled in. Without a browser here, "
+                                    "you get an address and the code to use on any device."
+                                ),
                                 id="browser_sign_in_hint",
                             ),
-                            Button(action_label("Login with servonaut.dev", "l"), variant="primary", id="btn_login"),
+                            Button(action_label(tr("Login with servonaut.dev"), "l"), variant="primary", id="btn_login"),
                             id="browser_sign_in_panel", classes="account_panel",
                         ),
                         id="logged_out_container",
@@ -262,18 +306,18 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                     # Browser sign-in: the browser opens on the code, and the
                     # address stays on screen for another device.
                     Container(
-                        Static("[bold]Continue in your browser[/bold]", classes="account_section_heading"),
+                        Static(f"[bold]{tr('Continue in your browser')}[/bold]", classes="account_section_heading"),
                         Static("", id="device_lead"),
                         Static("", id="device_code"),
                         BusyIndicator(id="account_authorization_busy", show_elapsed=False),
                         Horizontal(
                             Button(
-                                action_label("Open browser again", "b"),
+                                action_label(tr("Open browser again"), "b"),
                                 variant="primary",
                                 id="btn_open_browser",
                             ),
-                            Button(action_label("Copy code", "y"), id="btn_copy_code"),
-                            Button(action_label("Cancel", "c"), id="btn_cancel_login"),
+                            Button(action_label(tr("Copy code"), "y"), id="btn_copy_code"),
+                            Button(action_label(tr("Cancel"), "c"), id="btn_cancel_login"),
                             id="device_actions",
                         ),
                         Static("", id="device_url"),
@@ -284,23 +328,29 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                     # Logged-in state (hidden by default)
                     Container(
                         Container(
-                            Static("[bold]Signed-in account[/bold]", classes="account_section_heading"),
+                            Static(f"[bold]{tr('Signed-in account')}[/bold]", classes="account_section_heading"),
                             Static("", id="account_info"),
                             Static("", id="plan_info"),
                             BusyIndicator(id="account_refresh_busy"),
-                            Static(REDUNDANT_OFFER_TEXT, id="plan_offer"),
+                            Static(
+                                tr(
+                                    "Your team covers everything in Solo. "
+                                    "You can cancel Solo at the end of this billing period."
+                                ),
+                                id="plan_offer",
+                            ),
                             ActionButton(
-                                OPEN_BILLING_LABEL,
+                                tr("Open billing"),
                                 id="btn_open_billing",
-                                tooltip="Opens your billing page in the browser",
+                                tooltip=tr("Opens your billing page in the browser"),
                                 compact=True,
                             ),
                             Horizontal(
                                 ActionButton(
-                                    "Manage config snapshots",
+                                    tr("Manage config snapshots"),
                                     "s",
                                     id="btn_login_sync_config",
-                                    tooltip="Push or pull encrypted config snapshots across devices",
+                                    tooltip=tr("Push or pull encrypted config snapshots across devices"),
                                     compact=True,
                                 ),
                                 id="login_sync_row",
@@ -320,14 +370,14 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                     # toggle visibility based on state but their position is
                     # stable, which keeps the modal's visual rhythm.
                     Horizontal(
-                        Button(action_label("Refresh account", "r"), id="btn_refresh_account"),
-                        Button(action_label("Logout", "o"), variant="error", id="btn_logout"),
+                        Button(action_label(tr("Refresh account"), "r"), id="btn_refresh_account"),
+                        Button(action_label(tr("Logout"), "o"), variant="error", id="btn_logout"),
                         Button(
-                            action_label("Sign out on this device only", "x"),
+                            action_label(tr("Sign out on this device only"), "x"),
                             variant="warning",
                             id="btn_logout_local",
                         ),
-                        Button("Back", id="btn_back"),
+                        Button(tr("Back"), id="btn_back"),
                         id="login_actions",
                     ),
                     id="login_box"
@@ -408,7 +458,10 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         self.call_after_refresh(self.refresh_bindings)
 
     def _show_logged_out_state(self) -> None:
-        self.query_one("#account_state_summary", Static).update("[bold]Signed out[/bold]  [dim]Start browser sign-in to connect your account.[/dim]")
+        self.query_one("#account_state_summary", Static).update(
+            f"[bold]{tr('Signed out')}[/bold]  "
+            f"[dim]{tr('Start browser sign-in to connect your account.')}[/dim]"
+        )
         self.query_one("#logged_out_container").display = True
         # Logged-out: only Back is relevant (Login button lives inside the
         # state container above, Logout is hidden).
@@ -417,48 +470,58 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _show_device_flow_state(self) -> None:
         self.query_one("#account_state_summary", Static).update(
-            "[bold]Signing in[/bold]  [dim]Approve the sign-in in your browser to finish.[/dim]"
+            f"[bold]{tr('Signing in')}[/bold]  "
+            f"[dim]{tr('Approve the sign-in in your browser to finish.')}[/dim]"
         )
         self.query_one("#device_flow_container").display = True
         # Until the server has given a code, there is nothing to show or copy.
         for widget_id in ("device_lead", "device_code", "device_url", "btn_open_browser", "btn_copy_code"):
             self.query_one(f"#{widget_id}").display = False
-        self.query_one("#account_authorization_busy", BusyIndicator).start("Requesting a sign-in code")
+        self.query_one("#account_authorization_busy", BusyIndicator).start(tr("Requesting a sign-in code"))
         # Device flow has its own Cancel button — don't show login_actions
         # so the user doesn't see a parallel Back/Logout pair.
 
     def _show_sign_in_code(self, verification_uri: str, *, opened: Optional[bool]) -> None:
         """The code and where to use it; *opened* is None while the browser starts."""
-        self.query_one("#device_code", Static).update(Content.from_markup(
-            "[bold]Code: $code[/bold]", code=self._user_code,
+        self.query_one("#device_code", Static).update(message_content(
+            tr("[bold]Code: {code}[/bold]", code="${code}"), code=self._user_code,
         ))
-        address = web_link(verification_uri, "$text-accent")
         host = urlsplit(verification_uri).netloc or verification_uri
         filled_in = bool(self._sign_in_url) and self._sign_in_url != verification_uri
         if opened is None:
-            lead = Content.from_markup("Opening $host in your browser…", host=host)
+            lead = message_content(tr("Opening {host} in your browser…", host="${host}"), host=host)
         elif opened and filled_in:
-            lead = Content.from_markup(
-                "Your browser opened $host with this code already filled in. "
-                "Sign in or create your account there, then approve this sign-in.",
+            lead = message_content(
+                tr(
+                    "Your browser opened {host} with this code already filled in. "
+                    "Sign in or create your account there, then approve this sign-in.",
+                    host="${host}",
+                ),
                 host=host,
             )
         elif opened:
-            lead = Content.from_markup(
-                "Your browser opened $host. Sign in or create your account there, "
-                "enter this code, then approve this sign-in.",
+            lead = message_content(
+                tr(
+                    "Your browser opened {host}. Sign in or create your account there, "
+                    "enter this code, then approve this sign-in.",
+                    host="${host}",
+                ),
                 host=host,
             )
         else:
-            lead = (
-                Content.from_markup("[$text-warning]Could not open a browser on this computer.[/] Open ")
-                + address
-                + Content(" on any device and type the code.")
+            lead = _with_address(
+                tr(
+                    "[$text-warning]Could not open a browser on this computer.[/] "
+                    "Open {address} on any device and type the code.",
+                    address="${address}",
+                ),
+                verification_uri,
             )
         self.query_one("#device_lead", Static).update(lead)
-        self.query_one("#device_url", Static).update(
-            Content("On another device? Open ") + address + Content(" there and type the code.")
-        )
+        self.query_one("#device_url", Static).update(_with_address(
+            tr("On another device? Open {address} there and type the code.", address="${address}"),
+            verification_uri,
+        ))
         for widget_id in ("device_lead", "device_code", "btn_copy_code"):
             self.query_one(f"#{widget_id}").display = True
         # Retrying is only worth offering where a browser opened once.
@@ -492,12 +555,15 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
     def _show_time_left(self) -> None:
         left = max(0, int(self._approval_deadline - self._clock()))
         minutes, seconds = divmod(left, 60)
-        self.query_one("#account_authorization_busy", BusyIndicator).start(
-            f"Waiting for approval. The code is valid for {minutes}:{seconds:02d} more."
-        )
+        self.query_one("#account_authorization_busy", BusyIndicator).start(tr(
+            "Waiting for approval. The code is valid for {time} more.",
+            time=f"{minutes}:{seconds:02d}",
+        ))
 
     def _show_no_httpx_state(self) -> None:
-        self.query_one("#account_state_summary", Static).update("[bold]Authentication unavailable[/bold]")
+        self.query_one("#account_state_summary", Static).update(
+            f"[bold]{tr('Authentication unavailable')}[/bold]"
+        )
         self.query_one("#no_httpx_notice").display = True
         self.query_one("#login_actions").display = True
         self.query_one("#btn_back").display = True
@@ -506,7 +572,10 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         auth = getattr(self.app, "auth_service", None)
         if auth is None:
             return
-        self.query_one("#account_state_summary", Static).update("[bold]Signed in[/bold]  [dim]Your account and current plan are shown below.[/dim]")
+        self.query_one("#account_state_summary", Static).update(
+            f"[bold]{tr('Signed in')}[/bold]  "
+            f"[dim]{tr('Your account and current plan are shown below.')}[/dim]"
+        )
 
         email = ""
         # Try token-level email first, then entitlements
@@ -518,8 +587,6 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
 
         # If email is still missing, _validate_session (from on_mount) will
         # refresh the token and update the display
-        if not email:
-            email = "verifying..."
 
         plan = auth.plan
         features = auth.get_plan_features() if hasattr(auth, "get_plan_features") else {}
@@ -534,14 +601,17 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
             else:
                 feature_lines.append(f"  [dim]✗ {label}[/dim]")
         if not feature_lines:
-            feature_lines = ["  [dim]No features listed[/dim]"]
+            feature_lines = [f"  [dim]{tr('No features listed')}[/dim]"]
 
         if getattr(self.app, "demo_mode", False) and getattr(self.app, "redaction_service", None):
             email = self.app.redaction_service.scrub_stream(email)
-        self.query_one("#account_info", Static).update(f"[bold]Logged in as:[/bold] {escape(str(email))}")
+        self.query_one("#account_info", Static).update(
+            tr("[bold]Logged in as:[/bold] {email}", email=escape(str(email)))
+            if email else tr("[bold]Logged in as:[/bold] verifying...")
+        )
         self._show_plan(auth, plan)
         self.query_one("#entitlements_info", Static).update(
-            "[bold]Features:[/bold]\n" + "\n".join(feature_lines)
+            "\n".join((tr("[bold]Features:[/bold]"), *feature_lines))
         )
 
         self.query_one("#logged_in_container").display = True
@@ -572,7 +642,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         busy = self.query_one("#account_refresh_busy", BusyIndicator)
         button = self.query_one("#btn_refresh_account", Button)
-        busy.start("Checking your plan and teams")
+        busy.start(tr("Checking your plan and teams"))
         button.disabled = True
         try:
             await refresh_account(self.app, manual=manual)
@@ -592,7 +662,9 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         if getattr(self.app, "demo_mode", False) and redactor is not None:
             redact = redactor.redact_name
         line = coverage.plan_line(plan, redact=redact)
-        self.query_one("#plan_info", Static).update(f"[bold]Plan:[/bold] {escape(line)}")
+        self.query_one("#plan_info", Static).update(
+            tr("[bold]Plan:[/bold] {plan}", plan=escape(line))
+        )
         offer = coverage.own_subscription_redundant
         self.query_one("#plan_offer", Static).display = offer
         self.query_one("#btn_open_billing").display = offer
@@ -618,7 +690,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             valid = await auth.validate_token()
             if not valid:
-                self.notify("Session was revoked. Please log in again.", severity="warning")
+                self.notify(tr("Session was revoked. Please log in again."), severity="warning")
                 self._hide_all_sections()
                 self._show_logged_out_state()
                 return
@@ -628,7 +700,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                 if getattr(self.app, "demo_mode", False) and getattr(self.app, "redaction_service", None):
                     email = self.app.redaction_service.scrub_stream(email)
                 self.query_one("#account_info", Static).update(
-                    f"[bold]Logged in as:[/bold] {escape(str(email))}"
+                    tr("[bold]Logged in as:[/bold] {email}", email=escape(str(email)))
                 )
         except Exception:
             return
@@ -651,7 +723,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
             self._cancel_login()
         elif button_id == "btn_open_browser":
             open_browser_url(
-                self.notify, self._sign_in_url, opened_text="Opened the sign-in page in your browser.",
+                self.notify, self._sign_in_url, opened_text=tr("Opened the sign-in page in your browser."),
             )
         elif button_id == "btn_copy_code":
             self._copy_code()
@@ -672,7 +744,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
     def _start_login(self) -> None:
         auth = getattr(self.app, "auth_service", None)
         if auth is None:
-            self.notify("Authentication service not available.", severity="error")
+            self.notify(tr("Authentication service not available."), severity="error")
             return
         self._hide_all_sections()
         self._show_device_flow_state()
@@ -692,12 +764,12 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
     def _copy_code(self) -> None:
         outcome = copy_text(self.app, self._user_code)
         if outcome is CopyOutcome.COPIED:
-            self.notify("Code copied.", markup=False)
+            self.notify(tr("Code copied."), markup=False)
         elif outcome is CopyOutcome.SENT_TO_TERMINAL:
-            self.notify("Code sent to your terminal's clipboard.", markup=False)
+            self.notify(tr("Code sent to your terminal's clipboard."), markup=False)
         else:
             self.notify(
-                f"Could not copy the code. Type it from the screen: {self._user_code}",
+                tr("Could not copy the code. Type it from the screen: {code}", code=self._user_code),
                 severity="warning",
                 markup=False,
             )
@@ -718,7 +790,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as exc:
             logger.error("Device flow initiation failed: %s", exc)
             msg = str(exc)[:200]
-            self.notify(f"Login failed: {msg}", severity="error", markup=False)
+            self.notify(tr("Login failed: {error}", error=msg), severity="error", markup=False)
             self._hide_all_sections()
             self._show_logged_out_state()
             return
@@ -728,7 +800,8 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         self._user_code = str(flow.get("user_code") or "")
         if not device_code or not self._user_code or not verification_uri:
             self.notify(
-                "Login failed: the server did not send a sign-in code.", severity="error", markup=False,
+                tr("Login failed: the server did not send a sign-in code."),
+                severity="error", markup=False,
             )
             self._polling = False
             self._hide_all_sections()
@@ -772,7 +845,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
             if init:
                 init()
             self._show_logged_in_state()
-            self.notify("Logged in successfully!", severity="information")
+            self.notify(tr("Logged in successfully!"), severity="information")
             # Kick off the in-process relay listener. The app is responsible
             # for deciding applicability (plan, entitlements, external listener)
             # and surfaces its own toast on the outcome.
@@ -783,8 +856,10 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         else:
             self._show_logged_out_state()
             self.notify(
-                "Sign-in was not completed: it was denied, or the code expired. "
-                "Log in again for a new code.",
+                tr(
+                    "Sign-in was not completed: it was denied, or the code expired. "
+                    "Log in again for a new code."
+                ),
                 severity="warning",
             )
 
@@ -799,16 +874,16 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                 on_logout()
             self._hide_all_sections()
             self._show_logged_out_state()
-            self.notify("Logged out.", severity="information")
+            self.notify(tr("Logged out."), severity="information")
         except EndpointOverrideError as exc:
             self.notify(
-                f"Logout error: {exc} {_LOCAL_SIGN_OUT_HINT}",
+                f"{tr('Logout error: {error}', error=exc)} {_LOCAL_SIGN_OUT_HINT}",
                 severity="error",
                 markup=False,
             )
         except Exception as exc:
             logger.error("Logout error: %s", exc)
-            self.notify(f"Logout error: {exc}", severity="error", markup=False)
+            self.notify(tr("Logout error: {error}", error=exc), severity="error", markup=False)
 
     def _confirm_logout(self) -> None:
         """Ask before ending the session on the server; Cancel is focused."""
@@ -820,8 +895,8 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
 
         self.app.push_screen(
             ConfirmModal(
-                title="Log out",
-                message="End your Servonaut session? You will need to sign in again.",
+                title=tr("Log out"),
+                message=tr("End your Servonaut session? You will need to sign in again."),
                 danger=True,
             ),
             done,
@@ -833,17 +908,17 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
 
         self.app.push_screen(
             ConfirmActionScreen(
-                title="Sign out on this device only",
-                description=(
+                title=tr("Sign out on this device only"),
+                description=tr(
                     "Forget your Servonaut session here without contacting "
                     "the server, for when Logout cannot reach it."
                 ),
                 consequences=[
-                    "Delete the saved session and cached plan details on this device",
-                    "Leave the session valid on the server until it expires",
+                    tr("Delete the saved session and cached plan details on this device"),
+                    tr("Leave the session valid on the server until it expires"),
                 ],
-                confirm_text="sign out",
-                action_label="Sign out here",
+                confirm_text="sign out",  # not-ui: typed to confirm
+                action_label=tr("Sign out here"),
                 severity="warning",
             ),
             self._on_local_sign_out_confirmed,
@@ -862,8 +937,10 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         self._hide_all_sections()
         self._show_logged_out_state()
         self.notify(
-            "Signed out on this device. The session was not revoked and stays "
-            "valid on the server until it expires.",
+            tr(
+                "Signed out on this device. The session was not revoked and stays "
+                "valid on the server until it expires."
+            ),
             severity="warning",
             timeout=12,
             markup=False,

@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 from typing import List, Optional
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -48,11 +49,11 @@ class DbScanRootsScreen(WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 88
 
     BINDINGS = [
-        Binding("escape", "cancel", "Back", show=True),
-        Binding("a", "add_typed", "Add typed path", show=True),
-        Binding("b", "add_browsed", "Add selected dir", show=True),
-        Binding("d", "remove_selected", "Remove", show=True),
-        Binding("ctrl+s", "save", "Save", show=True),
+        Binding("escape", "cancel", tr("Back"), show=True),
+        Binding("a", "add_typed", tr("Add typed path"), show=True),
+        Binding("b", "add_browsed", tr("Add selected dir"), show=True),
+        Binding("d", "remove_selected", tr("Remove"), show=True),
+        Binding("ctrl+s", "save", tr("Save"), show=True),
     ]
 
     def __init__(self, instance: dict, roots: Optional[List[str]] = None) -> None:
@@ -64,16 +65,19 @@ class DbScanRootsScreen(WorkspaceScreen):
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         name = escape(str(display_name(self._instance) or self._instance.get("id") or "?"))
-        yield WorkspaceControls("DB scan roots")
+        yield WorkspaceControls(tr("DB scan roots"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield Container(
                 Container(
-                    Static("Database scan roots", id="db_roots_title"),
+                    Static(tr("Database scan roots"), id="db_roots_title"),
                     Static(
-                        f"Choose extra directories on [b]{name}[/b]. "
-                        "Leave the list empty to use the built-in web roots. "
-                        "Changes apply when you save.",
+                        tr(
+                            "Choose extra directories on [b]{server}[/b]. "
+                            "Leave the list empty to use the built-in web roots. "
+                            "Changes apply when you save.",
+                            server=name,
+                        ),
                         id="db_roots_subtitle",
                     ),
                     classes="db-view-heading",
@@ -81,25 +85,25 @@ class DbScanRootsScreen(WorkspaceScreen):
                 VerticalScroll(
                     Horizontal(
                         Vertical(
-                            Static("Directories to scan", classes="db-section-title"),
+                            Static(tr("Directories to scan"), classes="db-section-title"),
                             Static("", id="db_roots_current"),
                             Horizontal(
                                 Input(
-                                    placeholder="/absolute/path/to/app",
+                                    placeholder="/absolute/path/to/app",  # not-ui: example path
                                     id="db_roots_input",
                                 ),
-                                Button("Add", id="db_roots_add_typed", variant="primary"),
+                                Button(tr("Add"), id="db_roots_add_typed", variant="primary"),
                                 id="db_roots_add_row",
                             ),
                             OptionList(id="db_roots_list"),
-                            Button("Remove selected", id="db_roots_remove", variant="warning"),
+                            Button(tr("Remove selected"), id="db_roots_remove", variant="warning"),
                             id="db_roots_editor",
                         ),
                         Vertical(
-                            Static("Browse this server", classes="db-section-title"),
-                            Static("Select a directory to add it to the scan.", classes="db-action-hint"),
+                            Static(tr("Browse this server"), classes="db-section-title"),
+                            Static(tr("Select a directory to add it to the scan."), classes="db-action-hint"),
                             self._build_tree(),
-                            Button("Add selected directory", id="db_roots_add_browsed"),
+                            Button(tr("Add selected directory"), id="db_roots_add_browsed"),
                             id="db_roots_browser",
                         ),
                         id="db_roots_workspace",
@@ -107,8 +111,8 @@ class DbScanRootsScreen(WorkspaceScreen):
                     id="db_roots_body",
                 ),
                 Horizontal(
-                    Button("Save", id="db_roots_save", variant="success"),
-                    Button("Cancel", id="db_roots_cancel"),
+                    Button(tr("Save"), id="db_roots_save", variant="success"),
+                    Button(tr("Cancel"), id="db_roots_cancel"),
                     id="db_roots_buttons",
                     classes="db-action-row",
                 ),
@@ -148,9 +152,9 @@ class DbScanRootsScreen(WorkspaceScreen):
     def _render_roots(self) -> None:
         current = self.query_one("#db_roots_current", Static)
         if self._roots:
-            current.update(f"[dim]{len(self._roots)} custom root(s):[/dim]")
+            current.update(f"[dim]{tr('{total} custom root(s):', total=len(self._roots))}[/dim]")
         else:
-            current.update("[dim]No custom roots — using the built-in defaults.[/dim]")
+            current.update(tr("[dim]No custom roots — using the built-in defaults.[/dim]"))
         option_list = self.query_one("#db_roots_list", OptionList)
         option_list.clear_options()
         for r in self._roots:
@@ -169,11 +173,11 @@ class DbScanRootsScreen(WorkspaceScreen):
             return
         if not path.startswith("/") and not path.startswith("~"):
             self._set_status(
-                "[$text-warning]Enter an absolute path (starting with / or ~).[/$text-warning]"
+                tr("[$text-warning]Enter an absolute path (starting with / or ~).[/$text-warning]")
             )
             return
         if path in self._roots:
-            self._set_status("[$text-warning]That path is already in the list.[/$text-warning]")
+            self._set_status(tr("[$text-warning]That path is already in the list.[/$text-warning]"))
             return
         self._roots.append(path)
         self._render_roots()
@@ -189,8 +193,10 @@ class DbScanRootsScreen(WorkspaceScreen):
         data = getattr(node, "data", None) if node is not None else None
         if not data or data.get("type") != "directory" or not data.get("path"):
             self._set_status(
-                "[$text-warning]Select a directory in the tree first (files can't be "
-                "roots).[/$text-warning]"
+                tr(
+                    "[$text-warning]Select a directory in the tree first (files can't be "
+                    "roots).[/$text-warning]"
+                )
             )
             return
         self._add_root(str(data["path"]))
@@ -199,7 +205,7 @@ class DbScanRootsScreen(WorkspaceScreen):
         option_list = self.query_one("#db_roots_list", OptionList)
         idx = option_list.highlighted
         if idx is None or idx < 0 or idx >= len(self._roots):
-            self._set_status("[$text-warning]Highlight a root in the list to remove it.[/$text-warning]")
+            self._set_status(tr("[$text-warning]Highlight a root in the list to remove it.[/$text-warning]"))
             return
         del self._roots[idx]
         self._render_roots()
@@ -210,7 +216,7 @@ class DbScanRootsScreen(WorkspaceScreen):
             self._instance.get("id") or self._instance.get("name") or ""
         )
         if not instance_id:
-            self._set_status("[$text-error]Cannot save — instance has no id.[/$text-error]")
+            self._set_status(tr("[$text-error]Cannot save — instance has no id.[/$text-error]"))
             return
         if self._roots:
             config.db_scan_roots[instance_id] = list(self._roots)
@@ -221,7 +227,7 @@ class DbScanRootsScreen(WorkspaceScreen):
             self.app.config_manager.save(config)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Failed to save db_scan_roots: %s", exc)
-            self._set_status(f"[$text-error]Save failed: {escape(str(exc))}[/$text-error]")
+            self._set_status(tr("[$text-error]Save failed: {error}[/$text-error]", error=escape(str(exc))))
             return
         self.dismiss(list(self._roots))
 

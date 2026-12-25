@@ -106,7 +106,8 @@ def build_help_text() -> str:
         "<<files-keys>>": key_table(binding_rows(FilesScreen.BINDINGS)),
         "<<console-keys>>": key_table(binding_rows(ConsoleScreen.BINDINGS)),
         "<<global-keys>>": key_table(
-            binding_rows(ServonautApp.BINDINGS)
+            # The palette gets a longer description of its own, below.
+            binding_rows(b for b in ServonautApp.BINDINGS if b.action != "command_palette")
             + [
                 (f"`{key_label('ctrl+p')}`", tr("Command palette: every screen and command by name")),
                 (f"`{key_label('escape')}`", tr("Go back / navigate to instances")),

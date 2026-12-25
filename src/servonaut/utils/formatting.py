@@ -272,7 +272,7 @@ def format_time_ago(iso_str: str, now: Optional[datetime] = None) -> str:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     seconds = ((now or datetime.now(timezone.utc)) - moment).total_seconds()
-    return "just now" if seconds < 1 else f"{_format_age(seconds)} ago"
+    return tr("just now") if seconds < 1 else _ago(seconds)
 
 
 def format_utc_timestamp(iso_str: str) -> str:
@@ -290,18 +290,15 @@ def format_utc_timestamp(iso_str: str) -> str:
     return f"{moment:%Y-%m-%d %H:%M:%S} UTC"
 
 
-def _format_age(seconds: float) -> str:
-    """Compact human-readable age — '5m', '2h', '3d'. Floors to the unit."""
+def _ago(seconds: float) -> str:
+    """Compact human-readable age — '5m ago', '2h ago', '3d ago'. Floors to the unit."""
     if seconds < 60:
-        return f"{int(seconds)}s"
-    minutes = seconds / 60
-    if minutes < 60:
-        return f"{int(minutes)}m"
-    hours = minutes / 60
-    if hours < 24:
-        return f"{int(hours)}h"
-    days = hours / 24
-    return f"{int(days)}d"
+        return tr("{seconds}s ago", seconds=int(seconds))
+    if seconds < 3600:
+        return tr("{minutes}m ago", minutes=int(seconds / 60))
+    if seconds < 86400:
+        return tr("{hours}h ago", hours=int(seconds / 3600))
+    return tr("{days}d ago", days=int(seconds / 86400))
 
 
 def format_ssh_verify_state(
@@ -339,13 +336,14 @@ def format_ssh_verify_state(
         return "[dim]—[/dim]"
     s = status.strip().lower()
     if s == "verified":
+        verified = tr("[green]✓ verified[/green]")
         if not verified_at or not isinstance(verified_at, str):
             # Server contract says this shouldn't happen, but degrade
             # gracefully if it does — show verified without an age.
-            return "[green]✓ verified[/green]"
+            return verified
         parsed = _parse_iso(verified_at)
         if parsed is None:
-            return "[green]✓ verified[/green]"
+            return verified
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
         now = now_utc or datetime.now(timezone.utc)
@@ -353,12 +351,12 @@ def format_ssh_verify_state(
             now = now.replace(tzinfo=timezone.utc)
         age_seconds = max(0.0, (now - parsed).total_seconds())
         if compact:
-            return f"[green]✓ {_format_age(age_seconds)} ago[/green]"
-        return f"[green]✓ verified[/green] ({_format_age(age_seconds)} ago)"
+            return f"[green]✓ {_ago(age_seconds)}[/green]"
+        return f"{verified} ({_ago(age_seconds)})"
     if s == "not_found":
-        return "[red]✗ not found[/red]"
+        return tr("[red]✗ not found[/red]")
     if s == "auth_failed":
-        return "[red]✗ auth failed[/red]"
+        return tr("[red]✗ auth failed[/red]")
     # Defensive: unknown status enum value — degrade to "no data" rather
     # than render literal text the user can't interpret.
     return "[dim]—[/dim]"

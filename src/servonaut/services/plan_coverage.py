@@ -17,7 +17,6 @@ REDUNDANT_OFFER_TEXT = (
     "Your team covers everything in Solo. "
     "You can cancel Solo at the end of this billing period."
 )
-OPEN_BILLING_LABEL = "Open billing"
 
 _PLANS = frozenset({"free", "solo", "teams"})
 _PLAN_SOURCES = frozenset({"override", "subscription", "free"})

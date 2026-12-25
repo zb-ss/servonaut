@@ -18,6 +18,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Static
 from textual.widgets.data_table import CellDoesNotExist
 
+from servonaut.i18n import tr, trc
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._demo_resolve import connection_instance, refuse_unresolved
@@ -38,6 +39,12 @@ _SEVERITY_STYLE: Dict[str, str] = {
     "high": "bold $text-error",
     "medium": "$text-warning",
     "low": "dim",
+}
+# Severities as the table words them; any other value is shown as sent.
+_SEVERITY_WORDS: Dict[str, str] = {
+    "high": trc("finding severity", "high"),
+    "medium": trc("finding severity", "medium"),
+    "low": trc("finding severity", "low"),
 }
 
 
@@ -198,20 +205,20 @@ def resolve_drift_target(app: Any, instance_id: str) -> tuple[Optional[dict], Op
 def _drift_unresolved_message(target_kind: str, reason: str) -> str:
     """Return a clear, safe explanation when a drift target cannot open directly."""
     if reason == "ambiguous":
-        return (
+        return tr(
             "Multiple local servers match this drift event's ID or name; "
             "open it from Fleet Inventory or Fleet Memory."
         )
     if reason == "custom_id":
         if target_kind == "server":
-            return (
+            return tr(
                 "Synced custom server IDs are name-based and cannot be matched safely "
                 "across devices; open the custom server directly from Fleet Inventory."
             )
-        return "No local memory entry found for this custom server ID on this device."
+        return tr("No local memory entry found for this custom server ID on this device.")
     if target_kind == "server":
-        return "Server is not in local inventory on this device."
-    return "No local memory or inventory entry found for this server on this device."
+        return tr("Server is not in local inventory on this device.")
+    return tr("No local memory or inventory entry found for this server on this device.")
 
 
 class DriftDiffScreen(ModalScreen[None]):
@@ -255,9 +262,9 @@ class DriftDiffScreen(ModalScreen[None]):
     """
 
     BINDINGS = [
-        Binding("escape", "close", "Close", show=True),
-        Binding("o", "open_server", "Open server", show=True),
-        Binding("m", "open_memory", "Open memory", show=True),
+        Binding("escape", "close", tr("Close"), show=True),
+        Binding("o", "open_server", tr("Open server"), show=True),
+        Binding("m", "open_memory", tr("Open memory"), show=True),
     ]
 
     def __init__(self, drift_event: Any, retrieval_service: Any = None) -> None:
@@ -289,21 +296,24 @@ class DriftDiffScreen(ModalScreen[None]):
         old_hash = str(getattr(self._event, "old_hash", "") or "")[:12]
         new_hash = str(getattr(self._event, "new_hash", "") or "")[:12]
         header = Content.assemble(
-            literal(f"Drift diff: {instance_id} / {module}", "bold $text-accent"),
+            literal(
+                tr("Drift diff: {server} / {module}", server=instance_id, module=module),
+                "bold $text-accent",
+            ),
             "\n",
-            literal(f"old: {old_hash} → new: {new_hash}", "dim"),
+            literal(tr("old: {old} → new: {new}", old=old_hash, new=new_hash), "dim"),
         )
         action_buttons: list[Button] = []
         if inventory_inst is not None:
-            action_buttons.append(Button("Open server", variant="default", id="drift-diff-open-server"))
+            action_buttons.append(Button(tr("Open server"), variant="default", id="drift-diff-open-server"))
         if memory_inst is not None:
-            action_buttons.append(Button("Open memory", variant="default", id="drift-diff-open-memory"))
-        action_buttons.append(Button("Close", variant="default", id="drift-diff-close"))
+            action_buttons.append(Button(tr("Open memory"), variant="default", id="drift-diff-open-memory"))
+        action_buttons.append(Button(tr("Close"), variant="default", id="drift-diff-close"))
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(header, id="drift-diff-title"),
             body=VerticalScroll(
-                Static("[dim]Loading snapshot diff…[/dim]", id="drift-diff-content"),
+                Static(tr("[dim]Loading snapshot diff…[/dim]"), id="drift-diff-content"),
                 id="drift-diff-body",
             ),
             actions=DialogActions(
@@ -320,7 +330,7 @@ class DriftDiffScreen(ModalScreen[None]):
     async def _fetch_and_render(self) -> None:
         content = self.query_one("#drift-diff-content", Static)
         if self._retrieval_service is None:
-            content.update("[$text-error]Retrieval service unavailable — cannot fetch snapshots.[/$text-error]")
+            content.update(tr("[$text-error]Retrieval service unavailable — cannot fetch snapshots.[/$text-error]"))
             return
         try:
             instance_id = getattr(self._event, "instance_id", "")
@@ -328,7 +338,10 @@ class DriftDiffScreen(ModalScreen[None]):
             old_id = getattr(self._event, "old_envelope_id", None)
             new_id = getattr(self._event, "new_envelope_id", None)
             if not new_id:
-                content.update("[$text-error]Drift event missing new_envelope_id.[/$text-error]")
+                content.update(tr(
+                    "[$text-error]Drift event missing {field}.[/$text-error]",
+                    field="new_envelope_id",  # not-ui: field name
+                ))
                 return
             old_env = None
             if old_id:
@@ -349,7 +362,7 @@ class DriftDiffScreen(ModalScreen[None]):
             content.update(self._build_diff_text(old_env, new_env, scrubber))
         except Exception as exc:
             logger.exception("Drift diff fetch failed: %s", exc)
-            content.update(literal(f"Diff fetch failed: {exc}", "$text-error"))
+            content.update(literal(tr("Diff fetch failed: {error}", error=exc), "$text-error"))
 
     def _build_diff_text(
         self, old_env: Any, new_env: Any, scrubber: Optional[Callable[[str], str]] = None,
@@ -362,7 +375,7 @@ class DriftDiffScreen(ModalScreen[None]):
         new_lines = json.dumps(new_payload, indent=2, sort_keys=True).splitlines()
         diff = list(difflib.unified_diff(old_lines, new_lines, lineterm=""))
         if not diff:
-            return Content.styled("(no textual differences)", "dim")
+            return Content.styled(tr("(no textual differences)"), "dim")
         parts: List[Content] = []
         for line in diff:
             if scrubber is not None:
@@ -436,7 +449,7 @@ def compose_drift_container(*, include_busy: bool = True, extra_classes: str = "
         [
             Container(
                 Static(
-                    "[bold]Memory drift events[/bold]",
+                    tr("[bold]Memory drift events[/bold]"),
                     id="drift-title",
                     classes="screen-title",
                 ),
@@ -444,21 +457,24 @@ def compose_drift_container(*, include_busy: bool = True, extra_classes: str = "
                 id="drift-context",
             ),
             Container(
-                Static("Event actions", classes="memory-secondary-heading"),
+                Static(tr("Event actions"), classes="memory-secondary-heading"),
                 ActionRow(
-                    ActionButton("Refresh", "r", id="btn-drift-refresh"),
-                    ActionButton("View diff", "enter", id="btn-drift-diff"),
-                    ActionButton("Acknowledge", "a", short="Ack", id="btn-drift-ack"),
-                    ActionButton("Unacknowledged only", "u", short="Unack only", id="btn-drift-unack"),
-                    ActionButton("Open server", "o", short="Server", id="btn-drift-open-server"),
-                    ActionButton("Open memory", "m", short="Memory", id="btn-drift-open-memory"),
-                    ActionButton("Open Memory Sync", "y", short="Memory Sync", id="btn-drift-open-sync"),
+                    ActionButton(tr("Refresh"), "r", id="btn-drift-refresh"),
+                    ActionButton(tr("View diff"), "enter", id="btn-drift-diff"),
+                    ActionButton(tr("Acknowledge"), "a", short=tr("Ack"), id="btn-drift-ack"),
+                    ActionButton(tr("Unacknowledged only"), "u", short=trc("short button label", "Unack only"), id="btn-drift-unack"),
+                    ActionButton(tr("Open server"), "o", short=trc("short button label", "Server"), id="btn-drift-open-server"),
+                    ActionButton(tr("Open memory"), "m", short=trc("short button label", "Memory"), id="btn-drift-open-memory"),
+                    ActionButton(tr("Open Memory Sync"), "y", short=tr("Memory Sync"), id="btn-drift-open-sync"),
                     id="drift-actions",
                 ),
                 id="drift-tools",
             ),
             Container(
-                Static("Configuration changes · Enter opens the diff", classes="memory-secondary-heading"),
+                Static(
+                    tr("Configuration changes · Enter opens the diff"),
+                    classes="memory-secondary-heading",
+                ),
                 Static("", id="drift-empty-state", classes="hidden"),
                 RedrawnTable(id="drift-table", zebra_stripes=True),
                 id="drift-records",
@@ -533,19 +549,19 @@ class _MemoryDriftContentMixin:
                     self._loaded_once = False
                     self._render_table()
                 else:
-                    self.app.notify("Drift service not available.", severity="warning")
+                    self.app.notify(tr("Drift service not available."), severity="warning")
                 return
             if sync_unconfigured:
                 self._events = []
                 self._loaded_once = False
                 self._render_table()
                 return
-            with self._read_loading.running('Loading drift events…'):
+            with self._read_loading.running(tr('Loading drift events…')):
                 try:
                     events = await drift_service.list_drift()
                 except Exception as exc:
                     logger.error("Failed to load drift events: %s", exc)
-                    self.app.notify(f"Drift load failed: {exc}", severity="error", markup=False)
+                    self.app.notify(tr("Drift load failed: {error}", error=exc), severity="error", markup=False)
                     return
                 self.invalidate_target_cache()
                 self._events = events
@@ -560,9 +576,9 @@ class _MemoryDriftContentMixin:
         table.clear()
         label = self.query_one("#drift-filter-label", Static)
         label.update(
-            "[dim]Showing: unacknowledged only[/dim]"
+            tr("[dim]Showing: unacknowledged only[/dim]")
             if self._show_unack_only
-            else "[dim]Showing: all events[/dim]"
+            else tr("[dim]Showing: all events[/dim]")
         )
         # Row keys index ``self._events`` (the unfiltered list) so a row still
         # maps to its own event while the unack-only filter hides others.
@@ -579,10 +595,17 @@ class _MemoryDriftContentMixin:
             instance_id = themed_text(self.app, raw_instance_id)
             module = themed_text(self.app, str(getattr(evt, "module", "?")))
             severity = str(getattr(evt, "severity", "low"))
-            status = "acknowledged" if getattr(evt, "acknowledged_at", None) else "open"
+            status = (
+                trc("drift event state", "acknowledged")
+                if getattr(evt, "acknowledged_at", None)
+                else trc("drift event state", "open")
+            )
             status = themed_text(self.app, status)
             detected_at = str(getattr(evt, "detected_at", ""))[:19].replace("T", " ")
-            severity_cell = themed_text(self.app, severity, _SEVERITY_STYLE.get(severity, ""))
+            severity_cell = themed_text(
+                self.app, _SEVERITY_WORDS.get(severity, severity),
+                _SEVERITY_STYLE.get(severity, ""),
+            )
             table.add_row(
                 detected_at,
                 instance_id,
@@ -599,14 +622,16 @@ class _MemoryDriftContentMixin:
         )
         if sync_unconfigured and not self._events:
             empty.update(
-                "Memory Sync is not set up on this device yet. "
-                "Click Open Memory Sync above to configure it and inspect drift events."
+                tr(
+                    "Memory Sync is not set up on this device yet. "
+                    "Click Open Memory Sync above to configure it and inspect drift events."
+                )
             )
         else:
             empty.update(
-                "No unacknowledged drift events."
+                tr("No unacknowledged drift events.")
                 if self._show_unack_only
-                else "No drift events captured yet. Refresh to check for changes."
+                else tr("No drift events captured yet. Refresh to check for changes.")
             )
         empty.set_class(table.row_count > 0, "hidden")
         self._sync_target_buttons()
@@ -636,11 +661,11 @@ class _MemoryDriftContentMixin:
     def action_ack_selected(self) -> None:
         table = self.query_one("#drift-table", DataTable)
         if table.row_count == 0:
-            self.app.notify("No events to acknowledge.", severity="warning")
+            self.app.notify(tr("No events to acknowledge."), severity="warning")
             return
         evt = self._event_at_cursor()
         if evt is None:
-            self.app.notify("Select an event row first.", severity="warning")
+            self.app.notify(tr("Select an event row first."), severity="warning")
             return
         self.run_worker(
             self._do_ack(evt),
@@ -655,11 +680,11 @@ class _MemoryDriftContentMixin:
         try:
             drift_id = getattr(evt, "id", None)
             await drift_service.acknowledge_drift(drift_id)
-            self.app.notify("Drift event acknowledged.")
+            self.app.notify(tr("Drift event acknowledged."))
             await self._do_load()
         except Exception as exc:
             logger.error("Acknowledge failed: %s", exc)
-            self.app.notify(f"Acknowledge failed: {exc}", severity="error", markup=False)
+            self.app.notify(tr("Acknowledge failed: {error}", error=exc), severity="error", markup=False)
 
     def action_toggle_unack(self) -> None:
         self._show_unack_only = not self._show_unack_only
@@ -744,7 +769,7 @@ class _MemoryDriftContentMixin:
     def action_open_server(self) -> None:
         evt = self._event_at_cursor()
         if evt is None:
-            self.app.notify("Select an event row first.", severity="warning")
+            self.app.notify(tr("Select an event row first."), severity="warning")
             return
         instance_id = str(getattr(evt, "instance_id", "") or "")
         inventory_inst, _, reason = resolve_drift_target_detail(self.app, instance_id)
@@ -764,7 +789,7 @@ class _MemoryDriftContentMixin:
     def action_open_memory(self) -> None:
         evt = self._event_at_cursor()
         if evt is None:
-            self.app.notify("Select an event row first.", severity="warning")
+            self.app.notify(tr("Select an event row first."), severity="warning")
             return
         instance_id = str(getattr(evt, "instance_id", "") or "")
         _, memory_inst, reason = resolve_drift_target_detail(self.app, instance_id)
@@ -830,15 +855,15 @@ class MemoryDriftScreen(ButtonKeysMixin, _MemoryDriftContentMixin, WorkspaceScre
     CONTENT_NARROW_WIDTH = 96
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
-        Binding("a", "ack_selected", "Ack", show=True),
-        Binding("u", "toggle_unack", "Unacknowledged only", show=True),
-        Binding("enter", "view_diff", "Diff", show=True),
-        Binding("o", "open_server", "Open server", show=True),
-        Binding("m", "open_memory", "Open memory", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
+        Binding("a", "ack_selected", tr("Ack"), show=True),
+        Binding("u", "toggle_unack", tr("Unacknowledged only"), show=True),
+        Binding("enter", "view_diff", tr("Diff"), show=True),
+        Binding("o", "open_server", tr("Open server"), show=True),
+        Binding("m", "open_memory", tr("Open memory"), show=True),
         # Shown only while Memory Sync is not set up (the button is hidden after).
-        Binding("y", "press_button('btn-drift-open-sync')", "Memory Sync", show=True),
+        Binding("y", "press_button('btn-drift-open-sync')", tr("Memory Sync"), show=True),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -868,7 +893,7 @@ class MemoryDriftScreen(ButtonKeysMixin, _MemoryDriftContentMixin, WorkspaceScre
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Memory drift")
+        yield WorkspaceControls(tr("Memory drift"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield from compose_drift_container(include_busy=True, extra_classes="workspace-content")
@@ -905,11 +930,11 @@ class MemoryDriftScreen(ButtonKeysMixin, _MemoryDriftContentMixin, WorkspaceScre
             return
         table = self.query_one("#drift-table", DataTable)
         table.cursor_type = "row"
-        table.add_column("When", key="when")
-        table.add_column("Instance", key="instance")
-        table.add_column("Module", key="module")
-        table.add_column("Severity", key="severity")
-        table.add_column("Status", key="status")
+        table.add_column(tr("When"), key="when")
+        table.add_column(tr("Instance"), key="instance")
+        table.add_column(tr("Module"), key="module")
+        table.add_column(tr("Severity"), key="severity")
+        table.add_column(tr("Status"), key="status")
         self._load_drift_events()
 
     def on_screen_resume(self) -> None:

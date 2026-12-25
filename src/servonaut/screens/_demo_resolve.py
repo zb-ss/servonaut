@@ -13,6 +13,7 @@ import logging
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from servonaut.i18n import tr
 from servonaut.providers.descriptors import row_family
 
 # Defined outside the screens package so services and widgets can show demo
@@ -37,9 +38,10 @@ def fleet_server_name(app: Any, instance_id: str) -> str:
     return ""
 
 
-UNRESOLVED_MESSAGE = (
+UNRESOLVED_MESSAGE = tr(
     "The real server behind this row is not known in demo mode, so nothing "
-    "was sent. Press ctrl+shift+d to turn demo mode off and try again."
+    "was sent. Press {key} to turn demo mode off and try again.",
+    key="ctrl+shift+d",
 )
 
 

@@ -133,3 +133,20 @@ async def select_row(t: Any, table: DataTable, index: int) -> None:
     if table.cursor_row != index:
         await click_row(t, table, index)
     await click_row(t, table, index)
+
+
+async def scroll_end_to_text(t: Any, selector: str, *needles: str) -> str:
+    """Scroll the panel *selector* to its end until the screen shows *needles*.
+
+    New text is in a widget before the panel around it is laid out again. One
+    scroll in between ends where the old, shorter text ended, so this scrolls
+    again until the text is drawn.
+    """
+    panel = t.on_screen(selector)
+
+    def drawn() -> "str | None":
+        panel.scroll_end(animate=False, immediate=True)
+        text = t.rendered_text(screen_only=True)
+        return text if all(needle in text for needle in needles) else None
+
+    return await t.wait_until(drawn, desc=f"{needles!r} at the end of {selector}")
