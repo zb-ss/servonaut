@@ -64,6 +64,7 @@ class AzureReason(str, Enum):
     SUBSCRIPTION_DISABLED = "subscription_disabled"
     SUBSCRIPTION_WARNED = "subscription_warned"
     SUBSCRIPTION_DELETED = "subscription_deleted"
+    SUBSCRIPTION_READ_ONLY = "subscription_read_only"
     PROVIDER_NOT_REGISTERED = "provider_not_registered"
     RATE_LIMITED = "rate_limited"
     NO_CAPACITY = "no_capacity"
@@ -159,6 +160,12 @@ _SENTENCES: Dict[AzureReason, Tuple[ErrorCode, str]] = {
         ErrorCode.CONFLICT,
         "This subscription has been deleted. Remove it from the account in Settings, Azure.",
     ),
+    _R.SUBSCRIPTION_READ_ONLY: (
+        ErrorCode.CONFLICT,
+        "Azure has made this subscription read-only (it is disabled, expired or has a "
+        "warning), so its servers cannot be started, stopped or restarted. See the "
+        "subscription in the Azure portal.",
+    ),
     _R.PROVIDER_NOT_REGISTERED: (
         ErrorCode.INVALID_SETTINGS,
         "Resource Graph is not registered in this subscription. Register "
@@ -211,7 +218,7 @@ _SENTENCES: Dict[AzureReason, Tuple[ErrorCode, str]] = {
 _ABOUT_SUBSCRIPTION = frozenset((
     _R.NO_ROLE, _R.NO_POWER_ROLE, _R.NO_SUBSCRIPTION_ACCESS, _R.SUBSCRIPTION_NOT_FOUND,
     _R.SUBSCRIPTION_DISABLED, _R.SUBSCRIPTION_WARNED, _R.SUBSCRIPTION_DELETED,
-    _R.PROVIDER_NOT_REGISTERED,
+    _R.SUBSCRIPTION_READ_ONLY, _R.PROVIDER_NOT_REGISTERED,
 ))
 _SECRET_NUMBERS = {
     7000215: _R.INVALID_SECRET,
@@ -378,9 +385,10 @@ def error_codes(body: Any) -> Tuple[str, ...]:
 
 def _reason_of(status: int, codes: FrozenSet[str], call: str) -> AzureReason:
     """The codes are looked at before the status: they say more."""
-    # A write answers 409, which would read as a server that is busy.
+    # A write answers 409, which would read as a server that is busy. Azure sends
+    # this code whatever made the subscription read-only.
     if "ReadOnlyDisabledSubscription" in codes:
-        return _R.SUBSCRIPTION_DISABLED
+        return _R.SUBSCRIPTION_READ_ONLY
     if status == 429 or codes & _THROTTLE_CODES:
         return _R.RATE_LIMITED
     if "MissingSubscriptionRegistration" in codes:

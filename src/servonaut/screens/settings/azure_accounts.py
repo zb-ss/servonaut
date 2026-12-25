@@ -170,6 +170,11 @@ _REASON_TEXT: Dict[AzureReason, Callable[[Facts], str]] = {
     AzureReason.SUBSCRIPTION_DELETED: lambda f: tr(
         "This subscription has been deleted. Remove it from the account."
     ),
+    AzureReason.SUBSCRIPTION_READ_ONLY: lambda f: tr(
+        "Azure has made this subscription read-only (it is disabled, expired or has a "
+        "warning), so its servers cannot be started, stopped or restarted. See the "
+        "subscription in the Azure portal."
+    ),
     AzureReason.PROVIDER_NOT_REGISTERED: lambda f: tr(
         "Resource Graph is not registered in this subscription. Register "
         "Microsoft.ResourceGraph in the subscription."

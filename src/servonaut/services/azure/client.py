@@ -78,7 +78,7 @@ _RESET_RE = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})")
 # A poll answered with one of these says nothing about the operation.
 _NOT_WATCHABLE = frozenset((401, 403, 404))
 # What a failed operation reports even with a status that would say otherwise.
-_OPERATION_FAILURES = frozenset((AzureReason.NO_CAPACITY, AzureReason.SUBSCRIPTION_DISABLED))
+_OPERATION_FAILURES = frozenset((AzureReason.NO_CAPACITY, AzureReason.SUBSCRIPTION_READ_ONLY))
 _NO_ANSWER = frozenset((AzureReason.TIMEOUT, AzureReason.UNREACHABLE))
 
 

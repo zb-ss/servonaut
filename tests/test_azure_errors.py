@@ -203,10 +203,10 @@ def test_every_reason_has_a_sentence() -> None:
     (403, body("OperationNotAllowed"), "power", R.NOT_ALLOWED_NOW),
     (409, None, "power", R.BUSY),
     (409, body("SomethingElse"), "power", R.BUSY),
-    (409, body("ReadOnlyDisabledSubscription"), "power", R.SUBSCRIPTION_DISABLED),
-    (409, body("ReadOnlyDisabledSubscription"), "list", R.SUBSCRIPTION_DISABLED),
-    (403, body("ReadOnlyDisabledSubscription"), "read", R.SUBSCRIPTION_DISABLED),
-    (200, body("ReadOnlyDisabledSubscription"), "check", R.SUBSCRIPTION_DISABLED),
+    (409, body("ReadOnlyDisabledSubscription"), "power", R.SUBSCRIPTION_READ_ONLY),
+    (409, body("ReadOnlyDisabledSubscription"), "list", R.SUBSCRIPTION_READ_ONLY),
+    (403, body("ReadOnlyDisabledSubscription"), "read", R.SUBSCRIPTION_READ_ONLY),
+    (200, body("ReadOnlyDisabledSubscription"), "check", R.SUBSCRIPTION_READ_ONLY),
     (400, body("Nope"), "power", R.BAD_ANSWER),
     (200, body("InternalExecutionError"), "power", R.OTHER),
     (200, {"status": "Canceled"}, "power", R.OTHER),
@@ -305,3 +305,12 @@ def test_an_unknown_failure_names_only_its_type() -> None:
     assert (error.reason, error.code) == (R.OTHER, ErrorCode.INTERNAL)
     assert "ValueError" in error.message
     assert_safe(error)
+
+
+def test_a_refused_write_claims_no_single_state_of_the_subscription() -> None:
+    error = errors.from_response(
+        409, body("ReadOnlyDisabledSubscription"), {}, call="power",
+    )
+
+    assert "disabled, expired or has a warning" in error.message
+    assert "Re-enable" not in error.message

@@ -246,6 +246,7 @@ listed and the notice names that one.
 | This subscription is disabled | Re-enable it in the Azure portal. Its servers stay in the list as long as Azure still returns them, but Azure refuses to start, stop or restart them |
 | Azure has put a warning on this subscription | See the subscription in the Azure portal. Until then it is read-only: listed, but no start, stop or restart |
 | This subscription has been deleted | Remove it from the account |
+| Azure has made this subscription read-only | Shown when a start, stop or restart is refused. See the subscription in the Azure portal |
 | Resource Graph is not registered | Register `Microsoft.ResourceGraph` in the subscription |
 | Power actions are not allowed | Assign the power role, if you want those actions |
 | Azure is limiting requests | Wait a minute |

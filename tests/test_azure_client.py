@@ -560,7 +560,7 @@ def test_an_operation_that_shows_no_failure(sleeps, steps, sends) -> None:
     # Codes nobody listed: the status alone says it failed.
     (refusal(409, "Unheard"), R.BUSY),
     (refusal(400, "Unheard"), R.BAD_ANSWER),
-    (refusal(403, "ReadOnlyDisabledSubscription"), R.SUBSCRIPTION_DISABLED),
+    (refusal(403, "ReadOnlyDisabledSubscription"), R.SUBSCRIPTION_READ_ONLY),
 ])
 def test_a_failed_operation(step, reason) -> None:
     assert failure(FakeArm(step), watch()).reason is reason
