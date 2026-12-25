@@ -665,6 +665,10 @@ class MemoryService(MemoryServiceInterface):
         instance_id = self._resolve_id(instance_id)
         self._store.clear(instance_id, modules, provider)
 
+    def purge(self, instance_id: str) -> None:
+        """Delete every trace of *instance_id*'s local memory, under any label."""
+        self._store.purge(self._resolve_id(instance_id))
+
     async def pin(
         self,
         instance_id: str,

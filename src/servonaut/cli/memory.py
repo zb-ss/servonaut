@@ -12,7 +12,6 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from servonaut.providers import families
 from servonaut.utils.instance_resolver import AmbiguousInstanceError
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.memory.status import STOPPED_REASON, is_stopped_instance
@@ -1291,21 +1290,29 @@ def _cmd_purge(args: Any, memory_service: Any) -> int:
 
     purged = 0
     for iid in instance_ids:
-        # Provider lookup: index entries carry it, but for `--instance`
-        # we may not have it — the store's clear() falls through to
-        # provider="custom" which only matches the custom dir.  Iterate
-        # over every provider sub-directory to be thorough.
-        for provider in dict.fromkeys(("aws", "custom", "ovh", "gcp", "azure", *families())):
-            try:
-                memory_service.clear(iid, modules=None, provider=provider)
-            except Exception as exc:  # noqa: BLE001
-                logger.debug(
-                    "purge clear(%s, %s) failed: %s", iid, provider, exc,
-                )
-        purged += 1
+        try:
+            memory_service.purge(iid)
+        except Exception as exc:  # noqa: BLE001 — the others are still purged
+            logger.debug("purge(%s) failed: %s", iid, exc)
+            print(f"Could not purge {iid}: {_purge_problem(exc)}.", file=sys.stderr)
+        else:
+            purged += 1
 
     print(f"Purged memory for {purged} instance(s).")
-    return _EXIT_SUCCESS
+    return _EXIT_SUCCESS if purged == len(instance_ids) else _EXIT_GENERIC_ERROR
+
+
+def _purge_problem(exc: Exception) -> str:
+    """Why a purge failed, in plain words and without a path."""
+    from servonaut.services.memory.store import RecordLockTimeout
+
+    if isinstance(exc, RecordLockTimeout):
+        return "another process is using this server's memory; try again"
+    if isinstance(exc, OSError):
+        return exc.strerror or "its files could not be deleted"
+    if isinstance(exc, ValueError):
+        return "that is not a valid instance identifier"
+    return "an unexpected error occurred (see the log)"
 
 
 def _cmd_clear(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any]) -> int:
