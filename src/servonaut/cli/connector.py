@@ -160,6 +160,7 @@ def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
         if clean is None:
             raise _Refused("The connector did not work, so it was not added.")
         _keep(args, manager, record, None if args.account else account)
+        return _OK  # added, which is what was asked for; the findings are shown
     return _OK if clean else _FAILED
 
 
@@ -411,6 +412,8 @@ def _keep(
     if section and section.accounts:
         labels = ", ".join(_clean(item.label) for item in section.accounts)
         print(f"It gets the settings saved for these accounts: {labels}")
+        if account and account.label.lower() in {item.label.lower() for item in section.accounts}:
+            print(f"The settings saved for {_clean(account.label)} are replaced by the ones given now.")
     if input(f"Type the connector's name ({record.family}) to continue: ") != record.family:
         raise _Refused("The name does not match. Nothing was saved.")
     manager.load()  # the question may have been open for a long time

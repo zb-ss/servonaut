@@ -325,6 +325,23 @@ def test_keep_says_what_changes_and_who_gets_it(cli, tmp_path):
     assert "It gets the settings saved for these accounts: lab" in text
 
 
+def test_keep_says_when_saved_settings_are_replaced(cli):
+    _added(cli)
+    replaced = "The settings saved for lab are replaced by the ones given now."
+    for label, said in (("second", False), ("LAB", True)):
+        cli.typed("hostile")
+        code, text = cli.run("--label", label, "--keep")
+        assert code == 0, text
+        assert (replaced.casefold() in text.casefold()) is said, text
+
+
+def test_keep_succeeds_when_it_added_the_connector_with_findings(cli):
+    cli.typed("hostile")
+    code, text = cli.run("--keep", case="no_complete")
+    assert "Findings: " in text and "Added Hostile" in text, text
+    assert code == 0
+
+
 def test_keep_says_nothing_about_changes_for_a_new_connector(cli):
     cli.typed("hostile")
     text = cli.run("--keep")[1]

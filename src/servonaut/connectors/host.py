@@ -43,6 +43,12 @@ _JOIN_SECONDS = 1.0
 _SETTLE_SECONDS = 0.1
 
 
+def _noted(task: "asyncio.Task") -> None:
+    """Fetch an error whose caller has gone; asyncio reports it as lost otherwise."""
+    if not task.cancelled():
+        task.exception()
+
+
 @dataclass(frozen=True)
 class ProcessState:
     family: str
@@ -254,6 +260,7 @@ class ConnectorHost:
 
     async def _tracked(self, coroutine: Coroutine) -> Any:
         """*coroutine*, so that closing the app answers every caller."""
+        asyncio.current_task().add_done_callback(_noted)
         task = self._spawn(coroutine)
         try:
             return await task
@@ -298,7 +305,7 @@ class ConnectorHost:
             raise
         if done:
             return request.result()
-        request.add_done_callback(lambda task: task.cancelled() or task.exception())
+        request.add_done_callback(_noted)
         raise NoAnswer(
             ErrorCode.PROVIDER_UNAVAILABLE,
             f"{title} did not answer within {timeout:g} seconds.",

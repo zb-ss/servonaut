@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import gc
 import json
 import logging
 import os
@@ -546,6 +547,20 @@ async def test_a_call_made_while_the_app_closes_returns(hosts, tmp_path):
     failure = caller.exception()
     assert failure is None or isinstance(failure, ProviderError), repr(failure)
     assert host._loop.is_closed()
+
+
+async def test_closing_logs_no_lost_error_for_a_caller_that_has_gone(hosts):
+    host, lost = hosts(), []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: lost.append(context))
+    host._closed = True
+    call = asyncio.ensure_future(host._tracked(asyncio.sleep(BOUND)))
+    await asyncio.sleep(0)
+    (work,) = host._tasks
+    work.cancel()
+    await asyncio.wait([call])
+    del call, work
+    gc.collect()
+    assert lost == []
 
 
 async def test_a_call_after_closing_is_refused(hosts, tmp_path):
