@@ -11,8 +11,8 @@ Each archive will include the base Servonaut CLI plus MCP, OVH, and Hetzner
 support. Desktop rendering and all voice runtimes, speech engines, and models
 are excluded.
 
-The Google Cloud and Azure sign-in libraries are bundled. The integrations that
-use them are not available yet and follow in a later release.
+The Google Cloud and Azure sign-in libraries are bundled.
+See [Google Cloud](google-cloud.md) and [Azure](azure.md).
 
 Standalone archives use the same `~/.servonaut` configuration and data location
 as pip and pipx installations. Their update and dependency handling is managed

@@ -16,6 +16,8 @@ import pytest
 from servonaut.config.schema import AppConfig, IPBanConfig, MCPConfig
 from servonaut.mcp.guards import CommandGuard
 from servonaut.mcp.tools import ServonautTools
+from servonaut.providers.contract import ServerRecord
+from servonaut.providers.rows import record_to_row
 from servonaut.screens.server_actions import ServerActionsScreen
 from servonaut.services.accounts.registry import UnknownAccountError
 from servonaut.services.aws_service import AWSService
@@ -303,3 +305,20 @@ def test_the_ban_audit_trail_keeps_the_note(tmp_path, verb):
     asyncio.run(getattr(service, verb)("1.1.1.1", "waf-a", note="unlisted_server"))
 
     assert "unlisted_server" in (tmp_path / "audit.json").read_text()
+
+
+def test_a_block_for_an_azure_server_is_refused_with_the_advice():
+    row = record_to_row("azure", ServerRecord(
+        id="00000000-0000-4000-8000-000000000001",  # leak-guard:allow, a made-up ID
+        name="web-1", state="running", public_ip="9.9.9.9",
+    ))
+    ip_ban = _ip_ban_service()
+    tools = _tools(row, ip_ban)
+
+    out = asyncio.run(tools.block_ip("1.1.1.1", site="web-1"))
+
+    ip_ban.ban_ip.assert_not_awaited()
+    ip_ban.unban_ip.assert_not_awaited()
+    assert "applied: False" in out
+    assert "ufw insert 1 deny from 1.1.1.1" in out
+    assert _last_audit(tools) == (False, "not_aws_server")

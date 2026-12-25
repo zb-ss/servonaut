@@ -29,6 +29,7 @@ from tests.contract_fakes import (
     fake_provider,
     record,
     use_private_caches,
+    without_builtin,
 )
 from tests.test_workflow_navigation_bridges import _make_cloud_host
 
@@ -202,20 +203,81 @@ class _ReleasesAddress(_power_adapter.ContractPowerAdapter):
 async def test_a_built_in_providers_sentence_reaches_the_question(monkeypatch) -> None:
     monkeypatch.setitem(_power_adapter.BUILTIN_ADAPTERS, "gcp", _ReleasesAddress)
     backend = FakeBackend([record("101", "web-1", public_ip="9.9.9.9")])
-    register_provider(
-        ProviderDescriptor("gcp", "Google Cloud", CAPABILITIES),
-        accounts=lambda _config: [ProviderAccount("main", lambda: backend)],
-        builtin=True,
-    )
-    try:
-        async with _server_actions(family="gcp") as (app, screen, pilot):
-            await wait_until(lambda: bool(screen.query("#btn_power_stop")))
-            await _press(pilot, "#btn_power_stop")
+    # The app's own registration would read real accounts; a fake stands in.
+    with without_builtin("gcp"):
+        register_provider(
+            ProviderDescriptor("gcp", "Google Cloud", CAPABILITIES),
+            accounts=lambda _config: [ProviderAccount("main", lambda: backend)],
+            builtin=True,
+        )
+        try:
+            async with _server_actions(family="gcp") as (app, screen, pilot):
+                await wait_until(lambda: bool(screen.query("#btn_power_stop")))
+                await _press(pilot, "#btn_power_stop")
 
-            assert "Stopping web-1 can release its public IP." in await _question(app)
-            await click_action(pilot, "#btn_power_confirm_no")
-    finally:
-        unregister_provider("gcp")
+                assert "Stopping web-1 can release its public IP." in await _question(app)
+                await click_action(pilot, "#btn_power_confirm_no")
+        finally:
+            unregister_provider("gcp")
+
+
+@pytest.mark.asyncio
+async def test_the_project_is_on_the_page_and_in_the_question() -> None:
+    backend = FakeBackend([
+        record("101", "web-1", tags={"gcp-project": "example-shop", "env": "prod"}),
+    ])
+    with without_builtin("gcp"):
+        register_provider(
+            ProviderDescriptor("gcp", "Google Cloud", CAPABILITIES, project_tag="gcp-project"),
+            accounts=lambda _config: [ProviderAccount("main", lambda: backend)],
+            builtin=True,
+        )
+        try:
+            async with _server_actions(family="gcp") as (app, screen, pilot):
+                await wait_until(lambda: bool(screen.query("#btn_power_stop")))
+                assert "Project: example-shop" in screen._server_info_text.plain
+                assert "Resource group" not in screen._server_info_text.plain
+                short_card = screen._server_info_sections(short=True)[1]
+                assert short_card.plain.splitlines() == [
+                    "Identity", "Instance ID: gcp-101", "Project: example-shop",
+                ]
+                await _press(pilot, "#btn_power_stop")
+
+                assert "(Google Cloud, example-shop)?" in await _question(app)
+                await click_action(pilot, "#btn_power_confirm_no")
+        finally:
+            unregister_provider("gcp")
+
+
+@pytest.mark.asyncio
+async def test_the_resource_group_is_on_the_page_and_in_the_question() -> None:
+    backend = FakeBackend([record("101", "web-1", tags={
+        "azure-subscription": "sub-a", "azure-resource-group": "rg-web",
+    })])
+    with without_builtin("azure"):
+        register_provider(
+            ProviderDescriptor(
+                "azure", "Azure", CAPABILITIES,
+                project_tag="azure-subscription", group_tag="azure-resource-group",
+                project_is_subscription=True,
+            ),
+            accounts=lambda _config: [ProviderAccount("main", lambda: backend)],
+            builtin=True,
+        )
+        try:
+            async with _server_actions(family="azure") as (app, screen, pilot):
+                await wait_until(lambda: bool(screen.query("#btn_power_stop")))
+                assert "Resource group: rg-web" in screen._server_info_text.plain
+                assert "Subscription: sub-a" in screen._server_info_text.plain
+                assert "Project" not in screen._server_info_text.plain
+                short_card = screen._server_info_sections(short=True)[1].plain
+                assert "Resource group: rg-web" in short_card
+                await _press(pilot, "#btn_power_stop")
+
+                assert "(Azure, sub-a, rg-web)?" in await _question(app)
+                await click_action(pilot, "#btn_power_confirm_no")
+        finally:
+            unregister_provider("azure")
 
 
 UNREPORTED = "The provider did not report the state of this server."

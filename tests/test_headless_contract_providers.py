@@ -32,8 +32,8 @@ def _fleet() -> headless.CachedFleet:
 
 
 def test_registered_providers_follow_the_built_in_ones(registered_fake) -> None:  # noqa: F811
-    assert headless.listed_providers() == (*headless.PROVIDERS, "examplecloud")
-    assert headless.lookup_order() == (*headless._LOOKUP_ORDER, "examplecloud")
+    assert headless.listed_providers() == (*headless.PROVIDERS, "gcp", "azure", "examplecloud")
+    assert headless.lookup_order() == (*headless._LOOKUP_ORDER, "gcp", "azure", "examplecloud")
     registry = headless.AccountRegistry(AppConfig())
     error = headless.unknown_account_error(registry, "nope")
     assert "prod, lab" in str(error)

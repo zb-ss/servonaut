@@ -5,11 +5,17 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+from textual.app import App
+
 from servonaut.config.schema import AppConfig, OVHAccount
 from servonaut.services.connection_service import ConnectionService
 from servonaut.services.redaction_service import RedactionService
 from servonaut.services.report_scrubber import InventoryScrubber
 from servonaut.utils.match_utils import matches_conditions
+from servonaut.widgets.fleet_values import instance_values
+from servonaut.providers.descriptors import calls_project_subscription
+from servonaut.widgets.fleet_values import FleetValues, ValueRow
 from servonaut.widgets.instance_table import _name_cell, _search_fields
 
 QUALIFIED = {"id": "42", "name": "web-1", "is_hetzner": True, "provider": "hetzner",
@@ -55,6 +61,66 @@ class TestSearch:
         row = {"id": "custom-web-3", "name": "web-3", "is_custom": True,
                "public_ip": "Web-3.Example.com", "private_ip": "Web-3.Example.com"}
         assert "web-3.example.com" in _search_fields(row)
+
+    def test_a_google_cloud_server_is_found_by_project_and_provider_name(self):
+        row = {
+            "id": "gcp-1", "native_id": "1", "name": "web-1", "provider": "gcp",
+            "account": "gcp", "tags": {"gcp-project": "example-shop", "team": "ops"},
+        }
+        fields = _search_fields(row)
+        assert "example-shop" in fields and "google cloud" in fields
+        assert "ops" not in fields
+        assert instance_values(row)["project"] == "example-shop"
+
+    def test_a_tag_of_another_provider_is_not_a_project(self):
+        row = dict(SINGLE, tags={"gcp-project": "example-shop"})
+        assert "example-shop" not in _search_fields(row)
+        assert "project" not in instance_values(row)
+
+
+    def test_an_azure_server_is_found_by_its_resource_group(self):
+        row = {
+            "id": "azure-1", "name": "web-1", "provider": "azure", "account": "azure",
+            "tags": {"azure-subscription": "sub-a", "azure-resource-group": "rg-web"},
+        }
+        assert "rg-web" in _search_fields(row)
+
+    def test_a_group_tag_of_another_provider_is_not_searched(self):
+        row = dict(SINGLE, tags={"azure-resource-group": "rg-web"})
+        assert "rg-web" not in _search_fields(row)
+
+
+    def test_only_azure_calls_its_project_a_subscription(self):
+        azure = {"id": "azure-1", "name": "web-1", "provider": "azure"}
+        google = {"id": "gcp-1", "name": "web-1", "provider": "gcp"}
+        assert calls_project_subscription(azure)
+        assert not calls_project_subscription(google)
+        assert not calls_project_subscription(SINGLE)
+
+
+@pytest.mark.asyncio
+async def test_the_fleet_values_name_the_project_as_the_provider_does() -> None:
+    class Host(App):
+        def compose(self):
+            yield FleetValues()
+
+    rows = {
+        family: {
+            "id": f"{family}-1", "name": "web-1", "provider": family,
+            "tags": {f"{family}-{tag}": "example"},
+        }
+        for family, tag in (("azure", "subscription"), ("gcp", "project"))
+    }
+    async with Host().run_test() as pilot:
+        values = pilot.app.query_one(FleetValues)
+        project = next(row for row in values.query(ValueRow) if row.field == "project")
+        for family, label, widened in (
+            ("azure", "Subscription", True), ("gcp", "Project", False),
+        ):
+            values.set_instance(rows[family])
+            await pilot.pause()
+            assert str(project.query_one(".value-label").visual) == label
+            assert (project.query_one(".value-label").styles.inline.has_rule("width")) is widened
 
 
 class TestMatchConditions:

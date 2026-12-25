@@ -59,7 +59,8 @@ The key is written to a private `0600` temporary file for the length of one comm
 ## Tools at a glance
 
 Some tools appear only when the matching provider or feature is configured.
-This applies to OVH, Hetzner, server memory, AWS and IP-ban tools.
+This applies to OVH, Hetzner, server memory, AWS and IP-ban tools, and to the
+power tools for servers of connected providers.
 
 | Category | Tools |
 |----------|-------|
@@ -76,10 +77,23 @@ This applies to OVH, Hetzner, server memory, AWS and IP-ban tools.
 | Hetzner firewalls (local MCP) | `hetzner_list_firewalls`, `hetzner_get_firewall`, `hetzner_get_firewall_action_status`, `hetzner_create_firewall`, `hetzner_set_firewall_rules`, `hetzner_apply_firewall`, `hetzner_remove_firewall`, `hetzner_delete_firewall` |
 | Hetzner Floating IPs (local MCP) | `hetzner_list_floating_ips`, `hetzner_get_floating_ip`, `hetzner_list_pending_floating_ip_actions`, `hetzner_get_floating_ip_action_status`, `hetzner_allocate_floating_ip`, `hetzner_assign_floating_ip`, `hetzner_unassign_floating_ip`, `hetzner_move_floating_ip`, `hetzner_set_floating_ip_protection`, `hetzner_release_floating_ip` |
 | OVHcloud | `ovh_list_ips`, `ovh_firewall_rules`, `ovh_ssh_keys`, `ovh_snapshots`, `ovh_dns_records`, `ovh_billing`, `ovh_invoices`, `ovh_create_instance`, `ovh_delete_instance`, `ovh_start_instance`, `ovh_stop_instance`, `ovh_reboot_instance` |
+| Server power (connected providers) | `server_start`, `server_stop`, `server_reboot` |
 | Session and backend | `whoami`, `api_request`, `relay_status`, `relay_reconnect`, `mcp_tool_call` |
 
 Notes:
 
+- `server_start`, `server_stop` and `server_reboot` act on servers of connected
+  providers, currently [Google Cloud](google-cloud.md) and [Azure](azure.md).
+  They take an
+  `identifier` and an optional `account`, and need the `standard` guard level.
+  They refuse AWS, Hetzner and OVH servers, which have their own tools. They
+  return once the provider accepted the action. While part of a provider's list
+  is missing they act only on a server named by its ID, because another server
+  may have the same name. On Google Cloud, stop releases
+  a temporary public IP address, and reboot is a hard reset without an
+  operating system shutdown. On Azure, stop deallocates the server (a dynamic
+  public IP address and the temporary disk are lost), and the action may still be
+  running when the call returns.
 - `hetzner_get_firewall_action_status` accepts a complete receipt or the exact
   `firewall_id` and original project to recover a local deletion claim.
 - `cloudwatch_top_ips` reads WAF and load balancer logs and ranks client IPs with allowed and blocked counts. Check the result with `cloudtrail_lookup_events`, then block with `ip_ban_set` (WAF, security group or NACL). These bans act in AWS, so `block_ip` and `ip_ban_set` apply them to AWS servers only. For a server hosted elsewhere they change nothing and say how to block the address on the server itself.

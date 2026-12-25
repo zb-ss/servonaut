@@ -474,10 +474,11 @@ def _fake_providers_server() -> Any:
 def providers(
     _fake_providers_server: Any, journey: Journey, monkeypatch: pytest.MonkeyPatch
 ) -> Any:
-    """The Hetzner and OVH stand-ins, emptied, with both client libraries pointed at them.
+    """The Hetzner, OVH and Google Cloud stand-ins, emptied, with the clients pointed at them.
 
     Applies to this process (TUI journeys) and to every child the journey
-    starts. Seed accounts with ``fleet.seed_provider_fleet(providers)`` or the
+    starts. Google Cloud is seeded with ``fake_providers.gcp.seed_fleet(providers.gcp)``
+    and configured with ``gcp_fleet``. Seed accounts with ``fleet.seed_provider_fleet(providers)`` or the
     ``providers.hetzner`` / ``providers.ovh`` state objects; add further
     accounts with ``providers.add_hetzner_project`` / ``add_ovh_account``
     (``fleet.seed_second_accounts`` adds and fills one of each).
@@ -499,6 +500,20 @@ def providers(
         monkeypatch.setenv(key, child_env[key])
     if not endpoints.product_reads_hetzner_endpoint_override():
         redirects.redirect_hcloud(server.hetzner_url, setter=monkeypatch.setattr)
+    gcp_env = endpoints.gcp_env(server, journey.ctx.sandbox.home)
+    for key, value in gcp_env.items():
+        monkeypatch.setenv(key, value)
+    # A child keeps the gcloud directory of its own home, so only the two
+    # endpoints are handed to it (the rest is in every child's environment).
+    journey.env_overrides.update(
+        {key: value for key, value in gcp_env.items() if key.startswith("SERVONAUT_")}
+    )
+    azure_env = endpoints.azure_env(server, journey.ctx.sandbox.home)
+    for key, value in azure_env.items():
+        monkeypatch.setenv(key, value)
+    journey.env_overrides.update(
+        {key: value for key, value in azure_env.items() if key.startswith("SERVONAUT_")}
+    )
     yield server
     server.write_log(journey.staging / "fake_providers_requests.jsonl")
 

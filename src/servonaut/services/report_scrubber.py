@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
+from servonaut.config.secrets import is_secret_ref
 from servonaut.services.redaction_service import RedactionService
 
 # Config sections that list the user's servers, logins or accounts. The
@@ -34,8 +35,11 @@ INVENTORY_SECTIONS: tuple = (
     "memory.per_server_overrides",
     "ovh.cloud_project_ids",
     "gcp.project_ids",
+    "gcp.accounts.project_ids",  # list entries share one dotted path
     "azure.subscription_ids",
     "azure.resource_groups",
+    "azure.accounts.subscription_ids",
+    "azure.accounts.resource_groups",
     # Paths the user chose: directory names often name a site or customer.
     "default_scan_paths",
     "log_viewer_default_paths",
@@ -47,6 +51,19 @@ INVENTORY_SECTIONS: tuple = (
 OMITTED_FIELDS: tuple = (
     "ovh.client_id",
     "gcp.credentials_path",
+    "gcp.accounts.credentials_path",
+    # Left out by path: a label or login that is an ordinary word is not
+    # replaced in text, and here it still says whose account this is.
+    "azure.label",
+    "azure.tenant_id",
+    "azure.client_id",
+    "azure.client_secret",
+    "azure.default_username",
+    "azure.accounts.label",
+    "azure.accounts.tenant_id",
+    "azure.accounts.client_id",
+    "azure.accounts.client_secret",
+    "azure.accounts.default_username",
     "ai_system_prompt",
     "memory.ai_enhancement_prompt",
     "bw_vault_folder",
@@ -120,6 +137,48 @@ _MODULE_PREFIXES = (
     "httpx.", "httpcore.", "mcp.", "rich.", "concurrent.", "json.", "logging.",
     "keyring.", "sherpa_onnx.", "self.", "cls.", "os.", "sys.",
 )
+# A project id inside a Compute Engine resource URL, as a request log shows it.
+# The config names the projects listed now, not ones removed from it since.
+_GCP_PROJECT_URL_RE = re.compile(
+    r"(?P<prefix>compute/v1/projects/)(?P<project>[^/\s'\"?#]+)"
+)
+# The app's own Google Cloud sentences name projects too. Only these forms are
+# matched, and only a token shaped like a project id, so that other lines
+# keeping the word "project" stay as they are.
+_GCP_ID = r"(?:[a-z0-9][a-z0-9.-]*:)?[a-z][a-z0-9-]{4,28}[a-z0-9](?![\w-])"
+_GCP_SENTENCE_PROJECT_RE = re.compile(
+    r"(?P<prefix>(?:"
+    r"Billing is not enabled for project|"
+    r"The Compute Engine API is not enabled in project|"
+    r"This sign-in lacks the permission [A-Za-z0-9_.]+ in project|"
+    r"This sign-in is not allowed to do this in project|"
+    r"Google Cloud has no project|"
+    r"Google Cloud could not read every zone of project|"
+    r"Google Cloud did not answer in time for project"
+    r") )"
+    rf"(?P<project>{_GCP_ID})"
+)
+# "<project>: <sentence>" or "<project>/<zone>: <sentence>", as a listing
+# problem reads. What may stand before the project keeps an ordinary word
+# ("refresh failed: Google Cloud ...") from being taken for one.
+_GCP_SCOPE_PROJECT_RE = re.compile(
+    r"(?P<prefix>^|(?<=: )|(?<=; )|(?<=\())"
+    rf"(?P<project>{_GCP_ID})"
+    r"(?=(?:/[a-z0-9-]+)?: (?:"
+    r"Google |Billing is not enabled for project |The Compute Engine API |"
+    r"This sign-in |A secure connection to Google |Talking to Google Cloud |"
+    r"Signing in to Google Cloud |The clock of this computer |"
+    r"The Google login |No Google login |A server with an invalid id |"
+    r"The Google sign-in library |Choose the key file |The key file |"
+    r"A key file of type |This file is not a Google key file))",
+    re.MULTILINE,
+)
+# A file kept per account, "<base>.<label>.json" (the user chooses the base),
+# also hidden and with what a listing record or a temporary copy appends. The
+# label sits between two dots there, where no run of the text is the label alone.
+_ACCOUNT_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?P<stem>[A-Za-z0-9_.-]+)(?=\.json(?![A-Za-z0-9]))"
+)
 # A cloud permission name (``compute.instances.list``) has the shape of a host
 # name. Both lists are closed, and no verb is a top-level domain (``get`` is).
 _PERMISSION_RE = re.compile(
@@ -137,12 +196,15 @@ class InventoryScrubber:
         self,
         redaction: RedactionService,
         identifiers: Optional[Dict[str, str]] = None,
+        account_labels: Iterable[str] = (),
     ) -> None:
         """
         Args:
             redaction: Source of the stand-ins and of the shape rules.
             identifiers: Real value -> stand-in, for values no shape rule
                 recognises (server names, bare host names, logins, ids).
+            account_labels: Those of *identifiers* that name an account, and
+                so are part of that account's file names.
         """
         self._redaction = redaction
         self._identifiers = {
@@ -151,6 +213,7 @@ class InventoryScrubber:
             and real.lower() not in _GENERIC_VALUES
             and real != fake
         }
+        self._account_labels = {label.lower() for label in account_labels}
         # Values a run cannot hold whole (a name with a space) need a pattern.
         self._pattern = self._build_pattern({
             real: fake for real, fake in self._identifiers.items()
@@ -179,7 +242,7 @@ class InventoryScrubber:
             collector.add_host(host)
         for label in accounts or ():
             collector.add_account(label)
-        return cls(redaction, collector.found)
+        return cls(redaction, collector.found, collector.account_labels)
 
     # ------------------------------------------------------------------
     # Text
@@ -195,6 +258,10 @@ class InventoryScrubber:
             return text
         text = self._replace_known(text)
         text = _ARN_RE.sub(_redact_arn, text)
+        for rule in (
+            _GCP_PROJECT_URL_RE, _GCP_SENTENCE_PROJECT_RE, _GCP_SCOPE_PROJECT_RE,
+        ):
+            text = rule.sub(self._redact_project, text)
         text = self._redaction.scrub_stream(text, honour_kill_switch=False)
         return _HOSTNAME_RE.sub(self._redact_hostname, text)
 
@@ -219,6 +286,7 @@ class InventoryScrubber:
         """
         if not text or not self._identifiers:
             return text
+        text = _ACCOUNT_FILE_RE.sub(self._redact_account_file, text)
         text = _TOKEN_RE.sub(lambda m: self._lookup(m.group(0)), text)
         if self._pattern is not None:
             text = self._pattern.sub(
@@ -271,7 +339,7 @@ class InventoryScrubber:
         # servers listed (one that failed to load, say).
         for label in accounts:
             collector.add_account(label)
-        return cls(redaction, collector.found)
+        return cls(redaction, collector.found, collector.account_labels)
 
     @staticmethod
     def _build_pattern(identifiers: Dict[str, str]) -> Optional["re.Pattern[str]"]:
@@ -284,6 +352,19 @@ class InventoryScrubber:
         return re.compile(
             rf"(?<![\w.\-])(?:{alternatives})(?![\w\-])", re.IGNORECASE
         )
+
+    def _redact_account_file(self, match: "re.Match[str]") -> str:
+        """Replace an account's label at the end of a file's stem."""
+        stem = match.group("stem")
+        for dot in re.finditer(r"(?<=[A-Za-z0-9_-])\.", stem):
+            label = stem[dot.end():].lower()  # a label may hold dots itself
+            if label in self._account_labels and label in self._identifiers:
+                return stem[:dot.end()] + self._identifiers[label]
+        return stem
+
+    def _redact_project(self, match: "re.Match[str]") -> str:
+        project = self._redaction.redact_identifier(match.group("project"))
+        return match.group("prefix") + project
 
     def _redact_hostname(self, match: "re.Match[str]") -> str:
         host = match.group("host")
@@ -394,6 +475,7 @@ class _IdentifierCollector:
     def __init__(self, redaction: RedactionService) -> None:
         self._redaction = redaction
         self.found: Dict[str, str] = {}
+        self.account_labels: set = set()
 
     def add(self, value: Any, redact: Callable[[str], str]) -> None:
         if isinstance(value, bool) or not isinstance(value, (str, int)):
@@ -433,6 +515,8 @@ class _IdentifierCollector:
 
     def add_account(self, value: Any) -> None:
         self.add(value, self._redaction.redact_account_label)
+        if isinstance(value, str):
+            self.account_labels.add(value.strip())
 
     def add_instance(self, instance: Dict[str, Any], labels: bool = True) -> None:
         """A server's identifying values; with *labels*, its group and tags."""
@@ -495,11 +579,8 @@ class _IdentifierCollector:
                 self.add_id(instance_id)
         for instance_id in _mapping(_mapping(config, "memory"), "per_server_overrides"):
             self.add_id(instance_id)
-        for path in ("ovh.cloud_project_ids", "gcp.project_ids", "azure.subscription_ids"):
-            for value in _values(config, path):
-                self.add_id(value)
-        for value in _values(config, "azure.resource_groups"):
-            self.add_name(value)
+        for value in _values(config, "ovh.cloud_project_ids"):
+            self.add_id(value)
         for path in ("ovh.client_id", "aws.control_plane_external_id"):
             self.add_id(_value(config, path))
         for key_path in (
@@ -507,7 +588,6 @@ class _IdentifierCollector:
             _value(config, "ovh.default_ssh_key"),
             _value(config, "hetzner.default_local_ssh_key"),
             _value(config, "hetzner.default_hetzner_ssh_key"),
-            _value(config, "gcp.credentials_path"),
         ):
             self.add_key(key_path)
         for username in (
@@ -532,6 +612,37 @@ class _IdentifierCollector:
                     self.add_key(account.get(field))
                 self.add_username(account.get("default_username"))
         self.add_name(_value(config, "aws.profile"))
+        self._add_gcp_accounts(config)
+        self._add_azure_accounts(config)
+
+    def _add_azure_accounts(self, config: Dict[str, Any]) -> None:
+        """The ``azure`` block is the first account; its list holds the others."""
+        block = _mapping(config, "azure")
+        for account in [block, *_items(config, "azure.accounts")]:
+            self.add_account(account.get("label"))
+            for subscription_id in _values(account, "subscription_ids"):
+                self.add_id(subscription_id)
+            for group in _values(account, "resource_groups"):
+                self.add_name(group)
+            self.add_id(account.get("tenant_id"))
+            self.add_id(account.get("client_id"))
+            self.add_username(account.get("default_username"))
+            self.add_secret(account.get("client_secret"))
+
+    def add_secret(self, value: Any) -> None:
+        """A secret written in the config; a reference to one is not secret."""
+        if isinstance(value, str) and not is_secret_ref(value.strip()):
+            self.add(value, lambda _: "<redacted>")
+
+    def _add_gcp_accounts(self, config: Dict[str, Any]) -> None:
+        """The ``gcp`` block is the first account; its list holds the others."""
+        block = _mapping(config, "gcp")
+        for account in [block, *_items(config, "gcp.accounts")]:
+            self.add_account(account.get("label"))
+            for project_id in _values(account, "project_ids"):
+                self.add_id(project_id)
+            self.add_key(account.get("credentials_path"))
+            self.add_username(account.get("default_username"))
 
 
 def _value(config: Dict[str, Any], path: str) -> Any:

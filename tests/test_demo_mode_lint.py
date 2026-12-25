@@ -274,6 +274,11 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "holds the redacted stand-ins in demo mode; fixed labels and "
                    "the copy confirmation are constants."),
 
+    # fleet_values.py — set_label swaps the fixed words "Project" and
+    # "Subscription" in front of a value; the value itself never passes here.
+    AllowlistEntry("widgets/fleet_values.py", "set_label", "update",
+                   "A fixed field label; never server text."),
+
     # safe_header.py — _refresh_title renders the app and screen titles,
     # which come from code-controlled TITLE / SUB_TITLE constants; it only
     # replaces the refresh Textual's own Header performs.

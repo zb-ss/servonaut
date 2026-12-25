@@ -577,3 +577,19 @@ async def empty_fleet(pilot: Any) -> None:
     screen._instances = []
     screen._update_table()
     await pilot.pause()
+
+
+async def list_every_provider(pilot: Any) -> None:
+    """Add a server of each provider the seeded fleet lacks, as their listings would."""
+    screen = pilot.app.screen
+    for provider, row in (
+        ("hetzner-robot", {"id": "robot-1", "name": "metal-1", "is_hetzner_robot": True}),
+        ("gcp", {"id": "gcp-1", "name": "shop-1", "provider": "gcp"}),
+        ("shared", {"id": "shared-1", "name": "team-1", "is_shared": True}),
+    ):
+        screen._replace_fleet(provider, [{"state": "running", **row}])
+    screen._update_table()
+    screen._update_status_bar()
+    chip = screen.query_one("#chip_provider_gcp")
+    await wait_until(pilot, lambda: chip.display and chip.region.width, "the Google Cloud button")
+    await pilot.pause()

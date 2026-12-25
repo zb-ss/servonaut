@@ -3,7 +3,8 @@
 Use the ``registered_fake`` fixture (import it into the test module), or
 :func:`fake_provider` when a test needs its own capabilities or servers.
 Both register the family ``examplecloud`` with two accounts, ``prod`` (the
-primary) and ``lab``, and always unregister it.
+primary) and ``lab``, and always unregister it. :func:`without_builtin` frees
+the name of a provider the app registers itself.
 
 A config from ``AppConfig()`` or any other works: the accounts do not come
 from it.
@@ -18,6 +19,7 @@ from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 import pytest
 
+from servonaut.providers import descriptors
 from servonaut.providers.contract import (
     ListingProblem,
     PowerAction,
@@ -145,6 +147,19 @@ def fake_provider(
         yield FakeProvider(FAMILY, descriptor, backends)
     finally:
         unregister_provider(FAMILY)
+
+
+@contextlib.contextmanager
+def without_builtin(family: str) -> Iterator[None]:
+    """Take a provider of the app's own out of the registry for a while."""
+    saved = dict(descriptors._REGISTERED)
+    unregister_provider(family)
+    try:
+        yield
+    finally:
+        # Put back in the same order, which listings and filters follow.
+        descriptors._REGISTERED.clear()
+        descriptors._REGISTERED.update(saved)
 
 
 def use_private_caches(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:

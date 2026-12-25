@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Servonaut — Interactive TUI for managing AWS EC2 SSH connections."""
+"""Servonaut — A terminal UI and CLI for AWS, Hetzner, OVHcloud, Google Cloud, Azure and any SSH host."""
 __version__ = '2.38.0'
 
 

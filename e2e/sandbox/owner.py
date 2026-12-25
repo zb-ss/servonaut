@@ -562,11 +562,13 @@ class Owner:
             keygen_lookup_shim.install(str(self.shims.directory), keygen, str(ctx.root))
 
     def _seed_and_record(self) -> None:
-        from e2e.harness import session_seed
+        from e2e.harness import azure_fleet, session_seed
         from e2e.harness.bootstrap import Sandbox
         from e2e.sandbox.scenarios import ScenarioSeeder
 
         self.user = Sandbox(self.root / _OWNER_DIR).create()
+        if self.scenario == state.AZURE:
+            azure_fleet.install_az(self.shims)
         seeded = ScenarioSeeder(
             home=self.user.home, moto=self.moto, cloudtrail=self.cloudtrail,
             providers=self.providers, world=self.world, api_url=self.fake_cloud.url,
@@ -602,6 +604,8 @@ class Owner:
                 **endpoints.cloudtrail_env(self.cloudtrail),
                 **endpoints.providers_env(self.providers),
                 **endpoints.contract_env(self.providers),
+                **endpoints.gcp_env(self.providers, sandbox.home),
+                **endpoints.azure_env(self.providers, sandbox.home),
             },
         )
         if self.agent_tmp is not None:

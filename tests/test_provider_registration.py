@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from servonaut.providers.builtin import AZURE_DESCRIPTOR, GCP_DESCRIPTOR
 from servonaut.providers.descriptors import (
     BUILTIN_ONLY,
     NEVER_REGISTERED,
@@ -19,7 +20,7 @@ from servonaut.providers.descriptors import (
     unregister_provider,
 )
 
-from .contract_fakes import registered_fake  # noqa: F401
+from .contract_fakes import registered_fake, without_builtin  # noqa: F401
 
 
 def _descriptor(family: str, **fields) -> ProviderDescriptor:
@@ -59,12 +60,13 @@ def test_a_row_flag_or_missing_list_is_refused() -> None:
 
 @pytest.mark.parametrize("family", sorted(BUILTIN_ONLY))
 def test_a_built_in_name_needs_builtin(family: str) -> None:
-    _refused(_descriptor(family))
-    register_provider(_descriptor(family), accounts=_no_accounts, builtin=True)
-    try:
-        assert row_family({"id": f"{family}-1", "provider": family}) == family
-    finally:
-        unregister_provider(family)
+    with without_builtin(family):
+        _refused(_descriptor(family))
+        register_provider(_descriptor(family), accounts=_no_accounts, builtin=True)
+        try:
+            assert row_family({"id": f"{family}-1", "provider": family}) == family
+        finally:
+            unregister_provider(family)
 
 
 def test_duplicates_and_prefixes_of_a_registered_family_are_refused(
@@ -92,7 +94,7 @@ def test_a_registered_family_is_recognised_until_unregistered(
     assert descriptor_for("examplecloud") is registered_fake.descriptor
     assert title_for(row) == title_for("examplecloud") == "ExampleCloud"
     assert families()[-1] == "examplecloud"
-    assert registered() == (registered_fake.descriptor,)
+    assert registered() == (GCP_DESCRIPTOR, AZURE_DESCRIPTOR, registered_fake.descriptor)
     assert [a.label for a in accounts_source("examplecloud")(None)] == ["prod", "lab"]
     # A flag or a team share still wins over the label.
     assert row_family({**row, "is_custom": True}) == "custom"
@@ -146,11 +148,12 @@ def test_a_title_that_imitates_another_provider_is_refused(
 
 @pytest.mark.parametrize("family,title", [("gcp", "Google Cloud"), ("azure", "Microsoft Azure")])
 def test_the_app_may_take_the_names_it_reserves(family: str, title: str) -> None:
-    register_provider(
-        ProviderDescriptor(family, title, frozenset(("list",))),
-        accounts=_no_accounts, builtin=True,
-    )
-    unregister_provider(family)
+    with without_builtin(family):
+        register_provider(
+            ProviderDescriptor(family, title, frozenset(("list",))),
+            accounts=_no_accounts, builtin=True,
+        )
+        unregister_provider(family)
 
 
 def test_a_title_in_any_script_is_allowed() -> None:

@@ -611,20 +611,110 @@ class AWSConfig:
 
 
 @dataclass
+class GCPAccount:
+    """An additional Google Cloud account.
+
+    The provider block itself (:class:`GCPConfig`) is the first account;
+    entries in ``GCPConfig.accounts`` are the extra ones.
+
+    Attributes:
+        label: Name shown for this account and used in ``label/name``
+            server references. Unique across every provider.
+        project_ids: Projects whose servers are listed.
+        sign_in: ``"machine"`` (this machine's Google login) or
+            ``"key_file"``. Empty means ``"key_file"`` when a path is set.
+        credentials_path: Key file on this device. Never synced.
+        zones: Zones to list servers from. Empty means every zone.
+        default_username: SSH username. Empty uses the app's default.
+    """
+
+    label: str = ""
+    project_ids: List[str] = field(default_factory=list)
+    sign_in: str = ""
+    credentials_path: str = ""
+    zones: List[str] = field(default_factory=list)
+    default_username: str = ""
+
+
+@dataclass
 class GCPConfig:
-    """GCP Compute Engine configuration."""
+    """Google Cloud Compute Engine configuration.
+
+    ``label`` to ``default_username`` and the four fields kept from earlier
+    releases describe the first account (see :class:`GCPAccount`); the rest
+    applies to every account.
+    """
     enabled: bool = False
     project_ids: List[str] = field(default_factory=list)
-    credentials_path: str = ""  # path to service account JSON
+    credentials_path: str = ""  # path to a key file on this device
     zones: List[str] = field(default_factory=list)  # empty = all zones
+    label: str = ""  # empty shows as "gcp"
+    default_username: str = ""
+    sign_in: str = ""  # "machine", "key_file" or empty
+    accounts: List[GCPAccount] = field(default_factory=list)
+    request_timeout_seconds: float = 20.0
+    sign_in_timeout_seconds: float = 30.0
+    operation_wait_seconds: float = 5.0
+    listing_timeout_seconds: float = 60.0  # one listing of all projects
+    page_size: int = 500  # Google allows 1 to 500
+    max_parallel_projects: int = 4
+
+
+@dataclass
+class AzureAccount:
+    """An additional Azure account.
+
+    The provider block itself (:class:`AzureConfig`) is the first account;
+    entries in ``AzureConfig.accounts`` are the extra ones.
+
+    Attributes:
+        label: Name shown for this account and used in ``label/name``
+            server references. Unique across every provider.
+        subscription_ids: Subscriptions whose virtual machines are listed.
+        resource_groups: Groups to list from. Empty means every group.
+        sign_in: ``"machine"`` (this machine's Azure login) or
+            ``"client_secret"`` (an app registration). Empty means
+            ``"machine"``, unless a client secret is set.
+        tenant_id: Directory (tenant) ID or domain.
+        client_id: Application (client) ID of the app registration.
+        client_secret: The secret, ``$ENV_VAR`` or ``file:`` reference.
+        default_username: SSH username. Empty uses the app's default.
+    """
+
+    label: str = ""
+    subscription_ids: List[str] = field(default_factory=list)
+    resource_groups: List[str] = field(default_factory=list)
+    sign_in: str = ""
+    tenant_id: str = ""
+    client_id: str = ""
+    client_secret: str = field(default="", repr=False)
+    default_username: str = ""
 
 
 @dataclass
 class AzureConfig:
-    """Azure VM configuration."""
+    """Azure VM configuration.
+
+    ``subscription_ids`` to ``default_username`` describe the first account
+    (see :class:`AzureAccount`); the rest applies to every account.
+    """
     enabled: bool = False
     subscription_ids: List[str] = field(default_factory=list)
-    resource_groups: List[str] = field(default_factory=list)
+    resource_groups: List[str] = field(default_factory=list)  # empty = all
+    label: str = ""  # empty shows as "azure"
+    sign_in: str = ""  # "machine", "client_secret" or empty
+    tenant_id: str = ""
+    client_id: str = ""
+    client_secret: str = field(default="", repr=False)
+    default_username: str = ""
+    cloud: str = "public"  # "public", "usgov" or "china"
+    accounts: List[AzureAccount] = field(default_factory=list)
+    request_timeout_seconds: float = 20.0
+    sign_in_timeout_seconds: float = 30.0
+    operation_wait_seconds: float = 5.0
+    listing_timeout_seconds: float = 60.0  # one listing of an account
+    state_settle_seconds: float = 120.0  # after a power action
+    page_size: int = 1000  # Azure allows 1 to 1000
 
 
 DEFAULT_HEARTBEAT_REJECTION_ALERT_AFTER = 3

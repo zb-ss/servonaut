@@ -87,7 +87,7 @@ _ACCOUNT_LABELS = [
 ]
 # A primary account is named after its provider unless renamed; those labels
 # name public taxonomy, not a customer, and stay as they are.
-_PROVIDER_ACCOUNT_LABELS = frozenset({"aws", "hetzner", "ovh"})
+_PROVIDER_ACCOUNT_LABELS = frozenset({"aws", "azure", "gcp", "hetzner", "ovh"})
 # Environment words identify nobody (the report scrubber leaves them in
 # running text too, so table and messages agree).
 _GENERIC_ACCOUNT_LABELS = _PROVIDER_ACCOUNT_LABELS | frozenset({
@@ -125,6 +125,27 @@ _URL_RE = re.compile(
 
 # CloudWatch log group names — /aws/<svc>/<name>
 _LOG_GROUP_RE = re.compile(r"(/aws/[a-z0-9\-]+/)([A-Za-z0-9\-_./]+)")
+
+# The parts of an Azure address that name whose it is, each after a fixed
+# prefix, so that a name which is an ordinary word ("web") is found there too.
+_AZURE_NAME_RES = (
+    # A resource path, as an error or a request log quotes it.
+    re.compile(
+        r"(/subscriptions/)([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(/(?:resourceGroups|virtualMachines)/)([-\w.()%]*[-\w()%])", re.IGNORECASE,
+    ),
+    # The directory in a sign-in address; the shared words name nobody.
+    re.compile(
+        r"(\blogin\.(?:microsoftonline\.com|microsoftonline\.us|chinacloudapi\.cn)/)"
+        r"(?!(?:common|organizations|consumers)\b)([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)",
+        re.IGNORECASE,
+    ),
+    # What a sign-in refusal carries to find the request again.
+    re.compile(r"((?:Trace|Correlation) ID: )([0-9a-f][0-9a-f-]{34}[0-9a-f])", re.IGNORECASE),
+)
 
 # ECR hostname — <12-digit-account>.dkr.ecr.<region>.amazonaws.com
 # Must be handled BEFORE the bare account_id regex to avoid the dot-boundary
@@ -788,6 +809,15 @@ class RedactionService:
             return f"{m.group('scheme')}://example.com{path}"
         return _URL_RE.sub(_replace, text)
 
+    def redact_azure_names(self, text: str) -> str:
+        """Replace the names inside Azure resource paths and sign-in addresses."""
+        def _replace(match: re.Match) -> str:
+            return match.group(1) + self.redact_identifier(match.group(2))
+
+        for pattern in _AZURE_NAME_RES:
+            text = pattern.sub(_replace, text)
+        return text
+
     def redact_log_group(self, text: str) -> str:
         """Replace the log-group name component in /aws/<svc>/<name> patterns.
 
@@ -958,6 +988,7 @@ class RedactionService:
           3. self.redact_arn              — ARN account-id → 000000000000
           4. self.redact_account_id       — bare 12-digit AWS account
           5. self.redact_log_group        — /aws/<svc>/<name>
+          5b. self.redact_azure_names     — Azure resource paths, directory
           6. self.redact_url              — host → example.com, query stripped
           7. self.redact_email            — user@domain → fake@example.com
           8. self.redact_path             — /home/<user>/, /Users/<user>/
@@ -1010,6 +1041,8 @@ class RedactionService:
             text = self.redact_ecr_host(text)
             text = self.redact_account_id(text)
             text = self.redact_log_group(text)
+            # Before the URLs, which lose the sign-in host this looks for.
+            text = self.redact_azure_names(text)
             text = self.redact_url(text)
             text = self.redact_email(text)
             text = self.redact_path(text)

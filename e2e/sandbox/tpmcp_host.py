@@ -139,7 +139,7 @@ def _check_provider_sdks() -> None:
             f"this MCP server's Python ({sys.executable}) lacks {', '.join(missing)}, which "
             "the sandbox's Hetzner and OVH servers need. For a pipx install of "
             "textual-pilot-mcp, run: "
-            f'pipx inject textual-pilot-mcp -e "{_CHECKOUT}[hetzner,ovh]" --force '
+            f'pipx inject textual-pilot-mcp -e "{_CHECKOUT}[hetzner,ovh,gcp,azure]" --force '
             "and restart the MCP server."
         )
 

@@ -1,192 +1,131 @@
 """Azure settings panel.
 
-Covers :class:`~servonaut.config.schema.AzureConfig` fields:
-``enabled``, ``subscription_ids`` (list), ``resource_groups`` (list).
-
-Persistence uses ``dataclasses.replace`` on the whole nested object so
-that any fields this panel does not expose are left untouched.
+One switch and the accounts. The panel's Save button saves only the switch;
+an account is saved from its own form (see ``azure_accounts.py``).
 """
 
 from __future__ import annotations
 
-import dataclasses
-import logging
-from typing import Any, Dict, List
+import asyncio
+from dataclasses import replace
+from typing import Any, Dict
 
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from textual.widgets import Static, Switch
+from textual.widgets import LoadingIndicator, Static, Switch
 
-from servonaut.screens.settings.base import SettingsPanel, ValidationError
+from servonaut.config.azure_accounts import SIGN_IN_MACHINE, azure_accounts
+from servonaut.i18n import tr
+from servonaut.screens.settings.accounts import rebuild_accounts, refresh_provider_fleet
+from servonaut.screens.settings.azure_accounts import (
+    AzureAccountsSection,
+    package_missing_sentence,
+)
+from servonaut.screens.settings.base import SettingsPanel
 from servonaut.screens.settings.forms import setting_row
-from servonaut.screens.settings.widgets import PreviewBanner, StringListEditor
-
-logger = logging.getLogger(__name__)
+from servonaut.services.azure import auth
 
 
 class AzurePanel(SettingsPanel):
-    """Settings panel for the Azure VM provider.
-
-    Edits :pyattr:`AppConfig.azure` — specifically ``enabled``,
-    ``subscription_ids``, and ``resource_groups``. All other
-    ``AzureConfig`` fields are preserved via ``dataclasses.replace`` so
-    future schema additions are never silently discarded.
-    """
+    """Switching Azure on, and its accounts."""
 
     PANEL_ID = "azure"
-    TITLE = "Azure"
-
-    # Identifiers demo mode hides; see SettingsPanel.DEMO_REDACTED_FIELDS.
-    DEMO_REDACTED_FIELDS = {
-        "azure_subscription_ids": "redact_identifier",
-        "azure_resource_groups": "redact_name",
-    }
+    TITLE = "Azure"  # not-ui: a product name
 
     DEFAULT_CSS = """
-    AzurePanel .section-label {
-        padding: 1 0 0 0;
-        color: $accent;
-        text-style: bold;
+    AzurePanel #azure_intro,
+    AzurePanel #azure_package_warning {
+        height: auto;
+        padding: 0 1;
     }
-    AzurePanel StringListEditor {
-        margin: 0 0 1 0;
+    AzurePanel #azure_intro {
+        color: $text-muted;
+    }
+    AzurePanel #azure_package_warning {
+        color: $warning;
+    }
+    AzurePanel #azure_package_loading {
+        height: 1;
     }
     """
 
-    # ------------------------------------------------------------------
-    # Composition
-    # ------------------------------------------------------------------
-
     def form_rows(self) -> ComposeResult:
-        """Yield the Azure form rows."""
         with Vertical(classes="settings-form-section"):
-            yield PreviewBanner("Azure integration")
-            yield setting_row(
-                "Azure enabled",
-                Switch(id="azure_enabled"),
-            )
-        with Vertical(classes="settings-form-section settings-provider-section"):
-            yield Static("Subscription IDs", classes="section-label settings-group-title")
+            yield setting_row(tr("Enabled"), Switch(value=False, id="azure_enabled"))
             yield Static(
-                "One subscription ID per entry (e.g. xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)",
-                classes="panel-status",
+                tr(
+                    "Lists virtual machines and starts, stops and restarts them. "
+                    "Servonaut never creates or deletes anything there."
+                ),
+                id="azure_intro",
             )
-            yield StringListEditor(
-                placeholder="subscription-id",
-                id="azure_subscription_ids",
-            )
-        with Vertical(classes="settings-form-section settings-provider-section"):
-            yield Static("Resource groups", classes="section-label settings-group-title")
-            yield Static(
-                "Limit discovery to these resource groups (leave empty for all)",
-                classes="panel-status",
-            )
-            yield StringListEditor(
-                placeholder="resource-group-name",
-                id="azure_resource_groups",
+            yield LoadingIndicator(id="azure_package_loading")
+            yield Static("", id="azure_package_warning", markup=False)
+        yield AzureAccountsSection(heading_classes="settings-group-title")
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        self._show_package_warning()
+
+    def _show_package_warning(self) -> None:
+        """Only an account that uses this computer's login needs the library."""
+        warning = self.query_one("#azure_package_warning", Static)
+        loading = self.query_one("#azure_package_loading")
+        config = self.app.config_manager.get()
+        needed = not auth.sign_in_available() and any(
+            account.sign_in == SIGN_IN_MACHINE for account in azure_accounts(config)
+        )
+        warning.display = loading.display = needed
+        if needed:
+            # Working out the install command may run a program.
+            self.run_worker(
+                self._show_install_hint(), group="azure_hint", exclusive=True,
+                exit_on_error=False,
             )
 
-    # ------------------------------------------------------------------
-    # Lifecycle
-    # ------------------------------------------------------------------
+    async def _show_install_hint(self) -> None:
+        try:
+            command = await asyncio.to_thread(auth.install_hint)
+        except Exception:  # noqa: BLE001 - the warning still says what is missing
+            command = ""
+        self.query_one("#azure_package_warning", Static).update(package_missing_sentence(command))
+        self.query_one("#azure_package_loading").display = False
+
+    def on_contract_accounts_section_saved(self) -> None:
+        self._show_package_warning()
 
     def load(self) -> None:
-        """Populate widgets from config and snapshot for dirty tracking."""
         azure = self.app.config_manager.get().azure
-
-        self.query_one("#azure_enabled", Switch).value = azure.enabled
-
-        self._show_field("azure_subscription_ids", list(azure.subscription_ids))
-        self._show_field("azure_resource_groups", list(azure.resource_groups))
-
+        self.query_one("#azure_enabled", Switch).value = azure.enabled is True
+        self.query_one(AzureAccountsSection).refresh_accounts()
         self._snapshot_now()
 
+    def close_open_form(self) -> bool:
+        return self.query_one(AzureAccountsSection).close_open_form()
+
+    def refresh_after_demo_toggle(self) -> None:
+        self.query_one(AzureAccountsSection).refresh_after_demo_toggle()
+
     def current_values(self) -> Dict[str, Any]:
-        """Return current widget values for dirty comparison."""
-        return {
-            "enabled": self.query_one("#azure_enabled", Switch).value,
-            "subscription_ids": self._field_value("azure_subscription_ids"),
-            "resource_groups": self._field_value("azure_resource_groups"),
-        }
-
-    def collect(self) -> Dict[str, Any]:
-        """Validate and return the fields to persist.
-
-        Returns:
-            Dict with ``enabled``, ``subscription_ids``, and
-            ``resource_groups`` keys ready for ``dataclasses.replace``.
-
-        Raises:
-            ValidationError: When a subscription ID contains a space
-                (a common paste error for UUIDs).
-        """
-        enabled: bool = self.query_one("#azure_enabled", Switch).value
-
-        subscription_ids: List[str] = self._field_value("azure_subscription_ids")
-
-        for sid in subscription_ids:
-            if " " in sid:
-                raise ValidationError(
-                    "azure_subscription_ids",
-                    f"Subscription ID '{sid}' must not contain spaces",
-                )
-
-        resource_groups: List[str] = self._field_value("azure_resource_groups")
-
-        return {
-            "enabled": enabled,
-            "subscription_ids": subscription_ids,
-            "resource_groups": resource_groups,
-        }
-
-    def persist(self) -> None:
-        """Validate via :meth:`collect` and write the azure nested config.
-
-        Uses ``dataclasses.replace`` on the existing ``AzureConfig``
-        object so that any fields not shown in this panel are preserved
-        verbatim.
-        """
-        fields = self.collect()
-        config = self.app.config_manager.get()
-        new_azure = dataclasses.replace(
-            config.azure,
-            enabled=fields["enabled"],
-            subscription_ids=fields["subscription_ids"],
-            resource_groups=fields["resource_groups"],
-        )
-        self.app.config_manager.update(azure=new_azure)
-        self._finish_save()
-
-    # ------------------------------------------------------------------
-    # Dirty-marker refresh
-    # ------------------------------------------------------------------
+        return {"enabled": self.query_one("#azure_enabled", Switch).value}
 
     def on_switch_changed(self, event: Switch.Changed) -> None:
-        """Refresh the dirty marker when the enabled toggle changes."""
         self._dirty_watch()
 
-    def on_button_pressed(self, event) -> None:  # type: ignore[override]
-        """Delegate save button to base; let StringListEditor handle its own."""
-        super().on_button_pressed(event)
-        # StringListEditor's add/remove buttons bubble up but are already
-        # stopped inside the widget; we just need the dirty marker refresh.
-        self._dirty_watch()
+    def collect(self) -> Dict[str, Any]:
+        return self.current_values()
 
-    def is_dirty(self) -> bool:
-        """Override to handle list editors whose equality is order-sensitive."""
-        try:
-            current = self.current_values()
-            snap = self._snapshot
-            if current.get("enabled") != snap.get("enabled"):
-                return True
-            if sorted(current.get("subscription_ids", [])) != sorted(
-                snap.get("subscription_ids", [])
-            ):
-                return True
-            if sorted(current.get("resource_groups", [])) != sorted(
-                snap.get("resource_groups", [])
-            ):
-                return True
-            return False
-        except Exception:  # pragma: no cover - defensive
-            return False
+    def persist(self) -> None:
+        enabled = self.collect()["enabled"]
+        block = self.app.config_manager.get().azure
+        self.app.config_manager.update(azure=replace(block, enabled=enabled))
+        if rebuild_accounts(self.app):
+            refresh_provider_fleet(self.app, "azure")
+        section = self.query_one(AzureAccountsSection)
+        section.clear_test()
+        section.refresh_accounts()
+        self._finish_save(
+            tr("Azure is switched on.")
+            if enabled
+            else tr("Azure is switched off. Its servers leave the server list.")
+        )

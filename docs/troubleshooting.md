@@ -25,6 +25,20 @@ page before saving it. Keep the previous key until the replacement is working.
 OVH Object Storage uses a separate S3 access key and secret, configured in
 Settings. Replacing the OVH API consumer key does not replace those S3 credentials.
 
+## Google Cloud Servers Are Missing
+
+Open **Settings → Google Cloud**, select the account and press **Test
+connection**. It names what is wrong for each project: the sign-in, a disabled
+API, a missing permission or a wrong project ID. See
+[When something goes wrong](google-cloud.md#when-something-goes-wrong).
+
+## Azure Servers Are Missing
+
+Check that **Settings → Azure** is switched on, then select the account and press
+**Test connection**. It names what is wrong for each subscription: the sign-in, a
+missing role or a wrong subscription ID. See
+[When something goes wrong](azure.md#when-something-goes-wrong).
+
 ## Object Storage Shows No Buckets
 
 OVH and Hetzner list buckets per region: each regional endpoint only answers

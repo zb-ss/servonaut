@@ -221,6 +221,26 @@ def _no_team_agent_rules(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(team_policy, "default_state_path", lambda: state_path)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_google_login(_outbox_directory, monkeypatch: pytest.MonkeyPatch):
+    """Keep a developer's Google login, and the metadata server, out of unit tests.
+
+    Without this the sign-in library would find the gcloud login of the machine
+    the suite runs on, or look for a metadata server on the network.
+    """
+    for name in (
+        "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT",
+        "SERVONAUT_GCP_API_URL", "SERVONAUT_GCP_TOKEN_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_GCE_CHECK", "true")
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(_outbox_directory / "no-gcloud"))
+    # The library reads NO_GCE_CHECK once, when this module is first imported.
+    metadata = sys.modules.get("google.auth.compute_engine._metadata")
+    if metadata is not None:
+        monkeypatch.setattr(metadata, "_NO_GCE_CHECK", True)
+
+
 _NO_CLASS_APP = object()
 
 

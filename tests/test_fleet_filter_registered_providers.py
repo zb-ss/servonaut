@@ -27,15 +27,16 @@ ROW = record_to_row(FAMILY, record("101", "web-1"))
 
 
 def test_nothing_registered_offers_the_built_in_choices_only() -> None:
-    assert provider_choices() == PROVIDERS
+    # The app's own contract provider is all that follows them.
+    assert provider_choices() == (*PROVIDERS, "gcp", "azure")
     assert FleetFilter().with_provider(FAMILY).provider == ALL
-    assert set(facets([], FleetFilter()).providers) == set(PROVIDERS)
+    assert set(facets([], FleetFilter()).providers) == {*PROVIDERS, "gcp", "azure"}
 
 
 def test_a_registered_provider_follows_the_built_in_choices(
     registered_fake,  # noqa: F811
 ) -> None:
-    assert provider_choices() == (*PROVIDERS, FAMILY)
+    assert provider_choices() == (*PROVIDERS, "gcp", "azure", FAMILY)
     assert provider_choices(lambda family: family == FAMILY) == (*PROVIDERS, FAMILY)
 
 

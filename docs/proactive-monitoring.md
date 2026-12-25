@@ -107,7 +107,7 @@ Remediations are **always a human click** — nothing runs autonomously.
 ## Safety & privacy model
 
 - **Read-only probes** — probing is limited to a read-only allowlist (the
-  same three-tier guard system as the [MCP server](../README.md#mcp-server-for-ai-agents)).
+  same three-tier guard system as the [MCP server](../README.md#ai-agents-mcp)).
 - **Human-in-the-loop** — every remediation requires an explicit click and
   a signed preview; state-changing actions require typed confirmation.
 - **Server-signed commands** — the client executes only the exact command

@@ -249,6 +249,23 @@ def test_tui_and_headless_relays_advertise_the_same_providers(monkeypatch):
     assert _resolve_providers_configured(app) == usable_providers(registry)
 
 
+def test_the_relays_advertise_a_registered_provider_with_an_account():
+    from servonaut.config.schema import AppConfig, GCPConfig
+    from servonaut.services.accounts import AccountRegistry
+    from servonaut.services.accounts.headless import account_labels, usable_providers
+
+    def registry(**gcp):
+        config = AppConfig(gcp=GCPConfig(**gcp))
+        config.aws.enabled = False
+        return AccountRegistry(config)
+
+    on = registry(enabled=True, project_ids=["shop-prod-1234"])
+    assert "gcp" in usable_providers(on)
+    assert account_labels(on)["gcp"] == ["gcp"]
+    off = registry(project_ids=["shop-prod-1234"])
+    assert "gcp" not in usable_providers(off) and "gcp" not in account_labels(off)
+
+
 def test_app_without_a_registry_sends_no_accounts():
     assert _resolve_account_labels(None) is None
     app = MagicMock(spec=[])

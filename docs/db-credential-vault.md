@@ -1,6 +1,6 @@
 # Database credential vault
 
-*Solo and Teams plans — requires a configured [secret store](../README.md#secrets-management-solo).*
+*Solo and Teams plans — requires a configured [secret store](../README.md#keys-and-secrets).*
 
 Give the database introspection tools (`db_processlist`, `db_top_queries`) the
 credentials your apps already use, without ever putting a password in your

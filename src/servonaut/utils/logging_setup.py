@@ -19,10 +19,18 @@ _LOG_FORMAT: Final = "%(asctime)s %(levelname)-7s [%(name)s] %(message)s"
 # in their query string (the relay hub's subscriber token), so they stay at
 # WARNING like the other chatty libraries. The MCP SDK's Streamable HTTP
 # client logs each hosted call's session id and stream retries at INFO.
+# google-auth logs the path of the file GOOGLE_APPLICATION_CREDENTIALS names
+# at DEBUG. The level is set on its base logger: left unset, the library cuts
+# that logger off at its first request and its warnings are lost.
 _NOISY_LOGGERS: Final = (
     "botocore", "boto3", "urllib3", "textual", "httpx", "httpcore",
-    "mcp.client.streamable_http",
+    "mcp.client.streamable_http", "google",
 )
+# The Azure sign-in libraries write tenant and client ids and request addresses
+# at DEBUG, INFO and WARNING, so no level of theirs is safe to keep. A failed
+# sign-in reaches the log through the app's own messages.
+_SILENCED_LOGGERS: Final = ("azure", "msal", "msal_extensions")
+_SILENT: Final = logging.CRITICAL + 1
 
 
 def warn_stderr(message: str) -> None:
@@ -82,4 +90,6 @@ def configure_rotating_log(
     )
     for name in _NOISY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
+    for name in _SILENCED_LOGGERS:
+        logging.getLogger(name).setLevel(_SILENT)
     return log_file

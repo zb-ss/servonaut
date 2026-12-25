@@ -85,6 +85,19 @@ Instance IDs are replaced inside streamed text too — log lines, tool output
 and CloudTrail's username column for instance-role sessions — using the same
 fake the fleet table shows for that instance.
 
+### Google Cloud
+
+Project IDs, custom account labels and the service account of a key file get
+stand-ins, along with the usual server fields. Zones and machine types stay, and
+accounts cannot be edited while demo mode is on. See
+[Google Cloud](google-cloud.md#demo-mode-and-bug-reports).
+
+### Azure
+
+Subscription, directory and application IDs, resource groups and custom account
+labels get stand-ins, along with the usual server fields. Accounts cannot be
+edited while demo mode is on. See [Azure](azure.md#demo-mode-and-bug-reports).
+
 ---
 
 ## What is NOT redacted
@@ -98,7 +111,7 @@ fake the fleet table shows for that instance.
 | Memory module names and keys | Taxonomy — scrub would hide which modules ran |
 | Commands the user types in the terminal overlay | User-authored; not a server secret |
 | On-disk chat session content | Session files stay raw; redaction is display-only |
-| 15-digit numbers (GCP project IDs) | Negative-lookaround prevents false positives |
+| 15-digit numbers (GCP project numbers) | Negative-lookaround prevents false positives |
 
 ---
 
@@ -197,7 +210,7 @@ why or documents the accepted trade-off.
 | Compressed IPv6 forms with double-colon | Addresses like `2001:db8::1` that use `::` elision may produce malformed display output like `2001:db8::1::1` after substitution. The real address bits are removed, but the rendering can look strange. This is a cosmetic issue only — no real address leaks. |
 | MAC addresses (e.g. `aa:bb:cc:dd:ee:ff`) | The IPv6 regex may match 6-group hex-colon sequences. MAC addresses are not a privacy concern so false-positive replacement is harmless but noted here. |
 | Uppercase `ARN:` prefix | The ARN regex matches only lowercase `arn:`. AWS tooling always emits lowercase, so this is low-priority. |
-| 15-digit numbers (GCP project IDs) | Intentionally excluded by the `(?<![\d.])(\d{12})(?![\d.])` lookaround. |
+| 15-digit numbers (GCP project numbers) | Intentionally excluded by the `(?<![\d.])(\d{12})(?![\d.])` lookaround. |
 | Timestamps containing 12-digit sub-sequences (e.g. `10:23:45.123456789012`) | Excluded by the dot-boundary lookaround (`(?<![\d.])` / `(?![\d.])`). |
 | Process tree / system monitor output | P2 — Not fixable by the demo-mode pipeline. **Do not show a process list or system monitor while recording.** Process names and arguments can reveal real service names, users, and paths that are not captured by any redactor. |
 | Toggle race condition | P3 — If a log-viewer or CloudWatch stream flush lands during the ~100 ms window after `ctrl+shift+d` is pressed, one partial frame of real data may appear. Wait one second after toggling before starting a recording. |

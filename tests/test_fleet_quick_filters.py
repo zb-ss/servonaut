@@ -64,11 +64,11 @@ def test_facets_count_each_group_with_the_other_applied() -> None:
     assert counts.states == {"running": 1, "stopped": 1, "other": 0}
 
     counts = facets(rows, FleetFilter(state="running"))
-    assert counts.providers == {"aws": 1, "ovh": 1, "hetzner": 0, "hetzner-robot": 0, "custom": 0, "shared": 1}
+    assert counts.providers == {"aws": 1, "ovh": 1, "hetzner": 0, "hetzner-robot": 0, "custom": 0, "shared": 1, "gcp": 0, "azure": 0}
 
     counts = facets(rows, FleetFilter(state="other", provider="hetzner-robot"))
     assert counts.states == {"running": 0, "stopped": 0, "other": 1}
-    assert counts.providers == {"aws": 0, "ovh": 0, "hetzner": 1, "hetzner-robot": 1, "custom": 1, "shared": 0}
+    assert counts.providers == {"aws": 0, "ovh": 0, "hetzner": 1, "hetzner-robot": 1, "custom": 1, "shared": 0, "gcp": 0, "azure": 0}
 
 
 def test_facets_of_nothing_are_zero() -> None:

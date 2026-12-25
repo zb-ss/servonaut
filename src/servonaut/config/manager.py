@@ -23,9 +23,11 @@ from .schema import (
     AppConfig,
     AWSAccount,
     AWSConfig,
+    AzureAccount,
     AzureConfig,
     CustomServer,
     DBProfile,
+    GCPAccount,
     GCPConfig,
     HetznerAccount,
     HetznerConfig,
@@ -120,7 +122,9 @@ def _coerce_provider(cls: type, data: Any, label: str, account_cls: type) -> Any
             ObjectStorageConfig, raw['object_storage'], f'{label}.object_storage'
         )
     accounts = []
-    for index, entry in enumerate(raw.get('accounts') or []):
+    entries = raw.get('accounts')
+    # A hand-edited value that is not a list reads as no extra accounts.
+    for index, entry in enumerate(entries if isinstance(entries, list) else []):
         if not isinstance(entry, dict):
             logger.warning("Ignoring malformed %s.accounts[%d] entry", label, index)
             continue
@@ -1543,8 +1547,11 @@ class ConfigManager:
         )
         aws = _coerce_provider(AWSConfig, raw_data.get('aws', {}), 'aws', AWSAccount)
 
-        gcp = _coerce(GCPConfig, raw_data.get('gcp', {}), 'gcp')
-        azure = _coerce(AzureConfig, raw_data.get('azure', {}), 'azure')
+        gcp = _coerce_provider(GCPConfig, raw_data.get('gcp', {}), 'gcp', GCPAccount)
+        azure_data = raw_data.get('azure')
+        azure = _coerce_provider(
+            AzureConfig, azure_data if isinstance(azure_data, dict) else {}, 'azure', AzureAccount,
+        )
         memory = _coerce(MemoryConfig, raw_data.get('memory', {}), 'memory')
         vault = _coerce(VaultConfig, raw_data.get('vault', {}), 'vault')
         ssh_config = _coerce(SSHConfig, raw_data.get('ssh', {}), 'ssh')

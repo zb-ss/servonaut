@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Servonaut — Interactive TUI for managing AWS EC2 SSH connections."""
+"""Servonaut — A terminal UI and CLI for AWS, Hetzner, OVHcloud, Google Cloud, Azure and any SSH host."""
 from __future__ import annotations
 
 import argparse
@@ -1564,7 +1564,10 @@ def _main() -> None:
     _prune_empty_env()
     parser = argparse.ArgumentParser(
         prog='servonaut',
-        description='Servonaut — Interactive TUI for managing AWS EC2 SSH connections'
+        description=(
+            'Servonaut — A terminal UI and CLI for AWS, Hetzner, OVHcloud, '
+            'Google Cloud, Azure and any SSH host'
+        )
     )
     from servonaut import get_version
     parser.add_argument('--version', action='version',

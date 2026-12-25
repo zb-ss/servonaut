@@ -27,6 +27,7 @@ class _UnindexedMemory:
 @pytest.mark.parametrize("instance_id, provider", [
     (_ROBOT_ID, "hetzner-robot"),
     ("i-0abc1234", "aws"),
+    ("gcp-1234567890123456789", "gcp"),
 ])
 def test_drift_lookup_finds_memory_in_the_provider_folder(instance_id: str, provider: str) -> None:
     app = SimpleNamespace(instances=[], memory_service=_UnindexedMemory(provider))

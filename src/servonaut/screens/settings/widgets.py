@@ -139,35 +139,6 @@ class EnvVarInput(Vertical):
         ))
 
 
-class PreviewBanner(Static):
-    """Non-dismissible notice for a scaffolded-but-not-live settings feature.
-
-    Use at the top of a panel whose config persists but whose underlying
-    integration isn't wired up yet, so the user knows saving stores their
-    settings for later rather than activating anything now.
-    """
-
-    DEFAULT_CSS = """
-    PreviewBanner {
-        height: auto;
-        border: round $warning;
-        background: $warning 10%;
-        color: $text;
-        padding: 0 1;
-        margin: 0 0 1 0;
-    }
-    """
-
-    def __init__(self, feature: str, **kwargs) -> None:
-        message = tr(
-            "[b]Preview[/b] — {feature} isn't live yet. You can save "
-            "settings here so they're ready, but instances aren't fetched into "
-            "the fleet yet.",
-            feature=escape(feature),
-        )
-        super().__init__(message, **kwargs)
-
-
 class StringListEditor(Vertical):
     """Add/remove editor for a list of plain strings.
 

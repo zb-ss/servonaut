@@ -15,7 +15,7 @@ from textual.widget import Widget
 from textual.widgets import Static
 
 from servonaut.i18n import tr, trc
-from servonaut.providers.descriptors import title_for
+from servonaut.providers.descriptors import calls_project_subscription, project_of, title_for
 from servonaut.providers.rows import ssh_hints
 from servonaut.utils.instance_resolver import display_name, is_contract_row
 from servonaut.utils.markup import literal
@@ -34,6 +34,7 @@ VALUE_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("public_ip", tr("Public IP"), trc("short field label", "IP")),
     ("private_ip", tr("Private IP"), trc("short field label", "Priv")),
     ("hostname", tr("Hostname"), trc("short field label", "Host")),
+    ("project", tr("Project"), trc("short field label", "Proj")),
     ("region", tr("Region"), tr("Region")),
     ("type", tr("Type"), tr("Type")),
     ("id", tr("ID"), tr("ID")),
@@ -48,6 +49,8 @@ VALUE_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("account", tr("Account"), trc("short field label", "Acct")),
     ("account_id", tr("Account ID"), trc("short field label", "Acct ID")),
 )
+# What the "project" row is called for a provider that has subscriptions.
+_SUBSCRIPTION_LABELS = (tr("Subscription"), trc("short field label", "Sub"))
 _ACCOUNT_FIELDS = frozenset({"account", "account_id"})
 # The list's label column as the stylesheet sets it; longer labels widen it.
 _LABEL_WIDTH = 11
@@ -78,6 +81,8 @@ def instance_values(instance: Optional[dict]) -> dict[str, str]:
             value = state_label(instance)
         elif key == "provider" and is_contract_row(instance):
             value = title_for(instance)
+        elif key == "project":
+            value = project_of(instance)
         elif key == "hostname":
             # Only a registered provider's row: other rows keep their own list.
             value = ssh_hints(instance).hostname
@@ -131,6 +136,11 @@ class ValueRow(Horizontal):
         # Only "Y" (or a click) walks the values: they stay out of the Tab chain.
         parent = self.parent
         return isinstance(parent, _ValueWalker) and parent.walking
+
+    def set_label(self, label: str) -> None:
+        if label != self.label:
+            self.label = label
+            self._label_widget.update(label)
 
     def set_value(self, value: str) -> None:
         self.value = value
@@ -222,16 +232,39 @@ class _ValueWalker:
     can_focus = False
 
     def compose(self) -> ComposeResult:
-        longest = max(cell_len(label) for _key, label, _short in VALUE_FIELDS)
         for key, label, short in VALUE_FIELDS:
             row = ValueRow(key, short if self.compact else label, compact=self.compact)
-            if not self.compact and longest >= _LABEL_WIDTH:
-                row._label_widget.styles.width = longest + 1
             row.display = False
             yield row
 
+    def on_mount(self) -> None:
+        self._size_labels()
+
+    def _name_project(self, instance: Optional[dict]) -> None:
+        """Label the project row by what the server's provider calls it."""
+        label, short = next(
+            (label, short) for key, label, short in VALUE_FIELDS if key == "project"
+        )
+        if instance and calls_project_subscription(instance):
+            label, short = _SUBSCRIPTION_LABELS
+        for row in self.query(ValueRow):
+            if row.field == "project":
+                row.set_label(short if self.compact else label)
+        self._size_labels()
+
+    def _size_labels(self) -> None:
+        """Widen the list's label column when a label does not fit it."""
+        if self.compact:
+            return
+        rows = self.query(ValueRow)
+        longest = max((cell_len(row.label) for row in rows), default=0)
+        width = longest + 1 if longest >= _LABEL_WIDTH else None
+        for row in rows:
+            row._label_widget.styles.width = width
+
     def set_instance(self, instance: Optional[dict]) -> None:
         values = instance_values(instance)
+        self._name_project(instance)
         for row in self.query(ValueRow):
             value = values.get(row.field)
             row.display = value is not None

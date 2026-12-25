@@ -119,8 +119,34 @@ def describe_candidate(row: dict, candidates: Sequence[dict] = ()) -> str:
         title = descriptors.title_for(provider)
     else:
         title = _PROVIDER_TITLES.get(provider) or str(row.get("provider") or "").strip() or provider
-    details = ", ".join(part for part in (instance_id if instance_id != ref else "", title) if part)
+    parts = [instance_id if instance_id != ref else "", title]
+    if instance_id == ref and is_contract_row(row):
+        # An id alone tells nobody which server it is.
+        parts += [
+            descriptors.project_of(row), _group_if_needed(row, candidates),
+            str(row.get("region") or ""),
+        ]
+    details = ", ".join(part for part in parts if part)
     return f"{ref} ({details})" if details else ref
+
+
+def _group_if_needed(row: dict, candidates: Sequence[dict]) -> str:
+    """The row's group, when name, project and region leave another candidate alike."""
+    group = descriptors.group_of(row)
+    if not group:
+        return ""
+    alike = any(
+        _key(other) != _key(row) and _looks(other) == _looks(row) for other in candidates
+    )
+    return group if alike else ""
+
+
+def _looks(row: dict) -> tuple:
+    """What an ambiguity line without ids and groups tells of a server."""
+    return (
+        descriptors.row_family(row), str(row.get("name") or "").lower(),
+        descriptors.project_of(row), str(row.get("region") or ""),
+    )
 
 
 def _key(row: dict) -> tuple:

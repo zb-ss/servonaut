@@ -36,12 +36,17 @@ AWS = "aws"
 HETZNER = "hetzner"
 HETZNER_ROBOT = "hetzner-robot"
 OVH = "ovh"
+GCP = "gcp"
+AZURE = "azure"
 PROVIDERS: Tuple[str, ...] = (AWS, HETZNER, OVH)
 
 # Display names used in messages ("Hetzner · staging: ...").
 PROVIDER_TITLES: Dict[str, str] = {
-    provider: title_for(provider) for provider in (AWS, HETZNER, OVH, HETZNER_ROBOT)
+    provider: title_for(provider)
+    for provider in (AWS, HETZNER, OVH, HETZNER_ROBOT, GCP)
 }
+# Not from the provider table: it has no entry for Azure.
+PROVIDER_TITLES[AZURE] = "Azure"
 
 LABEL_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,%d}$" % (ACCOUNT_LABEL_MAX_LENGTH - 1)
@@ -53,7 +58,7 @@ class AccountRef:
     """Identifies one provider account.
 
     Attributes:
-        provider: ``"aws"``, ``"hetzner"`` or ``"ovh"``.
+        provider: The provider family, such as ``"aws"`` or ``"gcp"``.
         label: Display label, unique across all providers (case-insensitive).
         primary: True for the account described by the provider block itself.
     """
@@ -133,7 +138,17 @@ def _primary_labels(config: "AppConfig") -> Dict[str, str]:
             label = provider
         taken.add(label.lower())
         labels[provider] = label
-    labels[HETZNER_ROBOT] = _robot_primary_label(config, taken)
+    labels[HETZNER_ROBOT] = _robot_primary_label(config, set(taken))
+    # Last, so that it never takes a label another provider holds.
+    if config.hetzner_robot.enabled is True:
+        taken.add(labels[HETZNER_ROBOT].lower())
+        taken.update(_extra_label_keys(config.hetzner_robot))
+    for block in (config.aws, config.hetzner, config.ovh):
+        taken.update(_extra_label_keys(block))
+    labels[GCP] = _gcp_primary_label(config, taken)
+    taken.add(labels[GCP].lower())
+    taken.update(_read_extra_label_keys(config.gcp))
+    labels[AZURE] = _azure_primary_label(config, taken)
     return labels
 
 
@@ -155,6 +170,41 @@ def _robot_primary_label(config: "AppConfig", taken: set[str]) -> str:
         label = f"{HETZNER_ROBOT}-{index}"
         index += 1
     return label
+
+
+def _gcp_primary_label(config: "AppConfig", taken: set[str]) -> str:
+    return _cloud_primary_label(GCP, config.gcp, taken)
+
+
+def _azure_primary_label(config: "AppConfig", taken: set[str]) -> str:
+    return _cloud_primary_label(AZURE, config.azure, taken)
+
+
+def _cloud_primary_label(provider: str, block: Any, taken: set[str]) -> str:
+    # Read defensively: a hand-edited block must not break the other labels.
+    configured = block.label.strip() if isinstance(block.label, str) else ""
+    if (
+        configured
+        and configured.lower() not in taken
+        and _primary_label_problem(provider, configured) is None
+    ):
+        return configured
+    used = taken | _read_extra_label_keys(block)
+    label, index = provider, 2
+    while label in used:
+        label = f"{provider}-{index}"
+        index += 1
+    return label
+
+
+def _read_extra_label_keys(block: Any) -> set[str]:
+    """As :func:`_extra_label_keys`, for a block that may hold anything."""
+    extras = block.accounts if isinstance(block.accounts, list) else []
+    return {
+        extra.label.strip().lower()
+        for extra in extras
+        if isinstance(getattr(extra, "label", None), str)
+    }
 
 
 def _primary_label_problem(provider: str, label: str) -> Optional[str]:
