@@ -134,7 +134,10 @@ def _resolved_secret(account: ConnectorAccount, setting: Setting, value: str) ->
         # Not chained: the cause holds a byte of the file or the user's name.
         raise _invalid(account, setting, "names a file that can't be read") from None
     if not resolved:
-        raise _invalid(account, setting, "is empty: check the variable or file it names")
+        raise _invalid(
+            account, setting,
+            "has no value: its variable is not set, or its file is missing or empty",
+        )
     return resolved
 
 

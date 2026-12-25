@@ -29,6 +29,11 @@ ACCOUNT_ID_KEY = "account_id"
 QUALIFIED_KEY = "account_qualified"
 
 
+def _joined(errors: List[str]) -> str:
+    """One line of the accounts' messages: only the last keeps its full stop."""
+    return "; ".join([*(error.removesuffix(".") for error in errors[:-1]), *errors[-1:]])
+
+
 @dataclass
 class AccountBinding:
     """One account of a provider and the service that serves it."""
@@ -219,7 +224,7 @@ class AccountFleet:
             if getattr(binding.service, "last_fetch_partial", False) is True:
                 partial = True
 
-        self.last_fetch_error = "; ".join(errors) if errors else None
+        self.last_fetch_error = _joined(errors) if errors else None
         if raised and len(raised) == len(self.bindings):
             self.last_fetch_partial = False
             raise raised[0]
@@ -230,7 +235,7 @@ class AccountFleet:
         kept = self._dedupe(rows)
         if self._report_repeats and self._repeats:
             errors.extend(self.repeat_messages())
-            self.last_fetch_error = "; ".join(errors)
+            self.last_fetch_error = _joined(errors)
             self.last_fetch_partial = True
         return kept
 

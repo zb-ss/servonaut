@@ -127,6 +127,15 @@ class TestAccountFleet:
             _run(fleet.fetch_instances_cached(force_refresh=True))
         assert fleet.last_fetch_error == "hetzner: one; staging: two"
 
+    def test_sentences_of_several_accounts_are_joined_without_a_stray_full_stop(self):
+        fleet = _fleet(FakeService([]), FakeService([]))
+        for binding in fleet.bindings:
+            binding.service.error = "The API answered 503."
+        _run(fleet.fetch_instances_cached(force_refresh=True))
+        assert fleet.last_fetch_error == (
+            "hetzner: The API answered 503; staging: The API answered 503."
+        )
+
     def test_a_single_failing_account_raises_like_before(self):
         fleet = _fleet(FakeService([], raises=RuntimeError("refused")))
         with pytest.raises(RuntimeError):
