@@ -26,7 +26,7 @@ from urllib.parse import quote
 
 import httpx
 
-from servonaut.config.gcp_accounts import project_problem
+from servonaut.config.gcp_accounts import project_name, project_problem
 from servonaut.providers.contract import ErrorCode
 from servonaut.services.gcp.auth import TokenSource
 from servonaut.services.gcp.errors import (
@@ -105,8 +105,7 @@ class ComputeClient:
         problem = project_problem(project)
         if problem is not None:
             raise GcpError(
-                ErrorCode.INVALID_SETTINGS, problem,
-                reason=GcpReason.PROJECT_NOT_FOUND, detail={"project": project},
+                ErrorCode.INVALID_SETTINGS, problem, reason=GcpReason.PROJECT_NOT_FOUND,
             )
         url = self._url("projects", project, "aggregated", "instances")
         params = {
@@ -315,7 +314,7 @@ async def each_project(
         if not task.cancelled():
             results[project] = task.result()
         elif not stopped:
-            results[project] = _out_of_time(project)
+            results[project] = _out_of_time(project_name(projects, project))
     return results
 
 

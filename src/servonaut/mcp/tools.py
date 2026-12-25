@@ -51,6 +51,13 @@ from servonaut.services.accounts.headless import (
     usable_account,
 )
 from servonaut.services.accounts.registry import UnknownAccountError
+from servonaut.services.ip_ban_service import (
+    UNLISTED_SERVER,
+    aws_bans_protect,
+    is_address_or_network,
+    on_server_advice,
+    unlisted_server_note,
+)
 from servonaut.services.bw_key_notice import BW_KEY_UNAVAILABLE, bw_key_notice, bw_key_reason
 from servonaut.services.api_client import ClientUpdateRequiredError, find_client_update_required
 from servonaut.services.client_identity import format_update_required_message, get_client_identity
@@ -7093,6 +7100,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         rows = [*self._directory.custom_rows()]
         for provider in ('aws', 'ovh', 'hetzner', *(d.id for d in registered())):
             rows.extend(self._directory.cached_provider_rows(provider))
+        # A bare-metal server can be a bastion too.
+        rows.extend(self._directory.cached_provider_rows(HETZNER_ROBOT))
         rows.extend(shared)
         return shared, rows
 
@@ -9265,6 +9274,12 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('ip_ban_set', args, '', False, 'no_targets')
             return "Error: provide at least one ip_address, cidr, or ip_addresses[]."
 
+        unlisted = False
+        if site and config_name:
+            refusal, unlisted = await self._check_ban_site(site, targets, action_norm, args)
+            if refusal:
+                return refusal
+
         # --- site path: resolve the WebACL fronting the site/instance ---
         if site and not config_name:
             return await self._ip_ban_via_site(
@@ -9303,8 +9318,39 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             target_label=config_name, web_acl="", action=action_norm,
             applied=applied, failed=failed,
         )
-        self._audit.log('ip_ban_set', args, result, bool(applied) and not failed)
+        unlisted = unlisted and bool(applied)
+        if unlisted:
+            result += f"\n  note: {unlisted_server_note(site, config_name, action_norm == 'unban')}"
+        self._audit.log(
+            'ip_ban_set', args, result, bool(applied) and not failed,
+            UNLISTED_SERVER if unlisted else '',
+        )
         return result
+
+    async def _check_ban_site(
+        self, site: str, targets: List[str], action_norm: str, args: Dict,
+    ) -> Tuple[Optional[str], bool]:
+        """``(refusal, unlisted)`` for using a named ban config for *site*.
+
+        A config bans in AWS whatever server it was asked for, so a named
+        server hosted elsewhere is refused instead of reported as protected.
+        *unlisted* says the server list does not hold *site*.
+        """
+        if site.startswith("arn:"):
+            return None, False
+        try:
+            server = await self._find_instance(site)
+        except (AmbiguousInstanceError, UnknownAccountError) as e:
+            self._audit.log('ip_ban_set', args, '', False, f"validation: {e}")
+            return f"Error: {e}", False
+        if not server or aws_bans_protect(server):
+            return None, not server
+        self._audit.log('ip_ban_set', args, '', False, 'not_aws_server')
+        return (
+            f"Error: {site} is not listed as an AWS server, so no AWS ban configuration "
+            f"can protect it; nothing was changed. "
+            f"{on_server_advice(targets, unban=action_norm == 'unban')}"
+        ), False
 
     async def _ip_ban_via_site(
         self, site: str, targets: List[str], action_norm: str,
@@ -9312,7 +9358,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
     ) -> str:
         acl = await self._resolve_webacl(site, region, account)
         if acl.get("error"):
-            return self._webacl_refused('ip_ban_set', args, acl)
+            refused = self._webacl_refused('ip_ban_set', args, acl)
+            server = acl.get("server")
+            if server is None or aws_bans_protect(server):
+                return refused
+            return f"{refused}. {on_server_advice(targets, unban=action_norm == 'unban')}"
         res = await self._waf_service(acl).add_ip_to_block_ipset(
             acl["name"], acl["id"], acl["scope"], acl["region"],
             cidrs=targets, remove=(action_norm == 'unban'),
@@ -9504,13 +9554,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         # Only a config in the site's own AWS account can protect it; with
         # several accounts and the site's unknown, no config is guessed.
         site_account = acl.get("account")
-        # A ban config cannot protect a server of a provider not built in.
-        family = acl.get("family")
-        descriptor = descriptor_for(family) if family else None
-        unprotected = bool(family) and not (descriptor and descriptor.legacy)
-        if unprotected:
-            webacl_note += "; the site's provider is not recognised, so no ban config applies"
-        elif (
+        server = acl.get("server")
+        if server is not None and not aws_bans_protect(server):
+            return self._block_ip_outside_aws(args, site, ip.strip(), act, acl)
+        if (
             site_account is None and self._accounts is not None
             and self._accounts.is_multi('aws')
         ):
@@ -9528,8 +9575,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                     res = {'success': False, 'message': str(e)}
                 layer = getattr(cfg, 'method', 'sg')
                 layer = {'security_group': 'sg', 'nacl': 'nacl', 'waf': 'waf'}.get(layer, layer)
+                applied = bool(res.get('success'))
+                unlisted = applied and bool(acl.get("unlisted"))
                 out = self._format_block_ip(
-                    site, ip, act, layer=layer, applied=bool(res.get('success')),
+                    site, ip, act, layer=layer, applied=applied,
                     detail=f"config '{cfg.name}' ({getattr(cfg,'method','')}): {res.get('message','')}",
                     failed=[] if res.get('success') else [{"ip": ip, "reason": res.get('message','')}],
                     rationale=(
@@ -9539,7 +9588,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                         "ALB-fronted traffic prefer a WebACL (source IP is the ALB)."
                     ),
                 )
-                self._audit.log('block_ip', args, out, bool(res.get('success')))
+                if unlisted:
+                    out += f"\n  note: {unlisted_server_note(site, cfg.name, ban_action == 'unban')}"
+                self._audit.log(
+                    'block_ip', args, out, applied, UNLISTED_SERVER if unlisted else '',
+                )
                 return out
 
         # --- layer 3: no AWS layer available → recommend host-level ---
@@ -9559,7 +9612,28 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 "if it trusts forwarded IPs."
             ),
         )
-        reason = 'unknown_provider' if unprotected else 'no_aws_layer'
+        self._audit.log('block_ip', args, out, False, 'no_aws_layer')
+        return out
+
+    def _block_ip_outside_aws(self, args, site, ip, action, acl) -> str:
+        """The block_ip answer for a server no AWS ban can protect."""
+        if not is_address_or_network(ip):
+            self._audit.log('block_ip', args, '', False, 'validation: invalid_ip')
+            return f"Error: Invalid IP address: {ip!r}."
+        advice = on_server_advice([ip], unban=action == 'unblock')
+        unknown = descriptor_for(acl.get("family") or "") is None
+        why = (
+            "the site's provider is not recognised" if unknown
+            else "the site is not listed as an AWS server"
+        )
+        out = self._format_block_ip(
+            site, ip, action, layer="host", applied=False, detail=advice, failed=[],
+            rationale=(
+                f"{why}, so no AWS WebACL, security group or network ACL ban "
+                "can protect it; nothing was changed."
+            ),
+        )
+        reason = 'unknown_provider' if unknown else 'not_aws_server'
         self._audit.log('block_ip', args, out, False, reason)
         return out
 

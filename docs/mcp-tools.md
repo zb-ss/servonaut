@@ -96,7 +96,7 @@ Notes:
   running when the call returns.
 - `hetzner_get_firewall_action_status` accepts a complete receipt or the exact
   `firewall_id` and original project to recover a local deletion claim.
-- `cloudwatch_top_ips` reads WAF and load balancer logs and ranks client IPs with allowed and blocked counts. Check the result with `cloudtrail_lookup_events`, then block with `ip_ban_set` (WAF, security group or NACL).
+- `cloudwatch_top_ips` reads WAF and load balancer logs and ranks client IPs with allowed and blocked counts. Check the result with `cloudtrail_lookup_events`, then block with `ip_ban_set` (WAF, security group or NACL). These bans act in AWS, so `block_ip` and `ip_ban_set` apply them to AWS servers only. For a server hosted elsewhere they change nothing and say how to block the address on the server itself.
 - `whoami` returns session metadata. The OAuth bearer token is never exposed.
 - `api_request` makes authenticated REST calls to servonaut.dev, refreshes the token on a 401, and allows 30 calls per minute from the CLI. The bearer token stays on the CLI.
 - `mcp_tool_call` sends a `tools/call` request to the hosted MCP server at `mcp.servonaut.dev`, for tools your plan includes. It uses Streamable HTTP and falls back to SSE for servers without that endpoint.

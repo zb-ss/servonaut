@@ -15,6 +15,8 @@ import httpx
 from servonaut.config.gcp_accounts import (
     SIGN_IN_KEY_FILE,
     GcpAccountSettings,
+    project_entry,
+    project_name,
     project_problem,
 )
 from servonaut.services.gcp.auth import TokenSource, key_file_summary
@@ -40,7 +42,11 @@ POWER_PERMISSIONS = (
 
 @dataclass(frozen=True)
 class ProjectCheck:
-    """One project's outcome. ``servers`` and ``power`` are None when unknown."""
+    """One project's outcome. ``servers`` and ``power`` are None when unknown.
+
+    ``entry`` is set for an unusable ID: its place in the account, which
+    ``project`` then names instead of the value.
+    """
 
     project: str
     servers: Optional[int]
@@ -48,6 +54,7 @@ class ProjectCheck:
     reason: Optional[GcpReason]
     message: str
     detail: Mapping[str, str] = field(default_factory=dict)
+    entry: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -126,8 +133,12 @@ async def _check_projects(
             parallel=limits.max_parallel_projects,
             timeout_seconds=limits.listing_timeout_seconds,
         )
+    ids = settings.project_ids
     return tuple(
-        ProjectCheck(project, None, None, result.reason, result.message, result.detail)
+        ProjectCheck(
+            project_name(ids, project), None, None, result.reason, result.message,
+            result.detail, entry=project_entry(ids, project),
+        )
         if isinstance(result, GcpError) else result
         for project, result in results.items()
     )
