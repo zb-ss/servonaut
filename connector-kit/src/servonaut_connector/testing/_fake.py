@@ -239,6 +239,10 @@ class FakeProvider:
             return self.error(409, "the server is locked"), account
         if change and scenario.name == "power_slow":
             self.stopped.wait(scenario.seconds)
+            with self.lock:
+                over = self.scenario is not scenario
+            if over:  # it belongs to a test that has ended: change nothing
+                return self.error(503, "too late"), account
         reply = self.routes(request, account) or self.error(404, "not found")
         if change and scenario.name == "power_error":  # done, but it says it failed
             return self.error(scenario.status, "internal error"), account
