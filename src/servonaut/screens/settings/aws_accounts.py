@@ -14,11 +14,12 @@ from dataclasses import replace
 from typing import Any, List, Optional, Tuple
 
 from servonaut.i18n import tr, trc
-from servonaut.utils.markup import escape_markup as escape
+from servonaut.utils.markup import escape_markup as escape, literal
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal
 from textual.css.query import NoMatches
+from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, Select, Static
 
 from servonaut.config.schema import AWSAccount
@@ -113,9 +114,6 @@ class AwsAccountsSection(AccountsSection):
     }
     AwsAccountsSection #aws_account_form_hint {
         color: $text-muted;
-    }
-    AwsAccountsSection #aws_account_form_error {
-        color: $error;
     }
     AwsAccountsSection #aws_account_detected_row,
     AwsAccountsSection #aws_account_form_actions {
@@ -361,12 +359,23 @@ class AwsAccountsSection(AccountsSection):
         for widget in self.query(".field-error"):
             widget.remove_class("field-error")
         error = self.query_one("#aws_account_form_error", Static)
-        error.update(escape(shown_text(self.app, config, message)))
+        # Coloured here: the app's own text colour wins over a widget's rule.
+        error.update(literal(shown_text(self.app, config, message), "$text-error"))
         error.display = bool(message)
         if field_id:
             field = self.query_one(f"#{field_id}", Input)
+            # Right below the field: the end of the form may be out of sight.
+            self.query_one("#aws_account_form").move_child(error, after=field.parent)
             field.add_class("field-error")
-            field.focus()
+            field.focus(scroll_visible=False)
+            self.call_after_refresh(self._show_field_and_reason, field.parent, error)
+
+    @staticmethod
+    def _show_field_and_reason(row: Widget, error: Static) -> None:
+        # From below, the scroll stops at the first of the two: ask for both,
+        # the reason last, in case the window has no room for them together.
+        row.scroll_visible(animate=False, immediate=True)
+        error.scroll_visible(animate=False, immediate=True)
 
     def _save_form(self) -> None:
         config = self.app.config_manager.get()

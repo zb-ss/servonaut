@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import secrets
 import stat
 import threading
@@ -707,7 +708,6 @@ class MemoryStore:
         if modules is None:
             # Full clear: remove the entire instance directory.
             if instance_dir.exists():
-                import shutil
                 shutil.rmtree(instance_dir)
                 logger.debug("Cleared all memory for %s", instance_id)
             self._remove_from_index(instance_id)
@@ -723,6 +723,56 @@ class MemoryStore:
                     logger.debug("Cleared module %s for %s", module, instance_id)
                 except OSError as exc:
                     logger.warning("Could not clear module %s: %s", module, exc)
+
+    @_record_locked
+    def purge(self, instance_id: str) -> bool:
+        """Delete every folder filed for *instance_id*, and its index entry.
+
+        A custom server's label names its folder and is free text, so the
+        folders are found on disk and from the index entry rather than from a
+        list of providers. Only plain directories inside the memory root are
+        removed; no symlink is followed.
+
+        Returns:
+            Whether anything was stored for *instance_id*.
+
+        Raises:
+            ValueError: If *instance_id* fails safety validation.
+            RecordLockTimeout: Another process is changing the record.
+            OSError: A folder could not be deleted.
+        """
+        _validate_instance_id(instance_id)
+        instance_id = self._resolve_id(instance_id)
+        labels = set(self.find_instance_dirs(instance_id))
+        # A label holding "/" nests deeper than the scan looks.
+        entry = self.get_index_entry(instance_id)
+        recorded = (entry or {}).get("provider")
+        if isinstance(recorded, str):
+            labels.add(_provider_slug(recorded))
+        found = entry is not None
+        for label in sorted(labels):
+            folder = self._plain_folder(label, instance_id)
+            if folder is not None:
+                shutil.rmtree(folder)
+                found = True
+                logger.debug("Purged memory for %s", instance_id)
+        self._remove_from_index(instance_id)
+        return found
+
+    def _plain_folder(self, label: str, instance_id: str) -> Optional[Path]:
+        """``<root>/<label>/<instance_id>`` if it exists and no step leaves the root."""
+        parts = Path(label).parts
+        if not parts or Path(label).is_absolute() or ".." in parts:
+            return None
+        folder = self._root
+        for part in (*parts, instance_id):
+            folder = folder / part
+            try:
+                if not _is_plain(folder, True):
+                    return None
+            except (OSError, ValueError):
+                return None
+        return folder
 
     # ------------------------------------------------------------------
     # Index

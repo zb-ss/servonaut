@@ -160,7 +160,8 @@ async def test_notifications_keep_live_composer_controls_and_footer_clear(
             assert composer.document is document and composer.selection == selection
             assert app.focused is composer
 
-            await wait_until(lambda: rack.scroll_y == rack.max_scroll_y)
+            # The lane opens at the start of the newest notice, not at its end.
+            await wait_until(lambda: 0 < rack.scroll_y < rack.max_scroll_y)
             for bottom, expected in ((False, "Copied 2 lines"), (True, "Example detail 12.")):
                 await _wheel_to(app, pilot, screen, rack, bottom=bottom, expected=expected)
                 _protected(app, screen, composer, original_pose)
