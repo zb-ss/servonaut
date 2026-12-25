@@ -25,7 +25,6 @@ from servonaut.config.azure_accounts import (
     resource_group_problem,
     sign_in_problem,
     subscription_problem,
-    subscriptions_in_two_accounts,
 )
 from servonaut.config.schema import (
     AppConfig,
@@ -195,15 +194,6 @@ def test_tenant_and_user_name_rules() -> None:
         assert not TENANT_ID_RE.fullmatch(bad), bad
     assert SSH_USER_RE.fullmatch("azureuser")
     assert not SSH_USER_RE.fullmatch("-oProxyCommand")
-
-
-def test_a_subscription_named_twice_lists_both_accounts_in_order() -> None:
-    config = _config(subscription_ids=[SUB_A, SUB_B], accounts=[
-        AzureAccount(label="lab", subscription_ids=[SUB_A.upper()]),
-    ])
-    accounts = azure_accounts(config)
-    assert subscriptions_in_two_accounts(accounts) == {SUB_A: ["azure", "lab"]}
-    assert subscriptions_in_two_accounts(accounts[:1]) == {}
 
 
 def test_identifying_values_cover_every_account_and_no_secret() -> None:

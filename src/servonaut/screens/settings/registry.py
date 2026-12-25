@@ -26,8 +26,6 @@ class PanelSpec:
         group: Section heading the nav button lives under.
         keywords: Extra search terms (besides the title) the search box matches.
         factory: Zero-arg callable returning the panel class. Imports lazily.
-        preview: When True, the nav button gets a "· preview" tag — the feature
-            is scaffolded but not yet live (its panel shows a preview banner).
     """
 
     id: str
@@ -35,7 +33,6 @@ class PanelSpec:
     group: str
     keywords: List[str] = field(default_factory=list)
     factory: Callable[[], type[SettingsPanel]] = None  # type: ignore[assignment]
-    preview: bool = False
 
 
 def _panel(module: str, cls: str) -> Callable[[], type[SettingsPanel]]:
@@ -213,9 +210,8 @@ PANELS: List[PanelSpec] = [
         id="azure",
         title="Azure",  # not-ui: a product name
         group=tr("Cloud providers"),
-        keywords=_words(trc("search words", "azure, vm, subscription, resource, group, preview")),
+        keywords=_words(trc("search words", "azure, vm, subscription, resource, group, tenant, client secret, app registration")),
         factory=_panel("azure", "AzurePanel"),
-        preview=True,
     ),
     # -------------------------------------------------------------------- AI
     PanelSpec(

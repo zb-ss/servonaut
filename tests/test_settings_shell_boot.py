@@ -206,34 +206,6 @@ async def test_nav_sections_collapsible_and_search_aware():
 
 
 @pytest.mark.asyncio
-async def test_preview_panels_show_banner_and_nav_tag():
-    """The scaffolded provider (Azure) carries a preview banner + nav tag.
-
-    The nav tag is spec-driven so it is asserted before the panel is built;
-    the banner needs the panel, so it is built on demand first.
-    """
-    from servonaut.screens.settings.widgets import PreviewBanner
-
-    app = _SettingsBootApp()
-    async with app.run_test(size=(140, 45)) as pilot:
-        await pilot.pause()
-        await pilot.pause()
-        screen = app.screen
-        for pid in ("azure",):
-            # Nav tag is available without building the panel.
-            assert "preview" in str(screen.query_one(f"#navbtn_{pid}").label).lower()
-            screen._ensure_content(pid)
-            await pilot.pause()
-            assert len(screen._panels[pid].query(PreviewBanner)) == 1
-        # A live provider is NOT tagged.
-        for pid in ("aws", "gcp"):
-            assert "preview" not in str(screen.query_one(f"#navbtn_{pid}").label).lower()
-        screen._ensure_content("gcp")
-        await pilot.pause()
-        assert not screen._panels["gcp"].query(PreviewBanner)
-
-
-@pytest.mark.asyncio
 async def test_search_filters_nav_buttons():
     """Typing in the search box hides non-matching nav buttons."""
     app = _SettingsBootApp()

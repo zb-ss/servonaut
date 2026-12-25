@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Pattern, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Pattern, Sequence, Set, Tuple
 
 from servonaut.config import gcp_accounts
 from servonaut.config.accounts import AZURE, AccountRef, primary_label
@@ -148,17 +148,6 @@ def sign_in_problem(settings: AzureAccountSettings) -> Optional[str]:
     return None
 
 
-def subscriptions_in_two_accounts(
-    accounts: Sequence[AzureAccountSettings],
-) -> Dict[str, List[str]]:
-    """Subscriptions named by several accounts: ``id -> labels in order``."""
-    holders: Dict[str, List[str]] = {}
-    for account in accounts:
-        for subscription in account.subscription_ids:
-            holders.setdefault(subscription, []).append(account.ref.label)
-    return {key: labels for key, labels in holders.items() if len(labels) > 1}
-
-
 def identifying_values(config: "AppConfig") -> Dict[str, Tuple[str, ...]]:
     """The values that tell whose Azure this is, for demo mode to hide.
 
@@ -229,3 +218,20 @@ def _strings(value: Any) -> Tuple[str, ...]:
 
 def _unique(values: Sequence[str]) -> Tuple[str, ...]:
     return tuple(dict.fromkeys(value for value in values if value))
+
+
+def group_names(resource_groups: Sequence[str]) -> Set[str]:
+    """The usable group names, without case, as Azure compares them."""
+    return {
+        name.casefold() for name in resource_groups if resource_group_problem(name) is None
+    }
+
+
+def listings_overlap(first: Sequence[str], second: Sequence[str]) -> bool:
+    """Whether two accounts naming one subscription could list the same server.
+
+    Takes each account's resource groups; none named means every group.
+    """
+    if not first or not second:
+        return True
+    return bool(group_names(first) & group_names(second))

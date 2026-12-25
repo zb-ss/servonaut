@@ -146,8 +146,6 @@ async def test_registered_category_names_are_actually_painted_in_the_narrow_rail
                     clipped.append({"expected_left": spec.title, **diagnostic})
                 if spec.title not in str(button.tooltip or ""):
                     missing_tooltips.append(spec.title)
-                if spec.preview and "preview" not in str(button.tooltip or "").lower():
-                    missing_tooltips.append(f"{spec.title} preview")
         if clipped:
             for diagnostic in clipped:
                 print(diagnostic)

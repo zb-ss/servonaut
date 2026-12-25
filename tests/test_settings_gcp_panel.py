@@ -978,3 +978,18 @@ async def test_switching_demo_mode_closes_the_form_and_drops_the_result(
         assert not panel.query_one("#gcp_account_form").display
         assert panel.query_one("#gcp_account_key_file", Input).value == ""
         assert not panel.query_one("#gcp_test_result").display
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.asyncio
+async def test_saving_an_account_while_google_cloud_is_off_says_so(
+    tmp_path: Path, enabled: bool,
+) -> None:
+    app = Host(_manager(tmp_path, GCPConfig(enabled=enabled, project_ids=["example-shop"])))
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _ready(app, pilot)
+        await _open(pilot, panel, 0)
+        await _save_form(pilot, panel)
+
+        [note] = [note for note in app.notes if note.startswith("Saved the Google Cloud")]
+        assert ("switched off. Switch it on to list its servers." in note) is not enabled

@@ -918,4 +918,8 @@ class GcpAccountsSection(AccountsSection):
         saved = configured_gcp_accounts(self.app.config_manager.get())[0]
         shown = shown_label(self.app, draft.label or saved.ref.label)
         self.query_one(DataTable).focus()
-        self.accounts_changed(tr("Saved the Google Cloud account {label}.", label=shown))
+        message = tr("Saved the Google Cloud account {label}.", label=shown)
+        if block.enabled is not True:
+            off = tr("Google Cloud is switched off. Switch it on to list its servers.")
+            message = " ".join((message, off))
+        self.accounts_changed(message)

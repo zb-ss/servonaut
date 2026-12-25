@@ -25,6 +25,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, DataTable, Static
 
 from servonaut.config.accounts import (
+    AZURE,
     GCP,
     HETZNER_ROBOT,
     PROVIDER_TITLES,
@@ -151,6 +152,8 @@ def taken_labels(
     providers = (*PROVIDERS, HETZNER_ROBOT) if include_robot else PROVIDERS
     if config.gcp.enabled is True or (skip and skip[0] == GCP):
         providers = (*providers, GCP)
+    if config.azure.enabled is True or (skip and skip[0] == AZURE):
+        providers = (*providers, AZURE)
     for provider in providers:
         block = provider_block(config, provider)
         title = PROVIDER_TITLES[provider]
@@ -255,7 +258,8 @@ def shown_text(app: Any, config: Any, text: str) -> str:
         return text
     names: Dict[str, str] = {}
     google = (GCP,) if config.gcp.enabled is True else ()
-    for provider in (*PROVIDERS, HETZNER_ROBOT, *google):
+    azure = (AZURE,) if config.azure.enabled is True else ()
+    for provider in (*PROVIDERS, HETZNER_ROBOT, *google, *azure):
         block = provider_block(config, provider)
         primary = primary_label(provider, config)
         names[primary] = shown_label(app, primary)

@@ -251,19 +251,12 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
             if spec.group not in buttons_by_group:
                 buttons_by_group[spec.group] = []
                 ordered_groups.append(spec.group)
-            # Preview features get a dim "· preview" tag so the not-yet-live
-            # state is signalled before the user even opens the panel.
-            label = escape(spec.title)
-            if spec.preview:
-                label = tr("{panel} [dim]· preview[/dim]", panel=label)
             buttons_by_group[spec.group].append(
                 Button(
-                    label,
+                    escape(spec.title),
                     id=f"navbtn_{spec.id}",
                     classes="settings-nav-btn",
-                    tooltip=(
-                        tr("{panel} (preview)", panel=spec.title) if spec.preview else spec.title
-                    ),
+                    tooltip=spec.title,
                 )
             )
         open_group = self._group_of.get(self._active_id or "", ordered_groups[0])
@@ -577,7 +570,9 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         """ctrl+s: save the open account form, else the panel (as its Save button does)."""
         # The account form's own Save wins: pressing the panel's Save instead
         # would leave the half-typed account behind.
-        for form_save in ("btn_aws_account_save", "btn_gcp_account_save"):
+        for form_save in (
+            "btn_aws_account_save", "btn_gcp_account_save", "btn_azure_account_save",
+        ):
             if self.pressable_button(form_save) is not None:
                 self.action_press_button(form_save)
                 return

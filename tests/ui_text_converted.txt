@@ -127,7 +127,9 @@ screens/server_actions.py
 screens/server_picker.py
 screens/settings/accounts.py
 screens/settings/aws_accounts.py
+screens/settings/azure_accounts.py
 screens/settings/base.py
+screens/settings/contract_accounts.py
 screens/settings/forms.py
 screens/settings/gcp_accounts.py
 screens/settings/hetzner_robot.py
@@ -135,6 +137,7 @@ screens/settings/panels/ai_chat.py
 screens/settings/panels/ai_provider.py
 screens/settings/panels/appearance.py
 screens/settings/panels/aws.py
+screens/settings/panels/azure.py
 screens/settings/panels/backups.py
 screens/settings/panels/bw_ssh.py
 screens/settings/panels/cloudtrail.py

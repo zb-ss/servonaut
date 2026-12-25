@@ -29,7 +29,7 @@ SERVICE_TEXTS = [
     *(text for spec in ENGINES.values() for text in (spec.label, spec.summary)),
 ]
 EXAMPLES = ["sample-1", "sample-2", "ssh -W %h:%p bastion"]
-ACCOUNTS = ["aws", "ovh", "ovh-eu", "hetzner", "hetzner-robot", "gcp"]
+ACCOUNTS = ["aws", "ovh", "ovh-eu", "hetzner", "hetzner-robot", "gcp", "azure"]
 PROVIDERS = ["servonaut", "openai", "anthropic", "gemini", "ollama"]
 
 

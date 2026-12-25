@@ -9,7 +9,8 @@ from servonaut.config.azure_accounts import (
     SIGN_IN_MACHINE,
     AzureAccountSettings,
     azure_accounts,
-    resource_group_problem,
+    group_names,
+    listings_overlap,
 )
 from servonaut.config.schema import AzureConfig
 from servonaut.providers.descriptors import ProviderAccount
@@ -129,7 +130,11 @@ def _held_elsewhere(
         held: Dict[str, str] = {}
         for subscription in account.subscription_ids:
             earlier = listing.setdefault(subscription, [])
-            other = next((one for one in earlier if _overlap(one, account)), None)
+            other = next(
+                (one for one in earlier
+                 if listings_overlap(one.resource_groups, account.resource_groups)),
+                None,
+            )
             if other is None:
                 earlier.append(account)
             else:
@@ -137,20 +142,6 @@ def _held_elsewhere(
         if account.ref.key == settings.ref.key:
             return held
     return {}
-
-
-def _overlap(first: AzureAccountSettings, second: AzureAccountSettings) -> bool:
-    if not first.resource_groups or not second.resource_groups:
-        return True
-    return bool(_groups(first) & _groups(second))
-
-
-def _groups(account: AzureAccountSettings) -> Set[str]:
-    """The usable group names; Azure compares them without case."""
-    return {
-        name.casefold() for name in account.resource_groups
-        if resource_group_problem(name) is None
-    }
 
 
 def _subscriptions_by_key(
@@ -166,9 +157,12 @@ def _narrowed_keys(
     before: Sequence[AzureAccountSettings], after: Sequence[AzureAccountSettings],
 ) -> Set[str]:
     """The accounts whose resource groups now leave out what they listed."""
-    old = {account.ref.key: _groups(account) for account in before}
+    old = {account.ref.key: group_names(account.resource_groups) for account in before}
     return {
         account.ref.key for account in after
         if account.resource_groups and account.ref.key in old
-        and (not old[account.ref.key] or old[account.ref.key] - _groups(account))
+        and (
+            not old[account.ref.key]
+            or old[account.ref.key] - group_names(account.resource_groups)
+        )
     }
