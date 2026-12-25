@@ -60,18 +60,18 @@ _KNOWN_DAEMON_GAP = pytest.mark.xfail(
 )
 
 
-@dataclass(frozen=True)
-class _Spec:
-    argv: Tuple[str, ...]
-    env: Mapping[str, str] = field(default_factory=dict)
-    cwd: Optional[Path] = None
-
-
 def _environment(**env: str) -> dict:
     base = {"PATH": os.defpath}
     if "SYSTEMROOT" in os.environ:  # Python on Windows can't start without it
         base["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     return {**base, **env}
+
+
+@dataclass(frozen=True)
+class _Spec:
+    argv: Tuple[str, ...]
+    env: Mapping[str, str] = field(default_factory=_environment)
+    cwd: Optional[Path] = None
 
 
 def _spec(case: str, **env: str) -> _Spec:
@@ -427,7 +427,7 @@ async def test_nothing_is_left_when_the_app_is_killed(pids, tmp_path, case):
         line = await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(None, app.stdout.readline), _BOUND,
         )
-        assert line == b"connected\n"
+        assert line.rstrip() == b"connected"
         started = await pids.reported(path)
         assert all(map(_alive, started.values()))
     finally:

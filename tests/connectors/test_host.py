@@ -599,7 +599,10 @@ async def test_shutdown_during_the_test_of_an_account(hosts, tmp_path):
     launch = spec("hang_initialize", tmp_path, HOSTILE_PIDS=str(reported))
     probe = asyncio.ensure_future(host.probe(launch))
     await _until(reported.exists)
-    hosts.pids.update(json.loads(reported.read_text()).values())
+    # Without a supervisor the connector's parent is this test run itself.
+    hosts.pids.update(
+        pid for pid in json.loads(reported.read_text()).values() if pid != os.getpid()
+    )
     await asyncio.to_thread(host.shutdown)
     await _until(lambda: not any(map(alive, hosts.pids)))
     await asyncio.wait([probe], timeout=BOUND)

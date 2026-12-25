@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from servonaut.config.accounts import account_cache_path
 from servonaut.config.manager import ConfigManager
 from servonaut.connectors import accounts
 from servonaut.connectors import host as host_module
+from servonaut.connectors.launch import system_variables
 from servonaut.connectors.limits import limits_from
 from servonaut.connectors.store import ConnectorStore, default_root
 from servonaut.services.cache_service import CacheService
@@ -154,6 +156,34 @@ def test_the_title_is_marked_once(cli):
     text = cli.run("--keep")[1] + cli("list")[1] + cli("list", "--json")[1]
     assert "Added Hostile (unreviewed)." in text
     assert "(unreviewed) (unreviewed)" not in text
+
+
+def test_run_asks_the_version_with_what_a_connector_gets(cli, monkeypatch):
+    monkeypatch.setenv("LANG", "C")
+    seen, real = [], subprocess.run
+
+    def recorded(command, **options):
+        seen.append(options["env"])
+        return real(command, **options)
+
+    monkeypatch.setattr(connector_cli.subprocess, "run", recorded)
+    assert cli.run()[0] == 0
+    assert seen == [system_variables(os.environ, os.name)]
+
+
+def test_run_is_not_failed_by_a_folder_that_is_still_in_use(cli, monkeypatch):
+    real, kept = os.rmdir, []
+
+    def in_use(path, *args, **kwargs):
+        if "servonaut-connector-" in str(path):
+            kept.append(str(path))
+            raise OSError("in use")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "tempdir", str(cli.folder.parent))
+    monkeypatch.setattr(os, "rmdir", in_use)
+    code, text = cli.run()
+    assert code == 0 and kept, text
 
 
 def test_run_warns_about_a_slow_start(cli, monkeypatch):
