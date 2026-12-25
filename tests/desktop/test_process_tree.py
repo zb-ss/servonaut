@@ -70,6 +70,7 @@ def test_spawn_desktop_child_validates_argv() -> None:
         spawn_desktop_child(["valid", ""])  # type: ignore[list-item]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_posix_spawn_creates_owned_tree_with_new_session() -> None:
     sock = _bind_loopback()
     try:
@@ -91,6 +92,7 @@ def test_posix_spawn_creates_owned_tree_with_new_session() -> None:
         sock.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_posix_process_tree_graceful_terminate() -> None:
     cmd = [
         sys.executable,
@@ -107,6 +109,7 @@ def test_posix_process_tree_graceful_terminate() -> None:
         tree.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_posix_process_tree_forces_sigkill_on_stubborn_child() -> None:
     # Child ignores SIGTERM, reports that it does, and sleeps
     cmd = [
@@ -138,6 +141,7 @@ def test_posix_process_tree_forces_sigkill_on_stubborn_child() -> None:
         tree.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_posix_process_tree_close_is_idempotent() -> None:
     cmd = [sys.executable, "-c", "import time; time.sleep(10)"]
     tree = spawn_desktop_child(cmd, platform_name="posix")
@@ -150,6 +154,7 @@ def test_posix_process_tree_close_is_idempotent() -> None:
     tree.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_posix_process_tree_reclaims_grandchildren() -> None:
     # Child spawns a grandchild in the same process group, writes grandchild PID, and sleeps
     script = (
@@ -427,6 +432,26 @@ def test_posix_kill_all_ends_a_running_group_and_reports_it_empty() -> None:
             os.kill(grandchild_pid, signal.SIGKILL)
 
 
+@pytest.mark.parametrize(("ends", "is_empty"), [(True, True), (False, False)])
+def test_posix_kill_all_collects_a_child_that_can_no_longer_be_signalled(
+    monkeypatch: pytest.MonkeyPatch, ends: bool, is_empty: bool,
+) -> None:
+    proc = MagicMock(spec=subprocess.Popen, pid=12345)
+    proc.poll.return_value = None
+
+    def wait(timeout: float) -> int:
+        if not ends:
+            raise subprocess.TimeoutExpired("child", timeout)
+        proc.poll.return_value = -9
+        return -9
+
+    proc.wait.side_effect = wait
+    tree = PosixProcessTree(proc)
+    monkeypatch.setattr(tree, "_signal_group", lambda sig: False)
+
+    assert tree.kill_all(0.05) is is_empty
+
+
 def test_windows_kill_all_without_a_job_reports_empty() -> None:
     mock_proc = MagicMock(spec=subprocess.Popen)
     mock_proc.poll.return_value = 0
@@ -453,6 +478,7 @@ def test_windows_kill_all_gives_up_after_the_timeout(monkeypatch: pytest.MonkeyP
     assert tree.kill_all(0.05) is False
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor passing")
 def test_launch_drains_child_output_after_ready(caplog: pytest.LogCaptureFixture) -> None:
     """Output written after the handshake must not fill the pipes and block the child."""
     script = _handshake_child_script(
@@ -487,6 +513,7 @@ def test_launch_drains_child_output_after_ready(caplog: pytest.LogCaptureFixture
     assert "child diagnostics end" in caplog.text
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor passing")
 def test_launch_logs_child_stderr_when_handshake_fails(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -667,7 +694,7 @@ def test_kill_on_close_job_closes_its_handle_when_the_limits_fail(
 
 
 # Run inside the desktop job: a second job nested in it, without breakaway.
-_NESTED_JOB_SCRIPT = """
+_NESTED_JOB_SCRIPT = r"""
 import subprocess, sys
 from servonaut.utils.windows_job import create_kill_on_close_job
 
