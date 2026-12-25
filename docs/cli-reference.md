@@ -1012,3 +1012,7 @@ and the stable release that follows them. See
 behave, and going back to the stable release.
 
 See [MCP Tools reference](mcp-tools.md) for the full list of MCP tools.
+
+See [What a connector is](connectors/1-what-a-connector-is.md) for
+`servonaut connector`, the commands for people who write a connector for a
+provider that is not built in.
