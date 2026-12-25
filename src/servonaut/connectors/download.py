@@ -2,10 +2,11 @@
 
 One request, sent with the user's proxy and certificate settings like the app's
 other downloads, redirected only to HTTPS, and cut off when its time or size
-runs out. The deadline closes the connection, so a server that trickles headers
-or bytes can't stretch it. A request carries the app's version, no encoding and,
-when given, the ETag of the stored copy: nothing about the user or this
-installation.
+runs out. The deadline, or the caller's cancel flag, closes the connection, so a
+server that trickles headers or bytes can't stretch it, and a cancel takes
+effect while the name is looked up, while connecting and in the middle. A
+request carries the app's version, no encoding and, when given, the ETag of the
+stored copy: nothing about the user or this installation.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import functools
 import hashlib
 import http.client
 import os
+import selectors
 import socket
 import threading
 import time
@@ -36,6 +38,11 @@ WRONG_FILE = "wrong_file"
 USER_AGENT = f"servonaut/{__version__}"
 _CHUNK_BYTES = 64 * 1024
 _MAX_ETAG_CHARS = 256
+_CANCEL_STEP_SECONDS = 0.2  # how often a waiting request looks at the flag
+
+
+class Cancelled(Exception):
+    """The user cancelled. Neither a ValueError nor an OSError: nothing goes on."""
 
 
 class DownloadError(ValueError):
@@ -63,48 +70,129 @@ class Fetched:
 
 
 class _Watch:
-    """Closes the connections of one request when its time is up."""
+    """Closes the connections of one request when its time is up or on cancel."""
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(self, seconds: float, cancel: Optional[threading.Event] = None) -> None:
         self.expired = False
         self.deadline = time.monotonic() + seconds
+        self._cancel = cancel
+        self._done = threading.Event()
         self._sockets: List[socket.socket] = []
-        self._timer = threading.Timer(seconds, self._expire)
-        self._timer.daemon = True
+        self._thread = threading.Thread(target=self._guard, daemon=True)
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel is not None and self._cancel.is_set()
 
     def add(self, connected: socket.socket) -> None:
-        self._sockets.append(connected)
+        # A second handle: it still reaches the connection after TLS took the first.
+        self._sockets.append(connected.dup())
         if self.expired:
-            self._expire()
+            self._cut()
 
-    def _expire(self) -> None:
+    def _cut(self) -> None:
         self.expired = True
         for connected in list(self._sockets):
             with contextlib.suppress(OSError):
                 connected.shutdown(socket.SHUT_RDWR)
 
+    def _guard(self) -> None:
+        while not self.cancelled and time.monotonic() < self.deadline:
+            left = max(self.deadline - time.monotonic(), 0)
+            step = left if self._cancel is None else min(left, _CANCEL_STEP_SECONDS)
+            if self._done.wait(step):
+                return
+        self._cut()
+
     def __enter__(self) -> "_Watch":
-        self._timer.start()
+        self._thread.start()
         return self
 
     def __exit__(self, *exc_info: object) -> None:
-        self._timer.cancel()
+        self._done.set()
+        self._thread.join()
+        for connected in self._sockets:  # or the connection would stay open
+            connected.close()
 
     def check(self) -> None:
+        if self.cancelled:
+            raise Cancelled("Cancelled.")
         if self.expired or time.monotonic() > self.deadline:
             raise DownloadError(UNREACHABLE, "timed out")
 
 
+def _addresses(host: str, port: int, watch: _Watch) -> list:
+    """``getaddrinfo`` on a thread, which is left behind when nobody waits."""
+    found: list = []
+    done = threading.Event()
+
+    def _look_up() -> None:
+        try:
+            found.append(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except (OSError, UnicodeError) as exc:
+            found.append(exc)
+        done.set()
+
+    threading.Thread(target=_look_up, daemon=True).start()
+    while not done.wait(_CANCEL_STEP_SECONDS):
+        watch.check()
+    if isinstance(found[0], Exception):
+        raise OSError(str(found[0])) from found[0]
+    return found[0]
+
+
+def _wait_until_connected(connecting: socket.socket, timeout: float, watch: _Watch) -> None:
+    """Wait for a started connection, looking at the watch in between.
+
+    A selector and not ``select.select``, which refuses a descriptor above
+    1023. On Windows the selector is ``select`` and counts a refusal as ready.
+    """
+    end = time.monotonic() + timeout
+    with selectors.DefaultSelector() as selector:
+        selector.register(connecting, selectors.EVENT_WRITE)
+        while True:
+            watch.check()
+            if time.monotonic() >= end:
+                raise socket.timeout("timed out")
+            if selector.select(_CANCEL_STEP_SECONDS):
+                break
+    error = connecting.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+    if error:
+        raise OSError(error, os.strerror(error))
+
+
+def _connect_one(entry: tuple, timeout: float, watch: _Watch) -> socket.socket:
+    family, kind, protocol, _, address = entry
+    connecting = socket.socket(family, kind, protocol)
+    try:
+        watch.add(connecting)
+        connecting.setblocking(False)
+        connecting.connect_ex(address)
+        _wait_until_connected(connecting, timeout, watch)
+        connecting.settimeout(timeout)
+    except BaseException:
+        connecting.close()
+        raise
+    return connecting
+
+
+def _connect(watch: _Watch, address: tuple, timeout: float, *_: object) -> socket.socket:
+    """Like ``socket.create_connection``, but it can be cancelled."""
+    refused: Optional[OSError] = None
+    for entry in _addresses(*address, watch):
+        try:
+            return _connect_one(entry, timeout, watch)
+        except OSError as exc:
+            refused = exc
+    raise refused or OSError("no address")
+
+
 class _Watched:
-    """A connection that tells the watch about its socket."""
+    """A connection the watch can end."""
 
     def __init__(self, *args: object, watch: _Watch, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
-        self._watch = watch
-
-    def connect(self) -> None:
-        super().connect()
-        self._watch.add(self.sock)
+        self._create_connection = functools.partial(_connect, watch)
 
 
 class _HTTPConnection(_Watched, http.client.HTTPConnection):
@@ -136,16 +224,21 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
 
 
 @contextlib.contextmanager
-def _network() -> Iterator[None]:
-    """What the network can do wrong, as a :class:`DownloadError`."""
+def _network(watch: _Watch) -> Iterator[None]:
+    """What the network can do wrong, as a :class:`DownloadError`.
+
+    A connection the watch closed says so as time out or cancel, not as that.
+    """
     try:
         yield
     except urllib.error.HTTPError as exc:
         exc.close()  # it holds the connection until it is collected
         raise DownloadError(HTTP_ERROR, str(exc.code)) from exc
     except urllib.error.URLError as exc:
+        watch.check()
         raise DownloadError(UNREACHABLE, str(exc.reason)) from exc
     except (OSError, http.client.HTTPException, ValueError) as exc:
+        watch.check()
         raise DownloadError(UNREACHABLE, type(exc).__name__) from exc
 
 
@@ -159,8 +252,9 @@ def _open(url: str, watch: _Watch, socket_timeout: float, etag: str = ""):
     if etag:
         headers["If-None-Match"] = etag
     response = None
+    watch.check()  # a cancelled request is not sent
     try:
-        with _network():
+        with _network(watch):
             request = urllib.request.Request(url, headers=headers)
             response = opener.open(request, timeout=socket_timeout)
     except DownloadError as exc:
@@ -189,7 +283,7 @@ def _chunks(response: http.client.HTTPResponse, watch: _Watch) -> Iterator[bytes
     """The body as it arrives; a body cut short is not the file."""
     declared, received = _declared_length(response), 0
     while True:
-        with _network():
+        with _network(watch):
             chunk = response.read1(_CHUNK_BYTES)
         watch.check()
         if not chunk:
@@ -233,6 +327,7 @@ def fetch_bytes(
 def download_file(
     url: str, destination: Path, *, sha256: str, max_bytes: int,
     deadline_seconds: float, socket_timeout: float, size: Optional[int] = None,
+    cancel: Optional[threading.Event] = None,
 ) -> None:
     """Write *url* to *destination*, which appears only when the file is right.
 
@@ -241,12 +336,13 @@ def download_file(
 
     Raises:
         DownloadError: The server did not give it, or it is another file.
+        Cancelled: *cancel* was set.
         OSError: The disk refused. Nothing is left at *destination*.
     """
     partial = destination.with_name(f"{destination.name}.part")
     digest, received = hashlib.sha256(), 0
     try:
-        with _Watch(deadline_seconds) as watch, _open(url, watch, socket_timeout) as response:
+        with _Watch(deadline_seconds, cancel) as watch, _open(url, watch, socket_timeout) as response:
             declared = _declared_length(response)
             if size is not None and declared not in (None, size):
                 raise DownloadError(WRONG_FILE, url.rsplit("/", 1)[-1])

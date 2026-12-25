@@ -5,9 +5,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import selectors
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 from dataclasses import replace
@@ -17,7 +19,13 @@ import pytest
 
 from servonaut import __version__
 from servonaut.config.schema import AppConfig, ConnectorsConfig
-from servonaut.connectors.download import DownloadError, fetch_bytes
+from servonaut.connectors import download
+from servonaut.connectors.download import (
+    Cancelled,
+    DownloadError,
+    download_file,
+    fetch_bytes,
+)
 from servonaut.connectors.limits import market_limits_from
 from servonaut.connectors.market import index_store
 from servonaut.connectors.market.fetch import fetch_package
@@ -482,3 +490,74 @@ def test_the_settings_are_usable_whatever_the_file_says():
     assert limits.package_index_url == "https://pypi.org/simple"
     assert limits.lock_max_pins == 500
     assert limits.market_enabled is False
+
+
+# -- cancel ----------------------------------------------------------------------------
+
+
+def _hang_in_lookup(monkeypatch, release):
+    monkeypatch.setattr(download.socket, "getaddrinfo", lambda *a, **k: release.wait(30) or [])
+
+
+def _hang_in_connect(monkeypatch, release):
+    class _NeverReady(selectors.DefaultSelector):
+        def select(self, timeout=None):
+            release.wait(timeout)
+            return []
+
+    monkeypatch.setattr(download.selectors, "DefaultSelector", _NeverReady)
+
+
+@pytest.mark.parametrize("hang", [_hang_in_lookup, _hang_in_connect])
+def test_cancel_before_there_is_a_connection(host, tmp_path, monkeypatch, hang):
+    cancel, release = threading.Event(), threading.Event()
+    hang(monkeypatch, release)
+    threading.Timer(0.3, cancel.set).start()
+    started = time.monotonic()
+
+    with pytest.raises(Cancelled):
+        download_file(
+            f"{host.url}/x", tmp_path / "x", sha256="a" * 64, max_bytes=10,
+            deadline_seconds=30, socket_timeout=30, cancel=cancel,
+        )
+
+    assert time.monotonic() - started < 2
+    assert list(tmp_path.iterdir()) == []
+    release.set()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows sockets have no such limit")
+def test_a_socket_number_above_1023(host):
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 2048:
+        pytest.skip(f"the descriptor limit can't be raised above {hard}")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 2048), hard))
+    host.answers["/x"] = Answer(b"there")
+    taken = [os.open(os.devnull, os.O_RDONLY)]
+    try:
+        while taken[-1] < 1024:  # every lower number is in use now
+            taken.append(os.dup(taken[0]))
+        got = fetch_bytes(
+            f"{host.url}/x", max_bytes=10, deadline_seconds=5, socket_timeout=5,
+        )
+    finally:
+        for descriptor in taken:
+            os.close(descriptor)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    assert got.data == b"there"
+
+
+def test_a_cancelled_download_is_not_sent(host, tmp_path):
+    cancel = threading.Event()
+    cancel.set()
+
+    with pytest.raises(Cancelled):
+        download_file(
+            f"{host.url}/x", tmp_path / "x", sha256="a" * 64, max_bytes=10,
+            deadline_seconds=30, socket_timeout=30, cancel=cancel,
+        )
+
+    assert host.requests == []

@@ -1,0 +1,331 @@
+"""Installed releases on disk: names, the record, the digest and removal.
+
+One connector version is built in ``staging/<token>`` and renamed to
+``releases/<family>/<release>`` when it is complete. Whoever runs from a
+release holds it with :func:`hold`; a held release is not removed. The locks
+stand beside the release, not in it, so that a folder can be renamed and
+deleted on Windows while they are held. The system drops them when their
+process ends.
+
+:func:`new_staging` and :func:`sweep` are for the holder of the install lock.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import stat
+import sys
+import time
+from pathlib import Path
+from typing import AbstractSet, Any, Dict, Iterator, Mapping, Optional, Tuple
+
+from servonaut.connectors import rules
+from servonaut.connectors.private_files import (
+    check_folder,
+    private_folder,
+    read_plain_file,
+    write_file,
+)
+from servonaut.utils.file_lock import FileLock, FileLockTimeout
+
+logger = logging.getLogger(__name__)
+
+RECORD_FILE = "release.json"
+_RECORD_MAX_BYTES = 8192
+_NAME_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9a-f]{4})?-[0-9a-f]{16}")
+_USE_SUFFIX = ".use"
+_GONE_PREFIX = ".gone-"
+# Removal and a starting process take the gate only for a moment.
+_GATE_SECONDS, _POLL_SECONDS = 10.0, 0.05
+# Windows refuses to rename or delete what a virus scanner is still reading.
+_RENAME_ATTEMPTS, _RENAME_PAUSE_SECONDS = 20, 0.1
+
+
+def long_path(path: Path) -> str:
+    """*path* so that Windows accepts it beyond 260 characters."""
+    text = os.path.abspath(path)
+    if sys.platform != "win32" or text.startswith("\\\\"):
+        return text
+    return "\\\\?\\" + text
+
+
+def new_staging(root: Path) -> Path:
+    """An empty folder for one install; short, for Windows' path limit."""
+    staging = private_folder(private_folder(root) / "staging")
+    return private_folder(staging / secrets.token_hex(4))
+
+
+def _family_folder(root: Path, family: str) -> Path:
+    if not rules.is_name(family):
+        raise ValueError(f"not a family: {family!r}")
+    return root / "releases" / family
+
+
+def release_path(root: Path, family: str, name: str) -> Path:
+    if not _NAME_RE.fullmatch(name):
+        raise ValueError(f"not a release name: {name!r}")
+    return _family_folder(root, family) / name
+
+
+def new_release_name(
+    root: Path, family: str, version: str, wheel_sha256: str, lock_sha256: str,
+) -> str:
+    """The version and the start of both hashes; more between them when taken.
+
+    An existing release is never overwritten: a process may run from it.
+    """
+    hashes = f"{wheel_sha256[:8]}{lock_sha256[:8]}"
+    name = f"{version}-{hashes}"
+    while os.path.lexists(release_path(root, family, name)):
+        name = f"{version}-{secrets.token_hex(2)}-{hashes}"
+    return name
+
+
+# -- in use --------------------------------------------------------------------
+
+
+def _gate(folder: Path) -> FileLock:
+    return FileLock(folder / ".gate", private_dir=True)
+
+
+def _held_by_someone(release: Path) -> bool:
+    """Under the gate: clears the files of holders that are gone.
+
+    A holder that can't be asked counts as holding.
+    """
+    holders = release.with_name(release.name + _USE_SUFFIX)
+    try:
+        files = list(holders.iterdir())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    held = False
+    for file in files:
+        probe = FileLock(file)
+        try:
+            if not probe.try_acquire():
+                held = True
+                continue
+            probe.release()
+            file.unlink(missing_ok=True)  # its process is gone
+        except OSError:
+            held = True
+    return held
+
+
+@contextlib.contextmanager
+def hold(root: Path, family: str, name: str) -> Iterator[None]:
+    """Keep a release from being removed for the length of the block.
+
+    Raises:
+        FileNotFoundError: There is no such release.
+        OSError: The lock files can't be made.
+    """
+    release = release_path(root, family, name)
+    check_folder(release)
+    holders = release.with_name(release.name + _USE_SUFFIX)
+    file = holders / secrets.token_hex(8)
+    lock = FileLock(file, private_dir=True)
+    with _gate(release.parent).hold(_GATE_SECONDS, _POLL_SECONDS):
+        check_folder(release)  # it may have gone while this one waited
+        _held_by_someone(release)  # for what a crashed holder left
+        lock.acquire(0, _POLL_SECONDS)
+    try:
+        yield
+    finally:
+        lock.release()
+        # One that can't be removed now goes at the next start.
+        with contextlib.suppress(OSError):
+            file.unlink()
+
+
+# -- removal -------------------------------------------------------------------
+
+
+def _is_link(path: str) -> bool:
+    """A symbolic link or a Windows junction: never changed, never entered."""
+    info = os.lstat(path)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & reparse)
+
+
+def _allow(path: str) -> None:
+    with contextlib.suppress(OSError):
+        os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode) | stat.S_IRWXU)
+
+
+def _make_removable(tree: str) -> None:
+    """Undo what stops a removal, inside *tree* and nowhere else.
+
+    On POSIX that is a folder's own mode; on Windows also a read-only file.
+    """
+    _allow(tree)
+    for current, folders, files in os.walk(tree):
+        folders[:] = [n for n in folders if not _is_link(os.path.join(current, n))]
+        entries = [*folders, *files] if sys.platform == "win32" else folders
+        for name in entries:  # before the walk goes into them
+            path = os.path.join(current, name)
+            if not _is_link(path):
+                _allow(path)
+
+
+def remove_tree(path: Path) -> bool:
+    """Delete *path*; a link is removed, never followed. False when some is left."""
+    try:
+        if path.is_symlink() or not path.is_dir():
+            path.unlink(missing_ok=True)
+        else:
+            tree = long_path(path)
+            try:
+                shutil.rmtree(tree)
+            except OSError:
+                if _is_link(tree):
+                    raise
+                _make_removable(tree)
+                shutil.rmtree(tree)
+    except OSError as exc:
+        logger.warning("Could not remove %s: %s", path.name, exc.strerror or exc)
+    return not os.path.lexists(path)
+
+
+def rename_folder(source: Path, target: Path) -> None:
+    """``os.rename``, tried again while Windows reports a file in use.
+
+    Raises:
+        OSError: It can't be renamed; nothing has moved.
+    """
+    attempts = _RENAME_ATTEMPTS if sys.platform == "win32" else 1
+    for attempt in range(1, attempts + 1):
+        try:
+            os.rename(long_path(source), long_path(target))
+            return
+        except PermissionError:
+            if attempt == attempts:
+                raise
+            time.sleep(_RENAME_PAUSE_SECONDS)
+
+
+def remove_release(root: Path, family: str, name: str) -> bool:
+    """Delete a release nobody holds; False when it stays for a later sweep.
+
+    It is renamed first, so it is either whole or no longer a release.
+    """
+    release = release_path(root, family, name)
+    gone = release.with_name(f"{_GONE_PREFIX}{secrets.token_hex(4)}")
+    try:
+        with _gate(release.parent).hold(_GATE_SECONDS, _POLL_SECONDS):
+            if _held_by_someone(release):
+                return False
+            rename_folder(release, gone)
+            remove_tree(release.with_name(release.name + _USE_SUFFIX))
+    except (OSError, FileLockTimeout) as exc:
+        logger.info("Release %s stays for now: %s", name, exc)
+        return False
+    remove_tree(gone)
+    return True
+
+
+def _folders(path: Path) -> Iterator[Path]:
+    try:
+        found = sorted(path.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    yield from found
+
+
+def sweep(root: Path, named: AbstractSet[Tuple[str, str]]) -> None:
+    """Remove what an install that ended early left behind.
+
+    Args:
+        named: ``(family, release)`` of every release a record names.
+
+    Only for the holder of the install lock: every staging folder goes.
+    """
+    for leftover in _folders(root / "staging"):
+        remove_tree(leftover)
+    for family in _folders(root / "releases"):
+        if family.is_symlink() or not rules.is_name(family.name):
+            continue
+        for entry in _folders(family):
+            if entry.name.startswith(_GONE_PREFIX):
+                remove_tree(entry)
+            elif _NAME_RE.fullmatch(entry.name) and (family.name, entry.name) not in named:
+                remove_release(root, family.name, entry.name)
+
+
+# -- the record and the digest -------------------------------------------------
+
+
+def _file_digest(path: str) -> Tuple[int, str]:
+    digest, size = hashlib.sha256(), 0
+    with open(path, "rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+            size += len(chunk)
+    return size, digest.hexdigest()
+
+
+def tree_digest(folder: Path) -> str:
+    """One hash over the path, size and hash of every file below *folder*.
+
+    A link counts with what it points at, and is not followed.
+
+    Raises:
+        OSError: A file can't be read.
+    """
+    base = long_path(folder)
+
+    def _refuse(error: OSError) -> None:
+        raise error
+
+    entries = []
+    for current, folders, files in os.walk(base, onerror=_refuse):
+        links = [name for name in folders if os.path.islink(os.path.join(current, name))]
+        for name in (*files, *links):
+            path = os.path.join(current, name)
+            relative = os.path.relpath(path, base).replace(os.sep, "/")
+            if os.path.islink(path):
+                entries.append((relative, "link", os.readlink(path)))
+            else:
+                entries.append((relative, *_file_digest(path)))
+    total = hashlib.sha256()
+    for entry in sorted(entries, key=lambda item: item[0]):
+        total.update(json.dumps(entry).encode("utf-8") + b"\n")
+    return total.hexdigest()
+
+
+def write_record(folder: Path, record: Mapping[str, str]) -> None:
+    write_file(folder / RECORD_FILE, json.dumps(dict(record), sort_keys=True).encode("utf-8"))
+
+
+def read_record(folder: Path) -> Optional[Dict[str, str]]:
+    """``release.json`` of *folder*, or None when it holds none that reads."""
+    data = read_plain_file(folder / RECORD_FILE, _RECORD_MAX_BYTES)
+    try:
+        record = json.loads(data.decode("utf-8")) if data is not None else None
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(record, dict) or not all(isinstance(v, str) for v in record.values()):
+        return None
+    return record
+
+
+def flush(folder: Path) -> None:
+    """Ask the system to write *folder*'s renames and files to the disk."""
+    if not hasattr(os, "sync"):
+        return  # Windows: each file written here is flushed by itself
+    os.sync()
+    with contextlib.suppress(OSError):
+        handle = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
