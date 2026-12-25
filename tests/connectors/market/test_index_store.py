@@ -50,6 +50,13 @@ def _index(sequence: int = 1, signer=_SIGNING, **changes) -> bytes:
     return signer.file(_canonical(payload))
 
 
+def _link(path, target) -> None:
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("this system does not let the test make a link")
+
+
 @pytest.fixture
 def store(tmp_path) -> IndexStore:
     return IndexStore(tmp_path / "connectors", _SETTINGS)
@@ -197,7 +204,7 @@ def test_a_key_list_file_that_is_no_longer_it_gives_no_key(store, damage, tmp_pa
         path.unlink()
         if damage == "link":
             (tmp_path / "elsewhere").write_bytes(data)
-            path.symlink_to(tmp_path / "elsewhere")
+            _link(path, tmp_path / "elsewhere")
 
     assert store.state().keys.trusted == {}
     assert store.usable(_NOW).error == "unknown_key"
@@ -232,7 +239,7 @@ def test_a_folder_that_is_a_link_is_not_used(store, tmp_path):
     _fill(store)
     moved = tmp_path / "moved"
     store._folder.rename(moved)
-    store._folder.symlink_to(moved)
+    _link(store._folder, moved)
 
     assert store.index_bytes() is None
     with pytest.raises(OSError), store.writing(1):

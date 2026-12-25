@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from servonaut.connectors.manifest import ToolDecl, parse_manifest
+from servonaut.connectors.market import plan as plan_module
 from servonaut.connectors.market.model import Block, IndexSetting, IndexView, Stored
 from servonaut.connectors.market.plan import (
     Computer,
@@ -46,8 +47,8 @@ def _installed(number="1.0.0", connector_id=_ID, origin="index") -> Installed:
     return Installed(connector_id, number, origin, "a" * 64, "b" * 64)
 
 
-def _plan(view=None, wanted=_ID, computer=_HERE, installed=None):
-    return make_plan(Stored(view or _view()), wanted, computer, installed)
+def _plan(view=None, wanted=_ID, computer=_HERE, installed=None, **options):
+    return make_plan(Stored(view or _view()), wanted, computer, installed, **options)
 
 
 def _code(*args, **kwargs) -> str:
@@ -161,6 +162,37 @@ def test_a_blocked_one_goes_forward_when_it_can():
 
     view = _view(*offered, blocked=[_block("2.0.0", "3.0.0")])
     assert _plan(view, installed=_installed("2.0.0")).lower
+
+
+def test_the_installed_version_again():
+    view = _view(version("1.0.0"), version("2.0.0"))
+
+    plan = _plan(view, installed=_installed("1.0.0"), reinstall=True)
+
+    assert (plan.version.version, plan.lower, plan.question) == ("1.0.0", False, "")
+    assert _plan(view, reinstall=True).version.version == "2.0.0"
+
+
+@pytest.mark.parametrize("view, code", [
+    (_view(version("2.0.0")), "no_installable_version"),
+    (_view(replace(version("1.0.0"), release=None), version("2.0.0")), "no_installable_version"),
+    (_view(blocked=[_block("1.0.0")]), "blocked"),
+    (_view(version(contract=2)), "needs_newer_app"),
+    (_view(version(min_app_version="3.0.0")), "needs_newer_app"),
+])
+def test_the_installed_version_is_checked_like_any_other(view, code):
+    assert _code(view, installed=_installed("1.0.0"), reinstall=True) == code
+
+
+def test_a_connector_with_an_older_contract(monkeypatch):
+    monkeypatch.setattr(plan_module, "CONTRACT_VERSION", 2)
+
+    with pytest.raises(PlanRefused) as caught:
+        _plan(_view(version(contract=1)))
+
+    assert (caught.value.code, caught.value.detail) == ("contract_too_old", "1")
+    mixed = _view(version("1.0.0", contract=2), version("2.0.0", contract=1))
+    assert _plan(mixed).version.version == "1.0.0"
 
 
 def test_a_newer_version_that_needs_more_is_named():

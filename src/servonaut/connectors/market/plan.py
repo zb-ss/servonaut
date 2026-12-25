@@ -33,12 +33,13 @@ class PlanRefused(Exception):
 
     Attributes:
         code: One of ``list_unusable``, ``not_found``, ``ambiguous``,
-            ``no_installable_version``, ``needs_newer_app``, ``blocked``,
-            ``family_built_in``, ``system_unsupported``, ``disk_space``,
+            ``no_installable_version``, ``needs_newer_app``,
+            ``contract_too_old`` (the author has to update the connector),
+            ``blocked``, ``family_built_in``, ``system_unsupported``, ``disk_space``,
             ``no_newer_version``.
         detail: What a sentence about the code names: the reader's error, the
-            ids that share a family, the app version needed, or the reason of
-            the block. Text of the index: escape it before showing it.
+            ids that share a family, the app version needed, the old contract
+            number, or the reason of the block. Text of the index: escape it before showing it.
     """
 
     def __init__(self, code: str, detail: str = "", *, version: str = "") -> None:
@@ -126,7 +127,9 @@ def _refusal(view: IndexView, connector: Connector, version: Version,
              computer: Computer) -> Optional[PlanRefused]:
     """Why this full version can't be installed, or None."""
     release, number = version.release, version.version
-    if release.contract != CONTRACT_VERSION:
+    if release.contract < CONTRACT_VERSION:
+        return PlanRefused("contract_too_old", str(release.contract), version=number)
+    if release.contract > CONTRACT_VERSION:
         return PlanRefused("needs_newer_app", release.min_app_version, version=number)
     if _number(release.min_app_version) > _number(computer.app_version):
         return PlanRefused("needs_newer_app", release.min_app_version, version=number)
@@ -158,18 +161,30 @@ def _is_blocked(view: IndexView, installed: Installed) -> bool:
     return _blocked_as(view, installed.id, installed.version, hashes) == "disable"
 
 
+def _again(view: IndexView, connector: Connector, computer: Computer,
+           full: List[Version], number: str) -> Version:
+    """The installed version itself, checked like any other."""
+    same = [item for item in full if item.version == number]
+    if not same:
+        raise PlanRefused("no_installable_version", connector.id, version=number)
+    return _highest(view, connector, same, computer)
+
+
 def _choose(view: IndexView, connector: Connector, computer: Computer,
-            installed: Optional[Installed]) -> Tuple[Version, bool]:
+            installed: Optional[Installed], reinstall: bool) -> Tuple[Version, bool]:
     """The version to install, and whether it is below the installed one.
 
     A version the family already has from this connector is never replaced by
-    an older one, unless it is blocked and there is nothing newer.
+    an older one, unless it is blocked and there is nothing newer. It is
+    installed again only when *reinstall* asks for that.
     """
     full = [item for item in connector.versions if item.release is not None]
     if not full:
         raise PlanRefused("no_installable_version", connector.id)
     if installed is None or (installed.origin, installed.id) != (ORIGIN_INDEX, connector.id):
         return _highest(view, connector, full, computer), False
+    if reinstall:
+        return _again(view, connector, computer, full, installed.version), False
     current = _number(installed.version)
     newer = [item for item in full if _number(item.version) > current]
     older = [item for item in full if _number(item.version) < current]
@@ -195,12 +210,14 @@ def _question(connector: Connector, installed: Optional[Installed]) -> str:
 
 def make_plan(
     stored: Stored, wanted: str, computer: Computer,
-    installed: Optional[Installed] = None,
+    installed: Optional[Installed] = None, *, reinstall: bool = False,
 ) -> Plan:
     """The plan to install or update *wanted*, an id or a family.
 
     Args:
         installed: What the family of the wanted connector has now.
+        reinstall: Install the installed version again, for changed files. It
+            changes nothing when this connector isn't installed from the index.
 
     Raises:
         PlanRefused: With the first reason that applies.
@@ -209,7 +226,7 @@ def make_plan(
     if view is None or view.out_of_date:
         raise PlanRefused("list_unusable", stored.error or "expired")
     connector = _find(view, wanted)
-    version, lower = _choose(view, connector, computer, installed)
+    version, lower = _choose(view, connector, computer, installed, reinstall)
     if rules.is_reserved_family(connector.family):
         raise PlanRefused("family_built_in", connector.family)
     if not computer.system_supported:
