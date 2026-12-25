@@ -2,7 +2,10 @@
 
 Run as ``hostile_connector.py <case>``. It answers ``initialize``,
 ``tools/list`` and the four connector tools; the case says what goes wrong.
-``HOSTILE_PIDS`` names a file that gets the process ids it started.
+``HOSTILE_PIDS`` names a file that gets the process ids it started. With
+``HOSTILE_STARTS`` set, ``servonaut_describe`` is answered properly, so that
+the case only shows in the calls after it. ``HOSTILE_CALLS`` names a file that
+gets one line per tool call.
 """
 
 import json
@@ -107,6 +110,13 @@ def listing(request_id, cursor) -> None:
         page["servers"] = [{**server(1), "name": MARKUP, "region": MARKUP, "type": MARKUP,
                             "tags": {MARKUP: MARKUP}}]
         page["problems"] = [{"scope": MARKUP, "code": "internal", "message": MARKUP}]
+    elif CASE in ("paged", "page_fails") and cursor is None:
+        page["next_cursor"] = "two"
+    elif CASE == "page_fails":
+        failure(request_id, "rate_limited", "Slow down.")
+        return
+    elif CASE == "paged":
+        page["servers"] = [server(2)]
     result(request_id, page)
 
 
@@ -117,6 +127,8 @@ def describe(request_id) -> None:
         described["family"] = "other"
     elif CASE == "wrong_contract":
         described["contract"] = 2
+    elif CASE == "float_contract":
+        described["contract"] = 1.0
     elif CASE == "markup":
         described["version"] = MARKUP
     result(request_id, described)
@@ -154,6 +166,13 @@ def misbehave(request_id) -> bool:
         result(request_id, environment())
     elif CASE == "stderr":
         stderr_then_answer(request_id)
+    elif CASE == "big_answer":
+        result(request_id, {"state": "x" * 200_000})
+    elif CASE == "late":
+        # Answers once the test makes the file: after the app gave up.
+        while not os.path.exists(os.environ["HOSTILE_GATE"]):
+            time.sleep(0.01)
+        return False
     else:
         return False
     return True
@@ -163,7 +182,11 @@ def call_tool(request_id, params: dict) -> None:
     name, arguments = params["name"], params.get("arguments") or {}
     if CASE == "bad_utf8":
         write(b"caf\xff\n")
-    if misbehave(request_id):
+    if os.environ.get("HOSTILE_CALLS"):
+        with open(os.environ["HOSTILE_CALLS"], "a", encoding="utf-8") as handle:
+            handle.write(name + "\n")
+    well = name == "servonaut_describe" and os.environ.get("HOSTILE_STARTS")
+    if not well and misbehave(request_id):
         return
     if name == "servonaut_describe":
         describe(request_id)
