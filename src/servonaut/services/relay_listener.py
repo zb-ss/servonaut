@@ -1563,6 +1563,10 @@ class RelayListener:
         stored evidence; the rails here (public-only, no CIDR, never the
         instance's own addresses) are the client-side mirror.
         """
+        from servonaut.services.ip_ban_service import (
+            UNLISTED_SERVER,
+            unlisted_server_note,
+        )
         from servonaut.services.remediation_executor import (
             RemediationValidationError,
             build_remediation_result,
@@ -1632,12 +1636,19 @@ class RelayListener:
             return "success", output, ""
 
         try:
-            result = await svc.ban_ip(ip, config.name)
+            # An unlisted target may not be an AWS server: the ban is applied
+            # (the list can be old) but never reported as protecting it.
+            unlisted = bool(target) and instance is None
+            audit_note = {"note": UNLISTED_SERVER} if unlisted else {}
+            result = await svc.ban_ip(ip, config.name, **audit_note)
         except Exception as exc:  # noqa: BLE001 — must still answer
             logger.exception("block_ip dispatch failed: %s", exc)
             result = {"success": False, "message": str(exc)}
 
         message = str(result.get("message") or "")
+        applied = result.get("success") or 'already banned' in message.lower()
+        if applied and unlisted:
+            message = f"{message}\n{unlisted_server_note(target, config.name, False)}"
         if result.get("success"):
             output = build_remediation_result(
                 verb="block_ip", ok=True, exit_code=0, output=message,
@@ -1955,6 +1966,10 @@ class RelayListener:
         ``status="success"`` / ``ok:true`` outcome (the goal state already
         holds), mirroring the ban path's "already banned".
         """
+        from servonaut.services.ip_ban_service import (
+            UNLISTED_SERVER,
+            unlisted_server_note,
+        )
         from servonaut.services.remediation_executor import (
             ONBOX_BLOCK_METHODS,
             RemediationValidationError,
@@ -2009,12 +2024,19 @@ class RelayListener:
             return "success", output, ""
 
         try:
-            result = await svc.unban_ip(ip, config.name)
+            # An unlisted target may not be an AWS server: the ban is applied
+            # (the list can be old) but never reported as protecting it.
+            unlisted = bool(target) and instance is None
+            audit_note = {"note": UNLISTED_SERVER} if unlisted else {}
+            result = await svc.unban_ip(ip, config.name, **audit_note)
         except Exception as exc:  # noqa: BLE001 — must still answer
             logger.exception("unblock_ip dispatch failed: %s", exc)
             result = {"success": False, "message": str(exc)}
 
         message = str(result.get("message") or "")
+        applied = result.get("success") or any(m in message.lower() for m in self._UNBAN_IDEMPOTENT_MARKERS)
+        if applied and unlisted:
+            message = f"{message}\n{unlisted_server_note(target, config.name, True)}"
         if result.get("success"):
             output = build_remediation_result(
                 verb="unblock_ip", ok=True, exit_code=0, output=message,

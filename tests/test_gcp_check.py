@@ -61,6 +61,16 @@ def test_a_failing_project_is_reported_beside_the_others() -> None:
     assert lab.detail["project"] == LAB
 
 
+def test_a_rejected_id_is_named_by_its_place_in_the_report() -> None:
+    secret = "Zz9~made.up-secret_value/not=an+id"
+
+    report = _check(backend(seeded(), SHOP, secret))
+
+    row = report.projects[1]
+    assert (row.project, row.entry) == ("Project entry 2", 2)
+    assert secret not in repr(report)
+
+
 def test_an_empty_project_leaves_power_unknown() -> None:
     compute = seeded()
     compute.projects[LAB] = []

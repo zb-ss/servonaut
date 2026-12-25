@@ -104,13 +104,13 @@ async def resolve_webacl(
         return {"error": "no instance resolver available for target"}
     instance = await find_instance(target)
     if not instance:
-        return {"error": f"instance not found: {target}"}
+        return {"error": f"instance not found: {target}", "unlisted": True}
     from servonaut.providers import row_family
     from servonaut.utils.instance_resolver import is_aws_row
     if not is_aws_row(instance):
-        # The family tells a caller whether a ban config may still apply.
+        # The row tells a caller whether a ban config may still apply.
         return {"error": f"{target} is not an AWS instance",
-                "family": row_family(instance)}
+                "family": row_family(instance), "server": instance}
     from servonaut.services.ingress_path_service import IngressPathService
     eff_region = region or instance.get("region") or ""
     instance_account = account_for(instance) if account_for is not None else account

@@ -231,7 +231,9 @@ class _Connection:
         """Kill what is left in the supervisor's group, once.
 
         Only called while the supervisor runs or right after its end was seen:
-        later its number may belong to another process group of the user.
+        later its number may belong to another process group of the user. It is
+        needed after that end too: a killed supervisor leaves the connector in
+        the group, and while the group has a member its number is not reused.
         """
         if self._group_killed:
             return

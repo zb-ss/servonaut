@@ -116,6 +116,12 @@ def test_anything_else_is_not_a_project_id(project) -> None:
     assert "is not a project ID" in project_problem(project)
 
 
+def test_a_rejected_project_id_is_not_repeated() -> None:
+    secret = "Zz9~made.up-secret_value/not=an+id"
+
+    assert secret not in project_problem(secret)
+
+
 def test_the_ssh_user_rule_is_the_contracts_rule() -> None:
     from servonaut.providers.contract import _SSH_USERNAME_RE
 

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Iterator, List, Optional, Tuple
 
 from servonaut.connectors import rules
-from servonaut.connectors.manifest import MODULE_NAME_RE
+from servonaut.connectors.manifest import MODULE_NAME_RE, Manifest
 from servonaut.runtime import data_root_for_home
 from servonaut.utils.atomic_file import write_json_atomic
 from servonaut.utils.file_lock import FileLock
@@ -62,6 +62,18 @@ class Record:
     module: str
     manifest_sha256: str
     added_at: str
+
+
+def outdated_message(record: Record, manifest: Manifest) -> Optional[str]:
+    """Why *manifest* is not the one that was added; None when it is."""
+    recorded = (record.id, record.family, record.module, record.manifest_sha256)
+    if (manifest.id, manifest.family, manifest.module, manifest.sha256) == recorded:
+        return None
+    folder = f'"{record.path}"' if " " in record.path else record.path
+    return (
+        f"{record.title} has changed since it was added. Run "
+        f"`servonaut connector run {folder} --keep` again."
+    )
 
 
 def new_uid() -> str:
@@ -312,7 +324,15 @@ class ConnectorStore:
         Raises:
             StoreError: A level of the way to it is a link; nothing is deleted.
         """
-        parts = self._home_parts(family, uid)
+        self._remove_folder(self._home_parts(family, uid))
+
+    def remove_family_homes(self, family: str) -> None:
+        """Delete the private folders of every account of a connector."""
+        if not rules.is_name(family) or rules.is_reserved_family(family):
+            raise StoreError("This is not a connector's name.")
+        self._remove_folder(("homes", family))
+
+    def _remove_folder(self, parts: tuple) -> None:
         with _disk_errors("Removing the connector's private folder"):
             folder = self._root
             try:

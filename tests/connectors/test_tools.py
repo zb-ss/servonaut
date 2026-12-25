@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
-import shlex
-import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -31,10 +31,9 @@ from servonaut.services.ai_tool_bridge import AIToolBridge, ToolCall
 from servonaut.services.chat_tools import ChatToolExecutor
 from servonaut.services.relay_listener import probe_tool_allowed
 
-from .session_setup import HOSTILE
+from .processes import kill
 from .test_registration import _MANIFEST, _account, _config, _forget, _install
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 
 _TOKEN = "made-up-secret-token"
 
@@ -57,12 +56,12 @@ class _Audit:
         ))
 
 
-def _manifest(family="hostile", names=("resize",), title="Hostile") -> str:
+def _manifest(family="hostile", names=("resize",), title="Hostile", effect="write") -> str:
     text = _MANIFEST.format(family=family, title=title).replace(
         '"power.reboot"]', '"power.reboot", "tools"]',
     )
     return text + "".join(
-        f'[[tools]]\nname = "{name}"\neffect = "read"\n' for name in names
+        f'[[tools]]\nname = "{name}"\neffect = "{effect}"\n' for name in names
     )
 
 
@@ -70,10 +69,10 @@ class _Session:
     """One agent session over an installed hostile connector."""
 
     def __init__(self, tmp_path, case="own_ok", level="dangerous", accounts=None,
-                 names=("resize",), limits=None, family="hostile") -> None:
-        folder = _install(tmp_path, family, manifest=_manifest(family, names))
-        run = shlex.join((sys.executable, str(HOSTILE), case))
-        (folder / "python").write_text(f"#!/bin/sh\nHOSTILE_STARTS=1 exec {run}\n")
+                 names=("resize",), limits=None, family="hostile", effect="write") -> None:
+        _install(
+            tmp_path, family, manifest=_manifest(family, names, effect=effect), case=case,
+        )
         self.config = _config(*(accounts or [_account(token=_TOKEN)]), family=family)
         for name, value in (limits or {}).items():
             setattr(self.config.connectors, name, value)
@@ -221,9 +220,8 @@ async def test_the_summary_shows_every_argument_completely(tmp_path):
 # -- refusals -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("sent", [False, True], ids=["before-sending", "after-sending"])
 @pytest.mark.asyncio
-async def test_a_cancelled_call_leaves_a_row(tmp_path, monkeypatch, sent):
+async def test_a_cancelled_call_leaves_a_row(tmp_path, monkeypatch):
     session = _Session(tmp_path)
     token = _token(await session.call())
     reached = asyncio.Event()
@@ -234,24 +232,144 @@ async def test_a_cancelled_call_leaves_a_row(tmp_path, monkeypatch, sent):
             await asyncio.sleep(60)
 
     monkeypatch.setattr(host_module, "get_host", lambda limits: _Host())
-    if not sent:  # held up behind another change of the same account
-        lock = asyncio.Lock()
-        await lock.acquire()
-        session.tools._locks[("hostile", _account().uid)] = lock
-
     call = asyncio.ensure_future(session.call(confirm=token))
-    if sent:
-        await reached.wait()
-    else:
-        await asyncio.sleep(0.05)
+    await reached.wait()
     call.cancel()
 
     with pytest.raises(asyncio.CancelledError):
         await call
-    assert reached.is_set() is sent
     row = session.audit.rows[-1]
     assert (row.tool, row.allowed, row.reason) == ("hostile_resize", False, "cancelled")
     assert row.extras["account"] == "lab" and len(session.audit.rows) == 2
+
+
+# -- one change at a time, until the host is done with it -----------------------
+
+
+class _Change:
+    """A tool call that the connector holds until :meth:`finish`."""
+
+    def __init__(self, tmp_path) -> None:
+        self._log, self._gate = tmp_path / "log", tmp_path / "gate"
+        self.arguments = {"log": str(self._log), "gate": str(self._gate)}
+
+    @property
+    def sent(self) -> int:
+        return len(self._log.read_text().split()) if self._log.exists() else 0
+
+    def finish(self) -> None:
+        self._gate.touch()
+
+
+async def _until(condition) -> None:
+    deadline = time.monotonic() + 20
+    while not condition():
+        assert time.monotonic() < deadline, "condition not reached"
+        await asyncio.sleep(0.01)
+
+
+async def _start(session, change, sent: int = 1) -> "asyncio.Future":
+    call = asyncio.ensure_future(session.confirmed(arguments=change.arguments))
+    await _until(lambda: change.sent == sent)
+    return call
+
+
+async def _no_turn_is_held() -> None:
+    changes = host_module.host_if_started()._changes
+    await _until(lambda: not any(lock.locked() for lock in changes.values()))
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_change_holds_the_account_until_it_ends(tmp_path):
+    session, change = _Session(tmp_path), _Change(tmp_path)
+    first = await _start(session, change)
+    first.cancel()
+    await asyncio.wait([first])
+
+    session.config.connectors.tool_call_timeout_seconds = 1
+    second = await session.confirmed(arguments=change.arguments)
+
+    assert "still running and may have taken effect" in second
+    assert session.reasons[-1] == "change_running" and change.sent == 1
+    change.finish()
+    await _no_turn_is_held()
+    assert '"got"' in await session.confirmed(arguments=change.arguments)
+    assert change.sent == 2
+    await _no_turn_is_held()
+
+
+@pytest.mark.asyncio
+async def test_a_second_change_waits_for_the_first(tmp_path):
+    session, change = _Session(tmp_path), _Change(tmp_path)
+    first = await _start(session, change)
+    second = asyncio.ensure_future(session.confirmed(arguments=change.arguments))
+    await asyncio.sleep(0.3)
+    assert change.sent == 1 and not second.done()
+    change.finish()
+    assert '"got"' in await first and '"got"' in await second
+    assert change.sent == 2
+    await _no_turn_is_held()
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_change_that_is_cancelled_takes_no_turn(tmp_path):
+    session, change = _Session(tmp_path), _Change(tmp_path)
+    first = await _start(session, change)
+    second = asyncio.ensure_future(session.confirmed(arguments=change.arguments))
+    await asyncio.sleep(0.3)
+    second.cancel()
+    await asyncio.wait([second])
+    change.finish()
+    await first
+    await _no_turn_is_held()
+    assert change.sent == 1
+
+
+@pytest.mark.parametrize("how", ["no answer in time", "connector killed"])
+@pytest.mark.asyncio
+async def test_a_change_that_ends_badly_frees_the_account(tmp_path, how):
+    limits = {"tool_call_timeout_seconds": 1} if how == "no answer in time" else None
+    session, change = _Session(tmp_path, limits=limits), _Change(tmp_path)
+    first = await _start(session, change)
+    if how == "connector killed":
+        (state,) = host_module.host_if_started().states()
+        kill(state.pid)
+
+    assert "not known whether the call was carried out" in await first
+    await _no_turn_is_held()
+
+
+@pytest.mark.asyncio
+async def test_a_tool_marked_read_takes_no_turn(tmp_path):
+    session, change = _Session(tmp_path, effect="read"), _Change(tmp_path)
+    first = await _start(session, change)
+    assert not host_module.host_if_started()._changes
+    change.finish()
+    assert '"got"' in await first
+
+
+@pytest.mark.parametrize("effect, most", [("read", 2.0), ("write", None)])
+@pytest.mark.asyncio
+async def test_only_a_tool_marked_read_has_one_time_for_start_and_answer(
+    tmp_path, monkeypatch, effect, most,
+):
+    real = host_module.ConnectorHost._session_of
+
+    async def slow(*arguments):
+        session = await real(*arguments)
+        await asyncio.sleep(1.0)
+        return session
+
+    monkeypatch.setattr(host_module.ConnectorHost, "_session_of", slow)
+    session = _Session(
+        tmp_path, case="own_hang", effect=effect, limits={"tool_call_timeout_seconds": 1.4},
+    )
+    token = _token(await session.call())
+    began = time.monotonic()
+    assert "not known" in await session.call(confirm=token)
+    elapsed = time.monotonic() - began
+    assert elapsed < most if most else elapsed >= 2.4
+    assert session.reasons[-1] == "timeout"
 
 
 @pytest.mark.parametrize("parameters", [
@@ -288,11 +406,13 @@ async def test_the_account_has_to_be_clear(tmp_path):
 async def test_what_can_not_be_started_is_said(tmp_path):
     session = _Session(tmp_path)
     assert session.tools.offered()
-    (tmp_path / "hostile" / "python").chmod(0o600)
+    folder, name = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
+    python = tmp_path / "env-hostile" / folder / name
+    python.rename(python.with_name("away"))
 
     assert "missing" in await session.call()
     session.config.connectors.providers[0].accounts[0].secrets["token"] = "$NOT_SET_ANYWHERE"
-    (tmp_path / "hostile" / "python").chmod(0o700)
+    python.with_name("away").rename(python)
     assert "is empty" in await session.call()
     assert session.reasons == ["connector_unavailable", "account_unavailable"]
 

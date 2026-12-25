@@ -2266,6 +2266,7 @@ class ConnectorsConfig:
     max_page_servers: int = 500
     max_listing_pages: int = 100
     max_listing_servers: int = 20_000
+    max_listing_bytes: int = 33_554_432
     max_listing_problems: int = 50
     max_cursor_chars: int = 1024
     max_retry_after_seconds: int = 3600

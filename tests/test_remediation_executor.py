@@ -778,11 +778,18 @@ def _ip_ban_config(name="ban-waf", method="waf", region=""):
     return IPBanConfig(name=name, method=method, region=region)
 
 
+# The target as the list of servers holds it.
+AWS_TARGET = {
+    "id": "i-1", "name": "web-1", "provider": "aws", "region": "eu-west-1",
+    "public_ip": "8.8.8.8", "private_ip": "10.0.0.5",
+}
+
+
 def make_block_ip_listener(
     *,
     configs=None,
     ban_result=None,
-    instance=None,
+    instance=AWS_TARGET,
 ):
     listener = make_listener()
     executors = listener._executors
@@ -1257,7 +1264,7 @@ class TestOnboxUnblockCommand:
 # --- AWS unblock routing (IPBanService, never SSH) -------------------------
 
 
-def make_unblock_ip_listener(*, configs=None, unban_result=None, instance=None):
+def make_unblock_ip_listener(*, configs=None, unban_result=None, instance=AWS_TARGET):
     listener = make_listener()
     executors = listener._executors
     executors.find_instance = AsyncMock(return_value=instance)

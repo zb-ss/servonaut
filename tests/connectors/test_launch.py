@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sys
 import venv
 from dataclasses import replace
@@ -35,6 +36,10 @@ _SETTINGS = (
 )
 
 
+# A program that is not the app's own Python; it is only named, never run.
+_OTHER_PYTHON = shutil.which("cmd" if os.name == "nt" else "sh")
+
+
 def _manifest(**changes) -> Manifest:
     values = {
         "contract": 1, "id": "acme/examplecloud", "family": "examplecloud",
@@ -42,7 +47,7 @@ def _manifest(**changes) -> Manifest:
         "license": "MIT", "source": "https://example.test/x",
         "capabilities": frozenset({"list", "state"}), "python_requires": ">=3.10",
         "module": "example_connector", "settings": _SETTINGS, "tools": (),
-        "hosts": ("{api}", "status.example.test"),
+        "hosts": ("{api}", "status.example.test"), "sha256": "a" * 64,
     }
     return Manifest(**{**values, **changes})
 
@@ -51,7 +56,7 @@ def _record(**changes) -> Record:
     values = {
         "family": "examplecloud", "id": "acme/examplecloud", "title": "ExampleCloud",
         "version": "1.0.0", "origin": "folder", "path": "/srv/examplecloud",
-        "python": sys.executable, "module": "example_connector",
+        "python": _OTHER_PYTHON, "module": "example_connector",
         "manifest_sha256": "a" * 64, "added_at": "2026-01-01T00:00:00Z",
     }
     return Record(**{**values, **changes})
@@ -107,7 +112,7 @@ _EXPECTED_KEYS = {
 def test_the_command_comes_from_the_record(tmp_path):
     spec = _spec(tmp_path)
     assert spec.argv == (
-        sys.executable, "-I", "-X", "utf8", "-u", "-B", "-m", "example_connector",
+        _OTHER_PYTHON, "-I", "-X", "utf8", "-u", "-B", "-m", "example_connector",
     )
     assert spec.cwd == tmp_path / "home"
     assert (spec.family, spec.account, spec.uid) == ("examplecloud", "lab", _UID)
@@ -326,6 +331,7 @@ def test_the_proxy_switch_of_the_section(tmp_path):
 
 @pytest.mark.parametrize("changes", [
     {"module": "another"}, {"family": "other"}, {"id": "other/examplecloud"},
+    {"sha256": "b" * 64},
 ])
 def test_a_manifest_that_is_no_longer_the_recorded_one(tmp_path, changes):
     _refused(tmp_path, "record_outdated", manifest=_manifest(**changes))
@@ -335,6 +341,40 @@ def test_a_manifest_that_is_no_longer_the_recorded_one(tmp_path, changes):
 def test_a_missing_interpreter(tmp_path, python):
     message = _refused(tmp_path, "interpreter_missing", record=_record(python=python))
     assert "ExampleCloud" in message
+
+
+def test_the_message_for_a_changed_manifest_says_what_to_run(tmp_path):
+    message = _refused(tmp_path, "record_outdated", manifest=_manifest(sha256="b" * 64))
+    assert "`servonaut connector run /srv/examplecloud --keep`" in message
+
+
+def _environment_at(root: Path) -> Path:
+    """What makes a folder a virtual environment, with its interpreter."""
+    (root / "bin").mkdir(parents=True)
+    (root / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    python = root / "bin" / "python"
+    python.symlink_to(_OTHER_PYTHON)
+    return python
+
+
+@pytest.mark.skipif(os.name != "posix", reason="links")
+def test_the_apps_own_interpreter_is_never_started(tmp_path, monkeypatch):
+    python = _environment_at(tmp_path / "app")
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "app"))
+    outside = tmp_path / "python"
+    outside.symlink_to(python)
+    for path in (python, outside):
+        message = _refused(tmp_path, "interpreter_own", record=_record(python=str(path)))
+        assert "Python of Servonaut itself" in message
+    # An environment of its own is fine, although its interpreter is the same file.
+    other = _environment_at(tmp_path / "other")
+    assert _spec(tmp_path, record=_record(python=str(other))).argv[0] == str(other)
+
+
+def test_the_apps_own_interpreter_outside_an_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "executable", _OTHER_PYTHON)
+    monkeypatch.setattr(sys, "prefix", sys.base_prefix)
+    _refused(tmp_path, "interpreter_own")
 
 
 def test_hosts_follow_the_accounts_address(tmp_path):
@@ -349,10 +389,13 @@ def test_the_fingerprint_follows_what_would_be_started(tmp_path):
     reordered = frozenset(["state", "list"])
     assert _spec(tmp_path, manifest=_manifest(capabilities=reordered)).fingerprint == same
     other_python = tmp_path / "python"
-    other_python.symlink_to(sys.executable)
+    other_python.symlink_to(_OTHER_PYTHON)
     changed = [
         _spec(tmp_path, record=_record(path="/srv/elsewhere")),
-        _spec(tmp_path, record=_record(manifest_sha256="b" * 64)),
+        _spec(
+            tmp_path, record=_record(manifest_sha256="b" * 64),
+            manifest=_manifest(sha256="b" * 64),
+        ),
         _spec(tmp_path, record=_record(python=str(other_python))),
         _spec(tmp_path, manifest=_manifest(version="1.0.1")),
         _spec(tmp_path, _account(secrets={"token": "another"})),

@@ -7,7 +7,6 @@ import concurrent.futures
 import json
 import logging
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -24,29 +23,18 @@ from servonaut.connectors.backend import ConnectorBackend
 from servonaut.connectors.errors import NoAnswer
 from servonaut.connectors.host import THREAD_NAME, ConnectorHost
 from servonaut.connectors.transport import SUPERVISOR_PATH, ProcessInfo, TransportLimits
+from servonaut.providers.asked import asked_by_user
 from servonaut.providers.contract import ErrorCode, PowerAction, ProviderError
 
-from .session_setup import BOUND, CAPABILITIES, limits, spec
+from .processes import alive, kill
+from .session_setup import BOUND, CAPABILITIES, child_environment, limits, spec
 
 pytestmark = [
-    pytest.mark.skipif(sys.platform == "win32", reason="POSIX only"),
     pytest.mark.asyncio,
 ]
 
 _STATE = ("servonaut_server_state", {"id": "srv-1"})
 _POWER = ("servonaut_power", {"id": "srv-1", "action": "stop"})
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    try:
-        state = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()[0]
-    except OSError:
-        return sys.platform != "linux"
-    return state != b"Z"
 
 
 async def _until(condition, message: str = "condition not reached") -> None:
@@ -91,9 +79,9 @@ def hosts():
         made.seen(host)
         host.shutdown()
     deadline = time.monotonic() + BOUND
-    while any(map(_alive, made.pids)) and time.monotonic() < deadline:
+    while any(map(alive, made.pids)) and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert [pid for pid in made.pids if _alive(pid)] == []
+    assert [pid for pid in made.pids if alive(pid)] == []
 
 
 def _call(host, launch, call=_STATE, timeout: float = BOUND):
@@ -172,7 +160,7 @@ async def test_a_changed_account_gets_a_new_process_after_the_old_ended(hosts, t
     await _call(host, launch)
     (old,) = hosts.seen(host)
     await _call(host, replace(launch, fingerprint="changed"))
-    assert not _alive(old)
+    assert not alive(old)
     assert hosts.seen(host) != [old]
 
 
@@ -244,7 +232,7 @@ async def test_no_answer_stops_the_process_and_waits_before_the_next(hosts, tmp_
     await _until(lambda: _counted(calls, _STATE[0]) == 1)
     (pid,) = hosts.seen(host)
     await _fails(first, NoAnswer)
-    await _until(lambda: not _alive(pid))
+    await _until(lambda: not alive(pid))
     error = await _fails(_call(host, launch))
     assert error.code is ErrorCode.PROVIDER_UNAVAILABLE and error.retry_after_seconds == 2
     assert _counted(calls) == 1
@@ -316,11 +304,118 @@ async def test_a_process_that_dies_while_idle_counts_as_a_failure(hosts, tmp_pat
     host, launch = hosts(), spec("good", tmp_path)
     await _call(host, launch)
     (pid,) = hosts.seen(host)
-    os.kill(pid, signal.SIGKILL)  # the supervisor this test started
+    kill(pid)  # a process this test started
     await _until(lambda: not host.states())
     assert (await _fails(_call(host, launch))).retry_after_seconds == 2
     hosts.clock.now += 3
     assert await _call(host, launch) == {"state": "running"}
+
+
+# -- one time for a read ------------------------------------------------------------------
+
+
+async def test_a_read_does_not_outlast_its_time_and_the_start_goes_on(hosts, tmp_path):
+    host = hosts()
+    launch, gate, calls = _gated(tmp_path, HOSTILE_STARTS="")  # ``describe`` waits
+    error = await _fails(_call(host, launch, timeout=0.3))
+    assert "still starting" in error.message and not isinstance(error, NoAnswer)
+    (process,) = host._processes.values()
+    assert not process.stopping
+    gate.touch()
+    assert await _call(host, launch) == {"state": "running"}
+    assert _counted(calls) == 1 and _counted(calls, _STATE[0]) == 1
+
+
+async def test_start_and_answer_of_a_read_share_one_time(hosts, tmp_path):
+    host = hosts(max_concurrent_calls=1)
+    launch, gate, calls = _gated(tmp_path)
+    first = asyncio.ensure_future(_call(host, launch))
+    await _until(lambda: _counted(calls, _STATE[0]) == 1)
+    began = time.monotonic()
+    error = await _fails(_call(host, launch, timeout=0.6))
+    assert "busy" in error.message and time.monotonic() - began < 1.1
+    gate.touch()
+    await first
+
+
+async def test_a_slow_start_leaves_a_read_less_time_for_the_answer(hosts, tmp_path):
+    host = hosts()
+    real = host._session_of
+
+    async def slow(*arguments):
+        session = await real(*arguments)
+        await asyncio.sleep(0.8)
+        return session
+
+    host._session_of = slow
+    began = time.monotonic()
+    await _fails(_call(host, spec("hang", tmp_path), timeout=1.2), NoAnswer)
+    assert time.monotonic() - began < 1.8  # not the start's time and then all of its own
+    await _until(lambda: not host.states())  # the request's own limit still ends it
+
+
+async def test_a_power_call_waits_for_the_start_and_keeps_its_time(hosts, tmp_path):
+    host = hosts()
+    launch, gate, calls = _gated(tmp_path, HOSTILE_STARTS="")
+    power = asyncio.ensure_future(_call(host, launch, _POWER, timeout=0.3))
+    await _until(lambda: _counted(calls) == 1)
+    await asyncio.wait([power], timeout=0.8)
+    assert not power.done()
+    gate.touch()
+    await power
+    assert _counted(calls, _POWER[0]) == 1
+
+
+async def test_a_refusal_holds_when_nobody_waited_for_the_start(hosts, tmp_path):
+    host = hosts()
+    calls = tmp_path / "calls"
+    launch = spec("lie_family", tmp_path, HOSTILE_STARTS="", HOSTILE_CALLS=str(calls))
+    await _fails(_call(host, launch, timeout=0.001))
+    await _until(lambda: not host.states())
+    assert (await _fails(_call(host, launch))).code is ErrorCode.INVALID_SETTINGS
+    assert _counted(calls) == 1
+
+
+# -- what the user asked for --------------------------------------------------------------
+
+
+async def test_the_user_may_try_once_while_others_wait(hosts, tmp_path):
+    host = hosts(restart_limit=1)
+    calls = tmp_path / "calls"
+    launch = spec("crash", tmp_path, HOSTILE_CALLS=str(calls))
+    await _fails(_call(host, launch), NoAnswer)
+    assert (await _fails(_call(host, launch))).retry_after_seconds == 600
+    await _fails(asked_by_user(_call(host, launch)), NoAnswer)
+    assert _counted(calls) == 2
+    # The automatic one still waits, the whole suspension.
+    assert (await _fails(_call(host, launch))).retry_after_seconds == 600
+    assert _counted(calls) == 2
+
+
+async def test_a_refresh_after_a_lost_power_call_is_not_held_back(hosts, tmp_path):
+    host = hosts()
+    launch = spec("crash", tmp_path)
+    await _fails(_call(host, launch, _POWER), NoAnswer)
+    repaired = replace(launch, argv=spec("good", tmp_path).argv)  # same fingerprint
+    assert (await _fails(_call(host, repaired))).retry_after_seconds == 2
+    assert await asked_by_user(_call(host, repaired)) == {"state": "running"}
+
+
+# -- a loop that does not answer --------------------------------------------------------
+
+
+async def test_a_caller_is_answered_when_the_loop_is_stuck(hosts, tmp_path):
+    host = hosts(
+        start_timeout_seconds=0.1, shutdown_timeout_seconds=0.2,
+        transport=TransportLimits(stop_grace_seconds=0.1, kill_grace_seconds=0.1),
+    )
+    release = threading.Event()
+    host._running_loop().call_soon_threadsafe(release.wait, BOUND)
+    try:
+        error = await _fails(_call(host, spec("good", tmp_path), timeout=0.1), NoAnswer)
+        assert "does not answer" in error.message
+    finally:
+        release.set()
 
 
 # -- callers that are cancelled -------------------------------------------------------
@@ -333,7 +428,7 @@ async def test_cancelled_while_starting_leaves_no_process(hosts, tmp_path):
     (pid,) = hosts.seen(host)
     call.cancel()
     await asyncio.wait([call])
-    await _until(lambda: not _alive(pid) and not host.states())
+    await _until(lambda: not alive(pid) and not host.states())
 
 
 async def test_cancelled_read_keeps_the_process(hosts, tmp_path):
@@ -476,7 +571,7 @@ async def test_shutdown_stops_everything_and_answers_every_caller(hosts, tmp_pat
     await _until(lambda: _counted(calls, _POWER[0]) == 1 and len(hosts.seen(host)) == 2)
     pids = hosts.seen(host)
     await asyncio.to_thread(host.shutdown)
-    assert not any(map(_alive, pids))
+    assert not any(map(alive, pids))
     assert isinstance(await _fails(waiting), NoAnswer)
     await _fails(starting)
     assert THREAD_NAME not in {thread.name for thread in threading.enumerate()}
@@ -491,7 +586,7 @@ async def test_shutdown_during_the_test_of_an_account(hosts, tmp_path):
     await _until(reported.exists)
     hosts.pids.update(json.loads(reported.read_text()).values())
     await asyncio.to_thread(host.shutdown)
-    await _until(lambda: not any(map(_alive, hosts.pids)))
+    await _until(lambda: not any(map(alive, hosts.pids)))
     await asyncio.wait([probe], timeout=BOUND)
     assert probe.done()
 
@@ -514,8 +609,7 @@ def _run_apart(script: str, tmp_path: Path) -> subprocess.CompletedProcess:
     tests = Path(__file__).resolve().parents[2]
     return subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=60,
-        env={"PATH": os.defpath, "HOME": str(tmp_path),
-             "PYTHONPATH": os.pathsep.join((str(source), str(tests)))},
+        env=child_environment(tmp_path, source, tests),
         cwd=tmp_path, check=False,
     )
 
@@ -524,7 +618,7 @@ async def test_an_app_that_just_exits_leaves_no_process(tmp_path):
     done = _run_apart(_QUIT, tmp_path)
     assert done.returncode == 0, done.stderr[-2000:]
     pid = int(done.stdout.split()[-1])
-    await _until(lambda: not _alive(pid))
+    await _until(lambda: not alive(pid))
 
 
 async def test_shutdown_without_an_answering_loop(hosts, tmp_path):
@@ -537,7 +631,7 @@ async def test_shutdown_without_an_answering_loop(hosts, tmp_path):
     began = time.monotonic()
     await asyncio.to_thread(host.shutdown, 0.5)
     assert time.monotonic() - began < BOUND / 2
-    await _until(lambda: not _alive(pid))
+    await _until(lambda: not alive(pid))
     release.set()
     # The loop that answers again finishes the closing and ends.
     await _until(host._loop.is_closed)

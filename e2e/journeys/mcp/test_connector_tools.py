@@ -18,15 +18,13 @@ from e2e.harness import fake_connector
 from e2e.harness.fake_connector import forget_connectors  # noqa: F401 (fixture)
 from e2e.harness.fake_providers import contract
 from e2e.harness.seed import HomeSeeder
-from e2e.harness.terminal import run_in_terminal
 
 pytestmark = [pytest.mark.e2e_pr]
 
 TOOL = f"{fake_connector.FAMILY}_hard_restart"
-_QUESTION = f"({fake_connector.FAMILY}) to continue:"
 
 
-def _home(journey, fake_cloud, providers, cli, servonaut_cmd):
+def _home(journey, fake_cloud, providers, servonaut_cmd):
     """A home whose connector the user added and trusted in a terminal."""
     from servonaut.config.schema import MCPConfig
 
@@ -37,19 +35,9 @@ def _home(journey, fake_cloud, providers, cli, servonaut_cmd):
     contract.seed_fleet(providers.contract, ssh_port=22)
     python = fake_connector.install(journey.directory, journey.child_env(sandbox))
     account = providers.contract.get(contract.SECOND_ACCOUNT)
-    token = sandbox.home / f"{account.label}.token"
-    token.write_text(account.token, encoding="utf-8")
-    added = run_in_terminal(
-        [
-            *servonaut_cmd, "connector", "run", str(fake_connector.FOLDER),
-            "--python", str(python), "--keep", "--label", account.label,
-            "--set", f"api_url={providers.contract_url}", "--set", f"token=file:{token}",
-        ],
-        env=journey.child_env(sandbox), cwd=sandbox.base,
-        until=lambda text: _QUESTION in text, description="the question of trust",
-        keys=f"{fake_connector.FAMILY}\r".encode(),
+    fake_connector.add_account(
+        servonaut_cmd, journey, sandbox, python, providers.contract_url, account
     )
-    assert added.returncode == 0, added.text
     return sandbox
 
 
@@ -70,10 +58,10 @@ def _token(preview: str) -> str:
 
 @pytest.mark.asyncio
 async def test_an_agent_confirms_a_tool_and_it_runs_once(
-    mcp, journey, fake_cloud, providers, cli, servonaut_cmd,
+    mcp, journey, fake_cloud, providers, servonaut_cmd,
     forget_connectors,  # noqa: F811
 ):
-    sandbox = _home(journey, fake_cloud, providers, cli, servonaut_cmd)
+    sandbox = _home(journey, fake_cloud, providers, servonaut_cmd)
     call = {"arguments": {"id": contract.LAB_WEB_1_ID}}
 
     async with mcp(sandbox) as session:
@@ -104,10 +92,10 @@ async def test_an_agent_confirms_a_tool_and_it_runs_once(
 
 @pytest.mark.asyncio
 async def test_a_call_the_provider_refuses_is_reported(
-    mcp, journey, fake_cloud, providers, cli, servonaut_cmd,
+    mcp, journey, fake_cloud, providers, servonaut_cmd,
     forget_connectors,  # noqa: F811
 ):
-    sandbox = _home(journey, fake_cloud, providers, cli, servonaut_cmd)
+    sandbox = _home(journey, fake_cloud, providers, servonaut_cmd)
     call = {"arguments": {"id": "no-such-server"}}
 
     async with mcp(sandbox) as session:

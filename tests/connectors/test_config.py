@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from unittest.mock import MagicMock
 
 import pytest
@@ -312,3 +312,120 @@ def test_labels_are_unique_across_connectors():
 
 def test_a_connector_account_may_be_named_after_its_family():
     assert connector_account_problems(_config(_account(label="examplecloud"))) == {}
+
+
+# -- a second writer ------------------------------------------------------
+
+
+def _opened(tmp_path, config: AppConfig | None = None) -> ConfigManager:
+    """The app: it has read the file, or found none."""
+    path = tmp_path / "config.json"
+    if config is not None:
+        ConfigManager(config_path=path).save(config)
+    manager = ConfigManager(config_path=path)
+    manager.get()
+    return manager
+
+
+def _written_from_outside(tmp_path, config: AppConfig) -> None:
+    outside = ConfigManager(config_path=tmp_path / "config.json")
+    stored = outside.load()
+    stored.connectors = config.connectors
+    outside.save(stored)
+
+
+def _labels_on_disk(tmp_path) -> list:
+    providers = _stored(tmp_path)["connectors"]["providers"]
+    return [account["label"] for item in providers for account in item["accounts"]]
+
+
+def _save(manager: ConfigManager, how: str) -> None:
+    """Each way the app writes the file."""
+    config = manager.get()
+    if how == "update":
+        manager.update(default_username="made-up")
+    elif how == "no lock":
+        manager._save_without_identity_updates(config)
+    elif how == "replaced":
+        manager.save(replace(config, default_username="made-up"))
+    else:
+        config.default_username = "made-up"
+        manager.save(config)
+
+
+_WAYS = ["save", "update", "no lock", "replaced"]
+
+
+@pytest.mark.parametrize("how", _WAYS)
+@pytest.mark.parametrize("started_with", [None, AppConfig()], ids=["no file", "a file"])
+def test_an_account_added_from_outside_stays(tmp_path, how, started_with):
+    manager = _opened(tmp_path, started_with)
+    _written_from_outside(tmp_path, _config(_account()))
+    _save(manager, how)
+    assert _labels_on_disk(tmp_path) == ["lab"]
+    _save(manager, "save")  # what was taken over is what the app holds now
+    assert _labels_on_disk(tmp_path) == ["lab"]
+
+
+@pytest.mark.parametrize("how", _WAYS)
+def test_an_account_removed_from_outside_stays_removed(tmp_path, how):
+    manager = _opened(tmp_path, _config(_account()))
+    _written_from_outside(tmp_path, AppConfig())
+    _save(manager, how)
+    assert _labels_on_disk(tmp_path) == []
+    assert "made-up-token" not in (tmp_path / "config.json").read_text(encoding="utf-8")
+
+
+def test_an_update_takes_the_outside_section_into_memory(tmp_path):
+    manager = _opened(tmp_path, AppConfig())
+    _written_from_outside(tmp_path, _config(_account()))
+    _save(manager, "update")
+    assert [a.label for p in manager.get().connectors.providers for a in p.accounts] == ["lab"]
+
+
+def test_what_the_app_changed_wins(tmp_path):
+    manager = _opened(tmp_path, _config(_account()))
+    _written_from_outside(tmp_path, _config(_account(label="outside")))
+    manager.get().connectors.providers[0].accounts[0].label = "mine"
+    _save(manager, "save")
+    assert _labels_on_disk(tmp_path) == ["mine"]
+
+
+def test_a_reloaded_config_starts_from_what_it_read(tmp_path):
+    manager = _opened(tmp_path, AppConfig())
+    _written_from_outside(tmp_path, _config(_account()))
+    manager.load()
+    _written_from_outside(tmp_path, _config(_account(label="later")))
+    _save(manager, "save")
+    assert _labels_on_disk(tmp_path) == ["later"]
+
+
+@pytest.mark.parametrize("damage", ["missing", "unreadable", "wrong type", "no section"])
+def test_a_file_that_says_nothing_leaves_the_apps_section(tmp_path, damage):
+    manager = _opened(tmp_path, _config(_account()))
+    path = tmp_path / "config.json"
+    if damage == "missing":
+        path.unlink()
+    elif damage == "unreadable":
+        path.write_text("{not json", encoding="utf-8")
+    else:
+        data = _stored(tmp_path)
+        if damage == "wrong type":
+            data["connectors"] = ["made-up"]
+        else:
+            del data["connectors"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+    _save(manager, "save")
+    assert _labels_on_disk(tmp_path) == ["lab"]
+
+
+def test_a_version_that_does_not_know_the_section_loads_the_file(tmp_path):
+    """An older version meets ``connectors`` as any key it does not know."""
+    ConfigManager(config_path=tmp_path / "config.json").save(
+        replace(_config(_account()), default_username="made-up"),
+    )
+    data = _stored(tmp_path)
+    data["a_section_of_a_newer_version"] = data.pop("connectors")
+    loaded = _load(tmp_path, data)
+    assert loaded.default_username == "made-up"
+    assert loaded.connectors == ConnectorsConfig()

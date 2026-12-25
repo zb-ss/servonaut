@@ -708,7 +708,7 @@ class IPBanServiceInterface(ABC):
     """Interface for IP ban orchestration across multiple configs."""
 
     @abstractmethod
-    async def ban_ip(self, ip_address: str, config_name: str) -> dict:
+    async def ban_ip(self, ip_address: str, config_name: str, note: str = "") -> dict:
         """Ban IP using a named configuration.
 
         Args:
@@ -721,7 +721,7 @@ class IPBanServiceInterface(ABC):
         pass
 
     @abstractmethod
-    async def unban_ip(self, ip_address: str, config_name: str) -> dict:
+    async def unban_ip(self, ip_address: str, config_name: str, note: str = "") -> dict:
         """Unban IP using a named configuration.
 
         Args:

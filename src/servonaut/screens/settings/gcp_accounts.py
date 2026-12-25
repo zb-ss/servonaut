@@ -282,7 +282,10 @@ def _signed_in_line(hiding: _Hiding, report: ConnectionReport) -> str:
 
 def _failure_line(hiding: _Hiding, check: ProjectCheck) -> str:
     facts = Facts(
-        project=hiding.identifier(check.project),
+        project=(
+            hiding.identifier(check.project) if check.entry is None
+            else tr("Project entry {number}", number=check.entry)
+        ),
         message=hiding.message(check.message),
         permission=check.detail.get("permission", ""),
         kind=check.detail.get("kind", ""),
@@ -861,12 +864,12 @@ class GcpAccountsSection(AccountsSection):
             return _KEY_FILE, tr("Choose a key file, or sign in with this machine's Google login.")
         if not draft.projects:
             return _PROJECTS, tr("Add at least one project ID.")
-        for project in draft.projects:
+        for number, project in enumerate(draft.projects, 1):
             if project_problem(project) is not None:
                 return _PROJECTS, tr(
-                    "{project} is not a project ID. Use the ID, such as shop-prod-1234, "
-                    "not the project's name or number.",
-                    project=project,
+                    "Project entry {number} is not a project ID. Use the ID, such as "
+                    "shop-prod-1234, not the project's name or number.",
+                    number=number,
                 )
         position = 0 if slot is None else slot + 1
         for other, account in enumerate(configured_gcp_accounts(config)):
