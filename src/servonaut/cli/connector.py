@@ -22,6 +22,17 @@ from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
 from servonaut.config.schema import AppConfig, ConnectorAccount, ConnectorProviderConfig
 from servonaut.connectors import accounts, registration
+from servonaut.connectors.kit.new import (
+    QUESTIONS,
+    NewError,
+    answers,
+    check_folder,
+    family_problem,
+    helper_requirement,
+    next_commands,
+    project_files,
+    write_project,
+)
 from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
 from servonaut.connectors.limits import HostLimits, limits_from
 from servonaut.connectors.manifest import Manifest, ManifestError, Setting, load_manifest
@@ -94,6 +105,7 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
     listing.add_argument("--json", action="store_true", help="Print the result as JSON.")
 
     _add_test_parser(actions)
+    _add_new_parser(actions)
 
     remove = actions.add_parser("remove", help="Remove a connector.")
     remove.add_argument("family", help="The connector's name, as `connector list` shows it.")
@@ -135,13 +147,28 @@ def _add_test_parser(actions: argparse._SubParsersAction) -> None:
     test.add_argument("--json", action="store_true", help="Print the result as JSON.")
 
 
+def _add_new_parser(actions: argparse._SubParsersAction) -> None:
+    command = actions.add_parser("new", help="Make the project of a new connector.")
+    command.add_argument("family", help="The connector's name, like acme-cloud.")
+    command.add_argument("--folder", help="Default: ./servonaut-<name>.")
+    for question in QUESTIONS:
+        command.add_argument(question.option, dest=question.key, help=question.text)
+    command.add_argument(
+        "--helper", metavar="PATH_OR_ADDRESS",
+        help="Take servonaut-connector from here instead of PyPI.",
+    )
+    command.add_argument("--yes", action="store_true", help="Take the defaults.")
+
+
 def handle_connector_command(args: argparse.Namespace) -> int:
+    if args.connector_command == "new":
+        return _new(args)  # reads neither the config nor any secret
     if args.connector_command == "test":
         return _test(args)  # reads neither the config nor any secret
     handlers = {"run": _run, "list": _list, "remove": _remove}
     handler = handlers.get(args.connector_command)
     if handler is None:
-        print("Usage: servonaut connector {run,test,list,remove}", file=sys.stderr)
+        print("Usage: servonaut connector {new,run,test,list,remove}", file=sys.stderr)
         return 2
     manager = ConfigManager(Path(args.config) if getattr(args, "config", None) else None)
     try:
@@ -162,6 +189,35 @@ def _store(limits: HostLimits) -> ConnectorStore:
 
 def _clean(value: object) -> str:
     return outside_text(value, _SHOWN)
+
+
+# -- new -------------------------------------------------------------------------
+
+
+def _new(args: argparse.Namespace) -> int:
+    folder = Path(args.folder or f"servonaut-{args.family}").expanduser()
+    given = {question.key: getattr(args, question.key) for question in QUESTIONS}
+    ask = input if sys.stdin.isatty() and not args.yes else None
+    try:
+        # A name or folder that can't be used is said before the questions.
+        problem = family_problem(args.family)
+        if problem:
+            raise NewError(problem)
+        check_folder(folder)
+        helper = helper_requirement(args.helper)
+        found = answers(args.family, given, yes=args.yes, ask=ask, tell=print)
+        write_project(folder, project_files(found, helper))
+    except NewError as exc:
+        print(f"Error: {outside_text(str(exc), 4 * _SHOWN)}", file=sys.stderr)
+        return _NOT_RUN
+    except (EOFError, KeyboardInterrupt):
+        print("\nStopped. Nothing was made.", file=sys.stderr)
+        return _NOT_RUN
+    print(f"Made {_clean(str(folder))}. AGENTS.md in it says how to build the connector.")
+    print("Next:")
+    for command in next_commands(folder):
+        print(f"  {command}")
+    return _OK
 
 
 # -- test ------------------------------------------------------------------------

@@ -53,9 +53,9 @@ def request_of(path, method):
     url = os.environ.get("SERVONAUT_CONNECTOR_TEST_API", API) + path
     if FAULT == "in_query":
         url += ("&" if "?" in url else "?") + "token=" + TOKEN
-    headers = {"Authorization": f"Bearer {TOKEN}", "X-Kit-Host": "api.example.test"}
+    headers = {"Authorization": f"Bearer {TOKEN}", "X-Kit-Host": "api.example.net"}
     if FAULT == "other_host":
-        headers["X-Kit-Host"] = "stats.example.test"
+        headers["X-Kit-Host"] = "stats.example.net"
     data = b"{}" if method == "POST" else None
     return urllib.request.Request(url, data, headers, method=method)
 

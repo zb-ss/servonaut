@@ -129,7 +129,7 @@ def test_a_connector_that_does_not_start(tmp_path):
         "-m sloppy` in an empty folder with only its declared settings. Its last lines: "
         "missing a library: acme-sdk"
     )
-    skipped = [name for name in NAMES[5:]]
+    skipped = NAMES[NAMES.index("start.runs") + 1:]
     assert len(skipped) > 20
     assert {results[name].status for name in skipped} == {"skipped"}
 
@@ -186,7 +186,7 @@ def short_waits(monkeypatch):
      "The provider redirected to another address and the connector sent the credential "
      "there."),
     ("other_host", "hosts.declared",
-     "It contacts stats.example.test, which connector.toml does not list under hosts."),
+     "It contacts stats.example.net, which connector.toml does not list under hosts."),
 ])
 def test_a_wrong_answer_to_a_fault_fails_its_check(tmp_path, short_waits, fault, name, message):
     result = one(Sloppy(tmp_path, fault), name)
@@ -327,3 +327,25 @@ def test_a_stopped_listing_points_to_the_check_that_says_why(tmp_path, fault, ca
     ))
     (result,) = report.results
     assert result.message == f"Listing 1203 servers failed. See {cause}."
+
+
+@pytest.mark.parametrize("change, message", [
+    (("api.example.net", "api.sloppy.test"),
+     "The host api.sloppy.test in connector.toml is a made-up one (.test)."),
+    (("https://example.net/sloppy", "https://example.com/sloppy"),
+     "source in connector.toml is still at example.com."),
+    ("evidence", "docs/evidence.md still has rows that say made up."),
+])
+def test_what_is_left_of_the_template_is_a_warning(tmp_path, change, message):
+    project = Sloppy(tmp_path)
+    evidence = project.folder / "docs" / "evidence.md"
+    evidence.parent.mkdir()
+    evidence.write_text("A made up intro.\n| Claim | the API reference |\n", encoding="utf-8")
+    assert one(project, "package.placeholders").status == "passed"
+    if change == "evidence":
+        evidence.write_text("| Claim | Made up | |\n", encoding="utf-8")
+    else:
+        project.manifest(*change)
+    result = one(project, "package.placeholders")
+    assert (result.status, result.message) == ("warning", message)
+    assert project.started() == []

@@ -1,0 +1,114 @@
+"""A stand-in for the provider's API: what its answers look like.
+
+The tests and `servonaut connector test` run the connector against it. Change
+the parts marked "yours" to match the real API.
+"""
+{{#signed}}
+import hashlib
+import hmac
+{{/signed}}
+{{#power}}
+import json
+{{/power}}
+
+from servonaut_connector.testing import FakeProvider, FakeReply, serve
+
+{{#power}}
+_ACTIONS = {"power_on": "start", "shutdown": "stop", "reboot": "reboot"}
+
+
+{{/power}}
+class {{class}}(FakeProvider):
+    # Yours: the settings of an account, and where the credential may stand.
+{{#bearer}}
+    accounts = ({"{{env}}_TOKEN": "fake-token-0123456789"},)
+    credential_names = ("{{env}}_TOKEN",)
+    credential_in = ("header:authorization",)
+{{/bearer}}
+{{#header}}
+    accounts = ({"{{env}}_TOKEN": "fake-token-0123456789"},)
+    credential_names = ("{{env}}_TOKEN",)
+    credential_in = ("header:x-api-key",)
+{{/header}}
+{{#basic}}
+    accounts = ({"{{env}}_USER": "fake-user", "{{env}}_PASSWORD": "fake-password-0123456789"},)
+    credential_names = ("{{env}}_PASSWORD",)
+    credential_in = ("header:authorization",)
+{{/basic}}
+{{#signed}}
+    accounts = ({
+        "{{env}}_ACCESS_KEY": "fake-access-key-0123456789",
+        "{{env}}_SECRET_KEY": "fake-secret-key-0123456789",
+    },)
+    credential_names = ("{{env}}_ACCESS_KEY", "{{env}}_SECRET_KEY")
+    credential_in = ("header:x-access-key",)
+{{/signed}}
+{{#own}}
+    accounts = tuple(
+        {**account, "{{env}}_API_URL": "https://panel.{{family}}.test/v1"}
+        for account in accounts
+    )
+{{/own}}
+    # Yours: the provider's status words, regions and how many servers to make.
+    states = {
+        "running": "active", "stopped": "off", "pending": "new",
+        "shutting-down": "stopping",
+    }
+    parts = ("north", "south")
+    count = 250  # more than one page
+{{#signed}}
+
+    def account_of(self, request):
+        """Yours: whose request it is, by its signature."""
+        for number, settings in enumerate(self.accounts):
+            text = "\n".join([
+                request.method, request.path, request.headers.get("x-timestamp", ""),
+                hashlib.sha256(request.body).hexdigest(),
+            ])
+            expected = hmac.new(
+                settings["{{env}}_SECRET_KEY"].encode(), text.encode(), hashlib.sha256,
+            ).hexdigest()
+            if (
+                request.headers.get("x-access-key") == settings["{{env}}_ACCESS_KEY"]
+                and hmac.compare_digest(request.headers.get("x-signature", ""), expected)
+            ):
+                return number
+        return None
+{{/signed}}
+
+    def render(self, server):
+        """Yours: one server as the provider describes it."""
+        return {
+            "id": int(server.id), "name": server.name, "status": self.word(server),
+            "size": "small-1", "region": server.part, "ipv4": server.public_ip,
+            "private_ipv4": server.private_ip,
+        }
+
+    def routes(self, request, account):
+        """Yours: the provider's addresses."""
+        pieces = request.path.strip("/").split("/")  # v1, servers, id, actions
+        if pieces == ["v1", "servers"]:
+            return self._page(request, account)
+        if len(pieces) < 3 or pieces[1] != "servers":
+            return None  # answered with 404
+        server = self.find(account, pieces[2])
+        if server is None:
+            return None
+{{#power}}
+        if request.method == "POST" and pieces[3:] == ["actions"]:
+            action = _ACTIONS[json.loads(request.body)["type"]]
+            self.apply_power(account, server.id, action)
+            return FakeReply(202, {})
+{{/power}}
+        return FakeReply(200, {"server": self.render(server)})
+
+    def _page(self, request, account):
+        found = self.servers(account, request.query.get("region"))
+        page = int(request.query.get("page", "1"))
+        size = int(request.query.get("per_page", "25"))
+        shown = found[(page - 1) * size:page * size]
+        return FakeReply(200, {"servers": [self.render(item) for item in shown]})
+
+
+if __name__ == "__main__":
+    serve({{class}})

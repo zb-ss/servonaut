@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import re
 import sys
-from typing import Optional
+from typing import List, Optional
+from urllib.parse import urlsplit
 
 from servonaut.connectors.manifest import MODULE_NAME_RE
 from servonaut.connectors.suite.bench import Bench
 from servonaut.connectors.suite.checks.base import (
-    FAKE, LIVE, RUN, Check, Outcome, failed, passed, skipped,
+    FAKE, LIVE, RUN, Check, Outcome, failed, passed, skipped, warning,
 )
 from servonaut.connectors.titles import title_problem
 
@@ -20,6 +21,10 @@ else:  # pragma: no cover - exercised on Python 3.10 only
 
 _SEPARATORS = re.compile(r"[-_.]+")
 _PROJECT_MAX_BYTES = 1 << 20
+# What `connector new` writes for the made-up provider it starts from.
+_MADE_UP_DOMAIN = ".test"
+_PLACEHOLDER_SOURCE = "example.com"
+_MADE_UP_ROW = "made up"
 
 
 async def layout(bench: Bench) -> Outcome:
@@ -74,6 +79,33 @@ async def title(bench: Bench) -> Outcome:
     return failed(problem) if problem else passed()
 
 
+def _made_up_evidence(bench: Bench) -> bool:
+    path = bench.project.root / "docs" / "evidence.md"
+    if not path.is_file():
+        return False
+    try:
+        with path.open("rb") as stream:
+            text = stream.read(_PROJECT_MAX_BYTES).decode("utf-8", "replace")
+    except OSError:
+        return False
+    return any(
+        line.startswith("|") and _MADE_UP_ROW in line.lower() for line in text.splitlines()
+    )
+
+
+async def placeholders(bench: Bench) -> Outcome:
+    manifest = bench.need_manifest()
+    left: List[str] = [
+        f"The host {bench.clean(host, 253)} in connector.toml is a made-up one (.test)."
+        for host in manifest.hosts if host.endswith(_MADE_UP_DOMAIN)
+    ]
+    if urlsplit(manifest.source).hostname == _PLACEHOLDER_SOURCE:
+        left.append(f"source in connector.toml is still at {_PLACEHOLDER_SOURCE}.")
+    if _made_up_evidence(bench):
+        left.append("docs/evidence.md still has rows that say made up.")
+    return warning("\n".join(left)) if left else passed()
+
+
 CHECKS = (
     Check(
         "package.layout", "The manifest or __main__.py not inside the package.",
@@ -96,5 +128,11 @@ CHECKS = (
         "package.title", "A title that claims a review or starts like a built-in provider.",
         "The app refuses such a title, so that nobody takes the connector for its own.",
         "Choose a title without that word.", title, FAKE + LIVE + RUN,
+    ),
+    Check(
+        "package.placeholders", "What is left of the made-up provider of a new project.",
+        "A connector that still names it has not been built for a real provider.",
+        "Use the provider's hosts and your source address, and give every row of "
+        "docs/evidence.md its source.", placeholders, FAKE + LIVE + RUN,
     ),
 )

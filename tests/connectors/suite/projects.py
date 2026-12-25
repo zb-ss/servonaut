@@ -18,9 +18,9 @@ title = "Sloppy"
 version = "1.0.0"
 summary = "Misbehaves on request."
 license = "MIT"
-source = "https://example.test/sloppy"
+source = "https://example.net/sloppy"
 capabilities = ["list", "state", "tools", "power.start", "power.stop"]
-hosts = ["api.example.test"]
+hosts = ["api.example.net"]
 
 [runtime]
 python = ">=3.10"

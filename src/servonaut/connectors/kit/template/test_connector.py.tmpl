@@ -1,0 +1,57 @@
+"""The connector against the stand-in: no account and no Servonaut needed."""
+import json
+from pathlib import Path
+
+import pytest
+
+from fake_api import {{class}}
+
+pytest_plugins = ["servonaut_connector.testing.pytest_plugin"]
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def kit_provider():
+    return {{class}}()
+
+
+@pytest.fixture
+def kit_connector(kit_fake):
+    from {{package}} import connector
+    return connector
+
+
+def test_every_server_is_listed(kit):
+    result = kit.list_servers()
+    assert result["complete"] and len(result["servers"]) == {{class}}.count
+{{#power}}
+
+
+def test_a_server_stops_and_starts(kit):
+    server_id = kit.list_servers()["servers"][0]["id"]
+    assert kit.power(server_id, "stop") == {"accepted": True}
+    assert kit.state(server_id) == {"state": "stopped"}
+    assert kit.power(server_id, "start") == {"accepted": True}
+    assert kit.state(server_id) == {"state": "running"}
+{{/power}}
+{{^power}}
+
+
+def test_the_state_of_a_server(kit):
+    server_id = kit.list_servers()["servers"][0]["id"]
+    assert kit.state(server_id) == {"state": "running"}
+{{/power}}
+
+
+def test_a_refused_credential_asks_the_user_to_sign_in_again(kit):
+    kit.fake.scenario("unauthorized")
+    assert kit.list_servers()["error"]["code"] == "auth_failed"
+
+
+@pytest.mark.parametrize("name, key", [("servers", "servers"), ("server", "server")])
+def test_the_stand_in_answers_like_the_examples(name, key):
+    """The files in fixtures/ are copied from the documentation."""
+    example = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))[key]
+    shown = example[0] if isinstance(example, list) else example
+    provider = {{class}}()
+    assert set(provider.render(provider.servers()[0])) == set(shown)
