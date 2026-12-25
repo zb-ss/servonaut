@@ -12,7 +12,6 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from servonaut.providers import families
 from servonaut.utils.instance_resolver import AmbiguousInstanceError
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.memory.status import STOPPED_REASON, is_stopped_instance
@@ -1270,13 +1269,21 @@ def _cmd_purge(args: Any, memory_service: Any) -> int:
         if not target:
             print("Error: pass --instance <id> or --all.", file=sys.stderr)
             return _EXIT_USAGE_ERROR
-        instance_ids = [target]
+        try:
+            instance_ids = [_stored_instance_id(memory_service, target)]
+        except AmbiguousInstanceError as exc:
+            return _report_ambiguous(exc, use_json=False)
         prompt_token = target
 
     if not skip_confirm:
+        # A name can stand for a server the user did not think of: show the id.
+        what = (
+            f"{target} ({instance_ids[0]})"
+            if not purge_all and instance_ids[0] != target
+            else f"{len(instance_ids)} instance(s)"
+        )
         print(
-            f"About to PURGE locally-stored memory for "
-            f"{len(instance_ids)} instance(s). This is irreversible.",
+            f"About to PURGE locally-stored memory for {what}. This is irreversible.",
             file=sys.stderr,
         )
         try:
@@ -1291,21 +1298,60 @@ def _cmd_purge(args: Any, memory_service: Any) -> int:
 
     purged = 0
     for iid in instance_ids:
-        # Provider lookup: index entries carry it, but for `--instance`
-        # we may not have it — the store's clear() falls through to
-        # provider="custom" which only matches the custom dir.  Iterate
-        # over every provider sub-directory to be thorough.
-        for provider in dict.fromkeys(("aws", "custom", "ovh", "gcp", "azure", *families())):
-            try:
-                memory_service.clear(iid, modules=None, provider=provider)
-            except Exception as exc:  # noqa: BLE001
-                logger.debug(
-                    "purge clear(%s, %s) failed: %s", iid, provider, exc,
-                )
+        try:
+            found = memory_service.purge(iid)
+        except Exception as exc:  # noqa: BLE001 — the others are still purged
+            logger.debug("purge(%s) failed: %s", iid, exc)
+            print(f"Could not purge {iid}: {_purge_problem(exc)}.", file=sys.stderr)
+            continue
+        if not found and not purge_all:
+            print(
+                f"No memory is stored for {target}; nothing was deleted. "
+                "Check the server's name or ID.",
+                file=sys.stderr,
+            )
+            return _EXIT_NOT_FOUND
         purged += 1
 
     print(f"Purged memory for {purged} instance(s).")
-    return _EXIT_SUCCESS
+    return _EXIT_SUCCESS if purged == len(instance_ids) else _EXIT_GENERIC_ERROR
+
+
+def _stored_instance_id(memory_service: Any, reference: str) -> str:
+    """The id whose stored memory *reference* names; *reference* itself if none does.
+
+    Looked up in the memory index, not in the fleet: a server that is gone
+    still has a name there, and its memory must be deletable by it.
+
+    Raises:
+        AmbiguousInstanceError: Several servers with memory have that name.
+    """
+    from servonaut.utils.instance_resolver import resolve_unique
+
+    rows = []
+    for entry in memory_service.list_all():
+        instance_id = str(entry.get("instance_id") or "")
+        rows.append({
+            "id": instance_id,
+            "name": entry.get("name"),
+            "provider": entry.get("provider"),
+            "is_custom": instance_id.startswith("custom-"),
+        })
+    match = resolve_unique(reference, rows)
+    return match["id"] if match else reference
+
+
+def _purge_problem(exc: Exception) -> str:
+    """Why a purge failed, in plain words and without a path."""
+    from servonaut.services.memory.store import RecordLockTimeout
+
+    if isinstance(exc, RecordLockTimeout):
+        return "another process is using this server's memory; try again"
+    if isinstance(exc, OSError):
+        return exc.strerror or "its files could not be deleted"
+    if isinstance(exc, ValueError):
+        return "that is not a valid instance identifier"
+    return "an unexpected error occurred (see the log)"
 
 
 def _cmd_clear(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any]) -> int:
@@ -1669,9 +1715,9 @@ def run_memory(args: Any) -> int:
         config, memory_service, _config_manager
     )
 
-    # purge has its own resolution path: --instance accepts a free-form
-    # id/name (no AWS/custom merge required) and --all skips lookup
-    # entirely, so we route it before _resolve_or_exit.
+    # purge has its own resolution path: --instance is looked up in the
+    # memory index (the server may be gone from the fleet) and --all skips
+    # lookup entirely, so we route it before _resolve_or_exit.
     if memory_command == "purge":
         return _cmd_purge(args, memory_service)
 
