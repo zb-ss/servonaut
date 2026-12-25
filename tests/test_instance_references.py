@@ -183,3 +183,39 @@ def test_the_google_cloud_project_tag_is_the_one_its_servers_carry() -> None:
     from servonaut.services.gcp.mapping import PROJECT_TAG
 
     assert GCP_DESCRIPTOR.project_tag == PROJECT_TAG
+
+
+def _azure_server(number: int, group: str, **changes) -> dict:
+    row = {
+        "id": f"azure-{number}", "name": "web-1", "provider": "azure", "is_azure": True,
+        "account": "azure", "region": "westeurope",
+        "tags": {"azure-subscription": "sub-a", "azure-resource-group": group},
+    }
+    row.update(changes)
+    return row
+
+
+def test_azure_servers_alike_but_for_their_group_are_told_apart_by_it() -> None:
+    rows = [_azure_server(1, "rg-web"), _azure_server(2, "rg-test")]
+
+    assert [describe_candidate(row, rows) for row in rows] == [
+        "azure-1 (Azure, sub-a, rg-web, westeurope)",
+        "azure-2 (Azure, sub-a, rg-test, westeurope)",
+    ]
+
+
+@pytest.mark.parametrize("changes", [
+    {"region": "northeurope"},
+    {"tags": {"azure-subscription": "sub-b", "azure-resource-group": "rg-test"}},
+])
+def test_the_group_is_left_out_when_something_else_tells_them_apart(changes) -> None:
+    rows = [_azure_server(1, "rg-web"), _azure_server(2, "rg-test", **changes)]
+
+    assert describe_candidate(rows[0], rows) == "azure-1 (Azure, sub-a, westeurope)"
+
+
+def test_the_azure_group_tag_is_the_one_its_servers_carry() -> None:
+    from servonaut.services.azure.mapping import RESOURCE_GROUP_TAG
+    from servonaut.utils.instance_resolver import _GROUP_TAGS
+
+    assert _GROUP_TAGS["azure"] == RESOURCE_GROUP_TAG
