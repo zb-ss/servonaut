@@ -83,6 +83,7 @@ RELEASE_MANIFEST_URL_ENV: Final = "SERVONAUT_RELEASE_MANIFEST_URL"
 # A release manifest lists a handful of artifacts, so anything larger is not a
 # manifest. This is a protocol bound, not deployment configuration.
 _MAX_MANIFEST_BYTES: Final = 1024 * 1024
+_MAX_INDEX_BYTES: Final = 16 * 1024 * 1024
 _MANIFEST_SOCKET_TIMEOUT_SECONDS: Final = 5
 _PYPI_SOCKET_TIMEOUT_SECONDS: Final = 5
 _DOWNLOAD_SOCKET_TIMEOUT_SECONDS: Final = 30
@@ -432,8 +433,14 @@ class UpdateService:
         request to plain http.
         """
         request = urllib.request.Request(url, headers={"Accept": "application/json"})
+        deadline = time.monotonic() + self._manifest_deadline_seconds
         with self._opener.open(request, timeout=_PYPI_SOCKET_TIMEOUT_SECONDS) as response:
-            data = json.loads(response.read())
+            body = b"".join(
+                _read_limited(response, max_bytes=_MAX_INDEX_BYTES, deadline=deadline)
+            )
+            if response.length:  # closed before the announced length
+                raise http.client.IncompleteRead(body, response.length)
+        data = json.loads(body)
         return latest_index_version(data, include_prereleases=self.follows_prereleases)
 
     def _check_frozen_update(self) -> Optional[str]:

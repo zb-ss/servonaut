@@ -42,12 +42,18 @@ def build_https_opener() -> urllib.request.OpenerDirector:
 def read_limited(
     response: BinaryIO, *, max_bytes: int, deadline: float
 ) -> Iterator[bytes]:
-    """Yield response chunks, stopping a transfer that is too large or too slow."""
+    """Yield response chunks, stopping a transfer that is too large or too slow.
+
+    Each chunk is what has arrived (``read1``): ``read`` waits for a full one,
+    which a server that trickles can delay far past the deadline. A blocked
+    read is bounded by the socket timeout, so the transfer ends within the
+    deadline plus one of those.
+    """
     received = 0
     while True:
         if time.monotonic() > deadline:
             raise TimeoutError("The transfer did not finish before its deadline.")
-        chunk = response.read(TRANSFER_CHUNK_BYTES)
+        chunk = response.read1(TRANSFER_CHUNK_BYTES)
         if not chunk:
             return
         received += len(chunk)
