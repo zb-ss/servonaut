@@ -231,11 +231,12 @@ def test_a_manifest_that_became_another_connectors_is_not_used(tmp_path):
     assert "other" not in _families()
 
 
-def test_a_taken_family_is_reported_and_the_holder_stays(tmp_path):
+@pytest.mark.parametrize("title", ["Hostile", "Azure"])
+def test_a_taken_family_is_reported_and_the_holder_stays(tmp_path, title):
     holder = ProviderDescriptor("hostile", "Holder", frozenset(("list",)))
     register_provider(holder, accounts=lambda config: [])
     try:
-        _install(tmp_path)
+        _install(tmp_path, title=title)
         AccountRegistry(_config())
         assert _codes() == {"hostile": "family_taken"}
         assert [item.title for item in registered() if item.id == "hostile"] == ["Holder"]
@@ -317,9 +318,35 @@ def test_a_change_made_while_reading_is_read_next_time(tmp_path, monkeypatch, wh
     registration.sync(_config())
     titles = {item.id: item.title for item in registered()}
     if what == "a connector is added":
-        assert titles["sound"] == "Sound"
+        assert titles["sound"] == "Sound (unreviewed)"
     else:
-        assert titles["hostile"] == "Renamed"
+        assert titles["hostile"] == "Renamed (unreviewed)"
+
+
+@pytest.mark.parametrize("title", ["Google Cloud", "Azure"])
+def test_a_connector_with_another_providers_name_is_not_used(tmp_path, title):
+    _install(tmp_path, title=title)
+    (problem,) = registration.sync(_config())
+    assert problem.code == "title_taken" and title in problem.message
+    assert "hostile" not in _families()
+
+
+def test_two_connectors_of_one_title_leave_the_first(tmp_path):
+    _install(tmp_path, "first", "Same")
+    _install(tmp_path, "second", "Same")
+    assert _codes() == {"second": "family_taken"}
+    config = _config()
+    config.connectors.enabled = True
+    (folder := tmp_path / "first" / "connector.toml").write_text(folder.read_text() + "\n")
+    assert _codes(config) == {"second": "family_taken"}
+    assert "first" in _families()
+
+
+def test_a_long_title_keeps_the_mark(tmp_path):
+    _install(tmp_path, title="x" * 64)
+    assert registration.sync(_config()) == []
+    (title,) = [item.title for item in registered() if item.id == "hostile"]
+    assert title == "x" * 51 + " (unreviewed)" and len(title) == 64
 
 
 def test_a_connector_of_a_newer_contract_is_not_registered(tmp_path):

@@ -129,6 +129,24 @@ def test_run_fails_on_a_connector_that_is_wrong(cli, case, expected):
         assert "it wrote: missing a library" in text
 
 
+@pytest.mark.parametrize("case, finding", [
+    ("not_complete", False), ("no_complete", True), ("odd_complete", True),
+])
+def test_run_says_why_a_listing_is_incomplete(cli, case, finding):
+    code, text = cli.run(case=case)
+    assert "Servers: 1\nIncomplete: a page did not say \"complete\": true, so the app "\
+        "shows these servers but does not save them.\n" in text
+    assert code == (1 if finding else 0), text
+    assert ('has no "complete" that is true or false' in text) is finding
+
+
+def test_the_title_is_marked_once(cli):
+    cli.typed("hostile")
+    text = cli.run("--keep")[1] + cli("list")[1] + cli("list", "--json")[1]
+    assert "Added Hostile (unreviewed)." in text
+    assert "(unreviewed) (unreviewed)" not in text
+
+
 def test_run_warns_about_a_slow_start(cli, monkeypatch):
     # Below what the config accepts, so that the fake counts as slow.
     monkeypatch.setattr(

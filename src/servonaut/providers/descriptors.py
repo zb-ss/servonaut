@@ -144,13 +144,19 @@ def _title_key(text: str) -> str:
     return "".join(visible_text(unicodedata.normalize("NFKC", text).casefold()).split())
 
 
-def _imitates_a_provider(title: str, *, builtin: bool) -> bool:
-    """Whether *title* could be read as another provider's name."""
+def imitates_a_provider(title: str, *, builtin: bool = False, family: str = "") -> bool:
+    """Whether *title* could be read as another provider's name.
+
+    Args:
+        builtin: True only for backends shipped with the app.
+        family: The asker's own, when it is registered already.
+    """
     names = [UNKNOWN]
     for descriptor in _LEGACY:
         names += (descriptor.id, descriptor.title, *descriptor.aliases)
     for entry in _REGISTERED.values():
-        names += (entry.descriptor.id, entry.descriptor.title)
+        if entry.descriptor.id != family:
+            names += (entry.descriptor.id, entry.descriptor.title)
     if not builtin:
         names += _BUILTIN_ONLY_TITLES
     return _title_key(title) in {_title_key(name) for name in names}
@@ -205,7 +211,7 @@ def register_provider(
             f"Provider family {family!r} needs a printable title of at most "
             f"{_TITLE_MAX_LENGTH} characters"
         )
-    if _imitates_a_provider(title, builtin=builtin):
+    if imitates_a_provider(title, builtin=builtin):
         raise ValueError(f"Provider family {family!r} has the title of another provider")
     _REGISTERED[family] = _Registration(descriptor, accounts)
 

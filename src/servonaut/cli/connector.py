@@ -39,7 +39,6 @@ from servonaut.providers.contract import CONTRACT_VERSION, check_listing
 
 _OK, _FAILED = 0, 1
 _SHOWN = 200  # characters of one text from a connector
-_UNREVIEWED = "(unreviewed)"
 
 _TRUST = """\
 This connector is a program written by someone else. Servonaut has not reviewed this copy.
@@ -251,7 +250,7 @@ def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
 
     report = asyncio.run(get_host(limits).probe(spec, full=True))
     manifest = spec.manifest
-    print(f"{manifest.title} {_UNREVIEWED}, {manifest.id} {manifest.version}")
+    print(f"{manifest.title} {registration.UNREVIEWED}, {manifest.id} {manifest.version}")
     print(f"Contacts, by its own account: {', '.join(manifest.hosts)}")
     for notice in spec.notices:
         print(f"Note: {notice}")
@@ -261,6 +260,8 @@ def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
         findings += report.described.warnings
     if report.listing is not None:
         findings += _print_listing(spec.family, report.listing)
+    if report.complete_unstated:
+        findings.append('A page of the server list has no "complete" that is true or false.')
     _print_timings(report, limits)
     for line in report.stderr_tail:
         print(f"  it wrote: {line}")
@@ -276,7 +277,12 @@ def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
 def _print_listing(family: str, listing: Any) -> List[str]:
     """Print the servers and problems; returns the contract findings."""
     checked, rejected = check_listing(family, listing)
-    print(f"Servers: {len(checked.servers)}" + ("" if checked.complete else " (incomplete)"))
+    print(f"Servers: {len(checked.servers)}")
+    if not checked.complete:
+        print(
+            'Incomplete: a page did not say "complete": true, so the app shows these '
+            "servers but does not save them."
+        )
     for server in checked.servers:
         address = server.public_ip or server.private_ip or server.hostname or "-"
         print("  " + "  ".join(
@@ -331,7 +337,7 @@ def _keep(
     _store(limits_from(config)).add(record)
     if account is not None:
         _save_account(manager, record.family, account)
-    print(f"Added {record.title} {_UNREVIEWED}.")
+    print(f"Added {record.title} {registration.UNREVIEWED}.")
     for problem in registration.sync(manager.get()):
         if problem.family == record.family:
             print(f"But it can't be used yet: {_clean(problem.message)}")
@@ -364,7 +370,7 @@ def _list(args: argparse.Namespace, manager: ConfigManager) -> int:
     if not report["connectors"] and not report["problems"]:
         print("No connector is added.")
     for item in report["connectors"]:
-        print(f"{item['family']}  {item['title']} {item['version']} {_UNREVIEWED}")
+        print(f"{item['family']}  {item['title']} {item['version']} {registration.UNREVIEWED}")
         print(f"  {item['origin']}: {item['path']}")
         for account in item["accounts"]:
             print(f"  account {account['label']}: {account['state']}")

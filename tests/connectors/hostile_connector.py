@@ -117,6 +117,12 @@ def listing(request_id, cursor) -> None:
         return
     elif CASE == "paged":
         page["servers"] = [server(2)]
+    elif CASE == "not_complete":
+        page["complete"] = False
+    elif CASE in ("no_complete", "odd_complete"):
+        del page["complete"]
+        if CASE == "odd_complete":
+            page["complete"] = "yes"
     result(request_id, page)
 
 

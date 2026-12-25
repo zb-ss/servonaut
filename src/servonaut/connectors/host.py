@@ -58,6 +58,8 @@ class ProbeReport:
     seconds: float
     stderr_tail: tuple
     start_seconds: Optional[float] = None  # until it had described itself
+    # Only seen by a full test: a page did not say whether it is complete.
+    complete_unstated: bool = False
 
 
 def _key(spec: LaunchSpec) -> Key:
@@ -68,16 +70,28 @@ def _unavailable(message: str) -> ProviderError:
     return ProviderError(ErrorCode.PROVIDER_UNAVAILABLE, message)
 
 
+@dataclass
+class _Seen:
+    """What one test noticed on the way."""
+
+    started: Optional[float] = None
+    complete_unstated: bool = False
+
+
 class _OpenSession:
     """A caller for a backend that has one process of its own."""
 
-    def __init__(self, session: Any) -> None:
+    def __init__(self, session: Any, seen: _Seen) -> None:
         self._session = session
+        self._seen = seen
 
     async def call(
         self, spec: LaunchSpec, tool: str, arguments: Dict[str, Any], timeout: float,
     ) -> dict:
-        return await self._session.call(tool, arguments, timeout)
+        answer = await self._session.call(tool, arguments, timeout)
+        if tool == "servonaut_list_servers" and type(answer.get("complete")) is not bool:
+            self._seen.complete_unstated = True
+        return answer
 
 
 class ConnectorHost:
@@ -464,13 +478,13 @@ class ConnectorHost:
     async def _probe(self, spec: LaunchSpec, full: bool) -> ProbeReport:
         info, began = ProcessInfo(), time.monotonic()
         described = listing = error = None
-        started: List[float] = []
+        seen = _Seen()
         limit = self._limits.test_timeout_seconds
         if full:
             limit += self._limits.listing_timeout_seconds
         try:
             described, listing = await asyncio.wait_for(
-                self._visit(spec, info, full, started), limit,
+                self._visit(spec, info, full, seen), limit,
             )
         except asyncio.TimeoutError:
             error = _unavailable(f"{spec.manifest.title} did not finish the test in time.")
@@ -483,11 +497,12 @@ class ConnectorHost:
         tail = stderr_tail(info, self._limits.transport, spec.secrets)
         return ProbeReport(
             error, described, listing, time.monotonic() - began, tuple(tail),
-            started[0] - began if started else None,
+            None if seen.started is None else seen.started - began,
+            seen.complete_unstated,
         )
 
     async def _visit(
-        self, spec: LaunchSpec, info: ProcessInfo, full: bool, started: List[float],
+        self, spec: LaunchSpec, info: ProcessInfo, full: bool, seen: _Seen,
     ) -> tuple:
         from servonaut.connectors.session import open_session  # loads ``mcp``
 
@@ -498,11 +513,11 @@ class ConnectorHost:
         async with open_session(
             spec, spec.manifest, self._limits, info, supervisor=supervisor,
         ) as session:
-            started.append(time.monotonic())
-            return session.described, await self._listing(spec, session, full)
+            seen.started = time.monotonic()
+            return session.described, await self._listing(spec, session, full, seen)
 
     async def _listing(
-        self, spec: LaunchSpec, session: Any, full: bool,
+        self, spec: LaunchSpec, session: Any, full: bool, seen: _Seen,
     ) -> Optional[ServerListing]:
         capabilities = session.described.capabilities
         if "list" not in capabilities:
@@ -510,7 +525,7 @@ class ConnectorHost:
         if full:
             backend = ConnectorBackend(
                 spec.manifest.title, lambda: spec, capabilities, self._limits,
-                _OpenSession(session),
+                _OpenSession(session, seen),
             )
             return await backend.list_servers()
         page = await session.call(

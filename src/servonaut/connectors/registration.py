@@ -20,7 +20,9 @@ from servonaut.connectors.text import outside_text
 from servonaut.providers.contract import CONTRACT_VERSION
 from servonaut.providers.descriptors import (
     ProviderDescriptor,
+    imitates_a_provider,
     register_provider,
+    registered,
     unregister_provider,
 )
 
@@ -29,7 +31,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_TITLE_MAX = 64
+_TITLE_MAX = 64  # the longest title a provider may register
+# Said after the name of a connector that nobody but its author has looked at.
+UNREVIEWED = "(unreviewed)"
 
 
 @dataclass(frozen=True)
@@ -40,7 +44,7 @@ class RegistrationProblem:
         code: ``list_unreadable``, ``record_invalid``, ``family_reserved``,
             ``family_taken``, ``manifest_unreadable``, ``manifest_invalid``,
             ``manifest_too_large``, ``contract_unsupported``,
-            ``record_outdated`` or ``interpreter_missing``.
+            ``record_outdated``, ``title_taken`` or ``interpreter_missing``.
         message: For the user; safe to show.
     """
 
@@ -97,6 +101,12 @@ def shutdown() -> None:
         host.shutdown_host()
     except Exception as exc:  # noqa: BLE001 - the rest of the clean-up runs
         logger.warning("The connectors could not be stopped: %s", type(exc).__name__)
+
+
+def _marked(title: str) -> str:
+    """*title* with the mark, shortened so that both fit."""
+    room = _TITLE_MAX - len(UNREVIEWED) - 1
+    return f"{title[:room].rstrip()} {UNREVIEWED}"
 
 
 def _stamp(path: str) -> Optional[Tuple[int, int, int]]:
@@ -180,6 +190,15 @@ def _usable(accounts) -> Tuple[Dict[str, tuple], list]:
     stamps = []
     for record in _records:
         stamps.append(_record_stamps(record))
+        # Before anything about its title: a taken name is the plainer reason.
+        if record.family not in _ours and any(
+            item.id == record.family for item in registered()
+        ):
+            _report(record.family, record.title, "family_taken",
+                    f"{record.title} can't be used: another provider is already called "
+                    f"{record.family!r}. Remove this connector or install a version "
+                    "with another name.")
+            continue
         try:
             manifest = accounts.load_record_manifest(record)
         except ManifestError as exc:
@@ -199,7 +218,16 @@ def _usable(accounts) -> Tuple[Dict[str, tuple], list]:
             # Registered all the same: its accounts keep their cached servers.
             _report(record.family, record.title, "interpreter_missing",
                     f"The Python that runs {record.title} is missing. Add it again.")
-        descriptor = ProviderDescriptor(record.family, manifest.title, manifest.capabilities)
+        # The bare title: with the mark it would no longer match the name it copies.
+        if imitates_a_provider(manifest.title, family=record.family):
+            _report(record.family, record.title, "title_taken",
+                    f"{record.title} has the name of another provider, so it is not "
+                    "used. Its author has to give it another title.")
+            continue
+        # Every connector there is comes from a folder, which nobody reviewed.
+        descriptor = ProviderDescriptor(
+            record.family, _marked(manifest.title), manifest.capabilities,
+        )
         wanted[record.family] = (descriptor, manifest)
     return wanted, stamps
 
