@@ -1,0 +1,518 @@
+"""The connector processes of this app, on a thread and event loop of their own.
+
+A caller on any loop asks :meth:`ConnectorHost.call`. There is one process per
+account, started by the first call that needs it and stopped when it was idle,
+when the account changed, or when the app closes. Nothing is started, and
+neither a thread nor the MCP client is loaded, before that first call.
+
+A request is sent once. After a failure the next call may start a new process;
+the failed one is not tried again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import atexit
+import concurrent.futures
+import contextlib
+import os
+import signal
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Coroutine, Dict, List, Mapping, Optional, Set
+
+from servonaut.connectors.backend import read_first_page
+from servonaut.connectors.errors import ConnectorRefused, NoAnswer
+from servonaut.connectors.launch import LaunchSpec
+from servonaut.connectors.limits import HostLimits
+from servonaut.connectors.process import ConnectorProcess, stderr_tail
+from servonaut.connectors.restart_policy import Key, RestartPolicy
+from servonaut.connectors.store import ConnectorStore, StoreError, default_root
+from servonaut.connectors.transport import ProcessInfo
+from servonaut.providers.contract import ErrorCode, ProviderError, ServerListing
+
+THREAD_NAME = "connector-host"
+# Calls that only read: a caller that is cancelled can drop them. Any other
+# call, once sent, is carried to its end.
+_ABANDONABLE = ("servonaut_describe", "servonaut_list_servers", "servonaut_server_state")
+_JOIN_SECONDS = 1.0
+
+
+@dataclass(frozen=True)
+class ProcessState:
+    family: str
+    account: str
+    status: str  # ``starting``, ``running`` or ``stopping``
+    pid: Optional[int]
+
+
+@dataclass(frozen=True)
+class ProbeReport:
+    """What one test of an account found."""
+
+    error: Optional[ProviderError]
+    described: Any  # ``session.Described``; None when it did not start
+    listing: Optional[ServerListing]  # the first page
+    seconds: float
+    stderr_tail: tuple
+
+
+def _key(spec: LaunchSpec) -> Key:
+    return spec.family, spec.account
+
+
+def _unavailable(message: str) -> ProviderError:
+    return ProviderError(ErrorCode.PROVIDER_UNAVAILABLE, message)
+
+
+class ConnectorHost:
+    """Starts, shares and stops the connector processes."""
+
+    def __init__(
+        self, limits: HostLimits, supervisor: Callable[[], Path],
+        *, clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._limits = limits
+        self._supervisor = supervisor
+        self._policy = RestartPolicy(limits, clock)
+        self._lock = threading.Lock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
+        self._closed = False
+        # All below belongs to the host's loop.
+        self._processes: Dict[Key, ConnectorProcess] = {}  # the one to use
+        self._all: Set[ConnectorProcess] = set()  # every one not yet gone
+        self._replacing: Dict[Key, "asyncio.Task[None]"] = {}
+        self._tasks: Set["asyncio.Task[Any]"] = set()
+        self._changed: Optional[asyncio.Event] = None  # a slot may be free
+
+    def configure(self, limits: HostLimits) -> None:
+        """Limits for what is started from now on."""
+        self._limits = self._policy.limits = limits
+
+    # -- from any thread -------------------------------------------------------
+
+    def _running_loop(self) -> asyncio.AbstractEventLoop:
+        """The host's loop, its thread started on first use; with the lock held."""
+        if self._loop is None:
+            loop = self._loop = asyncio.new_event_loop()
+            self._thread = threading.Thread(
+                target=self._run_loop, args=(loop,), name=THREAD_NAME, daemon=True,
+            )
+            self._thread.start()
+        return self._loop
+
+    @staticmethod
+    def _run_loop(loop: asyncio.AbstractEventLoop) -> None:
+        try:
+            loop.run_forever()
+        finally:
+            loop.close()
+
+    async def _on_host(self, work: Callable[[], Coroutine]) -> Any:
+        # Checked and handed over under one lock: all that gets in is queued
+        # before the closing, and so is answered.
+        with self._lock:
+            if self._closed:
+                raise _unavailable("The app is closing.")
+            loop = self._running_loop()
+            if asyncio.get_running_loop() is loop:
+                raise RuntimeError("The connector host can't call itself.")
+            future = asyncio.run_coroutine_threadsafe(self._tracked(work()), loop)
+        # Cancelling the caller cancels the work on the host's loop too.
+        return await asyncio.wrap_future(future)
+
+    async def call(
+        self, spec: LaunchSpec, tool: str, arguments: Dict[str, Any], timeout: float,
+    ) -> dict:
+        """One call to the account's connector, which is started if need be.
+
+        Raises:
+            NoAnswer: The request was sent and no answer to rely on came back.
+            ProviderError: Anything else; the connector reports it, or it did
+                not get the request.
+        """
+        return await self._on_host(lambda: self._call(spec, tool, arguments, timeout))
+
+    async def probe(self, spec: LaunchSpec) -> ProbeReport:
+        """Test an account with a process of its own, which is stopped again.
+
+        A success ends a back-off or suspension of the account.
+        """
+        return await self._on_host(lambda: self._probe(spec))
+
+    def states(self) -> List[ProcessState]:
+        """The processes there are. Blocks: not for an event loop's thread."""
+        with self._lock:
+            if self._loop is None or self._closed:
+                return []
+            future = asyncio.run_coroutine_threadsafe(self._states(), self._loop)
+        return future.result(self._limits.shutdown_timeout_seconds)
+
+    def reconcile(self, live: Mapping[Key, str]) -> None:
+        """Stop what no account asks for as it is now (family, account: fingerprint)."""
+        with self._lock:
+            if self._loop is not None and not self._closed:
+                self._loop.call_soon_threadsafe(self._reconcile, dict(live))
+
+    def shutdown(self, timeout: Optional[float] = None) -> None:
+        """Stop every process within *timeout*, and the thread. Final."""
+        with self._lock:
+            already, self._closed = self._closed, True
+        loop = self._loop
+        if already or loop is None:
+            return
+        future = asyncio.run_coroutine_threadsafe(self._close(), loop)
+        # Only then, so that a loop which was stuck still gets to close all.
+        future.add_done_callback(lambda _done: loop.call_soon_threadsafe(loop.stop))
+        try:
+            future.result(self._limits.shutdown_timeout_seconds if timeout is None else timeout)
+        except concurrent.futures.TimeoutError:
+            self._signal_what_is_left()  # the loop may be stuck: from here
+        else:
+            self._thread.join(_JOIN_SECONDS)
+
+    def _signal_what_is_left(self) -> None:
+        """Without the loop: have each supervisor end its processes."""
+        for process in tuple(self._all):
+            pid, ended = process.info.pid, process.info.returncode is not None
+            if os.name == "posix" and pid is not None and not ended:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGTERM)
+
+    # -- on the host's loop -------------------------------------------------------
+
+    def _spawn(self, coroutine: Coroutine) -> "asyncio.Task[Any]":
+        task = asyncio.ensure_future(coroutine)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def _tracked(self, coroutine: Coroutine) -> Any:
+        """*coroutine*, so that closing the app answers every caller."""
+        task = self._spawn(coroutine)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if task.cancelled() and self._closed:
+                raise NoAnswer(ErrorCode.PROVIDER_UNAVAILABLE, "The app is closing.") from None
+            raise
+
+    async def _call(
+        self, spec: LaunchSpec, tool: str, arguments: Dict[str, Any], timeout: float,
+    ) -> dict:
+        process = await self._process_for(spec, timeout)
+        session = await self._session_of(process)
+        # Until the request is sent, a cancel takes the call out of the queue.
+        await self._queue_for_slot(process, timeout)
+        sending = self._send(process, session, tool, arguments, timeout)
+        if tool in _ABANDONABLE:
+            return await sending
+        return await asyncio.shield(self._spawn(sending))
+
+    async def _process_for(self, spec: LaunchSpec, timeout: float) -> ConnectorProcess:
+        key, deadline = _key(spec), time.monotonic() + timeout
+        while True:
+            current = self._processes.get(key)
+            if current is not None and not current.stopping:
+                if current.spec.fingerprint == spec.fingerprint:
+                    return current
+                self._replace(key, current)
+            if key in self._replacing:
+                # The old one has ended before the new one gets a call.
+                await asyncio.wait([self._replacing[key]])
+                continue
+            self._policy.check(key, spec.fingerprint, spec.manifest.title)
+            if len(self._all) < self._limits.max_running_processes:
+                return self._start(spec)
+            await self._make_room(deadline)
+
+    def _start(self, spec: LaunchSpec) -> ConnectorProcess:
+        if self._closed:  # a call that was under way when closing began
+            raise _unavailable("The app is closing.")
+        try:
+            supervisor = self._supervisor()
+        except StoreError as exc:
+            raise ProviderError(ErrorCode.INVALID_SETTINGS, str(exc)) from None
+        process = ConnectorProcess(spec, self._limits, supervisor, self._failed, self._gone)
+        self._processes[_key(spec)] = process
+        self._all.add(process)
+        return process
+
+    async def _session_of(self, process: ConnectorProcess) -> Any:
+        process.waiting += 1
+        try:
+            return await asyncio.shield(process.ready)
+        except ConnectorRefused as exc:
+            self._policy.refuse(_key(process.spec), process.spec.fingerprint, str(exc))
+            raise ProviderError(ErrorCode.INVALID_SETTINGS, str(exc)) from None
+        except asyncio.CancelledError:
+            if process.waiting == 1 and not process.ready.done():
+                self._drop(process)  # nobody else wants this start
+            raise
+        finally:
+            process.waiting -= 1
+            # Also when the caller left and no call follows.
+            self._start_idle_timer(process)
+
+    async def _queue_for_slot(self, process: ConnectorProcess, timeout: float) -> None:
+        """Count the call as under way and take one of the account's slots.
+
+        On return :meth:`_send` has to follow at once: it gives both back.
+
+        Raises:
+            ProviderError: No slot in time, or the process is not to be used
+                any more. Nothing was sent.
+        """
+        process.in_flight += 1
+        if process.idle_timer is not None:
+            process.idle_timer.cancel()
+        try:
+            await self._take_slot(process, timeout)
+            refusal = self._not_to_be_sent(process)
+            if refusal:
+                process.slots.release()
+                raise _unavailable(refusal)
+        except BaseException:
+            self._finished(process)
+            raise
+
+    @staticmethod
+    async def _take_slot(process: ConnectorProcess, timeout: float) -> None:
+        # Not ``wait_for``: before Python 3.12 it can lose a cancel that comes
+        # as the slot does.
+        taking = asyncio.ensure_future(process.slots.acquire())
+        try:
+            await asyncio.wait({taking}, timeout=timeout)
+        except asyncio.CancelledError:
+            if not taking.cancel():
+                process.slots.release()  # it had the slot already
+            raise
+        if taking.cancel():  # still waiting
+            raise _unavailable(f"{process.title} is busy. Try again.")
+
+    def _not_to_be_sent(self, process: ConnectorProcess) -> str:
+        if process.replaced:
+            return "The account's settings changed. Try again."
+        if process.stopping:
+            return f"{process.title} stopped before the call was sent."
+        return ""
+
+    async def _send(
+        self, process: ConnectorProcess, session: Any, tool: str,
+        arguments: Dict[str, Any], timeout: float,
+    ) -> dict:
+        """The request itself; the slot is held until it is over."""
+        try:
+            return await self._answer(process, session.call(tool, arguments, timeout))
+        except NoAnswer as exc:
+            if exc.stop_process and not process.stopping:
+                process.fail()
+            raise
+        finally:
+            process.slots.release()
+            self._finished(process)
+
+    async def _answer(self, process: ConnectorProcess, request: Coroutine) -> dict:
+        """*request*'s answer, or NoAnswer once the process is gone without one.
+
+        The client does not always tell a waiting call that its session ended.
+        """
+        call = asyncio.ensure_future(request)
+        try:
+            await asyncio.wait({call, process.task}, return_when=asyncio.FIRST_COMPLETED)
+            if not call.done():
+                await asyncio.wait({call}, timeout=self._limits.transport.exit_drain_seconds)
+            if call.done():
+                return call.result()
+            raise NoAnswer(
+                ErrorCode.PROVIDER_UNAVAILABLE, f"{process.title} stopped before it answered.",
+            )
+        finally:
+            call.cancel()  # nothing to cancel once it is done
+
+    def _finished(self, process: ConnectorProcess) -> None:
+        process.in_flight -= 1
+        process.last_used = time.monotonic()
+        self._start_idle_timer(process)
+        self._changed_now()
+
+    def _start_idle_timer(self, process: ConnectorProcess) -> None:
+        if not process.idle:
+            return
+        if process.idle_timer is not None:
+            process.idle_timer.cancel()
+        process.idle_timer = asyncio.get_running_loop().call_later(
+            self._limits.idle_stop_seconds, self._stop_if_idle, process,
+        )
+
+    def _stop_if_idle(self, process: ConnectorProcess) -> None:
+        if process.idle:
+            self._drop(process)
+
+    # -- ending processes ---------------------------------------------------------
+
+    def _drop(self, process: ConnectorProcess) -> "asyncio.Task[None]":
+        """Take *process* out of use and end it."""
+        key = _key(process.spec)
+        if self._processes.get(key) is process:
+            del self._processes[key]
+        return process.stop()
+
+    def _replace(self, key: Key, process: ConnectorProcess) -> None:
+        """End a process of an account that changed, once its calls are done."""
+        if self._processes.get(key) is process:
+            del self._processes[key]
+        process.replaced = True
+        task = self._replacing[key] = self._spawn(self._drain_and_stop(process))
+        task.add_done_callback(lambda _task: self._replacing.pop(key, None))
+
+    async def _drain_and_stop(self, process: ConnectorProcess) -> None:
+        deadline = time.monotonic() + self._limits.transport.stop_grace_seconds
+        while process.in_flight and time.monotonic() < deadline:
+            self._changed_event().clear()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    self._changed_event().wait(), deadline - time.monotonic(),
+                )
+        await asyncio.wait([process.stop()])
+
+    def _failed(self, process: ConnectorProcess) -> None:
+        self._policy.failed(_key(process.spec), process.spec.fingerprint)
+        self._drop(process)
+
+    def _gone(self, process: ConnectorProcess) -> None:
+        self._all.discard(process)
+        key = _key(process.spec)
+        if self._processes.get(key) is process:
+            del self._processes[key]
+        self._changed_now()
+
+    def _changed_event(self) -> asyncio.Event:
+        if self._changed is None:
+            self._changed = asyncio.Event()
+        return self._changed
+
+    def _changed_now(self) -> None:
+        self._changed_event().set()
+
+    async def _make_room(self, deadline: float) -> None:
+        """Stop the longest idle process, or wait for one to become idle."""
+        idle = [process for process in self._processes.values() if process.idle]
+        if idle:
+            await asyncio.wait([self._drop(min(idle, key=lambda item: item.last_used))])
+            return
+        self._changed_event().clear()
+        try:
+            await asyncio.wait_for(
+                self._changed_event().wait(), max(deadline - time.monotonic(), 0),
+            )
+        except asyncio.TimeoutError:
+            raise _unavailable("Too many connectors are busy. Try again.") from None
+
+    def _reconcile(self, live: Dict[Key, str]) -> None:
+        for key, process in list(self._processes.items()):
+            if live.get(key) != process.spec.fingerprint:
+                self._replace(key, process)
+        self._policy.keep(live)
+
+    async def _states(self) -> List[ProcessState]:
+        def status(process: ConnectorProcess) -> str:
+            if process.stopping:
+                return "stopping"
+            return "running" if process.ready.done() else "starting"
+
+        return [
+            ProcessState(*_key(item.spec), status(item), item.info.pid) for item in self._all
+        ]
+
+    async def _close(self) -> None:
+        for process in self._all:
+            process.info.quitting = True
+        ending = [process.stop() for process in tuple(self._all)]
+        if ending:
+            await asyncio.wait(ending)
+        pending = {task for task in self._tasks if task is not asyncio.current_task()}
+        if pending:
+            # Calls that were sent see their process end and say so themselves.
+            await asyncio.wait(pending, timeout=self._limits.transport.exit_drain_seconds)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.wait(pending)
+
+    # -- the test of an account ------------------------------------------------
+
+    async def _probe(self, spec: LaunchSpec) -> ProbeReport:
+        info, began = ProcessInfo(), time.monotonic()
+        described = listing = error = None
+        try:
+            described, listing = await asyncio.wait_for(
+                self._visit(spec, info), self._limits.test_timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            error = _unavailable(f"{spec.manifest.title} did not finish the test in time.")
+        except ConnectorRefused as exc:
+            error = ProviderError(ErrorCode.INVALID_SETTINGS, str(exc))
+        except ProviderError as exc:
+            error = exc
+        if error is None:
+            self._policy.forget(_key(spec))
+        tail = stderr_tail(info, self._limits.transport, spec.secrets)
+        return ProbeReport(error, described, listing, time.monotonic() - began, tuple(tail))
+
+    async def _visit(self, spec: LaunchSpec, info: ProcessInfo) -> tuple:
+        from servonaut.connectors.session import open_session  # loads ``mcp``
+
+        try:
+            supervisor = self._supervisor()
+        except StoreError as exc:
+            raise ProviderError(ErrorCode.INVALID_SETTINGS, str(exc)) from None
+        async with open_session(
+            spec, spec.manifest, self._limits, info, supervisor=supervisor,
+        ) as session:
+            listing = None
+            if "list" in session.described.capabilities:
+                page = await session.call(
+                    "servonaut_list_servers", {}, self._limits.call_timeout_seconds,
+                )
+                listing = read_first_page(spec, self._limits, page)
+            return session.described, listing
+
+
+_host: Optional[ConnectorHost] = None
+_host_lock = threading.Lock()
+
+
+def get_host(limits: HostLimits) -> ConnectorHost:
+    """The app's host, with *limits*. Making it starts nothing."""
+    global _host
+    with _host_lock:
+        if _host is None:
+            store = ConnectorStore(default_root(), limits.transport.write_timeout_seconds)
+            _host = ConnectorHost(limits, store.supervisor_file)
+            atexit.register(shutdown_host)
+        _host.configure(limits)
+        return _host
+
+
+def host_if_started() -> Optional[ConnectorHost]:
+    return _host
+
+
+def shutdown_host(timeout: Optional[float] = None) -> None:
+    """Stop all connectors, within ``shutdown_timeout_seconds`` by default."""
+    global _host
+    with _host_lock:
+        host, _host = _host, None
+    if host is not None:
+        atexit.unregister(shutdown_host)
+        host.shutdown(timeout)
+
+
+def reconcile(live: Mapping[Key, str]) -> None:
+    """:meth:`ConnectorHost.reconcile`, when there is a host."""
+    if _host is not None:
+        _host.reconcile(live)

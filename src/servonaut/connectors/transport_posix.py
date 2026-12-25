@@ -271,6 +271,10 @@ class _Connection:
             await asyncio.wait([reader], timeout=drain)
         reader.cancel()
         self._to_session.close()
+        # From here on the process id may be another program's.
+        self._info.returncode = self._process.returncode
+        if self._info.on_end is not None:
+            self._info.on_end()
 
     async def stop(self) -> None:
         self._tasks[-1].cancel()

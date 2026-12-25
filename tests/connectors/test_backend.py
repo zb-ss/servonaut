@@ -153,6 +153,32 @@ async def test_a_listing_outside_the_limits_fails(tmp_path, pages, changes):
     assert error.code is ErrorCode.INTERNAL
 
 
+@pytest.mark.parametrize("later", ["changed", "removed"])
+async def test_an_account_that_changes_between_pages_fails_the_listing(tmp_path, later):
+    first = spec("good", tmp_path)
+    specs = [first, first]
+
+    def factory():
+        if specs:
+            return specs.pop()
+        if later == "removed":
+            raise StoreError("This account is gone.")
+        return replace(first, fingerprint="another")
+
+    caller = _Caller(*[_page(_server(n), next_cursor=str(n)) for n in (1, 2, 3)])
+    backend = ConnectorBackend("Hostile", factory, CAPABILITIES, limits(), caller)
+    error = await _fails(backend.list_servers())
+    # The second page had the same settings; the third must not be asked for.
+    assert len(caller.calls) == 2
+    if later == "changed":
+        assert error.message == (
+            "The account's settings changed while its servers were listed. "
+            "Refresh the list."
+        )
+    else:
+        assert error.message == "This account is gone."
+
+
 # -- state and power ------------------------------------------------------------
 
 

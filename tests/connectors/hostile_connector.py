@@ -232,6 +232,7 @@ def main() -> None:
     start_children()
     if CASE == "exit_on_start":
         write(b"missing a library\n", fd=2)
+        write(os.environ.get("HOSTILE_STDERR", "").encode() + b"\n", fd=2)
         sys.exit(1)
     if CASE in ("hang_initialize", "slow_start"):
         time.sleep(LIFETIME)

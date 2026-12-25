@@ -14,7 +14,9 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncContextManager, List, Mapping, Optional, Protocol, Tuple
+from typing import (
+    Any, AsyncContextManager, Callable, List, Mapping, Optional, Protocol, Tuple,
+)
 
 from servonaut.connectors.text import outside_text
 
@@ -102,6 +104,9 @@ class ProcessInfo:
     stderr: bytearray = field(default_factory=bytearray)
     # Set before leaving the context when the app is quitting.
     quitting: bool = False
+    # Called when the connection ends by itself, or a limit ends it. It can
+    # also come while the context is being left.
+    on_end: Optional[Callable[[], None]] = None
 
     def stderr_tail(self, limits: TransportLimits) -> List[str]:
         """The last lines of the error output, fit to show.

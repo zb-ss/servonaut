@@ -167,6 +167,15 @@ class _Listing:
         return ServerListing(tuple(self._servers), self._complete, tuple(self._problems))
 
 
+def read_first_page(
+    spec: LaunchSpec, limits: HostLimits, page: Mapping[str, Any],
+) -> ServerListing:
+    """One page, read as a listing's pages are; for the test of an account."""
+    listing = _Listing(spec.manifest.title, spec, limits)
+    listing.add(page)
+    return listing.result()
+
+
 class ConnectorBackend:
     """One account of one connector (a ``ProviderBackend``)."""
 
@@ -201,7 +210,9 @@ class ConnectorBackend:
         listing = _Listing(self._title, spec, self._limits)
         deadline = time.monotonic() + self._limits.listing_timeout_seconds
         cursor: Optional[str] = None
-        for _page_number in range(self._limits.max_listing_pages):
+        for page_number in range(self._limits.max_listing_pages):
+            if page_number:
+                self._check_unchanged(spec)
             try:
                 page = await self._page(spec, cursor, deadline)
             except ProviderError as exc:
@@ -210,6 +221,18 @@ class ConnectorBackend:
             if cursor is None:
                 return listing.result()
         raise _unreadable(self._title, "more pages than the app accepts")
+
+    def _check_unchanged(self, spec: LaunchSpec) -> None:
+        """Before a later page: the account is still what the first one had.
+
+        With the old settings the host would start the old process again.
+        """
+        if self._spec("list").fingerprint != spec.fingerprint:
+            raise ProviderError(
+                ErrorCode.CONFLICT,
+                "The account's settings changed while its servers were listed. "
+                "Refresh the list.",
+            )
 
     async def _page(self, spec: LaunchSpec, cursor: Optional[str], deadline: float) -> dict:
         remaining = deadline - time.monotonic()

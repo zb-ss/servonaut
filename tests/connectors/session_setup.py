@@ -48,7 +48,8 @@ def spec(case: str, folder: Path, *, secrets=(), notices=(), **env: str) -> Laun
         family="hostile", account="lab", uid="0" * 32,
         argv=start_command(sys.executable, str(HOSTILE), case),
         env={"PATH": os.defpath, "HOSTILE_STARTS": "1", **env}, cwd=folder,
-        secrets=secrets, hosts=(), fingerprint="made-up", notices=notices,
+        secrets=secrets, hosts=(), fingerprint="made-up", manifest=MANIFEST,
+        notices=notices,
     )
 
 

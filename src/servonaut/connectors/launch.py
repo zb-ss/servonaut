@@ -67,6 +67,7 @@ class LaunchSpec:
     secrets: Tuple[str, ...] = field(repr=False)  # to remove from anything shown
     hosts: Tuple[str, ...]
     fingerprint: str
+    manifest: Manifest = field(repr=False)  # what the started one is checked against
     notices: Tuple[str, ...] = ()  # for the user: what was not passed on
 
 
@@ -339,5 +340,6 @@ def build_spec(
         family=record.family, account=account.label, uid=account.uid, argv=argv,
         env=env, cwd=home, secrets=tuple(dict.fromkeys(hidden)),
         hosts=_hosts(manifest, account),
-        fingerprint=_fingerprint(record, manifest, env), notices=tuple(notices),
+        fingerprint=_fingerprint(record, manifest, env), manifest=manifest,
+        notices=tuple(notices),
     )
