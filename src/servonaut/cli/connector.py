@@ -24,7 +24,7 @@ from servonaut.config.manager import ConfigManager
 from servonaut.config.schema import AppConfig, ConnectorAccount, ConnectorProviderConfig
 from servonaut.connectors import accounts, registration
 from servonaut.connectors.interpreter import is_own_interpreter, venv_python
-from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
+from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec, system_variables
 from servonaut.connectors.limits import HostLimits, limits_from
 from servonaut.connectors.manifest import Manifest, ManifestError, Setting, load_manifest
 from servonaut.connectors.store import (
@@ -152,7 +152,10 @@ def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
         _confirm_account_use(_store(limits).record(manifest.family), record, account.label)
     elif args.keep:
         _check_label(config, manifest.family, account)
-    with tempfile.TemporaryDirectory(prefix="servonaut-connector-") as home:
+    # Windows keeps a folder while a process that is just ending still uses it.
+    with tempfile.TemporaryDirectory(
+        prefix="servonaut-connector-", ignore_cleanup_errors=True,
+    ) as home:
         (Path(home) / "tmp").mkdir()
         spec = build_spec(record, manifest, account, limits, os.environ, Path(home))
         clean = _check(spec, limits)
@@ -191,7 +194,9 @@ def _check_version(python: str, manifest: Manifest, limits: HostLimits) -> None:
     try:
         done = subprocess.run(
             command, capture_output=True, text=True, check=True,
-            timeout=limits.start_timeout_seconds, env={"PATH": os.defpath},
+            timeout=limits.start_timeout_seconds,
+            # What the connector gets too: Python on Windows needs more than a PATH.
+            env=system_variables(os.environ, os.name),
         )
         found = tuple(int(part) for part in done.stdout.split())
         if len(found) != 2:

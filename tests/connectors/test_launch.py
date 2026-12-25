@@ -388,8 +388,9 @@ def test_the_fingerprint_follows_what_would_be_started(tmp_path):
     assert _spec(tmp_path).fingerprint == same
     reordered = frozenset(["state", "list"])
     assert _spec(tmp_path, manifest=_manifest(capabilities=reordered)).fingerprint == same
-    other_python = tmp_path / "python"
-    other_python.symlink_to(_OTHER_PYTHON)
+    other_python = tmp_path / "python"  # named and checked, never run
+    other_python.write_bytes(b"")
+    other_python.chmod(0o755)
     changed = [
         _spec(tmp_path, record=_record(path="/srv/elsewhere")),
         _spec(

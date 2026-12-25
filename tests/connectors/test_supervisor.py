@@ -19,9 +19,11 @@ from servonaut.connectors.transport import (
     supervisor_command,
 )
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="the supervisor is POSIX; Windows uses a job object",
-)
+if sys.platform == "win32":
+    # Not a mark: the lists of cases below name signals Windows does not have.
+    pytest.skip(
+        "the supervisor is POSIX; Windows uses a job object", allow_module_level=True,
+    )
 
 # As ``/bin/ps -axo pid=,ppid=,pgid=`` prints it on macOS.
 _PS_OUTPUT = """\
