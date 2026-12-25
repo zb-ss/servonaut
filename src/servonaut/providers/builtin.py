@@ -40,6 +40,8 @@ AZURE_DESCRIPTOR = ProviderDescriptor(
     frozenset(("list", "state", "power.start", "power.stop", "power.reboot")),
     # services.azure.mapping.SUBSCRIPTION_TAG, not imported before it is used.
     project_tag="azure-subscription",
+    # services.azure.mapping.RESOURCE_GROUP_TAG, likewise.
+    group_tag="azure-resource-group",
 )
 
 

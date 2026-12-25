@@ -215,7 +215,7 @@ def test_the_group_is_left_out_when_something_else_tells_them_apart(changes) -> 
 
 
 def test_the_azure_group_tag_is_the_one_its_servers_carry() -> None:
+    from servonaut.providers.builtin import AZURE_DESCRIPTOR
     from servonaut.services.azure.mapping import RESOURCE_GROUP_TAG
-    from servonaut.utils.instance_resolver import _GROUP_TAGS
 
-    assert _GROUP_TAGS["azure"] == RESOURCE_GROUP_TAG
+    assert AZURE_DESCRIPTOR.group_tag == RESOURCE_GROUP_TAG

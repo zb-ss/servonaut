@@ -73,6 +73,18 @@ class TestSearch:
         assert "project" not in instance_values(row)
 
 
+    def test_an_azure_server_is_found_by_its_resource_group(self):
+        row = {
+            "id": "azure-1", "name": "web-1", "provider": "azure", "account": "azure",
+            "tags": {"azure-subscription": "sub-a", "azure-resource-group": "rg-web"},
+        }
+        assert "rg-web" in _search_fields(row)
+
+    def test_a_group_tag_of_another_provider_is_not_searched(self):
+        row = dict(SINGLE, tags={"azure-resource-group": "rg-web"})
+        assert "rg-web" not in _search_fields(row)
+
+
 class TestMatchConditions:
     def test_account_condition(self):
         assert matches_conditions(QUALIFIED, {"account": "Archive"})

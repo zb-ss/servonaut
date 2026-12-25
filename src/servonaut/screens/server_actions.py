@@ -36,7 +36,7 @@ from servonaut.services.ssh_host_keys import (
     trusted_host_keys,
 )
 from servonaut.providers import descriptor_for
-from servonaut.providers.descriptors import project_of
+from servonaut.providers.descriptors import group_of, project_of
 from servonaut.providers.rows import ssh_hints
 from servonaut.services.connection_service import hinted_login
 from servonaut.services.ssh_ref_keying import read_ref, ref_target
@@ -1659,6 +1659,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         public_ip = field("public_ip", tr("N/A"))
         identity: list[Content] = []
         network: list[Content] = []
+        # The short card keeps this too: names may repeat between groups.
+        group_line: list[Content] = []
         state: Content = self._colorize_state(self._instance.get("state", "unknown"))
         provider = field("provider", "AWS" if is_aws_row(self._instance) else tr("Unknown"))
         contract = is_contract_row(self._instance)
@@ -1713,9 +1715,12 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         else:
             facts = [field("type", "-"), field("region", tr("unknown"))]
             project = project_of(self._instance)
+            group = group_of(self._instance)
+            group_line = [line(tr("Resource group"), group)] if group else []
             identity.extend([
                 line(tr("Instance ID"), field("id", tr("unknown"))),
                 *([line(tr("Project"), project)] if project else []),
+                *group_line,
                 line(tr("Type"), field("type", "-")),
                 line(tr("Region"), field("region", tr("unknown"))),
             ])
@@ -1757,7 +1762,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 self._credential_source_line(),
             ])
         if short:
-            identity = identity[:2]
+            identity = [*identity[:2], *group_line]
 
         route = Content.assemble(
             Content.styled(" · ", "dim"), path,
@@ -3350,15 +3355,15 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             return
 
         consequence = adapter.confirmation(op, shown_name)
-        # Two projects may each hold a server of this name.
-        project = project_of(self._instance)
+        # Two projects, or two groups of one, may each hold a server of this name.
+        project, group = project_of(self._instance), group_of(self._instance)
         if consequence is not None:
             confirmed = await confirm_power_action(
                 self.app,
                 action=adapter.confirm_action(op),
                 server_name=shown_name,
                 provider=trc("between items of a list", ", ").join(
-                    filter(None, (adapter.progress_label, project))
+                    filter(None, (adapter.progress_label, project, group))
                 ),
                 consequence=consequence,
             )

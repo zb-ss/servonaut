@@ -69,6 +69,10 @@ class ProviderDescriptor:
     # The tag that holds the project a server belongs to, for a provider whose
     # accounts list several. It tells servers of one name apart.
     project_tag: str = ""
+    # The tag that holds the group of a project a server is in, where a name is
+    # unique only inside a group (an Azure resource group). For providers
+    # shipped with the app.
+    group_tag: str = ""
 
 
 # A row carrying several flags belongs to the first of these that matches.
@@ -281,10 +285,20 @@ def title_for(row_or_family: Union[str, Mapping[str, Any]]) -> str:
 def project_of(row: Mapping[str, Any]) -> str:
     """The project a registered provider's server belongs to, or an empty text."""
     descriptor = descriptor_for(row)
+    return _tag_of(row, descriptor.project_tag) if descriptor else ""
+
+
+def group_of(row: Mapping[str, Any]) -> str:
+    """The group of its project a registered provider's server is in, or an empty text."""
+    descriptor = descriptor_for(row)
+    return _tag_of(row, descriptor.group_tag) if descriptor else ""
+
+
+def _tag_of(row: Mapping[str, Any], tag: str) -> str:
     tags = row.get("tags")
-    if descriptor is None or not descriptor.project_tag or not isinstance(tags, Mapping):
+    if not tag or not isinstance(tags, Mapping):
         return ""
-    return str(tags.get(descriptor.project_tag) or "")
+    return str(tags.get(tag) or "")
 
 
 def families() -> Tuple[str, ...]:

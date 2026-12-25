@@ -21,7 +21,7 @@ Matching is case-insensitive.
 from __future__ import annotations
 
 import re
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence
 
 from servonaut.providers import descriptors
 
@@ -30,10 +30,6 @@ _ACCOUNT_KEY = "account"
 _QUALIFIED_KEY = "account_qualified"
 # Qualifier for custom servers, which belong to no provider account.
 CUSTOM_QUALIFIER = "custom"
-
-# Where a name is unique only inside a group of a project, the tag holding it.
-# services.azure.mapping.RESOURCE_GROUP_TAG, not imported before it is used.
-_GROUP_TAGS = {"azure": "azure-resource-group"}
 
 _PROVIDER_TITLES = {
     "aws": "AWS", "hetzner": "Hetzner", "ovh": "OVH", "custom": "custom", "shared": "team",
@@ -136,14 +132,13 @@ def describe_candidate(row: dict, candidates: Sequence[dict] = ()) -> str:
 
 def _group_if_needed(row: dict, candidates: Sequence[dict]) -> str:
     """The row's group, when name, project and region leave another candidate alike."""
-    tag = _GROUP_TAGS.get(descriptors.row_family(row))
-    tags = row.get("tags")
-    if not tag or not isinstance(tags, Mapping):
+    group = descriptors.group_of(row)
+    if not group:
         return ""
     alike = any(
         _key(other) != _key(row) and _looks(other) == _looks(row) for other in candidates
     )
-    return str(tags.get(tag) or "") if alike else ""
+    return group if alike else ""
 
 
 def _looks(row: dict) -> tuple:
