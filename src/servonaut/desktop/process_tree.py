@@ -165,9 +165,13 @@ class PosixProcessTree:
 
     def kill_all(self, timeout: float) -> bool:
         """Kill every process left in the group; True once none remains."""
+        deadline = time.monotonic() + timeout
         self._signal_group(signal.SIGKILL)
         self._wait_for_group_exit(timeout=timeout)
-        return not self._signal_group(0)
+        # macOS refuses a signal to an exiting child before it can be collected.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self._proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+        return self._proc.poll() is not None and not self._signal_group(0)
 
     def _signal_group(self, sig: int) -> bool:
         """Signal the owned process group; False once no member can be signalled."""

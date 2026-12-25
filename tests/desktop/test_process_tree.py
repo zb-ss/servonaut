@@ -432,6 +432,26 @@ def test_posix_kill_all_ends_a_running_group_and_reports_it_empty() -> None:
             os.kill(grandchild_pid, signal.SIGKILL)
 
 
+@pytest.mark.parametrize(("ends", "is_empty"), [(True, True), (False, False)])
+def test_posix_kill_all_collects_a_child_that_can_no_longer_be_signalled(
+    monkeypatch: pytest.MonkeyPatch, ends: bool, is_empty: bool,
+) -> None:
+    proc = MagicMock(spec=subprocess.Popen, pid=12345)
+    proc.poll.return_value = None
+
+    def wait(timeout: float) -> int:
+        if not ends:
+            raise subprocess.TimeoutExpired("child", timeout)
+        proc.poll.return_value = -9
+        return -9
+
+    proc.wait.side_effect = wait
+    tree = PosixProcessTree(proc)
+    monkeypatch.setattr(tree, "_signal_group", lambda sig: False)
+
+    assert tree.kill_all(0.05) is is_empty
+
+
 def test_windows_kill_all_without_a_job_reports_empty() -> None:
     mock_proc = MagicMock(spec=subprocess.Popen)
     mock_proc.poll.return_value = 0
