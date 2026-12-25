@@ -82,6 +82,7 @@ def _install(tmp_path, family="hostile", title="Hostile", *, manifest=None, **ch
     folder.mkdir()
     (folder / "connector.toml").write_text(
         _MANIFEST.format(family=family, title=title) if manifest is None else manifest,
+        encoding="utf-8",
     )
     python = hostile_environment(tmp_path / f"env-{family}")
     record = Record(

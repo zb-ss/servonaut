@@ -171,7 +171,7 @@ def test_references_are_read_like_those_of_other_providers(tmp_path, monkeypatch
     stored = tmp_path / "token"
     stored.write_text("from-a-file\n", encoding="utf-8")
     binary = tmp_path / "binary"
-    binary.write_bytes(b"\xff\xfe")
+    binary.write_bytes(b"\xff\x81")  # text neither in UTF-8 nor in the Western Windows encoding
     monkeypatch.setenv("EXAMPLE_TOKEN", "from-the-environment")
     monkeypatch.delenv("EXAMPLE_UNSET", raising=False)
     account = ConnectorAccount(secrets={

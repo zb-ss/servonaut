@@ -600,7 +600,11 @@ def launch_and_handshake_desktop_child(
 
     try:
         if target_platform == "nt":
-            listener_data = listener.share(tree.pid)
+            try:
+                listener_data = listener.share(tree.pid)
+            except OSError as exc:
+                # Windows refuses to share with a child that has already ended.
+                raise _classify_write_failure(exc, tree.poll) from exc
             start_listener = WindowsSharedListener(data=listener_data)
         else:
             start_listener = PosixListener(fd=listener.fileno())
