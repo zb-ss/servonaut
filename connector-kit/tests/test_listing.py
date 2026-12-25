@@ -217,3 +217,26 @@ def test_extra_tools(make_connector):
     assert connector._call("resize", {"id": "a", "size": 2}) == ({"result": "a:2"}, False)
     for wrong in ({}, {"id": 1}, {"id": "a", "more": 1}):
         assert connector._call("resize", wrong)[0]["error"]["code"] == "unsupported"
+
+
+@pytest.mark.parametrize("delay, expected", [(0.0, 1), (0.03, 2)])
+def test_a_slow_listing_answers_with_what_it_has(make_connector, monkeypatch, delay, expected):
+    from servonaut_connector import _listing
+
+    monkeypatch.setattr(_listing, "FILL_SECONDS", 0.1)
+    connector = make_connector()
+    read = []
+
+    def list_servers():
+        for number in range(30):
+            time.sleep(delay)
+            read.append(number)
+            yield Server(id=str(number) if number % 7 else f"no {number}")
+
+    connector.list_servers(list_servers)
+    result = listing(connector)
+    assert result["pages"] >= expected
+    assert [item["id"] for item in result["servers"]] == [
+        str(n) for n in range(30) if n % 7
+    ]
+    assert read == list(range(30))

@@ -19,11 +19,15 @@ if TYPE_CHECKING:
     from servonaut_connector._connector import Connector
 
 _SIGNATURE_MIN = 16
+_TOKEN_MIN = 8
 
 
 @dataclass(frozen=True)
 class SignedRequest:
-    """What a signing function sees; it sets ``headers``."""
+    """What a signing function sees; it sets ``headers``.
+
+    ``def sign(request: SignedRequest) -> None:``
+    """
 
     method: str
     url: str  # the provider's address, also in a test
@@ -35,6 +39,8 @@ class SignedRequest:
 
 @dataclass(frozen=True)
 class Auth:
+    """A way to sign in, made by ``bearer``, ``header``, ``basic`` or ``signed``."""
+
     keys: tuple[str, ...]  # settings it needs
     apply: Callable[["Connector", SignedRequest], None]
 
@@ -90,14 +96,27 @@ def basic(user_setting: str, password_setting: str) -> Auth:
     return Auth((user_setting, password_setting), apply)
 
 
+def _hide_header(value: str) -> None:
+    """A header the author's function set, and the token in "Bearer <token>"."""
+    if len(value) >= _SIGNATURE_MIN:
+        scrubber.add_passing(value)
+    _, _, token = value.partition(" ")
+    if len(token) >= _TOKEN_MIN:
+        scrubber.add_passing(token.strip())
+
+
 def signed(sign: Callable[[SignedRequest], None]) -> Auth:
-    """Your own signature: ``auth=signed(sign)``, where ``sign`` sets headers."""
+    """Your own signature: ``auth=signed(sign)``, where ``sign`` sets headers.
+
+    Each header it sets is hidden from answers and logs, and so is what follows
+    the first space in one, such as the token of ``Bearer <token>``.
+    """
 
     def apply(connector: "Connector", request: SignedRequest) -> None:
         before = dict(request.headers)
         sign(request)
         for name, value in request.headers.items():
-            if before.get(name) != value and len(value) >= _SIGNATURE_MIN:
-                scrubber.add_passing(value)
+            if before.get(name) != value:
+                _hide_header(value)
 
     return Auth((), apply)

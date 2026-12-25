@@ -15,6 +15,7 @@ class FakeExampleCloud(FakeProvider):
         {"EXAMPLECLOUD_TOKEN": "fake-token-two-9876543210"},
     )
     credential_names = ("EXAMPLECLOUD_TOKEN",)
+    credential_in = ("header:authorization",)
     states = {"running": "active", "stopped": "off", "pending": "new", "shutting-down": "stopping"}
     parts = ("fra1", "sgp1")
 

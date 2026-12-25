@@ -637,3 +637,13 @@ def test_the_connector_kit_is_published_only_on_request_without_a_token() -> Non
     assert "environment: connector-kit-pypi" in publish
     assert "permissions:\n      id-token: write\n" in publish
     assert "actions/checkout@" not in publish and "run:" not in publish
+
+
+def test_the_connector_kit_release_takes_master_and_locked_build_tools() -> None:
+    source = (WORKFLOWS / "connector-kit-release.yml").read_text(encoding="utf-8")
+    build = _jobs(source)["build"]
+    assert "fetch-depth: 0" in build
+    assert 'git merge-base --is-ancestor "${GITHUB_SHA}" origin/master' in build
+    assert "--require-hashes" in build and "--no-isolation" in build
+    assert "packaging/standalone_cli/requirements/wheel-build-tools.txt" in build
+    assert "pip install build" not in build

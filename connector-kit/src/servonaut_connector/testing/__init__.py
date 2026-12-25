@@ -6,7 +6,7 @@ shape of its answers); the faults and the record of requests come with it.
     class FakeAcme(FakeProvider):
         accounts = ({"ACME_TOKEN": "fake-token-one"},)
         credential_names = ("ACME_TOKEN",)
-        def routes(self, request): ...
+        def routes(self, request, account): ...
 
 This package uses the standard library and nothing else of its own.
 """

@@ -17,6 +17,8 @@ import mcp.types as types
 from mcp.server.lowlevel import NotificationOptions, Server
 from mcp.server.models import InitializationOptions
 
+from servonaut_connector import _stdio
+
 if TYPE_CHECKING:
     from servonaut_connector._connector import Connector
 
@@ -86,6 +88,9 @@ def serve(connector: "Connector", streams: tuple[BinaryIO, BinaryIO]) -> None:
     """Serve until standard input closes."""
     _quiet_libraries()
     anyio.run(_serve, connector, streams)
-    if connector._busy():  # an author call still hangs; the app has gone
+    # A thread of the author's, or a call that still hangs, would keep the
+    # process alive although the app has gone.
+    if _stdio.threads_left() or connector._busy():
+        sys.stdout.flush()
         sys.stderr.flush()
         os._exit(0)

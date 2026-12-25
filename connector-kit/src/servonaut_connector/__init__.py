@@ -8,16 +8,27 @@ from servonaut_connector import _stdio
 
 _stdio.protect_if_starting()
 
-from servonaut_connector._auth import basic, bearer, header, signed  # noqa: E402
+from servonaut_connector._api import Api  # noqa: E402
+from servonaut_connector._auth import (  # noqa: E402
+    Auth,
+    SignedRequest,
+    basic,
+    bearer,
+    header,
+    signed,
+)
 from servonaut_connector._connector import Connector  # noqa: E402
 from servonaut_connector._errors import ProviderError  # noqa: E402
 from servonaut_connector._paging import by_cursor, by_link, by_offset, by_page  # noqa: E402
 from servonaut_connector._records import Server  # noqa: E402
 
 __all__ = [
+    "Api",
+    "Auth",
     "Connector",
     "ProviderError",
     "Server",
+    "SignedRequest",
     "basic",
     "bearer",
     "by_cursor",

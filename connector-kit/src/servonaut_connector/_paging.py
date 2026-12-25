@@ -1,6 +1,6 @@
 """The ways providers cut long lists into pages.
 
-``connector.api(url, paging=by_page(page="page", size="per_page"))``
+``connector.api(url, paging=by_page(page_param="page", size_param="per_page"))``
 """
 
 from __future__ import annotations
@@ -9,10 +9,13 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from servonaut_connector._errors import ProviderError
+import httpx
 
-# (path or address, query) to (decoded answer, its "Link" header)
-Fetch = Callable[[str, dict], tuple[Any, str]]
+from servonaut_connector._errors import ProviderError, SetupError
+
+# (path or address, query) to (decoded answer, its "Link" header, the address
+# that answered)
+Fetch = Callable[[str, dict], tuple[Any, str, httpx.URL]]
 _MAX_PAGES = 10_000
 
 
@@ -33,7 +36,7 @@ def items_of(data: Any, field: str | None) -> list:
 
 
 _HINT = (
-    "If only the last page holds fewer items than asked for, set "
+    "If only the last page holds fewer items than the first one, set "
     "trust_short_pages=True; if the answers name a total, set total=\"field\"."
 )
 # What a provider may answer to a page past the end: 400 and 404.
@@ -70,6 +73,7 @@ class Numbered:
 
     def pages(self, fetch: Fetch, path: str, params: dict, field: str | None) -> Iterator[list]:
         position, previous, count, total = self.first, None, 0, None
+        first_length = 0  # the first page alone never proves the end
         for _ in range(self.max_pages):
             query = {**params, self.param: position}
             if self.size:
@@ -87,8 +91,9 @@ class Numbered:
             count += len(found)
             if total is not None and count >= total:
                 return
-            if total is None and self.trust_short_pages and len(found) < self.per_page:
+            if total is None and self.trust_short_pages and len(found) < first_length:
                 return
+            first_length = first_length or len(found)
             position += len(found) if self.by_position else 1
             previous = found
         raise _too_long(self.max_pages)
@@ -128,19 +133,31 @@ class Following:
             query[self.size] = self.per_page
         seen: set[str] = set()
         for _ in range(self.max_pages):
-            data, link = fetch(path, query)
+            data, link, answered = fetch(path, query)
             yield items_of(data, field)
             following = field_of(data, self.next_field) if self.next_field else _next_link(link)
             if following is None or following == "":
                 return
-            if not isinstance(following, (str, int)) or str(following) in seen:
+            if not isinstance(following, (str, int)):
                 raise _repeated()
-            seen.add(str(following))
+            # A next address is read from the page that names it.
+            upcoming = str(following) if self.param else _resolve(answered, str(following))
+            if upcoming in seen:
+                raise _repeated()
+            seen.add(upcoming)
             if self.param:
                 query[self.param] = following
             else:  # the address has its own query
-                path, query = str(following), {}
+                path, query = upcoming, {}
         raise _too_long(self.max_pages)
+
+
+def _resolve(current: httpx.URL, following: str) -> str:
+    """The whole address of a next page; the client checks where it leads."""
+    try:
+        return str(current.join(following))
+    except httpx.InvalidURL:
+        raise ProviderError("internal", "The provider names an unusable next page.") from None
 
 
 def _next_link(header: str) -> str | None:
@@ -151,43 +168,90 @@ def _next_link(header: str) -> str | None:
     return None
 
 
+def _check_names(function: str, required: dict, optional: dict) -> None:
+    """Names of parameters and fields are text; a number here is a mistake."""
+    for name, value in {**required, **optional}.items():
+        if value is None and name in optional:
+            continue
+        if not isinstance(value, str) or not value:
+            raise SetupError(f"{function}: {name} must be a name, as text.")
+
+
+def _check_numbers(function: str, **numbers: Any) -> None:
+    for name, value in numbers.items():
+        least = 0 if name == "first" else 1
+        if type(value) is not int or value < least:
+            raise SetupError(f"{function}: {name} must be a whole number, {least} or more.")
+
+
+def _check_flag(function: str, value: Any) -> None:
+    if not isinstance(value, bool):
+        raise SetupError(f"{function}: trust_short_pages must be True or False.")
+
+
 def by_page(
-    page: str = "page", size: str | None = "per_page", per_page: int = 100, *,
+    page_param: str = "page", size_param: str | None = "per_page", per_page: int = 100, *,
     first: int = 1, trust_short_pages: bool = False, max_pages: int = _MAX_PAGES,
     total: str | None = None,
 ) -> Numbered:
-    """Pages with a number: ``by_page(page="page", size="per_page", per_page=100)``.
+    """Pages with a number: ``by_page(page_param="page", size_param="per_page")``.
 
-    The list ends at the first empty page. Set ``trust_short_pages`` only when
-    the documentation says that only the last page holds fewer than asked for.
-    If an answer names the number of items, ``total="meta.total"`` is better.
+    ``per_page`` is the size asked for. The list ends at the first empty page.
+    Set ``trust_short_pages`` only when the documentation says that only the
+    last page holds fewer items: the list then also ends at a page that is
+    shorter than the first one. If an answer names the number of items,
+    ``total="meta.total"`` is better.
     """
-    return Numbered(page, size, per_page, first, False, trust_short_pages, max_pages, total)
+    _check_names("by_page", {"page_param": page_param}, {"size_param": size_param, "total": total})
+    _check_numbers("by_page", per_page=per_page, first=first, max_pages=max_pages)
+    _check_flag("by_page", trust_short_pages)
+    return Numbered(
+        page_param, size_param, per_page, first, False, trust_short_pages, max_pages, total,
+    )
 
 
 def by_offset(
-    offset: str = "offset", size: str | None = "limit", per_page: int = 100, *,
+    offset_param: str = "offset", limit_param: str | None = "limit", per_page: int = 100, *,
     trust_short_pages: bool = False, max_pages: int = _MAX_PAGES,
     total: str | None = None,
 ) -> Numbered:
-    """Pages by position: ``by_offset(offset="offset", size="limit")``."""
-    return Numbered(offset, size, per_page, 0, True, trust_short_pages, max_pages, total)
+    """Pages by position: ``by_offset(offset_param="offset", limit_param="limit")``.
+
+    ``trust_short_pages`` and ``total`` work as in :func:`by_page`.
+    """
+    _check_names(
+        "by_offset", {"offset_param": offset_param},
+        {"limit_param": limit_param, "total": total},
+    )
+    _check_numbers("by_offset", per_page=per_page, max_pages=max_pages)
+    _check_flag("by_offset", trust_short_pages)
+    return Numbered(
+        offset_param, limit_param, per_page, 0, True, trust_short_pages, max_pages, total,
+    )
 
 
 def by_cursor(
-    param: str = "cursor", next_field: str = "next_cursor", size: str | None = None,
-    per_page: int = 100, *, max_pages: int = _MAX_PAGES,
+    cursor_param: str = "cursor", next_field: str = "next_cursor",
+    size_param: str | None = None, per_page: int = 100, *, max_pages: int = _MAX_PAGES,
 ) -> Following:
-    """Pages with a marker: ``by_cursor(param="marker", next_field="next_marker")``."""
-    return Following(param, next_field, size, per_page, max_pages)
+    """Pages with a marker: ``by_cursor(cursor_param="marker", next_field="next_marker")``."""
+    _check_names(
+        "by_cursor", {"cursor_param": cursor_param, "next_field": next_field},
+        {"size_param": size_param},
+    )
+    _check_numbers("by_cursor", per_page=per_page, max_pages=max_pages)
+    return Following(cursor_param, next_field, size_param, per_page, max_pages)
 
 
 def by_link(
-    next_field: str | None = None, size: str | None = None, per_page: int = 100, *,
+    next_field: str | None = None, size_param: str | None = None, per_page: int = 100, *,
     max_pages: int = _MAX_PAGES,
 ) -> Following:
     """The answer holds the next address: ``by_link("links.pages.next")``.
 
-    Without ``next_field`` the ``Link`` header is used.
+    Without ``next_field`` the ``Link`` header is used. A relative address is
+    read from the address of the page that names it.
     """
-    return Following(None, next_field, size, per_page, max_pages)
+    _check_names("by_link", {}, {"next_field": next_field, "size_param": size_param})
+    _check_numbers("by_link", per_page=per_page, max_pages=max_pages)
+    return Following(None, next_field, size_param, per_page, max_pages)

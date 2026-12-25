@@ -1,8 +1,12 @@
 import base64
+import contextlib
 import email.utils
 import hashlib
 import hmac
 import json
+import socket
+import sys
+import threading
 import time
 
 import pytest
@@ -81,11 +85,11 @@ def clock(value: str) -> str:
     ({"Retry-After": "60"}, {}, 60),
     ({"Retry-After": "@date+90"}, {}, 90),
     ({"X-Reset": "@epoch+120"},
-     {"retry_after": "X-Reset", "retry_after_is": "time"}, 120),
+     {"retry_after": "X-Reset", "retry_after_is": "timestamp"}, 120),
     ({"X-Reset": "@millis+120"},
-     {"retry_after": "X-Reset", "retry_after_is": "time"}, 120),
+     {"retry_after": "X-Reset", "retry_after_is": "timestamp"}, 120),
     ({"X-Wait": "45"}, {"retry_after": "X-Wait"}, 45),
-    ({"Retry-After": "30"}, {"retry_after": "X-Reset", "retry_after_is": "time"}, 30),
+    ({"Retry-After": "30"}, {"retry_after": "X-Reset", "retry_after_is": "timestamp"}, 30),
 ])
 def test_the_seconds_to_wait_are_read(server, connector, headers, options, seconds):
     api = connector.api(BASE, **options)
@@ -205,7 +209,7 @@ def test_the_test_address_must_be_on_this_computer(api, monkeypatch, address):
 
 
 def test_without_the_test_variable_the_address_is_the_real_one(api):
-    request, client = api._request("GET", api._url("/x", {}), None)
+    request, client = api._request("GET", api._url("/x", {}), None, None)
     assert str(request.url) == "https://api.acme.test/v1/x"
     assert TEST_HOST_HEADER not in request.headers and client.trust_env
 
@@ -281,7 +285,8 @@ def test_fixed_headers_of_the_provider(server, connector):
 
 
 @pytest.mark.parametrize("options", [
-    {"retry_after_is": "minutes"}, {"codes": {402: "payment"}},
+    {"retry_after_is": "minutes"}, {"retry_after_is": "time"}, {"codes": {402: "payment"}},
+    {"timeout": 0}, {"timeout": None},
 ])
 def test_wrong_options_are_said_at_start(connector, options):
     with pytest.raises(SetupError):
@@ -302,3 +307,89 @@ def test_the_seconds_reach_the_app_from_a_part_of_a_listing(server, connector):
     answer, failed = connector._call("servonaut_list_servers", {})
     assert failed and answer["error"]["retry_after_seconds"] >= 59.9
     assert len(server.seen) == 1
+
+
+def trickle(listener: socket.socket, step: float) -> None:
+    """Send a whole answer a byte at a time, headers included."""
+    client, _ = listener.accept()
+    client.recv(65536)
+    answer = b"HTTP/1.1 200 OK\r\nX-Padding: " + b"x" * 40 + b"\r\nContent-Length: 2\r\n\r\n{}"
+    with client, contextlib.suppress(OSError):
+        for byte in answer:
+            client.sendall(bytes([byte]))
+            time.sleep(step)
+
+
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_a_server_that_trickles_is_given_up_in_time(connector, monkeypatch, method):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        threading.Thread(target=trickle, args=(listener, 0.1), daemon=True).start()
+        monkeypatch.setenv(TEST_API, f"http://127.0.0.1:{listener.getsockname()[1]}")
+        api = connector.api(BASE, timeout=0.5)
+        started = time.monotonic()
+        error = fails(lambda: getattr(api, method)("/x"))
+    assert time.monotonic() - started < 3
+    assert error.message == "The API did not answer in time."
+
+
+def test_the_time_limit_covers_the_wait_and_the_second_try(server, connector):
+    api = connector.api(BASE, timeout=0.4, max_wait_seconds=10)
+    server.handle = lambda request: Reply(429, headers={"Retry-After": "1"})
+    started = time.monotonic()
+    assert fails(lambda: api.get("/x")).code == "rate_limited"
+    assert time.monotonic() - started < 0.4 and len(server.seen) == 1
+
+
+@pytest.mark.parametrize("reply", [
+    Reply(429, headers={"Retry-After": "99999999"}), Reply(503, headers={"Retry-After": "99999999"}),
+])
+def test_no_wait_is_remembered_longer_than_an_hour(server, api, reply):
+    server.handle = lambda request: reply
+    assert fails(lambda: api.get("/x")).retry_after_seconds == 3600
+    if reply.status == 429:
+        assert 3590 < fails(lambda: api.get("/x")).retry_after_seconds <= 3600
+
+
+def test_the_limit_header_says_nothing_about_an_outage(server, connector):
+    api = connector.api(BASE, retry_after="X-Reset", retry_after_is="timestamp")
+    later = str(int(time.time()) + 3000)
+    server.handle = lambda request: Reply(503, headers={"X-Reset": later})
+    assert fails(lambda: api.get("/x")).retry_after_seconds is None
+    server.handle = lambda request: Reply(503, headers={"X-Reset": later, "Retry-After": "7"})
+    assert fails(lambda: api.get("/x")).retry_after_seconds == 7
+
+
+@pytest.mark.parametrize("status", [302, 422, 429, 503])
+def test_an_error_of_the_client_holds_the_status(server, api, status):
+    server.handle = lambda request: Reply(status, {"error": "private words"})
+    error = fails(lambda: api.post("/x"))
+    assert error.status == status and "private" not in str(vars(error))
+
+
+def test_an_error_of_the_authors_own_has_no_status():
+    assert ProviderError("conflict", "No.").status is None
+
+
+def test_a_form_encoded_body(server, api):
+    server.handle = lambda request: Reply(data=1)
+    api.post("/token", form={"grant_type": "client_credentials", "scope": "a b", "x": None})
+    (seen,) = server.seen
+    assert seen.body == b"grant_type=client_credentials&scope=a+b"
+    assert seen.headers["Content-Type"] == "application/x-www-form-urlencoded"
+    with pytest.raises(SetupError, match="either a body or form"):
+        api.post("/token", {"a": 1}, form={"a": 1})
+
+
+@pytest.mark.parametrize("proxy", ["socks5://127.0.0.1:9", "nonsense://127.0.0.1:9"])
+def test_a_proxy_that_cannot_be_used_is_named(connector, monkeypatch, proxy):
+    monkeypatch.setitem(sys.modules, "socksio", None)  # as if it were not installed
+    monkeypatch.setenv("ALL_PROXY", proxy)
+    error = fails(lambda: connector.api(BASE).get("/x"))
+    assert error.code == "invalid_settings" and "ALL_PROXY" in error.message
+
+
+def test_a_local_address_says_how_to_test(connector):
+    with pytest.raises(SetupError, match="servonaut_connector.testing"):
+        connector.api("http://127.0.0.1:8765/v1")

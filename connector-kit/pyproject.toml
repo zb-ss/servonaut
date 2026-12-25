@@ -18,6 +18,12 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=8"]
 
+[project.urls]
+Repository = "https://github.com/zb-ss/servonaut"
+Documentation = "https://github.com/zb-ss/servonaut/blob/master/connector-kit/README.md"
+Changelog = "https://github.com/zb-ss/servonaut/blob/master/connector-kit/CHANGELOG.md"
+Issues = "https://github.com/zb-ss/servonaut/issues"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/servonaut_connector"]
 

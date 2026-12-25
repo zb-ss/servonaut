@@ -1,8 +1,10 @@
 import base64
+import http.client
 import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 from urllib.error import HTTPError
@@ -114,8 +116,12 @@ def test_power_faults(name, status, done):
         assert len(fake.actions) == done
 
 
+class Anywhere(FakeExampleCloud):
+    credential_in = ()
+
+
 def test_the_record_says_where_the_credential_stood():
-    with running(FakeExampleCloud()) as fake:
+    with running(Anywhere()) as fake:
         ask(fake, f"/v1/x?key={TOKEN}", "POST", body=TOKEN.encode(), token="other",
             headers={"X-Kit-Host": "api.examplecloud.test"})
         entry = fake.requests[0]
@@ -136,6 +142,33 @@ def test_a_basic_sign_in_is_recognised():
         value = base64.b64encode(b"someone:password-123").decode()
         ask(fake, "/x", headers={"Authorization": f"Basic {value}"})
         assert fake.requests[0]["account"] == 0
+
+
+def test_a_credential_outside_its_place_is_refused():
+    with running(FakeExampleCloud()) as fake:
+        assert ask(fake, LIST)[0] == 200
+        assert ask(fake, f"{LIST}&key={TOKEN}")[0] == 401
+        assert ask(fake, LIST, token="other", headers={"X-Token": TOKEN})[0] == 401
+        assert fake.requests[1]["account"] is None
+
+
+def test_a_mistake_in_the_routes_is_shown(capsys):
+    class Broken(FakeProvider):
+        accounts = ({"A_TOKEN": TOKEN},)
+        credential_names = ("A_TOKEN",)
+
+        def routes(self, request, account):
+            return FakeReply(200, {"page": request.query["missing"]})
+
+    with running(Broken()) as fake:
+        with pytest.raises((HTTPError, OSError, http.client.HTTPException)):
+            ask(fake, "/x")
+        for _ in range(100):
+            said = capsys.readouterr().err
+            if said:
+                break
+            time.sleep(0.02)
+    assert "KeyError: 'missing'" in said
 
 
 def test_the_control_address():

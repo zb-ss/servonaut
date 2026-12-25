@@ -3,12 +3,19 @@ import hashlib
 import hmac
 import time
 
-from servonaut_connector import Connector, ProviderError, Server, by_cursor, signed
+from servonaut_connector import (
+    Connector,
+    ProviderError,
+    Server,
+    SignedRequest,
+    by_cursor,
+    signed,
+)
 
 connector = Connector(__name__)
 
 
-def sign(request) -> None:
+def sign(request: SignedRequest) -> None:
     """HMAC-SHA256 over method, path with query, time and the hash of the body (docs: "Authentication")."""
     stamp = str(int(time.time()))
     text = "\n".join([request.method, request.path_and_query, stamp, hashlib.sha256(request.body).hexdigest()])
@@ -21,8 +28,8 @@ def sign(request) -> None:
 api = connector.api(
     "https://api.harborcloud.test/v2",
     auth=signed(sign),
-    paging=by_cursor(param="marker", next_field="next_marker", size="limit", per_page=200),
-    retry_after="X-RateLimit-Reset", retry_after_is="time",   # this provider sends a clock time, not seconds
+    paging=by_cursor(cursor_param="marker", next_field="next_marker", size_param="limit", per_page=200),
+    retry_after="X-RateLimit-Reset", retry_after_is="timestamp",   # this provider sends a Unix time, not seconds
     requests_per_second=5,                                     # docs: "Limits", 300 requests a minute
 )
 state = connector.states({

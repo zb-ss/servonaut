@@ -27,9 +27,15 @@ id = "community/acme"
 family = "acme"
 title = "Acme"
 version = "1.2.3"
+summary = "Lists servers."
+license = "MIT"
+source = "https://example.test/acme"
 capabilities = {capabilities}
 hosts = {hosts}
 {extra}
+[runtime]
+python = ">=3.11"
+module = "acme"
 [[settings]]
 key = "token"
 label = "API token"

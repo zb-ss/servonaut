@@ -15,7 +15,8 @@ from conftest import EXAMPLES, Reply
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from servonaut_connector._stdio import place
+from servonaut_connector import _stdio
+from servonaut_connector._stdio import _module_target, place
 
 SOURCE = Path(__file__).parents[1] / "src"
 TOKEN = "fake-token-0123456789"
@@ -279,3 +280,87 @@ def test_the_authors_own_line_is_named_when_the_folder_is_reached_through_a_link
     with pytest.raises(ValueError) as caught:
         names["read"]()
     assert place(caught.value.__traceback__, str(real)).startswith("own.py, line 4")
+
+
+PLAIN = (
+    "from servonaut_connector import Connector\nconnector = Connector(__name__)\n"
+    "connector.list_servers(lambda: [])\n"
+)
+OWN_PROGRAM = "import sys\nprint('said ' + sys.stdin.read())\n"
+
+
+@pytest.mark.parametrize("options", [[], ["-X", "utf8", "-B"], ["-Xutf8"]])
+def test_a_module_inside_the_package_keeps_its_streams(tmp_path, options):
+    root = noisy_package(tmp_path, PLAIN)
+    (root / "noisy" / "fake.py").write_text(OWN_PROGRAM)
+    done = subprocess.run(
+        [sys.executable, *options, "-m", "noisy.fake"], input="hello", capture_output=True,
+        text=True, env=environment({}, root), timeout=30,
+    )
+    assert done.stdout == "said hello\n", done.stderr
+
+
+@pytest.mark.parametrize("command, target", [
+    (["py", "-m", "acme"], "acme"),
+    (["py", "-I", "-X", "utf8", "-u", "-B", "-m", "acme"], "acme"),
+    (["py", "-Bm", "acme.fake"], "acme.fake"),
+    (["py", "-macme.__main__"], "acme.__main__"),
+    (["py", "-W", "error", "-m", "acme"], "acme"),
+    (["py", "script.py", "-m", "x.y"], "x.y"),
+    (["py"], ""),
+])
+def test_the_target_of_m_is_read_from_the_command_line(command, target):
+    assert _module_target(command) == target
+
+
+@pytest.mark.parametrize("target, protected", [
+    ("acme", True), ("acme.__main__", True), ("acme.fake", False), ("acme.tools.x", False),
+])
+def test_only_the_package_itself_is_protected(monkeypatch, target, protected):
+    calls = []
+    monkeypatch.setattr(_stdio, "protect", lambda: calls.append(1))
+    monkeypatch.setattr(sys, "argv", ["-m"])
+    monkeypatch.setattr(sys, "orig_argv", ["python", "-m", target])
+    _stdio.protect_if_starting()
+    assert bool(calls) == protected
+
+
+@pytest.mark.parametrize("thread", [
+    "threading.Thread(target=threading.Event().wait).start()",
+    "from concurrent.futures import ThreadPoolExecutor\n"
+    "ThreadPoolExecutor().submit(threading.Event().wait)",
+])
+def test_it_ends_although_a_thread_of_the_authors_still_runs(tmp_path, thread):
+    root = noisy_package(tmp_path, f"import threading\n{thread}\n{PLAIN}")
+    done = subprocess.run(
+        [sys.executable, "-m", "noisy"], input="", capture_output=True, text=True,
+        env=environment({}, root), timeout=10,
+    )
+    assert done.returncode == 0
+
+
+def test_a_start_that_fails_ends_although_a_thread_still_runs(tmp_path):
+    root = noisy_package(tmp_path, (
+        "import threading\nthreading.Thread(target=threading.Event().wait).start()\n"
+        "from servonaut_connector import Connector\nconnector = Connector(__name__)\n"
+    ))
+    done = subprocess.run(
+        [sys.executable, "-m", "noisy"], input="", capture_output=True, text=True,
+        env=environment({}, root), timeout=10,
+    )
+    assert done.returncode == 1 and done.stdout == ""
+    assert done.stderr.count("@connector.list_servers") == 1
+
+
+def test_an_error_python_ignores_is_written_without_its_text(tmp_path):
+    source = PLAIN + (
+        "class Session:\n    def __del__(self):\n"
+        "        raise ValueError('secret session words')\n\n\nSession()\n"
+    )
+    root = noisy_package(tmp_path, source)
+    done = subprocess.run(
+        [sys.executable, "-m", "noisy"], input="", capture_output=True, text=True,
+        env=environment({}, root), timeout=30,
+    )
+    assert "An error was ignored: ValueError at" in done.stderr
+    assert "secret session words" not in done.stderr

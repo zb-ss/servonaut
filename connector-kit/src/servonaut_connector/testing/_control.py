@@ -38,6 +38,7 @@ import json
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Iterator
 from dataclasses import fields
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -50,7 +51,6 @@ from servonaut_connector.testing._fake import (
     FakeReply,
     FakeRequest,
     Scenario,
-    forms,
 )
 
 _PREFIX = "/__kit__/"
@@ -67,7 +67,10 @@ class _Web(ThreadingHTTPServer):
         self.url = f"http://127.0.0.1:{self.server_port}"
 
     def handle_error(self, request: object, client_address: object) -> None:
-        pass  # a connector that stopped waiting is part of the tests
+        # A connector that stopped waiting is part of the tests. Anything else
+        # is a mistake in the stand-in, and its author needs to see it.
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            traceback.print_exc(file=sys.stderr)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -127,24 +130,13 @@ class _Control:
         entry = {
             "listener": listener, "method": request.method, "path": request.path,
             "query": request.query, "host": request.headers.get("x-kit-host", ""),
-            "credential_in": self._places(request), "account": None, "status": None,
+            "credential_in": self.provider.places(request), "account": None, "status": None,
             "time": time.monotonic(),
         }
         with self.provider.lock:
             if len(self.requests) < _RECORD_MAX:
                 self.requests.append(entry)
         return entry
-
-    def _places(self, request: FakeRequest) -> list[str]:
-        """Where a credential stood in the request."""
-        needles = [
-            form for number in range(len(self.provider.accounts))
-            for value in self.provider.credentials(number) for form in forms(value)
-        ]
-        texts = [(f"header:{name}", value) for name, value in request.headers.items()]
-        texts += [(f"query:{name}", value) for name, value in request.query.items()]
-        texts += [("path", request.path), ("body", request.body.decode("utf-8", "replace"))]
-        return [where for where, text in texts if any(needle in text for needle in needles)]
 
     def command(self, request: FakeRequest) -> FakeReply:
         name = request.path.removeprefix(_PREFIX)

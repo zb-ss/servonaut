@@ -77,12 +77,19 @@ class FakeProvider:
     """A provider's API on this computer. Override what differs.
 
     ``class FakeAcme(FakeProvider): ...`` then ``serve(FakeAcme)``.
+
+    Set ``credential_in`` to where the real provider takes the credential, so
+    that a connector that sends it elsewhere fails. Set ``count`` above one
+    page of the sizes your connector asks for, so that paging is tested.
     """
 
     #: The environment variables of each account a user could enter.
     accounts: tuple[dict[str, str], ...] = ({},)
     #: Which of those variables prove who is asking.
     credential_names: tuple[str, ...] = ()
+    #: Where a credential may stand, for example ``("header:authorization",)``
+    #: or ``("query:key",)``. Empty: anywhere.
+    credential_in: tuple[str, ...] = ()
     #: The provider's word for each contract state it has.
     states: dict[str, str] = {name: name for name in STATES[:4]}
     parts: tuple[str, ...] = ("part-a", "part-b")
@@ -218,6 +225,8 @@ class FakeProvider:
     def answer(self, request: FakeRequest) -> tuple[FakeReply, int | None]:
         """The reply, and whose credential the request carried."""
         account = self.account_of(request)
+        if self._misplaced(request):
+            account = None
         with self.lock:
             scenario = self.scenario
         early = self._fault(scenario, request)
@@ -234,6 +243,27 @@ class FakeProvider:
         if change and scenario.name == "power_error":  # done, but it says it failed
             return self.error(scenario.status, "internal error"), account
         return reply, account
+
+    def places(self, request: FakeRequest) -> list[str]:
+        """Where a credential stands: ``"header:name"``, ``"query:name"``, ``"path"``, ``"body"``."""
+        needles = [
+            form for number in range(len(self.accounts))
+            for value in self.credentials(number) for form in forms(value)
+        ]
+        texts = [(f"header:{name}", value) for name, value in request.headers.items()]
+        texts += [(f"query:{name}", value) for name, value in request.query.items()]
+        texts += [("path", request.path), ("body", request.body.decode("utf-8", "replace"))]
+        return [
+            where for where, text in texts
+            if any(needle in text or needle in _basic(text) for needle in needles)
+        ]
+
+    def _misplaced(self, request: FakeRequest) -> bool:
+        """Whether a credential stands where ``credential_in`` does not allow it."""
+        allowed = {place.lower() for place in self.credential_in}
+        return bool(allowed) and any(
+            place.lower() not in allowed for place in self.places(request)
+        )
 
     def _fault(self, scenario: Scenario, request: FakeRequest) -> FakeReply | None:
         name = scenario.name
