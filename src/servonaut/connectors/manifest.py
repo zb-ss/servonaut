@@ -31,7 +31,8 @@ UNREADABLE = "manifest_unreadable"
 INVALID = "manifest_invalid"
 
 _PYTHON_RE = re.compile(r">=3\.(?:0|[1-9][0-9]?)")
-_MODULE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+#: The shape of ``[runtime] module``; an install record holds the same.
+MODULE_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _SETTING_KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _ENV_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 _TOOL_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,30}")
@@ -231,7 +232,7 @@ def _full_match(pattern: "re.Pattern[str]") -> Callable[[object], bool]:
 def _runtime(data: Mapping[str, Any]) -> Tuple[str, str]:
     runtime = _take(data, "runtime", lambda value: isinstance(value, dict))
     python_requires = _take(runtime, "python", _full_match(_PYTHON_RE), "runtime.python")
-    module = _take(runtime, "module", _full_match(_MODULE_RE), "runtime.module")
+    module = _take(runtime, "module", _full_match(MODULE_NAME_RE), "runtime.module")
     return python_requires, module
 
 
