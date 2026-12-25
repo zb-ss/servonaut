@@ -123,6 +123,12 @@ def test_azure_off(screen_snapshot, size: str) -> None:
 
 
 @sizes
+def test_azure_unused_hint(screen_snapshot, size: str) -> None:
+    """Scrolled to what a first account that was never set up says to do."""
+    _capture(screen_snapshot, size, _panel(accounts=False, show="#azure_accounts_hint"))
+
+
+@sizes
 def test_azure_accounts(screen_snapshot, size: str) -> None:
     """Two accounts: an app registration and this computer's login."""
     _capture(screen_snapshot, size, _panel(show="#azure_accounts"))

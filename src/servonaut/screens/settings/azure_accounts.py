@@ -366,7 +366,10 @@ class AzureAccountsSection(ContractAccountsSection):
         return not configured_azure_accounts(config)[0].subscription_ids
 
     def unused_hint(self) -> str:
-        return tr("Press Edit on the first account and add its subscription ID to list its servers.")
+        return tr(
+            "Press Test connection on the first account to see the subscriptions of this "
+            "computer's Azure login. Then press Edit and add the ones to list."
+        )
 
     def redacted_cells(self, config: Any, row: AccountRow) -> Tuple[str, ...]:
         account = self.account_at(config, row)

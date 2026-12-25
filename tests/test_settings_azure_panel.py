@@ -28,6 +28,7 @@ from servonaut.services.azure import accounts as azure_service_accounts
 from servonaut.services.azure import auth
 from servonaut.services.azure import check as azure_check
 from servonaut.services.azure.auth import IdentityKind
+from servonaut.services.azure.client import ArmClient
 from servonaut.services.azure.check import (
     IDENTITY_SENTENCES,
     ConnectionReport,
@@ -37,6 +38,7 @@ from servonaut.services.azure.errors import AzureReason
 from servonaut.services.redaction_service import RedactionService
 from servonaut.styles import CSS_FILES
 from tests._async_bounds import wait_until
+from tests.azure_api_fakes import FakeArm, FakeTokens, answer
 
 SIZES = [(160, 50), (100, 30)]
 SUB = "11111111-2222-3333-4444-555555555555"  # leak-guard:allow, a made-up ID
@@ -698,3 +700,29 @@ async def test_turning_demo_mode_on_drops_the_form_and_the_result(tmp_path, monk
         assert not app.query_one("#azure_account_form").display
         assert not app.query_one("#azure_test_result").display
         assert _value(app, "subscriptions") == ""
+
+
+class _MachineLogin(FakeTokens):
+    async def identity(self) -> IdentityKind:
+        return IdentityKind.AZURE_CLI
+
+
+@pytest.mark.asyncio
+async def test_an_account_never_set_up_can_be_tested_to_see_its_subscriptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    arm = FakeArm(answer(200, {"value": [{"subscriptionId": SUB, "state": "Enabled"}]}))
+    monkeypatch.setattr(azure_check, "TokenSource", lambda *args, **kwargs: _MachineLogin())
+    monkeypatch.setattr(
+        azure_check, "ArmClient",
+        lambda *args, **kwargs: ArmClient(*args, transport=arm.transport),
+    )
+    app = Host(_manager(tmp_path, AzureConfig(enabled=True)))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: app.query("#azure_accounts_hint"))
+        assert "Test connection on the first account" in _text(app, "#azure_accounts_hint")
+        app.query_one(DataTable).focus()
+        await pilot.press("t")
+        await wait_until(lambda: SUB in _text(app, "#azure_test_text"))
+
+        assert "This login sees these subscriptions" in _text(app, "#azure_test_text")
