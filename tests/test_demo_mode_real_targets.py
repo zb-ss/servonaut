@@ -231,10 +231,13 @@ def test_ban_ip_opens_blank_and_accepts_typed_address(row: dict) -> None:
     from servonaut.screens.server_actions import ServerActionsScreen
 
     app, shown = _demo_app(row)
-    app.push_screen = MagicMock()
+    app.push_screen, app.notify = MagicMock(), MagicMock()
     screen = ServerActionsScreen(shown)
     with patch.object(ServerActionsScreen, "app", new_callable=PropertyMock, return_value=app):
         screen.action_action_8()
+    # The warning that AWS bans do not protect the server hides its name too.
+    assert app.notify.called is (row is not AWS)
+    assert row["name"] not in str(app.notify.call_args_list)
     ban_screen = app.push_screen.call_args.args[0]
     assert isinstance(ban_screen, IPBanScreen)
     assert ban_screen._prefill_ip == ""

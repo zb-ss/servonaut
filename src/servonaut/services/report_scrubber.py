@@ -158,6 +158,12 @@ _GCP_SCOPE_PROJECT_RE = re.compile(
     r"A key file of type |This file is not a Google key file))",
     re.MULTILINE,
 )
+# A cloud permission name (``compute.instances.list``) has the shape of a host
+# name. Both lists are closed, and no verb is a top-level domain (``get`` is).
+_PERMISSION_RE = re.compile(
+    r"(?:compute|iam|resourcemanager|serviceusage|storage)\.[A-Za-z]+\."
+    r"(?:list|create|delete|update|start|stop|reset|insert)"
+)
 # Documentation domains (RFC 2606), which is where the stand-ins live too.
 _DOC_DOMAIN_RE = re.compile(r"(?:^|\.)example\.(?:com|net|org)$", re.IGNORECASE)
 
@@ -329,7 +335,18 @@ class InventoryScrubber:
         host = match.group("host")
         if match.string[match.end():match.end() + 1] == "(":
             return host  # ``manager.load(`` is a call, not a host
+        if self._is_permission(match):
+            return host
         return self._host_or_code(host)
+
+    @staticmethod
+    def _is_permission(match: "re.Match[str]") -> bool:
+        """Whether the match reads as a permission name, not as an address."""
+        before, after = match.string[:match.start()], match.string[match.end():]
+        # In a URL, before a port or before a path it is being used as a host.
+        if before.endswith("//") or after.startswith("/") or re.match(r":\d", after):
+            return False
+        return _PERMISSION_RE.fullmatch(match.group("host")) is not None
 
     def _host_or_code(self, host: str) -> str:
         labels = host.split(".")
