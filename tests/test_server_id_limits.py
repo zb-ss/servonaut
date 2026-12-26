@@ -78,11 +78,58 @@ class TestMemoryServerIds:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows drops a final dot")
-def test_ids_that_differ_in_a_final_dot_have_folders_of_their_own(tmp_path) -> None:
+def test_every_id_is_its_own_folder_name_outside_windows(tmp_path) -> None:
     store = MemoryStore(tmp_path)
 
-    assert store._instance_dir("web.", FAMILY) != store._instance_dir("web", FAMILY)
-    assert store._instance_dir("web.", FAMILY).name == "web."
+    for server_id in ("web", "web.", "CON", "nul.txt"):
+        assert store._instance_dir(server_id, FAMILY).name == server_id
+
+
+@pytest.fixture
+def on_windows(monkeypatch) -> None:
+    monkeypatch.setattr("servonaut.services.memory.store._ON_WINDOWS", True)
+
+
+@pytest.mark.parametrize("server_id, folder", [
+    ("web", "web"), (_DOTTED, _DOTTED), ("console", "console"), ("com10", "com10"),
+    ("web.", "%web.%"), ("custom-web ", "%custom-web %"),
+    ("CON", "%CON%"), ("nul.txt", "%nul.txt%"), ("lpt1", "%lpt1%"),
+])
+def test_the_folder_name_on_windows(server_id, folder, on_windows, tmp_path) -> None:
+    assert MemoryStore(tmp_path)._instance_dir(server_id, FAMILY).name == folder
+
+
+def _save(store: MemoryStore, server_id: str, distro: str) -> None:
+    store.save_module(server_id, "os", {"module": "os", "data": {"distro": distro}}, "custom")
+    store.update_index(server_id, server_id, "custom", ["os"])
+
+
+def _distro(store: MemoryStore, server_id: str, provider: str) -> str:
+    return store.get_all_modules(server_id, provider)["os"]["data"]["distro"]
+
+
+def test_ids_that_differ_in_a_final_dot_keep_their_memory_apart_on_windows(on_windows, tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    _save(store, "custom-web", "debian")
+    _save(store, "custom-web.", "fedora")
+
+    for provider in ("custom", ""):
+        assert _distro(store, "custom-web", provider) == "debian"
+        assert _distro(store, "custom-web.", provider) == "fedora"
+    assert store.find_instance_dirs("custom-web.") == ["custom"]
+
+
+def test_a_folder_an_earlier_release_made_on_windows_stays_in_use(on_windows, tmp_path) -> None:
+    store = MemoryStore(tmp_path)
+    _save(store, "custom-web.", "fedora")
+    (tmp_path / "custom" / "%custom-web.%").rename(tmp_path / "custom" / "custom-web")
+
+    assert _distro(store, "custom-web.", "custom") == "fedora"
+    assert store.find_instance_dirs("custom-web.") == ["custom"]
+
+    # Once the id without the dot has memory too, the folder is that server's.
+    _save(store, "custom-web", "debian")
+    assert store.get_all_modules("custom-web.", "custom") == {}
 
 
 @pytest.mark.parametrize("row, server_id, sent", [

@@ -27,6 +27,7 @@ import re
 import shutil
 import secrets
 import stat
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -192,6 +193,14 @@ _SAFE_MODULE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
 # hex/alphanumeric characters. This prevents path-traversal via finding IDs.
 _SAFE_FINDING_ID_RE = re.compile(r"^f_[a-z0-9]{16,32}$")
 
+_ON_WINDOWS = sys.platform == "win32"
+# What Windows drops from the end of a folder name.
+_DROPPED_ON_WINDOWS = ". "
+# Names Windows keeps for devices, alone or in front of a dot.
+_WINDOWS_DEVICES = frozenset({
+    "con", "prn", "aux", "nul", *(f"{port}{n}" for port in ("com", "lpt") for n in range(1, 10)),
+})
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -218,6 +227,18 @@ def _validate_instance_id(instance_id: str) -> None:
             f"instance_id {instance_id!r} contains unsafe characters "
             "(path separators or '..' are not allowed)"
         )
+
+
+def _folder_name(instance_id: str) -> str:
+    """The name of the folder that holds *instance_id*'s memory.
+
+    The id itself, except for ids Windows can't use as a folder name: there
+    they stand between two ``%``, which no provider's id may contain.
+    """
+    device = instance_id.split(".", 1)[0].rstrip().lower() in _WINDOWS_DEVICES
+    if _ON_WINDOWS and (device or instance_id[-1:] in tuple(_DROPPED_ON_WINDOWS)):
+        return f"%{instance_id}%"
+    return instance_id
 
 
 def _validate_module_name(name: str) -> None:
@@ -411,12 +432,27 @@ class MemoryStore:
         """
         instance_id = self._resolve_id(instance_id)
         slug = _provider_slug(provider)
-        path = self._root / slug / instance_id
+        path = self._folder_in(self._root / slug, instance_id)
         if slug == "aws" and not path.exists():
-            legacy = self._root / "custom" / instance_id
+            legacy = self._folder_in(self._root / "custom", instance_id)
             if legacy.is_dir():
                 return legacy
         return path
+
+    def _folder_in(self, provider_dir: Path, instance_id: str) -> Path:
+        """*instance_id*'s folder in *provider_dir* (without creating it).
+
+        Earlier releases left it to Windows to drop a final dot. Such a folder
+        stays in use unless the id without the dot is a server of its own.
+        """
+        folder = provider_dir / _folder_name(instance_id)
+        shortened = instance_id.rstrip(_DROPPED_ON_WINDOWS)
+        if folder.name == instance_id or shortened == instance_id or folder.exists():
+            return folder
+        known = self._load_index().get("instances", {})
+        if instance_id in known and shortened not in known and (provider_dir / shortened).is_dir():
+            return provider_dir / shortened
+        return folder
 
     def _module_path(
         self, instance_id: str, module: str, provider: str = "custom"
@@ -518,7 +554,7 @@ class MemoryStore:
             if self._root.exists():
                 for candidate in self._root.iterdir():
                     if candidate.is_dir() and candidate.name != "index.json":
-                        dirs_to_search.append(candidate / instance_id)
+                        dirs_to_search.append(self._folder_in(candidate, instance_id))
 
         for instance_dir in dirs_to_search:
             if not instance_dir.exists():
@@ -1316,10 +1352,10 @@ class MemoryStore:
             return []
         found: List[str] = []
         for child in children:
-            candidate = child / instance_id
             try:
                 if _UNSAFE_ID_RE.search(child.name):
                     continue
+                candidate = self._folder_in(child, instance_id)
                 if not _is_plain(child, True) or not _is_plain(candidate, True):
                     continue
                 candidate.resolve().relative_to(root)
