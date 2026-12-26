@@ -29,5 +29,9 @@ def test_a_device_report_says_whether_it_was_stored(journey, fake_cloud, cli, ac
     again = cli(home, *report)
     assert again.returncode == 0 and "the report was stored" in again.stderr, again.describe()
 
+    status = cli(home, "vault", "status")
+    assert "Next step: This computer is no longer one of your vault devices" in status.stdout, status.describe()
+    assert "Run: servonaut vault recover" in status.stdout, status.describe()
+
     other = cli(home, "vault", "devices", "revoke", _OTHER, "--reason", "lost", "--yes")
     assert other.returncode == 1 and "This device is still trusted" in other.stderr, other.describe()

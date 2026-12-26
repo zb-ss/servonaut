@@ -1260,6 +1260,12 @@ async def _cancel_pending_device(service: Any) -> None:
             await asyncio.shield(result)
 
 
+def _names_local_identity(status: Mapping[str, Any]) -> bool:
+    """Whether *status* was read while the vault was unlocked on this computer."""
+    fingerprint = status.get("local_identity") or status.get("fingerprint")
+    return isinstance(fingerprint, str) and bool(fingerprint)
+
+
 # The identity states in which this computer has no usable identity of an existing account.
 _NEEDS_THIS_DEVICE = ("remote_identity", "custody_missing", "device_removed")
 
@@ -2111,8 +2117,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         remote_identity = remote.get("identity")
         if remote_identity is not None and not isinstance(remote_identity, Mapping):
             return "unverified"
-        local_identity = status.get("local_identity") or status.get("fingerprint")
-        if isinstance(local_identity, str) and local_identity:
+        if _names_local_identity(status):
             return "ready"
         unlock = getattr(service, "unlock_existing_identity", None)
         if callable(unlock):
@@ -2274,6 +2279,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             status = await _invoke(service, "status")
+            readiness = await self._identity_readiness(service, status)
+            if readiness == "ready" and not _names_local_identity(status):
+                # The vault was unlocked after this status was read, so it still describes a locked one.
+                status = await _invoke(service, "status")
         except ClientUpdateRequiredError as exc:
             self._show_update_required(exc)
             return
@@ -2281,7 +2290,6 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._set_identity_state("unverified")
             self._status(tr("Could not check vault identity state ({reason}).", reason=vault_failure_reason(exc)))
             return
-        readiness = await self._identity_readiness(service, status)
         if readiness not in {"unverified", "ready"}:
             self._resume_after_update_refusal()
         if readiness == "first_user":

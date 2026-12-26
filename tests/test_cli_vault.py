@@ -2604,3 +2604,16 @@ def test_a_refused_device_report_exits_with_an_error(capsys, as_json) -> None:
     assert "still trusted" in captured.err
     if as_json:
         assert json.loads(captured.out)["device_still_trusted"] is True
+
+
+@pytest.mark.parametrize("argv", [
+    ["approve", "device-1"], ["revoke", "device-1", "--reason", "lost", "--yes"],
+], ids=["approve", "revoke"])
+def test_an_unknown_device_id_names_the_command_that_lists_devices(capsys, argv) -> None:
+    missing = AsyncMock(side_effect=APIError(code="not_found", message="no", status=404))
+    service = SimpleNamespace(approve_device=missing, revoke_device=missing)
+
+    assert _run_with(service, ["vault", "devices", *argv]) == 1
+
+    error = capsys.readouterr().err
+    assert "no device with this ID" in error and "servonaut vault devices list" in error

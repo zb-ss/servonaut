@@ -189,6 +189,8 @@ pythonpath = ["src"]
 # without flaking legitimate slow tests under coverage or parallel load.
 timeout = 60
 timeout_method = "thread"
+# Keep a test's temporary folder only when it failed, so runs do not pile up.
+tmp_path_retention_policy = "failed"
 # Markers for the end-to-end suite in e2e/ (run it with `pytest e2e`; the
 # default `testpaths` above keeps a plain `pytest` run to the unit tests).
 markers = [

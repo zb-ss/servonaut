@@ -1364,8 +1364,14 @@ class VaultCommandService:
             status = await self.status()
         step = onboarding.identity_step(status)
         if step is None:
+            try:
+                vaults = await self.list_vaults()
+            except APIError as exc:
+                if exc.code != "device_not_active":
+                    raise
+                return onboarding.REMOVED_DEVICE.to_dict()
             step = onboarding.vault_step(
-                await self.add_holder_names(await self.list_vaults()), status=status,
+                await self.add_holder_names(vaults), status=status,
                 can_create_personal=self.can_create_personal_vault(),
             )
         return step.to_dict()

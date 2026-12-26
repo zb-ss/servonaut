@@ -2233,6 +2233,24 @@ async def test_next_step_reads_vaults_only_once_the_identity_is_confirmed() -> N
 
 
 @pytest.mark.asyncio
+async def test_next_step_on_a_removed_computer_is_to_recover_it() -> None:
+    auth = SimpleNamespace(user_id=1, has_feature=lambda feature: True)
+    service = VaultCommandService(_Api({}), auth, _config())
+    status = {"remote": {"identity": {"trust_status": "confirmed"}}, "local_identity": "fp"}
+    removed = APIError(code="device_not_active", message="no", status=403)
+    service.list_vaults = AsyncMock(side_effect=removed)  # type: ignore[method-assign]
+
+    step = await service.next_step(status)
+
+    assert (step["code"], step["command"]) == ("device_removed", "servonaut vault recover")
+    assert "add it again" in step["message"]
+
+    service.list_vaults = AsyncMock(side_effect=APIError(code="server_error", message="no", status=500))  # type: ignore[method-assign]
+    with pytest.raises(APIError):
+        await service.next_step(status)
+
+
+@pytest.mark.asyncio
 async def test_creatable_vaults_offer_personal_and_teams_the_user_runs_without_a_vault() -> None:
     auth = SimpleNamespace(user_id=1, has_feature=lambda feature: feature == "personal_vault")
     teams = MagicMock()
