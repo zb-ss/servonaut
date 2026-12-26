@@ -414,12 +414,15 @@ async def reload_provider_fleet(app: Any, provider: str) -> Tuple[List[dict], Op
     return rows, error if isinstance(error, str) and error else None
 
 
-def refresh_provider_fleet(app: Any, provider: str) -> None:
+def refresh_provider_fleet(
+    app: Any, provider: str, done: Optional[Callable[[], None]] = None,
+) -> None:
     """Show the saved accounts in the fleet now, then refresh them.
 
     The cached rows are re-tagged at once, so a renamed or removed account
     never lingers in the server list; the refresh then lists a new account's
-    servers and picks up a changed profile, token or region list.
+    servers and picks up a changed profile, token or region list. *done* is
+    called when that refresh has ended, however it ended.
     """
     inventory = _inventory(app, provider)
     try:
@@ -428,9 +431,11 @@ def refresh_provider_fleet(app: Any, provider: str) -> None:
     except Exception as exc:  # the refresh below still runs
         logger.warning("Re-listing cached %s servers failed: %s", provider, exc)
     if inventory is None or not callable(getattr(app, "run_worker", None)):
+        if done is not None:
+            done()
         return
     app.run_worker(
-        _refresh_in_background(app, provider),
+        _refresh_in_background(app, provider, done),
         name=f"{provider}_accounts_refresh",
         group=f"{provider}_accounts_refresh",
         exclusive=True,
@@ -438,7 +443,17 @@ def refresh_provider_fleet(app: Any, provider: str) -> None:
     )
 
 
-async def _refresh_in_background(app: Any, provider: str) -> None:
+async def _refresh_in_background(
+    app: Any, provider: str, done: Optional[Callable[[], None]] = None,
+) -> None:
+    try:
+        await _refresh_and_report(app, provider)
+    finally:
+        if done is not None:
+            done()
+
+
+async def _refresh_and_report(app: Any, provider: str) -> None:
     title = title_for(provider)
     config = app.config_manager.get()
     try:

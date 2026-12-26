@@ -128,6 +128,8 @@ screens/server_picker.py
 screens/settings/accounts.py
 screens/settings/aws_accounts.py
 screens/settings/base.py
+screens/settings/connector_accounts.py
+screens/settings/connector_form.py
 screens/settings/forms.py
 screens/settings/gcp_accounts.py
 screens/settings/hetzner_robot.py
@@ -139,6 +141,7 @@ screens/settings/panels/backups.py
 screens/settings/panels/bw_ssh.py
 screens/settings/panels/cloudtrail.py
 screens/settings/panels/cloudwatch.py
+screens/settings/panels/connector.py
 screens/settings/panels/connections.py
 screens/settings/panels/custom_servers.py
 screens/settings/panels/gcp.py

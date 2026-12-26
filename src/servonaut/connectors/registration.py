@@ -94,6 +94,34 @@ def usable() -> List[Tuple[Record, "Manifest"]]:
         ]
 
 
+@dataclass(frozen=True)
+class Installed:
+    """An added connector, usable or not, for a screen that shows it."""
+
+    record: Record
+    manifest: Optional["Manifest"]  # None: the app can't use it
+    problems: Tuple[RegistrationProblem, ...]
+
+
+def installed(config: "AppConfig") -> List[Installed]:
+    """Every added connector with what is wrong with it.
+
+    Empty while connectors are switched off as a whole.
+    """
+    sync(config)
+    if config.connectors.enabled is not True:
+        return []
+    with _lock:
+        return [
+            Installed(
+                record,
+                _ours[record.family][1] if record.family in _ours else None,
+                tuple(item for item in _problems if item.family == record.family),
+            )
+            for record in _records
+        ]
+
+
 def reconcile(config: "AppConfig") -> None:
     """Stop the processes that no longer match their account."""
     # Only a host that was loaded can have processes.
