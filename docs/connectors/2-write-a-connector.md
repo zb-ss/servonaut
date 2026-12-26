@@ -337,7 +337,8 @@ gives `None`.
 
 | `kind` | The user enters | `connector.setting` gives |
 |---|---|---|
-| `text`, `url`, `choice` | one line; for `choice`, one of `choices` | text |
+| `text`, `choice` | one line; for `choice`, one of `choices` | text |
+| `url` | an address; Servonaut refuses one that does not start with `https://` or `http://` | text |
 | `secret` | a secret | text; hidden from answers and logs |
 | `list` | several texts | a list of texts |
 | `bool` | on or off | `True` or `False` |
