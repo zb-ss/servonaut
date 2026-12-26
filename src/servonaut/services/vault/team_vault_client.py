@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 from . import crypto
 from .errors import NO_LOCAL_IDENTITY, VaultUserError
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
+from .start_over import DiscardPreview, RemovalCounts, parse_preview, parse_removed
 
 
 logger = logging.getLogger(__name__)
@@ -223,6 +224,22 @@ class TeamVaultClient:
         if str(vault.get("vault_id")) != vault_id:
             raise VaultStateError("vault response names another vault")
         return vault
+
+    async def discard_preview(self, vault_id: str) -> DiscardPreview:
+        """What removing the personal vault would take; nothing changes."""
+        _uuid(vault_id, "vault_id")
+        return parse_preview(await self._signed("GET", f"/api/v1/vaults/{vault_id}/discard"), vault_id)
+
+    async def discard(
+        self, vault_id: str, *, version: int, recovery_key_lost: bool, signature: bytes,
+    ) -> RemovalCounts:
+        """Remove the personal vault; *signature* covers :func:`crypto.discard_message`."""
+        _uuid(vault_id, "vault_id")
+        answer = await self._signed("POST", f"/api/v1/vaults/{vault_id}/discard", {
+            "version": version, "recovery_key_lost": recovery_key_lost,
+            "signature": base64.b64encode(signature).decode("ascii"),
+        })
+        return parse_removed(answer, vault_id)
 
     async def get_vault(
         self, vault_id: str, *, confirm_changed_identities: bool = False

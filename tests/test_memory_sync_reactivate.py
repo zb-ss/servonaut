@@ -1471,7 +1471,9 @@ class TestVaultUnlockListener:
     def _app(self, *, unlocked: bool) -> tuple[SimpleNamespace, MagicMock]:
         vault = MagicMock()
         vault.is_unlocked = unlocked
-        app = SimpleNamespace(run_worker=MagicMock(), _reactivate_memory_sync=MagicMock())
+        app = SimpleNamespace(
+            run_worker=MagicMock(), _reactivate_memory_sync=MagicMock(), _forget_memory_vault_key=MagicMock(),
+        )
         app._start_memory_unlock_after_vault_unlock = types.MethodType(
             ServonautApp._start_memory_unlock_after_vault_unlock, app
         )
@@ -1480,6 +1482,7 @@ class TestVaultUnlockListener:
     def test_listener_starts_the_unlock_in_its_own_exclusive_group(self) -> None:
         app, vault = self._app(unlocked=False)
         ServonautApp._watch_vault_unlock_for_memory(app, vault)  # type: ignore[arg-type]
+        vault.add_vault_removed_listener.assert_called_once_with(app._forget_memory_vault_key)
         listener = vault.add_unlock_listener.call_args.args[0]
         app.run_worker.assert_not_called()
         listener()

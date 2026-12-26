@@ -11,6 +11,7 @@ import json
 import os
 import stat
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,30 @@ class VaultLocalState:
             except OSError:
                 pass
             raise
+
+    def start_over_note(self) -> dict[str, Any] | None:
+        """The vault removal that was sent and not yet settled here, if any."""
+        note = self.load().get("start_over_pending")
+        return dict(note) if isinstance(note, dict) else None
+
+    def set_start_over_note(self, note: dict[str, Any]) -> None:
+        self._change(lambda state: state.update(start_over_pending=dict(note)))
+
+    def clear_start_over_note(self, vault_id: str) -> None:
+        self._change(lambda state: _drop_note(state, vault_id))
+
+    def forget_vault(self, vault_id: str) -> None:
+        """Drop what is stored about one removed vault, the pending note included."""
+        def forget(state: dict[str, Any]) -> None:
+            state.get("vault_heads", {}).pop(vault_id, None)
+            _drop_note(state, vault_id)
+
+        self._change(forget)
+
+    def _change(self, change: Callable[[dict[str, Any]], None]) -> None:
+        state = self.load()
+        change(state)
+        self.save(state)
 
     def pin_identity(self, user_id: int, fingerprint: str) -> None:
         """Pin a user's identity fingerprint on first verified observation."""
@@ -130,6 +155,12 @@ class VaultLocalState:
         known.extend(key for key in keys if key not in known)
         state["break_glass_reported"] = known[-keep:]
         self.save(state)
+
+
+def _drop_note(state: dict[str, Any], vault_id: str) -> None:
+    note = state.get("start_over_pending")
+    if isinstance(note, dict) and note.get("vault_id") == vault_id:
+        del state["start_over_pending"]
 
 
 def _ensure_safe_directory(path: Path) -> None:

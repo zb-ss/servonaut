@@ -315,6 +315,16 @@ def escrow_message(vault_id: str, escrow_id: str, enc_public_key: bytes, label: 
     return msg("svn-tv-escrow-v1", _text(vault_id), _text(escrow_id), _require_length(enc_public_key, 32, "escrow encryption public key"), _text(label), _text(owner_identity_id))
 
 
+def discard_message(
+    vault_id: str, version: int, record_hash: bytes, identity_id: str, recovery_key_lost: bool,
+) -> bytes:
+    """What the identity key signs to remove a personal vault nothing can open."""
+    return msg(
+        "svn-tv-discard-v1", _text(vault_id), u64(version),
+        _require_length(record_hash, 32, "vault record hash"), _text(identity_id), u64(int(recovery_key_lost)),
+    )
+
+
 def recipient_approval_message(vault_id: str, recipient_user_id: int, recipient_identity_id: str, recipient_fingerprint: bytes, approver_identity_id: str) -> bytes:
     return msg("svn-vi-approve-v1", _text(vault_id), u64(recipient_user_id), _text(recipient_identity_id), _require_length(recipient_fingerprint, 32, "recipient fingerprint"), _text(approver_identity_id))
 

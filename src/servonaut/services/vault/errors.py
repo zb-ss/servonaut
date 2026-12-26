@@ -33,6 +33,18 @@ class VaultRecoveryNotConfirmed(VaultUserError):
     """Initial setup did not receive valid recovery-key confirmation."""
 
 
+class StartOverRefused(VaultUserError):
+    """Starting over did not happen. ``code`` says why; the message is safe to show.
+
+    Every message but the one for ``outcome_unknown`` states that nothing was removed.
+    """
+
+    def __init__(self, code: str, reason: str = "") -> None:
+        text = _START_OVER_REFUSALS.get(code) or _START_OVER_REFUSALS["refused"]
+        super().__init__(text.format(reason=reason))
+        self.code = code
+
+
 class HostKeysNeeded(VaultUserError):
     """A first vault binding has no host keys to pin.
 
@@ -260,6 +272,52 @@ _ACTIONABLE_CODES = {
         "this needs your vault on this device; unlock or add this device to your vault, then try again"
     ),
 }
+
+_NOTHING_REMOVED = "nothing was removed: "
+_START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
+    "vault_still_openable": (
+        "your current vault identity can still open this vault; refresh and open it, and if it still does "
+        f"not open, contact support at {_CONTACT_URL}"
+    ),
+    "recovery_key_exists": (
+        "a vault recovery key can still open this vault. Servonaut cannot yet open a personal vault with it "
+        "after an identity reset. Keep the vault if you want to wait until it can. To delete it for good, "
+        "review it again and confirm that you give up the recovery key"
+    ),
+    "version_conflict": "the vault changed while you were reading; review it again",
+    "invalid_signature": (
+        "the Servonaut service did not accept the signature; review the vault again, and if this stays so, "
+        f"contact support at {_CONTACT_URL}"
+    ),
+    "no_identity": _ACTIONABLE_CODES["no_identity"],
+    "identity_unconfirmed": _ACTIONABLE_CODES["identity_unconfirmed"],
+    "identity_compromised": _ACTIONABLE_CODES["identity_compromised"],
+    "identity_not_ready": _ACTIONABLE_CODES["no_identity"],
+    "reset_pending": "a reset of your vault identity is waiting; finish or cancel the reset first",
+    "mfa_required": "this needs a recent second factor; run `servonaut login` again, then repeat",
+    "vault_read_only": "the Servonaut service is not accepting vault changes right now; try again later",
+    "feature_disabled": "this is switched off on the Servonaut service right now; try again later",
+    "rate_limited": "too many requests; wait a minute and try again",
+    "not_personal": "only your own personal vault can be removed",
+    "state_unknown": (
+        "the Servonaut service does not say whether anything else can still open this vault; "
+        "try again later, or update Servonaut"
+    ),
+    "capability_missing": "this Servonaut service cannot remove a vault yet; try again later",
+    "vault_unverified": (
+        f"the vault's data does not fit together; if this stays so, contact support at {_CONTACT_URL}"
+    ),
+    "name_mismatch": "what you typed does not match",
+    "unreadable_answer": "the service's answer about this vault could not be read; try again, or update Servonaut",
+    "could_not_check": "the vault could not be checked ({reason}); try again",
+    "not_removed": "the Servonaut service did not remove the vault; review it and try again",
+    "refused": "the Servonaut service refused ({reason})",
+}.items()}
+_START_OVER_REFUSALS["vault_gone"] = "this vault no longer exists; nothing was changed on this computer"
+_START_OVER_REFUSALS["outcome_unknown"] = (
+    "we could not tell whether your vault was removed: the Servonaut service did not answer. "
+    "Nothing else was changed on this computer. Start over again; it checks first"
+)
 
 # An SSH key rotation first rotates a vault key that is due; these say why it
 # stopped there, before any server was touched.

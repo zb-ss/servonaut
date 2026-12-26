@@ -76,7 +76,14 @@ from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
 from .app_keys import PersonalVaultUnopenable
-from .start_over import is_closed_personal, needs_holder_names
+from .removal import StartOverFlow
+from .start_over import (
+    StartOverConfirmation,
+    StartOverResult,
+    StartOverReview,
+    is_closed_personal,
+    needs_holder_names,
+)
 from .personal_targets import CUSTOM_PROVIDER, instance_target, personal_target
 from .known_hosts import TeamKnownHosts
 from servonaut.services.shared_servers import own_twin, team_id_text
@@ -524,6 +531,7 @@ class VaultCommandService:
         self._binding_generation = 0
         self._pending_identity_reset: PendingIdentityReset | None = None
         self._unlock_listeners: list[Callable[[], Any]] = []
+        self._removal_listeners: list[Callable[[int], Any]] = []
         # The identity object last announced to the listeners: a new object means a new unlock.
         self._announced_identity: Any = None
         self._device_pending_events: list[dict[str, Any]] = []
@@ -687,6 +695,40 @@ class VaultCommandService:
                 listener()
             except Exception:  # noqa: BLE001 — a failing listener must not block vault use
                 logger.debug("A vault unlock listener failed", exc_info=True)
+
+    def add_vault_removed_listener(self, listener: Callable[[int], Any]) -> None:
+        """Call *listener* with the account id after this facade removed its personal vault."""
+        self._removal_listeners.append(listener)
+
+    def forget_removed_vault(self, vault_id: str, user_id: int) -> None:
+        """Drop what this process and computer remember of a personal vault that is gone."""
+        self.state.forget_vault(vault_id)
+        for key in [key for key in self._key_names if key[0] == vault_id]:
+            del self._key_names[key]
+        for name, reference in list(self._secret_references.items()):
+            if reference.get("vault_id") == vault_id:
+                del self._secret_references[name]
+        self.binding_reads.forget_all()
+        self._binding_generation += 1
+        for listener in list(self._removal_listeners):
+            try:
+                listener(user_id)
+            except Exception:  # noqa: BLE001 — the vault is gone whatever a listener does
+                logger.warning("A listener for a removed vault failed", exc_info=True)
+
+    async def start_over_review(
+        self, vault_id: str, *, servers: Sequence[Mapping[str, Any]] = (),
+    ) -> StartOverReview:
+        """What removing the unopenable personal vault *vault_id* would take; changes nothing."""
+        return await StartOverFlow(self).review(vault_id, servers)
+
+    async def start_over(self, confirmation: StartOverConfirmation) -> StartOverResult:
+        """Remove the personal vault the person reviewed and confirmed."""
+        return await StartOverFlow(self).start(confirmation)
+
+    async def finish_pending_start_over(self) -> StartOverResult | None:
+        """Finish on this computer a removal whose answer never arrived; None when there is nothing to do."""
+        return await StartOverFlow(self).finish_pending()
 
     def device_signer(self) -> Any:
         """This device's request signer, for features that sign their own service calls."""

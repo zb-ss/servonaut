@@ -2143,6 +2143,11 @@ class ServonautApp(NoticeStartApp):
         vault = self.vault_command_service
         return vault is not None and await vault.has_remote_identity()
 
+    def _forget_memory_vault_key(self, user_id: int) -> None:
+        custody = self.memory_key_custody
+        if custody is not None:
+            custody.forget_vault_key(user_id)
+
     def _forget_memory_passphrase_leftovers(self) -> None:
         custody = self.memory_key_custody
         if custody is not None:
@@ -2155,6 +2160,7 @@ class ServonautApp(NoticeStartApp):
         is already unlocked starts the unlock right away.
         """
         vault.add_unlock_listener(self._start_memory_unlock_after_vault_unlock)
+        vault.add_vault_removed_listener(self._forget_memory_vault_key)
         if vault.is_unlocked:
             self._start_memory_unlock_after_vault_unlock()
 
