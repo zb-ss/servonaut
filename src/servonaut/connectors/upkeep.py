@@ -6,11 +6,13 @@ nothing else: nothing of the marketplace is loaded and nothing is requested.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import os
 import threading
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, AsyncIterator, Callable, Optional
 
 from servonaut.connectors import registration
 from servonaut.connectors.limits import market_limits_from
@@ -100,3 +102,46 @@ def start(config: "AppConfig") -> Optional[threading.Thread]:
     )
     thread.start()
     return thread
+
+
+async def _again_and_again(load_config: Callable[[], "AppConfig"]) -> None:
+    from servonaut.config.schema import ConnectorsConfig
+
+    said: set = set()
+    while True:
+        wait: float = ConnectorsConfig.market_retry_seconds
+        try:
+            config = load_config()
+            start(config)
+            wait = interval_seconds(config)
+        except Exception as exc:  # noqa: BLE001 — a later round may work again
+            if type(exc) not in said:
+                said.add(type(exc))
+                logger.warning(
+                    "The connectors could not be looked after, and are tried again: %s",
+                    type(exc).__name__,
+                )
+        await asyncio.sleep(wait)
+
+
+@contextlib.asynccontextmanager
+async def kept_up(
+    load_config: Optional[Callable[[], "AppConfig"]],
+) -> AsyncIterator[None]:
+    """For a program without the app's screens: the connectors while it runs.
+
+    Looks after them at once and then again and again, so that a block reaches
+    a program that runs for months, and stops them when it ends.
+
+    Args:
+        load_config: Reads the settings; None where there are none to read.
+    """
+    looking = (
+        asyncio.create_task(_again_and_again(load_config)) if load_config else None
+    )
+    try:
+        yield
+    finally:
+        if looking is not None:
+            looking.cancel()
+        registration.shutdown()

@@ -699,18 +699,6 @@ def create_mcp_server():
     return server
 
 
-async def _look_after_connectors(server) -> None:
-    """Refresh the connector list while the server runs, so that a block applies."""
-    from servonaut.connectors import upkeep
-
-    # A stand-in server, as tests use, comes without settings of its own.
-    config_manager = getattr(server, "config_manager", None)
-    while config_manager is not None:
-        config = config_manager.get()
-        upkeep.start(config)
-        await asyncio.sleep(upkeep.interval_seconds(config))
-
-
 async def run_server() -> None:
     """Run the MCP server with stdio transport."""
     from servonaut.runtime import detect_runtime, is_linux_packaged_desktop
@@ -750,22 +738,23 @@ async def run_server() -> None:
 
     from servonaut.services.team_policy_refresh import kept_fresh
 
-    looking_after = asyncio.create_task(_look_after_connectors(server))
+    from servonaut.connectors import upkeep
+
+    # A stand-in server, as tests use, comes without settings of its own.
+    config_manager = getattr(server, "config_manager", None)
     try:
         # The entry point already configures UTF-8. Share those text streams:
         # the SDK's temporary wrappers otherwise close their shared buffers,
         # leaving the executable host unable to flush them after main returns.
-        async with kept_fresh(server.servonaut_tools.team_policy), stdio_server(
+        async with kept_fresh(server.servonaut_tools.team_policy), upkeep.kept_up(
+            config_manager.get if config_manager else None,
+        ), stdio_server(
             stdin=input_stream, stdout=wrap_file(sys.stdout),
         ) as (
             read_stream, write_stream,
         ):
             await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
-        looking_after.cancel()
-        from servonaut.connectors import registration
-
-        registration.shutdown()
         reconnect = getattr(server, "reconnect_hint", None)
         if reconnect is not None:
             await reconnect.close()

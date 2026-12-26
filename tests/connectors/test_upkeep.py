@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import subprocess
@@ -160,24 +161,40 @@ def test_the_app_sweeps_in_a_worker(monkeypatch):
     assert timers == [900]
 
 
-def test_the_agent_server_looks_again_and_again(monkeypatch):
-    from servonaut.mcp import server
-
-    looks = []
+@pytest.mark.parametrize("failure", [None, RuntimeError("the program failed")])
+def test_a_long_running_program_looks_again_and_stops_what_runs(monkeypatch, failure):
+    looks, stopped = [], []
     monkeypatch.setattr(upkeep, "start", looks.append)
     monkeypatch.setattr(upkeep, "interval_seconds", lambda _config: 0)
+    monkeypatch.setattr(registration, "shutdown", lambda: stopped.append(len(looks)))
 
     async def run() -> None:
-        task = asyncio.create_task(server._look_after_connectors(
-            SimpleNamespace(config_manager=SimpleNamespace(get=_config)),
-        ))
-        for _ in range(100):
-            await asyncio.sleep(0)
-        task.cancel()
+        async with upkeep.kept_up(_config):
+            for _ in range(100):
+                await asyncio.sleep(0)
+            if failure:
+                raise failure
 
-    asyncio.run(run())
+    with pytest.raises(RuntimeError) if failure else contextlib.nullcontext():
+        asyncio.run(run())
 
-    assert len(looks) > 2
+    assert len(looks) > 2 and stopped == [len(looks)]
+
+
+def test_the_relay_listener_looks_after_the_connectors(monkeypatch):
+    from servonaut import main
+
+    looks, stopped = [], []
+    monkeypatch.setattr(upkeep, "start", looks.append)
+    monkeypatch.setattr(registration, "shutdown", lambda: stopped.append(True))
+
+    class Listener:
+        async def run(self) -> None:
+            await asyncio.sleep(0.05)
+
+    asyncio.run(main._run_relay(Listener(), None, None, _config))
+
+    assert len(looks) == 1 and stopped == [True]
 
 
 @pytest.mark.parametrize("handler, looks", [(object(), 1), (None, 0)])
@@ -245,3 +262,33 @@ async def test_files_are_checked_after_too_many_failed_starts(hosts, tmp_path, d
 
     assert (error.code is ErrorCode.INVALID_SETTINGS) is damaged
     assert ("have changed" in str(error)) is damaged
+
+
+def test_a_round_that_fails_is_not_the_last_one(monkeypatch, caplog):
+    rounds = []
+
+    def load():
+        rounds.append(True)
+        if len(rounds) < 3:
+            raise OSError("made-up detail")
+        return _config()
+
+    looks, slept = [], []
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(upkeep, "start", looks.append)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    async def run() -> None:
+        async with upkeep.kept_up(load):
+            for _ in range(20):
+                await real_sleep(0)
+
+    asyncio.run(run())
+
+    assert looks and slept[:2] == [900, 900]
+    assert caplog.text.count("are tried again: OSError") == 1
