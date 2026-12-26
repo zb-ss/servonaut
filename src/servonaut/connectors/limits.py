@@ -117,6 +117,68 @@ def _usable(value: object, default: Number, lowest: Number, highest: Number) -> 
     return type(default)(min(max(value, lowest), highest))
 
 
+_GIB = 1024 * _MIB
+_MARKET_BOUNDS: Dict[str, Tuple[Number, Number]] = {
+    # A block has to arrive: not more than a week between two looks.
+    "market_refresh_seconds": (300, 7 * _DAY),
+    "market_retry_seconds": (60, 7 * _DAY),  # and never above the refresh time
+    "market_fetch_timeout_seconds": (1, 300),
+    "market_fetch_deadline_seconds": (1, 600),
+    "package_download_seconds": (10, 3600),
+    "tool_download_seconds": (10, 3600),
+    "install_min_free_bytes": (_MIB, 100 * _GIB),
+    "install_command_seconds": (60, 7200),
+    "install_stall_seconds": (10, 3600),
+    "install_total_seconds": (60, 14_400),
+    "wheel_max_files": (10, 100_000),
+    "wheel_max_unpacked_bytes": (_MIB, _GIB),
+    "lock_max_pins": (1, 5000),
+    "tool_max_archive_bytes": (_MIB, _GIB),
+    "tool_max_binary_bytes": (_MIB, _GIB),
+}
+
+
+@dataclass(frozen=True)
+class MarketLimits:
+    """Every setting of the marketplace and of installing from it."""
+
+    market_enabled: bool
+    package_index_url: str  # whoever uses it checks it, and refuses a bad one
+    market_refresh_seconds: int
+    market_retry_seconds: int
+    market_fetch_timeout_seconds: float
+    market_fetch_deadline_seconds: float
+    package_download_seconds: float
+    tool_download_seconds: float
+    install_min_free_bytes: int
+    install_command_seconds: float
+    install_stall_seconds: float
+    install_total_seconds: float
+    wheel_max_files: int
+    wheel_max_unpacked_bytes: int
+    lock_max_pins: int
+    tool_max_archive_bytes: int
+    tool_max_binary_bytes: int
+
+
+def market_limits_from(config: "AppConfig") -> MarketLimits:
+    """The configured marketplace settings."""
+    block, defaults = config.connectors, ConnectorsConfig()
+    address = block.package_index_url
+    if not isinstance(address, str) or not address.strip():
+        address = defaults.package_index_url
+    values = {
+        name: _usable(getattr(block, name), getattr(defaults, name), *bounds)
+        for name, bounds in _MARKET_BOUNDS.items()
+    }
+    values["market_retry_seconds"] = min(
+        values["market_retry_seconds"], values["market_refresh_seconds"],
+    )
+    return MarketLimits(
+        market_enabled=block.market_enabled, package_index_url=address.strip(), **values,
+    )
+
+
 def limits_from(config: "AppConfig") -> HostLimits:
     """The configured limits."""
     block, defaults = config.connectors, ConnectorsConfig()

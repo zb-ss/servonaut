@@ -11,7 +11,7 @@ This module imports the standard library only, so that any layer can use it.
 from __future__ import annotations
 
 import re
-from typing import FrozenSet, Tuple
+from typing import FrozenSet, Iterable, Sequence, Tuple
 
 # Code points no text may hold: controls, direction marks, invisible
 # characters, every space but U+0020, surrogates, private use and
@@ -97,6 +97,14 @@ _HOST_RE = re.compile(_HOST)
 _HOST_MAX = 253
 _LINK_RE = re.compile(rf"https://(?P<host>{_HOST})(?P<path>(?:/[A-Za-z0-9._~-]+)*)")
 _LINK_MAX = 200
+#: A wheel's one top-level package, ``[runtime] module`` in a manifest.
+MODULE_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+#: Where an installed connector came from: a developer's folder, which nobody
+#: reviewed, or the signed list.
+ORIGIN_FOLDER = "folder"
+ORIGIN_INDEX = "index"
+_SETTING_KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
+_TOOL_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,30}")
 
 
 def is_text(value: object, max_length: int) -> bool:
@@ -171,6 +179,47 @@ def is_link(value: object) -> bool:
     if found is None or not is_host(found["host"]):
         return False
     return not {".", ".."} & set(found["path"].split("/"))
+
+
+def is_setting_key(value: object) -> bool:
+    """Whether *value* can be the key of a setting."""
+    return isinstance(value, str) and _SETTING_KEY_RE.fullmatch(value) is not None
+
+
+def is_tool_name(value: object) -> bool:
+    """Whether *value* can name a tool of a connector's own."""
+    return (
+        isinstance(value, str)
+        and _TOOL_NAME_RE.fullmatch(value) is not None
+        and not value.startswith(RESERVED_TOOL_PREFIX)
+    )
+
+
+def are_different_texts(values: Sequence[object]) -> bool:
+    """Whether *values* holds texts only, each of them once."""
+    return all(isinstance(item, str) for item in values) and len(set(values)) == len(values)
+
+
+def are_capabilities(value: object) -> bool:
+    """Whether *value* is a list of known capabilities with ``list`` among them."""
+    return (
+        isinstance(value, list)
+        and 1 <= len(value) <= 16
+        and are_different_texts(value)
+        and "list" in value
+        and CAPABILITIES.issuperset(value)
+    )
+
+
+def are_hosts(value: object, url_keys: Iterable[str]) -> bool:
+    """Whether *value* names hosts, or ``{key}`` for one of the *url_keys*."""
+    placeholders = {f"{{{key}}}" for key in url_keys}
+    return (
+        isinstance(value, list)
+        and 1 <= len(value) <= 32
+        and are_different_texts(value)
+        and all(item in placeholders or is_host(item) for item in value)
+    )
 
 
 def is_env_name_denied(name: str) -> bool:

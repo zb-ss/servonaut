@@ -146,12 +146,12 @@ from servonaut.cli.connector import add_connector_parser
 
 parser = argparse.ArgumentParser()
 add_connector_parser(parser.add_subparsers())
-late = ("packer", "kit.build", "suite.project", "suite.runner")
+late = ("packer", "kit.build", "suite.project", "suite.runner", "market", "install")
 print([name for name in late if f"servonaut.connectors.{name}" in sys.modules])
 """
 
 
-def test_a_start_loads_neither_the_packer_nor_the_checks():
+def test_a_start_loads_neither_the_packer_the_checks_nor_the_list():
     ran = subprocess.run(
         [sys.executable, "-c", _STARTUP], capture_output=True, text=True,
         timeout=60, check=True,

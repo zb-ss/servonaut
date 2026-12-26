@@ -140,7 +140,8 @@ project folder is never touched.
 
 ## What is not there yet
 
-- A marketplace, or any list of connectors inside Servonaut.
+- A marketplace. Servonaut has `connector search` and `connector install` for
+  it, and they say that it is not open yet.
 - A way to send a submission, and a review of it.
 - A way to prove a publisher name. See
   [Publish under your own name](7-publish-under-your-own-name.md).

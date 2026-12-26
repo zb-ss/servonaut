@@ -2278,8 +2278,28 @@ class ConnectorsConfig:
     setting_value_max_chars: int = 2048
     setting_list_max_items: int = 64
 
+    # The marketplace and installing from it.
+    market_enabled: bool = True  # off: nothing is fetched or installed
+    market_refresh_seconds: int = 21_600
+    market_retry_seconds: int = 900  # after a failed refresh
+    market_fetch_timeout_seconds: float = 30.0
+    market_fetch_deadline_seconds: float = 120.0
+    package_download_seconds: float = 600.0
+    tool_download_seconds: float = 900.0
+    package_index_url: str = "https://pypi.org/simple"
+    install_min_free_bytes: int = 524_288_000
+    install_command_seconds: float = 1800.0
+    install_stall_seconds: float = 300.0
+    install_total_seconds: float = 3600.0
+    wheel_max_files: int = 5000
+    wheel_max_unpacked_bytes: int = 67_108_864
+    lock_max_pins: int = 500
+    tool_max_archive_bytes: int = 67_108_864
+    tool_max_binary_bytes: int = 134_217_728
+
     def __post_init__(self) -> None:
         self.enabled = self.enabled is True
+        self.market_enabled = self.market_enabled is True
         self.pass_proxy_settings = self.pass_proxy_settings is True
         # A family written twice is one family with all those accounts.
         by_family: Dict[str, ConnectorProviderConfig] = {}

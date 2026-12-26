@@ -198,6 +198,43 @@ def _connector_summaries(section: Dict) -> Any:
         return f"<omitted: {len(section['providers'])} entries>"
 
 
+def _marketplace_summary() -> Optional[Dict[str, Any]]:
+    """The stored connector list and the installer: no connector, label or setting.
+
+    None when no list was ever stored.
+    """
+    try:
+        from servonaut.connectors.store import default_root
+
+        root = default_root()
+        if not (root / "index").is_dir():
+            return None
+        from servonaut.connectors.install.pins import load_pins
+        from servonaut.connectors.market import gate
+        from servonaut.connectors.market.index_store import IndexStore
+
+        attempts = IndexStore(root, gate.reader_settings()).attempts()
+        pins = load_pins()
+        return {
+            "list_stored": bool(attempts.accepted_at),
+            "list_age_days": _days_since(attempts.accepted_at),
+            "last_error": attempts.last_error,
+            "installer_version": pins.uv_version,
+            "python_version": pins.python_version,
+        }
+    except Exception as exc:  # noqa: BLE001 — a report must still be possible
+        logger.warning("Bug report: marketplace not summarised: %s", type(exc).__name__)
+        return None
+
+
+def _days_since(moment: str) -> Optional[int]:
+    try:
+        then = datetime.strptime(moment, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return (datetime.now(timezone.utc) - then.replace(tzinfo=timezone.utc)).days
+
+
 def _read_last_traceback(log_path: Path, tail_lines: int) -> Optional[str]:
     """Return the last traceback block in the last *tail_lines* of *log_path*.
 
@@ -377,6 +414,9 @@ class BugReportService:
             )
             if connectors:
                 redacted_config["connectors"]["providers"] = _connector_summaries(connectors)
+            market = _marketplace_summary()
+            if market is not None:
+                redacted_config.setdefault("connectors", {})["marketplace"] = market
 
         return BugReportPayload(
             servonaut_version=servonaut_version,

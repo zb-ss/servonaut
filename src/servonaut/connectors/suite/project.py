@@ -14,7 +14,8 @@ from servonaut.connectors.interpreter import is_own_interpreter, venv_python
 from servonaut.connectors.launch import system_variables
 from servonaut.connectors.limits import HostLimits
 from servonaut.connectors.manifest import Manifest
-from servonaut.connectors.store import ORIGIN_FOLDER, Record
+from servonaut.connectors.rules import ORIGIN_FOLDER
+from servonaut.connectors.store import Record
 
 PLACEHOLDER_SOURCE = "example.com"  # the source address of a new project
 _NOT_PACKAGES = frozenset({"build", "dist", "node_modules", "tests"})

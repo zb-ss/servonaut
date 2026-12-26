@@ -21,7 +21,6 @@ import tempfile
 import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timezone
@@ -62,7 +61,15 @@ from servonaut.updates.desktop_apply import (
 )
 from servonaut.utils.endpoints import EndpointOverrideError, endpoint_override
 from servonaut.utils.package_version import PackageVersion
-from servonaut.utils.tls import build_opener
+# The download rules; some of these names are also imported from this module.
+from servonaut.utils.transfer import (
+    TRANSFER_CHUNK_BYTES as _TRANSFER_CHUNK_BYTES,
+    HttpsOnlyRedirectHandler,
+    UpdateIntegrityError,
+    build_https_opener,
+    read_limited as _read_limited,
+    require_declared_length as _require_declared_length,
+)
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +83,6 @@ RELEASE_MANIFEST_URL_ENV: Final = "SERVONAUT_RELEASE_MANIFEST_URL"
 # A release manifest lists a handful of artifacts, so anything larger is not a
 # manifest. This is a protocol bound, not deployment configuration.
 _MAX_MANIFEST_BYTES: Final = 1024 * 1024
-_TRANSFER_CHUNK_BYTES: Final = 64 * 1024
 _MANIFEST_SOCKET_TIMEOUT_SECONDS: Final = 5
 _PYPI_SOCKET_TIMEOUT_SECONDS: Final = 5
 _DOWNLOAD_SOCKET_TIMEOUT_SECONDS: Final = 30
@@ -166,21 +172,6 @@ class UpdateInProgressError(RuntimeError):
     """Raised when a download starts while another one is still running."""
 
 
-class UpdateIntegrityError(ValueError):
-    """Raised when a transfer exceeds its size limit or does not match its signed description."""
-
-
-class HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Follow redirects only to HTTPS URLs so a transfer cannot be downgraded."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
-            raise urllib.error.HTTPError(
-                req.full_url, code, "Refusing a redirect to a non-HTTPS URL.", headers, fp
-            )
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
 def _transfer_failure_reason(exc: BaseException) -> str:
     """Name the cause of a failed transfer without quoting the URL."""
     reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
@@ -215,11 +206,6 @@ def _log_transfer_failure(what: str, exc: BaseException) -> None:
         _transfer_failure_level(exc), "%s failed (%s): %s",
         what, type(exc).__name__, _transfer_failure_reason(exc),
     )
-
-
-def build_https_opener() -> urllib.request.OpenerDirector:
-    """Return an opener whose redirects can never leave HTTPS."""
-    return build_opener(HttpsOnlyRedirectHandler)
 
 
 class UpdateService:
@@ -1188,35 +1174,3 @@ def latest_index_version(
         if parsed is not None and (include_prereleases or not parsed.is_prerelease)
     ]
     return max(offered).text if offered else None
-
-
-def _read_limited(
-    response: BinaryIO, *, max_bytes: int, deadline: float
-) -> Iterator[bytes]:
-    """Yield response chunks, stopping a transfer that is too large or too slow."""
-    received = 0
-    while True:
-        if time.monotonic() > deadline:
-            raise TimeoutError("The transfer did not finish before its deadline.")
-        chunk = response.read(_TRANSFER_CHUNK_BYTES)
-        if not chunk:
-            return
-        received += len(chunk)
-        if received > max_bytes:
-            raise UpdateIntegrityError(f"The transfer exceeded its {max_bytes}-byte limit.")
-        yield chunk
-
-
-def _require_declared_length(response: http.client.HTTPResponse, expected: int) -> None:
-    """Refuse a response whose Content-Length disagrees with the signed byte size."""
-    declared = response.headers.get("Content-Length")
-    if declared is None:
-        return
-    try:
-        length = int(declared)
-    except ValueError:
-        raise UpdateIntegrityError("The server sent an invalid Content-Length.") from None
-    if length != expected:
-        raise UpdateIntegrityError(
-            f"The server announced {length} bytes but the release declares {expected}."
-        )

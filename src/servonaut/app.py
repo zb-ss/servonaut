@@ -635,6 +635,32 @@ class ServonautApp(NoticeStartApp):
         # Start background fleet auto-scan loop (sleeps first, so safe to
         # call here even before the instance list is fully populated).
         self._start_fleet_auto_scan_loop()
+        self.call_after_refresh(self._start_connector_upkeep)
+
+    def _start_connector_upkeep(self) -> None:
+        """Clean up after and look after installed connectors, off the UI thread.
+
+        Runs after the first screen is there. Without an installed connector it
+        looks at two paths and starts nothing.
+        """
+        from servonaut.connectors import upkeep
+
+        if upkeep.has_leftovers():
+            self.run_worker(
+                functools.partial(upkeep.sweep, self.config_manager),
+                name="connector_sweep", group="connector_sweep", thread=True,
+                exit_on_error=False,
+            )
+        self._look_after_connectors()
+        self.set_interval(
+            upkeep.interval_seconds(self.config_manager.get()),
+            self._look_after_connectors,
+        )
+
+    def _look_after_connectors(self) -> None:
+        from servonaut.connectors import upkeep
+
+        upkeep.start(self.config_manager.get())
 
     def _warn_refused_endpoint_overrides(self) -> None:
         """Show an error for each refused ``SERVONAUT_API_URL`` / ``SERVONAUT_MCP_URL``.
