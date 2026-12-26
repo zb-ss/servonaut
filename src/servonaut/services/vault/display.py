@@ -38,6 +38,9 @@ def markup_literal(value: object) -> str:
     return str(value).replace("[", "\\[")
 
 
+# Why a grant run skipped a member whose state this version does not know.
+UNKNOWN_STATUS_REASON = "unsupported_member_status"
+
 _ROLE_LABELS = {"owner": "Owner", "admin": "Admin", "member": "Member", "viewer": "Viewer"}
 
 _MEMBER_STATUS_LABELS = {
@@ -230,7 +233,12 @@ def grant_summary(results: Any) -> str:
     """
     runs = [run for run in results if isinstance(run, Mapping)] if isinstance(results, list) else []
     granted = sum(len(run.get("accepted") or []) for run in runs)
-    skipped = sum(len(run.get("skipped") or []) for run in runs)
+    skipped_rows = [row for run in runs for row in (run.get("skipped") or [])]
+    unsupported = sum(
+        1 for row in skipped_rows
+        if isinstance(row, Mapping) and row.get("reason") == UNKNOWN_STATUS_REASON
+    )
+    skipped = len(skipped_rows) - unsupported
     pending = [
         entry for run in runs for entry in (run.get("pending_confirmation") or [])
         if isinstance(entry, Mapping)
@@ -243,7 +251,7 @@ def grant_summary(results: Any) -> str:
     standing += [terminal_safe(run["rotation_blocked"]) for run in runs if run.get("rotation_blocked")]
     identity_sentences = _identity_sentences(runs)
     failures = _failure_sentences(runs)
-    if not (granted or skipped or pending or identity_sentences):
+    if not (granted or skipped or unsupported or pending or identity_sentences):
         if failures and len(failures) == len(runs):
             return " ".join(failures)
         return " ".join(["No one is waiting for access.", *standing, *failures])
@@ -263,6 +271,11 @@ def grant_summary(results: Any) -> str:
         sentences.append(f"{_count(len(has_access), 'member has', 'members have')} a changed vault identity that needs approval.")
     if skipped:
         sentences.append(f"{_count(skipped, 'grant was', 'grants were')} not applied.")
+    if unsupported:
+        sentences.append(
+            f"{_count(unsupported, 'member was', 'members were')} skipped: this version of Servonaut "
+            "cannot handle their member state yet; update Servonaut."
+        )
     return " ".join([*sentences, *identity_sentences, *standing, *failures])
 
 

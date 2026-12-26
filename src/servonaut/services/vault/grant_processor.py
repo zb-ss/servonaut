@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from . import crypto
+from .display import UNKNOWN_STATUS_REASON
 from .roster_pins import IdentityPinChangedError
 from .team_vault_client import (
     TeamVaultClient,
@@ -20,6 +21,11 @@ from .team_vault_client import (
 
 
 Approval = Callable[[Mapping[str, Any], str, bool], bool | Awaitable[bool]]
+
+# The member states that may lead to access, and those known to give none. A
+# state in neither is new to this version: it gets nothing, and is reported.
+ACCESS_STATUSES = frozenset({"granted", "awaiting_grant", "awaiting_approval", "identity_changed"})
+NO_ACCESS_STATUSES = frozenset({"awaiting_identity", "not_eligible", "awaiting_confirmation", "identity_compromised"})
 
 logger = logging.getLogger(__name__)
 
@@ -61,8 +67,6 @@ class GrantProcessor:
     local safety-number check while strict verification is enabled.
     """
 
-    SKIPPED_STATUSES = frozenset({"awaiting_identity", "not_eligible", "awaiting_confirmation", "identity_compromised"})
-
     @classmethod
     def prompts_for(cls, entry: Any) -> bool:
         """Whether the grant flow may ask about this roster entry's identity."""
@@ -71,7 +75,7 @@ class GrantProcessor:
         recipient = entry.get("identity")
         return (
             isinstance(recipient, Mapping) and recipient.get("grantable") is True
-            and str(entry.get("status", "")) not in cls.SKIPPED_STATUSES
+            and str(entry.get("status", "")) in ACCESS_STATUSES
         )
 
     def __init__(self, vaults: TeamVaultClient, *, strict_verification: bool = False) -> None:
@@ -96,6 +100,7 @@ class GrantProcessor:
         version_key = base64.b64decode(version_record["public_key"], validate=True)
         grants: list[dict[str, Any]] = []
         pending: list[dict[str, Any]] = []
+        unsupported: list[dict[str, Any]] = []
         for entry in vault.get("roster", []):
             if not isinstance(entry, Mapping):
                 continue
@@ -112,7 +117,9 @@ class GrantProcessor:
                 ):
                     await self._confirm_changed_pin(entry, recipient, approval, pending)
                 continue
-            if status in self.SKIPPED_STATUSES:
+            if status not in ACCESS_STATUSES:
+                if status not in NO_ACCESS_STATUSES:
+                    unsupported.append({"user_id": entry.get("user_id"), "reason": UNKNOWN_STATUS_REASON})
                 continue
             if not isinstance(recipient, Mapping) or recipient.get("grantable") is not True:
                 continue
@@ -141,11 +148,12 @@ class GrantProcessor:
                 self._grant(vault, version, version_key, vault_key, recipient, fingerprint, identity)
             )
         if not grants:
-            return describe_run({"accepted": [], "skipped": [], "pending_confirmation": pending}, vault)
+            return describe_run({"accepted": [], "skipped": unsupported, "pending_confirmation": pending}, vault)
         result = await self._vaults._signed(
             "POST", f"/api/v1/vaults/{vault['vault_id']}/grants", {"version": version, "grants": grants}
         )
         result["pending_confirmation"] = pending
+        result["skipped"] = [*(result.get("skipped") or []), *unsupported]
         return describe_run(result, vault)
 
     @staticmethod

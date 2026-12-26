@@ -16,7 +16,7 @@ from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
 from . import crypto
 from .display import terminal_safe
-from .grant_processor import Approval
+from .grant_processor import ACCESS_STATUSES, Approval
 from .items import APP_KEY_TYPES
 from .roster_pins import decode_b64
 from .team_vault_client import (
@@ -409,6 +409,8 @@ class RotationService:
             if str(recipient.get("identity_id")) == own_id:
                 continue
             status = str(entry.get("status", ""))
+            if status not in ACCESS_STATUSES:
+                continue
             changed = status == "identity_changed" or pins.differs_from_current(recipient)
             # A roster recipient awaiting approval, or whose identity differs
             # from its pin, is never sealed to merely because local strict
