@@ -20,6 +20,7 @@ CODES = {401: "auth_failed", 403: "permission_denied", 404: "not_found",
          409: "conflict", 429: "rate_limited"}
 WRONG_CODES = {
     "401_internal": {401: "internal"}, "403_auth": {403: "auth_failed"},
+    "401_denied": {401: "permission_denied"}, "401_unavailable": {401: "provider_unavailable"},
     "down_internal": {503: "internal"},
 }
 waiting = {"until": 0.0}

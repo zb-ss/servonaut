@@ -76,6 +76,21 @@ def test_a_wrong_credential_only_when_asked(live):
     assert {item["method"] for item in sent} == {"GET"}
 
 
+@pytest.mark.parametrize("fault, code, said", [
+    # What a connector answers when its provider refuses a wrong key with 403.
+    ("401_denied", 0, "This provider refuses a wrong credential with 403"),
+    ("401_unavailable", 1, "Answer auth_failed"),
+])
+def test_a_real_provider_may_refuse_a_wrong_credential_as_a_missing_right(
+    live, fault, code, said,
+):
+    result, out, _ = live(
+        "--try-wrong-credential", "--only", "error.credentials", fault=fault,
+    )
+    assert result == code, out
+    assert said in out
+
+
 def test_without_a_secret_setting_there_is_no_wrong_credential_to_try(live):
     live.project.manifest('kind = "secret"', 'kind = "text"')
     code, out, err = live(

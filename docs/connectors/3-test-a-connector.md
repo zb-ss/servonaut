@@ -137,7 +137,7 @@ read. No check here starts, stops or reboots a server.
 | `--set KEY=VALUE` | A setting that is not a secret. A secret is asked for at the terminal; `--set token=$NAME` or `--set token=file:/path` reads it from a variable or a file |
 | `--account NAME` | Use a saved account of this connector instead |
 | `--expect-servers N` | How many servers the account has; `list.live-count` compares |
-| `--try-wrong-credential` | Also sign in once with a wrong secret. Off by default: some providers lock an account after failed sign-ins |
+| `--try-wrong-credential` | Also sign in once with a wrong secret. Off by default: some providers lock an account after failed sign-ins. A provider that answers 403 to it passes with a note |
 
 If an AI agent builds the connector, the person runs this command and types
 the secret. The agent never needs it.

@@ -17,6 +17,10 @@ from servonaut.providers.contract import ErrorCode, ProviderError
 HANG_SECONDS = 15.0
 _UNASKED = "It answered without asking the provider, so the fault did not reach it."
 _NOT_JSON = "The provider sent something that is not JSON, and the connector "
+_REAL_403 = (
+    "This provider refuses a wrong credential with 403, so the user is told a right "
+    "is missing."
+)
 _SHAPE = 'A failure must be a normal answer with isError and {"error": {"code", "message"}}. '
 
 
@@ -79,6 +83,9 @@ async def _says_403(bench: Bench) -> bool:
 
 async def credentials(bench: Bench) -> Outcome:
     reply = await _refused_credential(bench)
+    # A wrong 401 mapping is caught against the stand-in, so this is the provider's 403.
+    if bench.real and reply.code == ErrorCode.PERMISSION_DENIED.value:
+        return passed(_REAL_403)
     accepted = [ErrorCode.AUTH_FAILED.value]
     if await _says_403(bench):  # it may be no more than a missing right
         accepted.append(ErrorCode.PERMISSION_DENIED.value)
