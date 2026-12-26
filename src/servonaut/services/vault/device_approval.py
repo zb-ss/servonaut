@@ -167,9 +167,11 @@ class HandOver:
 
     stage: Stage = Stage.WAITING
     content: bytes | None = None
+    #: The recovery key was used: the activation is itself the signed request that goes on.
+    recovery: bool = False
 
     def may_read(self, *, now: float, limit: float) -> bool:
-        return self.stage in (Stage.WAITING, Stage.READ) and now < limit
+        return not self.recovery and self.stage in (Stage.WAITING, Stage.READ) and now < limit
 
     def read(self, content: bytes, *, now: float, limit: float) -> HandOver:
         """A read that returned the bundle; *content* stands for all of it."""
@@ -192,7 +194,7 @@ class HandOver:
     @property
     def must_confirm(self) -> bool:
         """Whether the confirming request is still owed, also after the limit."""
-        return self.stage is Stage.STORED
+        return self.stage is Stage.STORED and not self.recovery
 
     def stored(self) -> HandOver:
         _require(self.stage is Stage.READ, "out_of_order")
@@ -213,9 +215,20 @@ class HandOver:
         return replace(self, stage=Stage.OVER)
 
 
-def withdrawal_done(status: int, code: str | None) -> bool:
-    """Whether a ``cancelled`` answer ends it; a repeated one says ``device_not_active``."""
-    return 200 <= status < 300 or (status == 403 and code == "device_not_active")
+class Withdrawal(enum.Enum):
+    DONE = "done"
+    #: Too late to cancel: remove this computer's own device as ``retired``.
+    REMOVE_INSTEAD = "remove_instead"
+    TRY_LATER = "try_later"
+
+
+def withdrawal_outcome(status: int, code: str | None) -> Withdrawal:
+    """What an answer to ``cancelled`` means; a repeated one says ``device_not_active``."""
+    if 200 <= status < 300 or (status == 403 and code == "device_not_active"):
+        return Withdrawal.DONE
+    if (status, code) in ((409, "approval_in_progress"), (404, "not_found")):
+        return Withdrawal.REMOVE_INSTEAD
+    return Withdrawal.TRY_LATER
 
 
 # --- The new computer --------------------------------------------------------
@@ -332,6 +345,8 @@ class Joining:
     def receive(self, approval: Any, *, now: float, limit: float) -> Received:
         """Open what the approving computer sent and check all of it."""
         _require(not self.over, "registration_over", Action.REGISTER_AGAIN)
+        # After the recovery key an emptied answer is expected and says nothing about time.
+        _require(not self.handover.recovery, "out_of_order")
         _require(self._approver_nonce is not None, "out_of_order")
         _require(isinstance(approval, Mapping) and approval.get("state") == "approved", "out_of_order")
         _require(self.handover.stage in (Stage.WAITING, Stage.READ), "out_of_order")
@@ -405,6 +420,7 @@ class Joining:
         """The endorsement of this computer with a bundle opened by the recovery key."""
         _require(not self.over, "registration_over", Action.REGISTER_AGAIN)
         _require(own.user_id == self._user_id, "identity_invalid")
+        self.handover = replace(self.handover.recovery_wrap_fetched(), recovery=True)
         message = crypto_v2.endorsement_message(
             own.identity_id, own.user_id, self.keys.device_id, self._public.sig_public_key,
             self._public.enc_public_key, self._public.kem_public_key,

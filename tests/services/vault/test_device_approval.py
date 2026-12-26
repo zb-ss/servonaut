@@ -20,7 +20,8 @@ from servonaut.services.vault.device_approval import (
     Stage,
     pin_registration,
     require_format2,
-    withdrawal_done,
+    Withdrawal,
+    withdrawal_outcome,
 )
 from servonaut.services.vault.pins_blob import LocalAnchors
 
@@ -568,8 +569,23 @@ def test_what_was_read_in_time_can_still_be_stored() -> None:
 def test_a_wiped_bundle_is_not_interference() -> None:
     world = World()
     world.approved()
-    empty = {"state": "approved", "sealed_bundle": None, "pins_blob": None}
+    empty = {"state": "approved", "sealed_bundle": None, "pins_blob": None,
+             "endorsement_signature": b64(b"e" * 64)}
     refuses(lambda: world.receive(empty), "approval_over", Action.STOP)
+
+
+@pytest.mark.parametrize("now", [0, LIMIT])
+def test_after_the_recovery_key_no_time_has_passed_and_nothing_is_owed(now: float) -> None:
+    world = World()
+    approval = world.approved()
+    world.new.activation(OWN)
+    empty = {"state": "approved", "sealed_bundle": None, "pins_blob": None,
+             "endorsement_signature": b64(b"e" * 64)}
+    for answer in (empty, approval):
+        refuses(lambda: world.receive(answer, now=now), "out_of_order", Action.NONE)
+    assert not world.new.over and not world.new.handover.may_read(now=0, limit=LIMIT)
+    stored = world.new.handover.stored()
+    assert stored.may_send_other_requests and not stored.must_confirm
 
 
 def test_the_hand_over_states() -> None:
@@ -611,12 +627,16 @@ def test_the_recovery_wrap_counts_as_a_read() -> None:
     assert fetched.stored().must_confirm
 
 
-@pytest.mark.parametrize("status, code, done", [
-    (200, None, True), (204, None, True), (403, "device_not_active", True),
-    (403, "forbidden", False), (409, "device_not_active", False), (500, None, False),
+@pytest.mark.parametrize("status, code, outcome", [
+    (200, None, Withdrawal.DONE), (204, None, Withdrawal.DONE),
+    (403, "device_not_active", Withdrawal.DONE),
+    (409, "approval_in_progress", Withdrawal.REMOVE_INSTEAD),
+    (404, "not_found", Withdrawal.REMOVE_INSTEAD),
+    (403, "forbidden", Withdrawal.TRY_LATER), (409, "device_not_active", Withdrawal.TRY_LATER),
+    (404, None, Withdrawal.TRY_LATER), (500, None, Withdrawal.TRY_LATER),
 ])
-def test_when_a_withdrawal_is_done(status: int, code: str | None, done: bool) -> None:
-    assert withdrawal_done(status, code) is done
+def test_what_an_answer_to_a_withdrawal_means(status: int, code: str | None, outcome: Withdrawal) -> None:
+    assert withdrawal_outcome(status, code) is outcome
 
 
 def test_the_refusals_are_vault_refusals() -> None:
