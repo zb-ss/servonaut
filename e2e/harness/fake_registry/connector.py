@@ -101,12 +101,12 @@ async def delete_snapshot(id: str) -> str:
 
 
 def _code(version: str) -> str:
-    source = (fake_connector.FOLDER / f"{MODULE}.py").read_text(encoding="utf-8")
+    source = (fake_connector.FOLDER / "__init__.py").read_text(encoding="utf-8")
     source = source.replace(f'VERSION = "{OLD}"', f"VERSION = {version!r}")
     # The lock file's requirements have to be there, or the connector fails.
     needs = "".join(f"import {wheel.name.replace('-', '_')}\n" for wheel in WHEELS)
     extra = _READ_TOOL + (_DELETE_TOOL if version == NEW else "")
-    return source.replace("\nif __name__", f"{extra}\n{needs}\nif __name__")
+    return f"{source}{extra}\n{needs}"
 
 
 def wheel_of(version: str) -> bytes:
