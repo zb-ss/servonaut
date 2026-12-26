@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import time
 from types import SimpleNamespace
 from uuid import uuid4
@@ -22,7 +23,10 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from e2e.harness.fake_cloud.routes_vault import TEAM_ID
+from e2e.harness.fake_cloud.routes_vault_discard import discard_message
+from e2e.harness.vault_custody import seed_unopenable_personal_vault, signed_call
 from e2e.journeys.vault.test_native_import import _native_service
+from servonaut.services.api_client import APIError
 from servonaut.services.vault.ca_audit import CaIssuanceAuditor
 from servonaut.services.vault.crypto import request_message
 from servonaut.services.vault.identity_store import LocalDevice, LocalIdentity
@@ -658,3 +662,212 @@ async def test_team_break_glass_import_enrolls_with_decrypted_cidrs(fake_cloud, 
     filled = await service._fill_break_glass(team["team_slug"], fetched)
     assert filled["break_glass"]["item_id"] == item["item_id"]
     assert filled["break_glass"]["from_cidrs"] == ["10.0.0.0/8", "192.0.2.0/24"]
+
+
+DISCARD = "/api/v1/vaults/{}/discard"
+BINDINGS = "/api/v1/me/credential-bindings"
+
+
+def _discard_body(vault, identity_id: str, signing_seed: bytes, *, lost: bool = False, version: int | None = None):
+    current = vault["versions"][-1]
+    version = current["version"] if version is None else version
+    message = discard_message(
+        vault["vault_id"], version, base64.b64decode(current["record_hash"]), identity_id, lost,
+    )
+    return {
+        "version": version, "recovery_key_lost": lost,
+        "signature": base64.b64encode(SigningKey(bytes(signing_seed)).sign(message).signature).decode(),
+    }
+
+
+def _discard(fake_cloud, persona, vault_id: str, **changes):
+    """Discard *vault_id* over HTTP as *persona*, signed for what the service shows now."""
+    vault = fake_cloud.vault._vaults.get(vault_id) or {"vault_id": vault_id, "versions": [
+        {"version": 1, "record_hash": base64.b64encode(bytes(32)).decode()}]}
+    seed = base64.b64decode(persona["identity_signing_key"])
+    body = _discard_body(vault, persona["identity"]["identity_id"], seed, **changes)
+    return signed_call(fake_cloud, persona, "POST", DISCARD.format(vault_id), body)
+
+
+def _code(response) -> tuple[int, str]:
+    return response.status_code, response.json()["error"]["code"]
+
+
+@pytest.mark.asyncio
+async def test_fake_reset_discard_and_new_vault_with_the_real_client(fake_cloud, account_home, monkeypatch):
+    """The whole way out: reset, the old vault is locked out, discard it, create a new one."""
+    fake_cloud.vault.set_capabilities(["discard_vault"])
+    # Lets the replacement identity be saved on a machine without an OS keyring.
+    monkeypatch.setenv("SERVONAUT_VAULT_DEVICE_KEY", base64.b64encode(os.urandom(32)).decode())
+    service = _native_service(fake_cloud, account_home("start-over").home, monkeypatch)
+    user_id = service.auth.user_id
+    old_vault = await service.create_vault(team=None, name="Personal", grant_policy="auto")
+    old_device = service.store.identity.device.device_id
+
+    await service.reset_identity(reason="lost_all_devices")
+    assert (await service.poll_reset_identity())["state"] == "pending_reset"
+    fake_cloud.vault.confirm_identity(user_id)
+    assert (await service.poll_reset_identity())["state"] == "confirmed"
+
+    assert [d["status"] for d in fake_cloud.vault.devices(user_id) if d["device_id"] == old_device] == ["revoked"]
+    [locked] = await service.list_vaults()
+    assert locked["my_grant"] is None
+    assert locked["access_recovery"] == {"state": "locked_out", "escrow_ids": []}
+    assert locked["capabilities"] == ["discard_vault"]
+    with pytest.raises(APIError) as refused:
+        await service.create_vault(team=None, name="Personal", grant_policy="auto")
+    assert refused.value.code == "vault_exists"
+
+    identity = service.store.identity
+    answer = await service.identity._api.request_signed(
+        "POST", DISCARD.format(old_vault["vault_id"]), device=identity.device,
+        json=_discard_body(locked, identity.identity_id, identity.signing_seed),
+    )
+
+    assert answer["removed"] == {"items": 0, "credential_bindings": 0, "open_exposures": 0,
+                                 "config_snapshots": 0, "memory_key_retired": False}
+    assert await service.list_vaults() == []
+    created = await service.create_vault(team=None, name="Personal", grant_policy="auto")
+    assert created["my_grant"] and created["access_recovery"] is None
+
+
+def test_fake_discard_refuses_and_then_removes_everything_of_the_vault(fake_cloud):
+    cloud = fake_cloud.vault
+    seeded = seed_unopenable_personal_vault(fake_cloud)
+    persona, vault_id, user_id = seeded["persona"], seeded["vault_id"], seeded["user_id"]
+
+    assert _code(_discard(fake_cloud, persona, vault_id)) == (404, "not_found")  # not announced
+    cloud.set_capabilities(["discard_vault"])
+    forged = {**persona, "identity_signing_key": base64.b64encode(bytes(32)).decode()}
+    assert _code(_discard(fake_cloud, forged, vault_id)) == (422, "invalid_signature")
+    stale = _discard(fake_cloud, persona, vault_id, version=2)
+    assert _code(stale) == (409, "version_conflict")
+    assert stale.json()["error"]["details"] == {"current_version": 1}
+    cloud._vaults[vault_id]["grants"][user_id] = {"version": 1}
+    assert _code(_discard(fake_cloud, persona, vault_id)) == (409, "vault_still_openable")
+    del cloud._vaults[vault_id]["grants"][user_id]
+    cloud.require_confirmation(user_id)
+    assert _code(_discard(fake_cloud, persona, vault_id)) == (409, "identity_unconfirmed")
+    cloud.confirm_identity(user_id)
+    cloud.record_recovery_key(vault_id)
+    assert _code(_discard(fake_cloud, persona, vault_id)) == (409, "recovery_key_exists")
+    cloud.refuse_once("discard", "identity_compromised")
+    assert _code(_discard(fake_cloud, persona, vault_id, lost=True)) == (409, "identity_compromised")
+    assert signed_call(fake_cloud, None, "GET", "/api/v1/memory/keys/me").status_code == 200
+    assert vault_id in cloud._vaults
+
+    counts = {"items": 3, "credential_bindings": 1, "open_exposures": 1, "config_snapshots": 1,
+              "memory_key_retired": True}
+    preview = signed_call(fake_cloud, persona, "GET", DISCARD.format(vault_id)).json()
+    assert preview == {
+        "vault_id": vault_id, "version": 1, "record_hash": cloud._vaults[vault_id]["versions"][0]["record_hash"],
+        "blocked_by": "recovery_key_exists", "escrow_ids": cloud._escrows[vault_id], "would_remove": counts,
+        "items_by_type": {"ssh_key": 1, "memory_key": 1, "config_sync_key": 1},
+        "ssh_key_fingerprints": [seeded["ssh_fingerprint"]],
+    }
+
+    removed = _discard(fake_cloud, persona, vault_id, lost=True)
+
+    assert removed.status_code == 200, removed.text
+    assert removed.json() == {"vault_id": vault_id, "removed": counts}
+    assert _code(_discard(fake_cloud, persona, vault_id, lost=True)) == (404, "not_found")
+    assert signed_call(fake_cloud, persona, "GET", f"/api/v1/vaults/{vault_id}").status_code == 404
+    assert signed_call(fake_cloud, None, "GET", "/api/v1/memory/keys/me").status_code == 404
+    assert [row["key_custody"] for row in fake_cloud.configs.all()] == ["passphrase"]
+    assert signed_call(fake_cloud, None, "GET", BINDINGS).json()["data"] == []
+
+
+def test_fake_discard_can_lose_the_answer_after_it_happened(fake_cloud):
+    fake_cloud.vault.set_capabilities(["discard_vault"])
+    seeded = seed_unopenable_personal_vault(fake_cloud)
+    fake_cloud.vault.lose_discard_answer_once()
+
+    with pytest.raises(httpx.TransportError):
+        _discard(fake_cloud, seeded["persona"], seeded["vault_id"])
+
+    assert seeded["vault_id"] not in fake_cloud.vault._vaults
+    assert _code(_discard(fake_cloud, seeded["persona"], seeded["vault_id"])) == (404, "not_found")
+
+
+def test_fake_bindings_list_is_a_bearer_read_of_the_users_own_servers(fake_cloud):
+    seeded = seed_unopenable_personal_vault(fake_cloud, servers=(("custom", "custom-web-1"), ("aws", "i-1")))
+    cloud = fake_cloud.vault
+    cloud._bindings[("aws", "i-1")]["updated_at"] = "9999"
+    cloud._bindings[("team", "server")] = dict(cloud._bindings[("aws", "i-1")])
+    cloud._bindings[("aws", "someone-else")] = {"binder_identity_id": str(uuid4())}
+
+    listed = signed_call(fake_cloud, None, "GET", BINDINGS).json()
+
+    assert [(row["provider"], row["instance_id"]) for row in listed["data"]] == [
+        ("aws", "i-1"), ("custom", "custom-web-1")]
+    assert listed["data"][0]["credential_binding"]["vault_id"] == seeded["vault_id"]
+    assert listed["meta"] == {"count": 2}
+    cloud.refuse_once("bindings", "rate_limited", 429)
+    assert _code(signed_call(fake_cloud, None, "GET", BINDINGS)) == (429, "rate_limited")
+    assert signed_call(fake_cloud, None, "GET", BINDINGS).status_code == 200
+
+
+def test_fake_says_why_an_owner_or_admin_cannot_open_a_vault(fake_cloud):
+    cloud = fake_cloud.vault
+    for user_id in (4242, 4243):
+        cloud.seed_identity(user_id)
+    vault_id = cloud.seed_team(4242, 4243)["vault_id"]
+    vault = cloud._vaults[vault_id]
+
+    def seen_by(user_id: int = 4242):
+        return cloud._vault_payload(vault, user_id).get("access_recovery", "left out")
+
+    def state(name: str, escrow_ids=(), **more):
+        return {"state": name, "escrow_ids": list(escrow_ids), **more}
+
+    assert seen_by() is None
+    owner_grant = vault["grants"].pop(4242)
+    assert seen_by() == state("held_by_member", member_user_ids=[4243])
+    assert seen_by(4243) is None  # a plain member is told nothing
+    [row] = cloud.vault_list(4242)
+    assert row["access_recovery"] == seen_by() and "roster" not in row
+    vault["roster"][1]["role"] = "admin"
+    assert seen_by() == state("another_admin")
+    del vault["grants"][4243]
+    assert seen_by() == state("locked_out")
+    escrow_id = cloud.record_recovery_key(vault_id)
+    assert seen_by() == state("escrow", [escrow_id])
+    assert seen_by(4243) == state("owner_escrow")
+    vault["grants"][4242] = owner_grant
+    assert seen_by(4243) == state("another_admin")
+    cloud.set_access_recovery(vault_id, {"state": "something_new"})
+    assert seen_by() == {"state": "something_new"}
+    cloud.omit_access_recovery()
+    assert seen_by() == "left out"
+
+
+def test_fake_discard_message_matches_the_published_vector():
+    record_hash = bytes.fromhex("905b938cd7d0b4052ef8854cf9e1618108b5037360de45aaa6a31a499bdcd1ba")
+    message = discard_message(
+        "7a1e2b3c-4d5e-4f60-8a9b-1c2d3e4f5a6b", 3, record_hash,  # leak-guard:allow, made-up id of the vector
+        "0b6b1f3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b", False,  # leak-guard:allow, made-up id of the vector
+    )
+    assert message.hex() == (
+        "0000001173766e2d74762d646973636172642d76310000002437613165326233632d346435652d346636302d386139622d"
+        "31633264336534663561366200000008000000000000000300000020905b938cd7d0b4052ef8854cf9e1618108b5037360"
+        "de45aaa6a31a499bdcd1ba0000002430623662316633652d326334642d346535662d386139622d30633164326533663461"
+        "3562000000080000000000000000"
+    )
+
+
+def test_fake_without_a_grant_lists_devices_but_no_items(fake_cloud):
+    """What a client can read before it can open anything."""
+    fake_cloud.vault.set_capabilities(["discard_vault"])
+    seeded = seed_unopenable_personal_vault(fake_cloud)
+    persona, items = seeded["persona"], f"/api/v1/vaults/{seeded['vault_id']}/items"
+
+    assert _code(signed_call(fake_cloud, persona, "GET", items)) == (403, "forbidden")
+
+    devices = signed_call(fake_cloud, None, "GET", "/api/v1/vault/identity/me").json()["devices"]
+    assert {(d["name"], d["platform"], d["status"], d["last_seen_at"] is None) for d in devices} == {
+        ("old laptop", "linux", "revoked", True), ("fixture device", "linux", "active", False),
+    }
+    fake_cloud.vault.refuse_once("preview", "rate_limited", 429)
+    preview = DISCARD.format(seeded["vault_id"])
+    assert _code(signed_call(fake_cloud, persona, "GET", preview)) == (429, "rate_limited")
+    assert signed_call(fake_cloud, persona, "GET", preview).json()["blocked_by"] is None
