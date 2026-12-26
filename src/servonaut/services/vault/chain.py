@@ -12,8 +12,8 @@ import base64
 import enum
 import hmac
 import re
-from collections.abc import Mapping
-from dataclasses import InitVar, dataclass, field
+from collections.abc import Iterable, Mapping
+from dataclasses import InitVar, dataclass, field, fields
 from functools import cached_property, lru_cache
 from typing import Any
 
@@ -25,7 +25,7 @@ FORMAT_TWO = 2
 
 _PERSONAL_PREFIX = "user:"
 _SCOPE = re.compile(
-    r"user:[1-9][0-9]*|team:([1-9][0-9]*|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+    r"user:[1-9][0-9]*|team:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 )
 
 # The codes are stable; callers match on them.  The texts are shown as they are.
@@ -69,6 +69,7 @@ _MESSAGES = {
     "pins_too_large": "there are too many trusted keys and vault states to hand to another computer",
     "creator_left": "the vault key was last changed by someone who may no longer do that; rotate it first",
     "not_own_keys": "the keys given for your own vault identity are not yours",
+    "update_needed": "update the app before changing this vault",
 }
 
 
@@ -92,6 +93,12 @@ class VaultRefused(VaultUserError):
 
     contradictions = _CONTRADICTIONS
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # A subclass adds to what its bases call contradictions; it never replaces them.
+        own = frozenset(cls.__dict__.get("contradictions", ()))
+        cls.contradictions = own.union(*(getattr(base, "contradictions", ()) for base in cls.__bases__))
+
     def __new__(cls, code: str, *args: Any, **kwargs: Any) -> VaultRefused:
         if code in cls.contradictions and not issubclass(cls, crypto.IntegrityError):
             cls = _contradicting(cls)
@@ -106,10 +113,19 @@ class VaultRefused(VaultUserError):
         self.identity_ids = identity_ids
         super().__init__(_MESSAGES[code])
 
+    def __reduce__(self) -> Any:
+        # The class made for a contradiction has no importable name: rebuild from the declared one.
+        declared = type(self).__dict__.get("declared", type(self))
+        return (_rebuilt, (declared, self.code), dict(self.__dict__))
+
+
+def _rebuilt(kind: type, code: str) -> VaultRefused:
+    return kind(code)
+
 
 @lru_cache(maxsize=None)
 def _contradicting(kind: type) -> type:
-    return type(f"{kind.__name__}Contradiction", (kind, crypto.IntegrityError), {})
+    return type(f"{kind.__name__}Contradiction", (kind, crypto.IntegrityError), {"declared": kind})
 
 
 def require(condition: bool, code: str) -> None:
@@ -264,10 +280,15 @@ def offered_identity(wire: Any) -> OfferedIdentity:
     return checked(OfferedIdentity, identity_id, user_id, *keys)
 
 
-def trust_identity(wire: Any, *, pinned: bytes) -> TrustedIdentity:
-    """An identity of the service that is the one pinned as *pinned* (its fingerprint)."""
+def trust_identity(wire: Any, *, user_id: int, pinned: bytes) -> TrustedIdentity:
+    """An identity of the service that is the one pinned for *user_id* as *pinned* (its fingerprint).
+
+    The fingerprint covers the two keys only, so who the object says it is must
+    be compared too: anyone can sign an object with another person's user id.
+    """
     shown = offered_identity(wire)
-    require(isinstance(pinned, bytes), "local_state")
+    require(type(user_id) is int and isinstance(pinned, bytes), "local_state")
+    require(shown.user_id == user_id, "identity_mismatch")
     require(hmac.compare_digest(shown.fingerprint, pinned), "identity_mismatch")
     return checked(
         TrustedIdentity, shown.identity_id, shown.user_id, shown.sig_public_key, shown.enc_public_key
@@ -343,6 +364,8 @@ class VerifiedVersion(Checked):
     prev_hash: bytes
     record_hash: bytes
     creator_identity_id: str
+    #: Of a chain that is only the older part of the vault: nothing is written under it.
+    update_needed: bool = False
     token: InitVar[object] = None
 
     def __post_init__(self, token: object) -> None:
@@ -427,9 +450,10 @@ class VerifiedRecoveryKey(Checked):
     label: str
     public_key: bytes
     proof_public_key: bytes | None
-    owner_identity_id: str
-    #: False if only possession of the key proved it: the label is then the service's.
-    label_verified: bool = True
+    owner_identity_id: str | None
+    #: False if no signature of a pinned owner was checked, only possession of the key:
+    #: the label is then the service's, and no owner is named.
+    owner_verified: bool = True
     token: InitVar[object] = None
 
     def __post_init__(self, token: object) -> None:
@@ -440,21 +464,45 @@ def verify_chain(
     vault: Mapping[str, Any],
     *,
     vault_id: str,
-    creator_keys: Mapping[str, bytes],
+    creators: Iterable[TrustedIdentity],
     known: KnownHead | _Unknown,
     sent_header: bool,
     me: OwnIdentity | None = None,
 ) -> VerifiedChain:
     """Verify every version record of a vault object and return what they prove.
 
-    *vault_id* is the vault that was asked for.  *creator_keys* maps identity ids
-    to the Ed25519 keys this computer has pinned; for a personal vault only *me*
-    counts.  *known* is the stored head or :data:`FIRST_SIGHT`, and *sent_header*
+    *vault_id* is the vault that was asked for.  *creators* are the identities
+    this computer has pinned that may have made a version; for a personal vault
+    only *me* counts.  *known* is the stored head or :data:`FIRST_SIGHT`, and *sent_header*
     whether this app told the service that it knows the newer format.  Every
     refusal is a :class:`VaultRefused`.
     """
+    keys = _creator_keys(creators, TrustedIdentity)
+    return _checked_chain(vault, vault_id, keys, known, sent_header, me)
+
+
+def _creator_keys(identities: Iterable[Any], kind: type) -> dict[str, bytes]:
+    """The signing keys by identity id, of identities that only their factory can make."""
+    require(isinstance(identities, Iterable), "unverified")
+    keys: dict[str, bytes] = {}
+    for identity in identities:
+        require(isinstance(identity, kind), "unverified")
+        # With two keys under one id one of them would silently win.
+        require(keys.setdefault(identity.identity_id, identity.sig_public_key) == identity.sig_public_key,
+                "unverified")
+    return keys
+
+
+def _checked_chain(
+    vault: Mapping[str, Any],
+    vault_id: str,
+    keys: Mapping[str, bytes],
+    known: KnownHead | _Unknown,
+    sent_header: bool,
+    me: OwnIdentity | None,
+) -> VerifiedChain:
     try:
-        return _verify_chain(vault, vault_id, creator_keys, known, sent_header, me)
+        return _verify_chain(vault, vault_id, keys, known, sent_header, me)
     except VaultRefused:
         raise
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
@@ -466,15 +514,14 @@ def check_unpinned_chain(
     vault: Mapping[str, Any],
     *,
     vault_id: str,
-    candidate_keys: Mapping[str, bytes],
+    candidates: Iterable[OfferedIdentity],
     known: KnownHead | _Unknown,
     sent_header: bool,
     me: OwnIdentity | None = None,
 ) -> UnpinnedChain:
-    """The same checks with keys a person has yet to approve."""
-    chain = verify_chain(
-        vault, vault_id=vault_id, creator_keys=candidate_keys, known=known, sent_header=sent_header, me=me
-    )
+    """The same checks with identities a person has yet to approve."""
+    keys = _creator_keys(candidates, OfferedIdentity)
+    chain = _checked_chain(vault, vault_id, keys, known, sent_header, me)
     creators = tuple(dict.fromkeys(version.creator_identity_id for version in chain.versions))
     return UnpinnedChain(chain.vault_id, chain.scope, chain.head.version, chain.format, creators)
 
@@ -508,10 +555,17 @@ def _verify_chain(
     require(wire_int(vault.get("current_version")) == head.version, "current_version")
     # Labels the service adds are checked last: they never decide anything.
     update_needed = _update_needed(vault, head.format, sent_header)
+    if update_needed:
+        versions = [_never_written(version) for version in versions]
     chain = checked(VerifiedChain, vault_id, scope, tuple(versions), update_needed)
     if known is not FIRST_SIGHT:
         _check_known_head(chain, known)
     return chain
+
+
+def _never_written(version: VerifiedVersion) -> VerifiedVersion:
+    values = {entry.name: getattr(version, entry.name) for entry in fields(version)}
+    return checked(VerifiedVersion, **{**values, "update_needed": True})
 
 
 def require_scope(scope: Any) -> None:

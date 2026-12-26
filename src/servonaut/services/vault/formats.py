@@ -101,6 +101,12 @@ class VaultFormat(ABC):
         require(version.format == self.number, "wrong_format")
         return version
 
+    def _writable(self, version: VerifiedVersion) -> VerifiedVersion:
+        """For everything that makes something new under a version."""
+        version = self._version(version)
+        require(not version.update_needed, "update_needed")
+        return version
+
     def _recovery(self, recovery: VerifiedRecoveryKey, vault_id: str) -> VerifiedRecoveryKey:
         require(isinstance(recovery, VerifiedRecoveryKey), "unverified")
         require(recovery.format == self.number, "wrong_format")
@@ -175,6 +181,7 @@ class VaultFormat(ABC):
             number, prev_hash = 1, crypto.ZERO_HASH
         else:
             require(isinstance(previous, VerifiedVersion) and previous_key is not None, "unverified")
+            require(not previous.update_needed, "update_needed")
             require(previous.format <= self.number, "wrong_format")
             require(previous.vault_id == vault_id and previous.scope == scope, "vault_mismatch")
             format_for(previous).check_key(previous_key, previous)
@@ -220,7 +227,7 @@ class VaultFormat(ABC):
         self, vault_key: bytes, version: VerifiedVersion, recipient: TrustedIdentity, granter: OwnIdentity
     ) -> dict[str, Any]:
         """The wire grant of this version's key to a verified, pinned recipient."""
-        version, recipient, granter = self._version(version), self._trusted(recipient), self._own(granter)
+        version, recipient, granter = self._writable(version), self._trusted(recipient), self._own(granter)
         self._refuse_foreign_keys(version, granter, recipient)
         self.check_key(vault_key, version)
         sealed = self._seal_grant(vault_key, version, recipient)
@@ -331,6 +338,7 @@ class VaultFormat(ABC):
     def new_recovery_key(self, *, vault_id: str, label: str, owner: OwnIdentity) -> NewRecoveryKey:
         """A fresh recovery key.  Nothing is registered until the caller sends the body."""
         owner = self._own(owner)
+        _wire_uuid(vault_id)
         require(is_label(label), "malformed")
         secret = secrets.token_bytes(crypto.KEY_BYTES)
         escrow_id = str(uuid.uuid4())
@@ -365,14 +373,17 @@ class VaultFormat(ABC):
         return value
 
     def proved_recovery_key(
-        self, record: Mapping[str, Any], *, vault_id: str, secret: bytes, owner: TrustedIdentity | None
+        self, record: Mapping[str, Any], *, version: VerifiedVersion, secret: bytes,
+        owner: TrustedIdentity | None,
     ) -> VerifiedRecoveryKey:
         """A registered key that the typed key *secret* proves, for a recovery only.
 
         Every public key of the record must be the one the secret makes.  With a
         pinned *owner* the registration signature must verify as well; without
-        one it is not needed, and the label is then nobody's word.
+        one it is not needed, and the label is then nobody's word.  The vault is
+        that of the verified *version*, never one a caller only names.
         """
+        vault_id = self._version(version).vault_id
         require(isinstance(record, Mapping), "malformed")
         escrow_id = _wire_uuid(record.get("escrow_id"))
         public_key, proof_public_key = self._registered_keys(record)
@@ -399,12 +410,14 @@ class VaultFormat(ABC):
         self, record: Mapping[str, Any], vault_id: str, escrow_id: str, public_key: bytes,
         proof_public_key: bytes | None,
     ) -> VerifiedRecoveryKey:
-        """Public keys proven by other means than the signature, so the label is nobody's word."""
-        claimed = record.get("owner_identity_id")
+        """Public keys proven by other means than the signature, so nothing else is anybody's word.
+
+        No owner is named: the record's claim of one was never checked.
+        """
         label = record.get("label")
         return checked(
             VerifiedRecoveryKey, vault_id, escrow_id, self.number, label if is_label(label) else "",
-            public_key, proof_public_key, claimed if isinstance(claimed, str) else "", False,
+            public_key, proof_public_key, None, False,
         )
 
     @abstractmethod
@@ -423,7 +436,7 @@ class VaultFormat(ABC):
     def seal_recovery_grant(
         self, vault_key: bytes, version: VerifiedVersion, recovery: VerifiedRecoveryKey, granter: OwnIdentity
     ) -> dict[str, str]:
-        version, granter = self._version(version), self._own(granter)
+        version, granter = self._writable(version), self._own(granter)
         recovery = self._recovery(recovery, version.vault_id)
         self.check_key(vault_key, version)
         sealed = self._seal_recovery(vault_key, version, recovery)
@@ -523,7 +536,7 @@ class FormatOne(VaultFormat):
     def wrap_item_key(
         self, vault_key: bytes, version: VerifiedVersion, item_key: bytes, *, item_id: str, revision: int
     ) -> bytes:
-        self.check_key(vault_key, version)
+        self.check_key(vault_key, self._writable(version))
         return crypto.seal(item_key, version.public_key)
 
     def unwrap_item_key(
@@ -594,7 +607,7 @@ class FormatOne(VaultFormat):
         secret: bytes,
         me: OwnIdentity,
     ) -> dict[str, str]:
-        version = self._version(version)
+        version = self._writable(version)
         recovery = self._recovery(recovery, version.vault_id)
         require(isinstance(challenge, Mapping), "malformed")
         proof = crypto.open_sealed(wire_bytes(challenge.get("sealed")), recovery.public_key, secret)
@@ -682,7 +695,7 @@ class FormatTwo(VaultFormat):
     def wrap_item_key(
         self, vault_key: bytes, version: VerifiedVersion, item_key: bytes, *, item_id: str, revision: int
     ) -> bytes:
-        key = self._wrap_key(vault_key, version)
+        key = self._wrap_key(vault_key, self._writable(version))
         return crypto_v2.wrap_item_key(
             key, item_key, vault_id=version.vault_id, item_id=item_id, revision=revision,
             key_version=version.version,
@@ -802,7 +815,7 @@ class FormatTwo(VaultFormat):
         secret: bytes,
         me: OwnIdentity,
     ) -> dict[str, str]:
-        version, me = self._version(version), self._own(me)
+        version, me = self._writable(version), self._own(me)
         recovery = self._recovery(recovery, version.vault_id)
         require(isinstance(challenge, Mapping), "malformed")
         value = wire_bytes(challenge.get("value"), crypto_v2.CHALLENGE_BYTES)

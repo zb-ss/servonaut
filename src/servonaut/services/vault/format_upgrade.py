@@ -34,8 +34,6 @@ _NAMED_SECRET, _EMERGENCY_KEY = "secret", "break_glass"
 class StepRefused(VaultRefused):
     """A step of an upgrade or a recovery that must not happen."""
 
-    contradictions = frozenset({"older_format"})
-
     texts = {
         "already_upgraded": "this vault has the newer format already",
         "upgrades_unavailable": "this service does not offer the upgrade",
@@ -46,7 +44,8 @@ class StepRefused(VaultRefused):
         "recovery_key_owner_only": "this vault has a recovery key, so only its owner can upgrade it",
         "review_changed": "something changed since you looked at it; review the upgrade again",
         "review_blocked": "this upgrade cannot be done now",
-        "older_format": "this vault has the newer format; nothing of the older one is used for it",
+        "older_format": "this vault has the older format; use its own steps",
+        "format_step_back": "this vault has the newer format; nothing of the older one is used for it",
         "other_format": "this value is not of the format of this vault",
         "access_unaccounted": "somebody who can open this vault now is missing from the review",
         "not_checked": "this value was not checked",
@@ -343,7 +342,8 @@ def agreed_upgrade(consent: Consent, review_now: UpgradeReview) -> UpgradeSend:
 def require_no_step_back(vault_format: int, value_format: int) -> None:
     """A grant, wrap or recovery key has exactly the format of its vault."""
     _require(type(vault_format) is int and type(value_format) is int, "other_format")
-    _require(value_format >= vault_format, "older_format")
+    # Its own code: this value is the service's, and going back is a contradiction.
+    _require(value_format >= vault_format, "format_step_back")
     _require(value_format == vault_format, "other_format")
 
 
