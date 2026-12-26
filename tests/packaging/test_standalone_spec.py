@@ -905,6 +905,7 @@ def test_servonaut_hook_collects_only_dynamic_settings_panels() -> None:
                 "servonaut",
                 [
                     "connectors/supervisor.py",
+                    "connectors/install/runtime-pins.json",
                     "*.css", "*.tcss", "styles/**/*.tcss", "styles/cache.json",
                     "data/*.txt", "locale/**/*.mo",
                 ],

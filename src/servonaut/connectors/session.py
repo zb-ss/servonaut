@@ -20,7 +20,13 @@ import mcp.types as types
 from mcp import ClientSession, McpError
 
 from servonaut.connectors import rules
-from servonaut.connectors.errors import ConnectorRefused, NoAnswer, error_code, shown
+from servonaut.connectors.errors import (
+    ConnectorRefused,
+    NoAnswer,
+    NoAnswerInTime,
+    error_code,
+    shown,
+)
 from servonaut.connectors.launch import LaunchSpec
 from servonaut.connectors.limits import HostLimits
 from servonaut.connectors.log_privacy import connector_records
@@ -38,6 +44,15 @@ _CLOSED = (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStre
 _VERSION_MAX = 32
 # More capabilities than there are; the rest of a longer list is not read.
 _DESCRIBED_MAX = 64
+
+
+@dataclass(frozen=True)
+class ToolAnswer:
+    """What one of a connector's own tools answered, as it came."""
+
+    data: Optional[dict]
+    texts: Tuple[str, ...]
+    dropped: int  # parts that are not text
 
 
 @dataclass(frozen=True)
@@ -82,6 +97,7 @@ class ConnectorSession:
         self._manifest = manifest
         self._limits = limits
         self._info = info
+        self._declared: Dict[str, dict] = {}  # tool -> what it says about itself
 
     # -- start -------------------------------------------------------------
 
@@ -135,6 +151,10 @@ class ConnectorSession:
             if len(page.tools) > limit:
                 raise self._refused("tools", "offers more tools than the app accepts")
             names.update(tool.name for tool in page.tools)
+            self._declared.update({
+                tool.name: {"description": tool.description, "inputSchema": tool.inputSchema}
+                for tool in page.tools
+            })
             declared_schema |= any(tool.outputSchema is not None for tool in page.tools)
             cursor = page.nextCursor
             if len(names) > limit or not cursor:
@@ -185,14 +205,69 @@ class ConnectorSession:
             )
         return await self._request(tool, arguments, timeout)
 
+    async def call_tool(
+        self, tool: str, arguments: Dict[str, Any], timeout: float,
+    ) -> ToolAnswer:
+        """One call of one of the connector's own tools, sent once.
+
+        Unlike :meth:`call`, an answer of text only is an answer.
+
+        Raises:
+            NoAnswer: No answer to rely on came back.
+            ProviderError: The tool failed, or there is no such tool.
+        """
+        self._require_own(tool)
+        result = await self._send_request(tool, arguments, timeout)
+        texts = tuple(
+            item.text for item in result.content if isinstance(item, types.TextContent)
+        )
+        if result.isError:
+            self._raise_tool_failure(result.structuredContent, texts)
+        data = result.structuredContent
+        return ToolAnswer(
+            data if isinstance(data, dict) else None, texts, len(result.content) - len(texts),
+        )
+
+    async def tool_info(
+        self, tool: str, arguments: Dict[str, Any], timeout: float,
+    ) -> dict:
+        """What the connector says about one of its own tools. Sends nothing."""
+        self._require_own(tool)
+        return self._declared[tool]
+
+    def _require_own(self, tool: str) -> None:
+        if (
+            "tools" not in self.described.capabilities
+            or tool in _CONTRACT_TOOLS
+            or tool not in self.described.tools
+        ):
+            raise ProviderError(
+                ErrorCode.UNSUPPORTED, f"{self._manifest.title} has no such tool.",
+            )
+
+    def _raise_tool_failure(self, content: Any, texts: Tuple[str, ...]) -> NoReturn:
+        """A tool may report its failure as the contract does, or in words only."""
+        if isinstance(content, dict) and isinstance(content.get("error"), dict):
+            self._raise_reported(content)
+        raise ProviderError(
+            ErrorCode.INTERNAL,
+            shown(" ".join(texts), self._spec.secrets)
+            or f"{self._manifest.title} failed without saying why.",
+        )
+
     async def _request(self, tool: str, arguments: Dict[str, Any], timeout: float) -> dict:
+        return self._structured(await self._send_request(tool, arguments, timeout))
+
+    async def _send_request(
+        self, tool: str, arguments: Dict[str, Any], timeout: float,
+    ) -> types.CallToolResult:
         try:
             result = await asyncio.wait_for(
                 # No deadline for the client: with two, either could come first.
                 self._client.call_tool(tool, arguments), timeout,
             )
         except asyncio.TimeoutError:
-            raise NoAnswer(
+            raise NoAnswerInTime(
                 ErrorCode.PROVIDER_UNAVAILABLE,
                 f"{self._manifest.title} did not answer within {timeout:g} seconds.",
                 stop_process=True,
@@ -201,7 +276,7 @@ class ConnectorSession:
         # one that breaks a declared schema.
         except (McpError, ValueError, RuntimeError, *_CLOSED) as exc:
             self._lost(exc)
-        return self._structured(result)
+        return result
 
     def _lost(self, exc: Exception) -> NoReturn:
         """Say in the app's words why the client raised."""

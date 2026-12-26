@@ -10,7 +10,6 @@ next to it.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 import sysconfig
@@ -47,6 +46,24 @@ _spec.loader.exec_module(importlib.util.module_from_spec(_spec))
 """
 
 
+def arm_files(child_env: Mapping[str, str]) -> tuple[str, str]:
+    """The two files that put an environment of its own inside the journey.
+
+    Returns:
+        A module that arms the e2e guard from the children's settings, and a
+        ``.pth`` file that adds this run's packages and imports that module.
+
+    The guard only: a connector talks to the address in its settings, so it
+    needs none of the redirects of the app's own client libraries.
+    """
+    settings = {name: child_env[name] for name in _GUARD_SETTINGS}
+    arm = _ARM.format(settings=json.dumps(settings), path=str(_SITECUSTOMIZE))
+    # Every package folder of this run: a shared environment can add a second
+    # one, and a ``.pth`` file in an added folder is not read again.
+    shared = [entry for entry in sys.path if entry.endswith("site-packages")]
+    return arm, "\n".join([*shared, f"import {_ARM_MODULE}"]) + "\n"
+
+
 def install(directory: Path, child_env: Mapping[str, str]) -> Path:
     """Make the connector's interpreter below *directory* and return its path.
 
@@ -54,26 +71,12 @@ def install(directory: Path, child_env: Mapping[str, str]) -> Path:
         child_env: The environment of the journey's children, whose guard
             settings the connector gets too.
     """
-    if importlib.util.find_spec("mcp") is None:
-        # A failure, not a skip: a journey that did not run proves nothing.
-        raise AssertionError(
-            "The connector journeys need the MCP SDK: pip install -e '.[test,e2e]'."
-        )
     root = directory / "connector-venv"
     venv.EnvBuilder(symlinks=True, with_pip=False).create(root)
     packages = Path(sysconfig.get_path("purelib", vars={"base": str(root)}))
-    # The guard only: the connector talks to the address in its settings, so it
-    # needs none of the redirects of the app's own client libraries.
-    settings = {name: child_env[name] for name in _GUARD_SETTINGS}
-    (packages / f"{_ARM_MODULE}.py").write_text(
-        _ARM.format(settings=json.dumps(settings), path=str(_SITECUSTOMIZE)),
-        encoding="utf-8",
-    )
-    # Every package folder of this run: a shared environment can add a second
-    # one, and a ``.pth`` file in an added folder is not read again.
-    shared = [entry for entry in sys.path if entry.endswith("site-packages")]
-    lines = [str(FOLDER), *shared, f"import {_ARM_MODULE}"]
-    (packages / "journey_cloud.pth").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    arm, pth = arm_files(child_env)
+    (packages / f"{_ARM_MODULE}.py").write_text(arm, encoding="utf-8")
+    (packages / "journey_cloud.pth").write_text(f"{FOLDER}\n{pth}", encoding="utf-8")
     return root / "bin" / "python"
 
 

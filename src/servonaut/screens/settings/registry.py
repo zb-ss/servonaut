@@ -8,11 +8,15 @@ that in a per-panel try/except.
 
 from __future__ import annotations
 
+import functools
+import logging
 from dataclasses import dataclass, field
-from typing import Callable, List
+from typing import Any, Callable, Iterable, List
 
 from servonaut.i18n import tr, trc
 from servonaut.screens.settings.base import SettingsPanel
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -277,3 +281,49 @@ PANELS: List[PanelSpec] = [
         factory=_panel("ip_lookup", "IpLookupPanel"),
     ),
 ]
+
+
+def _connector_pages(app: Any) -> List[PanelSpec]:
+    """One page for each added connector, in the group of the providers."""
+    from servonaut.connectors import registration
+
+    manager = getattr(app, "config_manager", None)
+    if manager is None:
+        return []
+    entries = registration.installed(manager.get())
+    if not entries:
+        return []
+    from servonaut.screens.settings.panels.connector import (
+        ConnectorPanel,
+        panel_id,
+        shown_name,
+    )
+
+    group = next(spec.group for spec in PANELS if spec.id == "aws")
+    return [
+        PanelSpec(
+            id=panel_id(entry.record.family),
+            title=shown_name(entry),
+            group=group,
+            keywords=[entry.record.family, *_words(trc("search words", "connector, accounts"))],
+            factory=functools.partial(functools.partial, ConnectorPanel, entry),
+        )
+        for entry in entries
+    ]
+
+
+def with_connector_pages(specs: Iterable[PanelSpec], app: Any) -> List[PanelSpec]:
+    """*specs* with a page per added connector after the built-in providers."""
+    try:
+        pages = _connector_pages(app)
+    except Exception as exc:  # noqa: BLE001 - connectors never break Settings
+        logger.warning("The connector pages could not be listed: %s", type(exc).__name__)
+        pages = []
+    specs = list(specs)
+    if pages:
+        end = max(
+            (i for i, spec in enumerate(specs) if spec.group == pages[0].group),
+            default=len(specs) - 1,
+        )
+        specs[end + 1:end + 1] = pages
+    return specs

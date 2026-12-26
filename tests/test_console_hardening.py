@@ -255,7 +255,7 @@ async def test_match_cursor_survives_a_full_tab_trimming_old_lines() -> None:
 
 
 @pytest.mark.asyncio
-async def test_escape_does_not_pop_a_screen_opened_while_leaving_and_stays_usable() -> None:
+async def test_escape_under_a_screen_opened_while_leaving_leaves_once_it_is_closed() -> None:
     from textual.screen import ModalScreen
 
     app = Host(Factory(lambda c: {"ended": False}))
@@ -263,16 +263,19 @@ async def test_escape_does_not_pop_a_screen_opened_while_leaving_and_stays_usabl
         screen = await open_console(app, pilot)
         depth = len(app.screen_stack)
         original = screen._stop_everything
+        covering = ModalScreen()
 
         async def slow_stop() -> None:
-            await app.push_screen(ModalScreen(), wait_for_dismiss=False)
+            await app.push_screen(covering, wait_for_dismiss=False)
             await original()
 
         screen._stop_everything = slow_stop  # type: ignore[method-assign]
         screen.action_back()
-        await wait_until(lambda: len(app.screen_stack) == depth + 1)
-        await wait_until(lambda: not screen._leaving)
-        assert len(app.screen_stack) == depth + 1
+        await wait_until(lambda: screen._pending_close is not None)
+        assert app.screen_stack[-2:] == [screen, covering]
+        covering.dismiss()
+        await wait_until(lambda: len(app.screen_stack) == depth - 1)
+        assert screen not in app.screen_stack
 
 
 @pytest.mark.asyncio

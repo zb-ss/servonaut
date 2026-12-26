@@ -11,6 +11,7 @@ from servonaut.mcp.hetzner_audit import ConfirmationDenied, audit_ids, audit_ope
 from servonaut.services.accounts import UnknownAccountError
 from servonaut.services.hetzner_storage_box_review import OPERATIONS, PASSWORD_OPERATIONS, box_arguments
 from servonaut.utils.markup import single_line_text
+from servonaut.services.tool_failures import tool_failure
 
 BOX_MCP_OPERATIONS = tuple(operation for operation in OPERATIONS if operation not in PASSWORD_OPERATIONS)
 _ALLOWED = frozenset(BOX_MCP_OPERATIONS)
@@ -74,8 +75,9 @@ class HetznerStorageBoxTools:
             self._audit.log(tool, audit, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:  # API boundary
-            self._audit.log(tool, audit, "", False, "storage_box_read_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit, "", False, f"storage_box_read_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         if field is None:
             audit.update(audit_ids(result, "box_id", "resource_id"))
         self._audit.log(tool, audit, "Read Storage Box data", True)
@@ -123,8 +125,9 @@ class HetznerStorageBoxTools:
             self._audit.log(tool, audit, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:  # API boundary
-            self._audit.log(tool, audit, "", False, "storage_box_action_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit, "", False, f"storage_box_action_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         status = result["status"]
         self._audit.log(tool, audit, status, status not in {"failed", "unknown", "not_sent"})
         return json.dumps(result)

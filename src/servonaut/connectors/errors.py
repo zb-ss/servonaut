@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Optional, Sequence, Set, Tuple
 
-from servonaut.connectors.text import outside_text
+from servonaut.connectors.text import outside_lines, outside_text
 from servonaut.providers.contract import ErrorCode, ProviderError
 from servonaut.providers.scrub import REDACTED, scrub
 
@@ -34,6 +34,14 @@ class NoAnswer(ProviderError):
     ) -> None:
         super().__init__(code, message, retry_after_seconds=retry_after_seconds)
         self.stop_process = stop_process
+
+
+class NoAnswerInTime(NoAnswer):
+    """No answer within the time the call had."""
+
+
+class ChangeStillRunning(ProviderError):
+    """An earlier change of the account has not ended; nothing was sent."""
 
 
 class ConnectorRefused(Exception):
@@ -97,6 +105,22 @@ def shown(value: object, secrets: Sequence[str]) -> str:
     if len(value) > _SHOWN_RAW_MAX:
         text = _before_half_a_secret(text, needles)
     return scrub(text, [*secrets, *needles])
+
+
+def scrubbed_lines(value: str, secrets: Sequence[str]) -> str:
+    """All of a connector's text, its lines kept, cleaned and without secrets.
+
+    Nothing is cut here: a secret is then never left half. (``scrub`` is for
+    a message: it folds its text to one line and cuts it.)
+    """
+    text = outside_lines(value, len(value), len(value) + 1)
+    needles = _needles(secrets)
+    needles.update(outside_lines(item, len(item), len(item) + 1) for item in secrets)
+    needles.discard("")
+    # Longest first, so a secret holding another one is removed whole.
+    for needle in sorted(needles, key=len, reverse=True):
+        text = text.replace(needle, REDACTED)
+    return text
 
 
 def hiding(secrets: Sequence[str]) -> Tuple[str, ...]:

@@ -224,7 +224,7 @@ def add_vault_parser(subparsers: Any) -> None:
     bind_personal.add_argument("--vault", required=True, help=_VAULT_HELP)
     bind_personal.add_argument("--item", required=True)
     bind_personal.add_argument(
-        "--provider", required=True, help="aws, ovh, hetzner, or custom for a custom server.",
+        "--provider", required=True, help="The server's provider (aws, ovh, hetzner, a connector's name, ...), or custom for a custom server.",
     )
     bind_personal.add_argument(
         "--instance-id", required=True,
@@ -640,6 +640,14 @@ def _approval_poll_delay(services: Any, attempt: int) -> float:
     if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not math.isfinite(delay) or delay <= 0:
         raise RuntimeError("Vault approval polling is not configured.")
     return float(delay)
+
+
+def _register_connectors() -> None:
+    """Make the installed connectors known as providers."""
+    from servonaut.config.manager import ConfigManager
+    from servonaut.connectors import registration
+
+    registration.sync(ConfigManager().get())
 
 
 def _auto_bind_servers() -> list[dict[str, Any]]:
@@ -1251,6 +1259,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 return _EXIT_USAGE
             if not _confirm(args, "Trust and pin the supplied personal-server host keys"):
                 return _EXIT_ABORTED
+            _register_connectors()  # --provider may name an installed connector
             _print(
                 await _invoke(
                     services,

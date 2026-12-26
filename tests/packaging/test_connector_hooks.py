@@ -30,3 +30,12 @@ def test_the_supervisor_is_collected_and_no_other_source(launcher: str) -> None:
     sources = [pattern for pattern in options["includes"] if ".py" in pattern]
     assert sources == ["connectors/supervisor.py"]
     assert (_ROOT / "src" / "servonaut" / sources[0]).is_file()
+
+
+@pytest.mark.parametrize("launcher", ["desktop_shell", "standalone_cli"])
+def test_the_pins_of_an_install_are_collected(launcher: str) -> None:
+    hook = _ROOT / "packaging" / launcher / "hooks" / "hook-servonaut.py"
+    pins = "connectors/install/runtime-pins.json"
+
+    assert f'"{pins}"' in hook.read_text(encoding="utf-8")
+    assert (_ROOT / "src" / "servonaut" / pins).is_file()

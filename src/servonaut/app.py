@@ -35,7 +35,11 @@ from servonaut.services.apt_runtime import (
 from servonaut.updates.status import UpdateCheckOutcome
 from servonaut.styles import CSS_FILES, widen_parse_cache
 from servonaut.styles.parse_cache import install_shared_parse_cache
-from servonaut.widgets.command_palette import CommandPalette, built_in_command
+from servonaut.widgets.command_palette import (
+    CommandPalette,
+    PlainSystemCommandsProvider,
+    built_in_command,
+)
 from servonaut.widgets.notice_start import NoticeStartApp
 from servonaut.widgets.workspace import WorkspaceScreen, WorkspaceState
 from servonaut.styles.user_themes import LoadResult, ThemeError, UserTheme, load_user_themes
@@ -235,6 +239,7 @@ class ServonautApp(NoticeStartApp):
 
     CSS_PATH = CSS_FILES
     TITLE = "Servonaut"  # not-ui: product name
+    COMMANDS = {PlainSystemCommandsProvider}
     BINDINGS = [
         # Tooltips double as the key descriptions on the help screen.
         Binding("q", "quit_from_content", tr("Quit"), show=True, tooltip=tr("Quit Servonaut")),
@@ -635,6 +640,32 @@ class ServonautApp(NoticeStartApp):
         # Start background fleet auto-scan loop (sleeps first, so safe to
         # call here even before the instance list is fully populated).
         self._start_fleet_auto_scan_loop()
+        self.call_after_refresh(self._start_connector_upkeep)
+
+    def _start_connector_upkeep(self) -> None:
+        """Clean up after and look after installed connectors, off the UI thread.
+
+        Runs after the first screen is there. Without an installed connector it
+        looks at two paths and starts nothing.
+        """
+        from servonaut.connectors import upkeep
+
+        if upkeep.has_leftovers():
+            self.run_worker(
+                functools.partial(upkeep.sweep, self.config_manager),
+                name="connector_sweep", group="connector_sweep", thread=True,
+                exit_on_error=False,
+            )
+        self._look_after_connectors()
+        self.set_interval(
+            upkeep.interval_seconds(self.config_manager.get()),
+            self._look_after_connectors,
+        )
+
+    def _look_after_connectors(self) -> None:
+        from servonaut.connectors import upkeep
+
+        upkeep.start(self.config_manager.get())
 
     def _warn_refused_endpoint_overrides(self) -> None:
         """Show an error for each refused ``SERVONAUT_API_URL`` / ``SERVONAUT_MCP_URL``.
@@ -3700,6 +3731,8 @@ class ServonautApp(NoticeStartApp):
          tr("Team SSH certificate authority and audit")),
         (tr("Go to BW SSH vault"), "nav_bw_vault",
          tr("Bitwarden SSH-key items and the servers using them")),
+        (tr("Go to Connectors"), "nav_connectors",
+         tr("Find, install and update provider connectors")),
         (tr("Go to Findings"), "nav_findings",
          tr("Proactive monitoring findings across the fleet")),
         (tr("Go to Agent activity"), "nav_agent_activity",
@@ -3755,7 +3788,7 @@ class ServonautApp(NoticeStartApp):
     def get_system_commands(self, screen):
         """Textual command palette entries: built-ins, navigation, settings, and quick tasks."""
         from textual.app import SystemCommand
-        from servonaut.screens.settings.registry import PANELS
+        from servonaut.screens.settings.registry import PANELS, with_connector_pages
         from servonaut.widgets.sidebar import Sidebar, _aws_switched_on, is_nav_route_visible
 
         yield from map(built_in_command, super().get_system_commands(screen))
@@ -3804,7 +3837,7 @@ class ServonautApp(NoticeStartApp):
 
             if isinstance(screen, HetznerManagerScreen):
                 yield from screen.project_workspace_commands()
-            for spec in PANELS:
+            for spec in with_connector_pages(PANELS, self):
                 kw = trc("between items of a list", ", ").join(spec.keywords[:5])
                 desc = f"{spec.group} — {kw}" if kw else spec.group
                 yield SystemCommand(
@@ -4454,6 +4487,9 @@ class ServonautApp(NoticeStartApp):
             # upgrade card, or the findings inbox).
             from servonaut.screens.findings import FindingsScreen
             self.switch_screen(FindingsScreen())
+        elif target_id == "nav_connectors":
+            from servonaut.screens.connectors import ConnectorsScreen
+            self.switch_screen(ConnectorsScreen())
         elif target_id == "nav_drift":
             self._open_fleet_memory_tab("drift")
         elif target_id == "nav_memory_export":
@@ -4995,7 +5031,7 @@ class ServonautApp(NoticeStartApp):
         try:
             if (not getattr(self, "_legacy_generation_update", False)
                     and await asyncio.to_thread(UpdateLayout.detect) is not None):
-                self.open_settings_screen("updates")
+                self._open_update_settings()
                 return
             if not self._latest_version:
                 self.notify(tr("Already up to date!"), severity="information")
@@ -5008,6 +5044,13 @@ class ServonautApp(NoticeStartApp):
         finally:
             if not self._update_in_progress:
                 self._set_update_button_disabled(False)
+
+    def _open_update_settings(self) -> None:
+        """Show Settings > Updates for the update worker, unless that closes a dialog."""
+        if any(isinstance(screen, ModalScreen) for screen in self.screen_stack):
+            self.notify(tr("Close the open dialog, then choose Update again."))
+            return
+        self.open_settings_screen("updates")
 
     async def run_requested_upgrade(self) -> tuple[bool, str]:
         """Run a manual update through the owning install."""

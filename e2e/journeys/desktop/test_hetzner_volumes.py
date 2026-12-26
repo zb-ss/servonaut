@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from e2e.harness.desktop import click_widget, nav, open_session
+from e2e.harness.desktop import choose_option, click_widget, nav, open_session
 from e2e.harness.hetzner_volumes import PRIMARY_VOLUME, SECOND_VOLUME, STAGING, seed_volume_projects
 from e2e.journeys.hetzner_volumes import MANAGE, PROJECT_PICKER, WORKSPACE, displayed_ids
 
@@ -40,14 +40,7 @@ async def test_desktop_volume_growth_uses_the_picked_project_and_typed_confirmat
         await click_widget(page, app, tui.on_screen("#btn_hetzner_mgr_volumes"))
         await tui.wait_for_screen(WORKSPACE)
         await page.wait_for_text(str(PRIMARY_VOLUME))
-        picker = tui.on_screen(PROJECT_PICKER)
-        await click_widget(page, app, picker)
-        await tui.wait_until(lambda: picker.expanded, desc="project list open")
-        menu = picker.query_one("SelectOverlay")
-        await page.press("ArrowDown")
-        await tui.wait_until(lambda: menu.highlighted == 1, desc="staging project highlighted")
-        await page.press("Enter")
-        await tui.wait_until(lambda: picker.value == STAGING, desc="staging selected")
+        await choose_option(page, app, PROJECT_PICKER, value=STAGING)
         await tui.wait_until(lambda: displayed_ids(tui) == {SECOND_VOLUME}, desc="only staging volume shown")
 
         await _review_grow(page, app)

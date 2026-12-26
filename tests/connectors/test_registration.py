@@ -76,7 +76,9 @@ def _forget():
             cache.unlink()
 
 
-def _install(tmp_path, family="hostile", title="Hostile", *, manifest=None, **changes):
+def _install(
+    tmp_path, family="hostile", title="Hostile", *, manifest=None, case="good", **changes
+):
     """A record whose interpreter is a script that runs the hostile connector."""
     folder = tmp_path / family
     folder.mkdir()
@@ -84,7 +86,7 @@ def _install(tmp_path, family="hostile", title="Hostile", *, manifest=None, **ch
         _MANIFEST.format(family=family, title=title) if manifest is None else manifest,
         encoding="utf-8",
     )
-    python = hostile_environment(tmp_path / f"env-{family}")
+    python = hostile_environment(tmp_path / f"env-{family}", case)
     record = Record(
         family=family, id=f"acme/{family}", title=title, version="1.0.0", origin="folder",
         path=str(folder), python=python, module="hostile",

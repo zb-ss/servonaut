@@ -19,7 +19,7 @@ restores the laziness the registry's factories were already written for.
 from __future__ import annotations
 
 import logging
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from servonaut.utils.markup import escape_markup as escape
 from textual import events
@@ -34,7 +34,7 @@ from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._footer_fit import fit_footer
 from servonaut.screens.settings.base import SettingsPanel
-from servonaut.screens.settings.registry import PANELS, PanelSpec
+from servonaut.screens.settings.registry import PANELS, PanelSpec, with_connector_pages
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -162,16 +162,19 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         self._active_id: Optional[str] = None
         # group name -> its collapsible SidebarSection, and panel id -> group.
         self._sections: Dict[str, SidebarSection] = {}
-        self._group_of: Dict[str, str] = {spec.id: spec.group for spec in PANELS}
-        self._spec_of: Dict[str, PanelSpec] = {spec.id: spec for spec in PANELS}
-        self._initial_panel: Optional[str] = (
-            initial_panel if initial_panel in self._spec_of else None
-        )
+        # The built-in pages; on_mount adds those of the added connectors.
+        self._use_specs(PANELS)
+        self._initial_panel: Optional[str] = initial_panel
         # A first-field focus that found every field still disabled: the
         # panel, what had focus then, and the request's keep_user_focus.
         # Finished when the panel's fields are ready, unless focus moved or a
         # search started meanwhile.
         self._focus_when_ready: Optional[Tuple[SettingsPanel, Optional[Widget], bool]] = None
+
+    def _use_specs(self, specs: List[PanelSpec]) -> None:
+        self._specs = list(specs)
+        self._group_of: Dict[str, str] = {spec.id: spec.group for spec in specs}
+        self._spec_of: Dict[str, PanelSpec] = {spec.id: spec for spec in specs}
 
     # ------------------------------------------------------------------
     # Composition
@@ -205,6 +208,9 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def on_mount(self) -> None:
         """Mount the initial panel, then build the nav around the one it chose."""
+        self._use_specs(with_connector_pages(self._spec_of.values(), self.app))
+        if self._initial_panel not in self._spec_of:
+            self._initial_panel = None
         # Panels first: the nav expands the group of the panel that actually
         # opened, which differs from the requested one if that panel failed.
         self._mount_panels()
@@ -247,7 +253,7 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         # Preserve PANELS order while grouping.
         ordered_groups: list[str] = []
         buttons_by_group: Dict[str, list[Button]] = {}
-        for spec in PANELS:
+        for spec in self._specs:
             if spec.group not in buttons_by_group:
                 buttons_by_group[spec.group] = []
                 ordered_groups.append(spec.group)
@@ -287,7 +293,7 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         :meth:`_ensure_content` on first selection — see the module docstring
         for why mounting all of them here was the wrong trade.
         """
-        candidates = [spec.id for spec in PANELS]
+        candidates = [spec.id for spec in self._specs]
         if self._initial_panel is not None:
             candidates.insert(0, self._initial_panel)
         for panel_id in candidates:
@@ -535,11 +541,11 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         and groups with no match are hidden entirely. Clearing the query
         restores every button and the default collapse state.
         """
-        has_matches = not query or any(self._spec_matches(spec, query) for spec in PANELS)
+        has_matches = not query or any(self._spec_matches(spec, query) for spec in self._specs)
         self.query_one("#settings-search-empty").display = not has_matches
         self.query_one("#settings-search-clear").display = not has_matches
         if not query:
-            for spec in PANELS:
+            for spec in self._specs:
                 try:
                     self.query_one(f"#navbtn_{spec.id}", Button).display = True
                 except Exception:
@@ -548,7 +554,7 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         groups_with_match = set()
-        for spec in PANELS:
+        for spec in self._specs:
             match = self._spec_matches(spec, query)
             try:
                 self.query_one(f"#navbtn_{spec.id}", Button).display = match
@@ -577,11 +583,16 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         """ctrl+s: save the open account form, else the panel (as its Save button does)."""
         # The account form's own Save wins: pressing the panel's Save instead
         # would leave the half-typed account behind.
-        for form_save in ("btn_aws_account_save", "btn_gcp_account_save"):
+        current = self._current_panel()
+        form_saves = ["btn_aws_account_save", "btn_gcp_account_save"]
+        # A page made at run time names its own.
+        own = getattr(current, "form_save_id", None)
+        if own:
+            form_saves.append(own)
+        for form_save in form_saves:
             if self.pressable_button(form_save) is not None:
                 self.action_press_button(form_save)
                 return
-        current = self._current_panel()
         if current is not None:  # the Appearance panel has no Save button
             self.action_press_button(f"save_{current.PANEL_ID}")
 

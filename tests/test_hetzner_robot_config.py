@@ -18,7 +18,7 @@ from servonaut.config.schema import CONFIG_VERSION, AppConfig, AWSAccount, Hetzn
 from servonaut.services.accounts.registry import AccountRegistry, UnknownAccountError
 from servonaut.services.hetzner_robot_api import ROBOT_API_URL_ENV, RobotConnection, RobotError
 from servonaut.services.hetzner_robot_service import HetznerRobotService
-from servonaut.utils.validation import validate_instance_id
+from servonaut.utils.validation import validate_server_id
 
 
 def test_robot_is_opt_in_and_does_not_change_legacy_account_refs(tmp_path):
@@ -134,7 +134,7 @@ def test_robot_fleet_identity_canonicalizes_endpoint_and_resolves_login(monkeypa
     monkeypatch.setenv(ROBOT_API_URL_ENV, "https://ROBOT.example.invalid:443/v1/")
     config = HetznerRobotConfig(enabled=True, label="fixture..a", username="$ROBOT_TEST_LOGIN", password="$ROBOT_TEST_PWD")
     service = HetznerRobotService(config)
-    original = validate_instance_id(service.fleet_instance_id(number))
+    original = validate_server_id(service.fleet_instance_id(number))
     assert original.startswith("hetzner-robot-v2-") and "fixture" not in original
 
     monkeypatch.setenv(ROBOT_API_URL_ENV, "https://robot.example.invalid/v1")

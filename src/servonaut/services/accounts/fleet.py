@@ -108,6 +108,8 @@ class AccountFleet:
         self.last_fetch_error: Optional[str] = None
         # True when some rows are fresh and others are cached fallbacks.
         self.last_fetch_partial: bool = False
+        # The same messages by account key, for a listing of one account.
+        self._account_errors: Dict[str, str] = {}
         # Accounts whose servers were already listed by an earlier account
         # (the same account configured twice): {later label: earlier label}.
         self.duplicate_accounts: Dict[str, str] = {}
@@ -206,6 +208,7 @@ class AccountFleet:
             f"{label}: not available: {reason}" for label, reason in self.unavailable.items()
         ]
         partial = False
+        self._account_errors = {}
         clean = 0
         raised: List[BaseException] = []
         for binding, result in zip(self.bindings, results):
@@ -213,12 +216,15 @@ class AccountFleet:
                 if isinstance(result, asyncio.CancelledError):
                     raise result
                 raised.append(result)
-                errors.append(self._labelled(binding, str(result) or type(result).__name__))
+                self._account_errors[binding.ref.key] = self._labelled(
+                    binding, str(result) or type(result).__name__)
+                errors.append(self._account_errors[binding.ref.key])
                 continue
             rows.extend(result)
             error = getattr(binding.service, "last_fetch_error", None)
             if isinstance(error, str) and error:
-                errors.append(self._labelled(binding, error))
+                self._account_errors[binding.ref.key] = self._labelled(binding, error)
+                errors.append(self._account_errors[binding.ref.key])
             else:
                 clean += 1
             if getattr(binding.service, "last_fetch_partial", False) is True:
@@ -238,6 +244,16 @@ class AccountFleet:
             self.last_fetch_error = _joined(errors)
             self.last_fetch_partial = True
         return kept
+
+    def account_fetch_status(self, account: str) -> Tuple[Optional[str], bool]:
+        """``(error, partial)`` of the last refresh, for *account* alone."""
+        binding = self.binding(account)
+        if binding is None:
+            return None, False
+        key = binding.ref.key
+        messages = [self._account_errors.get(key), *self.repeat_messages(key)]
+        partial = getattr(binding.service, "last_fetch_partial", False) is True
+        return "; ".join(m for m in messages if m) or None, partial or bool(self.repeat_messages(key))
 
     async def _fetch_one(self, binding: AccountBinding, force_refresh: bool) -> List[dict]:
         try:

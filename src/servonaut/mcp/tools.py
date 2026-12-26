@@ -14,7 +14,7 @@ import secrets
 import time
 from collections import deque
 from pathlib import PurePosixPath
-from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Deque, Dict, List, Mapping, Optional, Tuple
 
 from servonaut.config.accounts import AWS, HETZNER, HETZNER_ROBOT, OVH, PROVIDER_TITLES, primary_label
 from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig, mutation_confirm_ttl_seconds
@@ -51,7 +51,8 @@ from servonaut.services.accounts.headless import (
     unknown_account_error,
     usable_account,
 )
-from servonaut.services.accounts.registry import UnknownAccountError
+from servonaut.services.accounts.fleet import AccountFleet
+from servonaut.services.accounts.registry import UnknownAccountError, row_provider
 from servonaut.services.ip_ban_service import (
     UNLISTED_SERVER,
     aws_bans_protect,
@@ -101,6 +102,7 @@ from servonaut.utils.hetzner_network_actions import (
     network_receipt_project,
     prepare_network_request,
 )
+from servonaut.utils.instance_state import may_answer
 from servonaut.utils.instance_resolver import (
     CUSTOM_QUALIFIER,
     AmbiguousInstanceError,
@@ -124,6 +126,7 @@ from servonaut.services.ssh_host_keys import (
     HostKeyVerificationError,
     detect_host_key_problem,
 )
+from servonaut.services.tool_failures import KnownToolError, audit_detail, tool_failure
 from servonaut.utils.code_load import code_load_failure, code_load_failure_message
 from servonaut.utils.hetzner_firewall_actions import (
     FIREWALL_ACTION_ERRORS, firewall_receipt, firewall_receipt_account, firewall_review,
@@ -134,8 +137,12 @@ from servonaut.utils.hetzner_floating_ip_actions import (
 from servonaut.utils.hetzner_volumes import canonical_volume_json, volume_receipt, volume_review
 from servonaut.utils.remote_shell import shell_quote
 from servonaut.utils.ssh_option_policy import SSHOptionRefused
+from servonaut.services.scan_service import ScanConnectionError
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from servonaut.connectors.tools import ConnectorTools
 
 
 # Headers agents may override on api_request. Everything else is dropped
@@ -271,6 +278,26 @@ def _power_failed(action: PowerAction, server: str, message: str) -> str:
     else:
         template = "Error: {server} could not be rebooted. {message}"
     return template.format(server=server, message=message)
+
+
+def _fetch_status(inventory: Any, account: str) -> Tuple[Any, bool]:
+    """``(error, partial)`` of *inventory*'s last refresh, of *account* if named."""
+    if account and isinstance(inventory, AccountFleet):
+        return inventory.account_fetch_status(account.strip())
+    error = getattr(inventory, "last_fetch_error", None)
+    return error, getattr(inventory, "last_fetch_partial", False) is True
+
+
+def _listed_name(row: Dict) -> str:
+    """The name that tells *row* apart from servers of another account or team."""
+    return qualified_reference(row) if row.get('is_shared') is True else display_name(row)
+
+
+def _has_rows_of(rows: List[Dict], provider: str) -> bool:
+    """Whether *rows* hold a server read from *provider* (a team's don't count)."""
+    return any(
+        not row.get('is_shared') and row_provider(row) == provider for row in rows
+    )
 
 
 def _listed_address(row: Mapping[str, Any]) -> str:
@@ -482,6 +509,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                  shared_memory_reader=None,
                  team_merge=None) -> None:
         self._config_manager = config_manager
+        self._connector_tools: Optional["ConnectorTools"] = None  # made when asked
         # Runs the team-copy merge before a memory tool reads or changes a
         # record (a HeadlessTeamMerge). None in the app, which runs its own.
         self._team_merge = team_merge
@@ -620,6 +648,21 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         from servonaut.config.accounts import aws_enabled
 
         return aws_enabled(self._config_manager.get())
+
+    @property
+    def connector_tools(self) -> "ConnectorTools":
+        """The tools of installed connectors; one object for the session."""
+        if self._connector_tools is None:
+            from servonaut.connectors.tools import ConnectorTools
+
+            self._connector_tools = ConnectorTools(
+                self._config_manager.get, self._guard, self._audit,
+            )
+        return self._connector_tools
+
+    async def connector_tool_info(self, tool: str) -> str:
+        """What a connector says about one of its tools."""
+        return await self.connector_tools.info(tool)
 
     def refusal(self, name: str) -> Optional[str]:
         """Why tool *name* cannot run now (audited), or None.
@@ -1133,7 +1176,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(
                 tool_name, args, audit_result, False, 'instance_not_found',
             )
-            return None, f"Instance not found: {instance_id}"
+            return None, self.not_found_text(instance_id)
         return instance, None
 
     def _team_guard(self, instance: Dict) -> Optional[TeamGuard]:
@@ -1291,7 +1334,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             UnknownAccountError: No account has that label.
         """
         provider = self._listing_provider(account)
-        rows = await self._directory.provider_rows(provider)
+        rows = await self._directory.rows_or_cache(provider)
         if provider == CUSTOM_QUALIFIER or self._accounts is None:
             return rows
         key = account.strip().lower()
@@ -1335,6 +1378,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 await self._directory.all_instances() + await self._shared_server_rows(),
                 region, state,
             ))
+        listed = instances  # before the filters below hide rows
         if region:
             instances = [i for i in instances if i.get('region') == region]
         if state:
@@ -1347,25 +1391,75 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 result += "\n\nSome team servers could not be listed: " + "; ".join(
                     terminal_safe(problem) for problem in problems
                 )
-        inventories = self._provider_inventories()
-        for provider, service in inventories.items():
+        result += self._inventory_warnings(listed, account, only_provider)
+        self._audit.log('list_instances', args, result, True)
+        return MCPDisplayText(result)
+
+    def _inventory_warnings(
+        self, listed: List[Dict], account: str = "", only_provider: Optional[str] = None,
+    ) -> str:
+        """A paragraph per provider whose last listing failed, '' when none did.
+
+        *listed* are the rows being answered from; they tell saved servers
+        apart from none at all. *account* and *only_provider* narrow the
+        answer to the account asked for.
+        """
+        result = ""
+        for provider, service in self._provider_inventories().items():
             label = title_for(provider)
             if only_provider is not None and provider != only_provider:
                 continue
-            fetch_error = getattr(service, "last_fetch_error", None)
-            if getattr(service, "last_fetch_partial", False) is True and fetch_error:
+            fetch_error, partial = _fetch_status(service, account)
+            if partial and fetch_error:
                 # Only the named sources are stale; the other rows are fresh.
                 result += (
                     f"\n\nWarning: the {label} inventory was only partly refreshed. "
                     f"{fetch_error}"
                 )
             elif isinstance(fetch_error, str) and fetch_error:
+                saved = (
+                    f"{label} rows come from the last successful fetch."
+                    if _has_rows_of(listed, provider)
+                    else f"nothing is saved to show for {label}."
+                )
                 result += (
                     f"\n\nWarning: the {label} inventory could not be refreshed "
-                    f"({fetch_error}); {label} rows come from the last successful fetch."
+                    f"({fetch_error}); {saved}"
                 )
-        self._audit.log('list_instances', args, result, True)
-        return MCPDisplayText(result)
+        return result
+
+    def _cached_own_rows(self) -> List[Dict]:
+        """Every provider's saved servers, without any API call."""
+        return [
+            row for provider in self._provider_inventories()
+            for row in self._directory.cached_provider_rows(provider)
+        ]
+
+    def not_found_text(self, reference: str) -> str:
+        """The answer for a server no lookup knows.
+
+        It names each provider that could not be read: the server may be one
+        of theirs, so "not found" alone could be wrong.
+        """
+        account, slash, _name = reference.partition("/")
+        only_provider = None
+        try:
+            only_provider = self._listing_provider(account) if slash else None
+        except UnknownAccountError:  # a name with a slash in it
+            pass
+        return f"Instance not found: {reference}" + self._inventory_warnings(
+            self._cached_own_rows(), account if only_provider else "", only_provider,
+        )
+
+    def _team_copy_warning(self, instance: Dict) -> str:
+        """:meth:`_inventory_warnings` when *instance* is still a team's copy.
+
+        The user's own row of that server may belong to a provider that could
+        not be read, so "nothing stored" is only known for the team's copy.
+        """
+        if instance.get('is_shared') is not True:
+            return ""
+        return self._inventory_warnings(self._cached_own_rows())
 
     async def run_command(
         self, instance_id: str, command: str, transport: str = "auto",
@@ -1684,7 +1778,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         except SSHOptionRefused as e:
             return (f"Error: {e}", False, False, 'team_option_refused', key_source)
         except Exception as e:  # noqa: BLE001
-            return (f"Error: {e}", False, False, 'ssh_error', key_source)
+            fault = tool_failure(e, 'run_command')
+            return (f"Error: {fault.text}", False, False, f'ssh_error: {fault.detail}', key_source)
         finally:
             # Per-call vault-key lifecycle: the MCP server is long-running,
             # so the temp key must not outlive this subprocess.
@@ -1749,8 +1844,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 aws_id, command, region=region, timeout=60,
             )
         except Exception as e:  # noqa: BLE001
-            self._audit.log('run_command', args, '', False, f"ssm_error: {e}", **ssm_extras)
-            return f"{prefix}Error (SSM): {e}"
+            fault = tool_failure(e, 'run_command')
+            self._audit.log('run_command', args, '', False, f"ssm_error: {fault.detail}", **ssm_extras)
+            return f"{prefix}Error (SSM): {fault.text}"
 
         if res.get("command_id"):
             ssm_extras['ssm_command_id'] = res["command_id"]
@@ -1884,11 +1980,12 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 f"(host reachable; raise mcp.command_timeout_seconds for long ops)"
             )
         except Exception as e:
+            fault = tool_failure(e, 'get_server_info')
             self._audit.log(
                 'get_server_info', args, '', False,
                 self._ssh_failure_reason(e), **key_extras,
             )
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
         finally:
             if cleanup is not None:
                 await cleanup()
@@ -2145,8 +2242,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             ips = await ip_service.list_ips()
         except Exception as e:
-            self._audit.log('ovh_list_ips', args, '', False, f"api_error: {e}")
-            return f"Error fetching OVH IPs: {e}"
+            fault = tool_failure(e, 'ovh_list_ips')
+            self._audit.log('ovh_list_ips', args, '', False, f"api_error: {fault.detail}")
+            return f"Error fetching OVH IPs: {fault.text}"
 
         if not ips:
             result = "No IPs found on the OVH account."
@@ -2199,8 +2297,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('ovh_firewall_rules', args, '', False, f"validation: {e}")
             return f"Error: {e}"
         except Exception as e:
-            self._audit.log('ovh_firewall_rules', args, '', False, f"api_error: {e}")
-            return f"Error fetching firewall rules for {ip}: {e}"
+            fault = tool_failure(e, 'ovh_firewall_rules')
+            self._audit.log('ovh_firewall_rules', args, '', False, f"api_error: {fault.detail}")
+            return f"Error fetching firewall rules for {ip}: {fault.text}"
 
         if not rules:
             result = f"No firewall rules found for IP: {ip}"
@@ -2247,8 +2346,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             client = ovh_service.client
             key_names = await _asyncio.to_thread(client.get, "/me/sshKey")
         except Exception as e:
-            self._audit.log('ovh_ssh_keys', args, '', False, f"api_error: {e}")
-            return f"Error fetching OVH SSH keys: {e}"
+            fault = tool_failure(e, 'ovh_ssh_keys')
+            self._audit.log('ovh_ssh_keys', args, '', False, f"api_error: {fault.detail}")
+            return f"Error fetching OVH SSH keys: {fault.text}"
 
         if not key_names:
             result = "No SSH keys found on the OVH account."
@@ -2324,8 +2424,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('ovh_snapshots', args, '', False, f"validation: {e}")
             return f"Error: {e}"
         except Exception as e:
-            self._audit.log('ovh_snapshots', args, '', False, f"api_error: {e}")
-            return f"Error fetching snapshots: {e}"
+            fault = tool_failure(e, 'ovh_snapshots')
+            self._audit.log('ovh_snapshots', args, '', False, f"api_error: {fault.detail}")
+            return f"Error fetching snapshots: {fault.text}"
 
         if not snapshots:
             result = f"No snapshots found. ({label})"
@@ -2375,8 +2476,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('ovh_dns_records', args, '', False, f"validation: {e}")
             return f"Error: {e}"
         except Exception as e:
-            self._audit.log('ovh_dns_records', args, '', False, f"api_error: {e}")
-            return f"Error fetching DNS records for zone {zone!r}: {e}"
+            fault = tool_failure(e, 'ovh_dns_records')
+            self._audit.log('ovh_dns_records', args, '', False, f"api_error: {fault.detail}")
+            return f"Error fetching DNS records for zone {zone!r}: {fault.text}"
 
         if not records:
             filter_note = f" (type={record_type})" if record_type else ""
@@ -2420,8 +2522,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             usage = await billing_service.get_current_usage()
         except Exception as e:
-            self._audit.log('ovh_billing', args, '', False, f"api_error: {e}")
-            return f"Error fetching OVH billing data: {e}"
+            fault = tool_failure(e, 'ovh_billing')
+            self._audit.log('ovh_billing', args, '', False, f"api_error: {fault.detail}")
+            return f"Error fetching OVH billing data: {fault.text}"
 
         lines = ["OVH Billing Summary:"]
 
@@ -2454,8 +2557,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             invoices = await billing_service.get_invoices(limit=limit)
         except Exception as e:
-            self._audit.log('ovh_invoices', args, '', False, f"api_error: {e}")
-            return f"Error fetching OVH invoices: {e}"
+            fault = tool_failure(e, 'ovh_invoices')
+            self._audit.log('ovh_invoices', args, '', False, f"api_error: {fault.detail}")
+            return f"Error fetching OVH invoices: {fault.text}"
 
         if not invoices:
             result = "No invoices found on the OVH account."
@@ -2954,7 +3058,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             output = await asyncio.to_thread(_run_capturing_stdout, _do_reconnect)
         except Exception as e:
-            payload = _error("reconnect_failed", str(e))
+            fault = tool_failure(e, "relay_reconnect")
+            payload = _error("reconnect_failed", fault.text)
             self._audit.log("relay_reconnect", args, json.dumps(payload), False)
             return json.dumps(payload)
 
@@ -3073,6 +3178,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             if requested.get('is_shared') is True:
                 hint = self._shared_memory_unavailable_hint(hint, found)
+            hint += self._team_copy_warning(instance)
             payload = json.dumps({
                 "error": {
                     "code": "missing",
@@ -3160,10 +3266,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                     await self._memory_service.get_summary(meta, max_tokens=1500)
                 ) + self._notice_line(notice)
         except Exception as exc:
-            result = f"Error retrieving memory: {exc}"
+            fault = tool_failure(exc, 'get_server_memory')
+            result = f"Error retrieving memory: {fault.text}"
             self._audit.log(
                 'get_server_memory', {'instance_id': instance_id, 'format': format},
-                result, False, str(exc),
+                result, False, f"api_error: {fault.detail}",
             )
             return result
 
@@ -3425,8 +3532,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 failures = []
                 overall_reason = None if successes else "all_probers_failed"
         except Exception as exc:
-            result = f"Error building memory: {exc}"
-            self._audit.log(tool_name, audit_args, result, False, str(exc))
+            fault = tool_failure(exc, tool_name)
+            result = f"Error building memory: {fault.text}"
+            self._audit.log(tool_name, audit_args, result, False, f"api_error: {fault.detail}")
             return result
 
         response: Dict[str, Any] = {
@@ -3772,8 +3880,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('remember_server_finding', args, str(exc), False, 'record_busy')
             return f"busy: {exc}; nothing was saved, try again"
         except Exception as exc:
-            self._audit.log('remember_server_finding', args, str(exc), False, 'api_error')
-            return f"api_error: {exc}"
+            fault = tool_failure(exc, 'remember_server_finding')
+            self._audit.log('remember_server_finding', args, fault.text, False, f"api_error: {fault.detail}")
+            return f"api_error: {fault.text}"
 
         if result.get("refused"):
             msg = f"Memory is disabled for instance {instance_id}; finding not saved."
@@ -3870,8 +3979,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 provider=provider,
             )
         except Exception as exc:
-            self._audit.log('recall_server_findings', args, str(exc), False, 'api_error')
-            return f"api_error: {exc}"
+            fault = tool_failure(exc, 'recall_server_findings')
+            self._audit.log('recall_server_findings', args, fault.text, False, f"api_error: {fault.detail}")
+            return f"api_error: {fault.text}"
 
         output_fields = ['id', 'title', 'body', 'tags', 'confidence', 'source', 'created_at']
         # Findings are agent-authored + unverified. The result carries the
@@ -3887,6 +3997,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 for f in findings
             ],
         }
+        if warning := self._team_copy_warning(instance).strip():
+            body["_inventory_warning"] = warning
         lookup = self.shared_memory_lookup
         if team_memory_withheld(self._config_manager.get()):
             # Servonaut's own AI, with team memory kept out of its prompts.
@@ -4025,10 +4137,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         except UnknownAccountError as exc:
             return self._account_refused('hetzner_list_servers', args, exc)
         except Exception as exc:
+            fault = tool_failure(exc, 'hetzner_list_servers')
             self._audit.log(
-                'hetzner_list_servers', args, '', False, f"api_error: {exc}",
+                'hetzner_list_servers', args, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error listing Hetzner servers: {exc}"
+            return f"Error listing Hetzner servers: {fault.text}"
 
         if not instances:
             self._audit.log('hetzner_list_servers', args, '0 servers', True)
@@ -4076,10 +4189,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             types = await service.list_server_types()
         except Exception as exc:
+            fault = tool_failure(exc, 'hetzner_list_server_types')
             self._audit.log(
-                'hetzner_list_server_types', args, '', False, f"api_error: {exc}",
+                'hetzner_list_server_types', args, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error listing server types: {exc}"
+            return f"Error listing server types: {fault.text}"
 
         lines = [
             f"Hetzner Cloud server types ({len(types)} total):",
@@ -4208,8 +4322,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         except UnknownAccountError as exc:
             return self._account_refused(tool, audit, exc)
         except Exception as exc:
-            self._audit.log(tool, audit, "", False, "hetzner_network_read_error")
-            return f"Error: {terminal_safe(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit, "", False, f"hetzner_network_read_error: {fault.detail}")
+            return f"Error: {terminal_safe(fault.text)}"
         if isinstance(result, list):
             self._audit.log(tool, audit, f"{len(result)} networks", True)
             return json.dumps([{**row, "account": project} for row in result])
@@ -4251,8 +4366,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool, audit, "", False, "validation")
             return f"Error: {terminal_safe(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit, "", False, "hetzner_network_write_error")
-            return f"Error: {terminal_safe(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit, "", False, f"hetzner_network_write_error: {fault.detail}")
+            return f"Error: {terminal_safe(fault.text)}"
         return self._network_result(tool, audit, project, result)
 
     def _stage_network_confirmation(
@@ -4308,10 +4424,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             keys = await service.list_ssh_keys()
         except Exception as exc:
+            fault = tool_failure(exc, 'hetzner_list_ssh_keys')
             self._audit.log(
-                'hetzner_list_ssh_keys', args, '', False, f"api_error: {exc}",
+                'hetzner_list_ssh_keys', args, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error listing SSH keys: {exc}"
+            return f"Error listing SSH keys: {fault.text}"
 
         if not keys:
             self._audit.log('hetzner_list_ssh_keys', args, '0 keys', True)
@@ -4414,8 +4531,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool, args, '', False, 'hetzner_unavailable')
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, args, '', False, 'api_error')
-            return f"Error reading Hetzner images: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, args, '', False, f"api_error: {fault.detail}")
+            return f"Error reading Hetzner images: {single_line_text(fault.text)}"
 
         self._audit.log(tool, args, summary, True)
         return f"Hetzner project {single_line_text(project)}\n{result}"
@@ -4587,8 +4705,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool, audit_args, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit_args, "", False, "hetzner_image_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit_args, "", False, f"hetzner_image_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         return self._image_action_result(tool, audit_args, project, receipt)
 
     def _stage_hetzner_image_action(
@@ -4650,8 +4769,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         except UnknownAccountError as exc:
             return self._hetzner_audit_account_refused(tool, audit_args, exc)
         except Exception as exc:
-            self._audit.log(tool, audit_args, "", False, "hetzner_image_status_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit_args, "", False, f"hetzner_image_status_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         return self._image_action_result(tool, audit_args, project, receipt)
 
     @staticmethod
@@ -4764,8 +4884,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool, audit_args, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit_args, "", False, "hetzner_volume_read_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit_args, "", False, f"hetzner_volume_read_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
 
         field = {"list_volumes": "volumes", "get_volume": "volume", "list_pending_volume_actions": "actions"}
         if method in field:
@@ -4829,8 +4950,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool, audit_args, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit_args, "", False, "hetzner_volume_write_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit_args, "", False, f"hetzner_volume_write_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         return self._hetzner_volume_receipt(tool, audit_args, project, result)
 
     def _take_hetzner_volume_confirmation(self, confirm: str) -> tuple[float, str, Any, str] | None:
@@ -4901,10 +5023,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return f"Error: {exc}"
         except Exception as exc:
+            fault = tool_failure(exc, 'hetzner_create_ssh_key')
             self._audit.log(
-                'hetzner_create_ssh_key', payload, '', False, f"api_error: {exc}",
+                'hetzner_create_ssh_key', payload, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error registering SSH key {name!r}: {exc}"
+            return f"Error registering SSH key {name!r}: {fault.text}"
 
         result = (
             f"Registered SSH key {key.get('name')!r} "
@@ -4941,11 +5064,12 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return f"Error: {exc}"
         except Exception as exc:
+            fault = tool_failure(exc, 'hetzner_delete_ssh_key')
             self._audit.log(
                 'hetzner_delete_ssh_key', payload, '', False,
-                f"api_error: {exc}",
+                f"api_error: {fault.detail}",
             )
-            return f"Error deleting Hetzner SSH key {identifier!r}: {exc}"
+            return f"Error deleting Hetzner SSH key {identifier!r}: {fault.text}"
 
         result = f"Deleted Hetzner SSH key {identifier!r}."
         self._audit.log('hetzner_delete_ssh_key', payload, result, True)
@@ -5049,8 +5173,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool, audit_args, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit_args, "", False, "hetzner_firewall_read_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit_args, "", False, f"hetzner_firewall_read_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         if method == "get_firewall_action_status":
             return self._firewall_receipt(tool, audit_args, project, result)
         field = "firewalls" if method == "list_firewalls" else "firewall"
@@ -5092,8 +5217,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool, audit_args, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit_args, "", False, "hetzner_firewall_write_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit_args, "", False, f"hetzner_firewall_write_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         return self._firewall_receipt(tool, audit_args, project, result)
 
     def _take_firewall_confirmation(self, confirm: str) -> tuple[float, str, Any, str] | None:
@@ -5232,8 +5358,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool, audit_args, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit_args, "", False, "hetzner_floating_ip_read_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit_args, "", False, f"hetzner_floating_ip_read_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         fields = {"list_floating_ips": "floating_ips", "get_floating_ip": "floating_ip",
                   "list_pending_floating_ip_actions": "actions"}
         if method in fields:
@@ -5276,8 +5403,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool, audit_args, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:
-            self._audit.log(tool, audit_args, "", False, "hetzner_floating_ip_write_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit_args, "", False, f"hetzner_floating_ip_write_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         return self._floating_ip_receipt(tool, audit_args, project, result)
 
     def _take_floating_ip_confirmation(self, confirm: str) -> tuple[float, str, Any, str] | None:
@@ -5371,10 +5499,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return f"Error: {exc}"
         except Exception as exc:
+            fault = tool_failure(exc, 'hetzner_create_server')
             self._audit.log(
-                'hetzner_create_server', payload, '', False, f"api_error: {exc}",
+                'hetzner_create_server', payload, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error creating Hetzner server {name!r}: {exc}"
+            return f"Error creating Hetzner server {name!r}: {fault.text}"
 
         return self._hetzner_created_server_result(payload, instance)
 
@@ -5420,10 +5549,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return f"Error: {exc}"
         except Exception as exc:
+            fault = tool_failure(exc, 'hetzner_delete_server')
             self._audit.log(
-                'hetzner_delete_server', payload, '', False, f"api_error: {exc}",
+                'hetzner_delete_server', payload, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error deleting Hetzner server {identifier!r}: {exc}"
+            return f"Error deleting Hetzner server {identifier!r}: {fault.text}"
 
         result = f"Deleted Hetzner server {identifier!r}."
         self._audit.log('hetzner_delete_server', payload, result, True)
@@ -5492,10 +5622,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return f"Error: {exc}"
         except Exception as exc:
+            fault = tool_failure(exc, tool_name)
             self._audit.log(
-                tool_name, payload, '', False, f"api_error: {exc}",
+                tool_name, payload, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error: {verb} failed on {identifier!r}: {exc}"
+            return f"Error: {verb} failed on {identifier!r}: {fault.text}"
 
         result = f"Hetzner server {identifier!r}: {verb}."
         self._audit.log(tool_name, payload, result, True)
@@ -5585,10 +5716,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return f"Error: {exc}"
         except Exception as exc:
+            fault = tool_failure(exc, 'ovh_create_instance')
             self._audit.log(
-                'ovh_create_instance', payload, '', False, f"api_error: {exc}",
+                'ovh_create_instance', payload, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error creating OVH instance {name!r}: {exc}"
+            return f"Error creating OVH instance {name!r}: {fault.text}"
 
         text = (
             f"Created OVH Cloud instance {result.get('name', name)!r} "
@@ -5637,10 +5769,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return f"Error: {exc}"
         except Exception as exc:
+            fault = tool_failure(exc, 'ovh_delete_instance')
             self._audit.log(
-                'ovh_delete_instance', payload, '', False, f"api_error: {exc}",
+                'ovh_delete_instance', payload, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error deleting OVH instance {project_id}/{instance_id}: {exc}"
+            return f"Error deleting OVH instance {project_id}/{instance_id}: {fault.text}"
 
         text = f"Deleted OVH instance {project_id}/{instance_id}."
         self._audit.log('ovh_delete_instance', payload, text, True)
@@ -5714,10 +5847,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return f"Error: {exc}"
         except Exception as exc:
+            fault = tool_failure(exc, tool_name)
             self._audit.log(
-                tool_name, payload, '', False, f"api_error: {exc}",
+                tool_name, payload, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error: {verb} failed on OVH {provider_type} {instance_id}: {exc}"
+            return f"Error: {verb} failed on OVH {provider_type} {instance_id}: {fault.text}"
 
         text = f"OVH {provider_type} {instance_id}: {verb}."
         self._audit.log(tool_name, payload, text, True)
@@ -5773,10 +5907,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             groups = await cloudwatch.list_log_groups(prefix, region)
         except Exception as e:
+            fault = tool_failure(e, 'cloudwatch_list_log_groups')
             self._audit.log(
-                'cloudwatch_list_log_groups', args, '', False, f"api_error: {e}",
+                'cloudwatch_list_log_groups', args, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error listing CloudWatch log groups: {e}"
+            return f"Error listing CloudWatch log groups: {fault.text}"
 
         if not groups:
             self._audit.log('cloudwatch_list_log_groups', args, '0 groups', True)
@@ -5876,10 +6011,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 effective_filter, region, max_events,
             )
         except Exception as e:
+            fault = tool_failure(e, 'cloudwatch_get_log_events')
             self._audit.log(
-                'cloudwatch_get_log_events', args, '', False, f"api_error: {e}",
+                'cloudwatch_get_log_events', args, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error fetching CloudWatch log events: {e}"
+            return f"Error fetching CloudWatch log events: {fault.text}"
 
         if not events:
             self._audit.log('cloudwatch_get_log_events', args, '0 events', True)
@@ -6004,10 +6140,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 log_group, start_time, end_time, "", region, max_events,
             )
         except Exception as e:
+            fault = tool_failure(e, 'cloudwatch_top_ips')
             self._audit.log(
-                'cloudwatch_top_ips', args, '', False, f"api_error: {e}",
+                'cloudwatch_top_ips', args, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error fetching CloudWatch log events: {e}"
+            return f"Error fetching CloudWatch log events: {fault.text}"
 
         top = cloudwatch.extract_top_ips(
             events, limit, action or None,
@@ -6091,10 +6228,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 max(1, int(limit)), max(5, int(timeout_seconds)),
             )
         except Exception as e:
+            fault = tool_failure(e, 'cloudwatch_insights')
             self._audit.log(
-                'cloudwatch_insights', args, '', False, f"api_error: {e}",
+                'cloudwatch_insights', args, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error running CloudWatch Logs Insights query: {e}"
+            return f"Error running CloudWatch Logs Insights query: {fault.text}"
 
         status = res.get("status", "Unknown")
         rows = res.get("rows", [])
@@ -6258,8 +6396,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('aws_call', args, '', False, f"validation: {e}")
             return f"Error: {e}"
         except Exception as e:  # noqa: BLE001 - surface boto3/botocore errors
-            self._audit.log('aws_call', args, '', False, f"api_error: {e}")
-            return f"Error calling {svc}.{op}: {e}"
+            fault = tool_failure(e, 'aws_call')
+            self._audit.log('aws_call', args, '', False, f"api_error: {fault.detail}")
+            return f"Error calling {svc}.{op}: {fault.text}"
 
         text = self._format_aws_call_result(svc, op, result)
         self._audit.log('aws_call', args, text, True)
@@ -6463,10 +6602,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 resource_type=resource_type, max_results=max_results,
             )
         except Exception as e:
+            fault = tool_failure(e, 'cloudtrail_lookup_events')
             self._audit.log(
-                'cloudtrail_lookup_events', args, '', False, f"api_error: {e}",
+                'cloudtrail_lookup_events', args, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error looking up CloudTrail events: {e}"
+            return f"Error looking up CloudTrail events: {fault.text}"
 
         if not events:
             self._audit.log('cloudtrail_lookup_events', args, '0 events', True)
@@ -6619,8 +6759,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('ip_ban_list_banned', args, '', False, f"config: {e}")
             return f"Error: {e}"
         except Exception as e:
-            self._audit.log('ip_ban_list_banned', args, '', False, f"api_error: {e}")
-            return f"Error listing banned IPs for {config_name!r}: {e}"
+            fault = tool_failure(e, 'ip_ban_list_banned')
+            self._audit.log('ip_ban_list_banned', args, '', False, f"api_error: {fault.detail}")
+            return f"Error listing banned IPs for {config_name!r}: {fault.text}"
 
         if not banned:
             self._audit.log('ip_ban_list_banned', args, '0 banned', True)
@@ -6753,8 +6894,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 await cleanup()
             if isinstance(exc, VaultCredentialError):
                 if update := find_client_update_required(exc):
-                    raise RuntimeError(self._vault_update_message(update)) from exc
-                raise RuntimeError(str(exc)) from exc
+                    raise KnownToolError(self._vault_update_message(update)) from exc
+                raise KnownToolError(str(exc)) from exc
             raise
         if hop is None:
             return conn, cleanup
@@ -6819,24 +6960,24 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 # Native bindings are authenticated credentials; never bypass
                 # an integrity/authentication failure with a local key.
                 if update := find_client_update_required(exc):
-                    raise RuntimeError(self._vault_update_message(update)) from exc
+                    raise KnownToolError(self._vault_update_message(update)) from exc
                 if failure := code_load_failure(exc):
-                    raise RuntimeError(code_load_failure_message(failure)) from exc
-                raise RuntimeError("Native Vault SSH credential could not be verified") from exc
+                    raise KnownToolError(code_load_failure_message(failure)) from exc
+                raise KnownToolError("Native Vault SSH credential could not be verified") from exc
             if lease is not None:
                 identity_agent = getattr(lease, 'identity_agent', None)
                 identity_file = getattr(lease, 'identity_file', None)
                 known_hosts_path = getattr(lease, 'known_hosts_path', None)
                 if not isinstance(identity_agent, str) or not identity_agent:
-                    raise RuntimeError(
+                    raise KnownToolError(
                         "Native Vault SSH credential is missing its private identity agent"
                     )
                 if not isinstance(identity_file, str) or not identity_file:
-                    raise RuntimeError(
+                    raise KnownToolError(
                         "Native Vault SSH credential is missing its public identity file"
                     )
                 if not isinstance(known_hosts_path, str) or not known_hosts_path:
-                    raise RuntimeError(
+                    raise KnownToolError(
                         "Native Vault SSH credential is missing its strict host-key file"
                     )
                 conn = dict(conn)
@@ -6875,9 +7016,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
 
                 return conn, _close_lease
             if requires_native:
-                raise RuntimeError("Native Vault SSH credential is unavailable")
+                raise KnownToolError("Native Vault SSH credential is unavailable")
         elif requires_native:
-            raise RuntimeError("Native Vault SSH credential has no active runtime")
+            raise KnownToolError("Native Vault SSH credential has no active runtime")
 
         ref = await self._ssh_ref(instance)
         if ref is None or ref.source not in {'personal', 'team'}:
@@ -7190,7 +7331,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         lines = [f"{'Name':<30} {'ID':<20} {'State':<10} {'Public IP':<16} {'Region':<14}"]
         lines.append('-' * 90)
         for i in instances:
-            name = qualified_reference(i) if i.get('is_shared') is True else display_name(i)
+            name = _listed_name(i)
             lines.append(
                 f"{name:<30} "
                 f"{i.get('id', ''):<20} "
@@ -7275,8 +7416,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool_name, payload, '', False, f"provider_error:{exc.code.value}")
             return _power_failed(action, server, exc.message)
         except Exception as exc:  # noqa: BLE001 - every outcome writes its audit row
-            message = scrub(str(exc) or type(exc).__name__)
-            self._audit.log(tool_name, payload, '', False, f"api_error: {message}")
+            fault = tool_failure(exc, tool_name)
+            # Provider plugins raise their own types: scrub what is kept as before.
+            message = scrub(fault.text)
+            self._audit.log(tool_name, payload, '', False, f"api_error: {scrub(fault.detail)}")
             return _power_failed(action, server, message)
 
         accepted = _power_accepted(action, server, provider)
@@ -7288,7 +7431,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             state = _state_now(await service.server_state(instance))
         except Exception as exc:  # noqa: BLE001 - the action was accepted all the same
-            state = _state_unread(scrub(str(exc) or type(exc).__name__))
+            state = _state_unread(scrub(tool_failure(exc, tool_name).text))
         return f"{accepted} {state}"
 
     async def server_start(self, identifier: str, account: str = "") -> str:
@@ -7361,8 +7504,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool_name, payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log(tool_name, payload, '', False, f"api_error: {exc}")
-            return f"Error: {verb} failed on EC2 {instance_id} ({region}): {exc}"
+            fault = tool_failure(exc, tool_name)
+            self._audit.log(tool_name, payload, '', False, f"api_error: {fault.detail}")
+            return f"Error: {verb} failed on EC2 {instance_id} ({region}): {fault.text}"
 
         text = f"EC2 instance {instance_id} ({region}): {verb}."
         self._audit.log(tool_name, payload, text, True)
@@ -7447,8 +7591,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('aws_run_instances', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('aws_run_instances', payload, '', False, f"api_error: {exc}")
-            return f"Error launching EC2 instances in {region}: {exc}"
+            fault = tool_failure(exc, 'aws_run_instances')
+            self._audit.log('aws_run_instances', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error launching EC2 instances in {region}: {fault.text}"
 
         result_data = {
             'count': len(instances),
@@ -7495,8 +7640,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 bootstrap_region or 'us-east-1',
             )
         except Exception as exc:
-            self._audit.log('aws_list_regions', payload, '', False, f"api_error: {exc}")
-            return f"Error listing AWS regions: {exc}"
+            fault = tool_failure(exc, 'aws_list_regions')
+            self._audit.log('aws_list_regions', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error listing AWS regions: {fault.text}"
 
         lines = [
             f"AWS regions ({len(regions)} total):",
@@ -7545,8 +7691,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('aws_list_amis', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('aws_list_amis', payload, '', False, f"api_error: {exc}")
-            return f"Error listing AMIs in {region}: {exc}"
+            fault = tool_failure(exc, 'aws_list_amis')
+            self._audit.log('aws_list_amis', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error listing AMIs in {region}: {fault.text}"
 
         lines = [
             f"AMIs in {region} ({len(amis)} results):",
@@ -7590,8 +7737,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('aws_list_instance_types', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('aws_list_instance_types', payload, '', False, f"api_error: {exc}")
-            return f"Error listing instance types in {region}: {exc}"
+            fault = tool_failure(exc, 'aws_list_instance_types')
+            self._audit.log('aws_list_instance_types', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error listing instance types in {region}: {fault.text}"
 
         lines = [
             f"EC2 instance types in {region} ({len(types)} results):",
@@ -7629,8 +7777,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('aws_list_key_pairs', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('aws_list_key_pairs', payload, '', False, f"api_error: {exc}")
-            return f"Error listing key pairs in {region}: {exc}"
+            fault = tool_failure(exc, 'aws_list_key_pairs')
+            self._audit.log('aws_list_key_pairs', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error listing key pairs in {region}: {fault.text}"
 
         lines = [
             f"EC2 key pairs in {region} ({len(keys)} total):",
@@ -7668,8 +7817,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('aws_list_subnets', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('aws_list_subnets', payload, '', False, f"api_error: {exc}")
-            return f"Error listing subnets in {region}: {exc}"
+            fault = tool_failure(exc, 'aws_list_subnets')
+            self._audit.log('aws_list_subnets', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error listing subnets in {region}: {fault.text}"
 
         lines = [
             f"VPC subnets in {region} ({len(subnets)} total):",
@@ -7709,8 +7859,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('aws_list_security_groups', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('aws_list_security_groups', payload, '', False, f"api_error: {exc}")
-            return f"Error listing security groups in {region}: {exc}"
+            fault = tool_failure(exc, 'aws_list_security_groups')
+            self._audit.log('aws_list_security_groups', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error listing security groups in {region}: {fault.text}"
 
         lines = [
             f"EC2 security groups in {region} ({len(groups)} total):",
@@ -7812,8 +7963,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             buckets = await svc.list_buckets()
         except Exception as exc:
-            self._audit.log('s3_list_buckets', payload, '', False, f"api_error: {exc}")
-            return f"Error listing {provider} S3 buckets: {exc}"
+            fault = tool_failure(exc, 's3_list_buckets')
+            self._audit.log('s3_list_buckets', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error listing {provider} S3 buckets: {fault.text}"
 
         # A provider that lists buckets per region (OVH) reports each one's
         # region; the bucket tools take it as their `region` argument.
@@ -7865,8 +8017,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('s3_list_objects', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('s3_list_objects', payload, '', False, f"api_error: {exc}")
-            return f"Error listing objects in s3://{bucket}: {exc}"
+            fault = tool_failure(exc, 's3_list_objects')
+            self._audit.log('s3_list_objects', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error listing objects in s3://{bucket}: {fault.text}"
 
         result = json.dumps({
             "bucket": bucket,
@@ -7918,8 +8071,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('s3_download_object', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('s3_download_object', payload, '', False, f"api_error: {exc}")
-            return f"Error downloading s3://{bucket}/{key}: {exc}"
+            fault = tool_failure(exc, 's3_download_object')
+            self._audit.log('s3_download_object', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error downloading s3://{bucket}/{key}: {fault.text}"
 
         from pathlib import Path as _Path
         resolved = str(_Path(local_path).expanduser().resolve())
@@ -7952,8 +8106,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('s3_create_bucket', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('s3_create_bucket', payload, '', False, f"api_error: {exc}")
-            return f"Error creating {provider} S3 bucket {bucket!r}: {exc}"
+            fault = tool_failure(exc, 's3_create_bucket')
+            self._audit.log('s3_create_bucket', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error creating {provider} S3 bucket {bucket!r}: {fault.text}"
 
         # Report where it actually landed: the explicit override, else the
         # provider's configured region, else the credential chain's default.
@@ -7992,8 +8147,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('s3_delete_bucket', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('s3_delete_bucket', payload, '', False, f"api_error: {exc}")
-            return f"Error deleting {provider} S3 bucket {bucket!r}: {exc}"
+            fault = tool_failure(exc, 's3_delete_bucket')
+            self._audit.log('s3_delete_bucket', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error deleting {provider} S3 bucket {bucket!r}: {fault.text}"
 
         result = f"Deleted {provider} S3 bucket {bucket!r}."
         self._audit.log('s3_delete_bucket', payload, result, True)
@@ -8088,8 +8244,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(name, payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log(name, payload, '', False, f"api_error: {exc}")
-            return f"Error forming the public object URL for {provider} S3: {exc}"
+            fault = tool_failure(exc, name)
+            self._audit.log(name, payload, '', False, f"api_error: {fault.detail}")
+            return f"Error forming the public object URL for {provider} S3: {fault.text}"
         result = json.dumps({"bucket": bucket, "key": key, "url": url})
         self._audit.log(name, payload, result, True)
         return result
@@ -8129,8 +8286,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('s3_upload_object', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('s3_upload_object', payload, '', False, f"api_error: {exc}")
-            return f"Error uploading to s3://{bucket}/{key}: {exc}"
+            fault = tool_failure(exc, 's3_upload_object')
+            self._audit.log('s3_upload_object', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error uploading to s3://{bucket}/{key}: {fault.text}"
 
         from pathlib import Path as _Path
         import os as _os
@@ -8168,8 +8326,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('s3_delete_object', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('s3_delete_object', payload, '', False, f"api_error: {exc}")
-            return f"Error deleting s3://{bucket}/{key} ({provider}): {exc}"
+            fault = tool_failure(exc, 's3_delete_object')
+            self._audit.log('s3_delete_object', payload, '', False, f"api_error: {fault.detail}")
+            return f"Error deleting s3://{bucket}/{key} ({provider}): {fault.text}"
 
         result = f"Deleted s3://{bucket}/{key} ({provider})."
         self._audit.log('s3_delete_object', payload, result, True)
@@ -8215,10 +8374,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('s3_copy_object', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('s3_copy_object', payload, '', False, f"api_error: {exc}")
+            fault = tool_failure(exc, 's3_copy_object')
+            self._audit.log('s3_copy_object', payload, '', False, f"api_error: {fault.detail}")
             return (
                 f"Error copying s3://{src_bucket}/{src_key} to "
-                f"s3://{dst_bucket}/{dst_key} ({provider}): {exc}"
+                f"s3://{dst_bucket}/{dst_key} ({provider}): {fault.text}"
             )
 
         result = (
@@ -8264,10 +8424,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('s3_move_object', payload, '', False, f"validation: {exc}")
             return f"Error: {exc}"
         except Exception as exc:
-            self._audit.log('s3_move_object', payload, '', False, f"api_error: {exc}")
+            fault = tool_failure(exc, 's3_move_object')
+            self._audit.log('s3_move_object', payload, '', False, f"api_error: {fault.detail}")
             return (
                 f"Error moving s3://{src_bucket}/{src_key} to "
-                f"s3://{dst_bucket}/{dst_key} ({provider}): {exc}"
+                f"s3://{dst_bucket}/{dst_key} ({provider}): {fault.text}"
             )
 
         result = (
@@ -8317,10 +8478,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return f"Error: {exc}"
         except Exception as exc:
+            fault = tool_failure(exc, 's3_generate_presigned_url')
             self._audit.log(
-                's3_generate_presigned_url', payload, '', False, f"api_error: {exc}",
+                's3_generate_presigned_url', payload, '', False, f"api_error: {fault.detail}",
             )
-            return f"Error generating presigned URL for s3://{bucket}/{key}: {exc}"
+            return f"Error generating presigned URL for s3://{bucket}/{key}: {fault.text}"
 
         # CRITICAL: audit result MUST NOT contain the URL — it's a bearer secret.
         # Only log a placeholder with the length so auditors can see the call
@@ -8347,7 +8509,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             return 'client_update_required'
         if isinstance(error, SSHOptionRefused):
             return 'team_option_refused'
-        return f"ssh_error: {error}"
+        return f"ssh_error: {audit_detail(error)}"
 
     async def _exec_ssh(
         self, instance: Dict, command: str, timeout: int = 60,
@@ -8487,11 +8649,12 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return "Error: web_traffic_summary timed out after 90 seconds"
         except Exception as e:
+            fault = tool_failure(e, 'web_traffic_summary')
             self._audit.log(
                 'web_traffic_summary', args, '', False, self._ssh_failure_reason(e),
                 **key_extras,
             )
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
 
         from servonaut.utils.log_analysis import (
             summarize_web_traffic, format_web_traffic,
@@ -8545,6 +8708,20 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         'print a[n]}\' | sort -un | tr \'\\n\' \',\')"'
     )
 
+    @staticmethod
+    def _leave_out_by_state(instances: List[Dict], running_only: bool) -> Tuple[List[Dict], str]:
+        """The servers to probe, and the sentence about those left out ('' if none)."""
+        if not running_only:
+            return instances, ''
+        kept = [i for i in instances if may_answer(i.get('state'))]
+        count = len(instances) - len(kept)
+        if not count:
+            return kept, ''
+        return kept, (
+            f"\n\n{count} server(s) left out because of their state (stopped, starting, "
+            "stopping or gone). Pass running_only=false to probe them too."
+        )
+
     async def fleet_health_snapshot(
         self, region: str = "", running_only: bool = True, timeout: int = 15,
         account: str = "",
@@ -8564,23 +8741,26 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('fleet_health_snapshot', args, '', False, reason)
             return f"Blocked: {reason}"
 
+        only_provider = None
         if account:
             try:
+                only_provider = self._listing_provider(account)
                 instances = await self._account_rows(account)
             except UnknownAccountError as e:
                 return self._account_refused('fleet_health_snapshot', args, e)
         else:
             instances = await self._gather_all_instances()
+        # A provider that could not be read must not look like one without servers.
+        warnings = self._inventory_warnings(instances, account, only_provider)
         if region:
             instances = [i for i in instances if i.get('region') == region]
-        if running_only:
-            instances = [
-                i for i in instances
-                if (i.get('state') or 'running').lower() in ('running', '')
-            ]
+        instances, left_out_note = self._leave_out_by_state(instances, running_only)
         if not instances:
             self._audit.log('fleet_health_snapshot', args, '0 targets', True)
-            return "No instances to probe (after region/state filtering)."
+            return (
+                "No instances to probe (after region/state filtering)."
+                + left_out_note + warnings
+            )
 
         per_host_timeout = max(5, min(int(timeout or 15), 60))
 
@@ -8600,13 +8780,15 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         update_notes: set[str] = set()
 
         async def _probe(inst: Dict) -> Dict:
-            name = inst.get('name') or inst.get('id') or '?'
+            name = _listed_name(inst) or inst.get('id') or '?'
             extras: Dict[str, Any] = {}
             try:
-                stdout, _ = await self._exec_ssh(
+                stdout, stderr = await self._exec_ssh(
                     inst, self._FLEET_PROBE_CMD, timeout=per_host_timeout,
                     audit_extras=extras,
                 )
+                if extras.get('exit_code') == _SSH_OWN_FAILURE_EXIT_CODE and not stdout:
+                    return {'name': name, 'error': ScanConnectionError.from_ssh_stderr(stderr).reason}
                 return fleet_row_from_probe(name, stdout)
             except asyncio.TimeoutError:
                 return {'name': name, 'error': 'timeout'}
@@ -8620,13 +8802,14 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 if update := find_client_update_required(e):
                     update_notes.add(self._vault_update_message(update))
                     return {'name': name, 'error': 'client_update_required'}
-                return {'name': name, 'error': str(e)[:80]}
+                fault = tool_failure(e, 'web_traffic_summary')
+                return {'name': name, 'error': fault.text[:80] if fault.is_known else fault.detail}
             finally:
                 if extras.get('key_source'):
                     fleet_key_sources.add(extras['key_source'])
 
         rows = await asyncio.gather(*(_probe(i) for i in instances))
-        result = format_fleet_table(list(rows))
+        result = format_fleet_table(list(rows)) + left_out_note + warnings
         if host_key_notes:
             result += "\n\n" + "\n".join(sorted(host_key_notes))
         agg_extras = (
@@ -8682,8 +8865,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             rows = await service.enrich(ip_list)
         except Exception as e:  # noqa: BLE001
-            self._audit.log('enrich_ips', args, '', False, f"lookup_error: {e}")
-            return f"Error enriching IPs: {e}"
+            fault = tool_failure(e, 'enrich_ips')
+            self._audit.log('enrich_ips', args, '', False, f"lookup_error: {fault.detail}")
+            return f"Error enriching IPs: {fault.text}"
 
         from servonaut.services.ip_enrichment_service import format_enrichment
         result = format_enrichment(rows)
@@ -8770,8 +8954,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                     profile.password_secret,
                 )
             except Exception as e:  # noqa: BLE001
-                self._audit.log(tool_name, args, '', False, f"secret_error: {e}")
-                return None, None, None, f"Error reading secret: {e}"
+                fault = tool_failure(e, tool_name)
+                self._audit.log(tool_name, args, '', False, f"secret_error: {fault.detail}")
+                return None, None, None, f"Error reading secret: {fault.text}"
             if password is None:
                 self._audit.log(tool_name, args, '', False, 'secret_not_found')
                 return None, None, None, (
@@ -8951,10 +9136,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return "Error: db_processlist timed out after 30 seconds"
         except Exception as e:  # noqa: BLE001
+            fault = tool_failure(e, 'db_processlist')
             self._audit.log(
                 'db_processlist', args, '', False, self._ssh_failure_reason(e), **key_extras,
             )
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
 
         output = stdout or ""
         if stderr.strip():
@@ -9019,10 +9205,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             return "Error: db_top_queries timed out after 30 seconds"
         except Exception as e:  # noqa: BLE001
+            fault = tool_failure(e, 'db_top_queries')
             self._audit.log(
                 'db_top_queries', args, '', False, self._ssh_failure_reason(e), **key_extras,
             )
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
 
         output = stdout or ""
         if stderr.strip():
@@ -9101,8 +9288,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             ingress = IngressPathService(self._aws_context_for(instance))
             topo = await ingress.describe(aws_id, private_ip, eff_region)
         except Exception as e:  # noqa: BLE001
-            self._audit.log('describe_ingress_path', args, '', False, f"aws_error: {e}")
-            return f"Error walking ingress path: {e}"
+            fault = tool_failure(e, 'describe_ingress_path')
+            self._audit.log('describe_ingress_path', args, '', False, f"aws_error: {fault.detail}")
+            return f"Error walking ingress path: {fault.text}"
 
         remoteip = None
         update_message = None
@@ -9271,7 +9459,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 else:
                     res = await self._ip_ban_service.unban_ip(target, config_name)
             except Exception as e:  # noqa: BLE001
-                failed.append({"ip": target, "reason": str(e)})
+                failed.append({"ip": target, "reason": tool_failure(e, 'ip_ban_set').text})
                 continue
             if res.get('success'):
                 applied.append(target)
@@ -9536,7 +9724,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                     else:
                         res = await self._ip_ban_service.unban_ip(ip, cfg.name)
                 except Exception as e:  # noqa: BLE001
-                    res = {'success': False, 'message': str(e)}
+                    res = {'success': False, 'message': tool_failure(e, 'block_ip').text}
                 layer = getattr(cfg, 'method', 'sg')
                 layer = {'security_group': 'sg', 'nacl': 'nacl', 'waf': 'waf'}.get(layer, layer)
                 applied = bool(res.get('success'))
@@ -9652,8 +9840,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 db_instance, region=region, window_hours=max(1, int(window_hours or 3)),
             )
         except Exception as e:  # noqa: BLE001
-            self._audit.log('rds_metrics', args, '', False, f"aws_error: {e}")
-            return f"Error fetching RDS metrics: {e}"
+            fault = tool_failure(e, 'rds_metrics')
+            self._audit.log('rds_metrics', args, '', False, f"aws_error: {fault.detail}")
+            return f"Error fetching RDS metrics: {fault.text}"
 
         result = format_rds_metrics(data)
         self._audit.log('rds_metrics', args, result, True)
@@ -9757,7 +9946,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 if update := find_client_update_required(e):
                     return [], ('client_update_required', self._vault_update_message(update))
                 if src == "ssh":
-                    return [], ("ssh_error", str(e))
+                    return [], ("ssh_error", tool_failure(e, 'db_setup_scan').text)
         if not candidates and src in ("auto", "local") and search_path:
             import os
             if os.path.isfile(os.path.expanduser(search_path)):
@@ -9996,8 +10185,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             await self._secret_provider.set_secret(secret_name, cand.password)
         except Exception as e:  # noqa: BLE001
-            self._audit.log('db_setup_save', args, '', False, f"secret_error: {e}")
-            return f"Error storing secret: {e}"
+            fault = tool_failure(e, 'db_setup_save')
+            self._audit.log('db_setup_save', args, '', False, f"secret_error: {fault.detail}")
+            return f"Error storing secret: {fault.text}"
 
         # Persist the db_profile, replacing any existing one for the SAME
         # (instance, label) pair — so multiple labelled DBs on one instance
@@ -10026,8 +10216,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             self._config_manager.update(db_profiles=profiles)
         except Exception as e:  # noqa: BLE001
-            self._audit.log('db_setup_save', args, '', False, f"config_error: {e}")
-            return f"Error saving db_profile: {e}"
+            fault = tool_failure(e, 'db_setup_save')
+            self._audit.log('db_setup_save', args, '', False, f"config_error: {fault.detail}")
+            return f"Error saving db_profile: {fault.text}"
 
         # Consume the token so the staged plaintext doesn't linger.
         staging_store.pop(token, None)
@@ -10076,6 +10267,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 f"but were saved for {_who}. If that was not intended, undo "
                 f"with {_undo} and save again without instance_id."
             )
+        result += self._unchecked_name_note(target_name, target_instance, instance_id)
         self._audit.log(
             'db_setup_save', args, result, True,
             **({'instance_mismatch': True} if scanned_on else {}),
@@ -10140,7 +10332,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         name or its id) is ambiguous, and the profile is left alone rather
         than risk replacing or removing another server's credentials.
         Returns ``""`` when the name is empty, equals the id, keys no
-        profile, is ambiguous, or the fleet cannot be listed.
+        profile, is ambiguous, or the fleet cannot be listed in full.
         """
         key = (name or "").strip().lower()
         canonical = (canonical_id or "").strip().lower()
@@ -10154,13 +10346,32 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         except Exception as e:  # noqa: BLE001 — unsure means leave it alone
             logger.warning("Could not check which servers are named %r: %s", name, e)
             return ""
+        if self._inventory_warnings([]):
+            # A server of an unread provider could share the name.
+            return ""
         owners = {_instance_key(m).strip().lower() for m in matches}
         return key if owners == {canonical} else ""
 
-    @staticmethod
-    def _db_profile_target_error(code: str, instance_id: str) -> str:
+    def _unchecked_name_note(self, name: str, canonical_id: str, typed: str) -> str:
+        """What to tell the agent when a name-keyed db_profile was left alone
+        because a provider could not be read ('' otherwise).
+
+        A profile keyed by the *typed* reference is handled as asked.
+        """
+        key = (name or "").strip().lower()
+        if not key or key in (canonical_id.strip().lower(), typed.strip().lower()):
+            return ""
+        profiles = self._config_manager.get().db_profiles
+        if not any((p.instance or "").strip().lower() == key for p in profiles):
+            return ""
+        warnings = self._inventory_warnings(self._cached_own_rows())
+        if not warnings:
+            return ""
+        return f"{warnings}\n\nThe db_profile saved under the name {name!r} was left alone."
+
+    def _db_profile_target_error(self, code: str, instance_id: str) -> str:
         if code == 'instance_not_found':
-            return f"Instance not found: {instance_id}"
+            return self.not_found_text(instance_id)
         return (
             "Error: this staged credential is not tied to a scanned "
             "instance. Pass instance_id='<instance>' to say which server "
@@ -10213,6 +10424,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             await self._legacy_name_key(str(instance.get('name') or ''), target_id)
             if instance else ''
         )
+        name_note = (
+            self._unchecked_name_note(str(instance.get('name') or ''), target_id, target)
+            if instance else ''
+        )
         config = self._config_manager.get()
         keys = {target, target_id, target_name}
         keys.discard("")
@@ -10222,7 +10437,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         ]
         if not instance_profiles:
             self._audit.log('db_setup_remove', args, '', False, 'no_db_profile')
-            return f"No db_profile found for {instance_id}."
+            return f"No db_profile found for {instance_id}." + name_note
 
         if app.strip():
             # The typed key stands in for the name when the name is not
@@ -10263,8 +10478,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             self._config_manager.update(db_profiles=remaining)
         except Exception as e:  # noqa: BLE001
-            self._audit.log('db_setup_remove', args, '', False, f"config_error: {e}")
-            return f"Error removing db_profile: {e}"
+            fault = tool_failure(e, 'db_setup_remove')
+            self._audit.log('db_setup_remove', args, '', False, f"config_error: {fault.detail}")
+            return f"Error removing db_profile: {fault.text}"
 
         secret_note = ""
         if delete_secret and match.password_secret and self._secret_provider is not None:
@@ -10278,13 +10494,13 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 )
             except Exception as e:  # noqa: BLE001
                 secret_note = (f" (could not delete secret "
-                               f"{match.password_secret!r}: {e})")
+                               f"{match.password_secret!r}: {tool_failure(e, 'db_setup_remove').text})")
         elif match.password_secret:
             secret_note = (f" Secret {match.password_secret!r} left in the "
                            "store (delete_secret=false or no provider).")
 
         _lbl = f" [{match.label}]" if match.label else ""
-        result = f"Removed db_profile for {instance_id}{_lbl}.{secret_note}"
+        result = f"Removed db_profile for {instance_id}{_lbl}.{secret_note}{name_note}"
         self._audit.log('db_setup_remove', args, result, True)
         return result
 
@@ -10356,8 +10572,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool, args, '', False, 'timeout', **key_extras)
             return f"Error: {tool} timed out after {timeout} seconds", None
         except Exception as e:
+            fault = tool_failure(e, tool)
             self._audit.log(tool, args, '', False, self._ssh_failure_reason(e), **key_extras)
-            return f"Error: {e}", None
+            return f"Error: {fault.text}", None
 
         head = stdout.strip().splitlines()[0].strip() if stdout.strip() else ""
         if head == "DOCKER_NOT_AVAILABLE":
@@ -10527,8 +10744,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('journal_errors', args, '', False, 'timeout', **key_extras)
             return "Error: journal_errors timed out after 90 seconds"
         except Exception as e:
+            fault = tool_failure(e, 'journal_errors')
             self._audit.log('journal_errors', args, '', False, self._ssh_failure_reason(e), **key_extras)
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
 
         head = stdout.strip().splitlines()[0].strip() if stdout.strip() else ""
         if head == "JOURNAL_NOT_AVAILABLE":
@@ -10587,8 +10805,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('disk_usage', args, '', False, 'timeout', **key_extras)
             return "Error: disk_usage timed out after 120 seconds"
         except Exception as e:
+            fault = tool_failure(e, 'disk_usage')
             self._audit.log('disk_usage', args, '', False, self._ssh_failure_reason(e), **key_extras)
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
 
         parsed = parse_disk_usage(
             stdout, top_n=max(1, min(int(top_n or 20), 100)),
@@ -10646,9 +10865,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('pending_updates', args, '', False, 'timeout', **key_extras)
             return "Error: pending_updates timed out after 120 seconds"
         except Exception as e:
+            fault = tool_failure(e, 'pending_updates')
             self._audit.log('pending_updates', args, '', False,
                             self._ssh_failure_reason(e), **key_extras)
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
 
         head = stdout.strip().splitlines()[0].strip() if stdout.strip() else ""
         if head == "PKG_MANAGER_NOT_SUPPORTED":
@@ -10719,9 +10939,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('security_audit', args, '', False, 'timeout', **key_extras)
             return "Error: security_audit timed out after 90 seconds"
         except Exception as e:
+            fault = tool_failure(e, 'security_audit')
             self._audit.log('security_audit', args, '', False,
                             self._ssh_failure_reason(e), **key_extras)
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
 
         result = json.dumps(parse_security_audit(stdout))
         self._audit.log('security_audit', args, f"{len(result)} chars", True, **key_extras)
@@ -10769,8 +10990,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('service_state', args, '', False, 'timeout', **key_extras)
             return "Error: service_state timed out after 90 seconds"
         except Exception as e:
+            fault = tool_failure(e, 'service_state')
             self._audit.log('service_state', args, '', False, self._ssh_failure_reason(e), **key_extras)
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
 
         result = json.dumps(parse_service_state(stdout))
         self._audit.log('service_state', args, f"{len(result)} chars", True, **key_extras)
@@ -10826,8 +11048,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('tls_cert_check', args, '', False, 'timeout', **key_extras)
             return "Error: tls_cert_check timed out after 60 seconds"
         except Exception as e:
+            fault = tool_failure(e, 'tls_cert_check')
             self._audit.log('tls_cert_check', args, '', False, self._ssh_failure_reason(e), **key_extras)
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
 
         head = stdout.strip().splitlines()[0].strip() if stdout.strip() else ""
         if head == "OPENSSL_NOT_AVAILABLE":
@@ -10914,8 +11137,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('auth_log_summary', args, '', False, 'timeout', **key_extras)
             return "Error: auth_log_summary timed out after 90 seconds"
         except Exception as e:
+            fault = tool_failure(e, 'auth_log_summary')
             self._audit.log('auth_log_summary', args, '', False, self._ssh_failure_reason(e), **key_extras)
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
 
         stripped = stdout.strip()
         head = stripped.splitlines()[0].strip() if stripped else ""
@@ -11019,9 +11243,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('docker_log_summary', args, '', False, 'timeout', **key_extras)
             return "Error: docker_log_summary timed out after 90 seconds"
         except Exception as e:
+            fault = tool_failure(e, 'docker_log_summary')
             self._audit.log('docker_log_summary', args, '', False,
                             self._ssh_failure_reason(e), **key_extras)
-            return f"Error: {e}"
+            return f"Error: {fault.text}"
 
         head = stdout.strip().splitlines()[0].strip() if stdout.strip() else ""
         if head == "DOCKER_NOT_AVAILABLE":

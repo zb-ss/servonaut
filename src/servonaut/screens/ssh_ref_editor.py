@@ -13,6 +13,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DialogActions, DialogBody, DialogFrame, DialogNotificationSpace,
@@ -21,7 +22,7 @@ from textual.widgets import Button, Collapsible, Input, Label, Static
 
 from servonaut.screens.bw_item_picker import BwItemPickerModal
 from servonaut.services.bw_ssh_config_service import BITWARDEN_PM_PROVIDER
-from servonaut.utils.validation import validate_instance_id, ValidationError
+from servonaut.utils.validation import validate_item_id, ValidationError
 from servonaut.screens._demo_resolve import connection_instance, refuse_unresolved
 from servonaut.services.ssh_ref_keying import (
     CustomRefsUnsupportedError,
@@ -49,7 +50,7 @@ _UNSUPPORTED_SERVER = tr(
 )
 
 
-class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
+class SshRefEditorModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[bool]):
     """Per-instance BW SSH ref manager.
 
     Returns True if a ref was saved or deleted (so the caller can refresh
@@ -162,7 +163,10 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
         ]
         if self._edit_mode:
             buttons.append(Button(tr("Delete"), variant="error", id="delete_btn"))
-        buttons.append(Button(action_label(tr("Save"), "ctrl+s"), variant="primary", id="save_btn"))
+        # A server without a route key can't hold a ref: offer nothing that would be refused.
+        supported = self._ref_target() is not None
+        if supported:
+            buttons.append(Button(action_label(tr("Save"), "ctrl+s"), variant="primary", id="save_btn"))
 
         yield DialogNotificationSpace()
         yield DialogFrame(
@@ -171,12 +175,12 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
                 Static(_HELP_TEXT, id="ssh_ref_editor_help"),
             ),
             body=DialogBody(
-                Static(self._selected_text(), id="ssh_ref_selected"),
-                Horizontal(
+                Static(self._selected_text() if supported else _UNSUPPORTED_SERVER, id="ssh_ref_selected"),
+                *([Horizontal(
                     Button(action_label(tr("Pick from vault…"), "ctrl+o"), variant="primary", id="pick_btn"),
                     classes="ssh_ref_pick_row",
-                ),
-                Collapsible(
+                )] if supported else []),
+                *([Collapsible(
                     Label(tr("Item ID")),
                     Input(
                         value=existing_item_id,
@@ -198,7 +202,7 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
                     title=tr("Advanced — paste UUID / collection / vault"),
                     collapsed=True,
                     id="ssh_ref_advanced",
-                ),
+                )] if supported else []),
                 id="ssh_ref_fields",
             ),
             actions=DialogActions(*buttons, classes="ssh_ref_actions_row"),
@@ -314,8 +318,6 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
         collection_id_value = collection_id_input.value.strip()
         vault_url_value = vault_url_input.value.strip()
 
-        # Validate item_id is non-empty and UUID-ish (reuse instance_id regex:
-        # [A-Za-z0-9_\-]{1,64} — covers hyphenated UUID format).
         if not item_id_value:
             self.app.notify(
                 tr("Pick an SSH key from your vault first (or paste an Item ID under Advanced)."),
@@ -325,7 +327,7 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
             return
 
         try:
-            validate_instance_id(item_id_value.replace("-", "X"))  # dashes are UUID-legal
+            validate_item_id(item_id_value)
         except ValidationError:
             self.app.notify(
                 tr("Item ID looks invalid — expected a Bitwarden UUID (alphanumeric + hyphens)."),
@@ -388,7 +390,7 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
             return
 
         self._forget_bw_refs(item_id_value)
-        self.dismiss(True)
+        self.dismiss_when_shown(True)
 
     async def _do_delete(self) -> None:
         """Call DELETE API and dismiss."""
@@ -432,4 +434,4 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
             return
 
         self._forget_bw_refs()
-        self.dismiss(True)
+        self.dismiss_when_shown(True)

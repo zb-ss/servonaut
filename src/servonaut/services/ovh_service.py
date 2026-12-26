@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, TYPE_CHECKING
 
 from servonaut.config.secrets import resolve_secret
 from servonaut.utils.atomic_file import write_json_atomic
+from servonaut.services.tool_failures import MissingLibraryError
 
 if TYPE_CHECKING:
     from servonaut.config.schema import OVHConfig
@@ -211,7 +212,7 @@ class OVHService:
         try:
             import ovh
         except ImportError:
-            raise ImportError(
+            raise MissingLibraryError(
                 "python-ovh is not installed. "
                 "Install with: pip install 'servonaut[ovh]'"
             )
@@ -647,7 +648,7 @@ class OVHService:
         try:
             import ovh
         except ImportError:
-            raise ImportError("python-ovh is not installed. Install with: pip install 'servonaut[ovh]'")
+            raise MissingLibraryError("python-ovh is not installed. Install with: pip install 'servonaut[ovh]'")
 
         config = self._config
         application_secret = resolve_secret(config.application_secret)

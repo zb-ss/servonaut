@@ -157,9 +157,8 @@ async def test_tool_round_runs_the_tool_and_answers_the_service(tui, seed, fake_
     async with tui() as t:
         await open_chat(t)
         await send(t, "Why is nginx failing?")
-        # The log read names no server whose shell is known, so it needs the
-        # approval of a command; this account has no dangerous tools, so it
-        # is not run and no dialog opens.
+        # The recorded log read names no server, so it is not run, no dialog
+        # opens and the service hears what is missing.
         shown = await wait_for_reply(t)
         assert await _ended(t, fake_cloud) == "completed"
 
@@ -173,12 +172,11 @@ async def test_tool_round_runs_the_tool_and_answers_the_service(tui, seed, fake_
         [posted] = fake_cloud.ai.tool_results("tc_abc123")
         conversation_id = _chat(fake_cloud)["conversation_id"]
         assert posted["conversation_id"] == conversation_id
-        assert posted["status"] == "denied"
-        rows = audit_rows(seed.home, source="ai_chat")
-        assert [r["reason"] for r in rows] == [
-            "readonly_command_not_allowlisted", "readonly_command_dangerous_disallowed",
-        ]
-        assert all(r["tool"] == "tail_log" and r["conversation_id"] == conversation_id for r in rows)
+        assert posted["status"] == "error"
+        assert "missing required argument instance_id" in posted["error"]
+        [row] = audit_rows(seed.home, source="ai_chat")
+        assert row["reason"] == "invalid_arguments" and row["tool"] == "tail_log"
+        assert row["conversation_id"] == conversation_id
 
         # The configured cap on tool rounds goes with each request, and a
         # change (as the AI Chat settings save it) applies to the next one.
@@ -186,6 +184,33 @@ async def test_tool_round_runs_the_tool_and_answers_the_service(tui, seed, fake_
         t.app.config_manager.update(chat_max_tool_rounds=2)
         await _still_usable(t, fake_cloud)
         assert _chat(fake_cloud, 1)["body"]["max_tool_rounds"] == 2
+
+
+async def test_a_log_read_on_an_unknown_shell_needs_the_right_to_run_commands(
+    tui, seed, fake_cloud
+):
+    seed_hosted(seed, fake_cloud)
+    fake_cloud.ai.script(ChatTurn.of(
+        tool_call(
+            "tc-log", "tail_log",
+            {"instance_id": "web-1", "log_path": "/var/log/nginx/error.log", "lines": 50},
+            guard_level="readonly",
+        ),
+        token("Not allowed, then."),
+        usage(),
+    ))
+    async with tui() as t:
+        await open_chat(t)
+        await send(t, "Why is nginx failing?")
+        # Reading a log there is as good as running a command. This account
+        # has no dangerous tools: not run, and no dialog opens.
+        assert await wait_for_reply(t) == ["Not allowed, then."]
+        assert t.stack_names()[-1] == "InstanceListScreen"
+        [posted] = fake_cloud.ai.tool_results("tc-log")
+        assert posted["status"] == "denied"
+        assert [r["reason"] for r in audit_rows(seed.home, source="ai_chat")] == [
+            "readonly_command_not_allowlisted", "readonly_command_dangerous_disallowed",
+        ]
 
 
 async def test_ping_only_stream_keeps_the_connection_alive(

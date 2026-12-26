@@ -305,7 +305,7 @@ async def test_servers_that_need_no_request_are_still_reported_after_a_stop():
                        stored={"web-1": ["os"], "web-3": ["os"]})
     backend.post_errors["web-1"] = [_rate_limited("999")]
     service, _ = _service(backend)
-    targets = _targets("web-1") + _targets("vps-1.example.net") + _targets("web-3")
+    targets = _targets("web-1") + _targets("project-1:vm-1") + _targets("web-3")
     report = await service.share(SLUG, "member", ["os"], targets)
     assert [o.status for o in report.outcomes] == [NOT_SENT, SKIPPED, ALREADY_SHARED]
 
@@ -325,7 +325,7 @@ async def test_skip_reasons_cover_ids_snapshots_probing_and_opt_out():
     backend = _Backend(members=[_member(2, "Kim")], stored={"web-1": ["os"]})
     service, _ = _service(backend)
     targets = [
-        ShareTarget("vps-1.example.net", "vps-1"),
+        ShareTarget("project-1:vm-1", "vps-1"),
         ShareTarget("web-2", "web-2", probed=True),  # probed here, never uploaded
         ShareTarget("web-3", "web-3", probed=False),  # probed nowhere
         ShareTarget("web-4", "web-4", memory_off=True),
@@ -342,8 +342,8 @@ async def test_skip_reasons_cover_ids_snapshots_probing_and_opt_out():
         ("web-5", SKIPPED, UNRESOLVED),
         ("web-1", SHARED, ""),
     ]
-    # A dotted id, an opted-out server and a stand-in are never sent anywhere.
-    assert not any("vps-1.example.net" in c or "web-4" in c or "stand-in" in c for c in backend.calls)
+    # An id that is not accepted, an opted-out server and a stand-in are never sent anywhere.
+    assert not any("project-1:vm-1" in c or "web-4" in c or "stand-in" in c for c in backend.calls)
     assert backend.writes() == [f"POST {GRANT_PATH} web-1"]
 
 
@@ -374,7 +374,7 @@ async def test_progress_is_reported_after_every_server_in_order():
     backend = _Backend(members=[], stored={"web-1": ["os"]})
     service, _ = _service(backend)
     seen: List[tuple] = []
-    await service.share(SLUG, "member", ["os"], _targets("web-1", "vps-1.example.net"),
+    await service.share(SLUG, "member", ["os"], _targets("web-1", "project-1:vm-1"),
                         on_progress=lambda i, total, o: seen.append((i, total, o.status)))
     assert seen == [(1, 2, SHARED), (2, 2, SKIPPED)]
 
@@ -391,7 +391,7 @@ async def test_members_without_a_memory_key_are_listed_once():
 
 @pytest.mark.parametrize(
     ("instance_id", "accepted"),
-    [("i-0123456789abcdef0", True), ("web-1", True), ("vps-1.example.net", False),
+    [("i-0123456789abcdef0", True), ("web-1", True), ("vps-1.example.net", True), ("project-1:vm-1", False),
      ("", False), ("fleet", False), ("a" * 129, False)],
 )
 def test_memory_sync_accepts_only_the_ids_it_can_store(instance_id: str, accepted: bool):

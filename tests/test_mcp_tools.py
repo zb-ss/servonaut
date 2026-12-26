@@ -2524,7 +2524,9 @@ class TestTeamKeyOnAnOwnServer:
 
     @pytest.mark.parametrize(("name", "arguments"), [
         ("get_server_info", {}),
-        ("transfer_file", {"local_path": "download.txt", "remote_path": "/tmp/sample.txt"}),
+        ("transfer_file", {
+            "local_path": "download.txt", "remote_path": "/tmp/sample.txt", "direction": "download",
+        }),
         ("docker_ps", {}),
         ("disk_usage", {}),
         ("service_state", {}),

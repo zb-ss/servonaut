@@ -29,7 +29,7 @@ from servonaut.services.bw_errors import (
     BwResolverError,
     BwSessionMissingError,
 )
-from servonaut.utils.validation import validate_instance_id
+from servonaut.utils.validation import validate_item_id
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +112,7 @@ class BwResolver:
 
         Raises specific BwResolverError subclasses for each failure mode.
         """
-        validate_instance_id(item_id)  # rejects path traversal and non-UUID-ish ids
+        validate_item_id(item_id)  # rejects path traversal and non-UUID-ish ids
 
         if shutil.which(self._bw_binary) is None:
             raise BwCliMissingError(

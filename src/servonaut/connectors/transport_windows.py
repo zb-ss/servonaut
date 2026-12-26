@@ -21,9 +21,9 @@ from servonaut.connectors.transport_posix import _Connection, serve
 from servonaut.utils.windows_job import ProcessTreeError, create_kill_on_close_job
 
 # Process creation flags of the Win32 API.
-_CREATE_SUSPENDED = 0x00000004
-_CREATE_NEW_PROCESS_GROUP = 0x00000200
-_CREATE_NO_WINDOW = 0x08000000
+CREATE_SUSPENDED = 0x00000004
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NO_WINDOW = 0x08000000
 _PROCESS_SUSPEND_RESUME = 0x0800
 
 
@@ -74,13 +74,14 @@ class _WindowsJob:
         self._job.close()
 
 
-def _new_job() -> _Job:
+def new_job() -> _Job:
+    """A job that holds a suspended process and all it starts, and dies with us."""
     return _WindowsJob()
 
 
 def _spawn_options() -> Dict[str, Any]:
     return {
-        "creationflags": _CREATE_SUSPENDED | _CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP,
+        "creationflags": CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
     }
 
 
@@ -100,7 +101,7 @@ class _JobConnection(_Connection):
         cls, spec: ProcessSpec, limits: TransportLimits, info: ProcessInfo,
     ) -> "_JobConnection":
         try:
-            job = _new_job()
+            job = new_job()
         except ProcessTreeError as exc:
             raise OSError(f"The connector's job could not be made: {exc}.") from exc
         process = None

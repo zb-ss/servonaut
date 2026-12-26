@@ -24,6 +24,7 @@ from servonaut.cli import db as cli_db
 from servonaut.config.schema import AppConfig
 from servonaut.mcp.guards import CommandGuard
 from servonaut.mcp.tools import ServonautTools
+from servonaut.services.tool_failures import KnownToolError
 
 SHOP_PASSWORD = "pw-shop-fabricated-71c"
 BLOG_PASSWORD = "pw-blog-fabricated-93d"
@@ -316,7 +317,7 @@ def test_a_scan_error_is_reported(capsys):
     box = _Box(SHOP)
 
     async def _fails(*_args, **_kwargs):
-        raise RuntimeError("Connection refused")
+        raise KnownToolError("Connection refused")
 
     box.tools._exec_ssh = _fails  # type: ignore[method-assign]
     assert box.run("web-1", "--source", "ssh", tty=False) == 1
@@ -415,7 +416,7 @@ def test_an_unreachable_server_is_not_reported_as_nothing_found(capsys):
     box = _Box(SHOP)
 
     async def _fails(*_args, **_kwargs):
-        raise RuntimeError("Host key verification failed.")
+        raise KnownToolError("Host key verification failed.")
 
     box.tools._exec_ssh = _fails  # type: ignore[method-assign]
     assert box.run("web-1", tty=False) == 1
@@ -430,7 +431,7 @@ def test_a_local_file_search_path_still_falls_back_to_reading_it(tmp_path, capsy
     box = _Box("")
 
     async def _fails(*_args, **_kwargs):
-        raise RuntimeError("Connection refused")
+        raise KnownToolError("Connection refused")
 
     box.tools._exec_ssh = _fails  # type: ignore[method-assign]
     assert box.run("web-1", "--search-path", str(settings), "--json", tty=False) == 0
@@ -515,6 +516,22 @@ def test_manual_refuses_an_unknown_server_before_asking(capsys):
         assert box.run("web-9", "--manual") == 1
     assert "Instance not found: web-9" in capsys.readouterr().err
     assert box.stored() == {}
+
+
+def test_manual_names_a_provider_that_could_not_be_read(capsys):
+    box = _Box("")
+    box.tools._aws_service.fetch_instances_cached = AsyncMock(
+        side_effect=RuntimeError("token refused\x1b[2J"),
+    )
+    box.tools._aws_service.last_fetch_error = None
+    box.tools._aws_service.last_fetch_partial = False
+    box.tools._aws_service.get_cached_instances.return_value = []
+
+    assert box.run("web-9", "--manual") == 1
+
+    said = capsys.readouterr().err
+    assert "Instance not found: web-9\n" in said
+    assert "Warning: the AWS inventory could not be refreshed (token refused?[2J)" in said
 
 
 def test_control_characters_from_the_box_are_not_printed(capsys):

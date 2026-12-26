@@ -69,7 +69,7 @@ async def test_pulled_notes_are_filed_under_the_family(registered_fake) -> None:
     service, api = _sync_service([])
     row = {"id": "examplecloud-123", "name": "web-1", "provider": "examplecloud"}
     await service.upsert_instance(row)
-    assert api.post.call_args.kwargs["json"]["provider"] == "custom"
+    assert api.post.call_args.kwargs["json"]["provider"] == "examplecloud"
     service._retrieval_service = SimpleNamespace(get_module=AsyncMock(
         return_value=SimpleNamespace(
             plaintext={"content": "Fixture note"}, probed_at=None, created_at=None,
@@ -85,7 +85,7 @@ async def test_pulled_notes_are_filed_under_the_family(registered_fake) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_id_with_a_dot_stays_local(
+async def test_an_id_with_a_dot_is_synced(
     tmp_path: Path, registered_fake,  # noqa: F811
 ) -> None:
     row = {"id": "examplecloud-node.lab", "name": "web-1", "provider": "examplecloud"}
@@ -93,8 +93,9 @@ async def test_an_id_with_a_dot_stays_local(
         {"instance_id": row["id"], "name": "web-1", "provider": "examplecloud"},
     ])
 
-    assert await service.upsert_all_instances() == {row["id"]: "reserved"}
-    api.post.assert_not_awaited()
+    assert await service.upsert_all_instances() == {row["id"]: "ok"}
+    sent = api.post.call_args.kwargs["json"]
+    assert (sent["instance_id"], sent["provider"]) == (row["id"], "examplecloud")
 
     store = MemoryStore(tmp_path)
     store.write_annotations(row["id"], "Fixture note", instance_provider(row))

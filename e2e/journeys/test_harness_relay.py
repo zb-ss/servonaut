@@ -25,7 +25,7 @@ import httpx
 import pytest
 from aiohttp import web
 
-from e2e.harness.bootstrap import E2E_DIR
+from e2e.harness.bootstrap import E2E_DIR, ENV_BASE_TMP
 from e2e.harness.processes import belongs_to_sandbox, stop_sandbox_pid
 from e2e.harness.waits import wait_for
 
@@ -78,7 +78,8 @@ def test_no_relay_listener_outlives_an_interrupted_run(ending, journey):
     roots.mkdir()
     env = journey.child_env(
         sandbox,
-        SERVONAUT_E2E_ROOT=str(roots),
+        # Deeper than a folder a person may set: it needs no SSH agent.
+        **{ENV_BASE_TMP: str(roots)},
         SERVONAUT_E2E_KEEP="1",
         SERVONAUT_E2E_ARTIFACTS=str(sandbox.base / "artifacts"),
     )

@@ -1,5 +1,7 @@
 """``servonaut connector``: try a connector from a folder, list and remove.
 
+The commands of the list of connectors are in :mod:`~servonaut.cli.connector_market`.
+
 ``run`` is for who writes a connector: it starts it once, checks its answers
 as the app does and prints a report. It saves nothing unless asked to.
 """
@@ -11,35 +13,45 @@ import asyncio
 import datetime
 import getpass
 import json
+import logging
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
+from servonaut.config.secrets import is_secret_ref, resolve_secret
 from servonaut.config.schema import AppConfig, ConnectorAccount, ConnectorProviderConfig
-from servonaut.connectors import accounts, registration
+from servonaut.connectors import accounts, registration, rules
 from servonaut.connectors.interpreter import is_own_interpreter, venv_python
 from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec, system_variables
 from servonaut.connectors.limits import HostLimits, limits_from
 from servonaut.connectors.manifest import Manifest, ManifestError, Setting, load_manifest
 from servonaut.connectors.store import (
-    ORIGIN_FOLDER,
     ConnectorStore,
     Record,
     StoreError,
     new_uid,
 )
+from servonaut.connectors.rules import ORIGIN_FOLDER
 from servonaut.connectors.text import outside_text
 from servonaut.connectors.titles import title_problem
 from servonaut.providers.contract import CONTRACT_VERSION, check_listing
 
+logger = logging.getLogger(__name__)
+
 _OK, _FAILED = 0, 1
 _SHOWN = 200  # characters of one text from a connector
+# Problems whose sentences ``list`` prints with the connector itself.
+_SAID_ABOVE = (
+    "connector_blocked", "connector_not_listed", "connector_unchecked",
+    "connector_warned",
+)
 
 _TRUST = """\
 This connector is a program written by someone else. Servonaut has not reviewed this copy.
@@ -71,6 +83,27 @@ class _Refused(Exception):
     """What the command can't do, in words for the user."""
 
 
+_MARKET = ("search", "info", "install", "update", "verify")
+
+
+def add_market_parsers(actions: argparse._SubParsersAction) -> None:
+    """Their arguments only: the marketplace is loaded when one of them runs."""
+    search = actions.add_parser("search", help="Look through the list of connectors.")
+    search.add_argument("words", nargs="?", default="", help="What to look for.")
+    info = actions.add_parser("info", help="Show what a connector is and may do.")
+    info.add_argument("connector", help="Its name, as `connector search` shows it.")
+    install = actions.add_parser("install", help="Install a connector from the list.")
+    install.add_argument("connector")
+    install.add_argument(
+        "--reinstall", action="store_true", help="Install the same version again.",
+    )
+    update = actions.add_parser("update", help="Update connectors from the list.")
+    update.add_argument("connector", nargs="?", help="Default: every one.")
+    update.add_argument("--check", action="store_true", help="Only show what is newer.")
+    verify = actions.add_parser("verify", help="Check the files of an installed connector.")
+    verify.add_argument("connector")
+
+
 def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``servonaut connector``. No help text: it is not listed yet."""
     connector = subparsers.add_parser("connector")
@@ -91,8 +124,12 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
     run.add_argument("--keep", action="store_true", help="Add the connector to Servonaut.")
     run.add_argument("--label", help="Name of the account saved with --keep.")
 
+    add_market_parsers(actions)
+
     listing = actions.add_parser("list", help="Show the added connectors.")
     listing.add_argument("--json", action="store_true", help="Print the result as JSON.")
+
+    _add_account_parser(actions)
 
     remove = actions.add_parser("remove", help="Remove a connector.")
     remove.add_argument("family", help="The connector's name, as `connector list` shows it.")
@@ -100,11 +137,30 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
     remove.add_argument("--yes", action="store_true", help="Do not ask for confirmation.")
 
 
+def _add_account_parser(actions: argparse._SubParsersAction) -> None:
+    account = actions.add_parser("account", help="Add or remove a connector's account.")
+    verbs = account.add_subparsers(dest="account_command")
+    add = verbs.add_parser("add", help="Add an account; asks for what it needs.")
+    add.add_argument("family", help="The connector's name, as `connector list` shows it.")
+    add.add_argument("--label", help="Name of the account. Default: the connector's name.")
+    remove = verbs.add_parser("remove", help="Remove an account.")
+    remove.add_argument("family")
+    remove.add_argument("label")
+    remove.add_argument("--yes", action="store_true", help="Do not ask for confirmation.")
+
+
 def handle_connector_command(args: argparse.Namespace) -> int:
-    handlers = {"run": _run, "list": _list, "remove": _remove}
+    handlers = {"run": _run, "list": _list, "remove": _remove, "account": _account_command}
     handler = handlers.get(args.connector_command)
+    if args.connector_command in _MARKET:
+        from servonaut.cli import connector_market
+
+        handler = connector_market.handle
     if handler is None:
-        print("Usage: servonaut connector {run,list,remove}", file=sys.stderr)
+        print(
+            f"Usage: servonaut connector {{{','.join((*_MARKET, *handlers))}}}",
+            file=sys.stderr,
+        )
         return 2
     manager = ConfigManager(Path(args.config) if getattr(args, "config", None) else None)
     try:
@@ -252,6 +308,7 @@ def _put(account: ConnectorAccount, setting: Setting, value: str) -> None:
                 f"Don't put the secret {setting.key!r} on the command line: leave it "
                 "out to be asked for it, or give $NAME or file:/path."
             )
+        _check_reference(setting, value)
         account.secrets[setting.key] = value
     elif setting.kind == "file":
         account.paths[setting.key] = value
@@ -261,17 +318,50 @@ def _put(account: ConnectorAccount, setting: Setting, value: str) -> None:
         if value not in ("true", "false"):
             raise _Refused(f"{setting.key} is true or false.")
         account.settings[setting.key] = value == "true"
+    elif setting.kind == "url" and not rules.is_url(value):
+        raise _Refused(
+            f"{_clean(setting.label)}: enter an address that starts with https:// or "
+            "http://. Nothing was saved."
+        )
     else:
         account.settings[setting.key] = value
 
 
+SECRET_HINT = (
+    "Instead of a secret you can enter $NAME (an environment variable) or "
+    "file:/path/to/it. The secret itself then does not stand in your settings file."
+)
+
+
+def _check_reference(setting: Setting, value: str) -> None:
+    """Refuse a secret that would be read as a reference that leads nowhere."""
+    if not is_secret_ref(value):
+        return
+    try:
+        resolved = resolve_secret(value, warn_unreadable=False)
+    except (ValueError, RuntimeError):  # a binary file, an unknown ``~user``
+        resolved = ""
+    if not resolved:
+        raise _Refused(
+            f"{_clean(setting.label)}: a value that starts with $ or file: is read as "
+            "a variable or a file, and this one has no value. If your secret really "
+            "starts this way, save it in a file and enter file:/path/to/it."
+        )
+
+
 def _ask_secrets(account: ConnectorAccount, manifest: Manifest) -> None:
+    hinted = False
     for setting in manifest.settings:
         if setting.kind != "secret" or not setting.required or setting.key in account.secrets:
             continue
         if not sys.stdin.isatty():
             raise _Refused(f"Give the secret {setting.key!r} as --set {setting.key}=$NAME.")
-        account.secrets[setting.key] = getpass.getpass(f"{_clean(setting.label)}: ")
+        if not hinted:
+            print(SECRET_HINT)
+            hinted = True
+        value = getpass.getpass(f"{_clean(setting.label)}: ")
+        _check_reference(setting, value)
+        account.secrets[setting.key] = value
 
 
 def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
@@ -299,6 +389,10 @@ def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
         findings += _print_listing(spec.family, report.listing)
     if report.complete_unstated:
         findings.append('A page of the server list has no "complete" that is true or false.')
+    if manifest.tools:  # names an agent would not be offered
+        from servonaut.connectors.tools import name_problems
+
+        findings += [message for _code, message in name_problems(manifest)]
     _print_timings(report, limits)
     for line in report.stderr_tail:
         print(f"  it wrote: {line}")
@@ -359,6 +453,11 @@ def _check_may_keep() -> None:
 def _check_publisher(store: ConnectorStore, manifest: Manifest) -> None:
     """Another publisher's connector gets neither the family nor its settings."""
     added = store.record(manifest.family)
+    if added is not None and added.origin != ORIGIN_FOLDER:
+        raise _Refused(
+            f"{added.id} is installed from Servonaut's list, and a folder can't take its "
+            f"place. Run `servonaut connector remove {manifest.family}` first."
+        )
     if added is not None and added.id != manifest.id:
         raise _Refused(
             f"A connector named {manifest.family!r} is already added: {added.id}. Run "
@@ -474,15 +573,33 @@ def _list(args: argparse.Namespace, manager: ConfigManager) -> int:
     if not report["connectors"] and not report["problems"]:
         print("No connector is added.")
     for item in report["connectors"]:
-        print(f"{item['family']}  {item['title']} {item['version']} {registration.UNREVIEWED}")
-        print(f"  {item['origin']}: {item['path']}")
-        for account in item["accounts"]:
-            print(f"  account {account['label']}: {account['state']}")
+        _print_connector(item)
     for problem in report["problems"]:
-        print(f"{problem['family'] or '-'}: {problem['code']}: {problem['message']}")
+        if problem["code"] in _SAID_ABOVE:
+            continue
+        logger.info("connector list: %s %s", problem["family"] or "-", problem["code"])
+        about = f"{problem['family']}: " if problem["family"] else ""
+        print(f"{about}{problem['message']}")
     for hidden in report["hidden"]:
         print(f"Hidden hand-added server: {hidden['name']} ({hidden['family']})")
     return _OK
+
+
+def _print_connector(item: Dict[str, Any]) -> None:
+    """One connector of ``list`` for a reader: words, not codes."""
+    from servonaut.cli import connector_text as text
+
+    from_folder = item["origin"] == ORIGIN_FOLDER
+    mark = f" {registration.UNREVIEWED}" if from_folder else ""
+    print(f"{item['family']}  {item['title']} {item['version']}{mark}")
+    print(f"  {text.files_line(from_folder, item['path'])}")
+    for account in item["accounts"]:
+        if account["state"] != "ready":
+            logger.info("connector list: %s account %s", item["family"], account["state"])
+        off = ", also switched off" if account.get("switched_off") else ""
+        print(f"  account {account['label']}: {text.account_state(account['state'])}{off}")
+    for line in item.get("about", []):
+        print(f"  {line}")
 
 
 def _listed(config: AppConfig) -> Dict[str, Any]:
@@ -514,33 +631,95 @@ def _not_added(
         registration.RegistrationProblem(
             section.family, section.family, "not_added",
             f"Accounts are saved for {section.family!r}, but no connector of that name is "
-            "added. Add it again with `servonaut connector run <folder> --keep`, or drop "
-            f"them with `servonaut connector remove {section.family}`.",
+            f"added. Add it again with {_how_to_add(section.family)}, or drop them with "
+            f"`servonaut connector remove {section.family}`.",
         )
         for section in config.connectors.providers
         if section.accounts and section.family not in added
     ]
 
 
+def _how_to_add(family: str) -> str:
+    """The commands that add a connector for *family* again.
+
+    Which way it was added is not kept, so a name the stored list has gets both.
+    """
+    folder = "`servonaut connector run <folder> --keep`"
+    if not (accounts.default_root() / "index").is_dir():
+        return folder
+    from servonaut.connectors.market import gate
+    from servonaut.connectors.market.index_store import IndexStore
+
+    store = IndexStore(accounts.default_root(), gate.reader_settings())
+    view = store.browse(int(time.time()))
+    listed = [
+        f"`servonaut connector install {_clean(item.id)}`"
+        for item in (view.connectors if view else ()) if item.family == family
+    ]
+    if not listed:
+        return folder
+    return f"{' or '.join(listed)} (from the list) or {folder} (from a folder)"
+
+
 def _listed_connector(config: AppConfig, record: Record) -> Dict[str, Any]:
     section = _section(config, record.family)
+    found = _from_list(record, section) if record.install is not None else {}
     return {
+        **found,
         "family": record.family, "title": record.title, "version": record.version,
         "origin": record.origin, "path": _clean(record.path),
         "accounts": [
-            {
-                "label": _clean(account.label),
-                "state": accounts.account_state(config, record.family, account.uid),
-            }
+            _listed_account(config, record.family, account, found.get("verdict"))
             for account in (section.accounts if section else [])
         ],
     }
+
+
+def _listed_account(
+    config: AppConfig, family: str, account: ConnectorAccount, verdict: Optional[str],
+) -> Dict[str, Any]:
+    state = accounts.account_state(config, family, account.uid)
+    listed: Dict[str, Any] = {"label": _clean(account.label), "state": state}
+    # What the list says matters more than a switch that can be turned back.
+    if state == "switched_off" and verdict in ("blocked", "not_listed"):
+        listed.update(state=f"connector_{verdict}", switched_off=True)
+    return listed
+
+
+def _from_list(
+    record: Record, section: Optional[ConnectorProviderConfig],
+) -> Dict[str, Any]:
+    """What the signed list says now of an install from it."""
+    from servonaut.cli import connector_text as text
+    from servonaut.connectors.market import gate
+
+    verdict = gate.verdict_of(accounts.default_root(), record, int(time.time()))
+    return {
+        "label": verdict.label, "verdict": verdict.code,
+        "about": text.verdict_block(
+            verdict.code, title=record.title, version=record.version,
+            connector_id=record.id, family=record.family, reason=verdict.reason,
+            since=verdict.since, checked_at=verdict.checked_at,
+            accounts=[item.label for item in (section.accounts if section else [])],
+        ),
+    }
+
+
+# -- account ---------------------------------------------------------------------
+
+
+def _account_command(args: argparse.Namespace, manager: ConfigManager) -> int:
+    from servonaut.cli import connector_account
+
+    return connector_account.handle(args, manager)
 
 
 # -- remove ----------------------------------------------------------------------
 
 
 def _remove(args: argparse.Namespace, manager: ConfigManager) -> int:
+    from servonaut.connectors.market.service import ConnectorMarket, MarketError
+
     config = manager.get()
     store = _store(limits_from(config))
     family = args.family
@@ -551,13 +730,17 @@ def _remove(args: argparse.Namespace, manager: ConfigManager) -> int:
     if not args.yes:
         _confirm_removal(family, args.keep_settings)
         manager.load()  # as above: not what the file held before the question
-    if not args.keep_settings:
-        _remove_accounts(manager, family)
-    store.remove(family)
-    if not args.keep_settings:
-        accounts.forget_family(family)
+    try:
+        ConnectorMarket(manager).remove(family, keep_settings=args.keep_settings)
+    except MarketError as exc:
+        from servonaut.cli import connector_text as text
+
+        raise _Refused(text.error(
+            exc.code, name=family, wanted=family, detail=exc.detail,
+            folder=str(accounts.default_root()),
+        )) from None
     print(f"Removed {_clean(family)}.")
-    if record is not None:
+    if record is not None and record.origin == ORIGIN_FOLDER:
         print(f"The folder {outside_text(record.path, 4 * _SHOWN)} was not touched.")
     return _OK
 
@@ -571,14 +754,3 @@ def _confirm_removal(family: str, keeps_settings: bool) -> None:
     print(f"This removes {what}.")
     if input(f"Type the connector's name ({family}) to continue: ") != family:
         raise _Refused("The name does not match. Nothing was removed.")
-
-
-def _remove_accounts(manager: ConfigManager, family: str) -> None:
-    config = manager.get()
-    before = accounts.account_snapshot(config)
-    config.connectors.providers = [
-        item for item in config.connectors.providers if item.family != family
-    ]
-    manager.save(config)
-    # Only once it is saved: the accounts are then really gone.
-    accounts.forget_unlisted(before, accounts.account_snapshot(config))

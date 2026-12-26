@@ -17,6 +17,7 @@ from typing import NoReturn, Optional
 from servonaut.mcp.audit import audit_call_context
 from servonaut.mcp.install_watch import INSTALL_CHANGED_MESSAGE, InstallWatch
 from servonaut.mcp.reconnect import MCPDisplayText, PIPX_GENERATION_CURRENT, PipxReconnectHint
+from servonaut.services.tool_failures import tool_failure
 from servonaut.utils.code_load import code_load_failure, code_load_failure_message
 
 logger = logging.getLogger(__name__)
@@ -392,6 +393,16 @@ def _fallback_audit_args(arguments: dict) -> dict:
     return {"argument_names": sorted(str(k) for k in arguments.keys())}
 
 
+def _connector_handler(tools, name: str):
+    """What answers *name* when a connector offers it; None otherwise."""
+    from servonaut.connectors.tools import ConnectorTools
+
+    connectors = getattr(tools, "connector_tools", None)
+    if not isinstance(connectors, ConnectorTools):
+        return None
+    return connectors.handler(name)
+
+
 async def _dispatch_tool(
     tools,
     name: str,
@@ -429,6 +440,9 @@ async def _dispatch_tool(
     from mcp.types import TextContent
     from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
     from servonaut.services.api_client import find_client_update_required
+    from servonaut.services.chat_tools import (
+        INVALID_ARGUMENTS_TEXT, argument_problem, schema_rule_problem, tidy_arguments,
+    )
     from servonaut.services.client_identity import format_update_required_message
 
     audit = getattr(tools, "_audit", None)
@@ -445,11 +459,15 @@ async def _dispatch_tool(
             if audit is not None:
                 audit.log(name, _fallback_audit_args(safe_args), "", False, "install_changed")
             return [TextContent(type="text", text=INSTALL_CHANGED_MESSAGE)]
+        connector = None
         if name not in TOOL_SCHEMAS:
-            if audit is not None:
-                audit.log(name, _fallback_audit_args(safe_args), "", False, "unknown_tool")
-            return [TextContent(type="text", text=f"Unknown tool: {name}")]
-        handler = getattr(tools, name, None)
+            connector = _connector_handler(tools, name)
+            if connector is None:
+                if audit is not None:
+                    audit.log(name, _fallback_audit_args(safe_args), "", False, "unknown_tool")
+                return [TextContent(type="text", text=f"Unknown tool: {name}")]
+        # A connector's name is never looked up on ``tools``.
+        handler = connector or getattr(tools, name, None)
         if handler is None:
             if audit is not None:
                 audit.log(name, _fallback_audit_args(safe_args), "", False, "handler_unavailable")
@@ -458,6 +476,18 @@ async def _dispatch_tool(
         refused = refusal(name) if callable(refusal) else None
         if isinstance(refused, str) and refused:
             return [TextContent(type="text", text=refused)]
+        problem = None
+        if connector is None:  # a connector's tool checks its own arguments
+            safe_args = tidy_arguments(name, safe_args)
+            problem = argument_problem(
+                name, safe_args, full_schema=True,
+            ) or schema_rule_problem(name, safe_args)
+        if problem:
+            if audit is not None:
+                audit.log(name, _fallback_audit_args(safe_args), "", False, "invalid_arguments")
+            return [TextContent(
+                type="text", text=INVALID_ARGUMENTS_TEXT.format(tool=name, problem=problem),
+            )]
         if reconnect is not None:
             reconnect.refresh_if_due()
         try:
@@ -479,16 +509,14 @@ async def _dispatch_tool(
                         f"code_load_failed:{type(failure).__name__}",
                     )
                 return [TextContent(type="text", text=f"Error: {code_load_failure_message(failure)}")]
-            # Log the full traceback for diagnosis and bound the returned error.
-            logger.exception("MCP tool %r raised", name)
+            failure = tool_failure(exc, name)
             if audit is not None and call_ctx.logged_count == 0:
                 audit.log(
                     name, _fallback_audit_args(safe_args), "", False,
-                    f"exception:{type(exc).__name__}",
+                    failure.after(f"exception:{type(exc).__name__}"),
                 )
-            return [TextContent(
-                type="text", text=f"tool '{name}' failed: {str(exc)[:500]}",
-            )]
+            text = f"tool '{name}' failed: {failure.text[:500]}" if failure.is_known else f"Error: {failure.text}"
+            return [TextContent(type="text", text=text)]
         content = [TextContent(type="text", text=result)]
         if reconnect is not None and (name == "whoami" or isinstance(result, MCPDisplayText)):
             message = reconnect.message(diagnostic=name in ("whoami", "check_status"))
@@ -557,7 +585,8 @@ _BASE_INSTRUCTIONS = (
     "ovh_create_instance, ovh_delete_instance, ovh_start_instance, "
     "ovh_stop_instance, ovh_reboot_instance, transfer_file, "
     "ip_ban_set (bans/unbans an IP — affects live traffic), "
-    "run_command (when the command itself mutates state). Read-only "
+    "run_command (when the command itself mutates state), and every "
+    "<family>_<tool> of a community connector. Read-only "
     "tools (list_*, check_status, get_*, *_list_*, whoami, "
     "cloudwatch_*, cloudtrail_*) do NOT require confirmation.\n"
     "\n"
@@ -634,7 +663,13 @@ def create_mcp_server():
 
     @server.list_tools()
     async def list_tools():
-        return mcp_tool_list(
+        connectors = tools.connector_tools
+        offered = [
+            Tool(name=item.name, description=item.description(), inputSchema=item.schema())
+            for item in connectors.offered()
+        ]
+        return offered + mcp_tool_list(
+            have_connector_tools=connectors.has_tools(),
             have_ovh=have_ovh,
             have_hetzner=have_hetzner,
             have_hetzner_robot=tools.has_hetzner_robot,
@@ -650,12 +685,19 @@ def create_mcp_server():
     # Taken when the server starts, so a later update is noticed.
     install_watch = InstallWatch.for_this_process()
 
-    @server.call_tool()
+    # Arguments are checked in _dispatch_tool: the SDK's own check answers
+    # with the value it refused and leaves no audit row.
+    @server.call_tool(validate_input=False)
     async def call_tool(name: str, arguments: dict):
         # Dispatch is method lookup on the shared ServonautTools instance (tool
         # name == method name; tool_schemas.py is the sole registry). Delegated
         # to _dispatch_tool so a throwing handler returns an error instead of
         # crashing the stdio loop and dropping the whole session.
+        if _connector_handler(tools, name) is not None:
+            from servonaut.connectors import upkeep
+
+            # Before a connector may be started: is the list still current?
+            upkeep.start(config_manager.get())
         return await _dispatch_tool(
             tools,
             name,
@@ -666,6 +708,7 @@ def create_mcp_server():
             install_watch=install_watch,
         )
 
+    server.config_manager = config_manager
     server.servonaut_tools = tools
     server.reconnect_hint = reconnect
     server.install_watch = install_watch
@@ -711,20 +754,23 @@ async def run_server() -> None:
 
     from servonaut.services.team_policy_refresh import kept_fresh
 
+    from servonaut.connectors import upkeep
+
+    # A stand-in server, as tests use, comes without settings of its own.
+    config_manager = getattr(server, "config_manager", None)
     try:
         # The entry point already configures UTF-8. Share those text streams:
         # the SDK's temporary wrappers otherwise close their shared buffers,
         # leaving the executable host unable to flush them after main returns.
-        async with kept_fresh(server.servonaut_tools.team_policy), stdio_server(
+        async with kept_fresh(server.servonaut_tools.team_policy), upkeep.kept_up(
+            config_manager.get if config_manager else None,
+        ), stdio_server(
             stdin=input_stream, stdout=wrap_file(sys.stdout),
         ) as (
             read_stream, write_stream,
         ):
             await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
-        from servonaut.connectors import registration
-
-        registration.shutdown()
         reconnect = getattr(server, "reconnect_hint", None)
         if reconnect is not None:
             await reconnect.close()

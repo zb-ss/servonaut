@@ -537,7 +537,7 @@ def _probe_mcp_sdk() -> None:
 
 
 def probe_connectors() -> None:
-    """What running a connector needs from a build.
+    """What installing and running a connector needs from a build.
 
     The script a connector's own interpreter runs ships as a file, the
     transport modules are imported by name only when a connector starts, and
@@ -548,6 +548,7 @@ def probe_connectors() -> None:
         from mcp import ClientSession
 
         from servonaut.connectors import session  # noqa: F401
+        from servonaut.connectors.install.pins import load_pins
         from servonaut.connectors.log_privacy import connector_records
         from servonaut.connectors.store import ConnectorStore
 
@@ -556,6 +557,7 @@ def probe_connectors() -> None:
         with tempfile.TemporaryDirectory() as folder:
             supervisor = ConnectorStore(Path(folder) / "connectors", 1.0).supervisor_file()
             compile(supervisor.read_bytes(), "supervisor", "exec")
+        load_pins()  # which installer and Python an install may use
         # The path this build records, and the relative one a frozen build has.
         paths = (ClientSession.__init__.__code__.co_filename, "mcp/shared/session.py")
         with connector_records():

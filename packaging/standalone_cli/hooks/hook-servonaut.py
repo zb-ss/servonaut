@@ -8,6 +8,7 @@ datas = collect_data_files(
     include_py_files=True,
     includes=[
         "connectors/supervisor.py",
+        "connectors/install/runtime-pins.json",
         "*.css",
         "*.tcss",
         "styles/**/*.tcss",

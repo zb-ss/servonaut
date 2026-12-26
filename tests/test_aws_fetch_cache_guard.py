@@ -170,3 +170,33 @@ async def test_list_instances_has_no_warning_after_a_good_fetch():
     out = await tools.list_instances()
 
     assert 'Warning' not in out
+
+
+async def _listing_with_a_failed_fetch(rows, **filters):
+    from tests.test_mcp_tools import make_tools
+
+    aws = MagicMock()
+    aws.fetch_instances_cached = AsyncMock(return_value=rows)
+    aws.last_fetch_error = "could not list AWS regions"
+    return await make_tools(aws_service=aws).list_instances(**filters)
+
+
+@pytest.mark.asyncio
+async def test_list_instances_says_nothing_is_saved_when_nothing_was_fetched():
+    out = await _listing_with_a_failed_fetch([])
+
+    assert (
+        'Warning: the AWS inventory could not be refreshed (could not list AWS '
+        'regions); nothing is saved to show for AWS.'
+    ) in out
+    assert 'last successful fetch' not in out
+
+
+@pytest.mark.asyncio
+async def test_list_instances_names_the_earlier_fetch_also_when_a_filter_hides_it():
+    rows = [{'id': 'i-0abc', 'name': 'web-1', 'region': 'us-east-1', 'state': 'running'}]
+
+    out = await _listing_with_a_failed_fetch(rows, region='eu-west-1')
+
+    assert 'web-1' not in out
+    assert 'AWS rows come from the last successful fetch.' in out

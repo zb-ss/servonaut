@@ -21,18 +21,29 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Coroutine, Dict, List, Mapping, Optional, Set
+from typing import (
+    TYPE_CHECKING, Any, Callable, Coroutine, Dict, List, Mapping, Optional, Set,
+    Tuple,
+)
 
 from servonaut.connectors.backend import ConnectorBackend, read_first_page
-from servonaut.connectors.errors import ConnectorRefused, NoAnswer
+from servonaut.connectors.errors import (
+    ChangeStillRunning,
+    ConnectorRefused,
+    NoAnswer,
+    NoAnswerInTime,
+)
 from servonaut.connectors.launch import LaunchSpec
 from servonaut.connectors.limits import HostLimits
-from servonaut.connectors.process import ConnectorProcess, stderr_tail
+from servonaut.connectors.process import ConnectorProcess, in_use, stderr_tail
 from servonaut.connectors.restart_policy import Key, RestartPolicy
 from servonaut.connectors.store import ConnectorStore, StoreError, default_root
 from servonaut.connectors.transport import ProcessInfo
 from servonaut.providers.asked import ASKED_BY_USER
 from servonaut.providers.contract import ErrorCode, ProviderError, ServerListing
+
+if TYPE_CHECKING:  # loading the session loads the MCP client
+    from servonaut.connectors.session import ToolAnswer
 
 THREAD_NAME = "connector-host"
 # Calls that only read: a caller that is cancelled can drop them. Any other
@@ -73,6 +84,18 @@ class ProbeReport:
 
 def _key(spec: LaunchSpec) -> Key:
     return spec.family, spec.account
+
+
+def _only_reads(spec: LaunchSpec, tool: str, ask: str) -> bool:
+    """Whether the call is sure to change nothing.
+
+    A connector's own tool is, only when the manifest marks it ``read``.
+    """
+    if ask == "tool_info":
+        return True
+    if ask == "call":
+        return tool in _ABANDONABLE
+    return any(item.name == tool and item.effect == "read" for item in spec.manifest.tools)
 
 
 def _unavailable(message: str) -> ProviderError:
@@ -123,6 +146,8 @@ class ConnectorHost:
         self._replacing: Dict[Key, "asyncio.Task[None]"] = {}
         self._tasks: Set["asyncio.Task[Any]"] = set()
         self._changed: Optional[asyncio.Event] = None  # a slot may be free
+        # (family, account uid) -> held while a tool may be changing something
+        self._changes: Dict[Tuple[str, str], asyncio.Lock] = {}
 
     def configure(self, limits: HostLimits) -> None:
         """Limits for what is started from now on."""
@@ -195,19 +220,42 @@ class ConnectorHost:
         limit = self._longest(self._limits.start_timeout_seconds, 3 * timeout)
         return await self._on_host(lambda: self._call(spec, tool, arguments, timeout), limit)
 
-    async def probe(self, spec: LaunchSpec, *, full: bool = False) -> ProbeReport:
+    async def call_tool(
+        self, spec: LaunchSpec, tool: str, arguments: Dict[str, Any], timeout: float,
+    ) -> "ToolAnswer":
+        """:meth:`call` for one of the connector's own tools.
+
+        It may change things, so once sent it is carried to its end.
+        """
+        # The account's turn takes its own time on top of what a call takes.
+        limit = self._longest(self._limits.start_timeout_seconds, 4 * timeout)
+        return await self._on_host(
+            lambda: self._call(spec, tool, arguments, timeout, ask="call_tool"), limit,
+        )
+
+    async def tool_info(self, spec: LaunchSpec, tool: str, timeout: float) -> dict:
+        """What the connector says about one of its own tools."""
+        limit = self._longest(self._limits.start_timeout_seconds, 3 * timeout)
+        return await self._on_host(
+            lambda: self._call(spec, tool, {}, timeout, ask="tool_info"), limit,
+        )
+
+    async def probe(
+        self, spec: LaunchSpec, *, full: bool = False, describe_only: bool = False,
+    ) -> ProbeReport:
         """Test an account with a process of its own, which is stopped again.
 
         A success ends a back-off or suspension of the account.
 
         Args:
             full: List every page, not only the first.
+            describe_only: List nothing, which needs no sign-in.
         """
         limit = self._longest(
             self._limits.test_timeout_seconds,
             self._limits.listing_timeout_seconds if full else 0,
         )
-        return await self._on_host(lambda: self._probe(spec, full), limit)
+        return await self._on_host(lambda: self._probe(spec, full, describe_only), limit)
 
     def states(self) -> List[ProcessState]:
         """The processes there are. Blocks: not for an event loop's thread."""
@@ -222,6 +270,12 @@ class ConnectorHost:
         with self._lock:
             if self._loop is not None and not self._closed:
                 self._loop.call_soon_threadsafe(self._reconcile, dict(live))
+
+    def stop_family(self, family: str) -> None:
+        """Stop every process of a connector; its calls get the stop grace."""
+        with self._lock:
+            if self._loop is not None and not self._closed:
+                self._loop.call_soon_threadsafe(self._stop_family, family)
 
     def shutdown(self, timeout: Optional[float] = None) -> None:
         """Stop every process within *timeout*, and the thread. Final."""
@@ -271,32 +325,64 @@ class ConnectorHost:
 
     async def _call(
         self, spec: LaunchSpec, tool: str, arguments: Dict[str, Any], timeout: float,
-    ) -> dict:
+        *, ask: str = "call",
+    ) -> Any:
         # A call that only reads has one time for everything. Any other call
         # keeps its whole time for the answer once it is sent.
-        read = tool in _ABANDONABLE
+        read = _only_reads(spec, tool, ask)
         deadline = time.monotonic() + timeout if read else None
+        # A connector's own change holds the account until its request is over,
+        # whether or not anybody still waits for it.
+        turn = None
+        if ask == "call_tool" and not read:
+            turn = await self._change_turn(spec, timeout)
+        try:
+            process, session = await self._queued(spec, timeout, deadline)
+        except BaseException:
+            if turn is not None:
+                turn.release()  # nothing was sent
+            raise
+        sending = self._send(process, getattr(session, ask), tool, arguments, timeout)
+        request = self._spawn(sending)
+        if turn is not None:
+            request.add_done_callback(lambda _request: turn.release())
+        if deadline is None:
+            return await asyncio.shield(request)
+        return await self._until(deadline, request, process.title, timeout)
+
+    async def _queued(
+        self, spec: LaunchSpec, timeout: float, deadline: Optional[float],
+    ) -> Tuple[ConnectorProcess, Any]:
+        """A running process and one of its slots; :meth:`_send` has to follow.
+
+        Until then, a cancel takes the call out of the queue.
+        """
         process = await self._process_for(spec, timeout)
         session = await self._session_of(process, deadline)
-        # Until the request is sent, a cancel takes the call out of the queue.
-        wait = timeout
         if deadline is not None:
-            wait = max(deadline - time.monotonic(), _SETTLE_SECONDS)
-        await self._queue_for_slot(process, wait)
-        sending = self._send(process, session, tool, arguments, timeout)
-        if deadline is None:
-            return await asyncio.shield(self._spawn(sending))
-        return await self._until(deadline, sending, process.title, timeout)
+            timeout = max(deadline - time.monotonic(), _SETTLE_SECONDS)
+        await self._queue_for_slot(process, timeout)
+        return process, session
+
+    async def _change_turn(self, spec: LaunchSpec, timeout: float) -> asyncio.Lock:
+        """The account's turn to change something, taken."""
+        lock = self._changes.setdefault((spec.family, spec.uid), asyncio.Lock())
+        if not await self._acquired(lock, timeout):
+            raise ChangeStillRunning(
+                ErrorCode.CONFLICT,
+                "An earlier change on this account is still running and may have taken "
+                "effect. Nothing was sent. Look at the provider's state, then try again.",
+            )
+        return lock
 
     async def _until(
-        self, deadline: float, sending: Coroutine, title: str, timeout: float,
-    ) -> dict:
+        self, deadline: float, request: "asyncio.Task", title: str, timeout: float,
+    ) -> Any:
         """A read's answer by *deadline*.
 
         A request that is late for its caller keeps its own time, after which
         a connector that hangs is stopped.
         """
-        request = self._spawn(sending)
         left = max(deadline - time.monotonic(), 0) + _SETTLE_SECONDS
         try:
             done, _ = await asyncio.wait({request}, timeout=left)
@@ -306,7 +392,7 @@ class ConnectorHost:
         if done:
             return request.result()
         request.add_done_callback(_noted)
-        raise NoAnswer(
+        raise NoAnswerInTime(
             ErrorCode.PROVIDER_UNAVAILABLE,
             f"{title} did not answer within {timeout:g} seconds.",
         )
@@ -386,7 +472,8 @@ class ConnectorHost:
         if process.idle_timer is not None:
             process.idle_timer.cancel()
         try:
-            await self._take_slot(process, timeout)
+            if not await self._acquired(process.slots, timeout):
+                raise _unavailable(f"{process.title} is busy. Try again.")
             refusal = self._not_to_be_sent(process)
             if refusal:
                 process.slots.release()
@@ -396,18 +483,18 @@ class ConnectorHost:
             raise
 
     @staticmethod
-    async def _take_slot(process: ConnectorProcess, timeout: float) -> None:
+    async def _acquired(lock: Any, timeout: float) -> bool:
+        """Whether *lock* (or semaphore) was taken within *timeout*."""
         # Not ``wait_for``: before Python 3.12 it can lose a cancel that comes
-        # as the slot does.
-        taking = asyncio.ensure_future(process.slots.acquire())
+        # as the lock does.
+        taking = asyncio.ensure_future(lock.acquire())
         try:
             await asyncio.wait({taking}, timeout=timeout)
         except asyncio.CancelledError:
             if not taking.cancel():
-                process.slots.release()  # it had the slot already
+                lock.release()  # it had it already
             raise
-        if taking.cancel():  # still waiting
-            raise _unavailable(f"{process.title} is busy. Try again.")
+        return not taking.cancel()
 
     def _not_to_be_sent(self, process: ConnectorProcess) -> str:
         if process.replaced:
@@ -417,12 +504,12 @@ class ConnectorHost:
         return ""
 
     async def _send(
-        self, process: ConnectorProcess, session: Any, tool: str,
+        self, process: ConnectorProcess, invoke: Callable[..., Coroutine], tool: str,
         arguments: Dict[str, Any], timeout: float,
-    ) -> dict:
+    ) -> Any:
         """The request itself; the slot is held until it is over."""
         try:
-            return await self._answer(process, session.call(tool, arguments, timeout))
+            return await self._answer(process, invoke(tool, arguments, timeout))
         except NoAnswer as exc:
             if exc.stop_process and not process.stopping:
                 process.fail()
@@ -431,7 +518,7 @@ class ConnectorHost:
             process.slots.release()
             self._finished(process)
 
-    async def _answer(self, process: ConnectorProcess, request: Coroutine) -> dict:
+    async def _answer(self, process: ConnectorProcess, request: Coroutine) -> Any:
         """*request*'s answer, or NoAnswer once the process is gone without one.
 
         The client does not always tell a waiting call that its session ended.
@@ -496,8 +583,24 @@ class ConnectorHost:
         await asyncio.wait([process.stop()])
 
     def _failed(self, process: ConnectorProcess) -> None:
-        self._policy.failed(_key(process.spec), process.spec.fingerprint)
+        spec = process.spec
+        suspended = self._policy.failed(_key(spec), spec.fingerprint)
         self._drop(process)
+        if suspended and spec.release is not None:
+            self._spawn(self._check_files(spec))
+
+    async def _check_files(self, spec: LaunchSpec) -> None:
+        """After too many failed starts: are the installed files still whole?"""
+        from servonaut.connectors.install import releases
+
+        if await asyncio.to_thread(releases.is_unchanged, spec.release):
+            return
+        self._policy.refuse(
+            _key(spec), spec.fingerprint,
+            f"The files of {spec.manifest.title} have changed since it was installed, "
+            "so it is not started. Install it again: servonaut connector install "
+            f"{spec.manifest.id} --reinstall",
+        )
 
     def _gone(self, process: ConnectorProcess) -> None:
         self._all.discard(process)
@@ -534,6 +637,11 @@ class ConnectorHost:
                 self._replace(key, process)
         self._policy.keep(live)
 
+    def _stop_family(self, family: str) -> None:
+        for key, process in list(self._processes.items()):
+            if key[0] == family:
+                self._replace(key, process)
+
     async def _states(self) -> List[ProcessState]:
         def status(process: ConnectorProcess) -> str:
             if process.stopping:
@@ -561,7 +669,9 @@ class ConnectorHost:
 
     # -- the test of an account ------------------------------------------------
 
-    async def _probe(self, spec: LaunchSpec, full: bool) -> ProbeReport:
+    async def _probe(
+        self, spec: LaunchSpec, full: bool, describe_only: bool,
+    ) -> ProbeReport:
         info, began = ProcessInfo(), time.monotonic()
         described = listing = error = None
         seen = _Seen()
@@ -570,7 +680,7 @@ class ConnectorHost:
             limit += self._limits.listing_timeout_seconds
         try:
             described, listing = await asyncio.wait_for(
-                self._visit(spec, info, full, seen), limit,
+                self._visit(spec, info, full, seen, describe_only), limit,
             )
         except asyncio.TimeoutError:
             error = _unavailable(f"{spec.manifest.title} did not finish the test in time.")
@@ -589,6 +699,7 @@ class ConnectorHost:
 
     async def _visit(
         self, spec: LaunchSpec, info: ProcessInfo, full: bool, seen: _Seen,
+        describe_only: bool,
     ) -> tuple:
         from servonaut.connectors.session import open_session  # loads ``mcp``
 
@@ -596,10 +707,12 @@ class ConnectorHost:
             supervisor = self._supervisor()
         except StoreError as exc:
             raise ProviderError(ErrorCode.INVALID_SETTINGS, str(exc)) from None
-        async with open_session(
+        async with in_use(spec), open_session(
             spec, spec.manifest, self._limits, info, supervisor=supervisor,
         ) as session:
             seen.started = time.monotonic()
+            if describe_only:
+                return session.described, None
             return session.described, await self._listing(spec, session, full, seen)
 
     async def _listing(
