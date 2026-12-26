@@ -700,6 +700,11 @@ servonaut vault grants process [--vault VAULT_ID] [--yes]
 servonaut vault verify-member MEMBER
 ```
 
+`grants process` without `--vault` goes through all your vaults. It exits with
+`1` when one of them could not be processed, and `--json` output marks that
+vault with `vault_failed`. When the service does not answer or its read limit is
+used up, the vaults after that one are left for the next run.
+
 Every `--vault VAULT_ID` also accepts the vault's name as `vault list` shows
 it (matched exactly, or ignoring case when that is unambiguous). If several
 vaults share a name, pass the id.

@@ -242,8 +242,11 @@ def grant_summary(results: Any) -> str:
     ]
     standing += [terminal_safe(run["rotation_blocked"]) for run in runs if run.get("rotation_blocked")]
     identity_sentences = _identity_sentences(runs)
+    failures = _failure_sentences(runs)
     if not (granted or skipped or pending or identity_sentences):
-        return " ".join(["No one is waiting for access.", *standing])
+        if failures and len(failures) == len(runs):
+            return " ".join(failures)
+        return " ".join(["No one is waiting for access.", *standing, *failures])
     sentences = []
     if granted:
         sentences.append(f"Granted access to {_count(granted, 'member', 'members')}.")
@@ -260,7 +263,24 @@ def grant_summary(results: Any) -> str:
         sentences.append(f"{_count(len(has_access), 'member has', 'members have')} a changed vault identity that needs approval.")
     if skipped:
         sentences.append(f"{_count(skipped, 'grant was', 'grants were')} not applied.")
-    return " ".join([*sentences, *identity_sentences, *standing])
+    return " ".join([*sentences, *identity_sentences, *standing, *failures])
+
+
+def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
+    """One sentence per vault the run could not process."""
+    sentences = []
+    for run in runs:
+        failure = run.get("vault_failed")
+        if not isinstance(failure, Mapping):
+            continue
+        label = vault_owner_label(run)
+        if label == "the vault":
+            vault = run.get("vault") if isinstance(run.get("vault"), Mapping) else {}
+            label = f"the vault {terminal_safe(vault.get('vault_id') or '')}".rstrip()
+        reason = terminal_safe(failure.get("reason") or "")
+        said = f"{label[0].upper()}{label[1:]} was not processed"
+        sentences.append(f"{said}{f': {reason}' if reason else ''}. Run this again to retry it.")
+    return sentences
 
 
 def rotation_summary(result: Any) -> str:

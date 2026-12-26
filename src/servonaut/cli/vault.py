@@ -614,6 +614,14 @@ def _identities_waiting(processed: Any) -> bool:
     return False
 
 
+def _vaults_failed(processed: Any) -> bool:
+    """Whether any vault of a run could not be processed."""
+    runs = _plain(processed)
+    return isinstance(runs, list) and any(
+        isinstance(run, Mapping) and isinstance(run.get("vault_failed"), Mapping) for run in runs
+    )
+
+
 def _print_member(member: Mapping[str, Any]) -> None:
     """Print the member's verified fields as before, then their earlier identities."""
     _print({key: value for key, value in member.items() if key != "earlier_identities"}, json_output=False)
@@ -1348,6 +1356,8 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print(processed, json_output=True)
             else:
                 print(grant_summary(_plain(processed)))
+            if _vaults_failed(processed):
+                return _EXIT_ERROR
         elif command == "verify-member":
             member = await _invoke(services, "verify_member", member=args.member)
             if output:

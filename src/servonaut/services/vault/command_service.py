@@ -98,6 +98,7 @@ from .team_vault_client import (
     identity_encryption_public,
     identity_signing_seed,
 )
+from .vault_runs import ends_the_requests, failed_run, stops_every_vault
 
 
 logger = logging.getLogger(__name__)
@@ -393,22 +394,72 @@ async def _process_vault_grants(
     else:
         run = describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
     # Set here, never taken from a service response, so what people are told is this client's own finding.
+    run.pop("vault_failed", None)
     run["identity_approvals"] = {"approved": approved, "pending": waiting}
     run["vault_blocked"] = False
     run["grants_processed"] = bool(grant_flow)
     return run
 
 
-async def _retry_blocked_rotations(rotation: Any, blocked: dict[str, VaultRotationBlockedError]) -> None:
+async def _run_vaults(
+    service: Any, rows: list[dict[str, Any]], ask: Any, approvals: _ApprovalCounter,
+    blocked: dict[str, VaultRotationBlockedError],
+) -> tuple[list[dict[str, Any]], Exception | None]:
+    """The run entries of several vaults, and what stopped the asking, if anything did."""
+    runs: list[dict[str, Any]] = []
+    stopped: Exception | None = None
+    for row in rows:
+        if stopped is not None:
+            runs.append(failed_run(row, stopped))
+            continue
+        run, failure = await _run_vault(service, row, ask, approvals, blocked)
+        runs.append(run)
+        if failure is not None and ends_the_requests(failure):
+            stopped = failure
+    return runs, stopped
+
+
+async def _run_vault(
+    service: Any, row: dict[str, Any], ask: Any, approvals: _ApprovalCounter,
+    blocked: dict[str, VaultRotationBlockedError],
+) -> tuple[dict[str, Any], Exception | None]:
+    """One vault of a run over several: its failure is its own run entry."""
+    vault = row
+    try:
+        vault = await service.vaults.fetch_vault(row["vault_id"])
+        return await _process_vault_grants(service, vault, ask, approvals, blocked), None
+    except Exception as exc:
+        if stops_every_vault(exc) or service.store.identity is None:
+            raise
+        return failed_run(vault, exc), exc
+
+
+async def _retry_blocked_rotations(
+    service: Any, runs: list[dict[str, Any]], blocked: dict[str, VaultRotationBlockedError],
+    *, every_vault: bool,
+) -> None:
     """Retry refused rotations after an approval; approving a changed identity can clear a refusal."""
     for blocked_id in list(blocked):
         try:
-            await rotation.rotate(blocked_id)
+            await service.rotation.rotate(blocked_id)
         except VaultRotationBlockedError as exc:
             exc.vault_id = blocked_id
             blocked[blocked_id] = exc
+        except Exception as exc:
+            if not every_vault or stops_every_vault(exc):
+                raise
+            del blocked[blocked_id]
+            _mark_failed(runs, blocked_id, exc)
+            if ends_the_requests(exc):
+                break
         else:
             del blocked[blocked_id]
+
+
+def _mark_failed(runs: list[dict[str, Any]], vault_id: str, exc: Exception) -> None:
+    for run in runs:
+        if str((run.get("vault") or {}).get("vault_id")) == vault_id:
+            run["vault_failed"] = failed_run(run.get("vault") or {}, exc)["vault_failed"]
 
 
 class VaultCommandService:
@@ -2018,14 +2069,17 @@ class VaultCommandService:
         the callback answers exactly ``True``: no callback and the no-prompt
         callback never approve.  A vault that stays closed is reported with
         ``vault_blocked`` and nothing else is done for it.
+
+        Without *vault_id*, a vault that fails is reported with ``vault_failed``
+        and the others are still processed; see ``stops_every_vault`` for the
+        failures that end the run.
         """
         if self.store.identity is None:
             return []
-        ids = [vault_id] if vault_id else list(dict.fromkeys(
-            row["vault_id"] for row in await self.vaults.list_vaults()
+        rows = {} if vault_id else {
+            row["vault_id"]: row for row in await self.vaults.list_vaults()
             if isinstance(row.get("vault_id"), str)
-        ))
-        fetched = [await self.vaults.fetch_vault(item) for item in ids]
+        }
 
         async def no_prompt(_entry: Mapping[str, Any], _sas: str, _changed: bool) -> bool:
             return False
@@ -2035,11 +2089,13 @@ class VaultCommandService:
         # A rotation refused for an untrusted item signer must not stop the
         # approval step: approving that signer is how the refusal is cleared.
         blocked: dict[str, VaultRotationBlockedError] = {}
-        runs: list[dict[str, Any]] = []
-        for vault in fetched:
-            runs.append(await _process_vault_grants(self, vault, ask, approvals, blocked))
-        if approvals.changed_approved:
-            await _retry_blocked_rotations(self.rotation, blocked)
+        if vault_id:
+            vault = await self.vaults.fetch_vault(vault_id)
+            runs, stopped = [await _process_vault_grants(self, vault, ask, approvals, blocked)], None
+        else:
+            runs, stopped = await _run_vaults(self, list(rows.values()), ask, approvals, blocked)
+        if approvals.changed_approved and stopped is None:
+            await _retry_blocked_rotations(self, runs, blocked, every_vault=not vault_id)
         for run in runs:
             # Only a refusal produced here is shown; a key in the service response is ignored.
             run.pop("rotation_blocked", None)

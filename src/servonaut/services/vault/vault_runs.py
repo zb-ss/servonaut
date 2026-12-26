@@ -1,0 +1,68 @@
+"""What a run over several vaults does when one of them fails."""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+from typing import Any
+
+from servonaut.services.api_client import APIError, DeviceSignatureExpiredError, SignInEndedError
+from servonaut.services.retry_after import is_rate_limited
+from servonaut.utils.endpoints import EndpointOverrideError
+
+from .errors import VaultUserError, loggable_failure, vault_failure_reason
+from .grant_processor import describe_run
+from .identity_client import IdentityProtocolError
+from .identity_store import IdentityStoreError
+from .local_state import LocalStateError
+from .team_vault_client import VaultIdentityMissingError
+
+# Failures of this sign-in, this computer or its settings: no vault could succeed.
+_EVERY_VAULT_ERRORS = (
+    SignInEndedError, DeviceSignatureExpiredError, IdentityStoreError, IdentityProtocolError,
+    VaultIdentityMissingError, LocalStateError, EndpointOverrideError,
+)
+_EVERY_VAULT_CODES = frozenset({"device_not_active", "identity_compromised"})
+_NO_ANSWER = "the Servonaut service did not answer"
+
+
+def stops_every_vault(exc: Exception) -> bool:
+    """Whether *exc* ends the whole run rather than one vault's part of it."""
+    if isinstance(exc, _EVERY_VAULT_ERRORS):
+        return True
+    return isinstance(exc, APIError) and (exc.status == 401 or exc.code in _EVERY_VAULT_CODES)
+
+
+def _got_no_answer(exc: Exception) -> bool:
+    if isinstance(exc, (ConnectionError, asyncio.TimeoutError)) or type(exc) is TimeoutError:
+        return True
+    # Named rather than imported: httpx is an optional install.
+    return any(
+        cls.__name__ == "TransportError" and cls.__module__.partition(".")[0] == "httpx"
+        for cls in type(exc).__mro__
+    )
+
+
+def ends_the_requests(exc: Exception) -> bool:
+    """Whether the vaults after this one are left for the next run.
+
+    Asking them too would only wait out the same time limit or read limit.
+    """
+    return is_rate_limited(exc) or _got_no_answer(exc)
+
+
+def failed_run(vault: Mapping[str, Any], exc: Exception) -> dict[str, Any]:
+    """The run entry of a vault that failed and is tried again in the next run.
+
+    ``reason`` is filled only with text written for users.
+    """
+    run = describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
+    # The roster was not worked through, so nothing is said about where members stand.
+    run["access_counts"] = {}
+    run["vault_blocked"] = False
+    run["grants_processed"] = False
+    if isinstance(exc, (APIError, VaultUserError)):
+        reason = vault_failure_reason(exc)
+    else:
+        reason = _NO_ANSWER if _got_no_answer(exc) else ""
+    run["vault_failed"] = {"kind": loggable_failure(exc), "reason": reason}
+    return run
