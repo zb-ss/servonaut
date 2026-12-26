@@ -43,7 +43,7 @@ class Owner:
     def read(self) -> tuple[VerifiedChain, list[dict[str, Any]]]:
         vault = self.world.call("GET", self.base).json()
         chain = verify_chain(
-            vault, vault_id=self.vault_id, creator_keys={self.me.identity_id: self.me.sig_public_key},
+            vault, vault_id=self.vault_id, creators=(self.me.with_keys,),
             known=FIRST_SIGHT, sent_header=True, me=self.me)
         return chain, vault["escrow"]
 
