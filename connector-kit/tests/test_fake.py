@@ -162,6 +162,30 @@ def test_a_basic_sign_in_is_recognised():
         assert fake.requests[0]["account"] == 0
 
 
+def test_a_credential_is_compared_as_a_whole():
+    with running(Anywhere()) as fake:
+        for sent in (TOKEN + "-wrong", "x" + TOKEN, TOKEN + "0", TOKEN[:-1]):
+            assert ask(fake, LIST, token=sent)[0] == 401, sent
+        for headers in (
+            {"Authorization": TOKEN}, {"Cookie": f"session={TOKEN}; lang=en"},
+            {"Authorization": f"ApiKey someone:{TOKEN}"},
+        ):
+            assert ask(fake, LIST, token="other", headers=headers)[0] == 200, headers
+        body = json.dumps({"token": TOKEN}).encode()
+        ask(fake, "/v1/x", "POST", token="other", body=body)
+        assert fake.requests[-1]["account"] == 0
+
+
+def test_a_wrong_basic_password_is_refused():
+    class Basic(FakeProvider):
+        accounts = ({"A_USER": "someone", "A_PASSWORD": "password-123"},)
+        credential_names = ("A_USER", "A_PASSWORD")
+
+    with running(Basic()) as fake:
+        value = base64.b64encode(b"someone:password-123-wrong").decode()
+        assert ask(fake, "/x", headers={"Authorization": f"Basic {value}"})[0] == 401
+
+
 def test_a_credential_outside_its_place_is_refused():
     with running(FakeExampleCloud()) as fake:
         assert ask(fake, LIST)[0] == 200

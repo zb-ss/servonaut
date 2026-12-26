@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import random
+import re
 import threading
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
@@ -116,7 +117,7 @@ class FakeProvider:
         sent += [_basic(value) for value in sent]
         for number, _ in enumerate(self.accounts):
             credentials = self.credentials(number)
-            if credentials and all(any(c in text for text in sent) for c in credentials):
+            if credentials and all(any(_holds(text, c) for text in sent) for c in credentials):
                 return number
         return None
 
@@ -301,6 +302,16 @@ class FakeProvider:
         reply = self.error(status, "request was: " + " ".join(said))
         echoed = request.headers.get("authorization", "")
         return replace(reply, headers={**reply.headers, "X-Echo": echoed})
+
+
+def _holds(text: str, credential: str) -> bool:
+    """Whether *credential* stands in *text* as a whole value, not as part of one.
+
+    It may follow a scheme or a name ("Bearer ", "key=", "user:") and stand
+    between quotes.
+    """
+    whole = rf"""(?<![^\s"',;:&=]){re.escape(credential)}(?![^\s"',;:&])"""
+    return re.search(whole, text) is not None
 
 
 def _basic(value: str) -> str:
