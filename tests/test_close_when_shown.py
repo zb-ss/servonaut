@@ -11,6 +11,8 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import Select
 
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
+from servonaut.screens._hetzner_floating_ip_dialogs import FloatingIPForm
+from servonaut.screens._hetzner_receipt_acknowledgement import HetznerReceiptAcknowledgement
 from servonaut.screens._hetzner_recovery_acknowledgement import (
     acknowledge_cloud_receipt,
     release_cloud_receipt,
@@ -22,11 +24,13 @@ from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.console import ConsoleScreen
 from servonaut.screens.hetzner_create import HetznerCreateScreen
+from servonaut.screens.hetzner_robot import HetznerRobotScreen
 from servonaut.screens.hetzner_setup import HetznerSetupScreen
 from servonaut.screens.memory_consent_modal import MemoryInjectionConsentModal
 from servonaut.screens.memory_share import ShareInstanceScreen, _ShareAction
 from servonaut.screens.ovh_cloud_create import OVHCloudCreateScreen
 from servonaut.screens.ovh_setup import OVHSetupScreen
+from servonaut.screens.settings.hetzner_robot import RobotAccountScreen
 from servonaut.screens.ssh_ref_editor import SshRefEditorModal
 from servonaut.screens.tool_confirm_modal import ToolConfirmModal
 from servonaut.screens.vault_import_modal import VaultImportModal
@@ -479,3 +483,77 @@ async def test_an_expired_consent_question_closes_once_uncovered() -> None:
     async with app.run_test(size=(160, 50)) as pilot:
         await pilot.pause()
         await _two_rounds(app, MemoryInjectionConsentModal, expire, [None])
+
+
+_RECEIPT = {
+    "account": "", "operation": "clone", "target": "web-1", "marker": "marker",
+    "confirmation_target": "release",
+}
+
+
+def _robot_question(method: str) -> Screen:
+    server = {"name": "db-1", "primary_ipv4": "10.0.0.7", "ips": []}
+    return HetznerRobotScreen._reset_confirmation(
+        {"server": server, "server_number": 7, "account": "main", "method": method},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make, closed_with",
+    [
+        (lambda: FloatingIPForm("", "allocate", []), None),
+        (lambda: HetznerReceiptAcknowledgement(_RECEIPT), False),
+        (lambda: _robot_question("software"), False),
+        (lambda: _robot_question("hardware"), False),
+        (lambda: RobotAccountScreen(None), None),
+    ],
+    ids=["floating-ip", "receipt", "robot-software-reset", "robot-hardware-reset", "robot-account"],
+)
+async def test_demo_mode_closes_a_covered_screen_once_it_is_uncovered(make, closed_with) -> None:
+    app = _App()
+
+    async def switch_demo_on(screen) -> None:
+        app.demo_mode = True
+        screen.refresh_after_demo_toggle()
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        await pilot.pause()
+        for _ in range(2):
+            app.demo_mode = False
+            screen, results = make(), []
+            app.push_screen(screen, results.append)
+            await wait_until(lambda: app.screen is screen and screen.is_mounted)
+            await _closes_once_uncovered(app, screen, results, switch_demo_on)
+            await _delivered(app, results, 1)
+            assert results == [closed_with]
+
+
+async def _update_from_the_sidebar(app) -> MagicMock:
+    """The update worker on an installation that is managed in Settings."""
+    with patch("servonaut.updates.layout.UpdateLayout.detect", return_value=object()), \
+            patch.object(app, "open_settings_screen") as open_settings:
+        await app._do_update()
+    return open_settings
+
+
+@pytest.mark.asyncio
+async def test_the_update_worker_leaves_a_question_on_screen() -> None:
+    app = _App()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await pilot.pause()
+        dialog, answers = await _cover(app)
+        with patch.object(app, "notify") as notify:
+            open_settings = await _update_from_the_sidebar(app)
+        open_settings.assert_not_called()
+        notify.assert_called_once()
+        assert app.screen is dialog and answers == []
+
+
+@pytest.mark.asyncio
+async def test_the_update_worker_opens_settings_when_nothing_is_asked() -> None:
+    app = _App()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await pilot.pause()
+        open_settings = await _update_from_the_sidebar(app)
+        open_settings.assert_called_once_with("updates")

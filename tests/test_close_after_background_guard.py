@@ -1,18 +1,20 @@
-"""Background work must not close a screen with ``dismiss()`` or ``pop_screen()``.
+"""Background work must not close a screen with ``dismiss()``, ``pop_screen()``
+or the app's ``open_settings_screen()``.
 
-Both remove whatever is on top, which may be a dialog opened over the screen
+Each can remove whatever is on top, which may be a dialog opened over the screen
 meanwhile. Use ``CloseWhenShownMixin`` (``dismiss_when_shown`` or
 ``pop_when_shown``) instead.
 
 Background work here means: an ``async def``, a ``@work`` method,
-``on_worker_state_changed``, anything handed to a worker or a timer, and the
-methods of the same class that those call through ``self``.
+``on_worker_state_changed``, ``refresh_after_demo_toggle`` (which also runs for
+covered screens), anything handed to a worker or a timer, and the methods of the
+same class that those call through ``self``.
 
 A second check: a class that calls the helper must inherit it.
 
-Not seen: a synchronous result callback of another dialog, the demo-mode
-refresh of a covered screen, a handler of a message that a worker posted, a call that goes through another class or a
-module function (``screen.action_back()``), ``getattr`` and aliases such as
+Not seen: a synchronous result callback of another dialog, a handler of a
+message that a worker posted, a call that goes through another class or a module
+function (``screen.action_back()``), ``getattr`` and aliases such as
 ``close = self.dismiss``.
 """
 
@@ -26,7 +28,8 @@ import servonaut
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
 
 _SOURCE = Path(servonaut.__file__).parent
-_CLOSERS = {"dismiss", "pop_screen"}
+_CLOSERS = {"dismiss", "pop_screen", "open_settings_screen"}
+_HOOKS = {"on_worker_state_changed", "refresh_after_demo_toggle"}
 _HELPERS = {"dismiss_when_shown", "pop_when_shown"}
 _SCHEDULERS = {
     "run_worker", "set_timer", "set_interval", "call_later", "call_after_refresh",
@@ -34,7 +37,10 @@ _SCHEDULERS = {
 }
 _ALLOWED = {
     # Navigation the user asked for: it closes what lies above Settings on purpose.
+    # Background work reaches it only through the next entry.
     "app.py:open_settings_screen",
+    # Opens Settings only when no dialog is open.
+    "app.py:_open_update_settings",
     # The app's own pop_screen override, which the helper calls.
     "app.py:pop_screen",
 }
@@ -62,7 +68,7 @@ def _scheduled(tree: ast.AST) -> set[str]:
 def _starts_in_background(function: ast.AST) -> bool:
     return (
         isinstance(function, ast.AsyncFunctionDef)
-        or function.name == "on_worker_state_changed"
+        or function.name in _HOOKS
         or any("work" in ast.unparse(decorator) for decorator in function.decorator_list)
     )
 
@@ -175,9 +181,15 @@ class Screen:
     def action_cancel(self):
         self.dismiss(None)
 
+    def refresh_after_demo_toggle(self):
+        self.action_demo()
+
+    def action_demo(self):
+        self.app.open_settings_screen("ai")
+
     async def safe(self):
         self.dismiss_when_shown(True)
 '''
     assert _offenders(source, "s") == {
-        "s:after_await", "s:helper", "s:later", "s:on_button_pressed",
+        "s:action_demo", "s:after_await", "s:helper", "s:later", "s:on_button_pressed",
     }
