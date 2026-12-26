@@ -15,10 +15,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+# db_scan_stage puts a code such as "ssh_error: " in front of its messages.
+_ERROR_CODE = re.compile(r"^[a-z]+(?:_[a-z]+)+: ")
 
 #: Bounded SSH fan-out — mirrors the fleet auto-scan default (decision #4).
 _FLEET_SCAN_CONCURRENCY = 8
@@ -48,6 +52,11 @@ class FleetDbScanRow:
             return "none found"
         return f"{len(self.candidates)} found"
 
+    @property
+    def reason(self) -> str:
+        """Why the server could not be scanned, without the error's code; "" when it was."""
+        return _ERROR_CODE.sub("", self.error or "", count=1)
+
 
 @dataclass
 class FleetDbScanResult:
@@ -57,6 +66,11 @@ class FleetDbScanResult:
     def committable(self) -> List[FleetDbScanRow]:
         """Rows that a bulk commit would act on (not vaulted, have a candidate)."""
         return [r for r in self.rows if not r.already_vaulted and r.candidates]
+
+    @property
+    def not_scanned(self) -> List[FleetDbScanRow]:
+        """Rows whose server could not be scanned, so what it holds is unknown."""
+        return [r for r in self.rows if not r.already_vaulted and r.error]
 
 
 @dataclass
