@@ -13,11 +13,16 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import List, Mapping, Optional, Tuple
+from typing import List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from servonaut import get_version
+from servonaut.config.schema import AppConfig
+from servonaut.connectors.install.pins import PinsError, load_pins
+from servonaut.connectors.limits import MarketLimits, market_limits_from
 from servonaut.connectors.manifest import Manifest, load_manifest
+from servonaut.connectors.market.lockfile import LockError, normalised, parse_lock
+from servonaut.connectors.market.wheel import WheelError, check_built_wheel
 from servonaut.connectors.packer import (
     LOCK_FILE,
     Packed,
@@ -38,8 +43,7 @@ _MAKE_LOCK = (
     f"--no-header -o {LOCK_FILE}"
 )
 _REQUIREMENT_NAME = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
-_NAME_SEPARATORS = re.compile(r"[-_.]+")
-_PIN_LINE = re.compile(r"^([a-z0-9-]+)==", re.MULTILINE)
+_TOO_LARGE = ("too_many_files", "unpacks_too_large")
 
 
 class BuildError(Exception):
@@ -66,10 +70,6 @@ def _project_table(root: Path) -> Mapping:
     return table if isinstance(table, dict) else {}
 
 
-def _normal(name: str) -> str:
-    return _NAME_SEPARATORS.sub("-", name).lower()
-
-
 def _dependencies(root: Path) -> Tuple[List[str], bool]:
     """The names a lock has to pin, and whether the project needs anything."""
     table = _project_table(root)
@@ -89,11 +89,24 @@ def _dependencies(root: Path) -> Tuple[List[str], bool]:
         needed = True
         # One with a marker may apply nowhere and then stands in no lock.
         if ";" not in line:
-            names.append(_normal(name))
+            names.append(normalised(name))
     return names, needed
 
 
-def _with_lock(root: Path, files: Mapping[str, bytes]) -> Mapping[str, bytes]:
+def _pinned(lock: bytes, limits: MarketLimits) -> Set[str]:
+    """The names *lock* pins, read as the app reads it."""
+    try:
+        pins = parse_lock(lock, max_pins=limits.lock_max_pins)
+    except LockError as exc:
+        raise BuildError(
+            f"The app would refuse {LOCK_FILE}. {exc} Make it again with `{_MAKE_LOCK}`."
+        ) from None
+    return {normalised(pin.name) for pin in pins}
+
+
+def _with_lock(
+    root: Path, files: Mapping[str, bytes], manifest: Manifest, limits: MarketLimits,
+) -> Mapping[str, bytes]:
     """*files* with a lock that fits the project's dependencies."""
     names, needed = _dependencies(root)
     lock = files.get(LOCK_FILE)
@@ -104,7 +117,9 @@ def _with_lock(root: Path, files: Mapping[str, bytes]) -> Mapping[str, bytes]:
                 f"it in the project folder with `{_MAKE_LOCK}`."
             )
         return {**files, LOCK_FILE: b""}
-    pinned = set(_PIN_LINE.findall(lock.decode("utf-8", "replace")))
+    pinned = _pinned(lock, limits)
+    if normalised(manifest.module) in pinned:
+        raise BuildError(f"{LOCK_FILE} pins the connector's own package. Take that out.")
     missing = sorted(set(names) - pinned)
     if missing:
         raise BuildError(
@@ -112,6 +127,34 @@ def _with_lock(root: Path, files: Mapping[str, bytes]) -> Mapping[str, bytes]:
             f"`{_MAKE_LOCK}`."
         )
     return files
+
+
+def _check_as_installed(
+    packed: Packed, manifest: Manifest, limits: MarketLimits,
+) -> None:
+    """The check the app makes before it installs a wheel."""
+    try:
+        runtime = load_pins().python_version
+        major, minor = runtime.split(".")[:2]
+        check_built_wheel(
+            packed.wheel, module=manifest.module, version=manifest.version,
+            python=(int(major), int(minor)), max_files=limits.wheel_max_files,
+            max_unpacked_bytes=limits.wheel_max_unpacked_bytes,
+        )
+    except PinsError as exc:
+        raise BuildError(str(exc)) from None
+    except WheelError as exc:
+        if exc.reason == "python_too_new":
+            raise BuildError(
+                f"connector.toml asks for Python {exc.detail}, and Servonaut runs "
+                f"connectors with {runtime}. Lower runtime.python."
+            ) from None
+        if exc.reason in _TOO_LARGE:
+            raise BuildError(
+                "The wheel is larger than Servonaut installs. Remove what the "
+                "connector does not need."
+            ) from None
+        raise BuildError(f"The app would refuse the wheel: {exc.reason} {exc.detail!r}.") from None
 
 
 def _repository_path(root: Path) -> str:
@@ -167,9 +210,11 @@ def build(folder: Path, out: Optional[Path] = None) -> Built:
     refused = title_problem(manifest.title)
     if refused:
         raise BuildError(f"{refused} Give it another title in connector.toml.")
+    limits = market_limits_from(AppConfig())  # what the app ships with
     found = read_folder(project.root)
-    files = _with_lock(project.root, found)
+    files = _with_lock(project.root, found, manifest, limits)
     packed = pack_files(files)
+    _check_as_installed(packed, manifest, limits)
     target = (out or project.root / OUTPUT_FOLDER) / packed.name
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(packed.wheel)

@@ -16,7 +16,8 @@ Format "pack 1":
 
 A change of the bytes is a new format; "pack 1" never packs a tree differently.
 The registry of connectors packs with this module too, so both get one hash.
-It imports the standard library only, and tomli below Python 3.11.
+It imports the standard library, the app's shared rules, and tomli below
+Python 3.11.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
+from servonaut.connectors import rules
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover - exercised on Python 3.10 only
@@ -45,12 +48,6 @@ MAX_WHEEL_BYTES = 16 * 1024 * 1024
 MAX_FILES = 5000
 
 _NAME_PART = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._+-]*[A-Za-z0-9_+-])?")
-# Windows opens these as devices, also with an ending.
-_DEVICES = frozenset(
-    ("con", "prn", "aux", "nul", "clock$")
-    + tuple(f"{port}{number}" for port in ("com", "lpt") for number in "0123456789")
-)
-_MODULE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 # Module and version are parts of file names, in the wheel and of the wheel.
 _VERSION = re.compile(r"[0-9][0-9A-Za-z.+]{0,63}")
 _LICENCE = re.compile(r"(LICEN[CS]E|COPYING|NOTICE)([._-][A-Za-z0-9._-]*)?")
@@ -135,7 +132,7 @@ def find_root(files: Mapping[str, bytes]) -> str:
 def _is_plain(part: str) -> bool:
     return (
         _NAME_PART.fullmatch(part) is not None
-        and part.split(".")[0].lower() not in _DEVICES
+        and part.split(".")[0].lower() not in rules.WINDOWS_DEVICE_NAMES
     )
 
 
@@ -225,7 +222,7 @@ def _check_size(data_bytes: int, count: int) -> None:
 
 
 def _check_values(module: str, values: tuple[str, str, str]) -> None:
-    if not _MODULE.fullmatch(module):
+    if not rules.MODULE_NAME_RE.fullmatch(module):
         raise PackError("runtime.module has to be a Python package name in lower case.")
     if not _VERSION.fullmatch(values[0]):
         raise PackError("version has to be a number such as 1.0.0.")

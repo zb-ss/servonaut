@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import subprocess
 import sys
+from dataclasses import replace
 
 import pytest
 
+from servonaut.connectors.kit import build as build_module
 from servonaut.connectors.kit.build import BuildError, build
 from servonaut.connectors.packer import pack_folder
 from servonaut.main import main
@@ -138,6 +140,38 @@ def test_the_command_says_why_not(tmp_path, capsys, monkeypatch):
         main()
     assert stopped.value.code == 1
     assert "No connector.toml found" in capsys.readouterr().err
+
+
+HASH = "b" * 64
+
+
+@pytest.mark.parametrize("lock, message", [
+    (b"# made by hand\n", "would refuse requirements.lock. Line 1"),
+    (f"examplehttp==1.2.3 \\\r\n    --hash=sha256:{HASH}\r\n".encode(), "Line 1"),
+    (f"acme-cloud==1.0 \\\n    --hash=sha256:{HASH}\n".encode(), "its own package|own package"),
+])
+def test_a_lock_the_app_would_refuse_stops_it(tmp_path, lock, message):
+    with pytest.raises(BuildError, match=message):
+        build(project(tmp_path, lock=lock))
+    assert not (tmp_path / "dist").exists()
+
+
+def test_a_python_the_app_does_not_run_stops_it(tmp_path):
+    manifest = MANIFEST.replace(b'">=3.11"', b'">=3.99"')
+    folder = project(tmp_path, **{"src/acme_cloud/connector.toml": manifest})
+    with pytest.raises(BuildError, match="runs connectors with 3"):
+        build(folder)
+    assert not (folder / "dist").exists()
+
+
+def test_a_wheel_with_more_files_than_the_app_takes_stops_it(tmp_path, monkeypatch):
+    limits = build_module.market_limits_from(build_module.AppConfig())
+    monkeypatch.setattr(
+        build_module, "market_limits_from",
+        lambda config: replace(limits, wheel_max_files=3),
+    )
+    with pytest.raises(BuildError, match="larger than Servonaut installs"):
+        build(project(tmp_path))
 
 
 _STARTUP = """

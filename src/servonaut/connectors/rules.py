@@ -99,6 +99,12 @@ _LINK_RE = re.compile(rf"https://(?P<host>{_HOST})(?P<path>(?:/[A-Za-z0-9._~-]+)
 _LINK_MAX = 200
 #: A wheel's one top-level package, ``[runtime] module`` in a manifest.
 MODULE_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+#: Names Windows opens as devices, also with an ending.
+WINDOWS_DEVICE_NAMES = frozenset(
+    ("con", "prn", "aux", "nul", "conin$", "conout$", "clock$")
+    # Windows counts the superscript digits one to three as digits here.
+    + tuple(f"{port}{number}" for port in ("com", "lpt") for number in "0123456789\u00b9\u00b2\u00b3")
+)
 #: Where an installed connector came from: a developer's folder, which nobody
 #: reviewed, or the signed list.
 ORIGIN_FOLDER = "folder"

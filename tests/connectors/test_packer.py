@@ -36,6 +36,7 @@ FILES = {
 }
 SCRIPT = (
     "import hashlib, pathlib, runpy, sys\n"
+    "sys.path.insert(0, sys.argv[3])\n"
     "packed = runpy.run_path(sys.argv[1])['pack_folder'](pathlib.Path(sys.argv[2]))\n"
     "print(hashlib.sha256(packed.wheel).hexdigest())\n"
 )
@@ -81,13 +82,16 @@ def test_another_folder_time_mode_and_locale_give_the_same_bytes(tmp_path):
     if os.name == "nt":
         environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     ran = subprocess.run(
-        [sys.executable, "-I", "-c", SCRIPT, packer.__file__, str(folder)],
+        [
+            sys.executable, "-I", "-c", SCRIPT, packer.__file__, str(folder),
+            str(Path(packer.__file__).parents[2]),
+        ],
         env=environment, capture_output=True, text=True, timeout=60, check=True,
     )
     assert ran.stdout.strip() == GOLDEN
 
 
-def test_the_packer_needs_the_standard_library_only():
+def test_the_packer_needs_the_standard_library_and_the_rules_only():
     tree = ast.parse(Path(packer.__file__).read_text(encoding="utf-8"))
     named = {
         alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
@@ -100,7 +104,10 @@ def test_the_packer_needs_the_standard_library_only():
     assert [ast.unparse(line) for node in fallback for line in node.orelse] == [
         "import tomli as tomllib",
     ]
-    others = {name.partition(".")[0] for name in named} - {"tomli", "tomllib"}
+    assert {name for name in named if name.startswith("servonaut")} == {
+        "servonaut.connectors",
+    }
+    others = {name.partition(".")[0] for name in named} - {"tomli", "tomllib", "servonaut"}
     assert others <= set(sys.stdlib_module_names)
 
 
