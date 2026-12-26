@@ -150,8 +150,16 @@ def test_a_block_stops_it_and_its_servers_stay_as_last_seen(world):
     (item,) = json.loads(world.run("list", "--json").stdout)["connectors"]
     assert item["verdict"] == "blocked"
 
+    # The saved rows are still within their time, and the reader is told all the same.
     text = world.listing()
     assert world.shown(text) == before, text
+    assert "Warning: the Journey Cloud inventory could not be refreshed" in text, text
+    assert "was blocked on" in text, text
+    with world.talk() as app:  # the server list of the app itself
+        app.expect("Journey Cloud · stale:")
+        app.expect("was blocked on")
+        app.press(b"\x11")
+        app.finish()
     refused = world.ask("server_reboot", identifier="lab/web-1")
     assert "was blocked on" in refused and BLOCK_REASON in refused, refused
     assert len(world.providers.requests("contract")) == calls, "the connector still ran"
@@ -185,6 +193,8 @@ def test_after_the_signing_key_is_replaced_an_unlisted_connector_stops(world):
     assert "has been stopped" in listed.stdout and "account lab: not listed" in listed.stdout
     (item,) = json.loads(world.run("list", "--json").stdout)["connectors"]
     assert item["verdict"] == "not_listed", item
+    text = world.listing()
+    assert "web-1" in world.shown(text) and "is not in Servonaut's list" in text, text
     refused = world.ask("server_reboot", identifier="lab/web-1")
     assert "is not in Servonaut's list of reviewed connectors any more" in refused, refused
     assert world.providers.mutations("contract") == []
@@ -204,6 +214,9 @@ def test_a_list_that_cannot_be_used_changes_nothing(world, fault, says):
     with world.talk("update", FAMILY) as app:
         app.finish()
     assert says in app.text and "stays in use; it is valid until" in app.text, app.text
+    if fault == "offline":
+        assert "Check your internet connection and try again." in app.text
+        assert "Disconnected" not in app.text, app.text
     assert connector.NEW not in app.text
     assert world.installed_record() == record
 

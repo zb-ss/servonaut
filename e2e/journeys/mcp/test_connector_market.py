@@ -82,4 +82,5 @@ async def test_a_running_agent_server_follows_a_block(world, mcp):
     assert "was blocked on" in rebooted and BLOCK_REASON in rebooted, rebooted
     assert reader not in offered and "snap-1" not in read, read
     assert "web-1" in world.shown(listed), "the last known servers went away"
+    assert "Warning: the Journey Cloud inventory" in listed and "was blocked on" in listed, listed
     assert _mutations(world) == []
