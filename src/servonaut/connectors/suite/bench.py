@@ -356,6 +356,11 @@ class Bench:
         finally:
             stand.reset()
 
+    @property
+    def first_visit(self) -> Optional[Visit]:
+        """The visit, if a check has made it."""
+        return self._visit
+
     async def visit(self) -> Visit:
         """The first start and listing; made once."""
         if self._visit is None:

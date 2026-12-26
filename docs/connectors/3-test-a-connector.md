@@ -83,7 +83,9 @@ check passes.
 | `--json` | Print the result as JSON |
 
 The exit code is 0 when no check failed, 1 when one failed, and 2 when the
-test could not run, for example without a `.venv`.
+test could not run, for example without a `.venv`. With `--only`, a check that
+could not run because an earlier one fails also ends with 2, and its line names
+the earlier check.
 
 The JSON has `result` (`passed`, `failed` or `not_run`), `counts`, and
 `checks` with `name`, `status`, `message` and `fix` for each. It also names

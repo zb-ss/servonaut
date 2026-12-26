@@ -14,6 +14,8 @@ _CLAIMS = ("official", "verified", "reviewed", "certified", "servonaut")
 _BETWEEN_WORDS = re.compile(r"[\W_]+")
 # They say that nobody checked it. Only written in one piece and in plain letters.
 _HONEST = frozenset(("unofficial", "unreviewed", "unverified", "uncertified"))
+# Alphabets with letters that look like Latin ones.
+_LOOK_ALIKE = frozenset(("CYRILLIC", "GREEK", "ARMENIAN", "CHEROKEE"))
 
 
 def _words(text: str) -> List[str]:
@@ -30,12 +32,28 @@ def _without_honest_words(title: str) -> str:
     )
 
 
+def _mixes_alphabets(title: str) -> bool:
+    """Whether one word holds Latin letters and ones that can pass for them."""
+    # Accents off, so that they do not end a word.
+    plain = unicodedata.normalize("NFD", visible_text(title))
+    plain = "".join(char for char in plain if unicodedata.category(char) != "Mn")
+    for word in _BETWEEN_WORDS.split(plain):
+        alphabets = set()
+        for char in word:
+            alphabets.update(unicodedata.name(char, "").split())
+        if "LATIN" in alphabets and alphabets & _LOOK_ALIKE:
+            return True
+    return False
+
+
 def title_problem(title: str) -> Optional[str]:
     """Why *title* can't be used; None when it can.
 
     It may not claim a review or an origin, nor begin with the name of a
     provider the app has built in.
     """
+    if _mixes_alphabets(title):
+        return f"The title {title!r} mixes letters of different alphabets in one word."
     claimed = "".join(_words(_without_honest_words(title)))
     if any(claim in claimed for claim in _CLAIMS):
         return f"The title {title!r} claims a review or an origin it does not have."

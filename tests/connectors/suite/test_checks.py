@@ -395,3 +395,35 @@ def test_the_manifest_remedy_gives_the_address_of_the_rules(tmp_path):
     fix = one(project, "package.manifest").fix
     assert fix.endswith("/docs/connectors/2-write-a-connector.md#connectortoml-the-rule-of-every-field")
     assert fix.split()[-1].startswith("https://")
+
+
+@pytest.mark.parametrize("fault, name, blocker", [
+    ("exit", "list.states", "start.runs"),
+    ("exit", "process.ends", "start.runs"),
+    ("exit", "start.describe", "start.runs"),
+])
+def test_a_check_asked_for_that_cannot_run_is_not_a_pass(tmp_path, fault, name, blocker):
+    report = asyncio.run(run_checks(Sloppy(tmp_path, fault).folder, only=[name]))
+    (result,) = report.results
+    assert (result.status, result.message) == ("skipped", f"Not run: {blocker} fails first.")
+    assert (report.result, report.exit_code) == ("not_run", 2)
+
+
+def test_a_broken_manifest_blocks_what_is_asked_for(tmp_path):
+    project = Sloppy(tmp_path)
+    project.manifest('version = "1.0.0"', 'version = "one"')
+    report = asyncio.run(run_checks(project.folder, only=["start.runs"]))
+    assert report.results[0].message == "Not run: package.manifest fails first."
+    assert report.exit_code == 2
+
+
+def test_the_check_that_fails_is_still_a_failure_when_asked_for(tmp_path):
+    report = asyncio.run(run_checks(Sloppy(tmp_path, "exit").folder, only=["start.runs"]))
+    assert (report.result, report.exit_code) == ("failed", 1)
+
+
+def test_a_skip_for_a_reason_of_its_own_still_passes(tmp_path):
+    project = Sloppy(tmp_path)
+    project.write(project.folder / "pyproject.toml", '[project]\nname = "sloppy"\n')
+    report = asyncio.run(run_checks(project.folder, only=["package.version"]))
+    assert (report.results[0].status, report.exit_code) == ("skipped", 0)

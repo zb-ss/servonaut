@@ -35,9 +35,12 @@ address. A user can then see who stands behind the code.
 
 ## The title
 
-The title is what a user sees. Servonaut refuses two kinds of title, for
+The title is what a user sees. Servonaut refuses three kinds of title, for
 every connector:
 
+- A title with a word that mixes Latin letters with Cyrillic, Greek, Armenian
+  or Cherokee ones: some of them look the same. Words of one alphabet, also
+  side by side with words of another, are fine.
 - A title that claims a review or an origin. It can't hold `official`,
   `verified`, `reviewed`, `certified` or `servonaut`: not with other
   capitals, accents or spaces, and not inside a longer word. Four words that

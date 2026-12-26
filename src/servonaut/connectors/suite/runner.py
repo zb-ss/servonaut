@@ -66,7 +66,7 @@ async def run_checks(
         bench = Bench(find_project(folder), python, limits)
     except ProjectError as exc:
         return Report((), error=str(exc))
-    return await _report(bench, _chosen(FAKE, only), "fake")
+    return await _report(bench, _chosen(FAKE, only), "fake", bool(only))
 
 
 async def run_live(
@@ -75,7 +75,7 @@ async def run_live(
 ) -> Report:
     """The checks that only read, with a real account."""
     bench = Bench(project, spec=spec, live=True, expect=expect, try_wrong=try_wrong)
-    return await _report(bench, _chosen(LIVE, only), "live")
+    return await _report(bench, _chosen(LIVE, only), "live", bool(only))
 
 
 def _chosen(mode: str, only: Sequence[str]) -> List[Check]:
@@ -85,13 +85,42 @@ def _chosen(mode: str, only: Sequence[str]) -> List[Check]:
     ]
 
 
-async def _report(bench: Bench, chosen: List[Check], mode: str) -> Report:
+def _blocker(check: Check, bench: Bench) -> str:
+    """The earlier check whose failure left *check* with nothing to judge, or ""."""
+    group = check.name.partition(".")[0]
+    if check.name in ("package.layout", "package.manifest"):
+        return ""
+    if bench.manifest is None:
+        return "package.manifest"
+    visit = bench.first_visit
+    if group == "package" or visit is None:
+        return ""
+    if not visit.started:
+        return "" if check.name == "start.runs" else "start.runs"
+    listing_failed = visit.listed is not None and visit.listed.listing is None
+    if listing_failed and (group not in ("start", "process") or check.name == "process.twice"):
+        return "" if check.name == "list.all-servers" else "list.all-servers"
+    return ""
+
+
+def _asked_for(check: Check, result: Result, bench: Bench) -> Result:
+    """A check named with --only that could not run is not a pass."""
+    blocker = "" if result.status in (FAILED, WARNING) else _blocker(check, bench)
+    if not blocker:
+        return result
+    return Result(check.name, SKIPPED, f"Not run: {blocker} fails first.", blocked=True)
+
+
+async def _report(
+    bench: Bench, chosen: List[Check], mode: str, asked: bool,
+) -> Report:
     results: List[Result] = []
     error = ""
     try:
         async with bench:
             for check in chosen:
-                results.append(await _one(check, bench))
+                result = await _one(check, bench)
+                results.append(_asked_for(check, result, bench) if asked else result)
     except (CouldNotRun, FakeError, ProjectError) as exc:
         error = str(exc)
     return Report(tuple(results), bench.manifest, error, mode)

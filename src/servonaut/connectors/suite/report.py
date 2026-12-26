@@ -25,6 +25,7 @@ class Result:
     message: str = ""
     why: str = ""
     fix: str = ""
+    blocked: bool = False  # asked for by name, and it could not run
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,9 @@ class Report:
     def result(self) -> str:
         if self.error:
             return NOT_RUN
-        return FAILED if any(item.status == FAILED for item in self.results) else PASSED
+        if any(item.status == FAILED for item in self.results):
+            return FAILED
+        return NOT_RUN if any(item.blocked for item in self.results) else PASSED
 
     @property
     def exit_code(self) -> int:
