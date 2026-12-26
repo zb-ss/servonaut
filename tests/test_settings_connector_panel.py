@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any, List, Optional
 from unittest.mock import MagicMock
@@ -263,6 +264,18 @@ def test_every_added_connector_gets_a_page_after_the_built_in_providers(tmp_path
     assert isinstance(page.factory()(), ConnectorPanel)
 
 
+def test_without_connectors_nothing_of_them_is_read(tmp_path, monkeypatch):
+    # The command palette asks for the pages every time it opens.
+    def unexpected(*_args: Any) -> None:
+        raise AssertionError("the connectors were read")
+
+    monkeypatch.setattr(registration, "_usable", unexpected)
+    monkeypatch.setattr(registration, "_state", unexpected)
+    app = MagicMock()
+    app.config_manager = _manager(tmp_path)
+    assert with_connector_pages(PANELS, app) == PANELS
+
+
 def test_connectors_switched_off_as_a_whole_have_no_page(tmp_path):
     _install(tmp_path)
     manager = ConfigManager(config_path=tmp_path / "config.json")
@@ -351,7 +364,7 @@ async def test_editing_keeps_the_saved_secret_and_what_the_manifest_dropped(tmp_
         await _open(pilot, panel, 0)
         token = _input(panel, "token")
         assert token.value == "" and token.placeholder.endswith("saved")
-        assert panel.query_one(f"#{_P}_field_api_url_warning").display
+        assert panel.query_one(f"#{_P}_warning_api_url").display
         _fill(panel, project="")
         _press(panel, "save")
         await wait_until(lambda: app.rebuilds == 1)
@@ -492,6 +505,57 @@ async def test_without_its_python_nothing_that_starts_it_is_offered(tmp_path):
             assert not panel.query(f"#btn_{_P}_account_{name}")
 
 
+# -- a saved secret that can be cleared ---------------------------------------
+
+
+_OPTIONAL = _MANIFEST + """
+[[settings]]
+key = "key"
+label = "Extra key"
+kind = "secret"
+env = "HOSTILE_KEY"
+"""
+
+
+def _drop(panel: ConnectorPanel) -> Button:
+    return panel.query_one(f"#{_P}_drop_key", Button)
+
+
+@pytest.mark.asyncio
+async def test_a_saved_optional_secret_can_be_removed_or_kept(tmp_path):
+    _install(tmp_path, manifest=_OPTIONAL)
+    saved = _account(secrets={"token": _SECRET, "key": "made-up-key"})
+    app = Host(_manager(tmp_path, saved))
+    async with app.run_test(size=(120, 40)) as pilot:
+        panel = await _ready(app, pilot)
+        await _open(pilot, panel, 0)
+        removal = panel.query_one(f"#{_P}_removal_key")
+        assert not panel.query(f"#{_P}_drop_token")
+        assert str(_drop(panel).label) == "Remove the saved value" and not removal.display
+
+        _drop(panel).press()
+        await wait_until(lambda: removal.display)
+        assert str(_drop(panel).label) == "Keep it"
+        _drop(panel).press()
+        await wait_until(lambda: not removal.display)
+
+        # Typing a new value takes the removal back.
+        _drop(panel).press()
+        await wait_until(lambda: removal.display)
+        _fill(panel, key="new-made-up-key")
+        await wait_until(lambda: not removal.display)
+        _fill(panel, key="")
+
+        _drop(panel).press()
+        await wait_until(lambda: removal.display)
+        _press(panel, "save")
+        await wait_until(lambda: app.rebuilds == 1)
+        assert _saved(tmp_path)[0].secrets == {"token": _SECRET}
+
+        await _open(pilot, panel, 0)
+        assert not panel.query_one(f"#{_P}_saved_key").display
+
+
 # -- the test of an account ---------------------------------------------------
 
 
@@ -534,6 +598,44 @@ async def test_a_failed_test_of_a_saved_account_says_why(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_test_from_the_list_has_a_cancel_button(tmp_path):
+    _install(tmp_path, case="hang")
+    app = Host(_manager(tmp_path, _account()))
+    async with app.run_test(size=(120, 40)) as pilot:
+        panel = await _ready(app, pilot)
+        cancel = panel.query_one(f"#btn_{_P}_account_test_cancel", Button)
+        table = panel.query_one(DataTable)
+        assert not cancel.display
+        table.focus()
+        await pilot.press("t")
+        await wait_until(lambda: cancel.display and app.focused is cancel)
+        await pilot.press("enter")
+        await wait_until(lambda: not cancel.display and app.focused is table)
+        assert _text(panel, f"#{_P}_test_text") == "The test was cancelled."
+        await wait_until(
+            lambda: host_module.host_if_started() is None
+            or not host_module.host_if_started()._all, timeout=30,
+        )
+
+
+@pytest.mark.parametrize("demo", [False, True])
+@pytest.mark.asyncio
+async def test_demo_mode_shows_no_notice_that_names_the_account(tmp_path, monkeypatch, demo):
+    # A proxy with a password is not passed on, and the notice names the account.
+    monkeypatch.setenv("HTTPS_PROXY", "http://me:pw@proxy.example.test:3128")  # leak-guard:allow, made-up address
+    _install(tmp_path)
+    app = Host(_manager(tmp_path, _account("secretlab")), demo=demo)
+    app.redaction_service.register_account_labels(["secretlab"])
+    async with app.run_test(size=(120, 40)) as pilot:
+        panel = await _ready(app, pilot)
+        _press(panel, "test")
+        result = await _tested(pilot, panel)
+        assert result.startswith("✓ Connected.")
+        assert ("'secretlab' started without it" in result) is not demo
+        assert ("secretlab" in _shown_text(panel)) is not demo
+
+
+@pytest.mark.asyncio
 async def test_escape_cancels_a_test_and_its_process_ends(tmp_path):
     _install(tmp_path, case="hang")
     app = Host(_manager(tmp_path, _account()))
@@ -559,7 +661,10 @@ async def test_escape_cancels_a_test_and_its_process_ends(tmp_path):
         assert _text(panel, f"#{_P}_test_text") == "The test was cancelled."
         assert not panel.query_one(f"#btn_{_P}_account_test", Button).disabled
         assert began <= 1
-        await wait_until(lambda: not host._all and not _connector_processes(), timeout=30)
+        await wait_until(lambda: not host._all, timeout=30)
+        if sys.platform != "linux":
+            pytest.skip("Only Linux lists processes under /proc to check that it ended")
+        await wait_until(lambda: not _connector_processes(), timeout=30)
 
 
 def _connector_processes() -> List[int]:

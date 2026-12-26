@@ -15,6 +15,7 @@ import tempfile
 import time
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -116,6 +117,14 @@ class ConnectorAccountsSection(AccountsSection):
         margin: 1 0 0 0;
         padding: 0 1;
     }
+    ConnectorAccountsSection .connector-saved {
+        height: auto;
+    }
+    ConnectorAccountsSection .connector-test-cancel {
+        width: auto;
+        min-width: 10;
+        margin: 1 0 0 0;
+    }
     ConnectorAccountsSection .connector-title {
         height: auto;
         text-style: bold;
@@ -168,6 +177,7 @@ class ConnectorAccountsSection(AccountsSection):
         self._test_run = 0
         self._test_began: Optional[float] = None
         self._test_timer: Any = None
+        self._focus_before_test: Any = None
         # Listings of this page's own saves that have not ended.
         self._listing = 0
         self._with_address = True
@@ -217,6 +227,10 @@ class ConnectorAccountsSection(AccountsSection):
             Static("", id=self._part("test_title"), classes="connector-title"),
             LoadingIndicator(id=self._part("test_loading")),
             Static("", id=self._part("test_text"), classes="connector-test-text"),
+            Button(
+                action_label(tr("Cancel"), "esc"), id=self._button_id("test_cancel"),
+                classes="connector-test-cancel",
+            ),
             id=self._part("test_result"), classes="connector-test",
         )
         if self._fields is not None:
@@ -251,6 +265,9 @@ class ConnectorAccountsSection(AccountsSection):
                 widget.display = False
         self.query_one(f"#{self._part('test_result')}").display = False
         self.query_one(f"#{self._part('listing')}").display = False
+        self.query_one(f"#{self._button_id('test_cancel')}").display = False
+        # This section has no help text, so its line would only be a gap.
+        self.query_one(".accounts-help").display = False
         super().on_mount()
 
     # ------------------------------------------------------------------
@@ -384,11 +401,16 @@ class ConnectorAccountsSection(AccountsSection):
     # ------------------------------------------------------------------
 
     def button_handler(self, button_id: Optional[str]) -> Any:
+        if self._fields is not None:
+            key = self._fields.key_of_drop_button(button_id or "")
+            if key is not None:
+                return partial(self._toggle_removal, key)
         return {
             self._button_id("test"): self._test_selected,
             self._button_id("save"): self._save_form,
             self._button_id("form_test"): self._test_form,
             self._button_id("cancel"): self.close_open_form,
+            self._button_id("test_cancel"): self.cancel_test,
         }.get(button_id or "")
 
     def action_account_test(self) -> None:
@@ -600,6 +622,13 @@ class ConnectorAccountsSection(AccountsSection):
     def on_input_changed(self, event: Input.Changed) -> None:
         if self._fields is not None and event.input.id.startswith(f"{self.PROVIDER}_field_"):
             self._fields.show_warnings(self._form())
+            # Typing a new value takes the removal back.
+            key = event.input.id[len(f"{self.PROVIDER}_field_"):]
+            if key in self._fields.removing and event.input.value.strip():
+                self._fields.set_removing(self._form(), key, False)
+
+    def _toggle_removal(self, key: str) -> None:
+        self._fields.set_removing(self._form(), key, key not in self._fields.removing)
 
     def _label_problem(self, config: Any, label: str, index: Optional[int]) -> Optional[str]:
         """Why *label* can't name this account; labels are unique in the whole app."""
@@ -639,6 +668,7 @@ class ConnectorAccountsSection(AccountsSection):
             self.query_one(f"#{self._fields.label_id}", Input).value.strip(),
             self._fields.read(form), limits_from(config),
             lambda label: self._label_problem(config, label, index),
+            removed=frozenset(self._fields.removing),
         )
         problem: Optional[Problem] = checked.problem
         if problem is not None:
@@ -697,10 +727,15 @@ class ConnectorAccountsSection(AccountsSection):
             literal(tr("Connection test: {account}", account=shown))
         )
         self.query_one(f"#{self._part('test_loading')}").display = True
+        cancel = self.query_one(f"#{self._button_id('test_cancel')}", Button)
+        cancel.display = True
+        # The focused button is about to be disabled; Cancel takes over.
+        self._focus_before_test = self.screen.focused
         self._test_began = time.monotonic()
         self._show_elapsed()
         self._test_timer = self.set_interval(1.0, self._show_elapsed)
         self._set_busy(True)
+        cancel.focus(scroll_visible=False)
         self.run_worker(
             self._run_test(account, self._test_run), group=_TEST_GROUP,
             exclusive=True, exit_on_error=False,
@@ -761,9 +796,11 @@ class ConnectorAccountsSection(AccountsSection):
                 build_spec, record, manifest, account, limits, dict(os.environ), Path(home),
             )
             report = await get_host(limits).probe(spec)
+        # A notice names the account and the proxy's variable.
+        notices = () if demo_redaction(self.app) is not None else spec.notices
         if report.error is not None:
-            return [*self._failed(report.error.code, report.error.message), *spec.notices]
-        return [*self._succeeded(report.listing), *spec.notices]
+            return [*self._failed(report.error.code, report.error.message), *notices]
+        return [*self._succeeded(report.listing), *notices]
 
     def _failed(self, code: ErrorCode, message: str) -> List[str]:
         words = failure_words(code)
@@ -786,12 +823,25 @@ class ConnectorAccountsSection(AccountsSection):
         return lines
 
     def _end_test(self) -> None:
+        running = self._test_began is not None
         self._test_began = None
         if self._test_timer is not None:
             self._test_timer.stop()
             self._test_timer = None
         self.query_one(f"#{self._part('test_loading')}").display = False
+        cancel = self.query_one(f"#{self._button_id('test_cancel')}", Button)
+        had_focus = running and self.screen.focused in (cancel, None)
+        cancel.display = False
         self._set_busy(False)
+        if had_focus:
+            self._give_focus_back()
+
+    def _give_focus_back(self) -> None:
+        """Where the focus was before the test, else the table."""
+        before = self._focus_before_test
+        if before is None or not (before.is_attached and before.display and before.focusable):
+            before = self.query_one(DataTable)
+        before.focus(scroll_visible=False)
 
     def cancel_test(self) -> None:
         """Stop a running test; the host ends the connector's process."""

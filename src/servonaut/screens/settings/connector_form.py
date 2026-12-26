@@ -10,12 +10,12 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set
 from urllib.parse import urlsplit
 
-from textual.containers import Container
+from textual.containers import Container, Vertical
 from textual.widget import Widget
-from textual.widgets import Input, Select, Static, Switch
+from textual.widgets import Button, Input, Select, Static, Switch
 
 from servonaut.config.schema import ConnectorAccount
 from servonaut.connectors.limits import HostLimits
@@ -178,12 +178,13 @@ def _store_of(account: ConnectorAccount, setting: Setting) -> Dict[str, Any]:
 
 def check(
     manifest: Manifest, base: ConnectorAccount, label: str, raw: Mapping[str, Any],
-    limits: HostLimits, label_problem: Any,
+    limits: HostLimits, label_problem: Any, removed: AbstractSet[str] = frozenset(),
 ) -> Checked:
     """*base* with the typed values, or the first field that is wrong.
 
     Args:
         label_problem: Gives the sentence against a label, or None.
+        removed: Keys of saved secrets that are not to be kept.
     """
     problem = label_problem(label)
     if problem:
@@ -196,9 +197,10 @@ def check(
     warnings: List[str] = []
     for setting in manifest.settings:
         store = _store_of(account, setting)
+        stored = None if setting.key in removed else store.get(setting.key)
         try:
             value = _checked_value(
-                setting, raw.get(setting.key, ""), store.get(setting.key), limits, warnings,
+                setting, raw.get(setting.key, ""), stored, limits, warnings,
             )
         except _Wrong as wrong:
             return Checked(None, Problem(setting.key, str(wrong)))
@@ -220,7 +222,9 @@ class AccountFields:
 
     prefix: str
     manifest: Manifest
-    _secrets_saved: Dict[str, bool] = field(default_factory=dict)
+    # Keys of saved secrets that saving is to drop.
+    removing: Set[str] = field(default_factory=set)
+    _saved: Set[str] = field(default_factory=set)
 
     @property
     def label_id(self) -> str:
@@ -228,6 +232,14 @@ class AccountFields:
 
     def field_id(self, key: Optional[str]) -> str:
         return self.label_id if key is None else f"{self.prefix}_field_{key}"
+
+    def warning_id(self, key: str) -> str:
+        # Not built on the field's id: a key may end in the same word.
+        return f"{self.prefix}_warning_{key}"
+
+    def key_of_drop_button(self, button_id: str) -> Optional[str]:
+        start = f"{self.prefix}_drop_"
+        return button_id[len(start):] if button_id.startswith(start) else None
 
     def widgets(self) -> List[Widget]:
         rows: List[Widget] = [
@@ -253,9 +265,22 @@ class AccountFields:
         if setting.kind == "url":
             rows.append(Static(
                 literal(unencrypted_warning(setting.label), "$text-warning"),
-                id=f"{self.field_id(setting.key)}_warning", classes="connector-warning",
+                id=self.warning_id(setting.key), classes="connector-warning",
             ))
+        if setting.kind == "secret" and not setting.required:
+            rows.append(self._drop_rows(setting.key))
         return rows
+
+    def _drop_rows(self, key: str) -> Widget:
+        """What clears a saved secret that the account can do without."""
+        return Vertical(
+            Static(
+                literal(tr("The saved value is removed when you save."), "$text-warning"),
+                id=f"{self.prefix}_removal_{key}", classes="connector-warning",
+            ),
+            Button("", id=f"{self.prefix}_drop_{key}", classes="connector-form-action"),
+            id=f"{self.prefix}_saved_{key}", classes="connector-saved",
+        )
 
     def _control(self, setting: Setting) -> Widget:
         field_id = self.field_id(setting.key)
@@ -271,6 +296,8 @@ class AccountFields:
     def fill(self, form: Container, account: Optional[ConnectorAccount], label: str) -> None:
         """Show *account* (None: a new one). No saved secret reaches a field."""
         form.query_one(f"#{self.label_id}", Input).value = label
+        self.removing.clear()
+        self._saved.clear()
         for setting in self.manifest.settings:
             widget = form.query_one(f"#{self.field_id(setting.key)}")
             stored = None if account is None else _store_of(account, setting).get(setting.key)
@@ -280,12 +307,39 @@ class AccountFields:
                 widget.value = stored if stored in setting.choices else Select.NULL
             elif setting.kind == "secret":
                 widget.value = ""
-                widget.placeholder = f"•••••••• {tr('saved')}" if stored else ""
+                if stored:
+                    self._saved.add(setting.key)
+                self._show_saved(form, setting)
             elif setting.kind == "list":
                 widget.value = ", ".join(map(str, stored)) if isinstance(stored, list) else ""
             else:
                 widget.value = stored if isinstance(stored, str) else ""
         self.show_warnings(form)
+
+    def _show_saved(self, form: Container, setting: Setting) -> None:
+        key = setting.key
+        saved, removing = key in self._saved, key in self.removing
+        form.query_one(f"#{self.field_id(key)}", Input).placeholder = (
+            f"•••••••• {tr('saved')}" if saved and not removing else ""
+        )
+        if setting.required:
+            return
+        form.query_one(f"#{self.prefix}_saved_{key}").display = saved
+        form.query_one(f"#{self.prefix}_removal_{key}").display = removing
+        form.query_one(f"#{self.prefix}_drop_{key}", Button).label = (
+            tr("Keep it") if removing else tr("Remove the saved value")
+        )
+
+    def set_removing(self, form: Container, key: str, removing: bool) -> None:
+        """Drop the saved secret *key* when saving, or keep it after all."""
+        setting = next(item for item in self.manifest.settings if item.key == key)
+        if removing:
+            self.removing.add(key)
+            # A typed value would be saved instead.
+            form.query_one(f"#{self.field_id(key)}", Input).value = ""
+        else:
+            self.removing.discard(key)
+        self._show_saved(form, setting)
 
     def clear(self, form: Container) -> None:
         """Empty every field, so nothing typed or saved lingers off screen."""
@@ -297,7 +351,7 @@ class AccountFields:
                 continue
             field_id = self.field_id(setting.key)
             value = form.query_one(f"#{field_id}", Input).value
-            form.query_one(f"#{field_id}_warning").display = is_unencrypted(value)
+            form.query_one(f"#{self.warning_id(setting.key)}").display = is_unencrypted(value)
 
     def read(self, form: Container) -> Dict[str, Any]:
         values: Dict[str, Any] = {}

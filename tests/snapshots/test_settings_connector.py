@@ -8,19 +8,22 @@ test is answered by a stand-in. Captured at both terminal sizes (see
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Iterator, Optional
 
 import pytest
-from textual.widgets import Button, DataTable
+from textual.widgets import Button, DataTable, OptionList
 
 from servonaut.config.schema import ConnectorAccount, ConnectorProviderConfig
 from servonaut.connectors import host as host_module
 from servonaut.connectors import registration
 from servonaut.connectors.store import ConnectorStore, Record, default_root
+from servonaut.screens.settings import connector_accounts
 from servonaut.providers.contract import ErrorCode, ProviderError, ServerListing, ServerRecord
 from servonaut.providers.rows import record_to_row
 
@@ -87,6 +90,12 @@ key = "ca"
 label = "CA file"
 kind = "file"
 env = "EXAMPLE_CA"
+
+[[settings]]
+key = "key"
+label = "Extra key"
+kind = "secret"
+env = "EXAMPLE_KEY"
 """
 
 
@@ -101,17 +110,17 @@ def _forget_connector() -> Iterator[None]:
     registration.sync(off)
 
 
-def _install() -> Path:
+def _install(title: str = "ExampleCloud") -> Path:
     """Add the connector from a folder below the home; return the folder."""
     folder = Path.home() / "src" / "examplecloud"
     folder.mkdir(parents=True)
     manifest = folder / "connector.toml"
-    manifest.write_text(_MANIFEST, encoding="utf-8")
+    manifest.write_text(_MANIFEST.replace('"ExampleCloud"', f'"{title}"'), encoding="utf-8")
     python = folder / "python"
     python.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     python.chmod(0o755)
     ConnectorStore(default_root(), 5).add(Record(
-        family=_FAMILY, id=f"acme/{_FAMILY}", title="ExampleCloud", version="0.3.0",
+        family=_FAMILY, id=f"acme/{_FAMILY}", title=title, version="0.3.0",
         origin="folder", path=str(folder), python=str(python), module=_FAMILY,
         manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
         added_at="2026-01-01T00:00:00Z",
@@ -124,7 +133,8 @@ def _add_accounts(app: Any) -> None:
     config = manager.get()
     config.connectors.providers = [ConnectorProviderConfig(family=_FAMILY, accounts=[
         ConnectorAccount(
-            uid=f"{number:032x}", label=label, secrets={"token": "made-up"},
+            uid=f"{number:032x}", label=label,
+            secrets={"token": "made-up", "key": "made-up"},
             settings={"api_url": address, "region": "eu-1", "projects": ["web", "shop"]},
         )
         for number, (label, address) in enumerate((
@@ -149,6 +159,13 @@ def _seed_listings(app: Any) -> None:
     office = fleet.binding("office").service
     office.last_fetch_exception = ProviderError(ErrorCode.AUTH_FAILED, "The token expired.")
     office.last_fetch_error = "The token expired."
+
+
+class _SlowHost:
+    """A test that is still running."""
+
+    async def probe(self, spec: Any) -> Any:
+        await asyncio.Event().wait()
 
 
 class _Host:
@@ -257,6 +274,81 @@ def test_connector_connection_test(
     """The result of a test that worked."""
     monkeypatch.setattr(host_module, "get_host", lambda limits: _Host())
     _capture(screen_snapshot, size, _page(test=True))
+
+
+@sizes
+def test_connector_test_running(
+    screen_snapshot, size: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A test started from the list can be cancelled where it shows."""
+    monkeypatch.setattr(host_module, "get_host", lambda limits: _SlowHost())
+    # The seconds shown stay at zero however long the capture takes.
+    monkeypatch.setattr(connector_accounts, "time", SimpleNamespace(monotonic=lambda: 0.0))
+
+    async def scenario(pilot: Any) -> None:
+        await _page()(pilot)
+        screen = pilot.app.screen
+        screen.query_one(f"#{_P}_accounts_table", DataTable).focus()
+        await pilot.press("t")
+        cancel = screen.query_one(f"#btn_{_P}_account_test_cancel", Button)
+        await _harness.wait_until(
+            pilot, lambda: cancel.display and pilot.app.focused is cancel, "Cancel",
+        )
+        area = screen.query_one(f"#{_P}_test_result")
+        screen.query_one(f"#panel_{_P} .panel-body").scroll_to_widget(
+            area, animate=False, top=True, immediate=True,
+        )
+
+    _capture(screen_snapshot, size, scenario)
+
+
+@sizes
+def test_connector_saved_value_to_remove(screen_snapshot, size: str) -> None:
+    """An optional secret that is saved, about to be removed."""
+
+    async def scenario(pilot: Any) -> None:
+        await _page(edit_row=0)(pilot)
+        drop = pilot.app.screen.query_one(f"#{_P}_drop_key", Button)
+        drop.focus(scroll_visible=False)
+        drop.press()
+        await pilot.pause()
+        pilot.app.screen.query_one(f"#panel_{_P} .panel-body").scroll_to_widget(
+            pilot.app.screen.query_one(f"#{_P}_form_actions"), animate=False, immediate=True,
+        )
+
+    _capture(screen_snapshot, size, scenario)
+
+
+@sizes
+def test_connector_in_the_command_palette(screen_snapshot, size: str) -> None:
+    """A title with markup in it is listed as it is, and opens its page."""
+    title = "[b]Acme[/b] [red]Cloud"
+
+    async def scenario(pilot: Any) -> None:
+        app = pilot.app
+        _install(title)
+        _add_accounts(app)
+
+        def names() -> list:
+            options = app.screen.query_one(OptionList)
+            return [
+                str(options.get_option_at_index(i).prompt).split("\n")[0]
+                for i in range(options.option_count)
+            ]
+
+        app.action_command_palette()
+        await _harness.wait_for_screen(pilot, "CommandPalette")
+        name = f"Settings: {title}"
+        await _harness.wait_until(pilot, lambda: name in names(), "the page in the opening list")
+        # Fewer lines than the opening list: the search has answered.
+        opening = len(names())
+        await pilot.press(*"acme")
+        await _harness.wait_until(
+            pilot, lambda: len(names()) < opening and names()[0] == name,
+            "the page first in the search result",
+        )
+
+    _capture(screen_snapshot, size, scenario)
 
 
 @sizes

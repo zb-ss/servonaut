@@ -35,7 +35,11 @@ from servonaut.services.apt_runtime import (
 from servonaut.updates.status import UpdateCheckOutcome
 from servonaut.styles import CSS_FILES, widen_parse_cache
 from servonaut.styles.parse_cache import install_shared_parse_cache
-from servonaut.widgets.command_palette import CommandPalette, built_in_command
+from servonaut.widgets.command_palette import (
+    CommandPalette,
+    PlainSystemCommandsProvider,
+    built_in_command,
+)
 from servonaut.widgets.notice_start import NoticeStartApp
 from servonaut.widgets.workspace import WorkspaceScreen, WorkspaceState
 from servonaut.styles.user_themes import LoadResult, ThemeError, UserTheme, load_user_themes
@@ -235,6 +239,7 @@ class ServonautApp(NoticeStartApp):
 
     CSS_PATH = CSS_FILES
     TITLE = "Servonaut"  # not-ui: product name
+    COMMANDS = {PlainSystemCommandsProvider}
     BINDINGS = [
         # Tooltips double as the key descriptions on the help screen.
         Binding("q", "quit_from_content", tr("Quit"), show=True, tooltip=tr("Quit Servonaut")),
@@ -3755,7 +3760,7 @@ class ServonautApp(NoticeStartApp):
     def get_system_commands(self, screen):
         """Textual command palette entries: built-ins, navigation, settings, and quick tasks."""
         from textual.app import SystemCommand
-        from servonaut.screens.settings.registry import PANELS
+        from servonaut.screens.settings.registry import PANELS, with_connector_pages
         from servonaut.widgets.sidebar import Sidebar, _aws_switched_on, is_nav_route_visible
 
         yield from map(built_in_command, super().get_system_commands(screen))
@@ -3804,7 +3809,7 @@ class ServonautApp(NoticeStartApp):
 
             if isinstance(screen, HetznerManagerScreen):
                 yield from screen.project_workspace_commands()
-            for spec in PANELS:
+            for spec in with_connector_pages(PANELS, self):
                 kw = trc("between items of a list", ", ").join(spec.keywords[:5])
                 desc = f"{spec.group} — {kw}" if kw else spec.group
                 yield SystemCommand(
