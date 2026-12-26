@@ -10,7 +10,9 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, is_dataclass
 from typing import Any, Optional
 
+from servonaut.cli.vault import refuse_unsupported_platform
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
+from servonaut.services.vault import platform_support
 from servonaut.services.vault.ca_certificates import certificate_line
 from servonaut.services.vault.display import flatten_rows, terminal_safe
 from servonaut.services.vault.errors import SSH_CA_SWITCHED_OFF, is_feature_disabled, vault_failure_reason
@@ -280,6 +282,9 @@ def _report_ca_switched_off(args: argparse.Namespace) -> int:
 
 
 def handle_ca_command(args: argparse.Namespace) -> int:
+    if platform_support.vault_unsupported():
+        # SSH certificates are part of the vault.
+        return refuse_unsupported_platform(bool(getattr(args, "json", False)))
     return _run(_handle(args))
 
 

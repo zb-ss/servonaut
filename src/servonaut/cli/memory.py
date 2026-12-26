@@ -1517,11 +1517,14 @@ def _move_say(use_json: bool, lines: Dict[str, str]) -> Any:
     return say
 
 
-def _fail_move(message: str, code: int, use_json: bool) -> int:
+def _fail_move(message: str, exit_code: int, use_json: bool, *, code: Optional[str] = None) -> int:
     print(message, file=sys.stderr)
     if use_json:
-        print(json.dumps({"ok": False, "error": message}))
-    return code
+        body = {"ok": False, "error": message}
+        if code:
+            body["code"] = code
+        print(json.dumps(body))
+    return exit_code
 
 
 class _RecoveryProof:
@@ -1644,10 +1647,17 @@ def _cmd_move_key_to_vault(args: Any) -> int:
     from servonaut.services.api_client import APIError
     from servonaut.services.memory.custody_errors import custody_error_message
     from servonaut.services.memory.custody_move import MoveAborted, MoveStopped
+    from servonaut.services.vault import platform_support
     from servonaut.services.vault.command_service import VaultCommandService
     from servonaut.services.vault.errors import VaultUserError
 
     use_json = getattr(args, "json", False)
+    if platform_support.vault_unsupported():
+        # Before any question or prompt: nothing can be moved here.
+        return _fail_move(
+            platform_support.VAULT_UNSUPPORTED_MESSAGE, _EXIT_GENERIC_ERROR, use_json,
+            code=platform_support.VAULT_UNSUPPORTED_CODE,
+        )
     if args.skip_memory and args.skip_config:
         return _fail_move("Nothing to do: both parts were skipped.", _EXIT_USAGE_ERROR, use_json)
     try:

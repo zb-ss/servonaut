@@ -36,6 +36,7 @@ from servonaut.utils.markup import cell, literal
 from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
+from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
 from servonaut.screens._batch_status import failure_details
 from servonaut.screens._vault_bind import apply_vault_binding, format_vault_bind_error
@@ -43,7 +44,7 @@ from servonaut.screens.bulk_action import BulkActionModal, BulkPreset
 from servonaut.screens.vault_rename_key_modal import VaultRenameKeyModal
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
-from servonaut.services.vault import onboarding
+from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.display import (
     approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
@@ -1370,10 +1371,15 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._link_timer: Optional[Timer] = None
         self._link_checking = False
         self._link_fingerprint = ""
+        # Where the vault can't work the screen only says so: no dead controls.
+        self._unsupported = platform_support.vault_unsupported()
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield WorkspaceControls(tr("Vault"))
+        if self._unsupported:
+            yield from self._compose_unsupported()
+            return
         with Horizontal(id="vault_layout"):
             with Horizontal(id="main-layout", classes="workspace-chat-layout"):
                 yield self.workspace_sidebar()
@@ -1453,8 +1459,19 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                                         yield ActionButton(tr("Delete multiple"), "D", short=tr("Delete keys"), id="vault_delete_keys", role="error")
         yield Footer()
 
+    def _compose_unsupported(self) -> ComposeResult:
+        with Horizontal(id="vault_layout"):
+            with Horizontal(id="main-layout", classes="workspace-chat-layout"):
+                yield self.workspace_sidebar()
+                with Vertical(id="vault_content", classes="workspace-content"):
+                    yield Static(tr("Vault"), id="vault_title", classes="screen-title")
+                    yield Static(vault_unsupported_text(), id="vault_unsupported", markup=False)
+        yield Footer()
+
     def on_mount(self) -> None:
         self._sync_compact_layout()
+        if self._unsupported:
+            return
         self._restore_view = getattr(self.app, _LAST_VIEW_ATTR, None)
         self._restore_vault = getattr(self.app, _LAST_VAULT_ATTR, None)
         table = self.query_one("#vault_table", DataTable)
@@ -1510,6 +1527,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _reveal_focused_action(self) -> None:
         """Keep the same action visible after its responsive grid has reflowed."""
         focused = self.focused
+        if self._unsupported:
+            return
         if (
             self.app.screen is self and isinstance(focused, Button)
             and focused.is_attached and focused.focusable
@@ -1546,6 +1565,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def refresh_after_demo_toggle(self) -> None:
         """Repaint cached metadata after demo mode changes without re-fetching."""
+        if self._unsupported:
+            return
         render = getattr(self, f"_render_{self._table_mode}", None)
         if callable(render):
             render()
@@ -2060,6 +2081,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
         Needing an update is the exception: those keys stay and say so.
         """
+        if self._unsupported and action != "back":
+            if any(binding.action.partition("(")[0] == action for binding in VaultScreen.BINDINGS):
+                return False
         if action in self._READY_KEYS and self._identity_state not in ("ready", "update_required"):
             return False
         return super().check_action(action, parameters)

@@ -637,6 +637,11 @@ remain on the device; the service stores encrypted records and signed metadata.
 Sign in first with `servonaut login`. On a server that does not provide the
 feature, existing local and Bitwarden SSH configuration continues to work.
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+On Windows, every `servonaut vault` and `servonaut ca` command says so and exits
+with code 1; with `--json` it prints one object with the code
+`vault_unsupported_platform`.
+
 ```
 servonaut vault status
 servonaut vault setup

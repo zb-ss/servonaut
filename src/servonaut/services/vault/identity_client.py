@@ -69,6 +69,12 @@ class ApprovalPin:
     commitment: bytes
 
 
+async def account_has_identity(api_client: APIClient, *, timeout: float) -> bool:
+    """Whether the account has a vault identity, asked without any local custody."""
+    remote = await api_client.get("/api/v1/vault/identity/me", timeout=timeout)
+    return isinstance(remote, Mapping) and isinstance(remote.get("identity"), Mapping)
+
+
 class IdentityClient:
     """Perform device identity APIs while keeping UI confirmation outside it."""
 

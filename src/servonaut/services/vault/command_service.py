@@ -80,6 +80,7 @@ from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
 from .personal_targets import CUSTOM_PROVIDER, instance_target, personal_target
+from .platform_support import require_vault_platform
 from .known_hosts import TeamKnownHosts
 from servonaut.services.shared_servers import own_twin, team_id_text
 from servonaut.services.ssh_host_keys import trusted_host_keys
@@ -535,6 +536,7 @@ class VaultCommandService:
         connection_service: Any | None = None,
         ssh_ref_resolver: Any | None = None,
     ) -> None:
+        require_vault_platform()
         self.api = api
         self.auth = auth
         self.config = config
@@ -592,6 +594,7 @@ class VaultCommandService:
     @classmethod
     def from_local_session(cls) -> "VaultCommandService":
         """Build the default facade after local auth/config have loaded safely."""
+        require_vault_platform()
         manager = ConfigManager()
         config = manager.load()
         auth = AuthService()

@@ -23,6 +23,8 @@ from textual.widgets import Button, Footer, LoadingIndicator, Static
 from servonaut.i18n import tr, trc
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.services.plan_labels import PRICING_URL, billing_url
+from servonaut.services.vault import platform_support
+from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.formatting import format_utc_timestamp
 from servonaut.utils.markup import escape_markup as escape, literal, message_content
@@ -286,7 +288,8 @@ class _MemorySyncContentMixin:
             source = getattr(sync, "key_source", None)
             if source == "vault":
                 return STATE_ACTIVE_VAULT
-            if custody is None:
+            # Nothing to move to where the vault can't work.
+            if custody is None or platform_support.vault_unsupported():
                 return STATE_ACTIVE_PLAIN
             # A key loaded from an item the service still keeps under a
             # passphrase is an unfinished move: offer to finish it.
@@ -524,13 +527,13 @@ class _MemorySyncContentMixin:
 
     @classmethod
     def _vault_hint_widgets(cls, show: bool) -> list:
-        if not show:
+        if not show or platform_support.vault_unsupported():
             return []
         return [Static(cls._NO_VAULT_HINT, classes="msync_card_body", id="msync_vault_hint")]
 
     @staticmethod
     def _open_vault_buttons(show: bool) -> list:
-        if not show:
+        if not show or platform_support.vault_unsupported():
             return []
         return [Button(action_label(tr("Open vault"), "v"), id="msync_btn_open_vault")]
 
@@ -601,7 +604,13 @@ class _MemorySyncContentMixin:
             classes="msync_card_stack",
         )
 
+    def _build_unsupported_vault_card(self) -> Container:
+        """The account's key is in a vault that can't work here: say so, offer nothing."""
+        return self._build_vault_card(trc("memory sync state", "Locked"), vault_unsupported_text(), [])
+
     def _build_needs_device_card(self) -> Container:
+        if platform_support.vault_unsupported():
+            return self._build_unsupported_vault_card()
         return self._build_vault_card(
             tr("Add this device to your vault first"),
             tr(
@@ -614,6 +623,8 @@ class _MemorySyncContentMixin:
         )
 
     def _build_locked_vault_card(self) -> Container:
+        if platform_support.vault_unsupported():
+            return self._build_unsupported_vault_card()
         return self._build_vault_card(
             trc("memory sync state", "Locked"),
             tr(

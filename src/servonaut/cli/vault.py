@@ -38,6 +38,7 @@ from servonaut.services.vault.errors import (
     vault_failure_reason,
 )
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
+from servonaut.services.vault import platform_support
 
 _EXIT_OK = 0
 _EXIT_ERROR = 1
@@ -1557,4 +1558,17 @@ async def _handle(args: argparse.Namespace) -> int:
 
 def handle_vault_command(args: argparse.Namespace) -> int:
     """Run a parsed vault command and return a process exit code."""
+    if platform_support.vault_unsupported():
+        return refuse_unsupported_platform(bool(getattr(args, "json", False)))
     return _run(_handle(args))
+
+
+def refuse_unsupported_platform(json_output: bool) -> int:
+    """Say that the vault can't work here; shared with the other commands that need it."""
+    if json_output:
+        print(json.dumps({
+            "error": platform_support.VAULT_UNSUPPORTED_MESSAGE,
+            "code": platform_support.VAULT_UNSUPPORTED_CODE,
+        }))
+    print(platform_support.VAULT_UNSUPPORTED_MESSAGE, file=sys.stderr)
+    return _EXIT_ERROR

@@ -319,6 +319,9 @@ Memory Sync (**Vault & sync → Memory Sync**) backs up your server memory to Se
 
 ### One unlock: the key is kept in your vault
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+On Windows, Memory Sync works with a passphrase for an account that has no vault.
+
 When you have a vault, Memory Sync keeps its key there, as a vault item named "Servonaut Memory Sync key". Unlocking your vault also unlocks Memory Sync: there is no Memory Sync passphrase to type, no passphrase in your operating system keychain and no key file on disk. The same goes for config sync, which keeps its own key in the vault in the same way (see [Config sync](configuration.md#config-sync)). The Vault screen and `servonaut vault items` list these items under fixed names and do not show their contents.
 
 An account whose key is kept in the vault is never asked for a Memory Sync passphrase, on any computer, and cannot enrol a second key. If the vault is locked or this computer is not part of it yet, Memory Sync shows **Locked** with an **Open vault** button. If the vault is unlocked but Memory Sync still did not open, press **Try again**.

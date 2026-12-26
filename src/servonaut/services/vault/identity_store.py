@@ -27,6 +27,7 @@ from .crypto import (
     x25519_public,
 )
 from .errors import NO_LOCAL_IDENTITY, VaultUserError
+from .platform_support import require_vault_platform
 from .state_lock import remove_stale_temporaries, state_lock
 
 IDENTITY_EXISTS = "a local vault identity already exists; unlock or recover it first"
@@ -137,6 +138,7 @@ class IdentityStore:
         allow_file_key_store: bool = False,
         environment_key: str | None = None,
     ) -> None:
+        require_vault_platform()
         if path is None:
             custody_root = ensure_default_custody_root()
             self._path = custody_root / "vault" / "vault_keys.json"
