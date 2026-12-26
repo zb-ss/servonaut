@@ -6,8 +6,7 @@ import re
 
 import pytest
 
-from e2e.harness.controls import option_labels
-from e2e.harness.desktop import click_widget, nav, open_session
+from e2e.harness.desktop import choose_option, click_widget, nav, open_session
 from e2e.journeys.hetzner_cleanup import CLEANUP_KEY, seed_cleanup_projects
 from e2e.journeys.hetzner_images import STAGING
 
@@ -15,22 +14,9 @@ pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio
 
 
 async def _choose_staging(page, app) -> None:
-    tui = app.tui
-    picker = tui.on_screen("#hetzner_cleanup_project_select")
-    if picker.value == STAGING:
+    if app.tui.on_screen("#hetzner_cleanup_project_select").value == STAGING:
         return
-    options = option_labels(picker)
-    index = options.index(STAGING)
-    await click_widget(page, app, picker)
-    await tui.wait_until(lambda: picker.expanded, desc="project list open")
-    menu = picker.query_one("SelectOverlay")
-    for _ in options:
-        if menu.highlighted == index:
-            break
-        await page.press("ArrowDown" if menu.highlighted is None or menu.highlighted < index else "ArrowUp")
-        await tui.settle(frames=1)
-    await page.press("Enter")
-    await tui.wait_until(lambda: picker.value == STAGING, desc="staging project chosen")
+    await choose_option(page, app, "#hetzner_cleanup_project_select", value=STAGING)
 
 
 async def _review(page, app) -> str:
