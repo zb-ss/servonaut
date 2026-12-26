@@ -269,9 +269,13 @@ async def test_mouse_hide_uses_the_temporarily_visible_navigation_state() -> Non
         assert sidebar.display and sidebar.navigation_mode
         assert "Hide navigation" in str(app.screen.query_one("#workspace_navigation").tooltip)
         await _click(pilot, "#workspace_navigation")
-        await wait_until(lambda: not sidebar.display and not sidebar.navigation_mode)
+        # Focus returns only once the reflow layout settles.
+        await wait_until(
+            lambda: not sidebar.display
+            and not sidebar.navigation_mode
+            and app.focused is table
+        )
         assert not app.workspace_state.navigation_visible
-        assert app.focused is table
 
 
 @pytest.mark.asyncio

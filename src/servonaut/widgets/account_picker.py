@@ -35,6 +35,17 @@ class AccountPicker(Vertical):
     AccountPicker > Select {
         width: 24;
     }
+    AccountPicker.-one-line {
+        layout: horizontal;
+        height: 1;
+    }
+    AccountPicker.-one-line > Label {
+        width: auto;
+        margin-right: 1;
+    }
+    AccountPicker.-one-line > Select {
+        width: 28;
+    }
     """
 
     class Changed(Message):
@@ -98,6 +109,12 @@ class AccountPicker(Vertical):
     @property
     def accounts(self) -> List[AccountRef]:
         return list(self._accounts)
+
+    def set_one_line(self, one_line: bool) -> None:
+        """Put label and choice on one row, for pages without rows to spare."""
+        self.set_class(one_line, "-one-line")
+        for select in self.query(Select):
+            select.compact = one_line
 
     def compose(self) -> ComposeResult:
         yield Label(self._label)

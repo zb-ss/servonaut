@@ -19,6 +19,7 @@ import pytest
 from servonaut.config.schema import AppConfig, DBProfile
 from servonaut.mcp.guards import CommandGuard
 from servonaut.mcp.tools import ServonautTools
+from servonaut.utils.ssh_utils import SSHOutput
 
 _SECRET_PW = "s3cr3t-passw0rd-xyz"
 
@@ -124,6 +125,95 @@ class TestDbScanStage:
         result = asyncio.run(t.db_scan_stage("i-1", source="ssh"))
         assert result["error"].startswith("ssh_error")
         assert result["candidates"] == []
+
+
+_REFUSED = "ssh: connect to host 10.0.0.7 port 22: Connection refused"
+
+
+def _tools_with_ssh_result(output):
+    """Tools whose scan runs the real ``_exec_ssh`` on a finished ssh run."""
+    t = _tools()
+    t._find_instance = _async_return({"id": "i-1", "name": "web"})  # type: ignore
+    t._resolve_connection_with_vault = _async_return(  # type: ignore
+        ({"host": "10.0.0.7", "username": "ops"}, None),
+    )
+    t._host_key_refusal = lambda *_args: None  # type: ignore
+
+    async def _run(*_args, **_kwargs):
+        if isinstance(output, BaseException):
+            raise output
+        return output, False
+
+    t._run_ssh_with_agent_fallback = _run  # type: ignore
+    return t
+
+
+def _failed_ssh(message: str) -> SSHOutput:
+    """What a run looks like when ssh itself failed: nothing is raised."""
+    return SSHOutput(b"", message.encode(), 255, message)
+
+
+class TestServerThatCannotBeScanned:
+    """An unreachable server used to read as one without any credentials."""
+
+    @pytest.mark.parametrize("source", ["auto", "ssh"])
+    def test_a_refused_connection_is_an_error_with_sshs_own_words(self, source):
+        t = _tools_with_ssh_result(_failed_ssh(_REFUSED))
+        result = asyncio.run(t.db_scan_stage("i-1", source=source))
+        assert result["error"] == f"ssh_error: {_REFUSED}"
+        assert result["candidates"] == []
+
+    def test_a_refused_login_says_so(self):
+        t = _tools_with_ssh_result(
+            _failed_ssh("ops@10.0.0.7: Permission denied (publickey)."),
+        )
+        t._bw_auth_hint = lambda *_a, **_k: "Unlock the vault that holds the key."  # type: ignore
+        result = asyncio.run(t.db_scan_stage("i-1"))
+        assert result["error"] == (
+            "ssh_error: the server refused the login. "
+            "Unlock the vault that holds the key."
+        )
+
+    def test_a_server_that_does_not_answer_in_time_is_an_error(self):
+        t = _tools_with_ssh_result(asyncio.TimeoutError())
+        result = asyncio.run(t.db_scan_stage("i-1"))
+        assert result["error"] == "ssh_error: no answer within 30 seconds"
+
+    def test_an_unexpected_fault_is_an_error_without_its_details(self):
+        t = _tools_with_ssh_result(OSError("/srv/app/key: broken"))
+        assert asyncio.run(t.db_scan_stage("i-1"))["error"] == (
+            "ssh_error: The scan failed with an unexpected OSError. "
+            "The app's log has the details."
+        )
+
+    def test_a_scan_that_ran_and_failed_on_the_server_found_nothing(self):
+        # The command's own 255: ssh logged nothing, so it did connect.
+        t = _tools_with_ssh_result(SSHOutput(b"", b"find: failed", 255, ""))
+        result = asyncio.run(t.db_scan_stage("i-1"))
+        assert result["error"] is None
+        assert result["candidates"] == []
+
+    @pytest.mark.parametrize(("content", "found"), [
+        ("DB_USERNAME=app\nDB_PASSWORD=pw-fabricated\nDB_DATABASE=appdb\n", 1),
+        ("NOTHING=here\n", 0),
+    ])
+    def test_a_named_local_file_answers_instead_of_the_server(
+        self, tmp_path, content, found,
+    ):
+        settings = tmp_path / "app.env"
+        settings.write_text(content, encoding="utf-8")
+        t = _tools_with_ssh_result(_failed_ssh(_REFUSED))
+        result = asyncio.run(t.db_scan_stage("i-1", search_path=str(settings)))
+        assert result["error"] is None
+        assert len(result["candidates"]) == found
+
+    def test_an_agent_is_told_and_the_audit_row_is_a_failure(self):
+        t = _tools_with_ssh_result(_failed_ssh(_REFUSED))
+        out = asyncio.run(t.db_setup_scan("i-1"))
+        assert out == f"Error scanning on box: {_REFUSED}"
+        name, _args, result, allowed, reason = t._audit.log.call_args.args
+        assert (name, result, allowed) == ("db_setup_scan", "", False)
+        assert reason == f"ssh_error: {_REFUSED}"
 
 
 class TestRoundTripResolveByName:

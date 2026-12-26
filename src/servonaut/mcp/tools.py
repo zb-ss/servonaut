@@ -174,6 +174,15 @@ _SHARED_SERVERS_MEMO_TTL_SECONDS = 60.0
 # The exit status OpenSSH uses for its own failures (not the remote command's).
 _SSH_OWN_FAILURE_EXIT_CODE = 255
 
+# Said when ssh failed and its own last lines are not fit to quote.
+_CONNECTION_FAILURE_WORDS = {
+    "ssh_auth_failed": "the server refused the login",
+    "ssh_unreachable": "the server could not be reached",
+}
+
+# How long the read-only database settings scan of one server may take.
+_DB_SCAN_TIMEOUT_SECONDS = 30
+
 
 class SharedRowsUnavailable(Exception):
     """The servers the user's teams share could not be read (offline, 5xx)."""
@@ -192,9 +201,15 @@ class _SharedRows(list):
 
 
 class _StderrText(str):
-    """A probe's stderr; ``bw_hint`` is the Bitwarden notice for a refused login."""
+    """A probe's stderr with what :meth:`ServonautTools._exec_ssh` learned about the run.
+
+    ``bw_hint`` is the Bitwarden notice for a refused login.
+    ``connection_failure`` is set when ssh itself failed, so the command never
+    ran on the server; it holds ssh's own last lines.
+    """
 
     bw_hint: Optional[str] = None
+    connection_failure: Optional[str] = None
 
 
 def _bw_hint_of(stderr: str) -> Optional[str]:
@@ -203,6 +218,11 @@ def _bw_hint_of(stderr: str) -> Optional[str]:
     Shown after the (capped) stderr, so the cap cannot cut it off.
     """
     return getattr(stderr, "bw_hint", None)
+
+
+def _connection_failure_of(stderr: str) -> Optional[str]:
+    """Why ssh could not run the command behind *stderr*, or None when it ran."""
+    return getattr(stderr, "connection_failure", None)
 
 
 def _own_row_key(instance: Dict) -> tuple:
@@ -8489,7 +8509,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         Returns ``(stdout_str, stderr_str)``. When ssh itself refused the
         login, ``stderr_str.bw_hint`` holds the Bitwarden notice (see
         :func:`_bw_hint_of`); it is kept out of the text so a caller that
-        shows a capped stderr can add it after the cap.
+        shows a capped stderr can add it after the cap. When ssh itself failed
+        (server unreachable, login refused) nothing is raised: stdout is empty
+        and ``stderr_str.connection_failure`` says why (see
+        :func:`_connection_failure_of`), so a caller for which empty output is
+        an answer can tell the two apart.
 
         ``audit_extras``: optional dict the helper populates with
         ``key_source`` when the key came from a Bitwarden ref, so callers can
@@ -8525,11 +8549,16 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             # Every caller turns an exception into "Error: <message>".
             raise HostKeyVerificationError(host_key_problem, for_agent=True)
         stdout_text = stdout.decode('utf-8', errors='replace')
-        stderr_text = stderr.decode('utf-8', errors='replace')
+        stderr_text = _StderrText(stderr.decode('utf-8', errors='replace'))
+        failure = ssh_connection_failure(rc, stdout, ssh_diagnostics(output))
+        if failure is not None:
+            stderr_text.connection_failure = (
+                self._ssh_failure_tail(output)
+                or _CONNECTION_FAILURE_WORDS.get(failure, "ssh could not connect")
+            )
         # Only ssh itself (exit 255) can have refused the login; a remote
         # command printing the same words must not get the hint.
         if self._is_ssh_authentication_failure(stderr_text):
-            stderr_text = _StderrText(stderr_text)
             stderr_text.bw_hint = self._bw_auth_hint(
                 conn, ssh_failed=ssh_returncode(output) == _SSH_OWN_FAILURE_EXIT_CODE,
             )
@@ -9889,38 +9918,52 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         ``(token, DBCandidate)`` (plaintext held only in the staging store
         — *staging* when given, else ``self._db_staging`` — keyed by token)
         and ``err`` is ``None`` or a
-        ``(kind, message)`` tuple. An ordinary ``auto`` SSH miss falls
-        through to the local branch. A typed refusal stops the scan.
+        ``(kind, message)`` tuple. With ``auto``, a server that could not be
+        reached falls through to the local branch; without a local file to
+        read it is an ``ssh_error``, never an empty result. A typed refusal
+        stops the scan.
         """
         from servonaut.services.db_credential_scanner import DBCredentialScanner
         scanner = DBCredentialScanner()
         src = (source or "auto").strip().lower()
 
         candidates = []
+        ssh_error: Optional[str] = None
         if src in ("auto", "ssh"):
             command = scanner.build_scan_command(search_path)
             try:
-                stdout, _ = await self._exec_ssh(
-                    instance, command, timeout=30, audit_extras=audit_extras,
+                stdout, stderr = await self._exec_ssh(
+                    instance, command, timeout=_DB_SCAN_TIMEOUT_SECONDS,
+                    audit_extras=audit_extras,
                 )
                 candidates = scanner.parse(stdout)
+                ssh_error = _connection_failure_of(stderr)
+                if ssh_error is not None and (hint := _bw_hint_of(stderr)):
+                    ssh_error = f"{ssh_error}. {hint}"
             except SSHOptionRefused as e:
                 # Never a quiet "nothing found": the member must learn why, and how to allow it.
                 return [], ("team_option_refused", str(e))
             except Exception as e:  # noqa: BLE001
                 if update := find_client_update_required(e):
                     return [], ('client_update_required', self._vault_update_message(update))
-                if src == "ssh":
-                    return [], ("ssh_error", tool_failure(e, 'db_setup_scan').text)
+                if isinstance(e, asyncio.TimeoutError):
+                    ssh_error = f"no answer within {_DB_SCAN_TIMEOUT_SECONDS} seconds"
+                else:
+                    # The pages show this sentence too, so it does not name the tool.
+                    ssh_error = tool_failure(e, "The scan").text
         if not candidates and src in ("auto", "local") and search_path:
             import os
             if os.path.isfile(os.path.expanduser(search_path)):
+                # The named file was read, so its content is the answer.
+                ssh_error = None
                 try:
                     with open(os.path.expanduser(search_path), "r",
                               encoding="utf-8", errors="replace") as fh:
                         candidates = scanner.parse_text(fh.read(), search_path)
                 except OSError as e:
                     return [], ("local_read", str(e))
+        if ssh_error is not None:
+            return [], ("ssh_error", ssh_error)
 
         store = staging if staging is not None else self._db_staging
         staged = []

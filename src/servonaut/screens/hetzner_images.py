@@ -72,6 +72,7 @@ class HetznerImagesScreen(WorkspaceScreen):
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 56
     CONTENT_NARROW_WIDTH = 104
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (32, "-tall")]
 
     BINDINGS = [
         Binding("escape", "back", tr("Back")),
@@ -99,7 +100,7 @@ class HetznerImagesScreen(WorkspaceScreen):
         yield WorkspaceControls(tr("Hetzner images"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
-            with Vertical(id="hetzner_images_workspace", classes="workspace-content provider-inspect"):
+            with Vertical(id="hetzner_images_workspace", classes="workspace-content provider-inspect provider-inspect-rows"):
                 yield Static(tr("Hetzner images"), classes="screen-title")
                 yield AccountPicker(
                     provider_accounts(self.app, HETZNER),

@@ -11,19 +11,24 @@ names (a name resolves to that id), and saved without an ``instance_id``
 they belong to the instance that was scanned, never to the database host
 found in the config file, which may be ``localhost`` on many boxes. No tool
 result, audit row or request carries a plaintext password, and a spent
-token cannot be saved twice.
+token cannot be saved twice. A server that refuses the SSH connection is
+reported with ssh's own reason, not as one without credentials.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import socket
+from dataclasses import replace
 
 import pytest
 
-from e2e.harness import fleet
+from e2e.harness import fleet, remote_fleet
 from e2e.harness.db_scan import BLOG_PASSWORD, SHOP_PASSWORD, script_db_scan
 from e2e.harness.fake_cloud.wire import expected
+from e2e.harness.seed import HomeSeeder
+from e2e.harness.sshd import LOOPBACK
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
@@ -112,3 +117,28 @@ async def test_save_without_an_instance_keeps_the_scanned_one(
     (profile,) = _profiles(home.home)
     assert profile["instance"] == HOST.instance_id, saved
     assert profile["password_secret"] == f"db/{HOST.instance_id}/shop"
+
+
+@pytest.mark.needs_sshd
+async def test_a_server_that_refuses_the_connection_is_not_reported_as_empty(
+    mcp, journey, fake_cloud, sshd
+):
+    sandbox = journey.new_sandbox()
+    sshd.install_client_key(sandbox.home, remote_fleet.WEB_1_KEY)
+    web_1 = remote_fleet.web_1(sshd)
+    with socket.socket() as unused:
+        # Bound but not listening: connecting to it is refused, and nothing
+        # else can take the port while the journey runs.
+        unused.bind((LOOPBACK, 0))
+        closed = replace(web_1, name="web-down", port=unused.getsockname()[1])
+        seeder = HomeSeeder(sandbox.home, api_url=fake_cloud.url)
+        seeder.config(custom_servers=[web_1, closed])
+        seeder.cache([], fresh=True)
+
+        async with mcp(sandbox) as session:
+            empty = await session.call("db_setup_scan", {"instance_id": "web-1"})
+            refused = await session.call("db_setup_scan", {"instance_id": "web-down"})
+
+    assert empty.startswith("No DB credentials found for web-1"), empty
+    assert refused.startswith("Error scanning on box: ssh: connect to host"), refused
+    assert "Connection refused" in refused
