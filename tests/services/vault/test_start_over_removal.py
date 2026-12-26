@@ -1054,7 +1054,7 @@ async def test_a_refused_request_takes_back_only_its_own_time(tmp_path):
     assert world.state.start_over_note(USER) == earlier
 
 
-@pytest.mark.parametrize("sent_at", [None, "today", time.time() + 86_400 * 300])
+@pytest.mark.parametrize("sent_at", [None, "today", time.time() + 86_400 * 300], ids=["missing", "text", "ahead"])
 def test_an_unreadable_or_future_time_is_stored_as_now(tmp_path, sent_at):
     state = VaultLocalState(tmp_path / "vault" / "state.json")
     state.set_start_over_note({**_note(), "sent_at": sent_at, "last_sent_at": sent_at})
