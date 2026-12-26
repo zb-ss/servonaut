@@ -143,7 +143,8 @@ billing.
 
 Publishing in a marketplace is not open yet. Today a person adds a connector
 from a folder on their computer. Servonaut shows such a copy with the mark
-`(unreviewed)` after its title. See [Submit a connector](4-submit-a-connector.md).
+`(unreviewed)` after its title. See
+[Submit a connector](4-submit-a-connector.md).
 
 ## Reference: the contract
 

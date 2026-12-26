@@ -58,8 +58,11 @@ A power action in the scenario `power_refused` answers
 time for its request limit, set `limit_says_wait = False`: the stand-in sends
 none, and the limit checks ask for the code only. Do not invent a header.
 
-An unknown credential gets 401. For a provider that answers 403, set
-`refused_status = 403`; the scenario `unauthorized` still answers 401.
+A refused credential gets 401. For a provider that answers 403, set
+`refused_status = 403`, which the scenario `unauthorized` then answers too.
+The check `error.credentials` then accepts `permission_denied` or
+`auth_failed`. Map it with `codes={403: "auth_failed"}` only when the
+provider's documentation says that 403 means a wrong key and nothing else.
 
 In `states`, give the provider's word for each contract state it has.
 
@@ -286,7 +289,8 @@ if it and its stand-in follow these rules.
   answers `world`, `requests`, `scenario`, `change` and `reset`, in JSON. The
   checks use them to read its servers and its record of requests, to switch
   a fault on and to change a server. A `world` with `"limit_says_wait": false`
-  says that the provider documents no waiting time for its request limit.
+  says that the provider documents no waiting time for its request limit, and
+  `"refused_status": 403` that it refuses a wrong credential with 403.
 
 The exact fields and the names of the faults are at the top of
 `servonaut_connector/testing/_control.py` in the helper's source.

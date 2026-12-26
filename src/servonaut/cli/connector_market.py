@@ -347,6 +347,9 @@ def _problem(exc: MarketError, wanted: str) -> str:
 
 def handle(args: argparse.Namespace, manager: "ConfigManager") -> int:
     """Run one marketplace command; 0 done, 1 not done."""
+    if not gate.reader_settings().recovery_keys:  # before anything is asked
+        print(text.NOT_OPEN, file=sys.stderr)
+        return _FAILED
     command = args.connector_command
     market = ConnectorMarket(manager)
     wanted = getattr(args, "connector", None) or getattr(args, "words", "") or ""

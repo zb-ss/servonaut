@@ -69,9 +69,20 @@ async def _refused_credential(bench: Bench) -> Reply:
         return await ask(session, LIST_SERVERS, {}, bench.limits.call_timeout_seconds)
 
 
+async def _says_403(bench: Bench) -> bool:
+    """Whether the stand-in's provider refuses a wrong credential with 403."""
+    if bench.real:
+        return False
+    async with bench.stand() as stand:
+        return stand.world().get("refused_status") == 403
+
+
 async def credentials(bench: Bench) -> Outcome:
     reply = await _refused_credential(bench)
-    if reply.code != ErrorCode.AUTH_FAILED.value:
+    accepted = [ErrorCode.AUTH_FAILED.value]
+    if await _says_403(bench):  # it may be no more than a missing right
+        accepted.append(ErrorCode.PERMISSION_DENIED.value)
+    if reply.code not in accepted:
         return failed(
             f"With a wrong credential it answered {_answered(bench, reply)}. Answer "
             "auth_failed, so that the user is asked to sign in again."
@@ -81,7 +92,10 @@ async def credentials(bench: Bench) -> Outcome:
 
 async def forbidden(bench: Bench) -> Outcome:
     reply, _record = await _under(bench, "forbidden")
-    if reply.code != ErrorCode.PERMISSION_DENIED.value:
+    accepted = [ErrorCode.PERMISSION_DENIED.value]
+    if await _says_403(bench):  # a 403 may mean a wrong key and nothing else
+        accepted.append(ErrorCode.AUTH_FAILED.value)
+    if reply.code not in accepted:
         return failed(
             "The provider said the credential may not do this (403); the connector "
             f"answered {_answered(bench, reply)}."

@@ -249,12 +249,17 @@ def test_a_missing_subcommand_is_a_usage_error(cli):
     assert cli()[0] == 2
 
 
-def test_a_marketplace_that_is_not_open(cli, monkeypatch):
+@pytest.mark.parametrize("argv", [
+    ("search",), ("info", _ID), ("install", _ID), ("update",), ("verify", _FAMILY),
+])
+def test_a_marketplace_that_is_not_open(cli, monkeypatch, argv):
     monkeypatch.setattr(gate, "reader_settings", lambda: replace(_SETTINGS, recovery_keys={}))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
 
-    code, _, err = cli("search")
+    code, out, err = cli(*argv)
 
-    assert code == 1 and text.NOT_OPEN in err
+    assert (code, out, err) == (1, "", f"{text.NOT_OPEN}\n")
+    assert cli.asked == [] and cli.world.fetched == []
 
 
 # -- Ctrl+C -----------------------------------------------------------------------

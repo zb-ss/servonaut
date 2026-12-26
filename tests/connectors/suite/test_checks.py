@@ -456,3 +456,14 @@ def test_a_provider_that_documents_no_waiting_time_needs_the_code_only(tmp_path,
     assert (reported.status, respected.status) == ("passed", "skipped")
     assert "documents no waiting time: only the code" in reported.message
     assert "only the code was checked" in "\n".join(report.lines())
+
+
+@pytest.mark.parametrize("fault", ["good", "403_auth"])
+def test_a_provider_that_refuses_a_wrong_key_with_403(tmp_path, short_waits, fault):
+    project = Sloppy(tmp_path, fault)
+    fake = (project.folder / "tests" / "fake_api.py").read_text(encoding="utf-8")
+    fake = fake.replace('"unauthorized": 401', '"unauthorized": 403')
+    project.fake(fake.replace('"parts": list(PARTS),', '"parts": list(PARTS), "refused_status": 403,'))
+    results = run(project, "error.credentials")
+    results.update(run(project, "error.forbidden"))
+    assert [item.status for item in results.values()] == ["passed", "passed"]
