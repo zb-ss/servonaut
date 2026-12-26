@@ -99,8 +99,9 @@ class FakeProvider:
     #: False when the provider documents no waiting time for its request limit:
     #: the stand-in then sends none, and ``connector test`` asks for none.
     limit_says_wait = True
-    #: The status of an answer to a credential that is not one of ``accounts``:
-    #: 403 for a provider that says so.
+    #: The status of an answer to a credential that is refused: one that is not
+    #: of ``accounts``, and any in the scenario ``unauthorized``. 403 for a
+    #: provider that says so.
     refused_status = 401
 
     def __init__(self) -> None:
@@ -246,6 +247,7 @@ class FakeProvider:
                 "states": self.states, "parts": list(self.parts),
                 "credential_names": list(self.credential_names),
                 "limit_says_wait": self.limit_says_wait,
+                "refused_status": self.refused_status,
             }
 
     def credentials(self, account: int) -> list[str]:
@@ -308,7 +310,7 @@ class FakeProvider:
         if name == "limit":
             return self.rate_limited(scenario.seconds)
         if name == "unauthorized":
-            return self.error(401, "invalid credentials")
+            return self.error(self.refused_status, "invalid credentials")
         if name == "forbidden":
             return self.error(403, "not allowed")
         if name == "down":

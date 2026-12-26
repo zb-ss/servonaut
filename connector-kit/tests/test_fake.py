@@ -13,7 +13,7 @@ import pytest
 from fake_examplecloud import FakeExampleCloud
 
 from servonaut_connector.testing import FakeProvider, FakeReply, running
-from servonaut_connector.testing._fake import FakeRequest
+from servonaut_connector.testing._fake import FakeRequest, Scenario
 from servonaut_connector.testing._fake import SCENARIOS
 
 TOKEN = FakeExampleCloud.accounts[0]["EXAMPLECLOUD_TOKEN"]
@@ -294,3 +294,7 @@ def test_a_stand_in_can_refuse_an_unknown_credential_with_403():
 
     request = FakeRequest("GET", "/x", {}, {"authorization": "Bearer other"}, b"")
     assert Refusing().answer(request)[0].status == 403
+    assert Refusing().describe()["refused_status"] == 403
+    refusing = Refusing()
+    refusing.scenario = Scenario("unauthorized")
+    assert refusing.answer(request)[0].status == 403
