@@ -232,19 +232,21 @@ def _support_roster(*statuses: str) -> list[dict[str, Any]]:
             for number, status in enumerate(statuses, start=1)]
 
 
-@pytest.mark.parametrize("role", ["owner", "admin"])
-def test_a_key_holder_who_needs_support_is_not_sent_any_other_way(role: str) -> None:
+@pytest.mark.parametrize("role, way", [
+    ("owner", "make Dana Example an admin of the team"),
+    ("admin", "ask the team's owner to make Dana Example an admin"),
+])
+def test_a_reported_key_holder_is_the_way_back_and_must_not_reset(role: str, way: str) -> None:
     vault = _team("held_by_member", members=[1], my_role=role, roster=_support_roster("identity_compromised"))
 
     step = onboarding.next_step(_ready_status(), [vault])
 
     assert step.code == onboarding.HOLDER_NEEDS_SUPPORT
     assert (step.command, step.action) == (None, None)
-    assert step.message == (
-        'You cannot open the team vault "Platform team" with your new vault identity. Dana Example still '
-        "holds its key. Ask Dana Example not to reset their vault identity: that would lose the vault's "
-        "items. Contact support before anybody changes anything."
-    )
+    for said in ("Dana Example still can", "reported as compromised", "Nobody there may reset it yet", way,
+                 f"vault rotate --vault {vault['vault_id']}", "Nothing is lost so far."):
+        assert said in step.message
+    assert "support" not in step.message
 
 
 def test_one_other_key_holder_keeps_the_normal_way() -> None:

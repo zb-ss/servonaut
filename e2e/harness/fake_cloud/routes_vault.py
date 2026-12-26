@@ -508,6 +508,59 @@ class VaultCloud(VaultRecovery):
             self._exposures[vault_id] = []
             return {"team_slug": TEAM_SLUG, "team_id": TEAM_ID, "vault_id": vault_id}
 
+    def report_identity_compromised(self, user_id: int) -> None:
+        """Control: the user's identity was reported; the team's vaults become due for a key change.
+
+        The user keeps their grant and may still approve and grant access, as on
+        the service.
+        """
+        with self._lock:
+            identity = self._identities[user_id]
+            identity.update({"trust_status": "compromised", "grantable": False})
+            for vault in self._vaults.values():
+                for entry in vault["roster"]:
+                    if entry["user_id"] == user_id:
+                        entry.update(status="identity_compromised", grant_status="identity_compromised",
+                                     identity=self._public_identity(identity))
+                if user_id in vault["grants"]:
+                    self._mark_rotation_due(vault)
+
+    def lose_identity(self, user_id: int) -> None:
+        """Control: the user's identity is gone with its devices and grants; vaults stay."""
+        with self._lock:
+            identity = self._identities.pop(user_id)
+            self._retired_identities.append({**identity, "status": "retired", "grantable": False})
+            self._fixture_keys.pop(user_id, None)
+            self._recovery_wraps.pop(user_id, None)
+            for device_id in [key for key, device in self._devices.items() if device.user_id == user_id]:
+                del self._devices[device_id]
+            for vault in self._vaults.values():
+                vault["grants"].pop(user_id, None)
+
+    def grant_from(self, vault_id: str, granter_user_id: int, recipient_user_id: int) -> None:
+        """Control: a seeded member gives another member the current vault key."""
+        with self._lock:
+            vault = self._vaults[vault_id]
+            seed, encryption = self._fixture_keys[granter_user_id]
+            held = vault["grants"][granter_user_id]
+            vault_key = SealedBox(PrivateKey(encryption)).decrypt(base64.b64decode(held["sealed_private_key"]))
+            granter, recipient = self._identities[granter_user_id], self._identities[recipient_user_id]
+            recipient_key = _decode(recipient["enc_public_key"], KEY_BYTES)
+            assert recipient_key is not None
+            sealed = SealedBox(PublicKey(recipient_key)).encrypt(vault_key)
+            message = _lp("svn-tv-grant-v1", vault_id, vault["scope"], vault["current_version"],
+                          bytes(PrivateKey(vault_key).public_key), recipient_user_id, recipient["identity_id"],
+                          _fingerprint(recipient["fingerprint"]) or b"", hashlib.sha256(sealed).digest(),
+                          granter["identity_id"])
+            vault["grants"][recipient_user_id] = {
+                "grant_id": str(uuid.uuid4()), "version": vault["current_version"], "sealed_private_key": _b64(sealed),
+                "granter_identity_id": granter["identity_id"],
+                "signature": _b64(SigningKey(seed).sign(message).signature), "created_at": _now()}
+            for entry in vault["roster"]:
+                if entry["user_id"] == recipient_user_id:
+                    entry.update(status="granted", grant_status="granted", identity=self._public_identity(recipient),
+                                 identity_id=recipient["identity_id"], fingerprint=recipient["fingerprint"])
+
     def retire_identity(self, user_id: int) -> str:
         """Control: the user's identity is reset, so a fresh ``vault setup`` creates a replacement.
 

@@ -127,7 +127,7 @@ async def test_a_personal_vault_with_a_grant_can_still_be_closed() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
-async def test_a_key_holder_who_needs_support_is_named_and_nothing_else_is_offered(size) -> None:
+async def test_a_reported_key_holder_is_named_as_the_way_back(size) -> None:
     row = _team()
     row["roster"][0]["status"] = "identity_compromised"
     app = _StyledVaultHost(_OnboardingService(vaults=[row]))
@@ -135,9 +135,8 @@ async def test_a_key_holder_who_needs_support_is_named_and_nothing_else_is_offer
         screen = await _loaded(app, pilot)
 
         status = _text(screen, "#vault_status")
-        assert "Dana [bold]Example still holds its key." in status
-        assert "Contact support before anybody changes anything." in status
-        assert "admin" not in status
+        assert "Dana [bold]Example still can, but their vault identity was reported" in status
+        assert "Nobody there may reset it yet" in status and "vault rotate --vault" in status
 
 
 @pytest.mark.asyncio
@@ -188,3 +187,15 @@ async def test_demo_mode_hides_the_key_holders_name() -> None:
         shown = _text(screen, "#vault_status") + _text(screen, "#vault_inspector_facts")
         assert "Dana" not in shown
         assert "[person]" in shown
+
+
+@pytest.mark.asyncio
+async def test_a_key_that_still_has_to_be_changed_is_said_on_the_status_line() -> None:
+    row = _team()
+    service = _OnboardingService(vaults=[row])
+    service.key_change_due_ids = lambda: [row["vault_id"]]
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _loaded(app, pilot)
+
+        assert "Change the vault key now" in _text(screen, "#vault_status")

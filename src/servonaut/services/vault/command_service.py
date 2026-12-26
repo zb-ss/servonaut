@@ -94,6 +94,7 @@ from servonaut.services.ssh_host_keys import trusted_host_keys
 from . import reset_impact
 from .reset_impact import ResetImpact
 from .roster_pins import RosterPins
+from .reported_holder import saved_under
 from .rotation import RotationService, listed_member_name, signer_advice
 from .provider import ServonautVaultProvider
 from .ssh_agent import PrivateSshAgent
@@ -396,10 +397,16 @@ async def _process_vault_grants(
     outcome = await service.identity_review.review(vault, rest, ask, approvals.answers)
     approved += outcome["approved"]
     waiting = outcome["pending"]
+    reported_items = None
     rotation = vault.get("rotation", {})
     if is_administrator and isinstance(rotation, Mapping) and rotation.get("required") is True:
         try:
-            await service.rotation.rotate(str(vault["vault_id"]))
+            taken = service.vaults.key_change_due(str(vault["vault_id"])) is True
+            rotated = await service.rotation.rotate(str(vault["vault_id"]))
+            if taken:
+                reported_items = rotated.get("reported_items_note")
+                # The rest of this run must not use the key that was just replaced.
+                vault = await service.vaults.fetch_vault(str(vault["vault_id"]))
         except VaultRotationBlockedError as exc:
             exc.vault_id = str(vault["vault_id"])
             blocked[exc.vault_id] = exc
@@ -409,6 +416,9 @@ async def _process_vault_grants(
         run = describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
     # Set here, never taken from a service response, so what people are told is this client's own finding.
     run.pop("vault_failed", None)
+    run.pop("reported_items_note", None)
+    if reported_items:
+        run["reported_items_note"] = reported_items
     run["identity_approvals"] = {"approved": approved, "pending": waiting}
     run["vault_blocked"] = False
     run["grants_processed"] = bool(grant_flow)
@@ -2290,6 +2300,17 @@ class VaultCommandService:
         if blocked:
             raise next(iter(blocked.values()))
         return runs
+
+    def key_change_due_ids(self) -> list[str]:
+        """Vaults whose key was taken from a reported identity and is not changed yet."""
+        return self.state.reported_grant_vault_ids()
+
+    def reported_items(
+        self, *, vault_id: str, rows: Sequence[Mapping[str, Any]], names: Mapping[str, Any],
+    ) -> list[str]:
+        """While the key change is due: the listed items last saved under the reported identity."""
+        note = self.state.reported_grant_note(vault_id)
+        return [] if note is None else saved_under(rows, str(note.get("identity_id")), names)
 
     async def rotate(self, *, vault_id: str) -> dict[str, Any]:
         return await self.rotation.rotate(vault_id)

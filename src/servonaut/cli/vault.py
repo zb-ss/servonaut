@@ -23,6 +23,8 @@ from typing import Any, Optional
 
 from servonaut.cli import vault_start_over
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
+from servonaut.services.vault.reported_holder import saved_under_sentence
+from servonaut.services.vault.team_vault_client import key_change_note
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.start_over import vault_state
@@ -836,6 +838,8 @@ def _print_member(member: Mapping[str, Any]) -> None:
 
 def _confirm_member_sas(entry: Mapping[str, Any], safety_number: str, changed: bool) -> bool:
     """Ask on the terminal whether to let one team member's vault identity in; never by default."""
+    if getattr(entry, "reported", False) and not sys.stdin.isatty():
+        return False
     for line in member_approval_lines(entry, safety_number, changed):
         print(terminal_safe(line), file=sys.stderr)
     print(approval_question(entry), end="", file=sys.stderr, flush=True)
@@ -1296,6 +1300,27 @@ async def _delete_with(
     return _EXIT_OK
 
 
+def _say_reported_items(services: Any, vault_id: str, rows: Any) -> None:
+    """While a key change is due: which listed items the reported member saved (standard error only)."""
+    ask = getattr(services, "reported_items", None)
+    labels = ask(vault_id=vault_id, rows=rows, names={}) if callable(ask) else []
+    sentence = saved_under_sentence(labels) if isinstance(labels, list) else None
+    if sentence:
+        print(sentence, file=sys.stderr)
+
+
+def _say_key_changes_due(services: Any, vault_id: str | None) -> None:
+    """After every command: which vault keys still have to be changed (standard error only)."""
+    due = getattr(services, "key_change_due_ids", None)
+    try:
+        ids = due() if callable(due) else []
+        for found in ids if isinstance(ids, list) else []:
+            if vault_id in (None, found):
+                print(key_change_note(terminal_safe(found)), file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - a note must not replace the command's own outcome
+        logger.debug("Could not read which vault keys are due (%s)", type(exc).__name__)
+
+
 async def _handle(args: argparse.Namespace) -> int:
     command = args.vault_command
     output = bool(getattr(args, "json", False))
@@ -1408,6 +1433,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_vaults(vaults)
         elif command == "items":
             listed = await _items_with_names(services, args)
+            _say_reported_items(services, args.vault, listed.get("data") or [])
             if output:
                 _print(listed, json_output=True)
             else:
@@ -1616,6 +1642,7 @@ async def _handle(args: argparse.Namespace) -> int:
         print(f"Vault operation failed ({vault_failure_reason(exc)}).", file=sys.stderr)
         return _EXIT_ERROR
     finally:
+        _say_key_changes_due(services, getattr(args, "vault", None))
         close = getattr(services, "close", None)
         if callable(close):
             try:

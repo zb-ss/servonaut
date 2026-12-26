@@ -132,7 +132,7 @@ class _Service:
         state = {"vault_heads": {}, "item_revisions": self.revisions}
         store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
         self.client = TeamVaultClient(self, store, RosterPins(lambda: self.pins, self._save_pins), SimpleNamespace(
-            load=lambda: state, record_item_revision=lambda _item, _revision: None,
+            load=lambda: state, reported_grant_note=lambda _vault: None, record_item_revision=lambda _item, _revision: None,
             record_vault_head=lambda *_: None))
         self.item_service = VaultItemService(self, self.client)
         self.rotation = RotationService(self.client, self.item_service)
@@ -1162,7 +1162,8 @@ class _NewVault:
         self.vault: dict = {}
         self.items: dict[str, dict] = {}
         store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
-        state = SimpleNamespace(load=lambda: {"vault_heads": {}}, record_item_revision=lambda *_: None,
+        state = SimpleNamespace(load=lambda: {"vault_heads": {}}, reported_grant_note=lambda _vault: None,
+                                record_item_revision=lambda *_: None,
                                 record_vault_head=lambda *_: None)
         self.client = TeamVaultClient(self, store, RosterPins(lambda: {}, lambda _pins: None), state)
         self.item_service = VaultItemService(self, self.client)

@@ -110,10 +110,34 @@ class VaultLocalState:
 
         self._change(clear)
 
+    def reported_grant_note(self, vault_id: str) -> dict[str, Any] | None:
+        """The approval of a reported identity's grant that is not settled by a key change yet."""
+        notes = self.load().get("reported_grants")
+        note = notes.get(vault_id) if isinstance(notes, dict) else None
+        return dict(note) if isinstance(note, dict) else None
+
+    def reported_grant_vault_ids(self) -> list[str]:
+        notes = self.load().get("reported_grants")
+        return sorted(notes) if isinstance(notes, dict) else []
+
+    def set_reported_grant_note(self, vault_id: str, note: dict[str, Any] | None) -> None:
+        def change(state: dict[str, Any]) -> None:
+            notes = state.get("reported_grants")
+            notes = dict(notes) if isinstance(notes, dict) else {}
+            notes.pop(vault_id, None)
+            if note is not None:
+                notes[vault_id] = dict(note)
+            state["reported_grants"] = notes
+            if not notes:
+                del state["reported_grants"]
+
+        self._change(change)
+
     def forget_vault(self, vault_id: str) -> None:
         """Drop what is stored about one removed vault, the pending note included."""
         def forget(state: dict[str, Any]) -> None:
             state.get("vault_heads", {}).pop(vault_id, None)
+            state.get("reported_grants", {}).pop(vault_id, None)
             notes = _notes(state)
             for key, note in list(notes.items()):
                 if isinstance(note, dict) and note.get("vault_id") == vault_id:

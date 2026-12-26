@@ -67,7 +67,7 @@ class IdentityReview:
         """The prompt subject: the roster's name for the same user id, else only the user id."""
         request = IdentityApprovalRequest(
             user_id=pending.user_id, retired=pending.retired, blocks_vault=pending.blocks_vault,
-            is_own_account=self._own_user_id() == pending.user_id,
+            is_own_account=self._own_user_id() == pending.user_id, reported=pending.reported,
         )
         entry = next(
             (
@@ -107,6 +107,9 @@ class IdentityReview:
                 answer = await answer
             answers.record(vault_id, item.user_id, item.identity_id, item.safety_number, answer is True)
             if answer is True:
+                if item.reported:
+                    # The person may have taken a while: judged on what the vault says now.
+                    vault = await self._vaults.fetch_vault(vault_id)
                 self._vaults.approve_identity(vault, item)
                 approved.append(outcome_entry(item))
             else:

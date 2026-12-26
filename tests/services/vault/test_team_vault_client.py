@@ -25,6 +25,7 @@ class _State:
         self.data = {"vault_heads": {}}
         self.saved = False
     def load(self): return self.data
+    def reported_grant_note(self, _vault_id): return None
     def record_item_revision(self, _item_id, _revision): pass
     def record_vault_head(self, vault_id, version, record_hash):
         self.saved = True
@@ -804,7 +805,7 @@ async def test_a_blocked_rotation_does_not_stop_the_approval_step() -> None:
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
         vaults=SimpleNamespace(
-            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [], key_change_due=lambda _vault_id: False,
             pending_identities=lambda _vault: [],
         ),
         identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),
@@ -849,7 +850,7 @@ async def test_a_blocked_rotation_runs_again_once_a_changed_identity_is_approved
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
         vaults=SimpleNamespace(
-            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [], key_change_due=lambda _vault_id: False,
             pending_identities=lambda _vault: [],
         ),
         identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),
@@ -890,7 +891,7 @@ async def test_a_rotation_still_blocked_after_an_approval_is_reported() -> None:
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
         vaults=SimpleNamespace(
-            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [], key_change_due=lambda _vault_id: False,
             pending_identities=lambda _vault: [],
         ),
         identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),
@@ -973,7 +974,7 @@ async def test_a_rotation_blocked_key_from_the_service_response_is_ignored() -> 
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
         vaults=SimpleNamespace(
-            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [], key_change_due=lambda _vault_id: False,
             pending_identities=lambda _vault: [],
         ),
         identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),

@@ -6,6 +6,7 @@ import base64
 import hashlib
 import inspect
 import json
+import logging
 import secrets
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -15,6 +16,7 @@ from urllib.parse import urlencode
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
 from . import crypto
+from .reported_holder import REPORTED_STATUS, saved_under, saved_under_sentence
 from .display import terminal_safe
 from .grant_processor import Approval
 from .items import APP_KEY_TYPES
@@ -33,6 +35,8 @@ from .team_vault_client import (
     is_personal_scope,
     require_current_grant,
 )
+
+logger = logging.getLogger(__name__)
 
 
 # A list row that carries all of these (and public_fingerprint, which may be null) can be checked as it is.
@@ -199,6 +203,11 @@ class RotationService:
             identity_signing_seed(identity),
             crypto.version_message(vault_id, str(vault["scope"]), new_version, new_public, previous_hash, str(identity.identity_id)),
         )
+        new_record_hash = crypto.record_hash(
+            crypto.version_message(vault_id, str(vault["scope"]), new_version, new_public, previous_hash,
+                                   str(identity.identity_id)),
+            version_signature,
+        )
         metadata = await self._all_item_metadata(vault_id, waits)
         digest = self._refusal_digest(vault, metadata, identity)
         await self._repeat_refusal(vault, vault_id, digest, waits)
@@ -217,7 +226,10 @@ class RotationService:
         for item in items:
             await asyncio.sleep(0)
             item_rewraps.append(self._rewrap_item(vault, item, old_key, new_key, new_public, identity))
-        return await self._vaults._signed(
+        note = self._vaults.reported_grant_note(vault_id)
+        reported_items = None if note is None else saved_under_sentence(saved_under(items, note["identity_id"]))
+        self._vaults.note_key_change(vault_id, new_record_hash)
+        result = await self._vaults._signed(
             "POST", f"/api/v1/vaults/{vault_id}/rotate",
             {
                 "expected_version": old_version,
@@ -232,6 +244,21 @@ class RotationService:
                 "item_rewraps": item_rewraps,
             },
         )
+        await self._settle_note(vault_id)
+        # This client's own finding: nothing of that name is taken from the service.
+        result.pop("reported_items_note", None)
+        if reported_items:
+            result["reported_items_note"] = reported_items
+        return result
+
+    async def _settle_note(self, vault_id: str) -> None:
+        """Read the changed vault once, so that a note asking for this change is dropped."""
+        if not self._vaults.key_change_due(vault_id):
+            return
+        try:
+            self._vaults.verify_vault(await self._vaults.get_vault(vault_id))
+        except Exception as exc:  # noqa: BLE001 - the change was made; the next reading settles it
+            logger.info("Could not read the changed vault yet (%s)", type(exc).__name__)
 
     def _refusal_digest(self, vault: Mapping[str, Any], metadata: list[dict[str, Any]], identity: Any) -> str:
         """A digest of everything that decides whether a rotation is refused."""
@@ -409,6 +436,8 @@ class RotationService:
             if str(recipient.get("identity_id")) == own_id:
                 continue
             status = str(entry.get("status", ""))
+            if status == REPORTED_STATUS:
+                continue
             changed = status == "identity_changed" or pins.differs_from_current(recipient)
             # A roster recipient awaiting approval, or whose identity differs
             # from its pin, is never sealed to merely because local strict

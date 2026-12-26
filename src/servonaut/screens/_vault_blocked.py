@@ -145,27 +145,29 @@ def _ask_the_owner_sentence(vault_name: str, holders: list[str]) -> str:
 
 
 def _support_sentence(vault_name: str, vault: Mapping[str, Any], show: Show) -> str:
+    """The only key holders were reported: the owner can still take the access from one of them."""
     holders = _holder_labels(vault, show)
-    if len(holders) > 1:
-        return tr(
-            'You cannot open the team vault "{vault}" with your new vault identity. {names} still hold its '
-            "key. Ask them not to reset their vault identity: that would lose the vault's items. Contact "
-            "support before anybody changes anything.",
-            vault=vault_name, names=_name_list(holders),
-        )
     if not holders:
-        return tr(
-            'You cannot open the team vault "{vault}" with your new vault identity. A member still holds '
-            "its key. Ask them not to reset their vault identity: that would lose the vault's items. "
-            "Contact support before anybody changes anything.",
-            vault=vault_name,
-        )
-    return tr(
-        'You cannot open the team vault "{vault}" with your new vault identity. {name} still holds its '
-        "key. Ask {name} not to reset their vault identity: that would lose the vault's items. Contact "
-        "support before anybody changes anything.",
-        vault=vault_name, name=holders[0],
-    )
+        opening = tr("A member still can, but their vault identity was reported as compromised.")
+        them = tr("that member")
+    elif len(holders) == 1:
+        opening = tr("{name} still can, but their vault identity was reported as compromised.", name=holders[0])
+        them = holders[0]
+    else:
+        opening = tr("{names} still can, but their vault identities were reported as compromised.",
+                     names=_name_list(holders))
+        them = tr("one of them")
+    if vault.get("my_role") == "owner":
+        way = tr("Nobody there may reset it yet: make {name} an admin of the team, let them approve your new "
+                 "vault identity and give you access, and accept it after comparing safety numbers.", name=them)
+    else:
+        way = tr("Nobody there may reset it yet: ask the team's owner to make {name} an admin and to take the "
+                 "access from them (only the owner can accept it).", name=them)
+    change = tr("Then change the vault key right away (`servonaut vault rotate --vault {vault}`). That needs a "
+                "device of theirs that still works, or their own recovery key. Nothing is lost so far.",
+                vault=show(vault.get("vault_id") or ""))
+    first = tr('You cannot open the team vault "{vault}" with your new vault identity.', vault=vault_name)
+    return f"{first} {opening} {way} {change}"
 
 
 def _name_list(holders: list[str]) -> str:

@@ -1973,7 +1973,19 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _blocked_facts(self, row: Mapping[str, Any]) -> list[Content]:
         """Why this vault cannot be opened, under its facts."""
         explanation = self._blocked_explanation(row)
-        return [Content(""), Content(explanation)] if explanation else []
+        due = self._key_change_line(row)
+        return [fact for line in (explanation, due) if line for fact in (Content(""), Content(line))]
+
+    def _key_change_line(self, vault: Mapping[str, Any]) -> Optional[str]:
+        """Said until the key of a vault taken from a reported identity was changed."""
+        due = getattr(self._service(), "key_change_due_ids", None)
+        ids = due() if callable(due) else []
+        if not isinstance(ids, list) or vault.get("vault_id") not in ids:
+            return None
+        name = vault.get("name") or tr("Unnamed vault")
+        return tr("{vault}: access came from a member whose vault identity was reported. Change the vault key "
+                  "now (Rotate vault key). Until then nothing is written to it and nobody is given access.",
+                  vault=self.scrub_text(name))
 
     def _blocked_explanation(self, vault: Mapping[str, Any]) -> Optional[str]:
         code = onboarding.vault_problem(vault, self._identity_status)
@@ -2352,6 +2364,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                     line += f" · {self._step_message(step, status)}"
             elif step.code != "ready":
                 line += f" · {self._step_message(step, status)}"
+            for vault in self._vaults:
+                due = self._key_change_line(vault)
+                if due:
+                    line += f" · {due}"
             label = {"reset_identity": tr("Recovery needed")}.get(step.code, tr("Identity available"))
             self._identity_summary(label, step.action)
         self._status(line)
@@ -2660,13 +2676,29 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._selected_vault_id = vault_id
         self._table_mode = "items"
         self._render_items()
-        if name_failure is not None:
+        reported = self._reported_items_line(service, vault_id)
+        if reported is not None:
+            self._status(reported)
+        elif name_failure is not None:
             self._status(tr(
                 "Item metadata loaded, but SSH key names could not be read ({reason}). Rename and delete remain available.",
                 reason=name_failure,
             ))
         else:
             self._status(tr("Items loaded. Use Rename key, Delete key or Delete multiple on SSH keys; press V to reveal."))
+
+    def _reported_items_line(self, service: Any, vault_id: str) -> Optional[str]:
+        """While the key change is due: which of these items the reported member saved."""
+        ask = getattr(service, "reported_items", None)
+        labels = ask(vault_id=vault_id, rows=self._items, names=self._key_names) if callable(ask) else []
+        if not isinstance(labels, list) or not labels:
+            return None
+        shown = ", ".join(self.scrub_text(label) for label in labels[:5])
+        if len(labels) > 5:
+            more = len(labels) - 5
+            shown = trn("{names} and {count} more", "{names} and {count} more", count=more, names=shown)
+        return tr("Last saved under the reported vault identity: {names}. This computer cannot tell whether that "
+                  "member saved them; check them before you use them. Change the vault key now.", names=shown)
 
     async def _read_key_names(
         self,

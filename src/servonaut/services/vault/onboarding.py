@@ -339,16 +339,26 @@ def _held_message(name: str, vault: Mapping[str, Any]) -> str:
 
 
 def _support_message(name: str, vault: Mapping[str, Any]) -> str:
+    """The only key holders were reported: the owner can still take the access from one of them."""
     holders = _holder_labels(vault)
-    if len(holders) > 1:
-        held = f"{_name_list(holders)} still hold its key. Ask them"
-    elif not holders:
-        held = "A member still holds its key. Ask them"
+    if not holders:
+        opening, them = "A member still can", "that member"
+    elif len(holders) == 1:
+        opening, them = f"{holders[0]} still can", holders[0]
     else:
-        held = f"{holders[0]} still holds its key. Ask {holders[0]}"
+        opening, them = f"{_name_list(holders)} still can", "one of them"
+    if vault.get("my_role") == "owner":
+        way = (f"make {them} an admin of the team, let them approve your new vault identity and give you "
+               "access, accept it after comparing safety numbers")
+    else:
+        way = (f"ask the team's owner to make {them} an admin and to take the access from them (only the "
+               "owner can accept it)")
+    vault_id = terminal_safe(vault.get("vault_id") or "")
     return (
-        f'You cannot open the team vault "{name}" with your new vault identity. {held} not to reset their '
-        "vault identity: that would lose the vault's items. Contact support before anybody changes anything."
+        f'You cannot open the team vault "{name}" with your new vault identity. {opening}, but the vault '
+        f"identity was reported as compromised. Nobody there may reset it yet: {way}, then change the vault "
+        f"key right away (`servonaut vault rotate --vault {vault_id}`). That needs a device of theirs that "
+        "still works, or their own recovery key. Nothing is lost so far."
     )
 
 

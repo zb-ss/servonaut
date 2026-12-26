@@ -2029,7 +2029,7 @@ def _real_grant_service(*, member_status: str = "identity_changed"):
     client = TeamVaultClient(
         None, SimpleNamespace(identity=local), pins,
         SimpleNamespace(
-            load=lambda: {"vault_heads": {}}, record_item_revision=lambda *_: None,
+            load=lambda: {"vault_heads": {}}, record_item_revision=lambda *_: None, reported_grant_note=lambda _vault_id: None,
             record_vault_head=lambda *_: None,
         ),
     )

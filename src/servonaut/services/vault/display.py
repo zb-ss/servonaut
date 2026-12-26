@@ -120,20 +120,25 @@ class IdentityApprovalRequest(dict):
     retired: bool = False
     blocks_vault: bool = False
     is_own_account: bool = False
+    reported: bool = False
 
     def __init__(
         self, *args: Any, retired: bool = False, blocks_vault: bool = False, is_own_account: bool = False,
-        **kwargs: Any,
+        reported: bool = False, **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.retired = retired
         self.blocks_vault = blocks_vault
         # Set by the client from this computer's own identity, never from service data.
         self.is_own_account = is_own_account
+        # This client's finding: the identity was reported and only its grant is asked about.
+        self.reported = reported
 
 
 def approval_title(entry: Mapping[str, Any], changed: bool) -> str:
     """The heading of an approval dialog."""
+    if isinstance(entry, IdentityApprovalRequest) and entry.reported:
+        return "Accept access from a reported vault identity?"
     if isinstance(entry, IdentityApprovalRequest):
         return "Approve an earlier vault identity?" if entry.retired else "Approve a changed vault identity?"
     return "Changed identity: approve vault access?" if changed else "Approve vault access?"
@@ -151,6 +156,16 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
     label = member_label(entry) if named else f"a former member (user {entry.get('user_id')})"
     if entry.is_own_account:
         label = "your own account"
+    if entry.reported:
+        return [
+            f"The vault identity of {label} was reported as lost or compromised.",
+            "They are the only one who can still give you access to this vault. Accept it only to get the "
+            "vault back, and change the vault key right away.",
+            f"Items saved under that identity are shown as they are; this computer can't tell whether {label} "
+            "saved them. Check them before you use them.",
+            f"Safety number: {safety_number}",
+            "Accept only if they confirm exactly this safety number over a channel you trust.",
+        ]
     if entry.retired:
         lines = [f"An earlier vault identity of {label} was never approved on this computer."]
     else:
@@ -263,6 +278,7 @@ def grant_summary(results: Any) -> str:
         sentences.append(f"{_count(len(has_access), 'member has', 'members have')} a changed vault identity that needs approval.")
     if skipped:
         sentences.append(f"{_count(skipped, 'grant was', 'grants were')} not applied.")
+    sentences += [str(run["reported_items_note"]) for run in runs if run.get("reported_items_note")]
     return " ".join([*sentences, *identity_sentences, *standing, *failures])
 
 
@@ -301,6 +317,8 @@ def rotation_summary(result: Any) -> str:
         waiting = counts.get("pending_recipients")
         if type(waiting) is int and waiting > 0:
             sentences.append(f"{_count(waiting, 'person is', 'people are')} still waiting for it.")
+    if answer.get("reported_items_note"):
+        sentences.append(str(answer["reported_items_note"]))
     return " ".join(sentences)
 
 

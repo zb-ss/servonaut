@@ -90,6 +90,9 @@ class GrantProcessor:
             # A personal vault is only ever shared with its owner.
             return describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
         require_current_grant(vault)
+        if self._vaults.key_change_due(str(vault["vault_id"])):
+            # Nobody is given a key that was taken from a reported identity.
+            return describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
         identity = current_identity(self._vaults._identity_store)
         version = int(vault["current_version"])
         version_record = next(item for item in vault["versions"] if int(item["version"]) == version)

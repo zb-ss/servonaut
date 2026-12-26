@@ -140,6 +140,9 @@ class _State:
     def load(self):
         return self.data
 
+    def reported_grant_note(self, _vault_id):
+        return None
+
     def record_vault_head(self, vault_id, version, record_hash) -> None:
         self.data["vault_heads"][vault_id] = {"version": version, "record_hash": record_hash}
 
