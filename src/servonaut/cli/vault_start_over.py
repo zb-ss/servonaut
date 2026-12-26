@@ -394,6 +394,9 @@ class _Command:
             reason = terminal_safe(result.new_vault_error or "unknown")
             self.say(f"The old vault is removed, but the new one was not created yet ({reason}). Create it "
                      f"with: {_CREATE_COMMAND}")
+        elif result.new_vault == "identity_reported":
+            reason = terminal_safe(result.new_vault_error or "unknown")
+            self.say(f"The old vault is removed, but the new one was not made: {reason}.")
         elif result.new_vault == "not_in_plan":
             self.say("The old vault is removed. Your plan does not include a personal vault, so no new one "
                      "was created.")

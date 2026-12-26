@@ -397,7 +397,8 @@ class StartOverResult:
     outcome: str
     # ``None`` when the service's answer did not arrive.
     removed: Optional[RemovalCounts]
-    # "created", "not_asked", "not_in_plan" or "failed".
+    # "created", "not_asked", "not_in_plan", "failed", or "identity_reported":
+    # the vault identity was reported meanwhile, so another try cannot help.
     new_vault: str
     new_vault_id: Optional[str] = None
     new_vault_error: Optional[str] = None

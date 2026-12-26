@@ -1939,6 +1939,16 @@ def test_vault_create_names_the_vault_and_the_next_step(capsys) -> None:
     ]
 
 
+def test_vault_create_by_a_reported_identity_points_to_the_status(capsys) -> None:
+    refused = APIError(code="identity_compromised", message="Identity is compromised", status=409)
+    service = SimpleNamespace(create_vault=AsyncMock(side_effect=refused))
+
+    assert _run_with(service, ["vault", "create", "--name", "Personal"]) == 1
+
+    said = capsys.readouterr().err
+    assert "`servonaut vault status`" in said and "try again" not in said
+
+
 def test_vault_create_for_a_team_names_the_team(capsys) -> None:
     created = _vault_record("Team vault", "team", TEAM_VAULT_ID, team={"slug": "example-team"})
     service = SimpleNamespace(create_vault=AsyncMock(return_value=created))
