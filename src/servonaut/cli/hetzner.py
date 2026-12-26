@@ -435,7 +435,13 @@ async def _list_servers(account: Optional[str]) -> tuple:
     rows = await fetch_provider_rows(
         registry, 'hetzner', account or '', force_refresh=True,
     )
-    return rows, None if account else registry.fleet('hetzner').last_fetch_error
+    fleet = registry.fleet('hetzner')
+    if not account:
+        return rows, fleet.last_fetch_error
+    # Only this project was read, so only its service knows about a failure.
+    binding = fleet.binding(account)
+    error = getattr(binding.service, 'last_fetch_error', None)
+    return rows, f"{binding.ref.label}: {error}" if error else None
 
 
 def _cmd_list(args: argparse.Namespace) -> int:

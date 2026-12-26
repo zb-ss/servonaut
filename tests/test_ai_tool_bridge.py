@@ -280,7 +280,7 @@ def test_relay_exception_maps_to_error_status_with_error_field():
 
     assert result.status == "error"
     assert result.error is not None
-    assert "ssh died" in result.error
+    assert "unexpected RuntimeError" in result.error
 
 
 # ---------------------------------------------------------------------------
@@ -1571,7 +1571,7 @@ def test_local_tool_unknown_argument_is_dropped_not_fatal():
     assert "foo" in result.result  # the note names the ignored argument
 
 
-def test_local_tool_missing_required_argument_is_still_bad_args():
+def test_local_tool_missing_required_argument_is_still_refused():
     """Dropping unknown names must not mask a genuinely malformed call."""
     fake_tools = MagicMock()
     async def _handler(instance_id):
@@ -1588,7 +1588,9 @@ def test_local_tool_missing_required_argument_is_still_bad_args():
 
     relay.execute.assert_not_awaited()
     assert result.status == "error"
-    assert "Invalid arguments" in (result.error or "")
+    assert "invalid arguments for describe_instance: missing required argument instance_id" in (
+        result.error or ""
+    )
 
 
 def test_ip_ban_status_summarises_configured_ban_surfaces():

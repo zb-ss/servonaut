@@ -14,6 +14,7 @@ from servonaut.services.hetzner_dns import DNSReviewChanged
 from servonaut.services.hetzner_dns_rules import DNS_OPERATIONS, DNS_RECORD_TYPES, dns_zone_name
 from servonaut.utils.hetzner_dns import DNS_ACTION_ERRORS, dns_receipt, dns_receipt_account, dns_target
 from servonaut.utils.markup import single_line_text
+from servonaut.services.tool_failures import tool_failure
 
 
 def _dns_audit_subject(arguments: object, operation: str | None = None) -> dict:
@@ -89,8 +90,9 @@ class HetznerDNSTools:
             self._audit.log(tool, audit, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:  # API boundary
-            self._audit.log(tool, audit, "", False, "dns_read_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit, "", False, f"dns_read_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         if isinstance(result, dict):
             audit.update(_dns_audit_subject({"zone": result} if field == "zone" else result))
             audit.update(audit_operation(result.get("operation"), DNS_OPERATIONS))
@@ -136,8 +138,9 @@ class HetznerDNSTools:
             self._audit.log(tool, audit, "", False, "validation")
             return f"Error: {single_line_text(str(exc))}"
         except Exception as exc:  # API boundary
-            self._audit.log(tool, audit, "", False, "dns_action_error")
-            return f"Error: {single_line_text(str(exc))}"
+            fault = tool_failure(exc, tool)
+            self._audit.log(tool, audit, "", False, f"dns_action_error: {fault.detail}")
+            return f"Error: {single_line_text(fault.text)}"
         status = result["status"]
         audit.update(_dns_audit_subject(result))
         self._audit.log(tool, audit, status, status not in DNS_ACTION_ERRORS)

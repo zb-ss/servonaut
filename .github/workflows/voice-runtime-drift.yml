@@ -28,6 +28,7 @@ on:
       - 'scripts/desktop_shell/model.py'
       - 'scripts/desktop_shell/native_headers.py'
       - 'scripts/standalone_cli/pinned_asset.py'
+      - 'src/servonaut/utils/pinned_asset.py'
       - 'scripts/standalone_cli/wheel_tools.py'
       - 'packaging/standalone_cli/requirements/wheel-build-tools.txt'
       - 'packaging/standalone_cli/wheel-tools-policy.json'

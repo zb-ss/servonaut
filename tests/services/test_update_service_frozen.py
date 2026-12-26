@@ -158,6 +158,9 @@ class _MockResponse:
         self.bytes_read += len(chunk)
         return chunk
 
+    def read1(self, size: int = -1) -> bytes:
+        return self.read(size)
+
     def __enter__(self) -> _MockResponse:
         return self
 

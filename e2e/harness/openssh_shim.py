@@ -239,13 +239,24 @@ def _first(settings: dict[str, list[str]], key: str, default: str = "none") -> s
     return settings.get(key, [default])[0]
 
 
+def _socket_roots(root: str) -> list[str]:
+    """Where a shared connection's socket may be: the test root and this
+    process's write roots. A QA sandbox with a long root has a short temp
+    directory outside it, the only place such a socket fits."""
+    extra = os.environ.get("SERVONAUT_E2E_WRITE_ROOTS", "")
+    return [root, *(os.path.realpath(path) for path in extra.split(os.pathsep) if path)]
+
+
 def _file_problem(settings: dict[str, list[str]], root: str) -> str:
     for key in PATH_KEYS:
+        roots = _socket_roots(root) if key == "controlpath" else [root]
         for value in settings.get(key, []):
             for path in value.split():
                 if path in _NO_FILE:
                     continue
-                if not os.path.isabs(path) or not _within(os.path.realpath(path), root):
+                if not os.path.isabs(path) or not any(
+                    _within(os.path.realpath(path), allowed) for allowed in roots
+                ):
                     return f"{key} {path!r} is outside the test root"
     return ""
 
