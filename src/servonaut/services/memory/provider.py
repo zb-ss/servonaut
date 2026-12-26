@@ -71,8 +71,8 @@ def provider_for_sync_record(instance_id: str, provider: str) -> str:
     if provider != SHARED_MEMORY_PROVIDER and is_robot_instance_id(instance_id):
         return "hetzner-robot"
     if provider == "custom":
-        # A registered provider's server is sent as custom. No family may
-        # begin another or "custom", so the id names at most one.
+        # Older releases send a registered provider's server as custom. No
+        # family may begin another or "custom", so the id names at most one.
         for descriptor in registered():
             if instance_id.startswith(f"{descriptor.id}-"):
                 return descriptor.id

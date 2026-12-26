@@ -399,7 +399,6 @@ async def test_import_does_not_reclassify_unrelated_errors(service, monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("instance_id", [
-    "ns0000001.example.test", "vps-000001.vps.example.test",
     "project-1/00000000-0000-4000-8000-000000000001",  # synthetic fixture  leak-guard:allow
 ])
 async def test_unsupported_ovh_targets_do_not_block_deleting_an_unused_key(service, instance_id) -> None:
@@ -418,11 +417,22 @@ async def test_unsupported_ovh_targets_do_not_block_deleting_an_unused_key(servi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("instance_id", ["ns0000001.example.test", "vps-000001.vps.example.test"])
+async def test_a_dotted_server_id_is_checked_before_a_key_is_deleted(service, instance_id) -> None:
+    service._personal_binding = AsyncMock(return_value=(None, "unused"))
+    service.personal_binding = VaultCommandService.personal_binding.__get__(service)
+    servers = [{"id": instance_id, "provider": "ovh", "name": "storage-1"}]
+    usage = await service.ssh_key_usage(vault_id="vault", item_id="key", servers=servers)
+    assert usage["checked"] == 1
+    service._personal_binding.assert_awaited_once_with("ovh", instance_id, fresh=False)
+
+
+@pytest.mark.asyncio
 async def test_real_aws_binding_read_failure_still_blocks_delete_beside_unsupported_ovh_rows(service) -> None:
     service._personal_binding = AsyncMock(side_effect=APIError(code="unavailable", message="opaque", status=503))
     service.personal_binding = VaultCommandService.personal_binding.__get__(service)
     servers = [
-        {"id": "ns0000001.example.test", "provider": "ovh", "name": "storage-1"},
+        {"id": "project-1/vm-1", "provider": "ovh", "name": "storage-1"},
         {"id": "i-0001", "provider": "aws", "name": "web-1"},
     ]
     with pytest.raises(VaultKeyInUse) as caught:
