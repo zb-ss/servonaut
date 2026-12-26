@@ -51,7 +51,7 @@ from servonaut.services.accounts.headless import (
     usable_account,
 )
 from servonaut.services.accounts.fleet import AccountFleet
-from servonaut.services.accounts.registry import UnknownAccountError
+from servonaut.services.accounts.registry import UnknownAccountError, row_provider
 from servonaut.services.ip_ban_service import (
     UNLISTED_SERVER,
     aws_bans_protect,
@@ -280,6 +280,13 @@ def _fetch_status(inventory: Any, account: str) -> Tuple[Any, bool]:
         return inventory.account_fetch_status(account.strip())
     error = getattr(inventory, "last_fetch_error", None)
     return error, getattr(inventory, "last_fetch_partial", False) is True
+
+
+def _has_rows_of(rows: List[Dict], provider: str) -> bool:
+    """Whether *rows* hold a server read from *provider* (a team's don't count)."""
+    return any(
+        not row.get('is_shared') and row_provider(row) == provider for row in rows
+    )
 
 
 def _listed_address(row: Mapping[str, Any]) -> str:
@@ -1329,6 +1336,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             instances = fold_shared_rows(
                 await self._directory.all_instances() + await self._shared_server_rows()
             )
+        listed = instances  # before the filters below hide rows
         if region:
             instances = [i for i in instances if i.get('region') == region]
         if state:
@@ -1354,9 +1362,14 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                     f"{fetch_error}"
                 )
             elif isinstance(fetch_error, str) and fetch_error:
+                saved = (
+                    f"{label} rows come from the last successful fetch."
+                    if _has_rows_of(listed, provider)
+                    else f"nothing is saved to show for {label}."
+                )
                 result += (
                     f"\n\nWarning: the {label} inventory could not be refreshed "
-                    f"({fetch_error}); {label} rows come from the last successful fetch."
+                    f"({fetch_error}); {saved}"
                 )
         self._audit.log('list_instances', args, result, True)
         return MCPDisplayText(result)
