@@ -22,6 +22,7 @@ import pytest
 from servonaut.config.schema import AppConfig, MCPConfig
 from servonaut.mcp.guards import CommandGuard, GuardLevel
 from servonaut.mcp.tools import ServonautTools
+from servonaut.services.ovh_service import OVHFetchError
 
 
 def _run(coro):
@@ -127,7 +128,7 @@ class TestOVHCreateInstance:
     def test_api_error_wrapped(self):
         cloud = MagicMock()
         cloud.create_instance = AsyncMock(
-            side_effect=RuntimeError("ovh 503"),
+            side_effect=OVHFetchError("ovh 503"),
         )
         tools = _make_tools(ovh_cloud_service=cloud)
         out = _run(tools.ovh_create_instance(
@@ -210,7 +211,7 @@ class TestOVHPowerTools:
         svc = MagicMock()
         setattr(
             svc, service_method,
-            AsyncMock(side_effect=RuntimeError("ovh 502")),
+            AsyncMock(side_effect=OVHFetchError("ovh 502")),
         )
         tools = _make_tools(ovh_service=svc)
         out = _run(getattr(tools, tool_name)("i-1", "vps"))

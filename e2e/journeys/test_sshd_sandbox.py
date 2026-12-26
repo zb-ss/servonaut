@@ -175,6 +175,24 @@ def test_a_log_file_in_another_write_root_is_allowed(journey, monkeypatch):
     )
 
 
+def test_a_shared_connection_socket_may_be_in_the_short_temp_directory(journey, monkeypatch):
+    """A long sandbox root leaves no room for the socket inside it."""
+    from e2e.harness import openssh_shim
+
+    root = os.path.realpath(journey.ctx.root)
+    short_tmp = "/tmp/servonaut-qa-abcdefgh"
+    socket = {"controlpath": [f"{short_tmp}/sv-abcdefgh/m"]}
+    monkeypatch.setenv(GUARD.ENV_WRITE_ROOTS, os.pathsep.join([root, short_tmp]))
+
+    assert openssh_shim._file_problem(socket, root) == ""
+    # Only the socket: a key file there is still outside the sandbox.
+    assert "identityfile" in openssh_shim._file_problem(
+        {"identityfile": [f"{short_tmp}/key"]}, root,
+    )
+    monkeypatch.setenv(GUARD.ENV_WRITE_ROOTS, root)
+    assert "controlpath" in openssh_shim._file_problem(socket, root)
+
+
 def test_servonauts_own_hop_passes_with_a_backslash_in_its_key_path():
     """The hop runs as /bin/sh -c '<command>', whose quoting writes a backslash as "\\\\"."""
     from e2e.harness import openssh_shim

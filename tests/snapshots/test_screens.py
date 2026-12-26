@@ -653,7 +653,7 @@ def _mark_local(screen: Any, *names: str) -> None:
     pane = screen._pane("local")
     pane.marked = {e["path"] for e in pane.entries if e["name"] in names}
     pane.post_message(FilePane.Changed(pane))
-    pane.start_listing(pane.path, keep_cursor=True)
+    pane.start_listing(pane.path)
 
 
 def _capture_files(

@@ -121,7 +121,7 @@ def test_arguments_that_fit_pass():
     assert argument_problem("run_command", {"instance_id": "w", "command": "c", "transport": "x"}) \
         == "transport must be one of 'auto', 'ssh', 'ssm'"
     assert argument_problem("remember_server_finding", {"instance_id": "w", "tags": ["a", 1]}) \
-        == "tags[1] must be of type string, not int"
+        == "tags[1] must be of type string, not integer"
 
 
 @pytest.mark.parametrize("args", [

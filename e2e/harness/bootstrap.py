@@ -41,8 +41,10 @@ ENV_OWNER_PID = "SERVONAUT_E2E_OWNER_PID"
 ENV_OWNER_ROOT = "SERVONAUT_E2E_OWNER_ROOT"
 # Published wheels for the upgrade journeys (see e2e/tools/fetch_previous_release.py).
 ENV_RELEASE_CACHE = "SERVONAUT_E2E_RELEASE_CACHE"
-# Internal: lets xdist workers create their roots next to the controller's.
-_ENV_BASE_TMP = "SERVONAUT_E2E_BASE_TMP"
+# Internal: lets xdist workers create their roots next to the controller's,
+# and a test put the roots of a run it starts itself in a folder of its own.
+# Unlike ENV_ROOT_BASE, which a person sets, its length is not checked.
+ENV_BASE_TMP = "SERVONAUT_E2E_BASE_TMP"
 # Internal: where the xdist controller put the wheels it built for the
 # workers (see e2e/harness/installs.py).
 ENV_PREBUILT_WHEELS = "SERVONAUT_E2E_PREBUILT_WHEELS"
@@ -456,7 +458,7 @@ def _apply_environment(ctx: E2EContext, original_env: Mapping[str, str], base: s
         if name in original_env:
             env[name] = original_env[name]
     env[ENV_PLAYWRIGHT_BROWSERS] = _playwright_browsers_path(original_env)
-    env[_ENV_BASE_TMP] = base
+    env[ENV_BASE_TMP] = base
     os.environ.clear()
     os.environ.update(env)
     tempfile.tempdir = None  # re-read TMPDIR
@@ -466,6 +468,27 @@ def _apply_environment(ctx: E2EContext, original_env: Mapping[str, str], base: s
         time.tzset()
     # Bytecode caches would be written next to the sources, outside the root.
     sys.dont_write_bytecode = True
+
+
+# A socket path holds 107 bytes on Linux and 103 on macOS. Children of a
+# journey get <root>/t as their temp directory, and a private SSH agent needs
+# 55 bytes below that; with less it goes to /tmp, which the guard refuses.
+_SOCKET_PATH_MAX = 107 if sys.platform.startswith("linux") else 103
+_BELOW_ROOT = len("/t") + 55
+
+
+def root_length_problem(base: str) -> Optional[str]:
+    """Why test roots made in *base* are too long for sockets, or None."""
+    name = f"{ROOT_PREFIX}gw00-xxxxxxxx"
+    length = len(os.fsencode(os.path.join(os.path.realpath(base), name)))
+    excess = length + _BELOW_ROOT - _SOCKET_PATH_MAX
+    if excess <= 0:
+        return None
+    limit = len(os.fsencode(os.path.realpath(base))) - excess
+    return (
+        f"{ENV_ROOT_BASE}={base} is too long for the Unix sockets of the journeys: "
+        f"use a folder of at most {limit} bytes, or leave the variable unset"
+    )
 
 
 def bootstrap(root: Optional[Path] = None) -> E2EContext:
@@ -487,10 +510,13 @@ def bootstrap(root: Optional[Path] = None) -> E2EContext:
     # Validate the settings before anything is created on disk.
     protected = _real_home_dirs(original_env)
     artifacts_dir = _artifacts_dir(original_env, protected)
+    chosen = original_env.get(ENV_ROOT_BASE)
+    if root is None and chosen and (problem := root_length_problem(chosen)):
+        raise RuntimeError(problem)
     if root is None:
         base = (
             original_env.get(ENV_ROOT_BASE)
-            or original_env.get(_ENV_BASE_TMP)
+            or original_env.get(ENV_BASE_TMP)
             or tempfile.gettempdir()
         )
         Path(base).mkdir(parents=True, exist_ok=True)

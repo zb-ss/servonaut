@@ -495,10 +495,10 @@ class FilePane(Vertical):
         if self.is_loading:
             self._refresh_when_idle = True
             return
-        self.start_listing(self.path, keep_cursor=True)
+        self.start_listing(self.path)
 
-    async def refresh_listing(self, keep_cursor: bool = True) -> None:
-        await self.start_listing(self.path, keep_cursor=keep_cursor).wait()
+    async def refresh_listing(self) -> None:
+        await self.start_listing(self.path).wait()
 
     def set_source(self, source: PaneSource, start_path: str) -> None:
         self.source = source
@@ -515,20 +515,16 @@ class FilePane(Vertical):
 
     # ------------------------------------------------------------------ listing
 
-    def start_listing(self, path: str, *, keep_cursor: bool = False) -> Worker:
+    def start_listing(self, path: str) -> Worker:
         """Begin listing *path*; a newer request supersedes an older one."""
         self._generation += 1
         generation = self._generation
         if self._worker is not None:
             self._worker.cancel()
         self._requested = path
-        remember = None
-        if keep_cursor:
-            current = self.cursor_entry()
-            remember = current["path"] if current else None
         self._set_loading(True)
         async def work() -> None:
-            await self._list(path, generation, remember)
+            await self._list(path, generation)
 
         self._worker = self.run_worker(
             work,
@@ -536,7 +532,7 @@ class FilePane(Vertical):
         )
         return self._worker
 
-    async def _list(self, path: str, generation: int, remember: Optional[str]) -> None:
+    async def _list(self, path: str, generation: int) -> None:
         try:
             entries = await self.source.list(path)
         except asyncio.CancelledError:
@@ -547,9 +543,9 @@ class FilePane(Vertical):
             return
         if generation != self._generation or not self.is_attached:
             return
-        self._apply_listing(path, entries, remember)
+        self._apply_listing(path, entries)
 
-    def _apply_listing(self, path: str, entries: List[dict], remember: Optional[str]) -> None:
+    def _apply_listing(self, path: str, entries: List[dict]) -> None:
         moved = path != self.path
         self.path = path
         self.entries = sort_entries(
@@ -563,11 +559,13 @@ class FilePane(Vertical):
             self.marked &= {e["path"] for e in self.entries}
         self.listing_error = None
         self._set_loading(False)
-        self._render_all(cursor_path=remember)
+        # Returns to the entry under the cursor now, not when the listing began:
+        # a key pressed in between is kept.
+        self._render_all()
         self.post_message(self.Changed(self, moved=moved))
         if self._refresh_when_idle:
             self._refresh_when_idle = False
-            self.start_listing(self.path, keep_cursor=True)
+            self.start_listing(self.path)
 
     def _apply_error(self, message: str) -> None:
         self.listing_error = message

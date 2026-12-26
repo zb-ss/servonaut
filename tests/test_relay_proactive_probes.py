@@ -200,7 +200,7 @@ class TestProbeRouting:
         response = listener._post_result.await_args.args[0]
         assert response.status == "error"
         assert response.error_message.startswith("probe_execution_failed:")
-        assert "kaput" in response.error_message
+        assert "unexpected RuntimeError" in response.error_message
 
     def test_mismatched_user_id_not_answered(self):
         """The existing user_id gate runs before probe routing."""

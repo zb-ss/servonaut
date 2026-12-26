@@ -94,6 +94,21 @@ def test_list_instances_warns_per_account(two_projects):
     assert "Hetzner inventory was only partly refreshed. staging: token refused" in out
 
 
+@pytest.mark.parametrize(("account", "warned"), [("staging", True), ("hetzner", False)])
+def test_list_instances_of_one_account_warns_about_that_account_only(
+    two_projects, account, warned,
+):
+    tools, services = two_projects
+    services[("hetzner", "staging")].last_fetch_error = "token refused"
+
+    out = _run(tools.list_instances(account=account))
+
+    assert ("staging: token refused" in out) is warned
+    assert ("Warning:" in out) is warned
+    # The account that answered is not called partly refreshed.
+    assert "partly" not in out
+
+
 # ---------------------------------------------------------------------------
 # Instance references in instance-level tools
 # ---------------------------------------------------------------------------
