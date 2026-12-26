@@ -302,6 +302,8 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "fleet_db_workspace",
         # db_vault.tcss: DbFleetScanScreen .db-review-tools
         "fleet_db_review",
+        # db_fleet_scan.py: one plain line below the table, Static's own look
+        "fleet_db_reason",
         # provider_account_resources.tcss: .provider-account-workspace .provider-account-selection
         "ip_selected_context",
         # memory_key_change.tcss: MemberKeyChangeScreen #keychange-btn-row Button

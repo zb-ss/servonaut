@@ -27,6 +27,7 @@ NONCE_BYTES = 24
 FINGERPRINT_BYTES = 32
 ZERO_HASH = b"\0" * FINGERPRINT_BYTES
 MAX_ITEM_PLAINTEXT = 65_536
+MAX_RECOVERY_KEY_CHARACTERS = 200
 CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _CROCKFORD_DECODE = {char: index for index, char in enumerate(CROCKFORD_ALPHABET)}
 _CROCKFORD_DECODE.update({"O": 0, "I": 1, "L": 1})
@@ -238,6 +239,9 @@ def parse_recovery_key(value: str, prefix: str = "SVRK1") -> bytes:
     """Parse and checksum a recovery key before any KDF work occurs."""
     normalized = value.strip().upper()
     expected_prefix = prefix.upper() + "-"
+    # Decoding takes quadratic time; a real key, with blanks and hyphens, is far shorter.
+    if len(normalized) > MAX_RECOVERY_KEY_CHARACTERS:
+        raise VaultCryptoError("recovery key has an invalid length")
     if not normalized.startswith(expected_prefix):
         raise VaultCryptoError(f"recovery key must start with {prefix}-")
     raw = crockford_decode(normalized[len(expected_prefix) :], expected_bytes=34)

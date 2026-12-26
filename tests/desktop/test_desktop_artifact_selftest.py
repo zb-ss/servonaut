@@ -793,3 +793,13 @@ def test_stdout_never_carries_the_request_token(
     assert code == (1 if fail else 0)
     assert token not in output.getvalue()
     assert json.loads(output.getvalue())["ok"] is not fail
+
+
+def test_a_broken_vault_primitive_fails_the_desktop_check_with_its_own_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_steps(monkeypatch, tmp_path, [], fail=False)
+    monkeypatch.setattr("servonaut.services.vault.hybrid_kem.is_usable", lambda: False)
+
+    with pytest.raises(cli_selftest._SelftestFailure, match="^diagnostic-crypto-vault$"):
+        selftest._run_isolated_check(SimpleNamespace(), "desktop")

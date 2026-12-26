@@ -31,7 +31,7 @@ def test_every_coverage_status_has_words(has_profile: bool, secret_present: bool
 
 @pytest.mark.parametrize(("row", "words"), [
     (FleetDbScanRow("i-1", "web-1", True), "vaulted"),
-    (FleetDbScanRow("i-1", "web-1", False, error="refused"), "error"),
+    (FleetDbScanRow("i-1", "web-1", False, error="refused"), "not scanned"),
     (FleetDbScanRow("i-1", "web-1", False), "none found"),
     (FleetDbScanRow("i-1", "web-1", False, [FOUND]), "1 found"),
     (FleetDbScanRow("i-1", "web-1", False, [FOUND, FOUND]), "2 found"),
