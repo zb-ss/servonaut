@@ -281,32 +281,55 @@ def _offers(
         record = _installed(family)
         if record is None or record.origin != ORIGIN_INDEX:
             raise MarketError("not_installed", args.connector)
-        return [market.offer(record.id)]
+        records = [record]
+    else:
+        records = _from_list()
     found = []
-    for record in _from_list():
+    for record in records:
         try:
             found.append(market.offer(record.id))
         except MarketError as exc:
-            if exc.code != "no_newer_version":
-                failed.append(record.id)
-                print(_problem(exc, record.id), file=sys.stderr)
+            if _nothing_newer(exc, record):
+                continue
+            if args.connector:
+                raise
+            failed.append(record.id)
+            print(_problem(exc, record.id), file=sys.stderr)
     return found
 
 
-def _say_blocked(args: argparse.Namespace, offers: List[Offer]) -> bool:
-    """Name each blocked connector that no offer replaces; True when there was one."""
+def _verdict(record: Record) -> gate.Verdict:
+    return gate.verdict_of(default_root(), record, int(time.time()))
+
+
+def _nothing_newer(exc: MarketError, record: Record) -> bool:
+    """Whether the list just has nothing for *record*: no newer version, or it left."""
+    return exc.code == "no_newer_version" or (
+        exc.code == "not_found" and _verdict(record).code == gate.NOT_LISTED
+    )
+
+
+_STOPPED = {
+    gate.BLOCKED: text.BLOCKED_NO_UPDATE, gate.NOT_LISTED: text.LEFT_THE_LIST,
+}
+
+
+def _say_stopped(args: argparse.Namespace, offers: List[Offer]) -> bool:
+    """Name each stopped connector that no offer replaces; True when there was one."""
     offered = {offer.plan.connector.family for offer in offers}
     wanted = args.connector.rsplit("/", 1)[-1] if args.connector else ""
-    stopped = [
-        record for record in _from_list()
-        if record.family not in offered and wanted in ("", record.family)
-        and gate.verdict_of(default_root(), record, int(time.time())).code == gate.BLOCKED
-    ]
-    for record in stopped:
-        print(text.BLOCKED_NO_UPDATE.format(
+    said = False
+    for record in _from_list():
+        if record.family in offered or wanted not in ("", record.family):
+            continue
+        sentence = _STOPPED.get(_verdict(record).code)
+        if sentence is None:
+            continue
+        said = True
+        print(sentence.format(
             name=text.clean(record.title), version=text.clean(record.version),
         ))
-    return bool(stopped)
+    return said
 
 
 def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
@@ -314,17 +337,12 @@ def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
         print(text.NO_INSTALLS)
         return _OK
     failed: List[str] = []
-    try:
-        offers = _offers(args, market, failed)
-    except MarketError as exc:
-        if exc.code != "no_newer_version":
-            raise
-        offers = []
-    blocked = _say_blocked(args, offers)
+    offers = _offers(args, market, failed)
+    stopped = _say_stopped(args, offers)
     if not offers:
         if failed:
             return _FAILED
-        if not blocked:
+        if not stopped:
             print(text.NO_UPDATES)
         return _OK
     if args.check:

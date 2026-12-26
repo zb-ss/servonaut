@@ -24,8 +24,8 @@ SWITCHED_OFF = (
     "settings). Installed connectors keep working."
 )
 NO_TERMINAL = (
-    "Installing a connector needs a person to read and confirm it. Run this command "
-    "in a terminal."
+    "Installing or updating a connector needs a person to read and confirm it. Run "
+    "this command in a terminal."
 )
 NOTHING_CHANGED = "Nothing was changed."
 STOPPED = "Stopped. Nothing was changed."
@@ -35,6 +35,10 @@ NO_UPDATES = "Every connector from the list is up to date."
 BLOCKED_NO_UPDATE = (
     "{name} {version} is blocked and has been stopped, and the list offers no version to "
     "replace it. What to do: servonaut connector list"
+)
+LEFT_THE_LIST = (
+    "{name} {version} is not in Servonaut's list of reviewed connectors any more and has "
+    "been stopped. What to do: servonaut connector list"
 )
 NO_INSTALLS = "No connector from the list is installed."
 SAME_PERMISSIONS = "This version may do exactly what the one you have may do."
@@ -363,8 +367,8 @@ _FAILED = "{name} could not be installed: "
 #: One per :data:`~servonaut.connectors.market.service.CODES`.
 ERRORS = {
     "list_unusable": (
-        "There is no current list of connectors on this computer ({detail}), so nothing "
-        "can be installed or updated. Connect to the internet and run the command again."
+        "Nothing can be installed or updated without a current list of connectors. Run the "
+        "command again when the list can be fetched."
     ),
     "not_found": (
         'The list has no connector named "{wanted}". Look for it with: '
@@ -665,7 +669,7 @@ def what_stays(accepted: str, expires: str, on_computer: bool) -> str:
             "Installing and updating are off until a current list arrives. Installed "
             "connectors keep working, and connectors that were blocked stay blocked."
         )
-    return "No list of connectors is on this computer yet. Try again when you are online."
+    return "This computer has no list of connectors that Servonaut can use."
 
 
 def notes(value: str) -> List[str]:

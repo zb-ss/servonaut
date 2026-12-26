@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from typing import FrozenSet, Iterable, Sequence, Tuple
+from urllib.parse import urlsplit
 
 # Code points no text may hold: controls, direction marks, invisible
 # characters, every space but U+0020, surrogates, private use and
@@ -179,6 +180,22 @@ def is_link(value: object) -> bool:
     if found is None or not is_host(found["host"]):
         return False
     return not {".", ".."} & set(found["path"].split("/"))
+
+
+def is_url(value: object) -> bool:
+    """Whether *value* is an ``https`` or ``http`` address with a host.
+
+    What a person enters for a ``url`` setting. Plain ``http`` is let through:
+    a provider's API may run in the user's own network.
+    """
+    if not isinstance(value, str) or not value.isprintable() or " " in value:
+        return False
+    try:
+        parts = urlsplit(value)
+        parts.port  # raises for one that is no number
+    except ValueError:
+        return False
+    return parts.scheme in ("https", "http") and bool(parts.hostname)
 
 
 def is_setting_key(value: object) -> bool:

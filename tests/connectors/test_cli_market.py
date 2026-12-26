@@ -205,6 +205,23 @@ def test_a_blocked_connector_is_not_called_up_to_date(cli, argv):
     assert text.NO_UPDATES not in out
 
 
+@pytest.mark.parametrize("listed", ["another version", "another connector"])
+@pytest.mark.parametrize("argv", [("update", "--check"), ("update", _FAMILY), ("update",)])
+def test_a_connector_that_left_the_list_is_not_called_up_to_date(cli, argv, listed):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    if listed == "another version":
+        _publish("0.9.0")
+    else:
+        _publish(other=("1.0.0",))
+
+    code, out, err = cli(*argv)
+
+    assert (code, err) == (0, ""), err
+    assert "Made Cloud 1.0.0 is not in Servonaut's list of reviewed connectors any more" in out
+    assert "servonaut connector list" in out and text.NO_UPDATES not in out
+
+
 def test_a_new_version_that_does_not_start(cli):
     _publish("1.0.0")
     cli("install", _ID, answers=["y"])
@@ -399,6 +416,13 @@ def test_every_code_has_a_sentence():
         assert sentence.strip() and "{" not in sentence
 
 
+@pytest.mark.parametrize("detail", ["", "no_list", "expired"])
+def test_a_list_that_can_not_be_used_is_said_without_a_code(detail):
+    sentence = text.error("list_unusable", name="", wanted="", detail=detail)
+
+    assert "no reason given" not in sentence and "(" not in sentence
+
+
 def test_every_way_a_refresh_fails_has_a_sentence():
     codes = _literals(r'Refused\("([a-z_]+)"', "market/reader.py")
     codes |= {
@@ -420,7 +444,7 @@ def test_every_way_a_refresh_fails_has_a_sentence():
 @pytest.mark.parametrize("accepted, expires, there, said", [
     ("2027-01-20T09:00:00Z", "2027-02-03T09:00:00Z", True, "valid until 3 Feb 2027"),
     ("", "", True, "blocked stay blocked"),
-    ("", "", False, "No list of connectors is on this computer yet"),
+    ("", "", False, "no list of connectors that Servonaut can use"),
 ])
 def test_what_a_failed_refresh_means_here(accepted, expires, there, said):
     assert said in text.what_stays(accepted, expires, there)
@@ -560,6 +584,17 @@ def test_an_account_that_does_not_work_is_not_saved(cli, monkeypatch):
     assert code == 1 and "did not work, so it was not saved" in err
     assert _uids() == []
     assert not list((default_root() / "homes" / _FAMILY).glob("*"))
+
+
+def test_a_wrong_address_is_refused_before_the_secret_is_asked_for(cli, monkeypatch):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt: pytest.fail("asked for the secret"))
+
+    code, _, err = cli("account", "add", _FAMILY, answers=["panel.example.test"])
+
+    assert code == 1 and _uids() == []
+    assert "Address: enter an address that starts with https:// or http://" in err
 
 
 def test_a_required_setting_and_a_terminal(cli, monkeypatch):

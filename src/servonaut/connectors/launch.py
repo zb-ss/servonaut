@@ -21,6 +21,7 @@ from urllib.parse import unquote, urlsplit
 
 from servonaut.config.schema import ConnectorAccount
 from servonaut.config.secrets import resolve_secret
+from servonaut.connectors import rules
 from servonaut.connectors.interpreter import is_own_interpreter
 from servonaut.connectors.limits import HostLimits
 from servonaut.connectors.manifest import Manifest, Setting
@@ -176,6 +177,8 @@ def _text_value(
         raise _invalid(account, setting, "is too long")
     if setting.kind == "choice" and value not in setting.choices:
         raise _invalid(account, setting, "is not one of the choices")
+    if setting.kind == "url" and not rules.is_url(value):
+        raise _invalid(account, setting, "is not an address starting with https:// or http://")
     if setting.kind == "file":
         value = os.path.expanduser(value)
         if not os.path.isabs(value):
@@ -287,13 +290,9 @@ def _hosts(manifest: Manifest, account: ConnectorAccount) -> Tuple[str, ...]:
         if not host.startswith("{"):
             found.append(host)
             continue
-        value = account.settings.get(host[1:-1])
-        try:
-            name = urlsplit(value).hostname if isinstance(value, str) else None
-        except ValueError:
-            name = None
-        if name:
-            found.append(name)
+        value = account.settings.get(host[1:-1])  # none for an optional one left out
+        if value:
+            found.append(urlsplit(value).hostname)
     return tuple(dict.fromkeys(found))
 
 

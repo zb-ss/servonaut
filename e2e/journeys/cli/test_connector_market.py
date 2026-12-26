@@ -233,8 +233,8 @@ def test_without_any_list_nothing_is_installed(world, fault, says):
     world.market.registry.switch(fault)
     with world.talk("install", FAMILY) as app:
         assert app.finish() == 1
-    assert says in app.text and "No list of connectors is on this computer yet" in app.text
-    assert "There is no current list of connectors" in app.text
+    assert says in app.text and "no list of connectors that Servonaut can use" in app.text
+    assert "Nothing can be installed or updated without a current list" in app.text
     assert world.installed_record() is None
 
 
