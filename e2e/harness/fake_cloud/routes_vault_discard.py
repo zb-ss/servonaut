@@ -171,6 +171,8 @@ class VaultRecovery:
     def request_reset(self, user_id: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """``POST …/vault/identity/reset``: nothing changes until the e-mailed link is opened."""
         with self._lock:
+            if self._refuses_identity_reset:
+                return _refusal(429, "rate_limited", "Refused by a test control.")
             if self._identity(user_id) is None:
                 return _refusal(409, "no_identity", "Enrol an identity first")
             reason = body.get("reason")

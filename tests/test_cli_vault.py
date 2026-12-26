@@ -1,6 +1,7 @@
 """Focused parser and command-boundary tests for ``servonaut vault``."""
 from __future__ import annotations
 
+import io
 import argparse
 import base64
 import json
@@ -9,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake
 from servonaut.cli import vault
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.command_service import VaultCommandService
@@ -355,6 +357,7 @@ def test_personal_binding_requires_explicit_host_pins_and_dispatches(capsys) -> 
 def test_identity_reset_polls_until_confirmed_before_runtime_closes(monkeypatch, capsys) -> None:
     class Service:
         close = MagicMock()
+        reset_impact = AsyncMock(return_value=ResetImpact(has_personal_vault=False))
 
         def __init__(self) -> None:
             self.polls = 0
@@ -392,6 +395,7 @@ def test_identity_reset_polls_until_confirmed_before_runtime_closes(monkeypatch,
 def test_identity_reset_json_emits_only_confirmed_result(monkeypatch, capsys) -> None:
     class Service:
         close = MagicMock()
+        reset_impact = AsyncMock(return_value=ResetImpact(has_personal_vault=False))
 
         def __init__(self) -> None:
             self.polls = 0
@@ -487,6 +491,7 @@ def test_recovery_proof_requires_two_secret_groups(monkeypatch) -> None:
 def test_identity_reset_cancel_does_not_start_a_reset(monkeypatch) -> None:
     class Service:
         close = MagicMock()
+        reset_impact = AsyncMock(return_value=ResetImpact(has_personal_vault=False))
         reset_identity = AsyncMock()
 
     monkeypatch.setattr(vault, "_confirm", lambda *_args: False)
@@ -2585,3 +2590,83 @@ def test_items_of_a_closed_vault_prints_the_sentence_alone(capsys) -> None:
         vault.set_vault_service_factory(None)
 
     assert capsys.readouterr().err == "This vault cannot be opened.\n"
+
+
+_AT_STAKE = ResetImpact((
+    VaultAtStake("vault-1", "Ops", "Ops", "web", ("Sam",), True, ("Kim",)),
+    VaultAtStake("vault-2", "Store", "Store", "web", (), False),
+))
+
+
+def _run_reset(monkeypatch, impact, *argv, typed="", terminal=True, refuses=None):
+    class Service:
+        close = MagicMock()
+        reset_impact = AsyncMock(return_value=impact)
+        asked = []
+
+        async def reset_identity(self, *, recovery_confirmation, **_kwargs):
+            recovery_confirmation("SVRK1-ABCDE-FGHIJ")
+            self.asked.append(True)
+            if refuses is not None:
+                raise refuses
+            return {"state": "pending_reset"}
+
+        async def poll_reset_identity(self):
+            return {"state": "confirmed"}
+
+    stream = io.StringIO(typed)
+    stream.isatty = lambda: terminal
+    monkeypatch.setattr(vault.sys, "stdin", stream)
+    monkeypatch.setattr(vault, "_confirm_recovery_key", lambda _key: True)
+    service = Service()
+    vault.set_vault_service_factory(lambda: service)
+    try:
+        args = _parser().parse_args(["vault", "reset-identity", "--reason", "rotate", *argv])
+        return vault.handle_vault_command(args), service
+    finally:
+        vault.set_vault_service_factory(None)
+
+
+@pytest.mark.parametrize("typed, status", [("Ops\nStore\n", 0), ("Ops\n\n", 5), ("y\n", 5), ("", 5)])
+def test_each_team_vault_at_stake_is_typed_out_whatever_yes_says(monkeypatch, capsys, typed, status):
+    got, service = _run_reset(monkeypatch, _AT_STAKE, "--yes", typed=typed)
+    err = capsys.readouterr().err
+    assert got == status and bool(service.asked) is (status == 0)
+    for said in ('"Ops" (team web)', "Waiting for access: Sam", "only Kim could still open it",
+                 '"Store"', "vault start-over", "lost for the whole team"):
+        assert said in err
+    # Only the vault nobody else holds is called lost.
+    lost = err.split("lost for the whole team")[1].split("last safe way")[0]
+    assert '"Store"' in lost and '"Ops"' not in lost
+
+
+@pytest.mark.parametrize("vault_at_stake", [
+    VaultAtStake("vault-1", "Ops", "Ops", "web", (), True),
+    VaultAtStake("vault-1", "Ops", "Ops", "web", (), False, (), True),
+])
+def test_a_vault_that_may_survive_is_not_called_lost_but_still_typed(monkeypatch, capsys, vault_at_stake):
+    got, service = _run_reset(monkeypatch, ResetImpact((vault_at_stake,)), "--yes", typed="\n")
+    err = capsys.readouterr().err
+    assert got == 5 and not service.asked and "lost for the whole team" not in err
+    assert ("may not open it" in err) is vault_at_stake.recovery_key_unsure
+
+
+def test_without_a_terminal_a_team_loss_refuses(monkeypatch, capsys):
+    got, service = _run_reset(monkeypatch, _AT_STAKE, "--yes", terminal=False, typed="Ops\nStore\n")
+    assert got == 5 and not service.asked and "--yes does not skip that" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("impact, says", [
+    (ResetImpact(unchecked=("Ops",)), 'Could not check who else can open: "Ops"'),
+    (ResetImpact(complete=False), "Could not check all your team vaults"),
+])
+def test_what_could_not_be_checked_is_said_before_the_usual_question(monkeypatch, capsys, impact, says):
+    got, service = _run_reset(monkeypatch, impact, typed="n\n")
+    err = capsys.readouterr().err
+    assert got == 5 and not service.asked and says in err and "[y/N]" in err
+
+
+def test_a_refused_reset_says_the_shown_key_is_worthless(monkeypatch, capsys):
+    refused = APIError(code="rate_limited", message="", status=429)
+    got, _service = _run_reset(monkeypatch, ResetImpact(), "--yes", refuses=refused)
+    assert got == 1 and "belongs to nothing" in capsys.readouterr().err

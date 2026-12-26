@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
 from .display import terminal_safe
+from .reset_impact import ResetImpact, VaultAtStake
 from .start_over import (
     ESCROW,
     HELD_BY_MEMBER,
@@ -157,6 +158,39 @@ def identity_step(status: Mapping[str, Any]) -> Optional[NextStep]:
     if trust == "pending_confirmation":
         return CONFIRM_IDENTITY
     return None
+
+
+_LET_IN_COMMAND = "servonaut vault grants process"
+_REPORTED = "Your vault identity was reported compromised."
+
+
+def _at_stake_clause(vault: VaultAtStake) -> str:
+    waiting = ", ".join(vault.waiting) or "nobody yet"
+    if vault.others_reported:
+        who = ", ".join(vault.reported_holders) or "one other member"
+        what = f'besides you only {who} can open "{vault.name}", whose vault identity was reported as well'
+    else:
+        what = f'you are the only member who can open "{vault.name}"'
+    return f"{what} (waiting for access: {waiting})"
+
+
+def before_reset(step: NextStep, impact: ResetImpact) -> NextStep:
+    """The reset step, saying first what to secure while a team depends on this identity."""
+    if impact.team_vaults:
+        vaults = "; ".join(_at_stake_clause(vault) for vault in impact.team_vaults)
+        message = (
+            f"{_REPORTED} Do not reset it yet: {vaults}. "
+            "Let someone else into each of these first, then reset it."
+        )
+    elif not impact.fully_known:
+        names = "".join(f' "{name}"' for name in impact.unchecked)
+        message = (
+            f"{_REPORTED} Before you reset it, make sure someone else can open your team vaults{names}: "
+            "this could not be checked."
+        )
+    else:
+        return step
+    return replace(step, message=message, command=_LET_IN_COMMAND, action="vault_grants")
 
 
 def vault_step(

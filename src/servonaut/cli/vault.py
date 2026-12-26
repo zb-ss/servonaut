@@ -39,6 +39,7 @@ from servonaut.services.vault.display import (
 from servonaut.services.vault.errors import (
     UNBIND_NOT_AVAILABLE, HostKeysNeeded, VaultDuplicateKey, VaultKeyInUse, VaultUserError, vault_failure_reason,
 )
+from servonaut.services.vault.reset_impact import spent_recovery_key_note
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
 
 _EXIT_OK = 0
@@ -146,7 +147,10 @@ def add_vault_parser(subparsers: Any) -> None:
 
     reset = commands.add_parser("reset-identity", help="Start an identity reset.")
     reset.add_argument("--reason", required=True, choices=("lost_all_devices", "compromised", "rotate"))
-    reset.add_argument("--yes", action="store_true", help="Confirm the recovery consequences.")
+    reset.add_argument(
+        "--yes", action="store_true",
+        help="Confirm the recovery consequences. A team vault only you can open is still typed out by name.",
+    )
     recovery_key = commands.add_parser("recovery-key", help="Manage the recovery key.")
     recovery_sub = recovery_key.add_subparsers(dest="vault_recovery_command", required=True)
     recovery_sub.add_parser("rotate", help="Replace the recovery key.")
@@ -518,6 +522,85 @@ def _confirm(args: argparse.Namespace, prompt: str) -> bool:
         return False
     print(f"{prompt} [y/N] ", end="", file=sys.stderr, flush=True)
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
+
+
+def _vault_lines(vault: Any) -> list[str]:
+    team = f" (team {vault.team})" if vault.team else ""
+    lines = [f'  "{vault.name}"{team}']
+    if vault.others_reported:
+        who = ", ".join(vault.reported_holders) or "one other member"
+        lines.append(f"    After the reset only {who} could still open it, and that vault identity was "
+                     "reported compromised.")
+    if vault.recovery_key_unsure:
+        lines.append("    Its recovery key may not open it: it gets the vault's key only when that key is "
+                     "next changed.")
+    lines.append(f"    Waiting for access: {', '.join(vault.waiting) or 'nobody'}")
+    return lines
+
+
+def _reset_warning(impact: Any) -> list[str]:
+    """What the person loses with this reset, one line each; names are escaped already."""
+    lines: list[str] = []
+    lost = [vault for vault in impact.team_vaults
+            if not (vault.others_reported or vault.recovery_key_unsure)]
+    if lost:
+        lines.append("You are the only one who can open these team vaults. After the reset their items are "
+                     "lost for the whole team:")
+        for vault in lost:
+            lines.extend(_vault_lines(vault))
+    doubtful = [vault for vault in impact.team_vaults if vault not in lost]
+    if doubtful:
+        lines.append("You may be taking the last safe way into these team vaults with this reset:")
+        for vault in doubtful:
+            lines.extend(_vault_lines(vault))
+    if impact.team_vaults:
+        lines.append("To keep them, let somebody else in first: servonaut vault grants process")
+    if impact.unchecked:
+        names = ", ".join(f'"{name}"' for name in impact.unchecked)
+        lines.append(f"Could not check who else can open: {names}. Do not rely on anyone else having the key.")
+    if not impact.complete:
+        lines.append("Could not check all your team vaults. Where you are the only one who can open one, its "
+                     "items are lost for the whole team.")
+    if impact.has_personal_vault is not False:
+        lines.append("Your personal vault: its items cannot be opened after the reset. "
+                     "`servonaut vault start-over` then makes a new, empty one.")
+    return lines
+
+
+def _confirm_reset(args: argparse.Namespace, impact: Any) -> bool:
+    """A loss for a whole team is typed out, vault by vault; ``--yes`` never skips that."""
+    for line in _reset_warning(impact):
+        print(line, file=sys.stderr)
+    if not impact.team_vaults:
+        return _confirm(args, "Resetting an identity can remove vault access")
+    if not sys.stdin.isatty():
+        print("Nothing was reset: losing a team vault has to be confirmed by typing its name in a terminal, "
+              "and --yes does not skip that.", file=sys.stderr)
+        return False
+    for vault in impact.team_vaults:
+        print(f"Type {vault.confirm_word} to give up this vault, or press Enter to stop: ",
+              end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().rstrip("\r\n") != vault.confirm_word:
+            print("Stopped. Nothing was reset.", file=sys.stderr)
+            return False
+    return True
+
+
+async def _request_reset(services: Any, reason: str) -> Any:
+    """Ask for the reset. A recovery key shown for a request that failed belongs to nothing."""
+    shown: list[bool] = []
+
+    def confirm(recovery_key: str) -> bool:
+        accepted = _confirm_recovery_key(recovery_key)
+        shown.append(accepted)
+        return accepted
+
+    try:
+        return await _invoke(services, "reset_identity", reason=reason, recovery_confirmation=confirm)
+    except Exception as exc:
+        if any(shown):
+            print(spent_recovery_key_note(exc), file=sys.stderr)
+        raise
 
 
 async def _accepts_recovery_key_limit(services: Any, vault_id: str) -> bool:
@@ -1250,14 +1333,9 @@ async def _handle(args: argparse.Namespace) -> int:
             if not output:
                 _print_confirmation(result, after_setup=False)
         elif command == "reset-identity":
-            if not _confirm(args, "Resetting an identity can remove vault access"):
+            if not _confirm_reset(args, await _invoke(services, "reset_impact")):
                 return _EXIT_ABORTED
-            reset = await _invoke(
-                services,
-                "reset_identity",
-                reason=args.reason,
-                recovery_confirmation=_confirm_recovery_key,
-            )
+            reset = await _request_reset(services, args.reason)
             if not output:
                 _print(reset, json_output=False)
             attempt = 0

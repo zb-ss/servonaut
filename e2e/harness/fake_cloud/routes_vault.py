@@ -194,6 +194,8 @@ class VaultCloud(VaultRecovery):
 
     def reset(self) -> None:
         with self._lock:
+            self._names_last_holders = True
+            self._refuses_identity_reset = False
             self._identities: dict[int, dict[str, Any]] = {}
             # Identities a user left behind with an identity reset (see ``retire_identity``).
             self._retired_identities: list[dict[str, Any]] = []
@@ -695,7 +697,26 @@ class VaultCloud(VaultRecovery):
                 "settings": {"request_signature_skew_seconds": MAX_SKEW_SECONDS,
                              "device_approval_ttl_seconds": 900, "poll_after_seconds": 300},
                 "mfa": None,
+                **({"last_holder_vaults": self._last_holder_vaults(user_id)} if self._names_last_holders else {}),
             }
+
+    def name_last_holders(self, named: bool) -> None:
+        """Control: whether the identity status names the team vaults only this person can open."""
+        with self._lock:
+            self._names_last_holders = named
+
+    def refuse_identity_reset(self, refuse: bool) -> None:
+        """Control: refuse reset requests as rate limited."""
+        with self._lock:
+            self._refuses_identity_reset = refuse
+
+    def _last_holder_vaults(self, user_id: int) -> list[dict[str, Any]]:
+        return [
+            {"vault_id": vault_id, "name": vault["name"], "team_slug": vault["team"]["slug"],
+             "others_reported": False}
+            for vault_id, vault in self._vaults.items()
+            if vault["kind"] == "team" and set(vault["grants"]) == {user_id} and not self._escrows.get(vault_id)
+        ]
 
     def _parsed_enrollment(
         self, user_id: int, body: dict[str, Any],
@@ -922,7 +943,10 @@ class VaultCloud(VaultRecovery):
         if self._capabilities is not None:
             answer["capabilities"] = list(self._capabilities)
         if vault["kind"] == "team":
-            answer["roster"] = copy.deepcopy(roster)
+            answer["roster"] = [
+                {**copy.deepcopy(entry), "grant": copy.deepcopy(vault["grants"].get(entry["user_id"]))}
+                for entry in roster
+            ]
             answer["identities"] = self._referenced_identities(vault, roster)
         return answer
 

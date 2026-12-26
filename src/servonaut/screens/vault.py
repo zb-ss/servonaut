@@ -35,6 +35,7 @@ from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, literal
 from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._vault_reset import confirm_reset, let_in_message, spent_recovery_key_message
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
 from servonaut.screens._batch_status import failure_details
@@ -44,6 +45,7 @@ from servonaut.screens.vault_rename_key_modal import VaultRenameKeyModal
 from servonaut.services.api_client import ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 from servonaut.screens._vault_blocked import blocked_sentence, state_word
+from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
@@ -2341,7 +2343,14 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             step = onboarding.next_step(
                 status, self._vaults, can_create_personal=await self._can_create_personal(service)
             )
-            if step.code != "ready":
+            if step is onboarding.RESET_IDENTITY:
+                loss = await self._reset_impact(service)
+                step = onboarding.before_reset(step, loss)
+                if step is not onboarding.RESET_IDENTITY:
+                    line += f" · {let_in_message(loss, self.scrub_text)}"
+                else:
+                    line += f" · {self._step_message(step, status)}"
+            elif step.code != "ready":
                 line += f" · {self._step_message(step, status)}"
             label = {"reset_identity": tr("Recovery needed")}.get(step.code, tr("Identity available"))
             self._identity_summary(label, step.action)
@@ -3667,21 +3676,43 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return bool(await self.app.push_screen_wait(
                 VaultRecoveryConfirmModal(recovery_key, cancel_hint=RECOVERY_CANCEL_HINT_RESET)
             ))
-        def confirmed(accepted: bool) -> None:
-            if accepted:
-                self.run_worker(self._reset_identity(confirm_recovery), group="vault", exclusive=True)
-        self.app.push_screen(ConfirmActionScreen(tr("Reset vault identity"), tr("This starts a replacement identity request."), [tr("Existing team grants require approval again."), tr("Personal items may be unreadable without the prior recovery key.")], "RESET", tr("Reset"), severity="danger"), confirmed)
+        self.run_worker(self._ask_reset(confirm_recovery), group="vault", exclusive=True)
+
+    async def _ask_reset(self, confirm_recovery: Any) -> None:
+        """Say what a reset would lose, ask, and only then request it."""
+        service = self._service()
+        if service is None:
+            return
+        async with self._busy(tr("Checking what a reset would lose…")):
+            impact = await self._reset_impact(service)
+        if await confirm_reset(self.app, impact, self.scrub_text):
+            await self._reset_identity(confirm_recovery)
+
+    @staticmethod
+    async def _reset_impact(service: Any) -> ResetImpact:
+        try:
+            return await _invoke(service, "reset_impact")
+        except Exception as exc:  # noqa: BLE001 - not knowing is said, not hidden
+            _log_identity_failure("reset check", exc)  # not-ui: log field
+            return ResetImpact(complete=False)
 
     async def _reset_identity(self, confirmation: Any) -> None:
         service = self._service()
         if service is None:
             return
+        shown: list[bool] = []
+
+        async def recorded(recovery_key: str) -> bool:
+            shown.append(await confirmation(recovery_key))
+            return shown[-1]
         try:
             async with self._busy(tr('Requesting a new vault identity…'), holds_screen=True):
-                result = await _invoke(service, "reset_identity", reason="rotate", recovery_confirmation=confirmation)
+                result = await _invoke(service, "reset_identity", reason="rotate", recovery_confirmation=recorded)
         except Exception as exc:
             _log_identity_failure("identity reset", exc)  # not-ui: log field
             self.app.notify(tr("Identity reset failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            if any(shown):
+                self._status(spent_recovery_key_message(exc))
             return
         self._status(tr("Identity reset requested. Confirm it through the e-mail, then this screen will verify and save the replacement identity."))
         attempt = 0

@@ -91,6 +91,8 @@ from .personal_targets import CUSTOM_PROVIDER, instance_target, personal_target
 from .known_hosts import TeamKnownHosts
 from servonaut.services.shared_servers import own_twin, team_id_text
 from servonaut.services.ssh_host_keys import trusted_host_keys
+from . import reset_impact
+from .reset_impact import ResetImpact
 from .roster_pins import RosterPins
 from .rotation import RotationService, listed_member_name, signer_advice
 from .provider import ServonautVaultProvider
@@ -1337,11 +1339,17 @@ class VaultCommandService:
         has_feature = getattr(self.auth, "has_feature", None)
         return bool(callable(has_feature) and has_feature("personal_vault"))
 
+    async def reset_impact(self) -> ResetImpact:
+        """What an identity reset would lose; never raises."""
+        return await reset_impact.assess(self)
+
     async def next_step(self, status: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """What this user should do next with their vault (fixed text, safe to show)."""
         if status is None:
             status = await self.status()
         step = onboarding.identity_step(status)
+        if step is onboarding.RESET_IDENTITY:
+            step = onboarding.before_reset(step, await self.reset_impact())
         if step is None:
             step = onboarding.vault_step(
                 await self.add_holder_names(await self.list_vaults()), status=status,

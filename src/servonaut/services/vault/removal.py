@@ -140,11 +140,11 @@ def recovery_key_labels(vault: Mapping[str, Any]) -> tuple[str, ...]:
         raise StartOverRefused("unreadable_answer")
     readable = [entry if isinstance(entry, Mapping) else {} for entry in entries]
     return tuple(
-        terminal_safe(entry.get("label") or "") for entry in readable if not _is_revoked(entry)
+        terminal_safe(entry.get("label") or "") for entry in readable if not is_revoked(entry)
     )
 
 
-def _is_revoked(entry: Mapping[str, Any]) -> bool:
+def is_revoked(entry: Mapping[str, Any]) -> bool:
     revoked_at = entry.get("revoked_at")
     return isinstance(revoked_at, str) and bool(revoked_at)
 

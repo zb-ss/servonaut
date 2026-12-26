@@ -262,7 +262,9 @@ _ACTIONABLE_CODES = {
         "your vault identity is not confirmed yet; open the confirmation e-mail, "
         "or sign in with MFA (`servonaut login --force`) and run `servonaut vault identity confirm`"
     ),
-    "identity_compromised": "this vault identity is marked compromised; reset it with `servonaut vault reset-identity`",
+    "identity_compromised": (
+        "this vault identity is marked compromised; `servonaut vault status` says what to do before you reset it"
+    ),
     "mfa_required": "this needs a recent MFA sign-in; run `servonaut login --force` and try again",
     "step_up_required": "this needs a recent MFA sign-in; run `servonaut login --force` and try again",
     "mfa_enrollment_required": "turn on two-factor authentication for your account first",
