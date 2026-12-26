@@ -923,6 +923,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         # ---- Use Vault Key dialog ----
         "vault_bind_message",      # Reason: styled in VaultBindingModal.DEFAULT_CSS
         "vault_bind_scope",        # Reason: styled in VaultBindingModal.DEFAULT_CSS
+        "vault_unsupported",       # Reason: one plain Static line below the styled title
         "vault_bind_trusted",      # Reason: styled in VaultBindingModal.DEFAULT_CSS
         "vault_bind_use_trusted",  # Reason: styled in VaultBindingModal.DEFAULT_CSS
         "vault_import_break_glass",  # Reason: Checkbox; styled in VaultImportModal.DEFAULT_CSS
