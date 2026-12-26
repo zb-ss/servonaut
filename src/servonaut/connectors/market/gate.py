@@ -115,7 +115,7 @@ class Verdict:
             return "connector_not_listed", (
                 f"{name} is not in Servonaut's list of reviewed connectors any more, so "
                 "it is not started. Replace the credentials you gave it, then remove it "
-                f"({remove}) and install it again from the list."
+                f"({remove}). `servonaut connector search` shows what the list offers now."
             )
         if self.code == UNCHECKED:
             return "connector_unchecked", (

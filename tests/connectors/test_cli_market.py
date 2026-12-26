@@ -17,6 +17,7 @@ import servonaut
 from servonaut.cli import connector, connector_account, connector_market
 from servonaut.cli import connector_text as text
 from servonaut.config.manager import ConfigManager
+from servonaut.config.schema import ConnectorAccount, ConnectorProviderConfig
 from servonaut.connectors import download
 from servonaut.connectors.manifest import ToolDecl
 from servonaut.connectors.market import gate, plan, refresh, service
@@ -169,6 +170,58 @@ def test_an_update_shows_what_changes_and_can_be_checked_first(cli, monkeypatch)
     assert "Updated Made Cloud to 1.0.1." in out
 
 
+@pytest.mark.parametrize("labels, said", [
+    (("lab",), "Your account (lab) and its saved settings are passed to the new version."),
+    (("lab", "office"), "Your 2 accounts (lab, office) and their saved settings are passed"),
+])
+def test_an_update_says_what_becomes_of_the_accounts(cli, labels, said):
+    _publish("1.0.0")
+    manager = ConfigManager()
+    config = manager.get()
+    config.connectors.providers = [ConnectorProviderConfig(family=_FAMILY, accounts=[
+        ConnectorAccount(uid=str(number) * 32, label=label, settings=dict(_PANEL))
+        for number, label in enumerate(labels, 1)
+    ])]
+    manager.save(config)
+    # Saved accounts with no connector yet are asked about too.
+    assert cli("install", _ID, answers=["y", "y"])[0] == 0
+    _publish("1.0.0", "1.0.1")
+
+    out = cli("update", _FAMILY, answers=["n"])[1]
+
+    assert said in out
+    assert "1.0.0 stays in use until 1.0.1 is installed and has started." in out
+
+
+@pytest.mark.parametrize("argv", [("update", "--check"), ("update", _FAMILY), ("update",)])
+def test_a_blocked_connector_is_not_called_up_to_date(cli, argv):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    _publish("1.0.0", blocked=("1.0.0",))
+
+    code, out, _ = cli(*argv)
+
+    assert code == 0 and "Made Cloud 1.0.0 is blocked and has been stopped" in out
+    assert text.NO_UPDATES not in out
+
+
+@pytest.mark.parametrize("listed", ["another version", "another connector"])
+@pytest.mark.parametrize("argv", [("update", "--check"), ("update", _FAMILY), ("update",)])
+def test_a_connector_that_left_the_list_is_not_called_up_to_date(cli, argv, listed):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    if listed == "another version":
+        _publish("0.9.0")
+    else:
+        _publish(other=("1.0.0",))
+
+    code, out, err = cli(*argv)
+
+    assert (code, err) == (0, ""), err
+    assert "Made Cloud 1.0.0 is not in Servonaut's list of reviewed connectors any more" in out
+    assert "servonaut connector list" in out and text.NO_UPDATES not in out
+
+
 def test_a_new_version_that_does_not_start(cli):
     _publish("1.0.0")
     cli("install", _ID, answers=["y"])
@@ -225,7 +278,7 @@ def test_verify_list_and_remove(cli):
     )),
     ("not listed", (
         "Made Cloud 1.0.0 (community/madecloud) is not in Servonaut's list of reviewed",
-        "  2. Remove it (servonaut connector remove madecloud) and install it again",
+        "  2. Remove it (servonaut connector remove madecloud). servonaut connector search",
     )),
 ])
 def test_list_says_why_a_connector_is_stopped(cli, state, lines):
@@ -368,6 +421,13 @@ def test_every_code_has_a_sentence():
         assert sentence.strip() and "{" not in sentence
 
 
+@pytest.mark.parametrize("detail", ["", "no_list", "expired"])
+def test_a_list_that_can_not_be_used_is_said_without_a_code(detail):
+    sentence = text.error("list_unusable", name="", wanted="", detail=detail)
+
+    assert "no reason given" not in sentence and "(" not in sentence
+
+
 def test_every_way_a_refresh_fails_has_a_sentence():
     codes = _literals(r'Refused\("([a-z_]+)"', "market/reader.py")
     codes |= {
@@ -389,7 +449,7 @@ def test_every_way_a_refresh_fails_has_a_sentence():
 @pytest.mark.parametrize("accepted, expires, there, said", [
     ("2027-01-20T09:00:00Z", "2027-02-03T09:00:00Z", True, "valid until 3 Feb 2027"),
     ("", "", True, "blocked stay blocked"),
-    ("", "", False, "No list of connectors is on this computer yet"),
+    ("", "", False, "no list of connectors that Servonaut can use"),
 ])
 def test_what_a_failed_refresh_means_here(accepted, expires, there, said):
     assert said in text.what_stays(accepted, expires, there)
@@ -531,6 +591,17 @@ def test_an_account_that_does_not_work_is_not_saved(cli, monkeypatch):
     assert not list((default_root() / "homes" / _FAMILY).glob("*"))
 
 
+def test_a_wrong_address_is_refused_before_the_secret_is_asked_for(cli, monkeypatch):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt: pytest.fail("asked for the secret"))
+
+    code, _, err = cli("account", "add", _FAMILY, answers=["panel.example.test"])
+
+    assert code == 1 and _uids() == []
+    assert "Address: enter an address that starts with https:// or http://" in err
+
+
 def test_a_required_setting_and_a_terminal(cli, monkeypatch):
     _publish("1.0.0")
     cli("install", _ID, answers=["y"])
@@ -651,3 +722,35 @@ def test_the_word_of_the_list_stands_before_switched_off(cli, how):
     assert "installed from the list, files in " in out and "connector_" not in out
     _, listed, _ = cli("list", "--json")
     assert f'"state": "connector_{how}"' in listed
+
+
+def test_a_connector_off_the_list_has_words_for_both_causes():
+    lines = "\n".join(text.verdict_block(
+        gate.NOT_LISTED, title="T", version="1.0.0", connector_id=_ID, family=_FAMILY,
+        reason="", since="", checked_at="", accounts=(),
+    ))
+
+    assert "took a version out of its list, or never published it" in lines
+    assert "install it again" not in lines
+    assert "servonaut connector search shows what the list offers now" in lines
+
+
+@pytest.mark.parametrize("reason, shown", [
+    ("", ""), ("timed out", " (timed out)"),
+])
+def test_an_unreachable_server_is_said_without_a_placeholder(reason, shown):
+    said = text.refresh_problem(
+        download.UNREACHABLE, keys=False, host="h.example.test", reason=reason,
+        now="2027-01-20", path="/p", folder="/f",
+    )
+    assert said == (
+        f"Could not reach h.example.test{shown}. "
+        "Check your internet connection and try again."
+    )
+    downloading = text.error(
+        download.UNREACHABLE, name="Made Cloud", wanted="madecloud", detail=reason,
+    )
+    assert downloading == (
+        f"Could not reach the server to download Made Cloud{shown}. "
+        "Check your internet connection and try again. Nothing was changed."
+    )

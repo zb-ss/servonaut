@@ -505,3 +505,44 @@ def test_a_verdict_of_a_list_that_was_replaced_is_not_written():
         writer.note_not_listed(entry, "0" * 64)
 
     assert store.not_listed() == frozenset()
+
+
+@pytest.mark.parametrize("change, said", [
+    (dict(blocked=[_block()]), "was blocked"),
+    (dict(entry=_entry(version="1.0.1")), "not in Servonaut's list"),
+], ids=["blocked", "not listed"])
+def test_a_fresh_cache_does_not_hide_a_stop(change, said):
+    _installed()
+    _publish()
+    service = AccountRegistry(_config()).service("hostile", "lab")
+    rows = asyncio.run(service.fetch_instances_cached(force_refresh=True))
+    assert service.is_cache_fresh() and service.last_fetch_error is None
+
+    _publish(2, **change)
+
+    assert not service.is_cache_fresh()
+    assert asyncio.run(service.fetch_instances_cached()) == rows
+    assert said in service.last_fetch_error
+    _wait_until_stopped()
+    assert service.get_cached_instances() == rows
+
+
+def test_a_warned_connector_keeps_its_fresh_cache():
+    _installed()
+    _publish()
+    service = AccountRegistry(_config()).service("hostile", "lab")
+    asyncio.run(service.fetch_instances_cached(force_refresh=True))
+
+    _publish(2, blocked=[_block("warn")])
+
+    assert service.is_cache_fresh()
+
+
+def test_a_connector_off_the_list_is_not_offered_from_it_again():
+    record = _installed()
+    _publish(entry=_entry(version="1.0.1"))
+
+    _code, sentence = _verdict(record).problem(record)
+
+    assert "install it again" not in sentence
+    assert "`servonaut connector search` shows what the list offers now." in sentence

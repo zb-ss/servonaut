@@ -41,7 +41,7 @@ from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
 from servonaut.config.secrets import is_secret_ref, resolve_secret
 from servonaut.config.schema import AppConfig, ConnectorAccount, ConnectorProviderConfig
-from servonaut.connectors import accounts, registration, trust_root
+from servonaut.connectors import accounts, registration, rules, trust_root
 from servonaut.connectors.kit.new import (
     QUESTIONS,
     NewError,
@@ -596,6 +596,11 @@ def _put(account: ConnectorAccount, setting: Setting, value: str) -> None:
         if value not in ("true", "false"):
             raise _Refused(f"{setting.key} is true or false.")
         account.settings[setting.key] = value == "true"
+    elif setting.kind == "url" and not rules.is_url(value):
+        raise _Refused(
+            f"{_clean(setting.label)}: enter an address that starts with https:// or "
+            "http://. Nothing was saved."
+        )
     else:
         account.settings[setting.key] = value
 
