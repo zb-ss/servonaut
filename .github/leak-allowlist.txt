@@ -19,6 +19,7 @@ sk-ssh-ed25519@openssh.com
 # vault/CA unit tests. The vectors are signed over these exact values, so they
 # cannot carry an inline marker or be rewritten.
 0b6b1f3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b
+7a1e2b3c-4d5e-4f60-8a9b-1c2d3e4f5a6b
 1c7c2f4f-3d5e-4f60-9bac-1d2e3f4a5b6c
 3f0c8d2a-9b1e-4c6f-8d7a-5e4b3c2a1f00
 5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
