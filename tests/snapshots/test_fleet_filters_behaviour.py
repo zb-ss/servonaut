@@ -378,7 +378,8 @@ def test_first_run_lists_rows_as_providers_answer() -> None:
 def test_a_refresh_marks_changed_and_new_rows_for_a_few_seconds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(InstanceListScreen, "_MARK_SECONDS", 0.6)
+    # Long enough that a slow machine can't expire the marks while they are read.
+    monkeypatch.setattr(InstanceListScreen, "_MARK_SECONDS", 600)
 
     async def scenario(pilot: Any) -> None:
         screen = _screen(pilot)
@@ -397,8 +398,13 @@ def test_a_refresh_marks_changed_and_new_rows_for_a_few_seconds(
         identity = {row["name"]: row_identity(row) for row in table._all_instances}
         assert table._marks == {identity["db-1"]: "was stopped", identity["worker-3"]: "new"}
         assert "AWS ✓" in status.visual.plain and "OVH …" in status.visual.plain
-        gates["ovh"].release()
+        # Then expire them on purpose: the next change starts the time again.
+        monkeypatch.setattr(InstanceListScreen, "_MARK_SECONDS", 0.05)
+        later = copy.deepcopy(_harness.OVH_ROWS)
+        later.append({**later[0], "id": "ovh-later", "name": "later-1"})
+        gates["ovh"].release(later)
         gates["hetzner"].release()
+        await _harness.wait_until(pilot, lambda: "later-1" in _names(pilot), "the later row")
         await _harness.wait_until(pilot, lambda: not table._marks, "the marks to expire")
         assert not screen._marks
 
