@@ -114,6 +114,9 @@ def _start_on_pty(
     def claim_controlling_terminal() -> None:
         """Make ``/dev/tty`` refer to the pty used for interactive prompts."""
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        # As in a real terminal: a test run started in the background ignores
+        # Ctrl+C, and its programs would inherit that.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
 
     try:
         process = subprocess.Popen(
