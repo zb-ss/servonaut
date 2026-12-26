@@ -24,6 +24,7 @@ from servonaut.services.ssh_host_keys import (
     HostKeyVerificationError,
     detect_host_key_problem,
 )
+from servonaut.utils.instance_state import may_answer
 from servonaut.utils.match_utils import matches_conditions
 from servonaut.utils.remote_shell import shell_path
 from servonaut.utils.ssh_names import SSHRefusal, check_ssh_target
@@ -39,12 +40,6 @@ _SSH_CONNECTION_FAILED = 255
 # normally fires first.
 _PATH_SCAN_TIMEOUT = 30
 _COMMAND_SCAN_TIMEOUT = 60
-
-# A provider instance is scanned only while it reports ``running``: pending,
-# stopped, error, maintenance and any unmapped state cannot be relied on to
-# answer SSH. Custom servers have no power API (state ``unknown``) and are
-# always attempted.
-_SCANNABLE_STATES = frozenset({'running'})
 
 # Short, host-free labels for why ssh could not connect, matched against its
 # stderr (first match wins). They are what demo mode shows, because ssh's own
@@ -117,15 +112,12 @@ class ScanConnectionError(Exception):
 
 
 def is_scannable(instance: dict) -> bool:
-    """True for a custom server, or a provider instance reported as running.
+    """True unless the server is known to be unable to answer.
 
-    Custom servers report ``unknown`` because there is no power API to ask;
-    an unreachable one surfaces as :class:`ScanConnectionError` rather than
-    being skipped without a word.
+    One that then does not answer surfaces as :class:`ScanConnectionError`
+    rather than being skipped without a word.
     """
-    if instance.get('is_custom'):
-        return True
-    return (instance.get('state') or '').lower() in _SCANNABLE_STATES
+    return may_answer(instance.get('state'))
 
 
 @dataclass(frozen=True)

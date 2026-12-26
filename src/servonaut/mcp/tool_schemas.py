@@ -3014,7 +3014,10 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
                 },
                 "running_only": {
                     "type": "boolean",
-                    "description": "Probe only running instances (default true).",
+                    "description": (
+                        "Leave out servers known to be stopped, starting, stopping or gone "
+                        "(default true). A server whose state is unknown is probed."
+                    ),
                     "default": True,
                 },
                 "timeout": {

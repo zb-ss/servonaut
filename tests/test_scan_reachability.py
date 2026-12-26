@@ -98,28 +98,39 @@ def _remote_command(call) -> str:
 # Which instances are scanned
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("state", ["unknown", "stopped", "", None])
+@pytest.mark.parametrize("state", ["unknown", "", None])
 def test_custom_servers_are_always_scannable(state):
     assert is_scannable({**_custom_instance(), "state": state}) is True
 
 
 @pytest.mark.parametrize(
-    "state, expected",
+    "state", ["running", "Running", "unknown", "", None, "error", "maintenance", "migrating"],
+)
+def test_a_server_that_may_answer_is_scanned(state):
+    assert is_scannable(_aws_instance(state=state)) is True
+
+
+@pytest.mark.parametrize(
+    "state",
     [
-        ("running", True),
-        ("Running", True),
-        ("pending", False),
-        ("stopped", False),
-        ("stopping", False),
-        ("terminated", False),
-        ("shutting-down", False),
-        ("error", False),
-        ("maintenance", False),
-        ("", False),
+        "stopped", "Stopped", "stopping", "shutting-down", "terminated", "pending", "deleting",
+        "off", "initializing", "starting", "installing", "rebooting", "reboot", "hard_reboot",
+        "build", "building", "rebuild", "paused", "shelved_offloaded", "deleted", "soft_deleted",
     ],
 )
-def test_provider_instances_are_scanned_only_while_running(state, expected):
-    assert is_scannable(_aws_instance(state=state)) is expected
+def test_a_server_known_to_be_down_is_not_scanned(state):
+    assert is_scannable(_aws_instance(state=state)) is False
+
+
+@pytest.mark.asyncio
+async def test_a_dedicated_server_is_scanned_and_says_why_it_cannot_connect():
+    instance = {**_aws_instance(name="db-1", state="unknown"), "is_hetzner_robot": True}
+
+    error, run = await _scan(instance, _exit(255, _REFUSED))
+
+    assert run.call_count == 1
+    assert isinstance(error, ScanConnectionError)
+    assert error.reason == "connection refused"
 
 
 @pytest.mark.asyncio

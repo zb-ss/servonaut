@@ -101,6 +101,7 @@ from servonaut.utils.hetzner_network_actions import (
     network_receipt_project,
     prepare_network_request,
 )
+from servonaut.utils.instance_state import may_answer
 from servonaut.utils.instance_resolver import (
     CUSTOM_QUALIFIER,
     AmbiguousInstanceError,
@@ -135,6 +136,7 @@ from servonaut.utils.hetzner_floating_ip_actions import (
 from servonaut.utils.hetzner_volumes import canonical_volume_json, volume_receipt, volume_review
 from servonaut.utils.remote_shell import shell_quote
 from servonaut.utils.ssh_option_policy import SSHOptionRefused
+from servonaut.services.scan_service import ScanConnectionError
 
 logger = logging.getLogger(__name__)
 
@@ -8618,6 +8620,20 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         'print a[n]}\' | sort -un | tr \'\\n\' \',\')"'
     )
 
+    @staticmethod
+    def _leave_out_by_state(instances: List[Dict], running_only: bool) -> Tuple[List[Dict], str]:
+        """The servers to probe, and the sentence about those left out ('' if none)."""
+        if not running_only:
+            return instances, ''
+        kept = [i for i in instances if may_answer(i.get('state'))]
+        count = len(instances) - len(kept)
+        if not count:
+            return kept, ''
+        return kept, (
+            f"\n\n{count} server(s) left out because of their state (stopped, starting, "
+            "stopping or gone). Pass running_only=false to probe them too."
+        )
+
     async def fleet_health_snapshot(
         self, region: str = "", running_only: bool = True, timeout: int = 15,
         account: str = "",
@@ -8646,14 +8662,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             instances = await self._gather_all_instances()
         if region:
             instances = [i for i in instances if i.get('region') == region]
-        if running_only:
-            instances = [
-                i for i in instances
-                if (i.get('state') or 'running').lower() in ('running', '')
-            ]
+        instances, left_out_note = self._leave_out_by_state(instances, running_only)
         if not instances:
             self._audit.log('fleet_health_snapshot', args, '0 targets', True)
-            return "No instances to probe (after region/state filtering)."
+            return "No instances to probe (after region/state filtering)." + left_out_note
 
         per_host_timeout = max(5, min(int(timeout or 15), 60))
 
@@ -8676,10 +8688,12 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             name = inst.get('name') or inst.get('id') or '?'
             extras: Dict[str, Any] = {}
             try:
-                stdout, _ = await self._exec_ssh(
+                stdout, stderr = await self._exec_ssh(
                     inst, self._FLEET_PROBE_CMD, timeout=per_host_timeout,
                     audit_extras=extras,
                 )
+                if extras.get('exit_code') == _SSH_OWN_FAILURE_EXIT_CODE and not stdout:
+                    return {'name': name, 'error': ScanConnectionError.from_ssh_stderr(stderr).reason}
                 return fleet_row_from_probe(name, stdout)
             except asyncio.TimeoutError:
                 return {'name': name, 'error': 'timeout'}
@@ -8700,7 +8714,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                     fleet_key_sources.add(extras['key_source'])
 
         rows = await asyncio.gather(*(_probe(i) for i in instances))
-        result = format_fleet_table(list(rows))
+        result = format_fleet_table(list(rows)) + left_out_note
         if host_key_notes:
             result += "\n\n" + "\n".join(sorted(host_key_notes))
         agg_extras = (
