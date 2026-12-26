@@ -3,6 +3,7 @@
 ``run`` is for who writes a connector: it starts it once, checks its answers
 as the app does and prints a report. It saves nothing unless asked to.
 ``test`` runs the named checks against the project's stand-in provider.
+``build`` packs the wheel as the registry does and prints its hashes.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Dict,
@@ -54,17 +56,12 @@ from servonaut.connectors.store import (
     StoreError,
     new_uid,
 )
-from servonaut.connectors.suite.project import (
-    Project,
-    ProjectError,
-    check_python_version,
-    find_interpreter,
-    find_project,
-    new_record,
-)
 from servonaut.connectors.text import outside_text
 from servonaut.connectors.titles import title_problem
 from servonaut.providers.contract import CONTRACT_VERSION, check_listing
+
+if TYPE_CHECKING:  # every start reads this module; the suite is loaded when used
+    from servonaut.connectors.suite.project import Project
 
 _OK, _FAILED, _NOT_RUN = 0, 1, 2
 _SHOWN = 200  # characters of one text from a connector
@@ -104,6 +101,7 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
 
     _add_new_parser(actions)
     _add_test_parser(actions)
+    _add_build_parser(actions)
 
     run = actions.add_parser("run", help="Start a connector from a folder and check it.")
     run.add_argument("folder", help="The connector's project folder.")
@@ -127,6 +125,12 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
     remove.add_argument("family", help="The connector's name, as `connector list` shows it.")
     remove.add_argument("--keep-settings", action="store_true", help="Keep its accounts.")
     remove.add_argument("--yes", action="store_true", help="Do not ask for confirmation.")
+
+
+def _add_build_parser(actions: argparse._SubParsersAction) -> None:
+    command = actions.add_parser("build", help="Pack a connector and print its hashes.")
+    command.add_argument("folder", nargs="?", default=".", help="The project folder.")
+    command.add_argument("--out", help="Where the wheel goes. Default: the project's dist.")
 
 
 def _add_test_parser(actions: argparse._SubParsersAction) -> None:
@@ -182,6 +186,8 @@ def _add_new_parser(actions: argparse._SubParsersAction) -> None:
 def handle_connector_command(args: argparse.Namespace) -> int:
     if args.connector_command == "new":
         return _new(args)  # reads neither the config nor any secret
+    if args.connector_command == "build":
+        return _build(args)  # reads neither the config nor any secret
     if args.connector_command == "test":
         return _test(args)  # reads neither the config nor any secret
     handlers = {"run": _run, "list": _list, "remove": _remove}
@@ -189,6 +195,8 @@ def handle_connector_command(args: argparse.Namespace) -> int:
     if handler is None:
         args.connector_parser.print_help(sys.stderr)
         return 2
+    from servonaut.connectors.suite.project import ProjectError
+
     manager = ConfigManager(Path(args.config) if getattr(args, "config", None) else None)
     try:
         return handler(args, manager)
@@ -236,6 +244,32 @@ def _new(args: argparse.Namespace) -> int:
     print("Next:")
     for command in next_commands(folder):
         print(f"  {command}")
+    return _OK
+
+
+# -- build -----------------------------------------------------------------------
+
+
+def _build(args: argparse.Namespace) -> int:
+    from servonaut.connectors.kit.build import BuildError, build
+    from servonaut.connectors.packer import PackError
+    from servonaut.connectors.suite.project import ProjectError
+
+    try:
+        built = build(
+            Path(args.folder).expanduser().resolve(),
+            Path(args.out).expanduser() if args.out else None,
+        )
+    except (BuildError, PackError, ProjectError, ManifestError, OSError) as exc:
+        print(f"Error: {outside_text(str(exc), 4 * _SHOWN)}", file=sys.stderr)
+        return _FAILED
+    if built.made_lock:
+        print("Wrote an empty requirements.lock: the project has no dependencies. Commit it.")
+    for warning in built.warnings:
+        print(f"Warning: {outside_text(warning, 4 * _SHOWN)}", file=sys.stderr)
+    print(f"Packed {_clean(str(built.wheel))} ({built.size} bytes).")
+    print("\nThe submission file:\n")
+    print(built.submission, end="")
     return _OK
 
 
@@ -289,6 +323,7 @@ def _progress(shown: bool) -> Iterator[Optional[Callable[[int, int, str], None]]
 
 def _test(args: argparse.Namespace) -> int:
     # Imported here: the checks load ``mcp``, which every start must not need.
+    from servonaut.connectors.suite.project import ProjectError
     from servonaut.connectors.suite.runner import CHECKS, find_check, run_checks
 
     for name in [*args.only, *([args.explain] if args.explain else [])]:
@@ -330,6 +365,7 @@ def _test(args: argparse.Namespace) -> int:
 def _test_live(args: argparse.Namespace, folder: Path, progress: Optional[Callable]) -> Any:
     """``--live``: the only test that reads the user's config, for the account."""
     from servonaut.connectors.suite.bench import default_limits
+    from servonaut.connectors.suite.project import find_project
     from servonaut.connectors.suite.runner import run_live
 
     config = ConfigManager().get()
@@ -360,6 +396,12 @@ def _from_folder(
     project: Project, python: Optional[str], limits: HostLimits,
 ) -> Tuple[Manifest, Record]:
     """The manifest and record of a folder that may be run."""
+    from servonaut.connectors.suite.project import (
+        check_python_version,
+        find_interpreter,
+        new_record,
+    )
+
     manifest = load_manifest(project.manifest_path)
     if manifest.contract != CONTRACT_VERSION:
         raise _Refused(f"{manifest.title} needs a newer version of Servonaut.")
@@ -375,6 +417,8 @@ def _from_folder(
 
 
 def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
+    from servonaut.connectors.suite.project import find_project
+
     config = manager.get()
     limits = limits_from(config)
     project = find_project(Path(args.folder).expanduser().resolve())

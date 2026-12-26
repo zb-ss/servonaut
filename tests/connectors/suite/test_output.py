@@ -89,7 +89,7 @@ def test_explain_without_a_name_lists_the_checks(monkeypatch, capsys):
 
 def test_the_help_order_and_no_address_in_an_option(monkeypatch, capsys):
     command(monkeypatch, "--help")
-    assert "{new,test,run,list,remove}" in capsys.readouterr().out
+    assert "{new,test,build,run,list,remove}" in capsys.readouterr().out
     command(monkeypatch, "new", "--help")
     assert "http" not in capsys.readouterr().out
     assert "http" in next(item.text for item in QUESTIONS if item.key == "publisher")

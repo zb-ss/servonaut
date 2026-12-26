@@ -16,6 +16,7 @@ from servonaut.connectors.limits import HostLimits
 from servonaut.connectors.manifest import Manifest
 from servonaut.connectors.store import ORIGIN_FOLDER, Record
 
+PLACEHOLDER_SOURCE = "example.com"  # the source address of a new project
 _NOT_PACKAGES = frozenset({"build", "dist", "node_modules", "tests"})
 _MAKE_ENVIRONMENT = (
     "Make one in the connector's folder with `{python} -m venv .venv` and then "

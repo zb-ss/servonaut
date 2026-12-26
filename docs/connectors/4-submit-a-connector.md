@@ -22,6 +22,39 @@ it, also:
 - If no real account was used for a test, the README says "not yet tested
   with a real account".
 
+## Build the wheel and the lock file
+
+```
+servonaut connector build .
+```
+
+This packs your package into `dist/<name>.whl` and prints the text of a
+submission file with two hashes: one of the wheel and one of
+`requirements.lock`. It packs the files itself, in one fixed way. No build tool
+runs, nothing of your project is executed and nothing is downloaded, so the
+same files give the same hashes on every computer.
+
+The wheel holds the package folder, the licence files of the project folder
+and the lock file's pins. It does not hold your tests or your README.
+
+`requirements.lock` pins every dependency, with hashes. Without dependencies
+it is empty, and the command writes it. With dependencies you make it, with
+[uv](https://docs.astral.sh/uv/), and commit it:
+
+```
+uv pip compile pyproject.toml --universal --generate-hashes --no-annotate --no-header -o requirements.lock
+```
+
+A lock pins packages of PyPI only. A project that takes a dependency from a
+folder or an address, as `connector new --helper` makes it, can't be built.
+Make the lock again after you change the dependencies.
+
+Commit with the line ends your files have here. If Git changes them on the
+way, the packed bytes and so the hash differ.
+
+The submission text leaves `commit` empty for you to fill in. Publishing is
+not open yet, so there is nowhere to send it today.
+
 ## Add a connector from a folder
 
 This is how anybody uses a connector today: you, to try your own, or another
@@ -108,7 +141,7 @@ project folder is never touched.
 ## What is not there yet
 
 - A marketplace, or any list of connectors inside Servonaut.
-- A way to submit a connector, and a review of it.
+- A way to send a submission, and a review of it.
 - A way to prove a publisher name. See
   [Publish under your own name](7-publish-under-your-own-name.md).
 

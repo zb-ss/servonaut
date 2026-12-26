@@ -1,0 +1,159 @@
+"""``connector build``: the registry's bytes, and nothing of the project run."""
+
+from __future__ import annotations
+
+import hashlib
+import subprocess
+import sys
+
+import pytest
+
+from servonaut.connectors.kit.build import BuildError, build
+from servonaut.connectors.packer import pack_folder
+from servonaut.main import main
+
+from ..test_packer import FILES, write
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover - exercised on Python 3.10 only
+    import tomli as tomllib
+
+MANIFEST = b'''contract = 1
+id = "acme/acme-cloud"
+family = "acme-cloud"
+title = "Acme Cloud"
+version = "0.1.0"
+summary = "Servers of an example."
+license = "MIT"
+source = "https://example.net/acme/servonaut-acme-cloud"
+capabilities = ["list"]
+hosts = ["api.example.net"]
+
+[runtime]
+python = ">=3.11"
+module = "acme_cloud"
+'''
+TRAP = b"open(__file__ + '.ran', 'w').close()\n"
+PROJECT = '[project]\nname = "servonaut-acme-cloud"\nversion = "0.1.0"\ndependencies = [{}]\n'
+
+
+def project(folder, dependencies="", lock=None, **files):
+    content = {
+        **{name: data for name, data in FILES.items() if name != "requirements.lock"},
+        "src/acme_cloud/connector.toml": MANIFEST,
+        "src/acme_cloud/__init__.py": TRAP,
+        "pyproject.toml": PROJECT.format(dependencies).encode(),
+        "setup.py": TRAP,
+        **files,
+    }
+    if lock is not None:
+        content["requirements.lock"] = lock
+    return write(folder, content)
+
+
+def submitted(built):
+    return tomllib.loads(built.submission)
+
+
+def test_without_dependencies_the_empty_lock_is_written(tmp_path):
+    built = build(project(tmp_path))
+    assert built.made_lock and (tmp_path / "requirements.lock").read_bytes() == b""
+    assert built.wheel == tmp_path / "dist" / "acme_cloud-0.1.0-py3-none-any.whl"
+    packed = pack_folder(tmp_path)  # what the registry does with the commit
+    assert built.wheel.read_bytes() == packed.wheel
+    text = submitted(built)
+    assert text["wheel_sha256"] == hashlib.sha256(packed.wheel).hexdigest()
+    assert text["lock_sha256"] == hashlib.sha256(b"").hexdigest()
+    assert text["source"].startswith("https://example.net/")
+    assert (text["commit"], text["path"], text["live_tested"]) == ("", "", False)
+    assert built.warnings == ()
+
+
+def test_nothing_of_the_project_is_run(tmp_path):
+    build(project(tmp_path))
+    assert not list(tmp_path.rglob("*.ran"))
+
+
+def test_a_second_build_gives_the_same_bytes(tmp_path):
+    first = build(project(tmp_path / "a"), tmp_path / "out")
+    again = build(tmp_path / "a", tmp_path / "out")
+    assert (again.submission, again.made_lock) == (first.submission, False)
+
+
+def test_the_folder_in_the_repository_is_named(tmp_path):
+    (tmp_path / ".git").mkdir()
+    built = build(project(tmp_path / "connectors" / "acme"))
+    assert submitted(built)["path"] == "connectors/acme"
+
+
+@pytest.mark.parametrize("dependencies, lock, message", [
+    ('"examplehttp>=1"', None, "uv pip compile"),
+    ('"examplehttp>=1", "Other_Lib"', FILES["requirements.lock"], "does not pin other-lib"),
+    ('"servonaut-connector @ file:///nowhere"', None, "from a path or an address"),
+])
+def test_a_lock_that_does_not_fit_stops_it(tmp_path, dependencies, lock, message):
+    with pytest.raises(BuildError, match=message):
+        build(project(tmp_path, dependencies, lock))
+    assert not (tmp_path / "dist").exists()
+
+
+def test_a_lock_that_fits_is_taken(tmp_path):
+    lock = FILES["requirements.lock"]
+    built = build(project(tmp_path, '"ExampleHTTP>=1"', lock))
+    assert submitted(built)["lock_sha256"] == hashlib.sha256(lock).hexdigest()
+
+
+def test_a_title_the_app_refuses_stops_it(tmp_path):
+    manifest = MANIFEST.replace(b'"Acme Cloud"', b'"Official Acme"')
+    folder = project(tmp_path, **{"src/acme_cloud/connector.toml": manifest})
+    with pytest.raises(BuildError, match="claims a review"):
+        build(folder)
+    assert not (folder / "requirements.lock").exists()
+
+
+def test_windows_line_ends_and_a_made_up_source_are_said(tmp_path):
+    manifest = MANIFEST.replace(b"example.net/acme", b"example.com/acme")
+    folder = project(tmp_path, **{
+        "src/acme_cloud/connector.toml": manifest,
+        "src/acme_cloud/__main__.py": b"print(1)\r\n",
+    })
+    ends, source = build(folder).warnings
+    assert "src/acme_cloud/__main__.py has Windows line ends" in ends
+    assert "made-up address" in source
+
+
+def test_the_command(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["servonaut", "connector", "build", str(project(tmp_path))])
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    out = capsys.readouterr().out
+    assert stopped.value.code == 0
+    assert "Packed " in out and 'wheel_sha256 = "' in out and "Commit it." in out
+
+
+def test_the_command_says_why_not(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["servonaut", "connector", "build", str(tmp_path)])
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    assert stopped.value.code == 1
+    assert "No connector.toml found" in capsys.readouterr().err
+
+
+_STARTUP = """
+import argparse, sys
+from servonaut.cli.connector import add_connector_parser
+
+parser = argparse.ArgumentParser()
+add_connector_parser(parser.add_subparsers())
+late = ("packer", "kit.build", "suite.project", "suite.runner")
+print([name for name in late if f"servonaut.connectors.{name}" in sys.modules])
+"""
+
+
+def test_a_start_loads_neither_the_packer_nor_the_checks():
+    ran = subprocess.run(
+        [sys.executable, "-c", _STARTUP], capture_output=True, text=True,
+        timeout=60, check=True,
+    )
+    assert ran.stdout.strip() == "[]"

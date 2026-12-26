@@ -13,6 +13,7 @@ from servonaut.connectors.suite.bench import Bench
 from servonaut.connectors.suite.checks.base import (
     FAKE, LIVE, RUN, Check, Outcome, failed, passed, skipped, warning,
 )
+from servonaut.connectors.suite.project import PLACEHOLDER_SOURCE
 from servonaut.connectors.titles import title_problem
 
 if sys.version_info >= (3, 11):
@@ -24,7 +25,6 @@ _SEPARATORS = re.compile(r"[-_.]+")
 _PROJECT_MAX_BYTES = 1 << 20
 # What `connector new` writes for the made-up provider it starts from.
 _MADE_UP_DOMAIN = ".test"
-_PLACEHOLDER_SOURCE = "example.com"
 _MADE_UP_ROW = "made up"
 
 
@@ -114,8 +114,8 @@ async def placeholders(bench: Bench) -> Outcome:
         f"The host {bench.clean(host, 253)} in connector.toml is a made-up one (.test)."
         for host in manifest.hosts if host.endswith(_MADE_UP_DOMAIN)
     ]
-    if urlsplit(manifest.source).hostname == _PLACEHOLDER_SOURCE:
-        left.append(f"source in connector.toml is still at {_PLACEHOLDER_SOURCE}.")
+    if urlsplit(manifest.source).hostname == PLACEHOLDER_SOURCE:
+        left.append(f"source in connector.toml is still at {PLACEHOLDER_SOURCE}.")
     if _made_up_evidence(bench):
         left.append("docs/evidence.md still has rows that say made up.")
     return warning("\n".join(left)) if left else passed()
