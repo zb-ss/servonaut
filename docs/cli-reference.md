@@ -700,6 +700,14 @@ servonaut vault grants process [--vault VAULT_ID] [--yes]
 servonaut vault verify-member MEMBER
 ```
 
+`items` lists one line per item with its name, type, item ID and public key
+fingerprint. The names of SSH keys are encrypted, so they are shown only with
+`--names`. `import` answers with the same four values. Encrypted records are
+part of the `--json` output only.
+
+If a command says that you have no vault or item with an ID, check it with
+`servonaut vault list` or `servonaut vault items --vault VAULT_ID`.
+
 `grants process` without `--vault` goes through all your vaults. It exits with
 `1` when one of them could not be processed, and `--json` output marks that
 vault with `vault_failed`. When the service does not answer or its read limit is

@@ -622,6 +622,81 @@ def _vaults_failed(processed: Any) -> bool:
     )
 
 
+_ITEM_TYPE_LABELS = {
+    "ssh_key": "SSH key", "break_glass": "break-glass key", "secret": "secret",
+    "memory_key": "Memory Sync key", "config_sync_key": "config sync key",
+}
+
+
+def _item_type_label(item_type: Any) -> str:
+    return _ITEM_TYPE_LABELS.get(str(item_type)) or terminal_safe(item_type or "item")
+
+
+def _print_items(listed: Any, *, vault_id: str, with_names: bool) -> None:
+    """``vault items`` for people: one line per item, without its encrypted record."""
+    data = listed.get("data") if isinstance(listed, Mapping) else None
+    rows = [row for row in data or [] if isinstance(row, Mapping)]
+    if not rows:
+        print("This vault has no items yet: add a key with "
+              f"`servonaut vault import ssh --vault {terminal_safe(vault_id)} --path PATH`.")
+        return
+    table = [("Name", "Type", "Item ID", "Fingerprint")]
+    for row in rows:
+        deleted = row.get("deleted") or row.get("deleted_at")
+        table.append((
+            terminal_safe(row.get("name") or "-"),
+            _item_type_label(row.get("type")) + (" (deleted)" if deleted else ""),
+            terminal_safe(row.get("item_id") or ""), terminal_safe(row.get("public_fingerprint") or "-"),
+        ))
+    widths = [max(len(row[column]) for row in table) for column in range(len(table[0]))]
+    for line in table:
+        print("  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip())
+    if not with_names and any(row.get("type") == "ssh_key" for row in rows):
+        print("Add --names to decrypt and show the names of SSH keys.")
+
+
+def _print_imported(result: Any) -> None:
+    """``vault import`` for people: what was stored, without its encrypted record."""
+    if not isinstance(result, Mapping):
+        _print(result, json_output=False)
+        return
+    print(f'Imported the {_item_type_label(result.get("type"))} "{terminal_safe(result.get("name") or "-")}" '
+          f'(item ID {terminal_safe(result.get("item_id") or "")}, '
+          f'fingerprint {terminal_safe(result.get("public_fingerprint") or "-")}).')
+
+
+# Commands whose "not found" answer is about the vault or item they name.
+_VAULT_COMMANDS = frozenset({"items", "import", "grants", "rotate", "exposures"})
+_ITEM_COMMANDS = frozenset({"show", "rename", "delete"})
+
+
+async def _not_found_message(services: Any, args: argparse.Namespace) -> Optional[str]:
+    """The sentence for a "not found" answer, or None when the command names no vault or item."""
+    command, vault_id = args.vault_command, getattr(args, "vault", None)
+    if not vault_id or command not in _VAULT_COMMANDS | _ITEM_COMMANDS:
+        return None
+    if getattr(args, "rotate_ssh", None):
+        return None  # a server or team may be what was not found
+    if command == "rotate" and await _is_plain_member(services, vault_id):
+        return "Only an owner or admin of this vault can rotate its key."
+    if command in _ITEM_COMMANDS:
+        return ("You have no vault or item with this ID. Run `servonaut vault list` to see your vaults, "
+                "and `servonaut vault items --vault <ID>` to see a vault's items.")
+    return "You have no vault with this ID. Run `servonaut vault list` to see your vaults."
+
+
+async def _is_plain_member(services: Any, vault_id: str) -> bool:
+    try:
+        vaults = await _invoke(services, "list_vaults")
+    except Exception:  # the first refusal is what gets reported
+        logger.debug("Could not read the role in the vault", exc_info=True)
+        return False
+    return any(
+        isinstance(row, Mapping) and row.get("vault_id") == vault_id and row.get("my_role") == "member"
+        for row in (vaults if isinstance(vaults, list) else [])
+    )
+
+
 def _print_member(member: Mapping[str, Any]) -> None:
     """Print the member's verified fields as before, then their earlier identities."""
     _print({key: value for key, value in member.items() if key != "earlier_identities"}, json_output=False)
@@ -1000,7 +1075,10 @@ async def _import_key(services: Any, args: argparse.Namespace, output: bool, sou
         raise
     logger.info("Vault key import (%s) into vault %s: %d imported, %d already in the vault, %d failed",
                 source, args.vault, 1, 0, 0)
-    _print({**result, "imported": True} if isinstance(result, Mapping) else result, json_output=output)
+    if output:
+        _print({**result, "imported": True} if isinstance(result, Mapping) else result, json_output=True)
+    else:
+        _print_imported(result)
     return _EXIT_OK
 
 
@@ -1214,7 +1292,11 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 _print_vaults(vaults)
         elif command == "items":
-            _print(await _items_with_names(services, args), json_output=output)
+            listed = await _items_with_names(services, args)
+            if output:
+                _print(listed, json_output=True)
+            else:
+                _print_items(listed, vault_id=args.vault, with_names=args.names)
         elif command == "show":
             if args.reveal and not _confirm(args, "Reveal this secret in your terminal"):
                 return _EXIT_ABORTED
@@ -1403,7 +1485,8 @@ async def _handle(args: argparse.Namespace) -> int:
         print(exc.message, file=sys.stderr)
         return _EXIT_ERROR
     except APIError as exc:
-        print(f"Vault request failed ({vault_failure_reason(exc)}).", file=sys.stderr)
+        message = await _not_found_message(services, args) if exc.status == 404 else None
+        print(message or f"Vault request failed ({vault_failure_reason(exc)}).", file=sys.stderr)
         return _EXIT_ERROR
     except Exception as exc:  # avoid server/local exception text leaking secret material
         print(f"Vault operation failed ({vault_failure_reason(exc)}).", file=sys.stderr)
