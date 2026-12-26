@@ -4,6 +4,9 @@ The vault API is not a source of trust.  This tiny store holds only public
 trust anchors and monotonic counters; private key material lives in
 ``identity_store``.  It deliberately refuses symlinks and loose permissions
 because its contents decide which server responses the client may accept.
+
+Several processes write it, so every change goes through
+:meth:`VaultLocalState.update`.
 """
 from __future__ import annotations
 
@@ -15,9 +18,15 @@ import stat
 import tempfile
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
+
+from .errors import VaultUserError
+from .state_lock import remove_stale_temporaries, state_lock
+
+# For a head recorded without saying what it was checked against.
+_UNCHECKED = object()
 
 
 logger = logging.getLogger(__name__)
@@ -25,6 +34,19 @@ logger = logging.getLogger(__name__)
 
 class LocalStateError(RuntimeError):
     """Raised when trusted local state is absent, malformed, or unsafe."""
+
+
+class VaultHeadMovedError(LocalStateError):
+    """The stored head is no longer the one a chain was checked against."""
+
+
+class LocalStateChangedError(VaultUserError, LocalStateError):
+    """Another writer got there first. The message is fixed client text."""
+
+
+AUDIT_RAN_MEANWHILE = (
+    "another Servonaut process checked the issuance log meanwhile; run the audit again"
+)
 
 
 class VaultLocalState:
@@ -50,14 +72,31 @@ class VaultLocalState:
                 raise LocalStateError("Vault local state has an invalid shape")
         return data
 
-    def save(self, state: dict[str, Any]) -> None:
+    def update(self, change: Callable[[dict[str, Any]], None]) -> None:
+        """Apply one caller's *change* to the state as it is now, and persist it.
+
+        *change* edits the document in place and raises to refuse. It can run
+        twice, so it must only depend on the document and its own arguments,
+        and it must not wait for anything or call ``update`` again.
+        """
+        # Most calls repeat what is already recorded: those take no lock.
+        if not _changed_by(change, self.load()):
+            return
+        _ensure_safe_directory(self._path.parent)
+        with state_lock(self._path):
+            state = self.load()
+            if _changed_by(change, state):
+                self._write(state)
+
+    def _write(self, state: dict[str, Any]) -> None:
         """Atomically persist an already validated public state document."""
         if not isinstance(state, dict) or state.get("v") != 1:
             raise LocalStateError("Refusing to save an unsupported local-state format")
         _ensure_safe_directory(self._path.parent)
         if self._path.exists():
             _require_safe_file(self._path)
-        encoded = json.dumps(state, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        encoded = _encode(state)
+        remove_stale_temporaries(self._path.parent, f".{self._path.name}.")
         fd, temporary_name = tempfile.mkstemp(
             dir=self._path.parent,
             prefix=f".{self._path.name}.",
@@ -80,35 +119,78 @@ class VaultLocalState:
 
     def start_over_note(self, user_id: int) -> dict[str, Any] | None:
         """This account's vault removal that was sent and not yet settled here, if any."""
-        notes = self.load().get("start_over_pending")
-        note = notes.get(str(user_id)) if isinstance(notes, dict) else None
-        if note is None:
-            return None
-        if _is_start_over_note(note, user_id):
-            now = int(time.time())
-            unknown = {
-                key: now for key in ("sent_at", "last_sent_at")
-                if not _is_time(note.get(key)) or note[key] > now
-            }
-            if unknown:
+        key, now = str(user_id), int(time.time())
+        dropped: list[bool] = []
+
+        def tidy(state: dict[str, Any]) -> None:
+            dropped.clear()
+            notes = state.get("start_over_pending")
+            if not isinstance(notes, dict) or notes.get(key) is None:
+                return
+            note = notes[key]
+            if not _is_start_over_note(note, user_id):
+                # Nothing can be settled from it, and it must not stand in the way for good.
+                del notes[key]
+                dropped.append(True)
+                _drop_empty_notes(state)
+                return
+            for name in ("sent_at", "last_sent_at"):
                 # A time that cannot be read, or lies ahead, counts as now, never as old.
-                note = {**note, **unknown}
-                self.set_start_over_note(note)
-            return dict(note)
-        # Nothing can be settled from it, and it must not stand in the way for good.
-        logger.warning("Dropping an unreadable note about a vault removal")
-        self.clear_start_over_note(user_id)
-        return None
+                if not _is_time(note.get(name)) or note[name] > now:
+                    note[name] = now
+
+        self.update(tidy)
+        if dropped:
+            logger.warning("Dropping an unreadable note about a vault removal")
+        notes = self.load().get("start_over_pending")
+        note = notes.get(key) if isinstance(notes, dict) else None
+        return dict(note) if note is not None and _is_start_over_note(note, user_id) else None
+
+    def record_start_over_sent(self, request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Note a removal about to be sent; returns that note and the one it replaces.
+
+        The person is told of the earliest open request (``sent_at``); the last
+        one sent (``last_sent_at``) decides how long the note is kept.
+        """
+        key, user_id = str(request["user_id"]), request["user_id"]
+        result: list[Any] = []
+
+        def record(state: dict[str, Any]) -> None:
+            notes = _notes(state)
+            earlier = notes.get(key)
+            earlier = dict(earlier) if _is_start_over_note(earlier, user_id) else None
+            first = None if earlier is None else earlier.get("sent_at")
+            sent_at = first if _is_time(first) and first <= request["last_sent_at"] else request["last_sent_at"]
+            notes[key] = {**request, "sent_at": sent_at}
+            result[:] = [dict(notes[key]), earlier]
+
+        self.update(record)
+        return result[0], result[1]
+
+    def take_back_start_over_note(self, written: dict[str, Any], earlier: dict[str, Any] | None) -> None:
+        """Undo :meth:`record_start_over_sent`, unless the note was changed since."""
+        key = str(written["user_id"])
+
+        def take_back(state: dict[str, Any]) -> None:
+            notes = _notes(state)
+            if notes.get(key) == written:
+                if earlier is None:
+                    del notes[key]
+                else:
+                    notes[key] = dict(earlier)
+            _drop_empty_notes(state)
+
+        self.update(take_back)
 
     def set_start_over_note(self, note: dict[str, Any]) -> None:
-        self._change(lambda state: _notes(state).__setitem__(str(note["user_id"]), dict(note)))
+        self.update(lambda state: _notes(state).__setitem__(str(note["user_id"]), dict(note)))
 
     def clear_start_over_note(self, user_id: int) -> None:
         def clear(state: dict[str, Any]) -> None:
             _notes(state).pop(str(user_id), None)
             _drop_empty_notes(state)
 
-        self._change(clear)
+        self.update(clear)
 
     def reported_grant_note(self, vault_id: str) -> dict[str, Any] | None:
         """The approval of a reported identity's grant that is not settled by a key change yet.
@@ -116,49 +198,43 @@ class VaultLocalState:
         A note that cannot be read is ``{"damaged": True}``: it approves
         nothing, and the key change it stands for is still due.
         """
-        notes = self.load().get("reported_grants")
-        if notes is None or (isinstance(notes, dict) and vault_id not in notes):
-            return None
-        note = notes[vault_id] if isinstance(notes, dict) else None
-        return dict(note) if _is_reported_grant_note(note) else {"damaged": True}
+        return _reported_note(self.load(), vault_id)
 
     def reported_grant_vault_ids(self) -> list[str]:
         notes = self.load().get("reported_grants")
         return sorted(notes) if isinstance(notes, dict) else []
 
     def set_reported_grant_note(self, vault_id: str, note: dict[str, Any] | None) -> None:
-        self._change(lambda state: _put(state, "reported_grants", vault_id, note))
+        self.update(lambda state: _put(state, "reported_grants", vault_id, note))
 
     def ask_before_access(self, vault_id: str) -> dict[str, Any] | None:
         """The mark left by such a key change: who was confirmed for this vault since.
 
         ``user_id`` is missing from a mark that cannot be read.
         """
-        marks = self.load().get("ask_before_access")
-        if marks is None or (isinstance(marks, dict) and vault_id not in marks):
-            return None
-        mark = marks[vault_id] if isinstance(marks, dict) else None
-        if isinstance(mark, dict) and type(mark.get("user_id")) is int and isinstance(mark.get("confirmed"), list):
-            return {"user_id": mark["user_id"], "confirmed": [str(value) for value in mark["confirmed"]]}
-        return {"confirmed": []}
+        return _access_mark(self.load(), vault_id)
 
-    def settle_reported_grant(self, vault_id: str, user_id: int) -> None:
-        """Drop the note and leave the mark, in one write."""
+    def settle_reported_grant(self, vault_id: str, user_id: int, seen: Mapping[str, Any]) -> None:
+        """Drop the note *seen* and leave the mark, in one write; a note changed since stays."""
         def settle(state: dict[str, Any]) -> None:
+            if _reported_note(state, vault_id) != seen:
+                return
             _put(state, "reported_grants", vault_id, None)
             _put(state, "ask_before_access", vault_id, {"user_id": user_id, "confirmed": []})
 
-        self._change(settle)
+        self.update(settle)
 
     def confirm_access(self, vault_id: str, user_id: int, fingerprint: str) -> None:
         """Remember that the person let this identity in; only a marked vault keeps track."""
-        mark = self.ask_before_access(vault_id)
-        if mark is None:
-            return
-        confirmed = sorted({*(mark["confirmed"] if mark.get("user_id") == user_id else []), fingerprint})
-        self._change(lambda state: _put(
-            state, "ask_before_access", vault_id, {"user_id": user_id, "confirmed": confirmed},
-        ))
+        def confirm(state: dict[str, Any]) -> None:
+            mark = _access_mark(state, vault_id)
+            if mark is None:
+                return
+            known = mark["confirmed"] if mark.get("user_id") == user_id else []
+            _put(state, "ask_before_access", vault_id,
+                 {"user_id": user_id, "confirmed": sorted({*known, fingerprint})})
+
+        self.update(confirm)
 
     def forget_vault(self, vault_id: str) -> None:
         """Drop what is stored about one removed vault, the pending note included."""
@@ -166,79 +242,117 @@ class VaultLocalState:
             state.get("vault_heads", {}).pop(vault_id, None)
             _put(state, "reported_grants", vault_id, None)
             _put(state, "ask_before_access", vault_id, None)
-            notes = _notes(state)
-            for key, note in list(notes.items()):
-                if isinstance(note, dict) and note.get("vault_id") == vault_id:
-                    del notes[key]
-            _drop_empty_notes(state)
+            notes = state.get("start_over_pending")
+            if isinstance(notes, dict):
+                for key, note in list(notes.items()):
+                    if isinstance(note, dict) and note.get("vault_id") == vault_id:
+                        del notes[key]
+                _drop_empty_notes(state)
 
-        self._change(forget)
-
-    def _change(self, change: Callable[[dict[str, Any]], None]) -> None:
-        state = self.load()
-        change(state)
-        self.save(state)
+        self.update(forget)
 
     def pin_identity(self, user_id: int, fingerprint: str) -> None:
         """Pin a user's identity fingerprint on first verified observation."""
         if type(user_id) is not int or user_id < 1:
             raise LocalStateError("Identity user id must be a positive integer")
-        state = self.load()
-        pins = state["identity_pins"]
         key = str(user_id)
-        previous = pins.get(key)
-        if previous is not None and previous != fingerprint:
-            raise LocalStateError("Identity fingerprint changed and needs explicit confirmation")
-        pins[key] = fingerprint
-        self.save(state)
 
-    def record_vault_head(self, vault_id: str, version: int, record_hash: str) -> None:
-        """Record a verified chain head, rejecting a rollback locally."""
+        def pin(state: dict[str, Any]) -> None:
+            pins = state.setdefault("identity_pins", {})
+            previous = pins.get(key)
+            if previous is not None and previous != fingerprint:
+                raise LocalStateError("Identity fingerprint changed and needs explicit confirmation")
+            pins[key] = fingerprint
+
+        self.update(pin)
+
+    def record_vault_head(
+        self, vault_id: str, version: int, record_hash: str, checked_against: object = _UNCHECKED,
+    ) -> None:
+        """Record a verified chain head, rejecting a rollback or a fork locally.
+
+        *checked_against* is the stored ``(version, record_hash)`` the chain
+        was verified against, or ``None`` when there was none. The head is
+        only recorded while that one, or already the new one, is stored.
+        """
         if type(version) is not int or version < 1 or not record_hash:
             raise LocalStateError("Invalid verified vault head")
-        state = self.load()
-        previous = state["vault_heads"].get(vault_id)
-        if isinstance(previous, dict):
-            previous_version = previous.get("version")
-            if type(previous_version) is not int or previous_version < 1:
-                raise LocalStateError("Stored vault head has an invalid version")
-            if previous_version > version:
-                raise LocalStateError("Vault version rollback detected")
-        state["vault_heads"][vault_id] = {"version": version, "record_hash": record_hash}
-        self.save(state)
+
+        def record(state: dict[str, Any]) -> None:
+            heads = state.setdefault("vault_heads", {})
+            previous = heads.get(vault_id)
+            stored = (previous.get("version"), previous.get("record_hash")) if isinstance(previous, dict) else None
+            if checked_against is not _UNCHECKED and stored not in (checked_against, (version, record_hash)):
+                raise VaultHeadMovedError("Vault version rollback detected")
+            if isinstance(previous, dict):
+                previous_version = previous.get("version")
+                if type(previous_version) is not int or previous_version < 1:
+                    raise LocalStateError("Stored vault head has an invalid version")
+                if previous_version > version or (
+                    previous_version == version and previous.get("record_hash") != record_hash
+                ):
+                    raise LocalStateError("Vault version rollback detected")
+            heads[vault_id] = {"version": version, "record_hash": record_hash}
+
+        self.update(record)
 
     def record_item_revision(self, item_id: str, revision: int) -> None:
         """Record a verified item revision, rejecting a rollback locally."""
         if type(revision) is not int or revision < 1:
             raise LocalStateError("Invalid verified item revision")
-        state = self.load()
-        previous = state["item_revisions"].get(item_id, 0)
-        if type(previous) is not int or previous < 0:
-            raise LocalStateError("Stored item revision is invalid")
-        if previous > revision:
-            raise LocalStateError("Vault item revision rollback detected")
-        state["item_revisions"][item_id] = revision
-        self.save(state)
 
-    def record_ca_audit_head(self, team_slug: str, head_hash: str) -> None:
-        """Persist an independently verified issuance-log head per team."""
+        def record(state: dict[str, Any]) -> None:
+            revisions = state.setdefault("item_revisions", {})
+            previous = revisions.get(item_id, 0)
+            if type(previous) is not int or previous < 0:
+                raise LocalStateError("Stored item revision is invalid")
+            if previous > revision:
+                raise LocalStateError("Vault item revision rollback detected")
+            revisions[item_id] = revision
+
+        self.update(record)
+
+    def record_ca_audit_head(self, team_slug: str, head_hash: str, *, expected: str | None) -> None:
+        """Persist an independently verified issuance-log head per team.
+
+        *expected* is the head the audit started from. A head another audit
+        recorded meanwhile may be newer, so it is not replaced.
+        """
         if not isinstance(team_slug, str) or not team_slug:
             raise LocalStateError("CA audit team slug is invalid")
         if not isinstance(head_hash, str) or len(head_hash) != 44:
             raise LocalStateError("CA audit head hash is invalid")
-        state = self.load()
-        state.setdefault("ca_audit_heads", {})[team_slug] = head_hash
-        self.save(state)
+
+        def record(state: dict[str, Any]) -> None:
+            heads = state.setdefault("ca_audit_heads", {})
+            if heads.get(team_slug) not in (expected, head_hash):
+                raise LocalStateChangedError(AUDIT_RAN_MEANWHILE)
+            heads[team_slug] = head_hash
+
+        self.update(record)
 
     def record_break_glass_reports(self, keys: list[str], *, keep: int = 1000) -> None:
         """Remember which break-glass events were reported, so scans report each once."""
         if not all(isinstance(key, str) and key for key in keys):
             raise LocalStateError("break-glass report keys are invalid")
-        state = self.load()
-        known = [key for key in state.get("break_glass_reported", []) if isinstance(key, str)]
-        known.extend(key for key in keys if key not in known)
-        state["break_glass_reported"] = known[-keep:]
-        self.save(state)
+
+        def record(state: dict[str, Any]) -> None:
+            known = [key for key in state.get("break_glass_reported", []) if isinstance(key, str)]
+            known.extend(key for key in keys if key not in known)
+            state["break_glass_reported"] = known[-keep:]
+
+        self.update(record)
+
+
+def _encode(state: dict[str, Any]) -> bytes:
+    return json.dumps(state, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
+def _changed_by(change: Callable[[dict[str, Any]], None], state: dict[str, Any]) -> bool:
+    """Apply *change* to *state* and say whether that made a difference."""
+    before = _encode(state)
+    change(state)
+    return _encode(state) != before
 
 
 def _notes(state: dict[str, Any]) -> dict[str, Any]:
@@ -278,7 +392,7 @@ def _ensure_safe_directory(path: Path) -> None:
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
         raise LocalStateError("Vault state directory is not a real directory")
     if info.st_mode & 0o077:
-        os.chmod(path, 0o700)
+        os.chmod(path, stat.S_IMODE(info.st_mode) & 0o700)
 
 
 def _require_safe_file(path: Path) -> None:
@@ -301,6 +415,24 @@ def _put(state: dict[str, Any], section: str, key: str, value: dict[str, Any] | 
         state[section] = entries
     else:
         state.pop(section, None)
+
+
+def _reported_note(state: dict[str, Any], vault_id: str) -> dict[str, Any] | None:
+    notes = state.get("reported_grants")
+    if notes is None or (isinstance(notes, dict) and vault_id not in notes):
+        return None
+    note = notes[vault_id] if isinstance(notes, dict) else None
+    return dict(note) if _is_reported_grant_note(note) else {"damaged": True}
+
+
+def _access_mark(state: dict[str, Any], vault_id: str) -> dict[str, Any] | None:
+    marks = state.get("ask_before_access")
+    if marks is None or (isinstance(marks, dict) and vault_id not in marks):
+        return None
+    mark = marks[vault_id] if isinstance(marks, dict) else None
+    if isinstance(mark, dict) and type(mark.get("user_id")) is int and isinstance(mark.get("confirmed"), list):
+        return {"user_id": mark["user_id"], "confirmed": [str(value) for value in mark["confirmed"]]}
+    return {"confirmed": []}
 
 
 def _is_reported_grant_note(note: Any) -> bool:

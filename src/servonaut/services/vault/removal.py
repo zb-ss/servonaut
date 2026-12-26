@@ -378,7 +378,7 @@ class StartOverFlow:
         signature = crypto.sign(bytes(identity.signing_seed), crypto.discard_message(
             vault_id, preview.version, base64.b64decode(preview.record_hash), identity.identity_id, lost,
         ))
-        earlier = self._write_note(user_id, preview)
+        written, earlier = self._write_note(user_id, preview)
         try:
             removed = await self._service.vaults.discard_vault(
                 vault_id, version=preview.version, recovery_key_lost=lost, signature=signature,
@@ -387,7 +387,7 @@ class StartOverFlow:
             status = exc.status or 0
             refused = exc.code in _SERVICE_CODES or (400 <= status < 500 and status not in _UNSETTLED_STATUSES)
             if refused and exc.status != 404:
-                self._take_back_note(user_id, earlier)
+                self._take_back_note(written, earlier)
                 raise StartOverRefused(
                     _SERVICE_CODES.get(exc.code, "refused"), vault_failure_reason(exc), from_service=True,
                 ) from exc
@@ -397,32 +397,26 @@ class StartOverFlow:
             return await self._settle(vault_id, "removed", exc)
         return self._result(vault_id, "removed", removed)
 
-    def _write_note(self, user_id: int, preview: DiscardPreview) -> Optional[dict[str, Any]]:
+    def _write_note(
+        self, user_id: int, preview: DiscardPreview,
+    ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
         """Remember what is about to be removed; without the note nothing is sent.
 
-        Returns the note of an earlier request that is still unsettled, if any.
+        Returns the note written and that of an earlier request still unsettled, if any.
         """
         try:
-            earlier = self._service.state.start_over_note(user_id)
-            now = int(time.time())
-            self._service.state.set_start_over_note({
+            return self._service.state.record_start_over_sent({
                 "user_id": user_id, "vault_id": preview.vault_id,
                 "version": preview.version, "record_hash": preview.record_hash,
-                # The person is told of the earliest open request; the last one
-                # sent decides how long the note is kept.
-                "sent_at": now if earlier is None else earlier["sent_at"], "last_sent_at": now,
+                "last_sent_at": int(time.time()),
             })
         except Exception as exc:
             raise StartOverRefused("could_not_check", vault_failure_reason(exc)) from exc
-        return earlier
 
-    def _take_back_note(self, user_id: int, earlier: Optional[dict[str, Any]]) -> None:
+    def _take_back_note(self, written: dict[str, Any], earlier: Optional[dict[str, Any]]) -> None:
         """This request was refused; an earlier one without an answer may still be carried out."""
-        if earlier is None:
-            self._drop_note(user_id)
-            return
         try:
-            self._service.state.set_start_over_note(earlier)
+            self._service.state.take_back_start_over_note(written, earlier)
         except Exception as exc:  # noqa: BLE001 - the newer note settles the same vault
             logger.warning("Could not restore the note about a vault removal (%s)", loggable_failure(exc))
 
@@ -461,7 +455,8 @@ class StartOverFlow:
         user_id = await service._user_id()
         # Both the note and the signing identity have to be this account's: to
         # another account the vault would merely look gone.
-        if service.store.identity.user_id != user_id:
+        held = service.store.identity
+        if held is None or held.user_id != user_id:
             return None
         note = service.state.start_over_note(user_id)
         if note is None:

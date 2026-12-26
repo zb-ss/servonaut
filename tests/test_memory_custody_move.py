@@ -23,6 +23,7 @@ from servonaut.services.memory.key_custody import MemoryKeyCustody
 from servonaut.services.memory.rate_limiter import RateLimiter
 from servonaut.services.vault.app_keys import AppKeyRef
 from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.state_lock import StateLockError
 
 pytestmark = pytest.mark.asyncio
 
@@ -575,3 +576,13 @@ async def test_a_reported_identity_is_not_told_to_reset_while_a_team_depends_on_
 
     assert "Do not reset it yet" in stopped.value.message and '"Ops"' in stopped.value.message
     assert "Reset it to get a new one" not in stopped.value.message
+
+
+@pytest.mark.asyncio
+async def test_busy_vault_records_are_not_reported_as_a_wrong_recovery_key(env):
+    env.vault.verify_recovery_key = AsyncMock(side_effect=StateLockError("busy"))
+
+    with pytest.raises(MoveStopped) as stopped:
+        await env.run()
+
+    assert (stopped.value.reason, stopped.value.message) == ("vault_error", "busy")

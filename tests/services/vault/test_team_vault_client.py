@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import base64
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from servonaut.services.vault import crypto
 from servonaut.services.vault.items import VaultItemService
-from servonaut.services.vault.roster_pins import RosterPins
+from servonaut.services.vault.roster_pins import IdentityPinChangedError, RosterPins
 from servonaut.services.vault.errors import vault_failure_reason
 from servonaut.services.vault.team_vault_client import (
     PendingIdentity,
@@ -29,7 +30,7 @@ class _State:
     def ask_before_access(self, _vault_id): return None
     def confirm_access(self, _vault_id, _user_id, _fingerprint): pass
     def record_item_revision(self, _item_id, _revision): pass
-    def record_vault_head(self, vault_id, version, record_hash):
+    def record_vault_head(self, vault_id, version, record_hash, checked_against=None):
         self.saved = True
         self.data["vault_heads"][vault_id] = {"version": version, "record_hash": record_hash}
 
@@ -528,7 +529,7 @@ def test_rotation_does_not_seal_to_an_escrow_registered_by_a_changed_identity() 
     from servonaut.services.vault.rotation import RotationService
 
     client, vault, member, former = _owner_vault_with_reset_member("identity_changed")
-    vault["roster"][1]["role"] = "owner"
+    vault["roster"][0]["role"], vault["roster"][1]["role"] = "admin", "owner"
     escrow_id = "88888888-8888-4888-8888-888888888888"  # leak-guard:allow — neutral placeholder id
     escrow_public = crypto.x25519_public(b"x" * 32)
     signature = crypto.sign(
@@ -708,7 +709,7 @@ def test_rotation_seals_to_an_escrow_owned_by_a_never_pinned_identity() -> None:
 
     client, vault, member_id = _owner_vault_with_waiting_member("granted")
     member = vault["identities"][member_id]
-    vault["roster"][1]["role"] = "owner"
+    vault["roster"][0]["role"], vault["roster"][1]["role"] = "admin", "owner"
     escrow_id = "88888888-8888-4888-8888-888888888888"  # leak-guard:allow — neutral placeholder id
     escrow_public = crypto.x25519_public(b"x" * 32)
     signature = crypto.sign(
@@ -1300,7 +1301,7 @@ def test_approve_identity_with_a_forged_fingerprint_or_an_unlisted_identity_writ
 def test_approve_identity_ignores_the_claimed_retired_flag() -> None:
     scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID), admin_pin="former")
     real = _pending(scenario, _ADMIN_NEW_ID)
-    claimed_retired = PendingIdentity(real.user_id, real.identity_id, real.fingerprint, True, True)
+    claimed_retired = replace(real, retired=True)
 
     scenario.client.approve_identity(scenario.vault, claimed_retired)
 
@@ -1568,3 +1569,36 @@ def test_a_binding_by_a_current_roster_admin_is_pinned_on_first_use_as_before() 
     service.verify_binding(binding, scenario.vault, target="shared_server:9", hostname="host.example", port=22)
 
     assert scenario.pin_data["3"] == scenario.identities[_ADMIN_NEW_ID]["fingerprint"]
+
+
+def test_a_head_recorded_while_the_chain_was_checked_is_checked_again(tmp_path) -> None:
+    from servonaut.services.vault.local_state import VaultLocalState
+
+    client, vault, _vault_secret = _personal_vault_with_omitted_identities()
+    state = VaultLocalState(tmp_path / "vault" / "state.json")
+    load = state.load
+
+    def load_then_another_writes():
+        document = load()
+        state.load = load
+        VaultLocalState(tmp_path / "vault" / "state.json").record_vault_head(vault["vault_id"], 1, "ee" * 32)
+        return document
+
+    state.load = load_then_another_writes
+    client._state = state
+
+    with pytest.raises(crypto.IntegrityError, match="rolled back or forked"):
+        client.verify_vault(vault)
+
+    assert state.load()["vault_heads"][vault["vault_id"]]["record_hash"] == "ee" * 32
+
+
+def test_an_approval_does_not_cover_a_pin_recorded_after_the_identity_was_listed() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID), admin_pin="former")
+    listed = _pending(scenario, _ADMIN_NEW_ID)
+    scenario.pin_data["3"] = "cc" * 32
+
+    with pytest.raises(IdentityPinChangedError):
+        scenario.client.approve_identity(scenario.vault, listed)
+
+    assert scenario.pin_data["3"] == "cc" * 32

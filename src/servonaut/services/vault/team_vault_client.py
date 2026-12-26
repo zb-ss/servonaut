@@ -10,12 +10,13 @@ import logging
 import secrets
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
 
 from . import crypto
 from .errors import NO_LOCAL_IDENTITY, VaultUserError
+from .local_state import VaultHeadMovedError
 from .reported_holder import ReportedGrant, reported_grant, reported_identity_ids, signed_key_refusal
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
 from .start_over import DiscardPreview, RemovalCounts, parse_preview, parse_removed
@@ -65,6 +66,8 @@ class PendingIdentity:
     fingerprint: str
     retired: bool
     blocks_vault: bool
+    # The pin that was current when this identity was listed: what approving it replaces.
+    replaces: str | None = field(default=None, compare=False)
     # Reported as lost or compromised: only its grant to this person can be approved.
     reported: bool = False
 
@@ -349,6 +352,7 @@ class TeamVaultClient:
                     fingerprint=fingerprint.hex(),
                     retired=retired,
                     blocks_vault=str(key) in creators or str(key) == granter,
+                    replaces=None if retired else self._pins.current(identity),
                 ),
                 identity,
             )
@@ -404,7 +408,7 @@ class TeamVaultClient:
         if current.retired:
             self._pins.approve_retired(identity)
         else:
-            self._pins.observe(identity, confirm_changed=True)
+            self._pins.observe(identity, confirm_changed=True, shown=pending.replaces)
 
     def _judge_reported_grant(self, vault: Mapping[str, Any], user_id: int) -> ReportedGrant | None:
         note = self.reported_grant_note(str(vault.get("vault_id")))
@@ -502,7 +506,7 @@ class TeamVaultClient:
                 for record in records
             )
         if settled:
-            self._state.settle_reported_grant(vault_id, int(_value(identity, "user_id")))
+            self._state.settle_reported_grant(vault_id, int(_value(identity, "user_id")), note)
 
     def access_blockers(self, vault: Mapping[str, Any]) -> list[PendingIdentity]:
         """Identities that keep this vault closed on this computer; real integrity faults propagate."""
@@ -620,24 +624,33 @@ class TeamVaultClient:
                     "signature": decode_b64(wire["signature"], "version.signature"),
                 }
             )
-        previous = self._state.load().get("vault_heads", {}).get(vault_id)
-        highest = None
-        if isinstance(previous, Mapping):
-            highest = (_positive_int(previous["version"], "stored vault version"), bytes.fromhex(str(previous["record_hash"])))
-        missing = {record["creator_identity_id"] for record in records} - signing_keys.keys()
-        if missing:
-            self._raise_approval_needed(vault, vault_id, records, signing_keys, highest, missing)
-            why = signed_key_refusal(vault, missing)
-            if why is not None:
-                crypto.require_linked_chain(records, signing_keys, highest)  # a broken chain says so first
-                raise VaultKeyReportedError(why)
-            self._raise_unknown_signer(vault, records, signing_keys, highest)
-        head = crypto.verify_version_chain(records, signing_keys, highest)
-        current_version = _positive_int(vault.get("current_version"), "vault.current_version")
-        if current_version != head[0]:
-            fault = VaultChainAheadError if head[0] > current_version else VaultStateError
-            raise fault("vault current version does not match its signed chain")
-        self._state.record_vault_head(vault_id, head[0], head[1].hex())
+        # Twice: another process may record a head while this one checks.
+        for last_try in (False, True):
+            previous = self._state.load().get("vault_heads", {}).get(vault_id)
+            highest = checked_against = None
+            if isinstance(previous, Mapping):
+                checked_against = (previous.get("version"), previous.get("record_hash"))
+                highest = (_positive_int(previous["version"], "stored vault version"), bytes.fromhex(str(previous["record_hash"])))
+            missing = {record["creator_identity_id"] for record in records} - signing_keys.keys()
+            if missing:
+                self._raise_approval_needed(vault, vault_id, records, signing_keys, highest, missing)
+                why = signed_key_refusal(vault, missing)
+                if why is not None:
+                    crypto.require_linked_chain(records, signing_keys, highest)  # a broken chain says so first
+                    raise VaultKeyReportedError(why)
+                self._raise_unknown_signer(vault, records, signing_keys, highest)
+            head = crypto.verify_version_chain(records, signing_keys, highest)
+            current_version = _positive_int(vault.get("current_version"), "vault.current_version")
+            if current_version != head[0]:
+                fault = VaultChainAheadError if head[0] > current_version else VaultStateError
+                raise fault("vault current version does not match its signed chain")
+            try:
+                self._state.record_vault_head(vault_id, head[0], head[1].hex(), checked_against)
+            except VaultHeadMovedError:
+                if last_try:
+                    raise
+                continue
+            break
         self._settle_key_change(vault, records)
         return head
 

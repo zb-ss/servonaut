@@ -232,6 +232,12 @@ class VaultRecovery:
                         "status": "awaiting_grant", "grant_status": "awaiting_grant",
                     })
 
+    def _escrow_ids(self, vault_id: str) -> list[str]:
+        """The vault's live recovery keys: those a test seeded and those registered through the service."""
+        registered = self._vaults[vault_id].get("escrow", {})
+        live = [escrow_id for escrow_id, row in registered.items() if not row.get("revoked_at")]
+        return [*self._escrows.get(vault_id, []), *live]
+
     # -- access_recovery ---------------------------------------------------
 
     def _add_access_recovery(self, answer: dict[str, Any], vault: dict[str, Any], user_id: int) -> None:
@@ -249,12 +255,12 @@ class VaultRecovery:
         if role not in {"owner", "admin"} or self._can_open(vault, user_id):
             return None
         if vault["kind"] == "personal":
-            escrow_ids = self._escrows.get(vault["vault_id"], [])
+            escrow_ids = self._escrow_ids(vault["vault_id"])
             return access_state("escrow" if escrow_ids else "locked_out", escrow_ids=escrow_ids)
         holders = {holder: self._role(vault, holder) for holder in vault["grants"]}
         if {"owner", "admin"} & set(holders.values()):
             return access_state("another_admin")
-        escrow_ids = self._escrows.get(vault["vault_id"], [])
+        escrow_ids = self._escrow_ids(vault["vault_id"])
         if escrow_ids:
             # Only the owner holds the recovery key; an admin asks them.
             return access_state("escrow", escrow_ids=escrow_ids) if role == "owner" else access_state("owner_escrow")
@@ -294,7 +300,7 @@ class VaultRecovery:
                 return refusal
             vault = self._vaults[vault_id]
             contents = self._vault_contents(vault_id)
-            escrow_ids = self._escrows.get(vault_id, [])
+            escrow_ids = self._escrow_ids(vault_id)
             blocked_by = "recovery_key_exists" if escrow_ids else None
             if self._can_open(vault, user_id):
                 blocked_by = "vault_still_openable"
@@ -356,7 +362,7 @@ class VaultRecovery:
             return _refusal(422, "invalid_signature", "Discard signature did not verify", field="signature")
         if self._can_open(vault, user_id):
             return _refusal(409, "vault_still_openable", "Your identity can still open this vault")
-        escrow_ids = self._escrows.get(vault_id)
+        escrow_ids = self._escrow_ids(vault_id)
         if escrow_ids and not lost:
             return _refusal(409, "recovery_key_exists", "This vault has a recovery key", escrow_ids=list(escrow_ids))
         if escrow_ids and self._second_factor_stale:

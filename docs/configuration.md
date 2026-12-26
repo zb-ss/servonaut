@@ -632,6 +632,8 @@ key. Those values are stored separately with operating-system key protection.
 If you lost every device and your recovery key, see
 [Starting over](cli-reference.md#starting-over-with-an-empty-personal-vault).
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+
 | Field | Type | Description |
 |-------|------|-------------|
 | `vault.auto_grant` | bool | Lets an eligible administrator process pending automatic grants. The team vault policy still decides whether approval is required. It does not gate approving a changed or earlier vault identity, which any member can do with Process grants. |

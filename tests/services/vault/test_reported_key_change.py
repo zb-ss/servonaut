@@ -174,7 +174,7 @@ def test_an_unreadable_store_never_stops_forgetting_the_vault(tmp_path, stored):
     state = VaultLocalState(computer.state_path)
     data = state.load()
     data["reported_grants"] = data["ask_before_access"] = stored
-    state.save(data)
+    state._write(data)
 
     assert state.reported_grant_note(VAULT_ID) == {"damaged": True}
     state.forget_vault(VAULT_ID)
@@ -185,7 +185,7 @@ def test_forgetting_a_vault_drops_the_note_and_the_mark(tmp_path):
     computer, vault = base._Computer(tmp_path), base._vault()
     base._approve(computer, vault)
     state = VaultLocalState(computer.state_path)
-    state.settle_reported_grant("other", 1)
+    state.settle_reported_grant("other", 1, state.reported_grant_note("other"))
     state.forget_vault(VAULT_ID)
 
     assert state.reported_grant_note(VAULT_ID) is None
@@ -370,12 +370,40 @@ def _with_recovery_key(vault, identity_id, seed, label):
     return escrow_id
 
 
-def test_a_reported_owners_recovery_key_never_gets_a_key(tmp_path):
+def test_an_owner_seals_the_vault_key_to_no_recovery_key_of_another_account(tmp_path):
     computer, vault = base._Computer(tmp_path), base._vault()
     vault["roster"][1]["role"] = "owner"
     _with_recovery_key(vault, base.SAM_ID, base.SAM_SEED, "theirs")
 
-    # No note: the roster's word alone is enough to leave it out.
+    # A team has one owner: where that is this person, nobody else's recovery key gets the vault key.
+    assert RotationService(computer.client, None)._checked_escrows(vault, computer.local) == []
+
+
+def _admin_of_a_reported_owner(tmp_path):
+    computer, vault = base._Computer(tmp_path), base._vault()
+    vault["roster"][0]["role"], vault["roster"][1]["role"] = "admin", "owner"
+    escrow_id = _with_recovery_key(vault, base.SAM_ID, base.SAM_SEED, "theirs")
+    return computer, vault, escrow_id
+
+
+@pytest.mark.asyncio
+async def test_a_key_change_covers_the_recovery_key_of_a_reported_owner(tmp_path):
+    computer, vault, escrow_id = _admin_of_a_reported_owner(tmp_path)
+    vault["my_grant"] = base._grant(granter_id=base.FORMER_ID, seed=base.FORMER_SEED)
+
+    sent = await _rotate(computer, vault)
+
+    # The service refuses a change that leaves a live recovery key out.
+    assert [grant["escrow_id"] for grant in sent["escrow_grants"]] == [escrow_id]
+
+
+def test_after_taking_the_key_back_a_reported_owners_recovery_key_is_left_out(tmp_path):
+    computer, vault = base._Computer(tmp_path), base._vault()
+    # Only the owner can take a key back, so the note comes before the roles change.
+    base._approve(computer, vault)
+    vault["roster"][0]["role"], vault["roster"][1]["role"] = "admin", "owner"
+    _with_recovery_key(vault, base.SAM_ID, base.SAM_SEED, "theirs")
+
     assert RotationService(computer.client, None)._checked_escrows(vault, computer.local) == []
 
 
@@ -389,6 +417,39 @@ def test_after_taking_the_key_back_only_the_own_recovery_keys_get_it(tmp_path):
     kept = RotationService(computer.client, None)._checked_escrows(vault, computer.local)
 
     assert [escrow_id for escrow_id, _key in kept] == [own]
+
+
+EARLIER_ID = "77777777-7777-4777-8777-777777777777"  # leak-guard:allow — neutral placeholder id
+EARLIER_SEED = b"i" * 32
+
+
+def _with_an_earlier_own_key(tmp_path, *, approved_here, key_change_due):
+    """A recovery key registered with an identity the reader had before this one."""
+    computer, vault = base._Computer(tmp_path), base._vault()
+    earlier = base._identity(EARLIER_SEED, b"j" * 32, EARLIER_ID, 1, grantable=False)
+    vault["identities"][EARLIER_ID] = earlier
+    if key_change_due:
+        base._approve(computer, vault)
+    if approved_here:
+        computer.client._pins.approve_retired(earlier)
+    escrow_id = _with_recovery_key(vault, EARLIER_ID, EARLIER_SEED, "earlier")
+    return computer, vault, escrow_id
+
+
+@pytest.mark.parametrize("key_change_due", [False, True], ids=["ordinary", "taken-back"])
+def test_an_approved_earlier_recovery_key_of_the_owner_gets_the_new_key(tmp_path, key_change_due):
+    computer, vault, escrow_id = _with_an_earlier_own_key(
+        tmp_path, approved_here=True, key_change_due=key_change_due)
+
+    kept = RotationService(computer.client, None)._checked_escrows(vault, computer.local)
+
+    assert [kept_id for kept_id, _key in kept] == [escrow_id]
+
+
+def test_after_taking_the_key_back_an_unapproved_earlier_recovery_key_is_left_out(tmp_path):
+    computer, vault, _escrow_id = _with_an_earlier_own_key(tmp_path, approved_here=False, key_change_due=True)
+
+    assert RotationService(computer.client, None)._checked_escrows(vault, computer.local) == []
 
 
 # -- H4: nothing the reading path refuses is signed --------------------------
@@ -470,7 +531,7 @@ def _second_computer(tmp_path, vault):
     """Took the same key back, saw it changed, and was never asked about anybody."""
     computer = base._Computer(tmp_path / "second")
     state = VaultLocalState(computer.state_path)
-    state.settle_reported_grant(VAULT_ID, 1)
+    state.settle_reported_grant(VAULT_ID, 1, state.reported_grant_note(VAULT_ID))
     computer.client._signed = AsyncMock(return_value={"accepted": []})
     return computer
 

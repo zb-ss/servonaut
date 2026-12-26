@@ -7054,7 +7054,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             if requires_native:
                 raise KnownToolError("Native Vault SSH credential is unavailable")
         elif requires_native:
-            raise KnownToolError("Native Vault SSH credential has no active runtime")
+            from servonaut.services.vault.platform_support import vault_missing_reason
+
+            raise KnownToolError(vault_missing_reason(
+                "Native Vault SSH credential has no active runtime"
+            ))
 
         ref = await self._ssh_ref(instance)
         if ref is None or ref.source not in {'personal', 'team'}:

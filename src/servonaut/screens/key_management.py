@@ -11,6 +11,7 @@ from textual.containers import Container, Vertical, Horizontal, ScrollableContai
 
 from textual.content import Content
 from servonaut.i18n import tr
+from servonaut.services.vault import platform_support
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.utils.markup import cell, escape_markup, literal, message_content
@@ -186,7 +187,10 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         from servonaut.widgets.sidebar import is_nav_route_visible
 
         hint = self.query_one("#keys_vault_hint")
-        hint.display = is_nav_route_visible(self.app, "nav_vault")
+        # No offer to go and use a vault that can't work here.
+        hint.display = (
+            not platform_support.vault_unsupported() and is_nav_route_visible(self.app, "nav_vault")
+        )
 
     def on_screen_resume(self) -> None:
         super().on_screen_resume()

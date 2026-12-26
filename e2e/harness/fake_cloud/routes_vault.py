@@ -199,6 +199,8 @@ class VaultCloud(VaultRecovery):
             self._identities: dict[int, dict[str, Any]] = {}
             # Identities a user left behind with an identity reset (see ``retire_identity``).
             self._retired_identities: list[dict[str, Any]] = []
+            # Approval answers still to be lost on the way (``lose_approval_answers``).
+            self._lost_approvals = 0
             self._fixture_keys: dict[int, tuple[bytes, bytes]] = {}
             self._devices: dict[str, _Device] = {}
             self._recovery_wraps: dict[int, dict[str, Any]] = {}
@@ -575,6 +577,20 @@ class VaultCloud(VaultRecovery):
                 if entry["user_id"] == recipient_user_id:
                     entry.update(status="granted", grant_status="granted", identity=self._public_identity(recipient),
                                  identity_id=recipient["identity_id"], fingerprint=recipient["fingerprint"])
+    def lose_approval_answers(self, count: int = 1) -> None:
+        """Control: drop the connection instead of answering the next approvals read."""
+        with self._lock:
+            self._lost_approvals = count
+
+    def take_lost_approval(self) -> bool:
+        with self._lock:
+            lost, self._lost_approvals = self._lost_approvals > 0, max(0, self._lost_approvals - 1)
+            return lost
+
+    def revoke_device(self, device_id: str) -> None:
+        """Control: the device is removed from another computer."""
+        with self._lock:
+            self._devices[device_id].status = "revoked"
 
     def retire_identity(self, user_id: int) -> str:
         """Control: the user's identity is reset, so a fresh ``vault setup`` creates a replacement.
@@ -587,16 +603,20 @@ class VaultCloud(VaultRecovery):
 
         The real service confirms a reset by e-mail before it takes effect;
         the fake applies it at once, which is the only simplification here.
-        Only invited team members can be retired: the vault creator's own
-        roster entry is static and would keep naming the retired identity.
+        A vault creator's own roster entry is static, so it is retired only
+        where the team's membership is kept, which then names the person anew.
         """
         with self._lock:
             identity = self._identities.get(user_id)
             if identity is None:
                 raise KeyError(user_id)
             for vault in self._vaults.values():
-                if any(entry["user_id"] == user_id for entry in vault["roster"]):
-                    raise ValueError(f"user {user_id} has a static roster entry; retire an invited member")
+                if not any(entry["user_id"] == user_id for entry in vault["roster"]):
+                    continue
+                members = self._team_members(str((vault.get("team") or {}).get("slug", ""))) or []
+                if not any(int(member["user_id"]) == user_id for member in members):
+                    raise ValueError(f"user {user_id} has a static roster entry that would keep the old identity")
+                vault["roster"] = [entry for entry in vault["roster"] if entry["user_id"] != user_id]
             self._retired_identities.append({**identity, "status": "retired", "grantable": False})
             del self._identities[user_id]
             self._fixture_keys.pop(user_id, None)
@@ -704,6 +724,9 @@ class VaultCloud(VaultRecovery):
                 return None, _error("device_signature_replayed", "Device signature nonce was already used", 403)
             self._used_nonces.add(nonce_key)
             device.last_seen_at = _now()
+            if device.status == "active" and not request.path.endswith("/devices/me/approval"):
+                # The approval is handed out until the device signs something else.
+                device.sealed_bundle = device.endorsement_signature = None
             return device, None
 
     def authenticate_bootstrap(
@@ -783,7 +806,7 @@ class VaultCloud(VaultRecovery):
             {"vault_id": vault_id, "name": vault["name"], "team_slug": vault["team"]["slug"],
              "others_reported": False}
             for vault_id, vault in self._vaults.items()
-            if vault["kind"] == "team" and set(vault["grants"]) == {user_id} and not self._escrows.get(vault_id)
+            if vault["kind"] == "team" and set(vault["grants"]) == {user_id} and not self._escrow_ids(vault_id)
         ]
 
     def _parsed_enrollment(
@@ -1003,7 +1026,7 @@ class VaultCloud(VaultRecovery):
                                   "pending_recipients": sum(entry["status"] == "awaiting_grant" for entry in roster)},
                        "poll_after_seconds": 300})
         self._add_access_recovery(answer, vault, user_id)
-        answer["escrow"] = [
+        placeholders = [
             {"escrow_id": escrow_id, "label": "Office safe", "enc_public_key": base64.b64encode(bytes(32)).decode(),
              "owner_identity_id": vault["versions"][0]["creator_identity_id"],
              "signature": base64.b64encode(bytes(64)).decode(), "created_at": vault["created_at"], "revoked_at": None}
@@ -1011,6 +1034,11 @@ class VaultCloud(VaultRecovery):
         ]
         if self._capabilities is not None:
             answer["capabilities"] = list(self._capabilities)
+        escrow = [
+            {key: row[key] for key in ("escrow_id", "label", "enc_public_key", "owner_identity_id", "signature", "created_at", "revoked_at")}
+            for row in vault.get("escrow", {}).values()
+        ]
+        answer["escrow"] = placeholders + escrow
         if vault["kind"] == "team":
             answer["roster"] = [
                 {**copy.deepcopy(entry), "grant": copy.deepcopy(vault["grants"].get(entry["user_id"])),
@@ -1062,6 +1090,94 @@ class VaultCloud(VaultRecovery):
             vault["grants"][user_id] = {"grant_id": str(uuid.uuid4()), "version": 1, "sealed_private_key": _b64(sealed), "granter_identity_id": identity["identity_id"], "signature": _b64(grant_sig), "created_at": _now()}
             self._vaults[vault_id], self._items[vault_id], self._exposures[vault_id] = vault, {}, []
             return 201, self._vault_payload(vault, user_id)
+
+    def register_escrow(self, vault_id: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:
+        """``POST …/escrow``: the vault's owner registers an offline recovery key (contract 6.9)."""
+        with self._lock:
+            vault = self._vaults.get(vault_id)
+            identity = self._identity(user_id)
+            if vault is None or identity is None or self._role(vault, user_id) != "owner":
+                return 404, {"error": {"code": "not_found", "message": "Vault not found"}}
+            escrow_id = _uuid(body.get("escrow_id"))
+            enc_key = _decode(body.get("enc_public_key"), KEY_BYTES)
+            signature = _decode(body.get("signature"), SIG_BYTES)
+            label = body.get("label")
+            if escrow_id is None or enc_key is None or signature is None or not isinstance(label, str) or not label:
+                return 422, {"error": {"code": "validation_failed", "message": "Recovery key is invalid"}}
+            message = _lp("svn-tv-escrow-v1", vault_id, escrow_id, enc_key, label, identity["identity_id"])
+            if not _verify(_decode(identity["sig_public_key"], KEY_BYTES), message, signature):
+                return 422, {"error": {"code": "invalid_signature", "message": "Recovery key signature did not verify"}}
+            row = {"escrow_id": escrow_id, "label": label, "enc_public_key": _b64(enc_key),
+                   "owner_identity_id": identity["identity_id"], "signature": _b64(signature),
+                   "created_at": _now(), "revoked_at": None, "grant": None}
+            vault.setdefault("escrow", {})[escrow_id] = row
+            return 201, {key: value for key, value in row.items() if key != "grant"}
+
+    def _escrow_grants(
+        self, vault: dict[str, Any], identity: dict[str, Any], records: list[Any],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Store the valid grants to recovery keys; ``(accepted, skipped)``, as the service answers."""
+        record = vault["versions"][-1]
+        accepted: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for grant in records:
+            escrow_id = str(grant.get("escrow_id", ""))
+            row = vault.get("escrow", {}).get(escrow_id)
+            sealed = _decode(grant.get("sealed_private_key"), SEALED_KEY_BYTES)
+            signature = _decode(grant.get("signature"), SIG_BYTES)
+            if row is None:
+                skipped.append({"escrow_id": escrow_id, "reason": "unknown_escrow"})
+                continue
+            if row["grant"] is not None and row["grant"]["version"] == vault["current_version"]:
+                skipped.append({"escrow_id": escrow_id, "reason": "already_granted"})
+                continue
+            message = None if sealed is None else _lp(
+                "svn-tv-grant-v1", vault["vault_id"], vault["scope"], vault["current_version"],
+                _decode(record["public_key"], KEY_BYTES), 0, escrow_id,
+                hashlib.sha256(_decode(row["enc_public_key"], KEY_BYTES)).digest(),
+                hashlib.sha256(sealed).digest(), identity["identity_id"])
+            if message is None or signature is None or not _verify(
+                    _decode(identity["sig_public_key"], KEY_BYTES), message, signature):
+                skipped.append({"escrow_id": escrow_id, "reason": "invalid_signature"})
+                continue
+            row["grant"] = {"grant_id": str(uuid.uuid4()), "version": vault["current_version"],
+                            "sealed_private_key": _b64(sealed), "granter_identity_id": identity["identity_id"],
+                            "signature": _b64(signature), "created_at": _now()}
+            accepted.append({"escrow_id": escrow_id, "grant_id": row["grant"]["grant_id"]})
+        return accepted, skipped
+
+    def escrow_challenge(self, vault_id: str, escrow_id: str, user_id: int) -> tuple[int, dict[str, Any]]:
+        """Step one of a recovery: the key's own grant and a proof only that key can open."""
+        with self._lock:
+            vault = self._vaults.get(vault_id)
+            row = (vault or {}).get("escrow", {}).get(escrow_id)
+            if vault is None or row is None or self._role(vault, user_id) != "owner":
+                return 404, {"error": {"code": "not_found", "message": "Recovery key not found"}}
+            if row["grant"] is None or row["grant"]["version"] != vault["current_version"]:
+                return 409, {"error": {"code": "escrow_unusable", "message": "The recovery key cannot open the vault",
+                                       "details": {"escrow_id": escrow_id}}}
+            row["proof"] = os.urandom(40)
+            sealed = SealedBox(PublicKey(_decode(row["enc_public_key"], KEY_BYTES))).encrypt(row["proof"])
+            return 200, {"escrow_id": escrow_id, "version": vault["current_version"], "escrow_grant": row["grant"],
+                         "challenge": {"sealed": _b64(sealed), "expires_at": _approval_expiry()}}
+
+    def escrow_recover(
+        self, vault_id: str, escrow_id: str, body: dict[str, Any], user_id: int,
+    ) -> tuple[int, dict[str, Any]]:
+        """Step two: the proof, and the owner's grant of the current version to their own identity."""
+        with self._lock:
+            vault = self._vaults.get(vault_id)
+            row = (vault or {}).get("escrow", {}).get(escrow_id)
+            if vault is None or row is None or self._role(vault, user_id) != "owner":
+                return 404, {"error": {"code": "not_found", "message": "Recovery key not found"}}
+            proof = _decode(body.get("proof"), 40)
+            if proof is None or not hmac.compare_digest(proof, row.pop("proof", b"")):
+                return 422, {"error": {"code": "invalid_recovery_proof", "message": "The proof did not match"}}
+            status, answer = self.add_grants(
+                vault_id, {"version": vault["current_version"], "grants": [body.get("grant")]}, user_id)
+            if status != 200:
+                return status, answer
+            return 200, self._vault_payload(vault, user_id)
 
     def app_key_fingerprints(self, user_id: int, item_type: str) -> list[str]:
         """Fingerprints of the live *item_type* items in the user's personal vault."""
@@ -1173,6 +1289,10 @@ class VaultCloud(VaultRecovery):
                 return 404, {"error": {"code": "not_found", "message": "Vault not found"}}
             version = int(body.get("version", 0))
             records = body.get("grants")
+            escrow_records = body.get("escrow_grants")
+            if escrow_records is not None and version != vault["current_version"]:
+                return 409, {"error": {"code": "version_conflict", "message": "The vault key changed",
+                                       "details": {"current_version": vault["current_version"]}}}
             if version != vault["current_version"] or not isinstance(records, list):
                 return 422, {"error": {"code": "validation_failed", "message": "Grant version or records are invalid"}}
             record = vault["versions"][-1]
@@ -1204,7 +1324,11 @@ class VaultCloud(VaultRecovery):
                     if roster["user_id"] == recipient_user:
                         roster["status"], roster["grant_status"] = "granted", "granted"
                 accepted.append({"recipient_user_id": recipient_user, "recipient_identity_id": recipient_id})
-            return 200, {"accepted": accepted, "skipped": skipped}
+            result: dict[str, Any] = {"accepted": accepted, "skipped": skipped}
+            if escrow_records is not None:
+                result["escrow_accepted"], result["escrow_skipped"] = self._escrow_grants(
+                    vault, identity, escrow_records)
+            return 200, result
 
     def approve_recipient(self, vault_id: str, recipient: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:
         """``POST …/recipients/{user_id}/approve``: an owner or admin signs that they compared a member's identity.
@@ -1258,6 +1382,13 @@ class VaultCloud(VaultRecovery):
             rewraps = self._item_rewraps(vault_id, body.get("item_rewraps"), old_version + 1, identity)
             if isinstance(rewraps, tuple):
                 return rewraps
+            escrow_records = [row for row in body.get("escrow_grants") or [] if isinstance(row, dict)]
+            covered = {str(row.get("escrow_id")) for row in escrow_records}
+            missing = sorted(
+                escrow_id for escrow_id, row in vault.get("escrow", {}).items()
+                if not row["revoked_at"] and escrow_id not in covered)
+            if missing:
+                return _refusal(422, "grant_coverage", "A recovery key is not covered", missing_escrow_ids=missing)
             vault["versions"].append({"version": old_version + 1, "public_key": _b64(public_key), "prev_hash": _b64(previous),
                                       "record_hash": _b64(_digest("svn-tv-version-hash-v1", message, signature)),
                                       "creator_identity_id": identity["identity_id"], "signature": _b64(signature), "created_at": _now(), "retired_at": None})
@@ -1267,6 +1398,13 @@ class VaultCloud(VaultRecovery):
                 vault["versions"].pop()
                 vault["current_version"] = old_version
                 return grant_status, grant_result
+            escrow_before = copy.deepcopy(vault.get("escrow", {}))
+            _accepted, refused = self._escrow_grants(vault, identity, escrow_records)
+            if refused:
+                vault["versions"].pop()
+                vault["current_version"] = old_version
+                vault["escrow"] = escrow_before
+                return _refusal(422, "validation_failed", "A recovery key grant is invalid", field="escrow_grants")
             for item_id, wrapped, wrap_signature in rewraps:
                 self._items[vault_id][item_id].update({
                     "key_version": old_version + 1, "wrapped_item_key": _b64(wrapped),
@@ -2073,6 +2211,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     async def approval_me(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
         target = device
+        if _approval_state(target) == "approved" and vault.take_lost_approval():
+            assert request.transport is not None
+            request.transport.close()
         return web.json_response({"state": _approval_state(target), "approver_device_id": target.approver_device_id,
                                   "approver_device_name": vault._devices[target.approver_device_id].name if target.approver_device_id else None,
                                   "approver_nonce": _b64(target.approver_nonce) if target.approver_nonce else None,
@@ -2127,6 +2268,16 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
             return _problem("reason")
         target.status = "rejected"
         return web.json_response({"state": "rejected", "attempts_remaining": 0})
+
+    async def device_remove(request: web.Request, device: Optional[_Device]) -> web.Response:
+        assert device is not None
+        target = vault._devices.get(request.match_info["device_id"])
+        if target is None or target.user_id != device.user_id:
+            return _not_found()
+        if (await json_body(request)).get("reason") not in {"retired", "lost", "compromised"}:
+            return _problem("reason")
+        target.status = "revoked"
+        return web.json_response({"device": vault._public_device(target, None)})
 
     async def device_activate(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
@@ -2224,6 +2375,25 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     async def grants(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
         status, body = vault.add_grants(request.match_info["vault_id"], await json_body(request), device.user_id)
+        return web.json_response(body, status=status)
+
+    async def escrow_create(request: web.Request, device: Optional[_Device]) -> web.Response:
+        assert device is not None
+        status, body = vault.register_escrow(
+            request.match_info["vault_id"], await json_body(request), device.user_id)
+        return web.json_response(body, status=status)
+
+    async def escrow_challenge(request: web.Request, device: Optional[_Device]) -> web.Response:
+        assert device is not None
+        status, body = vault.escrow_challenge(
+            request.match_info["vault_id"], request.match_info["escrow_id"], device.user_id)
+        return web.json_response(body, status=status)
+
+    async def escrow_recover(request: web.Request, device: Optional[_Device]) -> web.Response:
+        assert device is not None
+        status, body = vault.escrow_recover(
+            request.match_info["vault_id"], request.match_info["escrow_id"], await json_body(request),
+            device.user_id)
         return web.json_response(body, status=status)
 
     async def recipient_approve(request: web.Request, device: Optional[_Device]) -> web.Response:
@@ -2488,6 +2658,7 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     # verified in ``register_device`` instead of trying generic lookup first.
     router.add_post(f"{VAULT}/devices", device_register_bootstrap)
     router.add_get(f"{VAULT}/devices", route(devices_list))
+    router.add_delete(f"{VAULT}/devices/{{device_id}}", route(device_remove))
     router.add_get(f"{VAULT}/devices/me/approval", route(approval_me, pending=True))
     router.add_post(f"{VAULT}/devices/me/approval/reveal", route(reveal, pending=True))
     router.add_post(f"{VAULT}/devices/me/activate", route(device_activate, pending=True))
@@ -2506,6 +2677,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     router.add_put(f"{VAULTS}/{{vault_id}}/items/{{item_id}}", route(item_put))
     router.add_delete(f"{VAULTS}/{{vault_id}}/items/{{item_id}}", route(item_delete))
     router.add_post(f"{VAULTS}/{{vault_id}}/grants", route(grants))
+    router.add_post(f"{VAULTS}/{{vault_id}}/escrow", route(escrow_create))
+    router.add_post(f"{VAULTS}/{{vault_id}}/escrow/{{escrow_id}}/recovery-challenge", route(escrow_challenge))
+    router.add_post(f"{VAULTS}/{{vault_id}}/escrow/{{escrow_id}}/recover", route(escrow_recover))
     router.add_post(f"{VAULTS}/{{vault_id}}/recipients/{{user_id}}/approve", route(recipient_approve))
     router.add_post(f"{VAULTS}/{{vault_id}}/rotate", route(rotate))
     router.add_get(f"{VAULTS}/{{vault_id}}/exposures", route(exposures))

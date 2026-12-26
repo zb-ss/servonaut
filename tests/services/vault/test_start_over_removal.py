@@ -604,7 +604,7 @@ async def test_a_new_vault_only_when_asked_and_in_the_plan(tmp_path):
 @pytest.mark.asyncio
 async def test_without_the_note_nothing_is_sent(tmp_path):
     world = World(tmp_path)
-    world.state.set_start_over_note = MagicMock(side_effect=OSError("disk full"))
+    world.state.record_start_over_sent = MagicMock(side_effect=OSError("disk full"))
     await refused(world, "could_not_check")
     assert world.posted == []
 
@@ -618,7 +618,7 @@ def test_forgetting_a_vault_keeps_everything_else(tmp_path):
     state.record_vault_head(OTHER_ID, 1, "cd" * 32)
     stored = state.load()
     stored["something_newer"] = {"kept": True}
-    state.save(stored)
+    state._write(stored)
     state.set_start_over_note(_note(vault_id=OTHER_ID))
 
     state.forget_vault(VAULT_ID)
@@ -761,7 +761,7 @@ def test_a_malformed_note_is_dropped_and_said(tmp_path, caplog, changes):
     state = VaultLocalState(tmp_path / "vault" / "state.json")
     stored = state.load()
     stored["start_over_pending"] = {str(USER): {**_note(), **changes}}
-    state.save(stored)
+    state._write(stored)
     assert state.start_over_note(USER) is None
     assert "start_over_pending" not in state.load() and "unreadable note" in caplog.text
 
@@ -871,7 +871,7 @@ async def test_a_stored_head_of_another_shape_refuses(tmp_path, stored):
     world = World(tmp_path)
     state = world.state.load()
     state["vault_heads"][VAULT_ID] = stored
-    world.state.save(state)
+    world.state._write(state)
     await refused(world, "vault_unverified")
     assert world.posted == []
 

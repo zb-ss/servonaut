@@ -35,6 +35,7 @@ from typing import Any, Callable, Optional, Tuple
 from servonaut.services.memory import passphrase_store
 from servonaut.services.memory import sync_service as _sync_module
 from servonaut.services.memory.remembered_passphrase import remember_passphrase_expired
+from servonaut.services.vault import platform_support
 from servonaut.services.memory.sync_service import (
     LocalUnlock, MemorySyncService, VaultUnlock,
 )
@@ -107,7 +108,13 @@ _UPLOAD_LOCKED = {
 
 def upload_locked_text(reason: "LockReason") -> str:
     """Why findings stayed on this computer, and that they are uploaded later."""
-    why = _UPLOAD_LOCKED.get(getattr(reason, "value", str(reason)), "Memory Sync is locked here.")
+    key = getattr(reason, "value", str(reason))
+    why = _UPLOAD_LOCKED.get(key, "Memory Sync is locked here.")
+    if platform_support.vault_unsupported():
+        why = {
+            "vault_locked": platform_support.VAULT_UNSUPPORTED_MESSAGE,
+            "not_kept": f"Memory Sync is locked here: unlock it in the Servonaut app and choose {_LABEL}.",
+        }.get(key, why)
     return (
         f"Saved on this computer only for now. {why} The finding is uploaded the "
         "next time Memory Sync is unlocked, here or in the Servonaut app."
@@ -194,6 +201,8 @@ def locked_hint(reason: LockReason, surface: str = DEFAULT_SURFACE) -> str:
         surface: What is reading, named in the hint (the MCP server unless
             the caller is the CLI or another process).
     """
+    if reason is LockReason.VAULT_LOCKED and platform_support.vault_unsupported():
+        return f"This server is shared through a team. {platform_support.VAULT_UNSUPPORTED_MESSAGE}"
     capitalised = surface[:1].upper() + surface[1:]
     again = "the MCP server" if surface == DEFAULT_SURFACE else surface
     return _HINTS[reason].format(surface=surface, Surface=capitalised, again=again)

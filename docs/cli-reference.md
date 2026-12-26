@@ -637,6 +637,11 @@ remain on the device; the service stores encrypted records and signed metadata.
 Sign in first with `servonaut login`. On a server that does not provide the
 feature, existing local and Bitwarden SSH configuration continues to work.
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+On Windows, every `servonaut vault` and `servonaut ca` command says so and exits
+with code 1; with `--json` it prints one object with the code
+`vault_unsupported_platform`.
+
 ```
 servonaut vault status
 servonaut vault setup
@@ -884,10 +889,15 @@ server's old Bitwarden reference. It never deletes the Bitwarden item; cancel
 or a failed proof leaves the existing server access in place.
 
 For a sole-owner team, `servonaut vault escrow setup --vault VAULT_ID --label
-LABEL` prints an offline recovery key once. `servonaut vault escrow recover`
-uses a hidden prompt. A lost or compromised report can require a fresh MFA
-login before escrow recovery. Servonaut cannot yet open a personal vault with
-such a key after an identity reset.
+LABEL` prints an offline recovery key once. The new key can open the vault right
+away. If it cannot, the command says so, exits with `1` (`--json`:
+`"can_open_vault": false`), and `servonaut vault grants process` repeats the
+grant. Run that command once for a key made with Servonaut 2.38 or earlier. The
+label has 1 to 100 characters, with no control characters and no blanks at its
+start or end. `servonaut vault escrow recover` uses a hidden
+prompt. A lost or compromised report can require a fresh MFA login before
+escrow recovery. Servonaut cannot yet open a personal vault with such a key
+after an identity reset.
 
 ---
 

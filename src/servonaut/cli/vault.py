@@ -30,20 +30,22 @@ from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
     TEAM_VAULT_KEY_NOTE,
-    VAULT_KEY_ROTATED_FIRST,
     approval_question,
     grant_summary,
     member_approval_lines,
     key_change_required_line,
     rotation_summary,
+    vault_key_rotated_first,
     ssh_rotation_failure,
     terminal_safe,
 )
 from servonaut.services.vault.errors import (
-    UNBIND_NOT_AVAILABLE, HostKeysNeeded, VaultDuplicateKey, VaultKeyInUse, VaultUserError, vault_failure_reason,
+    UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultDuplicateKey, VaultKeyInUse, VaultUserError,
+    vault_failure_reason,
 )
 from servonaut.services.vault.reset_impact import spent_recovery_key_note
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
+from servonaut.services.vault import onboarding, platform_support
 
 _EXIT_OK = 0
 _EXIT_ERROR = 1
@@ -400,6 +402,34 @@ def _redact_revealed(value: Any) -> Any:
     if isinstance(value, list):
         return [_redact_revealed(item) for item in value]
     return value
+
+
+_RECOVERY_KEY_CANNOT_OPEN = (
+    "The recovery key is registered, but it cannot open the vault yet. "
+    "Run `servonaut vault grants process` to repeat the grant."
+)
+
+
+def _recovery_keys_failed(results: Any) -> bool:
+    """Whether a grant run left a recovery key without the vault key."""
+    return isinstance(results, list) and any(
+        isinstance(run, Mapping) and (run.get("recovery_keys_failed") or run.get("recovery_keys_error"))
+        for run in results
+    )
+
+
+async def _print_report_advice(services: Any, report: Any) -> None:
+    """What a stored device report leaves to do; said beside the answer, also with ``--json``."""
+    if not isinstance(report, Mapping):
+        return
+    if report.get("report") == "stored":
+        print("This computer is already removed from your devices: the report was stored.", file=sys.stderr)
+    if report.get("identity_reset_recommended") is True:
+        step = onboarding.before_reset(onboarding.RESET_IDENTITY, await _invoke(services, "reset_impact"))
+        if step is onboarding.RESET_IDENTITY:
+            print("Reset your vault identity next: `servonaut vault reset-identity`.", file=sys.stderr)
+        else:
+            print(f"{step.message} Next: `{step.command}`.", file=sys.stderr)
 
 
 def _print(value: Any, *, json_output: bool, revealed: bool = False) -> None:
@@ -820,8 +850,10 @@ _ITEM_COMMANDS = frozenset({"show", "rename", "delete"})
 
 
 async def _not_found_message(services: Any, args: argparse.Namespace) -> Optional[str]:
-    """The sentence for a "not found" answer, or None when the command names no vault or item."""
+    """The sentence for a "not found" answer, or None when the command names no device, vault or item."""
     command, vault_id = args.vault_command, getattr(args, "vault", None)
+    if command == "devices" and getattr(args, "device_id", None):
+        return "You have no device with this ID. Run `servonaut vault devices list` to see your devices."
     if not vault_id or command not in _VAULT_COMMANDS | _ITEM_COMMANDS:
         return None
     if getattr(args, "rotate_ssh", None):
@@ -1420,11 +1452,21 @@ async def _handle(args: argparse.Namespace) -> int:
                 if not identity or not expires_at:
                     raise RuntimeError("pending-device registration did not return approval state")
                 attempt = 0
+                shown = None
+                unreachable = False
                 while True:
                     approval = await _invoke(services, "poll_pending_device", identity=identity, expires_at=expires_at)
                     state = approval.get("state") if isinstance(approval, Mapping) else None
-                    if state == "revealed":
-                        print(f"Safety number: {_plain(approval.get('safety_number'))}", file=sys.stderr)
+                    number = approval.get("safety_number") if isinstance(approval, Mapping) else None
+                    if number and number != shown:
+                        shown = number
+                        print(f"Safety number: {_plain(number)}", file=sys.stderr)
+                    if state == "unreachable" and not unreachable:
+                        print(
+                            "The service can't be reached at the moment. Still trying until the request expires.",
+                            file=sys.stderr,
+                        )
+                    unreachable = state == "unreachable"
                     if state == "approved":
                         approved_payload = approval.get("approval") if isinstance(approval, Mapping) else None
                         if not isinstance(approved_payload, Mapping):
@@ -1439,14 +1481,17 @@ async def _handle(args: argparse.Namespace) -> int:
                             json_output=output,
                         )
                         break
-                    await asyncio.sleep(_approval_poll_delay(services, attempt))
+                    retry_after = approval.get("retry_after") if isinstance(approval, Mapping) else None
+                    await asyncio.sleep(max(_approval_poll_delay(services, attempt), retry_after or 0))
                     attempt += 1
             elif args.vault_devices_command == "approve":
                 _print(await _invoke(services, "approve_device", device_id=args.device_id, confirmation=_confirm_sas), json_output=output)
             else:
                 if not _confirm(args, f"Revoke device {args.device_id} as {args.reason}"):
                     return _EXIT_ABORTED
-                _print(await _invoke(services, "revoke_device", device_id=args.device_id, reason=args.reason), json_output=output)
+                report = await _invoke(services, "revoke_device", device_id=args.device_id, reason=args.reason)
+                _print(report, json_output=output)
+                await _print_report_advice(services, report)
         elif command == "create":
             created = await _invoke(services, "create_vault", team=args.team, name=args.name, grant_policy=args.grant_policy)
             if output:
@@ -1575,8 +1620,9 @@ async def _handle(args: argparse.Namespace) -> int:
                     servers=args.server,
                 )
                 _print(rotation, json_output=output)
-                if not output and isinstance(rotation, Mapping) and rotation.get("vault_key_rotated") is True:
-                    print(VAULT_KEY_ROTATED_FIRST)
+                first = vault_key_rotated_first(rotation) if isinstance(rotation, Mapping) else ""
+                if not output and first:
+                    print(first)
                 if not (isinstance(rotation, Mapping) and rotation.get("rotated") is True):
                     _warn_incomplete_rotation(rotation)
                     return _EXIT_ERROR
@@ -1607,7 +1653,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print(processed, json_output=True)
             else:
                 print(grant_summary(_plain(processed)))
-            if _vaults_failed(processed):
+            if _vaults_failed(processed) or _recovery_keys_failed(processed):
                 return _EXIT_ERROR
         elif command == "verify-member":
             member = await _invoke(services, "verify_member", member=args.member)
@@ -1619,16 +1665,17 @@ async def _handle(args: argparse.Namespace) -> int:
             if args.vault_escrow_command == "setup":
                 if not await _accepts_recovery_key_limit(services, args.vault):
                     return _EXIT_ABORTED
-                _print(
-                    await _invoke(
-                        services,
-                        "setup_escrow",
-                        vault_id=args.vault,
-                        label=args.label,
-                        recovery_confirmation=_confirm_recovery_key,
-                    ),
-                    json_output=output,
+                registered = await _invoke(
+                    services,
+                    "setup_escrow",
+                    vault_id=args.vault,
+                    label=args.label,
+                    recovery_confirmation=_confirm_recovery_key,
                 )
+                _print(registered, json_output=output)
+                if isinstance(registered, Mapping) and registered.get("can_open_vault") is False:
+                    print(_RECOVERY_KEY_CANNOT_OPEN, file=sys.stderr)
+                    return _EXIT_ERROR
             else:
                 refusal = await _invoke(services, "escrow_recovery_refusal", vault_id=args.vault)
                 if refusal:
@@ -1662,6 +1709,14 @@ async def _handle(args: argparse.Namespace) -> int:
     except PersonalVaultUnopenable as exc:
         print(str(exc), file=sys.stderr)
         return _EXIT_ERROR
+    except DeviceReportError as exc:
+        if output:
+            _print({
+                "device_id": exc.device_id, "report": exc.outcome, "error": str(exc),
+                "device_still_trusted": {"refused": True, "removed": False}.get(exc.outcome),
+            }, json_output=True)
+        print(str(exc), file=sys.stderr)
+        return _EXIT_ERROR
     except APIError as exc:
         message = await _not_found_message(services, args) if exc.status == 404 else None
         print(message or f"Vault request failed ({vault_failure_reason(exc)}).", file=sys.stderr)
@@ -1686,7 +1741,20 @@ async def _handle(args: argparse.Namespace) -> int:
 
 def handle_vault_command(args: argparse.Namespace) -> int:
     """Run a parsed vault command and return a process exit code."""
+    if platform_support.vault_unsupported():
+        return refuse_unsupported_platform(bool(getattr(args, "json", False)))
     if args.vault_command == "start-over":
         # It reports every outcome itself, in text or as one JSON object.
         return vault_start_over.run_to_exit(args, _services)
     return _run(_handle(args))
+
+
+def refuse_unsupported_platform(json_output: bool) -> int:
+    """Say that the vault can't work here; shared with the other commands that need it."""
+    if json_output:
+        print(json.dumps({
+            "error": platform_support.VAULT_UNSUPPORTED_MESSAGE,
+            "code": platform_support.VAULT_UNSUPPORTED_CODE,
+        }))
+    print(platform_support.VAULT_UNSUPPORTED_MESSAGE, file=sys.stderr)
+    return _EXIT_ERROR

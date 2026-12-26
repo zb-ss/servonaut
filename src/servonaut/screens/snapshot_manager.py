@@ -18,6 +18,7 @@ from textual.widgets import Button, DataTable, Footer, Input, Static
 
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._demo_resolve import display_text
+from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -29,6 +30,7 @@ from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.services import config_crypto
 from servonaut.services.memory.custody_errors import custody_error_message
+from servonaut.services.vault import platform_support
 from servonaut.services.memory.custody_move import MoveAborted, prove_recovery_key
 from servonaut.widgets.redrawn_table import RedrawnTable
 
@@ -414,9 +416,10 @@ class SnapshotManagerScreen(WorkspaceScreen):
             if self._is_vault_snapshot(snap):
                 # The text is the client's own (key missing or vault locked).
                 self.notify(self._short_err(exc), severity="error", markup=False)
+                self._set_status(f"[$text-error]{escape(self._short_err(exc))}[/$text-error]")
             else:
                 self.notify(tr("Wrong passphrase or corrupted snapshot."), severity="error")
-            self._set_status(tr("[$text-error]Decryption failed.[/$text-error]"))
+                self._set_status(tr("[$text-error]Decryption failed.[/$text-error]"))
         except Exception as exc:
             logger.error("Restore failed: %s", exc)
             self.notify(
@@ -698,6 +701,9 @@ class SnapshotManagerScreen(WorkspaceScreen):
 
     def action_move_key_to_vault(self) -> None:
         if self._moving_key:
+            return
+        if platform_support.vault_unsupported():
+            self.notify(vault_unsupported_text(), severity="warning", markup=False)
             return
         self.app.push_screen(
             ConfirmModal(

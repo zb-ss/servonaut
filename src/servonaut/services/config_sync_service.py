@@ -174,6 +174,10 @@ class ConfigKeyError(config_crypto.DecryptionError):
         self.code = code
 
 
+# How far back to look for a vault snapshot: the most the service lists at once.
+_MODE_SNAPSHOTS = 100
+
+
 async def _key_refs(items: "AppKeyItems") -> list:
     """The vault's config sync key items; an unopenable personal vault is a key problem."""
     from servonaut.services.vault.app_keys import PersonalVaultUnopenable
@@ -217,19 +221,20 @@ class ConfigSyncService(ConfigSyncServiceInterface):
     async def key_mode(self) -> str:
         """``"vault"`` or ``"passphrase"``: where the snapshot key is kept.
 
-        Vault when a ``config_sync_key`` item exists, or when the vault is
-        ready and the account has no passphrase snapshot and no local probe
-        (a new user); passphrase otherwise.
+        Vault when a ``config_sync_key`` item exists or any snapshot of the
+        account is sealed with a vault key, also while the vault is locked or
+        missing here: a passphrase upload would not be readable by the other
+        computers. Without either, an open vault is used by a new account (no
+        passphrase snapshot and no local probe); passphrase otherwise.
         """
         items = self._key_items()
-        if items is None:
-            return "passphrase"
-        if await _key_refs(items):
+        if items is not None and await _key_refs(items):
             return "vault"
-        if self.has_probe():
-            return "passphrase"
-        snapshots = await self.list_snapshots()
-        if any(snap.get("key_custody") != "vault" for snap in snapshots):
+        snapshots = await self.list_snapshots(limit=_MODE_SNAPSHOTS)
+        custodies = {snap.get("key_custody") for snap in snapshots}
+        if "vault" in custodies:
+            return "vault"
+        if items is None or self.has_probe() or custodies:
             return "passphrase"
         return "vault"
 
@@ -269,7 +274,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
     async def _decrypt_vault(self, result: dict) -> dict:
         items = self._key_items()
         if items is None:
-            raise ConfigKeyError("config_key_not_ready")
+            raise ConfigKeyError("config_key_custody_vault")
         wanted = result.get("key_id")
         for payload in await self._vault_keys(items):
             if payload.get("public_fingerprint") != wanted:
@@ -343,7 +348,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
     async def _push_vault(self, label: Optional[str]) -> dict:
         items = self._key_items()
         if items is None:
-            raise ConfigKeyError("config_key_not_ready")
+            raise ConfigKeyError("config_key_custody_vault")
         key_payload = await self._ensure_vault_key(items)
         effective_label, data_json, data_hash = self._snapshot_payload(label)
         key = bytearray(base64.b64decode(key_payload["key"]))

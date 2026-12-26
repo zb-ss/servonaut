@@ -62,6 +62,13 @@ RECOVER_DEVICE = NextStep(
     "servonaut vault recover",
     "vault_recover",
 )
+REMOVED_DEVICE = NextStep(
+    "device_removed",
+    "This computer is no longer one of your vault devices. Recover it with your recovery key, "
+    "or add it again and approve it on a device where your vault is unlocked.",
+    "servonaut vault recover",
+    "vault_recover",
+)
 RESET_IDENTITY = NextStep(
     "reset_identity",
     "Your vault identity was reported compromised. Reset it to get a new one.",

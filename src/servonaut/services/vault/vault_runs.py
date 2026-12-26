@@ -16,12 +16,13 @@ from .grant_processor import describe_run
 from .identity_client import IdentityProtocolError
 from .identity_store import IdentityStoreError
 from .local_state import LocalStateError
+from .state_lock import StateLockError
 from .team_vault_client import VaultIdentityMissingError
 
 # Failures of this sign-in, this computer or its settings: no vault could succeed.
 _EVERY_VAULT_ERRORS = (
     SignInEndedError, DeviceSignatureExpiredError, IdentityStoreError, IdentityProtocolError,
-    VaultIdentityMissingError, LocalStateError, EndpointOverrideError,
+    VaultIdentityMissingError, LocalStateError, StateLockError, EndpointOverrideError,
 )
 _EVERY_VAULT_CODES = frozenset({"device_not_active", "identity_compromised"})
 

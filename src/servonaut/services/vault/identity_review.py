@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from .display import IdentityApprovalRequest
+from .roster_pins import IdentityPinChangedError
 from .team_vault_client import PendingIdentity, TeamVaultClient
 
 Approval = Callable[[Mapping[str, Any], str, bool], bool | Awaitable[bool]]
@@ -95,23 +96,42 @@ class IdentityReview:
         already answered (same id and safety number) stays waiting and is not offered again.
         """
         answers = answers if answers is not None else RunAnswers()
-        vault_id = str(vault.get("vault_id"))
         approved: list[dict[str, Any]] = []
         waiting: list[dict[str, Any]] = []
         for item in pending:
             if approval is None or answers.asked(item.user_id, item.identity_id, item.safety_number):
                 waiting.append(outcome_entry(item))
                 continue
-            answer = approval(self.request_for(vault, item), item.safety_number, True)
-            if inspect.isawaitable(answer):
-                answer = await answer
-            answers.record(vault_id, item.user_id, item.identity_id, item.safety_number, answer is True)
-            if answer is True:
-                if item.reported:
-                    # The person may have taken a while: judged on what the vault says now.
-                    vault = await self._vaults.fetch_vault(vault_id)
-                self._vaults.approve_identity(vault, item)
+            if await self._ask_and_approve(vault, item, approval, answers):
                 approved.append(outcome_entry(item))
             else:
                 waiting.append(outcome_entry(item))
         return {"approved": approved, "pending": waiting}
+
+    async def _ask_and_approve(
+        self, vault: Mapping[str, Any], item: PendingIdentity, approval: Approval, answers: RunAnswers,
+    ) -> bool:
+        # Twice: another process may change the pin while the person decides.
+        for last_try in (False, True):
+            answer = approval(self.request_for(vault, item), item.safety_number, True)
+            if inspect.isawaitable(answer):
+                answer = await answer
+            answers.record(
+                str(vault.get("vault_id")), item.user_id, item.identity_id, item.safety_number, answer is True,
+            )
+            if answer is not True:
+                break
+            if item.reported:
+                # The person may have taken a while: judged on what the vault says now.
+                vault = await self._vaults.fetch_vault(str(vault.get("vault_id")))
+            try:
+                self._vaults.approve_identity(vault, item)
+            except IdentityPinChangedError:
+                if last_try:
+                    raise
+                item = next(
+                    (p for p in self._vaults.pending_identities(vault) if p.identity_id == item.identity_id), item,
+                )
+                continue
+            return True
+        return False

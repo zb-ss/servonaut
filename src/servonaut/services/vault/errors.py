@@ -258,6 +258,7 @@ NOT_VERIFIED = (
 # Refusals the user can act on; keyed by the server's machine-readable code.
 _ACTIONABLE_CODES = {
     "revision_conflict": "this item changed since it was read; reload and try again",
+    "concurrent_change": "another change got in the way, so nothing was changed; try again",
     "identity_unconfirmed": (
         "your vault identity is not confirmed yet; open the confirmation e-mail, "
         "or sign in with MFA (`servonaut login --force`) and run `servonaut vault identity confirm`"
@@ -426,6 +427,33 @@ def is_feature_disabled(exc: BaseException, feature: str) -> bool:
         return False
     details = exc.details if isinstance(exc.details, dict) else {}
     return details.get("feature") == feature
+
+
+class DeviceReportError(VaultUserError):
+    """A device could not be reported; the text says whether it is still trusted.
+
+    ``outcome`` is ``refused`` (nothing was stored), ``unknown`` (no usable answer
+    came back) or ``removed`` (this computer is no device any more and cannot report itself).
+    """
+
+    def __init__(self, device_id: str, report_reason: str, cause: BaseException, *, outcome: str) -> None:
+        self.device_id = strip_terminal_controls(device_id)
+        self.outcome = outcome
+        again = f"`servonaut vault devices revoke {self.device_id} --reason {report_reason}`"
+        why = vault_failure_reason(cause)
+        if outcome == "refused":
+            text = f"The report was refused ({why}). This device is still trusted. Repeat it with {again}."
+        elif outcome == "removed":
+            text = (
+                "This computer is already removed from your devices, so it can't send this report itself. "
+                f"Run {again} on another of your devices."
+            )
+        else:
+            text = (
+                f"It isn't known whether the report arrived ({why}). Look at `servonaut vault devices list`, "
+                f"then run {again} again."
+            )
+        super().__init__(text)
 
 
 def vault_failure_reason(exc: BaseException) -> str:

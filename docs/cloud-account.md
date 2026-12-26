@@ -33,6 +33,8 @@ machines. The key never leaves your client; the service only holds ciphertext.
 The key is kept in your vault when you have one, otherwise it is a passphrase
 you choose.
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+
 Open **Vault & sync → Config sync**, **Account → Manage config snapshots**, or
 use **Go to Config sync** in the command palette (`Ctrl+P`) for Pull Latest,
 Push New, Restore, Rename and Delete. Details:

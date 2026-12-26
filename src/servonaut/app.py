@@ -1658,6 +1658,33 @@ class ServonautApp(NoticeStartApp):
 
         return team_rows(self), fleet_rows(self)
 
+    def _build_vault_service(self) -> None:
+        """Build the vault service for this sign-in, where the vault can work."""
+        from servonaut.services.vault import platform_support
+        from servonaut.services.vault.command_service import VaultCommandService
+
+        if self.vault_command_service is not None:
+            self.vault_command_service.close()
+        if platform_support.vault_unsupported():
+            self.vault_command_service = None
+            logger.info(platform_support.VAULT_UNSUPPORTED_MESSAGE)
+            return
+        self.vault_command_service = VaultCommandService(
+            self.api_client, self.auth_service, self.config_manager.get(),
+            team_service=self.team_service, ssh_service=self.ssh_service,
+            connection_service=self.connection_service,
+        )
+        self.vault_command_service.set_device_pending_callback(
+            self._on_vault_device_pending,
+        )
+        self.vault_command_service.set_enrollment_requested_callback(
+            self._on_ca_enrollment_requested,
+        )
+        if getattr(self, "servonaut_tools", None) is not None:
+            self.servonaut_tools.set_vault_runtime(self.vault_command_service)
+        self._watch_vault_unlock_for_memory(self.vault_command_service)
+        self._start_vault_background()
+
     def init_paid_services(self) -> None:
         """Initialize paid-tier services (API client, sync, teams, etc.).
 
@@ -1681,24 +1708,7 @@ class ServonautApp(NoticeStartApp):
                 key_items_provider=vault_key_items_provider(lambda: self.vault_command_service),
             )
             self.team_service = TeamService(self.api_client, config=self.config_manager.get())
-            from servonaut.services.vault.command_service import VaultCommandService
-            if self.vault_command_service is not None:
-                self.vault_command_service.close()
-            self.vault_command_service = VaultCommandService(
-                self.api_client, self.auth_service, self.config_manager.get(),
-                team_service=self.team_service, ssh_service=self.ssh_service,
-                connection_service=self.connection_service,
-            )
-            self.vault_command_service.set_device_pending_callback(
-                self._on_vault_device_pending,
-            )
-            self.vault_command_service.set_enrollment_requested_callback(
-                self._on_ca_enrollment_requested,
-            )
-            if getattr(self, "servonaut_tools", None) is not None:
-                self.servonaut_tools.set_vault_runtime(self.vault_command_service)
-            self._watch_vault_unlock_for_memory(self.vault_command_service)
-            self._start_vault_background()
+            self._build_vault_service()
             self.remote_audit_service = RemoteAuditService(self.api_client)
             from servonaut.services.findings_service import FindingsService
             self.findings_service = FindingsService(self.api_client)
@@ -1722,14 +1732,16 @@ class ServonautApp(NoticeStartApp):
                     )
             except Exception as e:  # pragma: no cover - defensive
                 logger.debug("BwSshConfigService init skipped: %s", e)
-            from servonaut.services.ssh_ref_resolver import SshRefResolver
-            self.vault_command_service.ssh_ref_resolver = SshRefResolver(
-                getattr(self, "bw_ssh_config_service", None), self.team_service,
-                self.ssh_service, teams_supplier=lambda: getattr(self, "teams", []),
-                vault_runtime=self.vault_command_service,
-            )
-            from servonaut.services.vault.background import unlock_vault_for_startup
-            unlock_vault_for_startup(self.vault_command_service)
+            vault = self.vault_command_service
+            if vault is not None:
+                from servonaut.services.ssh_ref_resolver import SshRefResolver
+                vault.ssh_ref_resolver = SshRefResolver(
+                    getattr(self, "bw_ssh_config_service", None), self.team_service,
+                    self.ssh_service, teams_supplier=lambda: getattr(self, "teams", []),
+                    vault_runtime=vault,
+                )
+                from servonaut.services.vault.background import unlock_vault_for_startup
+                unlock_vault_for_startup(vault)
             self._wire_vault_ssh()
             # Step 6 — wire the active :class:`SecretProvider` into the
             # SSH service. Resolver consults auth + entitlement + cached
@@ -1744,7 +1756,7 @@ class ServonautApp(NoticeStartApp):
                 )
                 provider = resolve_secret_provider(
                     self.auth_service, self.entitlement_guard,
-                    native_provider=self.vault_command_service.native_provider,
+                    native_provider=getattr(self.vault_command_service, "native_provider", None),
                 )
                 self.ssh_service.set_secret_provider(provider)
                 # Same provider feeds the DB introspection tools (db_processlist
@@ -2140,8 +2152,20 @@ class ServonautApp(NoticeStartApp):
         return vault.device_signer()
 
     async def _vault_has_remote_identity(self) -> bool:
+        from servonaut.services.vault import platform_support
+
         vault = self.vault_command_service
-        return vault is not None and await vault.has_remote_identity()
+        if vault is not None:
+            return await vault.has_remote_identity()
+        if not platform_support.vault_unsupported() or self.api_client is None:
+            return False
+        # An account with a vault never gets a passphrase key, also where the
+        # vault itself can't be opened: ask, without any local vault custody.
+        from servonaut.services.vault.identity_client import account_has_identity
+
+        return await account_has_identity(
+            self.api_client, timeout=self.config_manager.get().vault.request_timeout_seconds,
+        )
 
     def _forget_memory_vault_key(self, user_id: int, memory_key_retired: bool | None) -> None:
         custody = self.memory_key_custody

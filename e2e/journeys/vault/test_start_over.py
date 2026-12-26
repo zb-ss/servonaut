@@ -182,7 +182,7 @@ async def test_another_accounts_note_is_never_acted_on(fake_cloud, account_home,
     state = service.state.load()
     state["start_over_pending"] = {str(note["user_id"]): note}
     state["something_newer"] = {"kept": True}
-    service.state.save(state)
+    service.state._write(state)
 
     assert await service.finish_pending_start_over() is None
 
