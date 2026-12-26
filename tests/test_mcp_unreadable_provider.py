@@ -298,6 +298,27 @@ def test_the_listing_marks_a_team_entry_whose_opt_out_cannot_be_matched(hetzner)
     assert entry["opt_out_unchecked"] == f"{UNCHECKED} {NOTHING_SAVED.format(reason=reason)}"
 
 
+@pytest.mark.parametrize("team_lists_it", [True, False])
+@pytest.mark.parametrize("stale_only", [True, False])
+def test_the_listing_marks_memory_collected_here_about_a_team_copy(hetzner, team_lists_it, stale_only):
+    inventory, _reason = hetzner
+    tools = _opted_out_tools(inventory, "my-batch")
+    saved = [
+        {"instance_id": TEAM_ONLY["id"], "name": "batch-1", "provider": "shared", "modules": ["os"]},
+        {"instance_id": AWS_ROW["id"], "name": "web-1", "provider": "aws", "modules": ["os"]},
+    ]
+    tools._memory_service.list_all = MagicMock(return_value=saved)
+    tools._memory_service.stale_modules = MagicMock(return_value=["os"])
+    if not team_lists_it:
+        tools.shared_memory_lookup.team_listings.return_value.listings = {}
+
+    copy, own = json.loads(run(tools.list_server_memories(stale_only=stale_only)))
+
+    assert copy["opt_out_unchecked"].startswith(UNCHECKED)
+    assert "opt_out_unchecked" not in own
+    assert "opt_out_unchecked" not in saved[0]
+
+
 @pytest.mark.parametrize("names", [(), ("web-1",), (AWS_ROW["id"],)], ids=["none", "by-name", "by-id"])
 def test_opt_outs_of_known_servers_leave_team_copies_alone(hetzner, names):
     tools = _opted_out_tools(hetzner[0], *names)
