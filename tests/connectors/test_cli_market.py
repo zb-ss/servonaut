@@ -17,6 +17,7 @@ import servonaut
 from servonaut.cli import connector, connector_account, connector_market
 from servonaut.cli import connector_text as text
 from servonaut.config.manager import ConfigManager
+from servonaut.config.schema import ConnectorAccount, ConnectorProviderConfig
 from servonaut.connectors import download
 from servonaut.connectors.manifest import ToolDecl
 from servonaut.connectors.market import gate, plan, refresh, service
@@ -167,6 +168,41 @@ def test_an_update_shows_what_changes_and_can_be_checked_first(cli, monkeypatch)
     assert "Made Cloud 1.0.0 -> 1.0.1" in out and text.SAME_PERMISSIONS in out
     assert "Update Made Cloud to 1.0.1? [y/N]" in out and "Starting it once… done" in out
     assert "Updated Made Cloud to 1.0.1." in out
+
+
+@pytest.mark.parametrize("labels, said", [
+    (("lab",), "Your account (lab) and its saved settings are passed to the new version."),
+    (("lab", "office"), "Your 2 accounts (lab, office) and their saved settings are passed"),
+])
+def test_an_update_says_what_becomes_of_the_accounts(cli, labels, said):
+    _publish("1.0.0")
+    manager = ConfigManager()
+    config = manager.get()
+    config.connectors.providers = [ConnectorProviderConfig(family=_FAMILY, accounts=[
+        ConnectorAccount(uid=str(number) * 32, label=label, settings=dict(_PANEL))
+        for number, label in enumerate(labels, 1)
+    ])]
+    manager.save(config)
+    # Saved accounts with no connector yet are asked about too.
+    assert cli("install", _ID, answers=["y", "y"])[0] == 0
+    _publish("1.0.0", "1.0.1")
+
+    out = cli("update", _FAMILY, answers=["n"])[1]
+
+    assert said in out
+    assert "1.0.0 stays in use until 1.0.1 is installed and has started." in out
+
+
+@pytest.mark.parametrize("argv", [("update", "--check"), ("update", _FAMILY), ("update",)])
+def test_a_blocked_connector_is_not_called_up_to_date(cli, argv):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    _publish("1.0.0", blocked=("1.0.0",))
+
+    code, out, _ = cli(*argv)
+
+    assert code == 0 and "Made Cloud 1.0.0 is blocked and has been stopped" in out
+    assert text.NO_UPDATES not in out
 
 
 def test_a_new_version_that_does_not_start(cli):

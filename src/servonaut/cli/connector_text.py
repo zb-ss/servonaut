@@ -31,6 +31,11 @@ NOTHING_CHANGED = "Nothing was changed."
 STOPPED = "Stopped. Nothing was changed."
 STOPPING = "Stopping…"
 NO_UPDATES = "Every connector from the list is up to date."
+# "Up to date" would say the wrong thing about one that may not run.
+BLOCKED_NO_UPDATE = (
+    "{name} {version} is blocked and has been stopped, and the list offers no version to "
+    "replace it. What to do: servonaut connector list"
+)
 NO_INSTALLS = "No connector from the list is installed."
 SAME_PERMISSIONS = "This version may do exactly what the one you have may do."
 NEEDS_ACCOUNT = (
@@ -281,6 +286,24 @@ def changes(found: Difference) -> List[str]:
     if found.label:
         lines.append(f"  ~ its label was {_label(found.label[0])} and is now {_label(found.label[1])}")
     return lines
+
+
+def carried_over(accounts: Sequence[str], old: str, new: str) -> List[str]:
+    """What an update does with the saved accounts and the version there is."""
+    lines = []
+    if accounts:
+        labels = ", ".join(clean(item) for item in accounts)
+        whose = (
+            f"Your account ({labels}) and its saved settings are"
+            if len(accounts) == 1
+            else f"Your {len(accounts)} accounts ({labels}) and their saved settings are"
+        )
+        lines.append(f"{whose} passed to the new version.")
+    if old != new:
+        lines.append(
+            f"{clean(old)} stays in use until {clean(new)} is installed and has started."
+        )
+    return ["", *lines] if lines else []
 
 
 # -- the questions ---------------------------------------------------------------

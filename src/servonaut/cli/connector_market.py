@@ -201,6 +201,8 @@ def _show(offer: Offer, manager: "ConfigManager") -> None:
         if said:
             lines += ["What is new, in the author's words:", *said]
         lines += ["", *text.changes(offer.changes)]
+        if not offer.other_publisher:  # another publisher's accounts are asked about
+            lines += text.carried_over(offer.accounts, old.version, plan.version.version)
     root = default_root()
     missing = not (root / "tools").is_dir() or not (root / "python").is_dir()
     python = _python_version() if missing else ""
@@ -291,6 +293,22 @@ def _offers(
     return found
 
 
+def _say_blocked(args: argparse.Namespace, offers: List[Offer]) -> bool:
+    """Name each blocked connector that no offer replaces; True when there was one."""
+    offered = {offer.plan.connector.family for offer in offers}
+    wanted = args.connector.rsplit("/", 1)[-1] if args.connector else ""
+    stopped = [
+        record for record in _from_list()
+        if record.family not in offered and wanted in ("", record.family)
+        and gate.verdict_of(default_root(), record, int(time.time())).code == gate.BLOCKED
+    ]
+    for record in stopped:
+        print(text.BLOCKED_NO_UPDATE.format(
+            name=text.clean(record.title), version=text.clean(record.version),
+        ))
+    return bool(stopped)
+
+
 def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
     if not args.connector and not _from_list():
         print(text.NO_INSTALLS)
@@ -302,10 +320,12 @@ def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
         if exc.code != "no_newer_version":
             raise
         offers = []
+    blocked = _say_blocked(args, offers)
     if not offers:
         if failed:
             return _FAILED
-        print(text.NO_UPDATES)
+        if not blocked:
+            print(text.NO_UPDATES)
         return _OK
     if args.check:
         for offer in offers:
