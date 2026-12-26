@@ -95,7 +95,7 @@ def test_the_server_is_created_with_the_guidance(monkeypatch):
         def list_tools(self):
             return lambda fn: fn
 
-        def call_tool(self):
+        def call_tool(self, **_options):
             return lambda fn: fn
 
     stub_tools = create_autospec(ServonautTools, instance=True)

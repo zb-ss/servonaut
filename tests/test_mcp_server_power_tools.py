@@ -317,8 +317,11 @@ def test_any_other_failure_is_an_api_error(registered_fake):  # noqa: F811
 
     out = _call(tools, "start", "lab/web-1")
 
-    assert out == "Error: lab/web-1 could not be started. boom again"
-    assert _audit(tools) == ("server_start", False, "api_error: boom again")
+    assert out == (
+        "Error: lab/web-1 could not be started. server_start failed with an "
+        "unexpected RuntimeError. The app's log has the details."
+    )
+    assert _audit(tools) == ("server_start", False, "api_error: RuntimeError")
 
 
 def test_an_unreadable_state_does_not_undo_the_success(registered_fake):  # noqa: F811

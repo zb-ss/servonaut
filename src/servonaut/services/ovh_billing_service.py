@@ -9,6 +9,8 @@ import re
 from datetime import datetime
 from typing import List, Optional, Tuple, TYPE_CHECKING
 
+from servonaut.services.tool_failures import KnownToolError
+
 if TYPE_CHECKING:
     from servonaut.services.ovh_service import OVHService
 
@@ -316,7 +318,7 @@ class OVHBillingService:
         fetched = await asyncio.gather(*(fetch(b) for b in bill_ids))
         invoices = [bill for bill in fetched if isinstance(bill, dict)]
         if not invoices:
-            raise RuntimeError("No OVH bill could be fetched")
+            raise KnownToolError("No OVH bill could be fetched")
 
         invoices.sort(key=lambda inv: inv.get("date") or inv.get("billDate") or "", reverse=True)
         return invoices

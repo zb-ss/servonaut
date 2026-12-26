@@ -113,7 +113,7 @@ async def test_audit_distinguishes_validation_account_and_provider_error(project
     assert audit_rows(tools)[-1][2:] == (False, "validation: unknown account")
     prepare.assert_not_awaited()
     assert (await call(operation, arguments, "staging")).startswith("Error:")
-    assert audit_rows(tools)[-1][2:] == (False, f"{kind}_action_error")
+    assert audit_rows(tools)[-1][2:] == (False, f"{kind}_action_error: RuntimeError")
     assert "private-" not in repr(tools._audit.mock_calls)
 
 
@@ -182,7 +182,7 @@ async def test_grouped_server_provider_failure_audits_safe_name_type_and_project
     assert result.startswith("Error:")
     assert audit_rows(tools)[-1] == (
         "hetzner_create_server", {"account": "staging", "group_id": 12, "name": "web-1", "server_type": "cx23"},
-        False, "hetzner_grouped_create_error",
+        False, "hetzner_grouped_create_error: RuntimeError",
     )
     assert "private-" not in repr(tools._audit.mock_calls)
 

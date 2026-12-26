@@ -179,9 +179,12 @@ class TestServerThatCannotBeScanned:
         result = asyncio.run(t.db_scan_stage("i-1"))
         assert result["error"] == "ssh_error: no answer within 30 seconds"
 
-    def test_an_error_without_a_message_is_still_an_error(self):
-        t = _tools_with_ssh_result(OSError())
-        assert asyncio.run(t.db_scan_stage("i-1"))["error"] == "ssh_error: OSError"
+    def test_an_unexpected_fault_is_an_error_without_its_details(self):
+        t = _tools_with_ssh_result(OSError("/srv/app/key: broken"))
+        assert asyncio.run(t.db_scan_stage("i-1"))["error"] == (
+            "ssh_error: The scan failed with an unexpected OSError. "
+            "The app's log has the details."
+        )
 
     def test_a_scan_that_ran_and_failed_on_the_server_found_nothing(self):
         # The command's own 255: ssh logged nothing, so it did connect.

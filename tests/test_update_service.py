@@ -7,6 +7,7 @@ installs that can't be release-upgraded in place.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import sys
 import urllib.parse
@@ -281,18 +282,11 @@ def _index(reported, releases=None):
     return document
 
 
-class _Response:
+class _Response(io.BytesIO):
+    length = None  # as of a response that announced no size, or was read whole
+
     def __init__(self, document):
-        self._body = json.dumps(document).encode("utf-8")
-
-    def read(self):
-        return self._body
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return None
+        super().__init__(json.dumps(document).encode("utf-8"))
 
 
 class _Opener:

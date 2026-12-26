@@ -17,6 +17,7 @@ from typing import NoReturn, Optional
 from servonaut.mcp.audit import audit_call_context
 from servonaut.mcp.install_watch import INSTALL_CHANGED_MESSAGE, InstallWatch
 from servonaut.mcp.reconnect import MCPDisplayText, PIPX_GENERATION_CURRENT, PipxReconnectHint
+from servonaut.services.tool_failures import tool_failure
 from servonaut.utils.code_load import code_load_failure, code_load_failure_message
 
 logger = logging.getLogger(__name__)
@@ -429,6 +430,9 @@ async def _dispatch_tool(
     from mcp.types import TextContent
     from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
     from servonaut.services.api_client import find_client_update_required
+    from servonaut.services.chat_tools import (
+        INVALID_ARGUMENTS_TEXT, argument_problem, schema_rule_problem, tidy_arguments,
+    )
     from servonaut.services.client_identity import format_update_required_message
 
     audit = getattr(tools, "_audit", None)
@@ -458,6 +462,16 @@ async def _dispatch_tool(
         refused = refusal(name) if callable(refusal) else None
         if isinstance(refused, str) and refused:
             return [TextContent(type="text", text=refused)]
+        safe_args = tidy_arguments(name, safe_args)
+        problem = argument_problem(
+            name, safe_args, full_schema=True,
+        ) or schema_rule_problem(name, safe_args)
+        if problem:
+            if audit is not None:
+                audit.log(name, _fallback_audit_args(safe_args), "", False, "invalid_arguments")
+            return [TextContent(
+                type="text", text=INVALID_ARGUMENTS_TEXT.format(tool=name, problem=problem),
+            )]
         if reconnect is not None:
             reconnect.refresh_if_due()
         try:
@@ -479,16 +493,14 @@ async def _dispatch_tool(
                         f"code_load_failed:{type(failure).__name__}",
                     )
                 return [TextContent(type="text", text=f"Error: {code_load_failure_message(failure)}")]
-            # Log the full traceback for diagnosis and bound the returned error.
-            logger.exception("MCP tool %r raised", name)
+            failure = tool_failure(exc, name)
             if audit is not None and call_ctx.logged_count == 0:
                 audit.log(
                     name, _fallback_audit_args(safe_args), "", False,
-                    f"exception:{type(exc).__name__}",
+                    failure.after(f"exception:{type(exc).__name__}"),
                 )
-            return [TextContent(
-                type="text", text=f"tool '{name}' failed: {str(exc)[:500]}",
-            )]
+            text = f"tool '{name}' failed: {failure.text[:500]}" if failure.is_known else f"Error: {failure.text}"
+            return [TextContent(type="text", text=text)]
         content = [TextContent(type="text", text=result)]
         if reconnect is not None and (name == "whoami" or isinstance(result, MCPDisplayText)):
             message = reconnect.message(diagnostic=name in ("whoami", "check_status"))
@@ -650,7 +662,9 @@ def create_mcp_server():
     # Taken when the server starts, so a later update is noticed.
     install_watch = InstallWatch.for_this_process()
 
-    @server.call_tool()
+    # Arguments are checked in _dispatch_tool: the SDK's own check answers
+    # with the value it refused and leaves no audit row.
+    @server.call_tool(validate_input=False)
     async def call_tool(name: str, arguments: dict):
         # Dispatch is method lookup on the shared ServonautTools instance (tool
         # name == method name; tool_schemas.py is the sole registry). Delegated
