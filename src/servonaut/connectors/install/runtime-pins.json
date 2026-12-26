@@ -12,30 +12,50 @@
         "url": "https://github.com/astral-sh/uv/releases/download/0.12.16/uv-x86_64-unknown-linux-gnu.tar.gz",
         "sha256": "8e5c6e5523dffc2dcf615bd995554c84c9feb4e577808a3fb8698a639d3f8d9c",
         "member": "uv-x86_64-unknown-linux-gnu/uv",
-        "binary_sha256": null
+        "binary_sha256": "4266eb4045661930b2406ea2662fca58a3b70c7d9f463d38346438a8f1be4f14"
       },
-      "linux-arm64-glibc": null,
-      "linux-x64-musl": null,
-      "linux-arm64-musl": null,
+      "linux-arm64-glibc": {
+        "url": "https://github.com/astral-sh/uv/releases/download/0.12.16/uv-aarch64-unknown-linux-gnu.tar.gz",
+        "sha256": "36d913ee9c647481d64f1a0a0485f85ff2feaee605c341fc22e73398f9212c26",
+        "member": "uv-aarch64-unknown-linux-gnu/uv",
+        "binary_sha256": "d33d89255e5ed9e574b652b04c81fe314dc1fc4e2d92af7eaf72d63e0bed2b0f"
+      },
+      "linux-x64-musl": {
+        "url": "https://github.com/astral-sh/uv/releases/download/0.12.16/uv-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "a01206ffbd60f3a7ee30949be1863527986f5307494a064042c69ce7e6d44799",
+        "member": "uv-x86_64-unknown-linux-musl/uv",
+        "binary_sha256": "7a87b1bbe2d5972fa593b9e0070373c1b33bcbdb06f4b76fdca5870202f927da"
+      },
+      "linux-arm64-musl": {
+        "url": "https://github.com/astral-sh/uv/releases/download/0.12.16/uv-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "5beba1f35c0922fd086cce850ce919e55bc4e873c4fcda891343526afdb4c5b3",
+        "member": "uv-aarch64-unknown-linux-musl/uv",
+        "binary_sha256": "b5e2d60f9faa06b1a83a436f8ab1b270137192bb63e4645f95aa143acdfb626a"
+      },
       "macos-x64": {
         "url": "https://github.com/astral-sh/uv/releases/download/0.12.16/uv-x86_64-apple-darwin.tar.gz",
         "sha256": "a42bcc9ce97eb8b364d7f162233a9c6b8c0ee25388e551d362809795127e0c31",
         "member": "uv-x86_64-apple-darwin/uv",
-        "binary_sha256": null
+        "binary_sha256": "2ea780608115568c5f4f52585533882cc1566b3faeaef757c371c13a47f9f1be"
       },
       "macos-arm64": {
         "url": "https://github.com/astral-sh/uv/releases/download/0.12.16/uv-aarch64-apple-darwin.tar.gz",
         "sha256": "b6e03fae61704b1aa622f12b792a69483e837b83068e44f4fd34f8a07a8f74a3",
         "member": "uv-aarch64-apple-darwin/uv",
-        "binary_sha256": null
+        "binary_sha256": "943b702b3e9cf7aa922b10cdad5ad6f3932a68b9c2e070519d18f94c61e6a5a6"
       },
       "windows-x64": {
         "url": "https://github.com/astral-sh/uv/releases/download/0.12.16/uv-x86_64-pc-windows-msvc.zip",
         "sha256": "f730454bf09019754e5e5abd71a8aa18683cb739cba0d9c720bac2e7c901160f",
         "member": "uv.exe",
-        "binary_sha256": null
+        "binary_sha256": "76de4c65c174ec178119a58ed63bf350bd5d0e20d25b3130502d58dbb13fa8ea"
       },
-      "windows-arm64": null
+      "windows-arm64": {
+        "url": "https://github.com/astral-sh/uv/releases/download/0.12.16/uv-aarch64-pc-windows-msvc.zip",
+        "sha256": "9977129f89c4036edfcb200d2484755571e51fa74517f02e478c1d7bcc353b2e",
+        "member": "uv.exe",
+        "binary_sha256": "fe247d6ae231423fe8b53639ac32cad9c9b37c9925f0d7bf486427ae085a67c2"
+      }
     }
   },
   "python": {
@@ -44,14 +64,38 @@
       "github.com"
     ],
     "targets": {
-      "linux-x64-glibc": null,
-      "linux-arm64-glibc": null,
-      "linux-x64-musl": null,
-      "linux-arm64-musl": null,
-      "macos-x64": null,
-      "macos-arm64": null,
-      "windows-x64": null,
-      "windows-arm64": null
+      "linux-x64-glibc": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "72748da13197c1fb161e3afeef20a6a385ff24f2165e6e2758e47008e7faba4c"
+      },
+      "linux-arm64-glibc": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "577b4bec0793ad1ff0cbff9adbd0df078eddde38a4c41bf5d83ad381a85ee39d"
+      },
+      "linux-x64-musl": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-unknown-linux-musl-install_only_stripped.tar.gz",
+        "sha256": "1f37044c8cdbd74d5ee112a753c65ef209fedd169c98f3e4e748a93e27eb27a4"
+      },
+      "linux-arm64-musl": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-aarch64-unknown-linux-musl-install_only_stripped.tar.gz",
+        "sha256": "a0ad6f01b9204eba573a08927097b78143c564f98bea68a41ea1e172f041da3a"
+      },
+      "macos-x64": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "65b195c9cedc1fef6767f044f9822069adbd1bd9204d424ece4628776fdc04bb"
+      },
+      "macos-arm64": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-aarch64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "81a359f1cfadd4da11766534c5913791cea55f26e1bb902cacd2a531bb1e4b2b"
+      },
+      "windows-x64": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+        "sha256": "7c45c9622400d578709a9b2cddbe8124cc21d382409d9f13406d706d28e31b14"
+      },
+      "windows-arm64": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260901/cpython-3.12.14%2B20260901-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
+        "sha256": "72f4713d056a17961bdba7b43be82a878035040fa1eee30cfd5e43b91a2852d9"
+      }
     }
   }
 }
