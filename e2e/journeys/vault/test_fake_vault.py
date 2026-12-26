@@ -871,3 +871,38 @@ def test_fake_without_a_grant_lists_devices_but_no_items(fake_cloud):
     preview = DISCARD.format(seeded["vault_id"])
     assert _code(signed_call(fake_cloud, persona, "GET", preview)) == (429, "rate_limited")
     assert signed_call(fake_cloud, persona, "GET", preview).json()["blocked_by"] is None
+
+
+def test_fake_tells_a_revoked_device_which_state_it_is_in(fake_cloud):
+    persona = fake_cloud.vault.seed_identity(fake_cloud.entitlements()["user_id"])
+    fake_cloud.vault._devices[persona["device"]["device_id"]].status = "revoked"
+
+    answer = signed_call(fake_cloud, persona, "GET", "/api/v1/vaults")
+
+    assert answer.status_code == 403
+    error = answer.json()["error"]
+    assert error["code"] == "device_not_active" and error["details"] == {"status": "revoked"}
+
+
+def test_fake_unopenable_vault_seed_leaves_the_kept_identity_as_it_was(fake_cloud):
+    vault, user_id = fake_cloud.vault, fake_cloud.entitlements()["user_id"]
+    persona = vault.seed_identity(user_id, name="this computer")
+    other = vault.seed_identity(user_id, name="second computer")
+    mine = other["identity"]
+    revoked = vault._devices[persona["device"]["device_id"]]
+    revoked.status, revoked.revoked_at, revoked.revoke_reason = "revoked", "2026-01-01T00:00:00Z", "lost"
+    device_ids = [persona["device"]["device_id"], other["device"]["device_id"]]
+
+    def state():
+        return [
+            (vault._devices[i].status, vault._devices[i].revoked_at, vault._devices[i].revoke_reason)
+            for i in device_ids
+        ]
+
+    before = state()
+    seed_unopenable_personal_vault(fake_cloud)
+
+    assert state() == before
+    assert vault._identities[user_id]["identity_id"] == mine["identity_id"]
+    answer = signed_call(fake_cloud, other, "GET", "/api/v1/vaults")
+    assert answer.status_code == 200, answer.text

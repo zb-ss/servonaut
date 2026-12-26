@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 
 def setup_vault(journey: Any, home: Any, servonaut_cmd: list[str]) -> tuple[Any, str]:
@@ -155,6 +155,32 @@ def put_key_item(
     )
 
 
+def _keep_identity(vault: Any, uid: int) -> Callable[[], None]:
+    """Remember what the account's identity holds now; the answer puts it back.
+
+    Retiring the throwaway identity would otherwise revoke the account's own
+    devices and drop its grants and keys with it.
+    """
+    identity = vault._identities.get(uid)
+    held = [(store, store[uid]) for store in (vault._recovery_wraps, vault._fixture_keys) if uid in store]
+    devices = [
+        (device, device.status, device.revoked_at, device.revoke_reason)
+        for device in vault._devices.values() if device.user_id == uid
+    ]
+    grants = [(row, row["grants"][uid]) for row in vault._vaults.values() if uid in row["grants"]]
+
+    def restore() -> None:
+        vault._identities[uid] = identity
+        for store, value in held:
+            store[uid] = value
+        for device, status, revoked_at, reason in devices:
+            device.status, device.revoked_at, device.revoke_reason = status, revoked_at, reason
+        for row, grant in grants:
+            row["grants"][uid] = grant
+
+    return restore
+
+
 def seed_unopenable_personal_vault(
     fake_cloud: Any, user_id: Optional[int] = None, *, current_identity: bool = True,
     recovery_key: bool = False, memory_key: bool = True, config_snapshots: int = 1,
@@ -182,7 +208,7 @@ def seed_unopenable_personal_vault(
     uid = user_id if user_id is not None else fake_cloud.entitlements()["user_id"]
     vault = fake_cloud.vault
     kept = vault._identities.get(uid)
-    kept_wrap = vault._recovery_wraps.get(uid)
+    restore_kept = _keep_identity(vault, uid)
 
     def random_b64(size: int) -> str:
         return base64.b64encode(os.urandom(size)).decode()
@@ -244,9 +270,7 @@ def seed_unopenable_personal_vault(
 
     vault._drop_identity(uid)
     if kept is not None:
-        vault._identities[uid] = kept
-        if kept_wrap is not None:
-            vault._recovery_wraps[uid] = kept_wrap
+        restore_kept()
         vault._rename_in_rosters(uid, kept)
     elif current_identity:
         seeded["persona"] = vault.seed_identity(uid)

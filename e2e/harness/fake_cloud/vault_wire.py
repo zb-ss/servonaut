@@ -86,14 +86,14 @@ def _digest(*values: object) -> bytes:
     return hashlib.sha256(_lp(*values)).digest()
 
 
-def _error(code: str, message: str, status: int, **details: Any) -> web.Response:
+def _error(code: str, message: str, status: int, /, **details: Any) -> web.Response:
     error: dict[str, Any] = {"code": code, "message": message}
     if details:
         error["details"] = details
     return web.json_response({"error": error}, status=status)
 
 
-def _refusal(status: int, code: str, message: str, **details: Any) -> tuple[int, dict[str, Any]]:
+def _refusal(status: int, code: str, message: str, /, **details: Any) -> tuple[int, dict[str, Any]]:
     """The (status, body) form of :func:`_error`, for state methods shared with controls."""
     error: dict[str, Any] = {"code": code, "message": message}
     if details:
