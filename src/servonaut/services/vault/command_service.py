@@ -75,6 +75,7 @@ from .identity_store import IdentityStore
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
+from .start_over import needs_holder_names
 from .personal_targets import CUSTOM_PROVIDER, instance_target, personal_target
 from .known_hosts import TeamKnownHosts
 from servonaut.services.shared_servers import own_twin, team_id_text
@@ -1181,6 +1182,22 @@ class VaultCommandService:
     async def list_vaults(self) -> list[dict[str, Any]]:
         return await self.vaults.list_vaults()
 
+    async def add_holder_names(self, vaults: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """*vaults* with the roster added where an explanation has to name members.
+
+        List rows carry no roster. The names are only shown, so the single vault
+        is read without verification; without it the member stays unnamed.
+        """
+        rows = [dict(vault) for vault in vaults]
+        for row in rows:
+            if not needs_holder_names(row):
+                continue
+            try:
+                row["roster"] = (await self.vaults.fetch_vault(str(row.get("vault_id")))).get("roster")
+            except Exception as exc:  # noqa: BLE001 - a name is a courtesy
+                logger.info("Could not read who holds a vault key (%s)", loggable_failure(exc))
+        return rows
+
     async def resolve_vault_id(self, reference: str) -> str:
         """The id of the vault *reference* names: its id, or its name as `vault list` shows it.
 
@@ -1218,7 +1235,8 @@ class VaultCommandService:
         step = onboarding.identity_step(status)
         if step is None:
             step = onboarding.vault_step(
-                await self.list_vaults(), can_create_personal=self.can_create_personal_vault()
+                await self.add_holder_names(await self.list_vaults()), status=status,
+                can_create_personal=self.can_create_personal_vault(),
             )
         return step.to_dict()
 

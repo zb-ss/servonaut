@@ -1,0 +1,160 @@
+"""What the Vault screen says about a vault this user cannot open."""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from servonaut.i18n import tr, trc, trn
+from servonaut.services.vault.onboarding import HOLDER_NEEDS_SUPPORT, escrow_recover_command
+from servonaut.services.vault.start_over import holder_names
+
+Show = Callable[[object], str]
+
+_STATE_WORDS = {
+    "open": trc("vault state", "open"),
+    "cannot_open": trc("vault state", "cannot be opened"),
+    "recovery_key": trc("vault state", "recovery key only"),
+    "held_by_member": trc("vault state", "held by a member"),
+    "waiting": trc("vault state", "waiting for access"),
+    "no_access": trc("vault state", "no access"),
+}
+_PERSONAL_SENTENCES = {
+    "start_over": tr(
+        "Your personal vault cannot be opened any more: no device and no recovery key holds its key. "
+        "This version of Servonaut cannot remove it or create a new one."
+    ),
+    "keep_vault_recovery_key": tr(
+        "Your personal vault can only be opened with its own recovery key (it starts with SVTR1-). "
+        "The key still works, but Servonaut cannot yet open a personal vault with it after an identity "
+        "reset. Keep the key and the vault if you want to wait until it can."
+    ),
+    "vault_state_unknown": tr(
+        "Your personal vault cannot be opened on this computer, and the Servonaut service does not say "
+        "whether anything else can still open it. Nothing can be removed until it does. "
+        "Try again later, or update Servonaut."
+    ),
+    "vault_cannot_be_removed": tr(
+        "Your personal vault cannot be opened any more, and this Servonaut service cannot remove a "
+        "vault yet. Try again later."
+    ),
+    "vault_reset_pending": tr(
+        "Your personal vault cannot be opened on this computer, and a reset of your vault identity is "
+        "waiting. Finish or cancel the reset first."
+    ),
+}
+# How many key holders are named before the rest are only counted.
+_NAMED_HOLDERS = 2
+
+
+def state_word(state: str) -> str:
+    """The word for a ``vault_state`` code."""
+    return _STATE_WORDS[state]
+
+
+def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show) -> str:
+    """The sentence for a ``vault_problem`` code; *show* makes service names safe to display."""
+    if code in _PERSONAL_SENTENCES:
+        return _PERSONAL_SENTENCES[code]
+    name = show(vault.get("name") or tr("Unnamed vault"))
+    if code == "held_by_member":
+        return _held_sentence(name, vault, show)
+    if code == HOLDER_NEEDS_SUPPORT:
+        return _support_sentence(name, vault, show)
+    if code == "team_owner_escrow":
+        return tr(
+            'You cannot open the team vault "{vault}" with your new vault identity. The team\'s owner can '
+            "recover it with the vault's recovery key and then approve your new identity. Ask them to do "
+            "that. Nothing is lost.",
+            vault=name,
+        )
+    if code == "team_locked_out":
+        return tr('Nobody holds the key of the team vault "{vault}" any more. Its items cannot be read.', vault=name)
+    return tr(
+        'The team vault "{vault}" can be opened with its recovery key (it starts with SVTR1-): run '
+        "{command} in a terminal.",
+        vault=name, command=escrow_recover_command(vault),
+    )
+
+
+def _holder_labels(vault: Mapping[str, Any], show: Show) -> list[str]:
+    return [show(name) if name else tr("a member") for name in holder_names(vault)] or [tr("a member")]
+
+
+def _held_sentence(vault_name: str, vault: Mapping[str, Any], show: Show) -> str:
+    holders = _holder_labels(vault, show)
+    if len(holders) == 1 and holders[0] != tr("a member"):
+        needs = tr("{name} needs a device that still works, or their own recovery key.", name=holders[0])
+    else:
+        needs = tr("Whoever becomes admin needs a device that still works, or their own recovery key.")
+    if vault.get("my_role") == "owner":
+        ways = _owner_sentence(vault_name, holders)
+    else:
+        ways = _ask_the_owner_sentence(vault_name, holders)
+    return f"{ways} {needs} {tr('Nothing is lost.')}"
+
+
+def _owner_sentence(vault_name: str, holders: list[str]) -> str:
+    if len(holders) == 1:
+        return tr(
+            'You cannot open the team vault "{vault}" with your new vault identity, but {name} still can. '
+            "Make {name} an admin of the team. Servonaut may first ask you to approve your own earlier "
+            "vault identity. Their Servonaut then approves your new identity and gives you access again.",
+            vault=vault_name, name=holders[0],
+        )
+    return tr(
+        'You cannot open the team vault "{vault}" with your new vault identity, but {names} still can. '
+        "Make one of them an admin of the team. Servonaut may first ask you to approve your own earlier "
+        "vault identity. Their Servonaut then approves your new identity and gives you access again.",
+        vault=vault_name, names=_name_list(holders),
+    )
+
+
+def _ask_the_owner_sentence(vault_name: str, holders: list[str]) -> str:
+    """For an admin: only the team's owner can make a member an admin."""
+    if len(holders) == 1:
+        return tr(
+            'You cannot open the team vault "{vault}" with your new vault identity, but {name} still can. '
+            "Ask the team's owner to make {name} an admin. Their Servonaut then approves your new identity "
+            "and gives you access again.",
+            vault=vault_name, name=holders[0],
+        )
+    return tr(
+        'You cannot open the team vault "{vault}" with your new vault identity, but {names} still can. '
+        "Ask the team's owner to make one of them an admin. Their Servonaut then approves your new "
+        "identity and gives you access again.",
+        vault=vault_name, names=_name_list(holders),
+    )
+
+
+def _support_sentence(vault_name: str, vault: Mapping[str, Any], show: Show) -> str:
+    holders = _holder_labels(vault, show)
+    if len(holders) > 1:
+        return tr(
+            'You cannot open the team vault "{vault}" with your new vault identity. {names} still hold its '
+            "key. Ask them not to reset their vault identity: that would lose the vault's items. Contact "
+            "support before anybody changes anything.",
+            vault=vault_name, names=_name_list(holders),
+        )
+    if holders[0] == tr("a member"):
+        return tr(
+            'You cannot open the team vault "{vault}" with your new vault identity. A member still holds '
+            "its key. Ask them not to reset their vault identity: that would lose the vault's items. "
+            "Contact support before anybody changes anything.",
+            vault=vault_name,
+        )
+    return tr(
+        'You cannot open the team vault "{vault}" with your new vault identity. {name} still holds its '
+        "key. Ask {name} not to reset their vault identity: that would lose the vault's items. Contact "
+        "support before anybody changes anything.",
+        vault=vault_name, name=holders[0],
+    )
+
+
+def _name_list(holders: list[str]) -> str:
+    named, more = holders[:_NAMED_HOLDERS], len(holders) - _NAMED_HOLDERS
+    if more > 0:
+        return trn(
+            "{first}, {second} and {count} more", "{first}, {second} and {count} more",
+            count=more, first=named[0], second=named[1],
+        )
+    return tr("{first} and {second}", first=named[0], second=named[1])
