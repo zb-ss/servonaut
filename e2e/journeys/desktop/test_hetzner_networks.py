@@ -6,7 +6,7 @@ import pytest
 
 from e2e.harness import fleet as servers
 from e2e.harness import network_fleet as fleet
-from e2e.harness.desktop import click_widget, nav, open_session
+from e2e.harness.desktop import choose_option, click_widget, nav, open_session
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio]
 
@@ -30,13 +30,7 @@ async def test_network_detail_switches_project_and_reports_refusal(desktop, seed
         await page.wait_for_text(fleet.LEGACY_IP)
         await page.wait_for_text(fleet.MEMBER_ALIAS)
 
-        select = terminal.on_screen("#hetzner_networks_project_select")
-        await click_widget(page, app, select)
-        await terminal.wait_until(lambda: select.expanded, desc="project choices open")
-        menu = select.query_one("SelectOverlay")
-        await page.press("ArrowDown")
-        await terminal.wait_until(lambda: menu.highlighted == 1, desc="second project highlighted")
-        await page.press("Enter")
+        await choose_option(page, app, "#hetzner_networks_project_select", value=fleet.SECOND)
         await page.wait_for_text(fleet.SECOND_RANGE)
         assert fleet.LEGACY_IP not in terminal.on_screen(DETAIL).render().plain
         await click_widget(page, app, terminal.on_screen(INSPECT))

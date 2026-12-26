@@ -13,6 +13,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DialogActions, DialogBody, DialogFrame, DialogNotificationSpace,
@@ -49,7 +50,7 @@ _UNSUPPORTED_SERVER = tr(
 )
 
 
-class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
+class SshRefEditorModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[bool]):
     """Per-instance BW SSH ref manager.
 
     Returns True if a ref was saved or deleted (so the caller can refresh
@@ -388,7 +389,7 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
             return
 
         self._forget_bw_refs(item_id_value)
-        self.dismiss(True)
+        self.dismiss_when_shown(True)
 
     async def _do_delete(self) -> None:
         """Call DELETE API and dismiss."""
@@ -432,4 +433,4 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
             return
 
         self._forget_bw_refs()
-        self.dismiss(True)
+        self.dismiss_when_shown(True)

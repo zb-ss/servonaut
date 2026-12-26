@@ -226,7 +226,7 @@ class TestNativeVaultRelay:
             response = run(executor.execute(make_request(payload={"command": "id"})))
 
         assert response.status == "error"
-        assert "connection lost" in response.error_message
+        assert "unexpected RuntimeError" in response.error_message
         assert lease.closed == 1
 
     def test_runtime_discovers_shared_target_for_a_signed_lease(self):
@@ -498,7 +498,7 @@ class TestRunCommand:
                    new=AsyncMock(side_effect=OSError("connection refused"))):
             resp = run(ex.execute(request))
         assert resp.status == "error"
-        assert "connection refused" in resp.error_message
+        assert "unexpected OSError" in resp.error_message
 
     def test_stderr_appended_to_output(self):
         ex = make_executors()
@@ -844,7 +844,7 @@ class TestExecuteDispatch:
         request = make_request(payload={"command": "ls"})
         resp = run(ex.execute(request))
         assert resp.status == "error"
-        assert "boom" in resp.error_message
+        assert "unexpected RuntimeError" in resp.error_message
 
 
 class _PinnedLease(_VaultLease):

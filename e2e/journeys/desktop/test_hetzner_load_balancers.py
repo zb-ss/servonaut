@@ -4,29 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from e2e.harness.controls import option_labels
-from e2e.harness.desktop import click_widget, nav, open_session
+from e2e.harness.desktop import choose_option, click_widget, nav, open_session
 from e2e.harness.load_balancer_fleet import SECOND, seed_load_balancers
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio]
-
-
-async def _select(page, app, selector: str, label: str) -> None:
-    tui = app.tui
-    picker = tui.on_screen(selector)
-    labels = option_labels(picker)
-    index = next(index for index, option in enumerate(labels) if option.startswith(label))
-    await click_widget(page, app, picker)
-    await tui.wait_until(lambda: picker.expanded, desc=f"{selector} expanded")
-    overlay = picker.query_one("SelectOverlay")
-    for _ in labels:
-        highlighted = overlay.highlighted
-        if highlighted == index:
-            break
-        await page.press("ArrowDown" if highlighted is None or highlighted < index else "ArrowUp")
-        await tui.settle(frames=1)
-    await page.press("Enter")
-    await tui.wait_until(lambda: picker.value == label, desc=f"{label} selected")
 
 
 async def _create_review(page, app) -> None:
@@ -39,8 +20,8 @@ async def _create_review(page, app) -> None:
     await click_widget(page, app, name)
     await page.type("browser-edge")
     await tui.wait_until(lambda: name.value == "browser-edge", desc="load balancer name entered")
-    await _select(page, app, "#hetzner_load_balancer_type", "lb11")
-    await _select(page, app, "#hetzner_load_balancer_location", "hel1")
+    await choose_option(page, app, "#hetzner_load_balancer_type", label="lb11", value="lb11")
+    await choose_option(page, app, "#hetzner_load_balancer_location", label="hel1", value="hel1")
     mark = page.output_mark()
     await click_widget(page, app, tui.on_screen("#btn_hetzner_load_balancer_review"))
     await tui.wait_for_screen("HetznerLoadBalancerConfirmation")
@@ -57,7 +38,7 @@ async def test_desktop_load_balancer_create_price_cancel_and_exact_project(deskt
         await tui.wait_for_screen("HetznerManagerScreen")
         await click_widget(page, app, tui.on_screen("#btn_hetzner_mgr_load_balancers"))
         await tui.wait_for_screen("HetznerLoadBalancersScreen")
-        await _select(page, app, "#hetzner_load_balancers_project_select", SECOND)
+        await choose_option(page, app, "#hetzner_load_balancers_project_select", label=SECOND, value=SECOND)
 
         await _create_review(page, app)
         assert tui.on_screen("#btn_confirm").disabled
