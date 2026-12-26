@@ -46,6 +46,7 @@ from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import cell, literal, message_content
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._demo_resolve import replace_instances
 from servonaut.screens._hetzner_image_write import (
     ImageWrite,
@@ -108,7 +109,7 @@ _PLACEMENT_CREATES: WeakKeyDictionary[App, _PlacementCreateSession] = WeakKeyDic
 _PLACEMENT_ACKNOWLEDGED = tr("Provider outcome unknown. Local hold acknowledged. Review any new launch separately.")
 
 
-class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
+class HetznerCreateScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
     """Wizard for creating a new Hetzner Cloud server."""
 
     DEFAULT_CSS = """
@@ -1169,7 +1170,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
 
         # True tells the screen that opened the wizard (the Hetzner Manager)
         # that a server was created, so it reloads its list.
-        self.dismiss(True)
+        self.dismiss_when_shown(True)
 
     @property
     def _clone_key(self) -> tuple[str, str, int]:
@@ -1249,7 +1250,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             await self._refresh_instances_after_create()
         except Exception as exc:  # noqa: BLE001 — best-effort inventory refresh
             logger.warning("Post-launch instance refresh failed: %s", type(exc).__name__)
-        self.dismiss(True)
+        self.dismiss_when_shown(True)
     async def _submit_grouped_create(
         self, service: HetznerService, target: tuple[str, str], arguments: dict, group_id: int, confirm,
     ) -> dict | None:

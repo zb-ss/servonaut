@@ -12,6 +12,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, Select, Static
 
 from servonaut.i18n import tr, trc
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._provider_accounts import shown_label
 from servonaut.utils.markup import literal, single_line_text
 from servonaut.widgets.dialogs import (
@@ -187,7 +188,7 @@ def _allocation_lines(app: Any, arguments: dict, network_zone: str | None, prici
     return lines
 
 
-class _FloatingIPDialog(ModalScreen):
+class _FloatingIPDialog(CloseWhenShownMixin, ModalScreen):
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
     BINDINGS = [
         Binding("escape", "cancel", tr("Cancel")),
@@ -204,8 +205,8 @@ class _FloatingIPDialog(ModalScreen):
         self.app.action_toggle_demo()
 
     def refresh_after_demo_toggle(self) -> None:
-        if self.is_current:
-            self.action_cancel()
+        # Under a dialog, it closes once shown again.
+        self.dismiss_when_shown(None)
 
 
 class FloatingIPChoices(_FloatingIPDialog):

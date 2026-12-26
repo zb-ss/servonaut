@@ -34,6 +34,7 @@ from servonaut.utils.markup import literal, message_content
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens.bw_passphrase_modal import BwPassphraseModal
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.screens.confirm_action import ConfirmActionScreen
@@ -83,7 +84,7 @@ def _importing_message(position: int, total: int) -> str:
     return tr("Importing key {position} of {total}…", position=position, total=total)
 
 
-class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary | None]):
+class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary | None]):
     """Choose a local or Bitwarden SSH key and import it into one vault.
 
     The dismissal result is deliberately metadata-only. ``references`` carries
@@ -867,7 +868,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
                 "Vault key import (%s) into vault %s: %d imported, %d already in the vault, %d failed",
                 self._source, self._vault_id, summary["imported"], summary["duplicates"], summary["failed"],
             )
-            self.dismiss(summary)
+            self.dismiss_when_shown(summary)
         finally:
             self._importing = False
 

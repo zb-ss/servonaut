@@ -355,7 +355,9 @@ async def _unknown_instance(tools, instance: str) -> str:
         found = await tools.find_db_setup_instance(instance)
     except (AmbiguousInstanceError, UnknownAccountError) as exc:
         return _printable(exc)
-    return "" if found else f"Instance not found: {_printable(instance)}"
+    if found:
+        return ""
+    return "\n".join(map(_printable, tools.not_found_text(instance).split("\n")))
 
 
 # ---------------------------------------------------------------------------

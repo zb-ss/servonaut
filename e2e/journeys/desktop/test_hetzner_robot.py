@@ -2,7 +2,7 @@
 
 import pytest
 
-from e2e.harness.desktop import click_widget, nav, open_session
+from e2e.harness.desktop import choose_option, click_widget, nav, open_session
 from e2e.harness.hetzner_robot import PRIMARY, SHARED_NUMBER, STAGING, seed_robot_projects
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio]
@@ -20,14 +20,7 @@ async def test_desktop_robot_account_selection_and_capabilities(desktop, seed, p
         await click_widget(page, app, tui.on_screen("#robot_show"))
         await page.wait_for_text("Reset methods software, hardware")
 
-        select = tui.on_screen("#robot_account")
-        await click_widget(page, app, select)
-        await tui.wait_until(lambda: select.expanded, desc="Robot account menu")
-        await page.press("ArrowDown")
-        menu = select.query_one("SelectOverlay")
-        await tui.wait_until(lambda: menu.highlighted == 1, desc="second Robot account highlighted")
-        await page.press("Enter")
-        await tui.wait_until(lambda: select.value == STAGING, desc="second Robot account selected")
+        await choose_option(page, app, "#robot_account", value=STAGING)
         await tui.wait_until(
             lambda: any("192.0.2.154" in row for row in tui.table_rows("#robot_table")),
             desc="the selected Robot account's server appears in the active table",

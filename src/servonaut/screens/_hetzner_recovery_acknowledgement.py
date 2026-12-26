@@ -84,7 +84,7 @@ async def acknowledge_cloud_receipt(
         description = "\n".join([description, tr("Observed provider IDs: {ids}", ids=joined_ids)])
     def close_in_demo() -> Content:
         if getattr(screen.app, "demo_mode", False):
-            dialog.dismiss(False)
+            dialog.dismiss_when_shown(False)
             return literal(tr("Acknowledgement is unavailable in demo mode."))
         return literal(description)
 
@@ -149,7 +149,7 @@ async def release_cloud_receipt(
 
     def close_in_demo() -> Content:
         if getattr(screen.app, "demo_mode", False):
-            dialog.dismiss(False)
+            dialog.dismiss_when_shown(False)
             return literal(tr("Release is unavailable in demo mode."))
         return literal(description)
 

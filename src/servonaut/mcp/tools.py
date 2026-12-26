@@ -51,7 +51,7 @@ from servonaut.services.accounts.headless import (
     usable_account,
 )
 from servonaut.services.accounts.fleet import AccountFleet
-from servonaut.services.accounts.registry import UnknownAccountError
+from servonaut.services.accounts.registry import UnknownAccountError, row_provider
 from servonaut.services.ip_ban_service import (
     UNLISTED_SERVER,
     aws_bans_protect,
@@ -101,6 +101,7 @@ from servonaut.utils.hetzner_network_actions import (
     network_receipt_project,
     prepare_network_request,
 )
+from servonaut.utils.instance_state import may_answer
 from servonaut.utils.instance_resolver import (
     CUSTOM_QUALIFIER,
     AmbiguousInstanceError,
@@ -135,6 +136,7 @@ from servonaut.utils.hetzner_floating_ip_actions import (
 from servonaut.utils.hetzner_volumes import canonical_volume_json, volume_receipt, volume_review
 from servonaut.utils.remote_shell import shell_quote
 from servonaut.utils.ssh_option_policy import SSHOptionRefused
+from servonaut.services.scan_service import ScanConnectionError
 
 logger = logging.getLogger(__name__)
 
@@ -280,6 +282,18 @@ def _fetch_status(inventory: Any, account: str) -> Tuple[Any, bool]:
         return inventory.account_fetch_status(account.strip())
     error = getattr(inventory, "last_fetch_error", None)
     return error, getattr(inventory, "last_fetch_partial", False) is True
+
+
+def _listed_name(row: Dict) -> str:
+    """The name that tells *row* apart from servers of another account or team."""
+    return qualified_reference(row) if row.get('is_shared') is True else display_name(row)
+
+
+def _has_rows_of(rows: List[Dict], provider: str) -> bool:
+    """Whether *rows* hold a server read from *provider* (a team's don't count)."""
+    return any(
+        not row.get('is_shared') and row_provider(row) == provider for row in rows
+    )
 
 
 def _listed_address(row: Mapping[str, Any]) -> str:
@@ -1142,7 +1156,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(
                 tool_name, args, audit_result, False, 'instance_not_found',
             )
-            return None, f"Instance not found: {instance_id}"
+            return None, self.not_found_text(instance_id)
         return instance, None
 
     def _team_guard(self, instance: Dict) -> Optional[TeamGuard]:
@@ -1300,7 +1314,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             UnknownAccountError: No account has that label.
         """
         provider = self._listing_provider(account)
-        rows = await self._directory.provider_rows(provider)
+        rows = await self._directory.rows_or_cache(provider)
         if provider == CUSTOM_QUALIFIER or self._accounts is None:
             return rows
         key = account.strip().lower()
@@ -1329,6 +1343,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             instances = fold_shared_rows(
                 await self._directory.all_instances() + await self._shared_server_rows()
             )
+        listed = instances  # before the filters below hide rows
         if region:
             instances = [i for i in instances if i.get('region') == region]
         if state:
@@ -1341,8 +1356,21 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 result += "\n\nSome team servers could not be listed: " + "; ".join(
                     terminal_safe(problem) for problem in problems
                 )
-        inventories = self._provider_inventories()
-        for provider, service in inventories.items():
+        result += self._inventory_warnings(listed, account, only_provider)
+        self._audit.log('list_instances', args, result, True)
+        return MCPDisplayText(result)
+
+    def _inventory_warnings(
+        self, listed: List[Dict], account: str = "", only_provider: Optional[str] = None,
+    ) -> str:
+        """A paragraph per provider whose last listing failed, '' when none did.
+
+        *listed* are the rows being answered from; they tell saved servers
+        apart from none at all. *account* and *only_provider* narrow the
+        answer to the account asked for.
+        """
+        result = ""
+        for provider, service in self._provider_inventories().items():
             label = title_for(provider)
             if only_provider is not None and provider != only_provider:
                 continue
@@ -1354,12 +1382,49 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                     f"{fetch_error}"
                 )
             elif isinstance(fetch_error, str) and fetch_error:
+                saved = (
+                    f"{label} rows come from the last successful fetch."
+                    if _has_rows_of(listed, provider)
+                    else f"nothing is saved to show for {label}."
+                )
                 result += (
                     f"\n\nWarning: the {label} inventory could not be refreshed "
-                    f"({fetch_error}); {label} rows come from the last successful fetch."
+                    f"({fetch_error}); {saved}"
                 )
-        self._audit.log('list_instances', args, result, True)
-        return MCPDisplayText(result)
+        return result
+
+    def _cached_own_rows(self) -> List[Dict]:
+        """Every provider's saved servers, without any API call."""
+        return [
+            row for provider in self._provider_inventories()
+            for row in self._directory.cached_provider_rows(provider)
+        ]
+
+    def not_found_text(self, reference: str) -> str:
+        """The answer for a server no lookup knows.
+
+        It names each provider that could not be read: the server may be one
+        of theirs, so "not found" alone could be wrong.
+        """
+        account, slash, _name = reference.partition("/")
+        only_provider = None
+        try:
+            only_provider = self._listing_provider(account) if slash else None
+        except UnknownAccountError:  # a name with a slash in it
+            pass
+        return f"Instance not found: {reference}" + self._inventory_warnings(
+            self._cached_own_rows(), account if only_provider else "", only_provider,
+        )
+
+    def _team_copy_warning(self, instance: Dict) -> str:
+        """:meth:`_inventory_warnings` when *instance* is still a team's copy.
+
+        The user's own row of that server may belong to a provider that could
+        not be read, so "nothing stored" is only known for the team's copy.
+        """
+        if instance.get('is_shared') is not True:
+            return ""
+        return self._inventory_warnings(self._cached_own_rows())
 
     async def run_command(
         self, instance_id: str, command: str, transport: str = "auto",
@@ -3078,6 +3143,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             )
             if requested.get('is_shared') is True:
                 hint = self._shared_memory_unavailable_hint(hint, found)
+            hint += self._team_copy_warning(instance)
             payload = json.dumps({
                 "error": {
                     "code": "missing",
@@ -3896,6 +3962,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 for f in findings
             ],
         }
+        if warning := self._team_copy_warning(instance).strip():
+            body["_inventory_warning"] = warning
         lookup = self.shared_memory_lookup
         if team_memory_withheld(self._config_manager.get()):
             # Servonaut's own AI, with team memory kept out of its prompts.
@@ -7228,7 +7296,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         lines = [f"{'Name':<30} {'ID':<20} {'State':<10} {'Public IP':<16} {'Region':<14}"]
         lines.append('-' * 90)
         for i in instances:
-            name = qualified_reference(i) if i.get('is_shared') is True else display_name(i)
+            name = _listed_name(i)
             lines.append(
                 f"{name:<30} "
                 f"{i.get('id', ''):<20} "
@@ -8605,6 +8673,20 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         'print a[n]}\' | sort -un | tr \'\\n\' \',\')"'
     )
 
+    @staticmethod
+    def _leave_out_by_state(instances: List[Dict], running_only: bool) -> Tuple[List[Dict], str]:
+        """The servers to probe, and the sentence about those left out ('' if none)."""
+        if not running_only:
+            return instances, ''
+        kept = [i for i in instances if may_answer(i.get('state'))]
+        count = len(instances) - len(kept)
+        if not count:
+            return kept, ''
+        return kept, (
+            f"\n\n{count} server(s) left out because of their state (stopped, starting, "
+            "stopping or gone). Pass running_only=false to probe them too."
+        )
+
     async def fleet_health_snapshot(
         self, region: str = "", running_only: bool = True, timeout: int = 15,
         account: str = "",
@@ -8624,23 +8706,26 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('fleet_health_snapshot', args, '', False, reason)
             return f"Blocked: {reason}"
 
+        only_provider = None
         if account:
             try:
+                only_provider = self._listing_provider(account)
                 instances = await self._account_rows(account)
             except UnknownAccountError as e:
                 return self._account_refused('fleet_health_snapshot', args, e)
         else:
             instances = await self._gather_all_instances()
+        # A provider that could not be read must not look like one without servers.
+        warnings = self._inventory_warnings(instances, account, only_provider)
         if region:
             instances = [i for i in instances if i.get('region') == region]
-        if running_only:
-            instances = [
-                i for i in instances
-                if (i.get('state') or 'running').lower() in ('running', '')
-            ]
+        instances, left_out_note = self._leave_out_by_state(instances, running_only)
         if not instances:
             self._audit.log('fleet_health_snapshot', args, '0 targets', True)
-            return "No instances to probe (after region/state filtering)."
+            return (
+                "No instances to probe (after region/state filtering)."
+                + left_out_note + warnings
+            )
 
         per_host_timeout = max(5, min(int(timeout or 15), 60))
 
@@ -8660,13 +8745,15 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         update_notes: set[str] = set()
 
         async def _probe(inst: Dict) -> Dict:
-            name = inst.get('name') or inst.get('id') or '?'
+            name = _listed_name(inst) or inst.get('id') or '?'
             extras: Dict[str, Any] = {}
             try:
-                stdout, _ = await self._exec_ssh(
+                stdout, stderr = await self._exec_ssh(
                     inst, self._FLEET_PROBE_CMD, timeout=per_host_timeout,
                     audit_extras=extras,
                 )
+                if extras.get('exit_code') == _SSH_OWN_FAILURE_EXIT_CODE and not stdout:
+                    return {'name': name, 'error': ScanConnectionError.from_ssh_stderr(stderr).reason}
                 return fleet_row_from_probe(name, stdout)
             except asyncio.TimeoutError:
                 return {'name': name, 'error': 'timeout'}
@@ -8687,7 +8774,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                     fleet_key_sources.add(extras['key_source'])
 
         rows = await asyncio.gather(*(_probe(i) for i in instances))
-        result = format_fleet_table(list(rows))
+        result = format_fleet_table(list(rows)) + left_out_note + warnings
         if host_key_notes:
             result += "\n\n" + "\n".join(sorted(host_key_notes))
         agg_extras = (
@@ -10145,6 +10232,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 f"but were saved for {_who}. If that was not intended, undo "
                 f"with {_undo} and save again without instance_id."
             )
+        result += self._unchecked_name_note(target_name, target_instance, instance_id)
         self._audit.log(
             'db_setup_save', args, result, True,
             **({'instance_mismatch': True} if scanned_on else {}),
@@ -10209,7 +10297,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         name or its id) is ambiguous, and the profile is left alone rather
         than risk replacing or removing another server's credentials.
         Returns ``""`` when the name is empty, equals the id, keys no
-        profile, is ambiguous, or the fleet cannot be listed.
+        profile, is ambiguous, or the fleet cannot be listed in full.
         """
         key = (name or "").strip().lower()
         canonical = (canonical_id or "").strip().lower()
@@ -10223,13 +10311,32 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         except Exception as e:  # noqa: BLE001 — unsure means leave it alone
             logger.warning("Could not check which servers are named %r: %s", name, e)
             return ""
+        if self._inventory_warnings([]):
+            # A server of an unread provider could share the name.
+            return ""
         owners = {_instance_key(m).strip().lower() for m in matches}
         return key if owners == {canonical} else ""
 
-    @staticmethod
-    def _db_profile_target_error(code: str, instance_id: str) -> str:
+    def _unchecked_name_note(self, name: str, canonical_id: str, typed: str) -> str:
+        """What to tell the agent when a name-keyed db_profile was left alone
+        because a provider could not be read ('' otherwise).
+
+        A profile keyed by the *typed* reference is handled as asked.
+        """
+        key = (name or "").strip().lower()
+        if not key or key in (canonical_id.strip().lower(), typed.strip().lower()):
+            return ""
+        profiles = self._config_manager.get().db_profiles
+        if not any((p.instance or "").strip().lower() == key for p in profiles):
+            return ""
+        warnings = self._inventory_warnings(self._cached_own_rows())
+        if not warnings:
+            return ""
+        return f"{warnings}\n\nThe db_profile saved under the name {name!r} was left alone."
+
+    def _db_profile_target_error(self, code: str, instance_id: str) -> str:
         if code == 'instance_not_found':
-            return f"Instance not found: {instance_id}"
+            return self.not_found_text(instance_id)
         return (
             "Error: this staged credential is not tied to a scanned "
             "instance. Pass instance_id='<instance>' to say which server "
@@ -10282,6 +10389,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             await self._legacy_name_key(str(instance.get('name') or ''), target_id)
             if instance else ''
         )
+        name_note = (
+            self._unchecked_name_note(str(instance.get('name') or ''), target_id, target)
+            if instance else ''
+        )
         config = self._config_manager.get()
         keys = {target, target_id, target_name}
         keys.discard("")
@@ -10291,7 +10402,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         ]
         if not instance_profiles:
             self._audit.log('db_setup_remove', args, '', False, 'no_db_profile')
-            return f"No db_profile found for {instance_id}."
+            return f"No db_profile found for {instance_id}." + name_note
 
         if app.strip():
             # The typed key stands in for the name when the name is not
@@ -10354,7 +10465,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                            "store (delete_secret=false or no provider).")
 
         _lbl = f" [{match.label}]" if match.label else ""
-        result = f"Removed db_profile for {instance_id}{_lbl}.{secret_note}"
+        result = f"Removed db_profile for {instance_id}{_lbl}.{secret_note}{name_note}"
         self._audit.log('db_setup_remove', args, result, True)
         return result
 
