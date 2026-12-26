@@ -16,7 +16,7 @@ separate it from your other files and programs.
 
 Connectors in the list have one of two labels:
 
-- **First-party**: written and maintained by Servonaut.
+- **Official**: written and maintained by Servonaut.
 - **Reviewed**: its source code was read before this version was listed.
 
 A connector decides which address and user name Servonaut connects to for its

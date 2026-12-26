@@ -92,6 +92,12 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         self._selected = ""
         self._problem: Optional[ListProblem] = None
         self._failure = ""
+        self._removing = False
+
+    def navigation_hold_reason(self) -> Optional[str]:
+        if not self._removing:
+            return None
+        return tr("A connector is being removed. Wait until it has ended.")
 
     # -- building ------------------------------------------------------------------
 
@@ -174,12 +180,15 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
 
     async def _read(self, refresh: bool) -> None:
         busy = self.query_one("#connectors_busy", BusyIndicator)
-        busy.start(tr("Reading the list of connectors…"))
+        # A removal at work keeps the indicator: reading says nothing over it.
+        if not self._removing:
+            busy.start(tr("Reading the list of connectors…"))
         try:
             market = self._market()
             await self._read_once(market)
             if refresh and self._market_limits().market_enabled:
-                busy.start(tr("Fetching the list of connectors…"))
+                if not self._removing:
+                    busy.start(tr("Fetching the list of connectors…"))
                 self._problem = await asyncio.to_thread(market.refresh)
                 await self._read_once(market)
         except Exception:  # noqa: BLE001 — the page has to say something
@@ -189,7 +198,8 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
                 log="~/.servonaut/logs/servonaut.log",
             )
         finally:
-            busy.stop()
+            if not self._removing:
+                busy.stop()
         self._loaded = True
         self._show()
 
@@ -248,14 +258,18 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
             happened, stays = text.list_problem(problem)
             rows.append(literal(happened, "bold $text-warning"))
             if overview.out_of_date:
-                rows.append(literal(text.run_out(overview.expires_at)))
-            rows.append(literal(stays))
+                # A list that ran out doesn't "stay in use" for installing.
+                rows += [literal(text.run_out(overview.expires_at)), literal(text.updates_off())]
+            else:
+                rows.append(literal(stays))
         elif overview.out_of_date:
             rows += [
                 literal(text.run_out(overview.expires_at), "bold $text-warning"),
                 literal(text.updates_off()),
             ]
         self.query_one("#connectors_notice").display = bool(rows)
+        # Under a notice, a narrow screen's list keeps one row and gives up the rest.
+        self.query_one("#connectors_columns").set_class(bool(rows), "-short")
         self.query_one("#connectors_notice_text", Static).update(Content(" ").join(rows))
 
     def _empty_words(self) -> str:
@@ -329,12 +343,12 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
             self.refresh_bindings()
             return
         self.query_one("#connectors_about", Static).update(_about.lines(self._pane_rows(entry)))
-        can = self._can_change()
+        can = self._can_change() and not self._removing
         shown = {
             "connectors_update": bool(entry.newer) and can,
             "connectors_install": not entry.installed and not entry.against and can,
             "connectors_show_details": not entry.unreadable,
-            "connectors_remove": entry.installed,
+            "connectors_remove": entry.installed and not self._removing,
         }
         for button_id, visible in shown.items():
             self.query_one(f"#{button_id}", Button).display = visible
@@ -428,6 +442,9 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         if search and search.first(Input).has_focus:
             self.query_one("#connectors_list", OptionList).focus()
             return
+        if reason := self.navigation_hold_reason():
+            self.app.notify(reason, severity="warning", markup=False)
+            return
         self.app.pop_screen()
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -456,7 +473,7 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _ask(self) -> None:
         entry = self._entry()
-        if entry is not None:
+        if entry is not None and not self._removing:
             self.run_worker(
                 self._offer(entry), group="connector_market", exclusive=True,
                 exit_on_error=False,
@@ -503,18 +520,22 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _ask_removal(self) -> None:
         entry = self._entry()
-        if entry is None or not entry.installed:
+        if entry is None or not entry.installed or self._removing:
             return
+        family = text.clean(entry.family)
+        command = f"servonaut connector remove {family} --keep-settings"  # not-ui: a command
         self.app.push_screen(
             ConfirmActionScreen(
-                title=tr("Remove {family}?", family=text.clean(entry.family)),
-                description=literal(tr(
-                    "{title} {version} ({id})", title=text.clean(entry.title),
-                    version=text.clean(entry.version), id=text.clean(entry.id),
-                )),
+                title=tr(
+                    "Remove {title} {version}?", title=text.clean(entry.title),
+                    version=text.clean(entry.version),
+                ),
+                description=literal(
+                    tr("To keep the accounts' settings, use: {command}", command=command)
+                ),
                 consequences=[
-                    tr("The connector is removed."),
-                    tr("Its accounts, their cached servers and their private folders are removed."),
+                    tr("Remove the connector"),
+                    tr("Remove its accounts, their cached servers and their private folders"),
                 ],
                 confirm_text=entry.family,
                 action_label=tr("Remove"),
@@ -524,6 +545,9 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _removal_answered(self, entry: catalog.Entry, agreed: Optional[bool]) -> None:
         if agreed:
+            # Leaving now would end the worker, and the result would be lost.
+            self._removing = True
+            self._show_pane()
             self.run_worker(
                 self._remove(entry), group="connector_install", exclusive=True,
                 exit_on_error=False,
@@ -540,5 +564,6 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         else:
             self.app.notify(tr("Removed {name}.", name=name), markup=False)
         finally:
+            self._removing = False
             busy.stop()
         self._load(refresh=False)

@@ -139,6 +139,20 @@ def test_page_no_network(
 
 
 @sizes
+def test_page_list_ran_out_blocked(
+    screen_snapshot: Any, world, monkeypatch: pytest.MonkeyPatch, size: str,
+) -> None:
+    _install(world)
+    market_world._publish("1.0.0", blocked=("1.0.0",))
+    monkeypatch.setattr(time, "time", lambda: market_world._NOW + 400 * 86400)
+    monkeypatch.setattr(ConnectorMarket, "refresh", lambda _self: ListProblem(
+        "unreachable", "no connection", False, "connectors.example.test", "/x", "/x",
+        "2027-01-20T09:00:00Z", "2027-02-03T09:00:00Z", True,
+    ))
+    _shot(screen_snapshot, size, _open)
+
+
+@sizes
 def test_page_no_list(screen_snapshot: Any, world, size: str) -> None:
     _shot(screen_snapshot, size, _open)
 
@@ -269,6 +283,8 @@ def test_progress_running(screen_snapshot: Any, world, size: str) -> None:
         await pilot.pause()
         busy = screen.query_one("#connectors_working", BusyIndicator)
         busy._timer.pause()  # a spinner never settles
+        busy._frame = 0  # and it may have turned before it was stopped
+        busy._draw()
         _harness.freeze_cursors(pilot.app)
 
     screen_snapshot(

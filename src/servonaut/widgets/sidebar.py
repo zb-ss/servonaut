@@ -28,7 +28,6 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.widget import Widget
-from textual.content import Content
 from textual.widgets import Button
 
 from servonaut.connectors import trust_root

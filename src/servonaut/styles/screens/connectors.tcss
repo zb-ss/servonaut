@@ -9,7 +9,7 @@
 #connectors_notice_text { width: 1fr; }
 #connectors_busy { margin: 0 1; }
 #connectors_columns, #connectors_main { width: 1fr; height: 1fr; }
-#connectors_list { height: 1fr; border: round $panel; }
+#connectors_list { height: 1fr; min-height: 4; border: round $panel; }
 #connectors_list:focus { border: round $accent; }
 #connectors_list > .option-list--option-highlighted { background: $boost; color: $text; }
 #connectors_list:focus > .option-list--option-highlighted { background: $boost; color: $text; }
@@ -19,7 +19,9 @@
 #connectors_actions { height: auto; }
 #connectors_runs_short { color: $text-muted; }
 ConnectorsScreen.-content-narrow #connectors_columns { layout: vertical; }
-ConnectorsScreen.-content-narrow #connectors_pane { width: 1fr; height: 11; border: none; }
+ConnectorsScreen.-content-narrow #connectors_main { min-height: 5; }
+ConnectorsScreen.-content-narrow .-short > #connectors_main { height: 5; }
+ConnectorsScreen.-content-narrow #connectors_pane { width: 1fr; height: 1fr; max-height: 11; border: none; }
 #connectors_details_scroll, #connectors_ask_scroll, #connectors_progress_scroll { height: 1fr; }
 #connectors_details_actions { height: auto; }
 #connectors_ask_bar, #connectors_progress_bar { height: auto; border-top: solid $panel; }

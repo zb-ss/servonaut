@@ -99,7 +99,7 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
                     yield Static(id="connectors_outcome", markup=False)
                 with Horizontal(id="connectors_progress_bar"):
                     yield Static(
-                        tr("You can stop until the last step. Nothing is changed then."),
+                        tr("You can stop until the last step. If you do, nothing is changed."),
                         id="connectors_stop_note", markup=False,
                     )
                     yield ActionRow(

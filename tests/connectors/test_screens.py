@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from types import MappingProxyType
 
 import pytest
@@ -22,12 +23,14 @@ from servonaut.screens.connectors import _text as sentences
 from servonaut.screens.connectors.ask import ConnectorAskScreen
 from servonaut.screens.connectors.details import ConnectorDetailsScreen
 from servonaut.screens.connectors.progress import ConnectorProgressScreen
+from servonaut.widgets.busy_indicator import BusyIndicator
 from tests._async_bounds import wait_until
 from tests.test_sidebar_presentation import _SidebarHost
 
 from .market.test_service import (  # noqa: F401 - the autouse ones are fixtures
     _FAMILY,
     _ID,
+    _NOW,
     _clean,
     _publish,
     _record,
@@ -317,3 +320,84 @@ async def test_cancel_stops_the_install_and_leaving_waits_for_it(world):
         assert progress.navigation_hold_reason() is None
         assert _record() is None
         assert app.focused.id == "connectors_progress_done"
+
+
+@pytest.mark.asyncio
+async def test_leaving_waits_for_a_removal_that_is_running(world, monkeypatch):
+    _publish("1.0.0")
+    world.install()
+    real = ConnectorMarket.remove
+    go_on = threading.Event()
+
+    def slow(market, *args, **named):
+        go_on.wait(20)
+        return real(market, *args, **named)
+
+    monkeypatch.setattr(ConnectorMarket, "remove", slow)
+    app = _Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _ready(app, pilot)
+        await pilot.press("d")
+        await _on(app, ConfirmActionScreen)
+        app.screen.query_one("#confirm_input", Input).value = _FAMILY
+        await wait_until(lambda: not app.screen.query_one("#btn_confirm", Button).disabled)
+        app.screen.query_one("#btn_confirm", Button).press()
+        try:
+            await wait_until(lambda: screen.navigation_hold_reason() is not None)
+            assert not _visible(screen, "connectors_remove")
+            # The page reads the list again as the question closes; that says
+            # nothing over the removal.
+            await wait_until(lambda: not any(
+                worker.group == "connector_market" and not worker.is_finished
+                for worker in app.workers
+            ))
+            busy = screen.query_one("#connectors_busy", BusyIndicator)
+            assert busy.message == "Removing Made Cloud…"
+            await pilot.press("escape")
+            await pilot.pause()
+            assert app.screen is screen
+            assert app._navigation_hold_reason()  # the sidebar, palette and quit ask it
+        finally:
+            go_on.set()
+        await wait_until(lambda: screen.navigation_hold_reason() is None)
+        await wait_until(lambda: _record() is None)
+        assert any("Removed Made Cloud." in note.message for note in app._notifications)
+
+
+@pytest.mark.asyncio
+async def test_the_remove_question_says_how_to_keep_the_settings(world):
+    _publish("1.0.0")
+    world.install()
+    app = _Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _ready(app, pilot)
+        await pilot.press("d")
+        await _on(app, ConfirmActionScreen)
+        await pilot.pause()
+        said = " ".join(_text(app).split())
+        assert "servonaut connector remove" in said and "--keep-settings" in said
+        assert "Remove the connector" in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", [(), ("1.0.0",)])
+async def test_a_whole_row_stays_under_a_tall_notice(world, monkeypatch, blocked):
+    _publish("1.0.0")
+    world.install()
+    _publish("1.0.0", blocked=blocked)
+    monkeypatch.setattr(time, "time", lambda: _NOW + 400 * 86400)
+    monkeypatch.setattr(ConnectorMarket, "refresh", lambda _self: ListProblem(
+        "unreachable", "no connection", False, "connectors.example.test", "/x", "/x",
+        "2027-01-20T09:00:00Z", "2027-02-03T09:00:00Z", True,
+    ))
+    app = _Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _ready(app, pilot)
+        await wait_until(lambda: screen._problem is not None)
+        await pilot.pause()
+        listing = screen.query_one("#connectors_list", OptionList)
+        assert listing.scrollable_content_region.height >= 2
+        assert _inside(app, listing)
+        assert _inside(app, screen.query_one("#connectors_remove"))
+        said = _words(app)
+        assert "ran out on" in said and "stays in use" not in said

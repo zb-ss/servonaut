@@ -120,3 +120,55 @@ async def test_find_install_block_update_and_remove(tui, market, e2e_ctx):
         )
         await t.click("#btn_confirm")
         await t.wait_until(lambda: _installed(e2e_ctx) == [], desc="it to be removed", timeout=_WAIT)
+
+
+async def test_hostile_text_in_the_list_is_shown_as_text(tui, market, monkeypatch):
+    markup = "[b]Loud[/b] [@click=app.quit]press[/]"
+    long = "Long " + "n" * 59  # as long as a title may be
+    other = market.registry._other
+
+    def entry(name: str, title: str) -> dict:
+        made = other()
+        return {**made, "id": f"acme/{name}", "family": name, "title": title}
+
+    hostile = [
+        entry("loud", markup),
+        entry("longname", long),
+        entry("control", "Bad\x1b[2J\x07name"),
+        entry("endless", "e" * 5000),
+    ]
+    entries = iter(hostile)
+    first = next(entries)
+    real_publish = market.registry._publish
+    real_sign = market.registry._signing.sign
+
+    def sign(payload: dict, **named):
+        payload["connectors"] += list(entries)
+        return real_sign(payload, **named)
+
+    monkeypatch.setattr(market.registry, "_other", lambda: first)
+    monkeypatch.setattr(market.registry._signing, "sign", sign)
+    market.registry._sequence += 1
+    real_publish()
+
+    async with tui() as t:
+        await t.nav("nav_connectors")
+        await t.wait_for_screen("ConnectorsScreen")
+        listing = t.on_screen("#connectors_list", OptionList)
+        # The two that break the rules for a text are left out; the rest stays.
+        await t.wait_until(lambda: listing.option_count == 3, desc="the list", timeout=_WAIT)
+        await t.wait_for_text("[b]Loud[/b]", screen_only=True)
+        for index in range(listing.option_count):
+            listing.highlighted = index
+            await t.settle()
+        drawn = t.rendered_text(screen_only=True)
+        assert "\x1b" not in drawn and "\x07" not in drawn and "Bad" not in drawn
+        listing.highlighted = [
+            listing.get_option_at_index(i).id for i in range(listing.option_count)
+        ].index("acme/loud")
+        await t.settle()
+        await t.press("enter")
+        await t.wait_for_screen("ConnectorDetailsScreen")
+        await t.wait_for_text(markup, screen_only=True)
+        await t.press("escape")
+        await t.wait_for_screen("ConnectorsScreen")
