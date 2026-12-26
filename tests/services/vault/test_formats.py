@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from servonaut.services.vault.rewrap_rule import Member, Signers, may_write_under, require_current_creator
 from servonaut.services.vault import chain, crypto, crypto_v2, formats
 from servonaut.services.vault.chain import OwnIdentity, TrustedIdentity, VaultRefused, verify_chain
 from servonaut.services.vault.command_service import VaultCommandService
@@ -133,7 +134,7 @@ def chain_of(records: list[dict[str, Any]], *, vault_id: str, scope: str, creato
         wires.append({**record, "record_hash": b64(digest), "creator_identity_id": creator.identity_id})
     return verify_chain(
         {"vault_id": vault_id, "scope": scope, "current_version": len(wires), "versions": wires},
-        vault_id=vault_id, creator_keys={creator.identity_id: creator.sig_public_key}, me=creator,
+        vault_id=vault_id, creators=(creator.public,), me=creator,
         known=chain.FIRST_SIGHT, sent_header=True,
     )
 
@@ -395,7 +396,7 @@ def upgraded_chain() -> chain.VerifiedChain:
                     "creator_identity_id": new["creator_identity_id"]})
     return verify_chain(
         {"vault_id": VAULT_ID, "scope": SCOPE, "current_version": 3, "format": 2, "versions": records},
-        vault_id=VAULT_ID, creator_keys={BOB.identity_id: BOB.sig_public_key},
+        vault_id=VAULT_ID, creators=(BOB.public,),
         known=chain.FIRST_SIGHT, sent_header=True,
     )
 
@@ -563,7 +564,8 @@ def test_a_successor_needs_the_previous_key_and_its_own_vault(fmt: formats.Vault
     refused("key_mismatch", fmt.new_version, **start, previous=version, previous_key=os.urandom(32))
     refused("vault_mismatch", fmt.new_version, vault_id=str(uuid.uuid4()), scope=SCOPE, creator=BOB,
             previous=version, previous_key=key)
-    refused("vault_mismatch", fmt.new_version, vault_id=VAULT_ID, scope="team:5", creator=BOB,
+    refused("vault_mismatch", fmt.new_version, vault_id=VAULT_ID,
+            scope="team:11111111-1111-4111-8111-111111111111", creator=BOB,
             previous=version, previous_key=key)
 
 
@@ -775,15 +777,19 @@ def test_a_label_of_an_older_record_is_still_read(label: str, one: bool, two: bo
 
 def test_the_typed_key_proves_the_registered_one() -> None:
     record, secret = registered(TWO, "safe")
-    proved = TWO.proved_recovery_key(record, vault_id=VAULT_ID, secret=secret, owner=None)
-    assert not proved.label_verified and proved.label == "safe"
-    assert TWO.proved_recovery_key(record, vault_id=VAULT_ID, secret=secret, owner=BOB.public).label_verified
+    head = upgraded_chain().head
+    proved = TWO.proved_recovery_key(record, version=head, secret=secret, owner=None)
+    assert not proved.owner_verified and proved.label == "safe" and proved.owner_identity_id is None
+    assert proved.vault_id == head.vault_id
+    signed = TWO.proved_recovery_key(record, version=head, secret=secret, owner=BOB.public)
+    assert signed.owner_verified and signed.owner_identity_id == BOB.identity_id
+    refused("unverified", TWO.proved_recovery_key, record, version=VAULT_ID, secret=secret, owner=None)
     for broken in ({"kem_public_key": registered(TWO, "x")[0]["kem_public_key"]},
                    {"proof_public_key": b64(b"p" * 32)}):
         refused("key_mismatch", TWO.proved_recovery_key, {**record, **broken},
-                vault_id=VAULT_ID, secret=secret, owner=None)
+                version=head, secret=secret, owner=None)
     refused("signature", TWO.proved_recovery_key, {**record, "signature": b64(b"s" * 64)},
-            vault_id=VAULT_ID, secret=secret, owner=BOB.public)
+            version=head, secret=secret, owner=BOB.public)
 
 
 @pytest.mark.parametrize("seed, key", [(b"s" * 31, b"e" * 32), (b"s" * 32, b"e" * 33), ("s" * 32, b"e" * 32)])
@@ -809,12 +815,43 @@ def test_no_shortcut_makes_a_checked_value() -> None:
 
 def test_an_identity_is_trusted_by_its_signature_and_the_pin() -> None:
     wire = wire_identity(ALICE)
-    assert chain.trust_identity(wire, pinned=ALICE.fingerprint) == ALICE.public
+    assert chain.trust_identity(wire, user_id=ALICE.user_id, pinned=ALICE.fingerprint) == ALICE.public
     shown = chain.offered_identity(wire)
     assert shown.fingerprint == ALICE.fingerprint and not isinstance(shown, TrustedIdentity)
-    refused("identity_mismatch", chain.trust_identity, wire, pinned=BOB.fingerprint)
-    refused("local_state", chain.trust_identity, wire, pinned=ALICE.fingerprint.hex())
+    refused("identity_mismatch", chain.trust_identity, wire, user_id=ALICE.user_id, pinned=BOB.fingerprint)
+    # A pinned person's keys under another person's number, self-signed with those keys.
+    claimed = wire_identity(OwnIdentity(BOB.identity_id, BOB.user_id, ALICE.signing_seed,
+                                        ALICE.encryption_secret_key))
+    assert claimed["fingerprint"] == ALICE.fingerprint.hex()
+    refused("identity_mismatch", chain.trust_identity, claimed, user_id=ALICE.user_id, pinned=ALICE.fingerprint)
+    refused("local_state", chain.trust_identity, wire, user_id=str(ALICE.user_id), pinned=ALICE.fingerprint)
+    refused("local_state", chain.trust_identity, wire, user_id=ALICE.user_id, pinned=ALICE.fingerprint.hex())
     for broken in ({"self_signature": b64(b"s" * 64)}, {"user_id": True}, {"user_id": 9},
                    {"fingerprint": "0" * 64}, {"sig_public_key": None}, {"identity_id": ""}):
         refused("identity_invalid", chain.offered_identity, {**wire, **broken})
     refused("identity_invalid", chain.offered_identity, None)
+
+
+@pytest.mark.parametrize("fmt", [ONE, TWO], ids=["format1", "format2"])
+def test_nothing_new_is_made_under_a_version_of_a_reduced_chain(fmt) -> None:
+    new = fmt.new_version(vault_id=VAULT_ID, scope=SCOPE, creator=BOB)
+    version, key = forge(new.facts, update_needed=True), new.vault_key
+    recovery = fmt.new_recovery_key(vault_id=VAULT_ID, label="safe", owner=BOB)
+    secret = fmt.parse_recovery_key(recovery.display)
+    refused("update_needed", fmt.new_version, vault_id=VAULT_ID, scope=SCOPE, creator=BOB, previous=version,
+            previous_key=key)
+    refused("update_needed", TWO.new_version, vault_id=VAULT_ID, scope=SCOPE, creator=BOB, previous=version,
+            previous_key=key)
+    refused("update_needed", fmt.seal_grant, key, version, BOB.with_keys, BOB)
+    refused("update_needed", fmt.seal_recovery_grant, key, version, recovery.facts, BOB)
+    refused("update_needed", fmt.wrap_item_key, key, version, b"i" * 32, item_id=VAULT_ID, revision=1)
+    refused("update_needed", fmt.recovery_proof, {}, version, recovery.facts, secret, BOB)
+    signers = Signers(members=(Member(BOB.with_keys, "owner"),))
+    assert may_write_under(new.facts, signers) and not may_write_under(version, signers)
+    assert not may_write_under(version, signers, recovery_grant_to_self=True)
+    refused("update_needed", require_current_creator, version, signers)
+
+
+@pytest.mark.parametrize("vault_id", ["not a uuid", VAULT_ID.upper(), None])
+def test_a_recovery_key_for_no_vault_is_a_refusal(vault_id) -> None:
+    refused("malformed", TWO.new_recovery_key, vault_id=vault_id, label="safe", owner=BOB)

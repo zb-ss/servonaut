@@ -346,10 +346,12 @@ def test_nothing_is_recorded_under_a_compromised_wrapper(version: VerifiedVersio
 def test_a_record_holds_only_what_was_verified(version: VerifiedVersion) -> None:
     entry = listed(version)
     expected = Seen(4, DIGEST, AUTHOR.identity_id)
-    for signers in (team(ADMIN_MEMBER, AUTHOR_MEMBER), DEPARTED, NEVER_PINNED):
+    for signers in (team(ADMIN_MEMBER, AUTHOR_MEMBER), DEPARTED):
         assert seen_record(entry, version, signers, passed_reading_rule=True) == expected
-    unknown = seen_record(entry, version, team(ADMIN_MEMBER), passed_reading_rule=True)
-    assert unknown == Seen(4, DIGEST, None)
+    # An offered key names nobody: anyone can make one.
+    for signers in (NEVER_PINNED, team(ADMIN_MEMBER)):
+        unknown = seen_record(entry, version, signers, passed_reading_rule=True)
+        assert unknown == Seen(4, DIGEST, None)
     claimed = {**listed(version, wrapper=ADMIN), "author_identity_id": STRANGER.identity_id}
     signers = team(ADMIN_MEMBER, former=(Former(STRANGER.public),))
     assert seen_record(claimed, version, signers, passed_reading_rule=True) == Seen(4, DIGEST, None)
@@ -423,3 +425,75 @@ def test_of_an_identity_that_was_never_pinned_nothing_is_known(version: Verified
 
 def test_unless_said_nothing_is_known_about_a_former_identity() -> None:
     assert Former(AUTHOR.public).compromised is None
+
+
+def made_up(entry: dict[str, Any]) -> tuple[dict[str, Any], OwnIdentity]:
+    """The same item under an author the service made up, with the true wrap."""
+    maker = OwnIdentity("22222222-2222-4222-8222-222222222222", 44, b"\x41" * 32, b"\x42" * 32)  # leak-guard:allow, an invented id
+    message = crypto.item_content_message(
+        VAULT_ID, entry["item_id"], entry["type"], entry["revision"], b"n" * 24, CIPHERTEXT, None,
+        maker.identity_id)
+    return {**entry, "author_identity_id": maker.identity_id, "content_signature": maker.sign(message)}, maker
+
+
+def test_a_made_up_author_leaves_no_false_record_and_no_later_alarm(version: VerifiedVersion) -> None:
+    true = listed(version, wrapper=ADMIN)
+    false, maker = made_up(true)
+    lied_to = team(ADMIN_MEMBER, former=(Former(AUTHOR.public),), offered=(offered(maker),))
+    record = seen_record(false, version, lied_to, passed_reading_rule=True)
+    assert record == Seen(4, DIGEST, None)
+    verdict = judge(true, version, DEPARTED, seen={ITEM: record})
+    assert (verdict.outcome, verdict.reason) == (Outcome.REWRAP, None)
+
+
+def test_a_made_up_author_is_not_presented_as_seen_before(version: VerifiedVersion) -> None:
+    first, maker = made_up(listed(version, wrapper=ADMIN))
+    signers = team(ADMIN_MEMBER, offered=(offered(maker),))
+    record = seen_record(first, version, signers, passed_reading_rule=True)
+    # A new item signed and wrapped with the made-up key.
+    new = listed(version, author=maker, item_id=OTHER_ITEM)
+    verdict = judge(new, version, signers, seen={ITEM: record})
+    assert verdict.outcome is Outcome.ASK and not verdict.question.author_seen_before
+
+
+def test_an_item_recorded_without_its_author_is_still_wrapped_unattended(version: VerifiedVersion) -> None:
+    entry = listed(version, wrapper=ADMIN)
+    record = seen_record(entry, version, team(ADMIN_MEMBER, offered=(offered(AUTHOR),)),
+                         passed_reading_rule=True)
+    assert record.author_identity_id is None
+    # The admin who wrapped it has left: the record and the pinned wrap carry it.
+    left = team(former=(Former(ADMIN.public, compromised=False),), offered=(offered(AUTHOR),))
+    verdict = judge(entry, version, left, seen={ITEM: record}, person_present=False)
+    assert (verdict.outcome, verdict.rule) == (Outcome.REWRAP, Rule.SEEN)
+
+
+@pytest.mark.parametrize("record", [
+    Seen(3, DIGEST, None), Seen(4, b"x" * 32, None), Seen(3, DIGEST, AUTHOR.identity_id),
+])
+def test_a_record_vouches_for_exactly_its_revision_and_content(version: VerifiedVersion, record: Seen) -> None:
+    left = team(former=(Former(ADMIN.public, compromised=False),), offered=(offered(AUTHOR),))
+    verdict = judge(listed(version, wrapper=ADMIN), version, left, seen={ITEM: record}, person_present=False)
+    assert verdict.outcome is not Outcome.REWRAP
+
+
+def test_a_pinned_identity_wins_over_an_offered_one_of_the_same_id(version: VerifiedVersion) -> None:
+    other = OwnIdentity(AUTHOR.identity_id, AUTHOR.user_id, STRANGER.signing_seed,
+                        STRANGER.encryption_secret_key)
+    signers = team(ADMIN_MEMBER, former=(Former(AUTHOR.public),), offered=(offered(other),))
+    assert judge(listed(version), version, signers).question.author_fingerprint == AUTHOR.public.fingerprint
+    record = seen_record(listed(version), version, signers, passed_reading_rule=True)
+    assert record.author_identity_id == AUTHOR.identity_id
+
+
+def test_one_person_has_one_current_identity() -> None:
+    second = OwnIdentity(STRANGER.identity_id, ADMIN.user_id, STRANGER.signing_seed,
+                         STRANGER.encryption_secret_key)
+    with pytest.raises(VaultRefused) as error:
+        team(ADMIN_MEMBER, Member(second.public, "member"))
+    assert error.value.code == "unverified"
+    assert team(ADMIN_MEMBER, Member(second.public, "member", retired=True))
+
+
+def test_a_verdict_is_made_by_the_rule_only() -> None:
+    with pytest.raises(VaultRefused):
+        rewrap_rule.Verdict(ITEM, Outcome.REWRAP)

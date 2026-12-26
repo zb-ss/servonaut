@@ -420,3 +420,45 @@ def test_a_vault_format_is_a_positive_number(fmt) -> None:
         crypto_v2.encode_pins(pins)
     with pytest.raises(crypto.VaultCryptoError, match="vault format"):
         crypto_v2._vault_format(fmt)
+
+
+def test_a_host_ca_beside_the_same_user_ca_can_be_taken_by_a_yes() -> None:
+    mine = ca(generation=3)
+    theirs = ca(host="other", generation=3)
+    entry, (conflict,) = ca_merge(mine, theirs)
+    assert (conflict.kind, conflict.askable, entry) == ("ca_host", True, mine)
+    assert ca_merge(mine, theirs, accepted=[conflict])[0]["host_ca_fingerprint"] == "other"
+
+
+@pytest.mark.parametrize("theirs", [
+    ca(host="other", generation=5), ca(host="other", generation=2), ca("ca9", host="other", generation=3),
+], ids=["a newer generation of the same key", "an older one", "another key that is not newer"])
+def test_no_host_question_is_put_beside_a_user_ca_that_cannot_change(theirs: dict) -> None:
+    mine = ca(generation=3)
+    entry, (conflict,) = ca_merge(mine, theirs)
+    assert (conflict.kind, conflict.askable, entry) == ("ca", False, mine)
+
+
+def test_the_host_ca_of_a_computer_that_is_behind_is_not_asked_about() -> None:
+    mine = ca("ca2", generation=3, retired_user_ca_fingerprints=["ca1"])
+    entry, (conflict,) = ca_merge(mine, ca("ca1", host="other", generation=2))
+    assert (conflict.kind, conflict.askable, entry) == ("ca_host", False, mine)
+
+
+def test_the_same_key_without_a_generation_keeps_the_stored_one() -> None:
+    entry, conflicts = ca_merge(ca(generation=3), ca(generation=None))
+    assert conflicts == () and entry["user_ca_generation"] == 3
+
+
+@pytest.mark.parametrize("field", ["user_ca_fingerprint", "host_ca_fingerprint", "team_slug"])
+def test_the_reader_refuses_an_empty_ca_name_or_fingerprint(field: str) -> None:
+    pins = crypto_v2.Pins(False, (), (), (replace(CA, **{field: ""}),))
+    refuses(lambda: read_pins(crypto_v2.encode_pins(pins)))
+
+
+@pytest.mark.parametrize("exposed", ["true", MARK.upper(), MARK[:-1]])
+def test_a_stored_mark_that_is_no_fingerprint_is_local_damage(exposed: str) -> None:
+    here = LocalAnchors(exposed=exposed)
+    refuses(lambda: export_pins(here), "local_state")
+    refuses(lambda: export_pins(here, bundle_fingerprint=BUNDLE), "local_state")
+    refuses(lambda: merge(here, crypto_v2.Pins(False)), "local_state")

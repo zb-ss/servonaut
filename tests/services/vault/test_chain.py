@@ -19,6 +19,12 @@ ME = OwnIdentity("0b6b1f3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b", 42, b"\x11" * 32, b"\x1
 OTHER = OwnIdentity("1c7c2f4f-3d5e-4f60-9bac-1d2e3f4a5b6c", 43, b"\x21" * 32, b"\x22" * 32)
 STRANGER = OwnIdentity("2d8d3050-4e6f-4071-8cbd-2e3f40516a7c", 44, b"\x31" * 32, b"\x32" * 32)  # leak-guard:allow, an invented id
 KEYS = {ME.identity_id: ME.sig_public_key, OTHER.identity_id: OTHER.sig_public_key}
+PINNED = (ME.public, OTHER.public)
+
+
+def offered(identity: OwnIdentity) -> chain.OfferedIdentity:
+    return chain.checked(chain.OfferedIdentity, identity.identity_id, identity.user_id,
+                         identity.sig_public_key, identity.enc_public_key)
 
 
 def b64(value: bytes) -> str:
@@ -62,7 +68,7 @@ def vault(layouts: tuple[int, ...] = (1, 2), *, scope: str = TEAM, creator: OwnI
 
 
 def check(value: Any, **kwargs: Any) -> chain.VerifiedChain:
-    kwargs.setdefault("creator_keys", KEYS)
+    kwargs.setdefault("creators", PINNED)
     kwargs.setdefault("vault_id", VAULT_ID)
     kwargs.setdefault("known", chain.FIRST_SIGHT)
     kwargs.setdefault("sent_header", True)
@@ -203,7 +209,7 @@ def personal(layouts: tuple[int, ...] = (1, 2), **kwargs: Any) -> dict[str, Any]
 
 
 def test_a_personal_vault_trusts_only_my_own_identity() -> None:
-    assert check(personal(), me=ME, creator_keys={}).head.personal
+    assert check(personal(), me=ME, creators=()).head.personal
     refused("personal_owner", personal())
     refused("personal_owner", personal(), me=OTHER)
     # A creator the caller would trust elsewhere signs nothing here.
@@ -212,7 +218,7 @@ def test_a_personal_vault_trusts_only_my_own_identity() -> None:
 
 def test_a_personal_vault_ignores_keys_given_under_my_identity_id() -> None:
     forged = OwnIdentity(ME.identity_id, ME.user_id, b"\x77" * 32, b"\x78" * 32)
-    refused("signature", personal(creator=forged), me=ME, creator_keys={ME.identity_id: forged.sig_public_key})
+    refused("signature", personal(creator=forged), me=ME, creators=(forged.public,))
 
 
 @pytest.mark.parametrize("scope, kind", [(TEAM, "personal"), ("user:42", "team"), (TEAM, None), ("user:42", "x")])
@@ -263,10 +269,20 @@ def test_something_that_is_no_vault_is_a_refusal(value: Any) -> None:
     refused("malformed" if not isinstance(value, dict) else "vault_mismatch", value)
 
 
-@pytest.mark.parametrize("keys", [None, {OTHER.identity_id: None}, {OTHER.identity_id: 5}])
-def test_unusable_creator_keys_are_a_refusal(keys: Any) -> None:
-    with pytest.raises(VaultRefused):
-        check(vault(), creator_keys=keys)
+@pytest.mark.parametrize("creators", [
+    None, KEYS, [KEYS[OTHER.identity_id]], [OTHER], [offered(OTHER)],
+    [OTHER.public, OwnIdentity(OTHER.identity_id, OTHER.user_id, b"\x55" * 32, b"\x56" * 32).public],
+], ids=["nothing", "keys by id", "raw keys", "an own identity", "only offered", "two keys for one id"])
+def test_only_pinned_identities_vouch_for_a_creator(creators: Any) -> None:
+    refused("unverified", vault(), creators=creators)
+
+
+@pytest.mark.parametrize("candidates", [None, KEYS, [OTHER.public], [OTHER]])
+def test_an_unpinned_check_takes_offered_identities_only(candidates: Any) -> None:
+    with pytest.raises(VaultRefused) as error:
+        chain.check_unpinned_chain(vault(), vault_id=VAULT_ID, candidates=candidates, known=chain.FIRST_SIGHT,
+                                   sent_header=True)
+    assert error.value.code == "unverified"
 
 
 # --- The same answers as the first format's own chain check ------------------
@@ -445,7 +461,7 @@ def test_a_damaged_stored_head_blames_this_computer(args: tuple) -> None:
 
 def test_no_stored_head_has_to_be_said() -> None:
     with pytest.raises(TypeError):
-        verify_chain(vault((1,)), vault_id=VAULT_ID, creator_keys=KEYS, sent_header=True)
+        verify_chain(vault((1,)), vault_id=VAULT_ID, creators=PINNED, sent_header=True)
     refused("unverified", vault((1,)), known=None)
 
 
@@ -460,7 +476,7 @@ def test_a_personal_scope_must_be_exactly_mine() -> None:
 
 def test_every_creator_that_is_not_pinned_is_named() -> None:
     value = vault((1, 1, 1), creators=[STRANGER, ME, OTHER])
-    error = refused("creator_not_pinned", value, creator_keys={ME.identity_id: ME.sig_public_key})
+    error = refused("creator_not_pinned", value, creators=(ME.public,))
     assert error.identity_id == STRANGER.identity_id
     assert error.identity_ids == (STRANGER.identity_id, OTHER.identity_id)
 
@@ -468,7 +484,7 @@ def test_every_creator_that_is_not_pinned_is_named() -> None:
 def test_a_chain_with_keys_yet_to_approve_is_of_another_kind() -> None:
     value = vault((1, 2))
     seen = chain.check_unpinned_chain(
-        value, vault_id=VAULT_ID, candidate_keys=KEYS, known=chain.FIRST_SIGHT, sent_header=True)
+        value, vault_id=VAULT_ID, candidates=(offered(ME), offered(OTHER)), known=chain.FIRST_SIGHT, sent_header=True)
     assert not isinstance(seen, chain.VerifiedChain) and not hasattr(seen, "versions")
     assert (seen.version, seen.format, seen.creator_identity_ids) == (2, 2, (OTHER.identity_id,))
 
@@ -492,3 +508,28 @@ def test_only_a_contradiction_is_an_integrity_error() -> None:
         error = VaultRefused(code)
         assert isinstance(error, VaultRefused) and not isinstance(error, (crypto.IntegrityError, ValueError))
         assert error.code == code and str(error)
+
+
+@pytest.mark.parametrize("token", [object(), True, "checked"])
+def test_no_other_token_makes_a_checked_value(token: Any) -> None:
+    with pytest.raises(VaultRefused) as error:
+        chain.OfferedIdentity(ME.identity_id, ME.user_id, ME.sig_public_key, ME.enc_public_key, token=token)
+    assert error.value.code == "unverified"
+
+
+@pytest.mark.parametrize("scope", [TEAM + "x", TEAM + "\n", "team:7", "team:" + TEAM[5:].replace("1", "A"),
+                                   "user:42x"])
+def test_a_scope_is_matched_as_a_whole_and_in_lower_case(scope: str) -> None:
+    refused("malformed", vault((1,), scope=scope), me=ME)
+
+
+@pytest.mark.parametrize("changes, code", [
+    ({"format": 3}, "format_label"), ({"my_grant": {"update_required": True}}, "server_fault"),
+])
+def test_only_an_older_part_reads_as_update_needed(changes: dict[str, Any], code: str) -> None:
+    refused(code, {**vault((1, 2)), **changes}, sent_header=False)
+
+
+def test_every_version_of_a_reduced_chain_says_that_nothing_is_written_under_it() -> None:
+    assert all(version.update_needed for version in check(reduced(), sent_header=False).versions)
+    assert not any(version.update_needed for version in check(vault((1, 2))).versions)

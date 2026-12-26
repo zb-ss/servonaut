@@ -11,16 +11,19 @@ from __future__ import annotations
 import enum
 import hmac
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from typing import Any
 
 from . import crypto
 from .chain import (
+    Checked,
     OfferedIdentity,
     TrustedIdentity,
     VaultRefused,
     VerifiedVersion,
+    checked,
     require,
+    require_checked,
     wire_bytes,
     wire_int,
     wire_text,
@@ -86,6 +89,8 @@ class Signers:
         known = [entry.identity.identity_id for entry in (*self.members, *self.former)]
         offered = [identity.identity_id for identity in self.offered]
         require(len(known) == len(set(known)) and len(offered) == len(set(offered)), "unverified")
+        people = [member.identity.user_id for member in self.members if member.current]
+        require(len(people) == len(set(people)), "unverified")
 
     def current(self, version: VerifiedVersion) -> dict[str, Member]:
         """The current members by identity id."""
@@ -165,7 +170,7 @@ class Rule(enum.Enum):
 
 
 @dataclass(frozen=True)
-class Verdict:
+class Verdict(Checked):
     """What may happen to one item.  ``reason`` is a stable code for a stop."""
 
     item_id: str | None
@@ -173,6 +178,14 @@ class Verdict:
     rule: Rule | None = None
     reason: str | None = None
     question: Question | None = None
+    token: InitVar[object] = None
+
+    def __post_init__(self, token: object) -> None:
+        require_checked(token)
+
+
+def _verdict(item_id: str | None, outcome: Outcome, **facts: Any) -> Verdict:
+    return checked(Verdict, item_id, outcome, **facts)
 
 
 @dataclass(frozen=True)
@@ -237,7 +250,7 @@ def _content_verifies(
 
 
 def _stop(item_id: str | None, outcome: Outcome, reason: str) -> Verdict:
-    return Verdict(item_id, outcome, reason=reason)
+    return _verdict(item_id, outcome, reason=reason)
 
 
 def _against_seen(item: _Item, seen: Seen | None) -> str | None:
@@ -274,7 +287,7 @@ def _judge(
         and _wrap_verifies(version, item, wrapper_member.identity)
     )
     if by_author or by_manager:
-        return Verdict(item.item_id, Outcome.REWRAP, rule=Rule.READING)
+        return _verdict(item.item_id, Outcome.REWRAP, rule=Rule.READING)
     return _judge_departed(item, version, signers, pinned, seen, confirmed)
 
 
@@ -299,9 +312,10 @@ def _judge_departed(
         return _stop(item.item_id, Outcome.REFUSED, "unknown_signer")
     if not (_content_verifies(version, item, author) and _wrap_verifies(version, item, wrapper)):
         return _stop(item.item_id, Outcome.REFUSED, "signature")
-    # Rule 2 needs a pinned wrapper only: the record vouches for the content and its author.
-    if item.wrapper_id in pinned and seen.get(item.item_id) == Seen(item.revision, item.ciphertext_sha256, item.author_id):
-        return Verdict(item.item_id, Outcome.REWRAP, rule=Rule.SEEN)
+    # Rule 2 needs a pinned wrapper: the record vouches for the content, and for the
+    # author if it names one.  The signatures were checked above either way.
+    if item.wrapper_id in pinned and _recorded(item, seen.get(item.item_id)):
+        return _verdict(item.item_id, Outcome.REWRAP, rule=Rule.SEEN)
     question = Question(
         version.vault_id, item.item_id, item.item_type, item.revision, item.ciphertext_sha256,
         item.author_id, author.user_id, author.fingerprint,
@@ -310,8 +324,18 @@ def _judge_departed(
         item.author_id not in pinned and any(known.user_id == author.user_id for known in pinned.values()),
     )
     if question in confirmed:
-        return Verdict(item.item_id, Outcome.REWRAP, rule=Rule.CONFIRMED)
-    return Verdict(item.item_id, Outcome.ASK, question=question)
+        return _verdict(item.item_id, Outcome.REWRAP, rule=Rule.CONFIRMED)
+    return _verdict(item.item_id, Outcome.ASK, question=question)
+
+
+def _recorded(item: _Item, record: Seen | None) -> bool:
+    """Whether exactly this revision and content of the item was accepted here before."""
+    return (
+        record is not None
+        and record.revision == item.revision
+        and hmac.compare_digest(record.ciphertext_sha256, item.ciphertext_sha256)
+        and record.author_identity_id in (None, item.author_id)
+    )
 
 
 def judge_items(
@@ -371,7 +395,9 @@ def seen_record(
     *passed_reading_rule* is the outcome of the app's own reading rule, which
     also accepts an earlier, approved identity of a member.  Nothing is recorded
     for an author or wrapper marked compromised; records from before stay.  The
-    author is recorded only if their content signature verifies here.
+    author is recorded only if their content signature verifies under a pinned
+    key: an offered key proves nothing, because anyone can make one and sign the
+    public parts of an item with it.
     """
     require(isinstance(version, VerifiedVersion) and isinstance(signers, Signers), "unverified")
     if passed_reading_rule is not True or (isinstance(item, Mapping) and item.get("deleted") is True):
@@ -381,8 +407,7 @@ def seen_record(
         compromised = signers.compromised()
         if parsed.author_id in compromised or parsed.wrapper_id in compromised:
             return None
-        known = {identity.identity_id: identity for identity in signers.offered}
-        author = {**known, **signers.pinned()}.get(parsed.author_id)
+        author = signers.pinned().get(parsed.author_id)
         verified = author is not None and _content_verifies(version, parsed, author)
     except (VaultRefused, ValueError):
         return None
@@ -399,12 +424,14 @@ def may_write_under(
     rotation follows directly.  Reading is never affected.
     """
     require(isinstance(version, VerifiedVersion) and isinstance(signers, Signers), "unverified")
+    if version.update_needed:
+        return False
     return recovery_grant_to_self is True or version.creator_identity_id in signers.current(version)
 
 
 def require_current_creator(
     version: VerifiedVersion, signers: Signers, *, recovery_grant_to_self: bool = False
 ) -> None:
-    require(
-        may_write_under(version, signers, recovery_grant_to_self=recovery_grant_to_self), "creator_left"
-    )
+    allowed = may_write_under(version, signers, recovery_grant_to_self=recovery_grant_to_self)
+    require(not version.update_needed, "update_needed")
+    require(allowed, "creator_left")

@@ -16,6 +16,7 @@ from typing import Any
 from . import crypto, crypto_v2
 from .ca_pins import _RETIRED_KEPT
 from .chain import VaultRefused, require
+from .identity_keys import is_exposed
 
 _HASH_BYTES = 32
 
@@ -190,10 +191,11 @@ def export_pins(anchors: LocalAnchors, *, bundle_fingerprint: bytes | None = Non
 
 
 def _export(anchors: LocalAnchors, bundle_fingerprint: bytes | None) -> crypto_v2.Pins:
-    _check(anchors.exposed is None or isinstance(anchors.exposed, str))
+    # Read even where no bundle goes along, so an unreadable mark is always noticed.
+    marked = is_exposed(anchors.exposed, bundle_fingerprint or b"")
     vault_ids = sorted({*anchors.vault_heads, *anchors.vault_heads_v2}, key=lambda name: _text(name).encode())
     pins = crypto_v2.Pins(
-        bundle_fingerprint is not None and anchors.exposed == bundle_fingerprint.hex(),
+        marked,
         tuple(_identity_pins(anchors)),
         tuple(_local_head(anchors, vault_id) for vault_id in vault_ids),
         tuple(
@@ -314,8 +316,8 @@ def merge_pins(
     teams = {slug: dict(entry) for slug, entry in anchors.ca_teams.items()}
     for ca in pins.ca_pins:
         _merge_ca(teams, ca, refused)
-    mine = bundle_fingerprint.hex()
-    exposed = mine if pins.exposed or anchors.exposed == mine else None
+    marked = pins.exposed or is_exposed(anchors.exposed, bundle_fingerprint)
+    exposed = bundle_fingerprint.hex() if marked else None
     merged = LocalAnchors(identities, keys, old, new, teams, exposed)
     return Merged(merged, tuple(conflicts))
 
@@ -415,14 +417,20 @@ def _merge_ca(teams: dict, ca: crypto_v2.CaPin, refused) -> None:
     # An approving computer that still has a retired key is behind: ours stays.
     take_user = not same_user and ca.user_ca_fingerprint not in my_retired
     kept = True
+    # A user CA that cannot change blocks the whole entry, so no question about the
+    # host CA is put beside it: a yes to it would change nothing.
+    blocked = False
     user = Conflict("ca", ca.team_slug, mine.user_ca_fingerprint, ca.user_ca_fingerprint, askable)
     if same_user and known and ours != theirs:
-        kept = not refused(replace(user, askable=False))
+        kept, blocked = not refused(replace(user, askable=False)), True
     elif take_user and not (mine.user_ca_fingerprint in ca.retired_user_ca_fingerprints and askable):
         kept = not refused(user)
-    if ca.host_ca_fingerprint != mine.host_ca_fingerprint:
+        blocked = not askable
+    if ca.host_ca_fingerprint != mine.host_ca_fingerprint and not blocked:
+        # A computer that still has a retired user CA is behind for the host CA too.
         host = Conflict(
-            "ca_host", ca.team_slug, mine.host_ca_fingerprint, ca.host_ca_fingerprint, askable
+            "ca_host", ca.team_slug, mine.host_ca_fingerprint, ca.host_ca_fingerprint,
+            ca.user_ca_fingerprint not in my_retired,
         )
         kept = not refused(host) and kept
     if not kept:

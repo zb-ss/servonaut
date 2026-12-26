@@ -221,7 +221,7 @@ def test_a_new_version_needs_a_new_yes() -> None:
 def test_nothing_older_for_a_vault_that_moved_on() -> None:
     upgrade.require_no_step_back(1, 1)
     upgrade.require_no_step_back(2, 2)
-    refused("older_format", upgrade.require_no_step_back, 2, 1)
+    refused("format_step_back", upgrade.require_no_step_back, 2, 1)
     refused("other_format", upgrade.require_no_step_back, 1, 2)
     for value in (None, "2", True, 2.0):
         refused("other_format", upgrade.require_no_step_back, 2, value)

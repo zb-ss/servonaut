@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import enum
 import hmac
+import re
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -22,6 +23,8 @@ from . import crypto, crypto_v2, hybrid_kem
 from .chain import OwnIdentity, TrustedIdentity, VaultRefused, checked, require, wire_bytes
 
 _TEST_INFO = b"servonaut identity keys self test"
+
+_MARK = re.compile(r"[0-9a-f]{64}")
 
 
 class _Roster(enum.Enum):
@@ -246,18 +249,30 @@ def peer_keys(
 # --- The exposed mark -------------------------------------------------------
 
 
+def is_exposed(kept: str | None, fingerprint: bytes) -> bool:
+    """Whether the stored mark is about the identity with this fingerprint.
+
+    This is the one way to read the mark.  *kept* is ``None`` or the 64 hex
+    digits, lower case, of the identity that is exposed.
+    """
+    require(kept is None or (isinstance(kept, str) and _MARK.fullmatch(kept) is not None), "local_state")
+    return kept == fingerprint.hex()
+
+
 def learned_exposed(kept: str | None, fingerprint: bytes, wire: Any = None) -> str | None:
     """The mark to store: the hex fingerprint of an exposed identity, or ``None``.
 
     *kept* is the stored mark, ``None`` if the state has none, *fingerprint* that
-    of our identity now and *wire* our own identity object.  Anything there but
-    false or nothing at all counts as the mark.  Once known it stays for that
-    identity, whatever is said later; only a new identity ends it.
+    of our identity now and *wire* our own identity object.  Only an object about
+    this identity says anything, and anything there but false or nothing at all
+    counts as the mark.  Once known it stays for that identity, whatever is said
+    later; only a new identity ends it.
     """
-    require(kept is None or isinstance(kept, str), "local_state")
+    marked = is_exposed(kept, fingerprint)
     mine = fingerprint.hex()
-    said = wire.get("bundle_sent_v1") if isinstance(wire, Mapping) else None
-    marked = kept == mine or not (said is None or said is False)
+    if isinstance(wire, Mapping) and wire.get("fingerprint") == mine:
+        said = wire.get("bundle_sent_v1")
+        marked = marked or not (said is None or said is False)
     return mine if marked else None
 
 

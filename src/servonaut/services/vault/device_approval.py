@@ -24,7 +24,7 @@ from typing import Any
 
 from . import crypto, crypto_v2, hybrid_kem, pins_blob
 from .chain import Checked, OwnIdentity, VaultRefused, require, wire_bytes, wire_text
-from .identity_keys import learned_exposed
+from .identity_keys import is_exposed, learned_exposed
 
 FORMAT = 2
 ACTIVATION_METHOD = "recovery_key"
@@ -578,7 +578,7 @@ def pin_registration(
         isinstance(approver_device_id, str) and _DEVICE_ID.fullmatch(approver_device_id) is not None,
         "local_state",
     )
-    _require(exposed is False and anchors.exposed != own.fingerprint.hex(), "identity_exposed")
+    _require(exposed is False and not is_exposed(anchors.exposed, own.fingerprint), "identity_exposed")
     built = pins_blob.build_pins(anchors, bundle_fingerprint=own.fingerprint)
     registration = _registration(wire, own.user_id)
     _require(registration.device_id == device_id, "registration_invalid")

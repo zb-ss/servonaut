@@ -13,6 +13,7 @@ from servonaut.services.vault.identity_keys import (
     OwnRecord,
     PeerState,
     check_own_record,
+    is_exposed,
     learned_exposed,
     own_keys,
     peer_keys,
@@ -225,8 +226,22 @@ MINE, FORMER = ME.fingerprint.hex(), OTHER.fingerprint.hex()
     (FORMER, True, True),
 ])
 def test_the_mark_belongs_to_one_identity_and_stays_with_it(kept, said, marked: bool) -> None:
-    shown = {} if said is None else {"bundle_sent_v1": said}
+    shown = {"fingerprint": MINE, **({} if said is None else {"bundle_sent_v1": said})}
     assert learned_exposed(kept, ME.fingerprint, shown) == (MINE if marked else None)
+    assert is_exposed(learned_exposed(kept, ME.fingerprint, shown), ME.fingerprint) is marked
+
+
+@pytest.mark.parametrize("about", [{"fingerprint": FORMER}, {}, {"fingerprint": MINE.upper()}])
+def test_an_object_about_another_identity_marks_nothing(about: dict) -> None:
+    shown = {**about, "bundle_sent_v1": True}
+    assert learned_exposed(None, ME.fingerprint, shown) is None
+    assert learned_exposed(MINE, ME.fingerprint, shown) == MINE
+
+
+@pytest.mark.parametrize("kept", [MINE.upper(), "true", "", MINE[:-1], MINE + "0", MINE + "\n"])
+def test_a_stored_mark_that_is_no_fingerprint_is_not_dropped_quietly(kept: str) -> None:
+    refuses("local_state", lambda: is_exposed(kept, ME.fingerprint))
+    refuses("local_state", lambda: learned_exposed(kept, ME.fingerprint))
 
 
 @pytest.mark.parametrize("kept", [True, False, 1, b"x"])
