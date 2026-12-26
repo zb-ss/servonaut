@@ -16,17 +16,19 @@ import enum
 import hashlib
 import hmac
 import os
+import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import InitVar, dataclass, field, replace
 from typing import Any
 
 from . import crypto, crypto_v2, hybrid_kem, pins_blob
-from .chain import Checked, OwnIdentity, VaultRefused, wire_bytes, wire_text
+from .chain import Checked, OwnIdentity, VaultRefused, require, wire_bytes, wire_text
 from .identity_keys import learned_exposed
 
 FORMAT = 2
 ACTIVATION_METHOD = "recovery_key"
+_DEVICE_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 class Action(enum.Enum):
@@ -82,6 +84,10 @@ def _require(condition: object, code: str, action: Action = Action.NONE) -> None
 
 # Values that stand for a check carry this; nothing else can build them.
 _CHECKED = object()
+
+
+def _digits(code: str) -> str:
+    return "".join(character for character in code if character in "0123456789")
 
 
 def _made_here(token: object) -> None:
@@ -144,10 +150,24 @@ def _shown_identity(wire: Any, user_id: int) -> _ShownIdentity:
         )
     except DeviceRefused:
         raise
-    except ValueError:
+    except (VaultRefused, ValueError):
         raise DeviceRefused("identity_invalid") from None
     _require(verified, "identity_invalid")
     return shown
+
+
+def _require_identity(own: OwnIdentity, shown: _ShownIdentity) -> None:
+    """The opened keys are those of the identity the service shows, signed by itself."""
+    _require(
+        # The signature covers the identity id and the user id, so both are compared by it.
+        isinstance(own, OwnIdentity)
+        and hmac.compare_digest(own.fingerprint, shown.fingerprint)
+        and crypto.verify_identity(
+            own.identity_id, own.user_id, own.sig_public_key, own.enc_public_key,
+            shown.fingerprint, shown.self_signature,
+        ),
+        "identity_invalid",
+    )
 
 
 # --- The hand-over, as the new computer sees it ------------------------------
@@ -163,11 +183,12 @@ class Stage(enum.Enum):
 
 @dataclass(frozen=True)
 class HandOver:
-    """What the new computer may do next.  Every change returns a new value.
+    """Where the hand-over stands on the new computer.  Only :class:`Joining` moves it.
 
     After a read, the approval may be read again until any other signed request
     was sent; so keys are stored first, and then ``GET /api/v1/vault/devices``
-    is the request that shows the service this computer goes on.
+    is the request that shows the service this computer goes on.  The computer
+    is added for good only at ``CONFIRMED``.
     """
 
     stage: Stage = Stage.WAITING
@@ -178,20 +199,6 @@ class HandOver:
     def may_read(self, *, now: float, limit: float) -> bool:
         return not self.recovery and self.stage in (Stage.WAITING, Stage.READ) and now < limit
 
-    def read(self, content: bytes, *, now: float, limit: float) -> HandOver:
-        """A read that returned the bundle; *content* stands for all of it."""
-        _require(self.stage in (Stage.WAITING, Stage.READ), "out_of_order")
-        _require(now < limit, "approval_over", Action.STOP)
-        _require(
-            self.content in (None, content), "approval_changed", Action.REVOKE_RETIRED
-        )
-        return HandOver(Stage.READ, content)
-
-    def recovery_wrap_fetched(self) -> HandOver:
-        """Fetching the recovery wrap counts as a read for the service."""
-        _require(self.stage in (Stage.WAITING, Stage.READ), "out_of_order")
-        return replace(self, stage=Stage.READ)
-
     @property
     def may_send_other_requests(self) -> bool:
         return self.stage in (Stage.STORED, Stage.CONFIRMED)
@@ -201,30 +208,28 @@ class HandOver:
         """Whether the confirming request is still owed, also after the limit."""
         return self.stage is Stage.STORED and not self.recovery
 
-    def stored(self) -> HandOver:
-        _require(self.stage is Stage.READ, "out_of_order")
-        return replace(self, stage=Stage.STORED)
-
-    def confirmed(self) -> HandOver:
-        """The service accepted the signature of a request sent after storing."""
-        _require(self.stage in (Stage.STORED, Stage.CONFIRMED), "out_of_order")
-        return replace(self, stage=Stage.CONFIRMED)
-
-    def storing_failed(self, *, activated: bool = False) -> tuple[HandOver, Action]:
-        """An active computer cannot cancel its request any more: it retires."""
-        _require(self.stage in (Stage.WAITING, Stage.READ), "out_of_order")
-        action = Action.REVOKE_RETIRED if activated else Action.CANCEL
-        return replace(self, stage=Stage.OVER), action
-
-    def over(self) -> HandOver:
-        return replace(self, stage=Stage.OVER)
-
 
 class Withdrawal(enum.Enum):
     DONE = "done"
     #: Too late to cancel: remove this computer's own device as ``retired``.
     REMOVE_INSTEAD = "remove_instead"
     TRY_LATER = "try_later"
+
+
+class Confirmation(enum.Enum):
+    CONFIRMED = "confirmed"
+    #: The service no longer has this computer: it was not added.
+    DEVICE_GONE = "device_gone"
+    TRY_LATER = "try_later"
+
+
+def confirmation_outcome(status: int, code: str | None) -> Confirmation:
+    """What an answer to the confirming request means."""
+    if 200 <= status < 300:
+        return Confirmation.CONFIRMED
+    if status == 403 and code in ("device_not_active", "device_not_owned"):
+        return Confirmation.DEVICE_GONE
+    return Confirmation.TRY_LATER
 
 
 def withdrawal_outcome(status: int, code: str | None) -> Withdrawal:
@@ -287,12 +292,27 @@ class Joining:
             self.keys.device_id, self._public.sig_public_key, self._public.enc_public_key,
             self._public.kem_public_key, self._nonce,
         )
-        self.handover = HandOver()
+        self._handover = HandOver()
         self._approver_nonce: bytes | None = None
         self._identity: _ShownIdentity | None = None
         self._code: str | None = None
 
+    def __reduce__(self) -> Any:
+        # A second copy would answer a second approver with the same nonce.
+        raise TypeError("a registration cannot be copied or serialised")
+
+    def __copy__(self) -> Joining:
+        raise TypeError("a registration cannot be copied or serialised")
+
+    def __deepcopy__(self, memo: dict) -> Joining:
+        raise TypeError("a registration cannot be copied or serialised")
+
+    @property
+    def handover(self) -> HandOver:
+        return self._handover
+
     def registration(self, *, name: str, platform: str, client: str) -> dict[str, Any]:
+        _require(not self.over, "registration_over", Action.REGISTER_AGAIN)
         message = crypto_v2.device_registration_message(
             self.keys.device_id, self._user_id, self._public.sig_public_key,
             self._public.enc_public_key, self._public.kem_public_key, self._commitment,
@@ -312,8 +332,7 @@ class Joining:
         return self.handover.stage is Stage.OVER
 
     def _end(self, code: str, action: Action) -> DeviceRefused:
-        self.handover = self.handover.over()
-        self._kem_seed = b""
+        self.abandon()
         return DeviceRefused(code, action)
 
     def reveal(self, approval: Any, identity: Any) -> tuple[dict[str, str] | None, str]:
@@ -347,15 +366,19 @@ class Joining:
         body = None if state != "challenged" else {"device_nonce": _b64(self._nonce)}
         return body, self._code
 
-    def receive(self, approval: Any, *, now: float, limit: float) -> Received:
-        """Open what the approving computer sent and check all of it."""
+    def receive(self, approval: Any, *, asked_at: float, limit: float) -> Received:
+        """Open what the approving computer sent and check all of it.
+
+        *asked_at* is when the request that brought *approval* was sent: an
+        answer that was asked for in time counts, however late it is handled.
+        """
         _require(not self.over, "registration_over", Action.REGISTER_AGAIN)
         # After the recovery key an emptied answer is expected and says nothing about time.
         _require(not self.handover.recovery, "out_of_order")
         _require(self._approver_nonce is not None, "out_of_order")
         _require(isinstance(approval, Mapping) and approval.get("state") == "approved", "out_of_order")
         _require(self.handover.stage in (Stage.WAITING, Stage.READ), "out_of_order")
-        if not self.handover.may_read(now=now, limit=limit):
+        if not self.handover.may_read(now=asked_at, limit=limit):
             # What was read in time can still be stored.
             if self.handover.stage is Stage.WAITING:
                 raise self._end("approval_over", Action.STOP)
@@ -367,12 +390,46 @@ class Joining:
         )
         try:
             content, parts = self._parts(approval)
-            self.handover = self.handover.read(content, now=now, limit=limit)
+            self._read(content)
             return self._open(*parts)
         except DeviceRefused as exc:
             raise self._end(exc.code, exc.action) from None
         except (VaultRefused, crypto.VaultCryptoError, TypeError, ValueError):
             raise self._end("approval_invalid", Action.REVOKE_RETIRED) from None
+
+    def _read(self, content: bytes) -> None:
+        """Note a read that returned the bundle; *content* stands for all of it."""
+        _require(
+            self.handover.content in (None, content), "approval_changed", Action.REVOKE_RETIRED
+        )
+        self._handover = HandOver(Stage.READ, content)
+
+    def recovery_wrap_fetched(self) -> None:
+        """Fetching the recovery wrap counts as a read for the service."""
+        _require(self.handover.stage in (Stage.WAITING, Stage.READ), "out_of_order")
+        self._handover = replace(self.handover, stage=Stage.READ)
+
+    def stored(self) -> None:
+        """Everything that was received is stored."""
+        _require(self.handover.stage is Stage.READ, "out_of_order")
+        self._handover = replace(self.handover, stage=Stage.STORED)
+        self._kem_seed = b""
+
+    def confirmed(self) -> None:
+        """The service accepted the signature of a request sent after storing."""
+        _require(self.handover.stage in (Stage.STORED, Stage.CONFIRMED), "out_of_order")
+        self._handover = replace(self.handover, stage=Stage.CONFIRMED)
+
+    def storing_failed(self, *, activated: bool = False) -> Action:
+        """An active computer cannot cancel its request any more: it retires."""
+        _require(self.handover.stage in (Stage.WAITING, Stage.READ), "out_of_order")
+        self.abandon()
+        return Action.REVOKE_RETIRED if activated else Action.CANCEL
+
+    def abandon(self) -> None:
+        """This registration is finished, for whatever reason."""
+        self._handover = replace(self.handover, stage=Stage.OVER)
+        self._kem_seed = b""
 
     def _parts(self, approval: Mapping[str, Any]) -> tuple[bytes, tuple[bytes, bytes, bytes, str]]:
         _require(
@@ -397,14 +454,10 @@ class Joining:
         signing_seed, encryption_secret_key = crypto.decode_bundle(bundle)
         own = OwnIdentity(shown.identity_id, shown.user_id, signing_seed, encryption_secret_key)
         # The fingerprint that was part of the code, and the signature over these keys.
-        _require(
-            hmac.compare_digest(own.fingerprint, shown.fingerprint)
-            and crypto.verify_identity(
-                own.identity_id, own.user_id, own.sig_public_key, own.enc_public_key,
-                shown.fingerprint, shown.self_signature,
-            ),
-            "approval_invalid", Action.REVOKE_RETIRED,
-        )
+        try:
+            _require_identity(own, shown)
+        except DeviceRefused:
+            raise DeviceRefused("approval_invalid", Action.REVOKE_RETIRED) from None
         message = crypto_v2.endorsement_message(
             own.identity_id, own.user_id, device_id, self._public.sig_public_key,
             self._public.enc_public_key, kem,
@@ -421,11 +474,20 @@ class Joining:
         pins = pins_blob.read_pins(crypto_v2.open_pins(key, blob, aad))
         return Received(own, bundle, self.keys, pins, pins.exposed or shown.exposed, _CHECKED)
 
-    def activation(self, own: OwnIdentity) -> dict[str, str]:
-        """The endorsement of this computer with a bundle opened by the recovery key."""
+    def activation(self, own: OwnIdentity, identity: Any) -> dict[str, str]:
+        """The endorsement of this computer with a bundle opened by the recovery key.
+
+        *own* comes from that bundle and *identity* is the identity object of the
+        service, which must be about the same keys.
+        """
         _require(not self.over, "registration_over", Action.REGISTER_AGAIN)
-        _require(own.user_id == self._user_id, "identity_invalid")
-        self.handover = replace(self.handover.recovery_wrap_fetched(), recovery=True)
+        try:
+            _require_identity(own, _shown_identity(identity, self._user_id))
+        except DeviceRefused:
+            raise self._end("identity_invalid", Action.REGISTER_AGAIN) from None
+        self.recovery_wrap_fetched()
+        self._handover = replace(self.handover, recovery=True)
+        self._kem_seed = b""
         message = crypto_v2.endorsement_message(
             own.identity_id, own.user_id, self.keys.device_id, self._public.sig_public_key,
             self._public.enc_public_key, self._public.kem_public_key,
@@ -465,7 +527,7 @@ def _registration(wire: Any, user_id: int) -> _Registration:
         )
         signature = wire_bytes(wire.get("registration_signature"), crypto.SIGNATURE_BYTES)
         verified = crypto.verify(keys.sig_public_key, message, signature)
-    except ValueError:
+    except (VaultRefused, ValueError):
         raise DeviceRefused("registration_invalid") from None
     _require(verified, "registration_invalid")
     return registration
@@ -477,6 +539,8 @@ class PinnedRegistration(Checked):
 
     registration: _Registration
     own: OwnIdentity
+    approver_device_id: str
+    pins: pins_blob.BuiltPins = field(repr=False)
     token: InitVar[object] = None
     _spent: list = field(repr=False, compare=False, default_factory=list)
 
@@ -494,22 +558,35 @@ class PinnedRegistration(Checked):
 
 
 def pin_registration(
-    wire: Any, *, device_id: str, own: OwnIdentity, exposed: bool
+    wire: Any,
+    *,
+    device_id: str,
+    own: OwnIdentity,
+    anchors: pins_blob.LocalAnchors,
+    approver_device_id: str,
+    exposed: bool,
 ) -> PinnedRegistration:
     """Check the request the person chose, as first read from the service.
 
-    *own* is the unlocked identity of the approving computer and *exposed* what
-    it keeps about it.
+    *own* is the unlocked identity of the approving computer, *exposed* what it
+    keeps about it, *anchors* what it trusts and *approver_device_id* its own
+    device.  Everything that can fail on this computer alone fails here, before
+    a code is shown.
     """
     _require_library()
-    _require(exposed is False, "identity_exposed")
+    require(
+        isinstance(approver_device_id, str) and _DEVICE_ID.fullmatch(approver_device_id) is not None,
+        "local_state",
+    )
+    _require(exposed is False and anchors.exposed != own.fingerprint.hex(), "identity_exposed")
+    built = pins_blob.build_pins(anchors, bundle_fingerprint=own.fingerprint)
     registration = _registration(wire, own.user_id)
     _require(registration.device_id == device_id, "registration_invalid")
     # A nonce before our challenge means the one comparison was used already.
     _require(
         wire.get("state") == "pending" and wire.get("device_nonce") is None, "registration_over"
     )
-    return PinnedRegistration(registration, own, _CHECKED)
+    return PinnedRegistration(registration, own, approver_device_id, built, _CHECKED)
 
 
 @dataclass(frozen=True)
@@ -572,27 +649,22 @@ class Comparison(Checked):
         self._used = False
         self.code = code
 
-    def approve(
-        self,
-        confirmed_code: str,
-        *,
-        anchors: pins_blob.LocalAnchors,
-        approver_device_id: str,
-        exposed: bool,
-    ) -> Approval:
+    def approve(self, confirmed_code: str, *, exposed: bool) -> Approval:
         """Hand over to the computer whose code the person confirmed.
 
-        *confirmed_code* is what the person confirmed on both screens.
+        *confirmed_code* is what the person confirmed on both screens and
+        *exposed* what is known now.
         """
         _require(not self._used, "registration_over")
         self._used = True
         _require(
-            isinstance(confirmed_code, str) and confirmed_code == self.code,
+            isinstance(confirmed_code, str) and _digits(confirmed_code) == _digits(self.code),
             "code_mismatch", Action.REJECT_MISMATCH,
         )
-        own, pinned = self._challenge.pinned.own, self._challenge.pinned.registration
-        _require(exposed is False and anchors.exposed != own.fingerprint.hex(), "identity_exposed")
-        built = pins_blob.build_pins(anchors, bundle_fingerprint=own.fingerprint)
+        # Learnt since the code was shown: nothing is wrong with the other computer.
+        _require(exposed is False, "identity_exposed", Action.STOP)
+        request = self._challenge.pinned
+        own, pinned, built = request.own, request.registration, request.pins
         keys = pinned.keys
         try:
             sealed = crypto_v2.seal_bundle(
@@ -605,7 +677,7 @@ class Comparison(Checked):
             )
             aad = crypto_v2.pins_aad(
                 own.identity_id, own.user_id, pinned.device_id, keys.kem_public_key,
-                approver_device_id, pinned.commitment, self._challenge.approver_nonce, sealed,
+                request.approver_device_id, pinned.commitment, self._challenge.approver_nonce, sealed,
             )
         except crypto.VaultCryptoError:
             raise DeviceRefused("registration_invalid", Action.REJECT_MISMATCH) from None

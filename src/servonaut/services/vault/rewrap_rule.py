@@ -51,7 +51,8 @@ class Former:
     """A pinned identity that is nobody's current one, with what is known about it."""
 
     identity: TrustedIdentity
-    compromised: bool = False
+    #: ``None``: nothing is known about why it was given up.
+    compromised: bool | None = None
     retired: bool = False
     erased: bool = False
 
@@ -104,6 +105,15 @@ class Signers:
             entry.identity.identity_id for entry in (*self.members, *self.former) if entry.compromised
         )
 
+    def known_compromised(self, identity_id: str) -> bool | None:
+        """Whether an identity is marked compromised; ``None`` if nothing is known."""
+        if identity_id in self.compromised():
+            return True
+        for entry in (*self.members, *self.former):
+            if entry.identity.identity_id == identity_id:
+                return entry.compromised
+        return False if self.me is not None and self.me.identity_id == identity_id else None
+
 
 @dataclass(frozen=True)
 class Seen:
@@ -133,7 +143,8 @@ class Question:
     author_user_id: int
     author_fingerprint: bytes
     author_seen_before: bool
-    author_compromised: bool
+    #: ``None``: not known, which the question says.
+    author_compromised: bool | None
     #: This person's identity known here is another one: the name is not confirmed.
     identity_here_differs: bool
 
@@ -295,7 +306,7 @@ def _judge_departed(
         version.vault_id, item.item_id, item.item_type, item.revision, item.ciphertext_sha256,
         item.author_id, author.user_id, author.fingerprint,
         item.author_id in pinned or any(entry.author_identity_id == item.author_id for entry in seen.values()),
-        item.author_id in signers.compromised(),
+        signers.known_compromised(item.author_id),
         item.author_id not in pinned and any(known.user_id == author.user_id for known in pinned.values()),
     )
     if question in confirmed:

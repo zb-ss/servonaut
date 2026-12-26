@@ -14,6 +14,7 @@ this version may still be written to.
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import secrets
 import unicodedata
@@ -81,6 +82,11 @@ def is_label(value: Any) -> bool:
         isinstance(value, str) and 1 <= len(value) <= MAX_LABEL and value == value.strip()
         and not any(unicodedata.category(character) in ("Cc", "Cs") for character in value)
     )
+
+
+def recovery_keys_digest(public_key: bytes, proof_public_key: bytes) -> bytes:
+    """What names the two registered public keys of a recovery key."""
+    return hashlib.sha256(crypto.msg("recovery-key-publics", public_key, proof_public_key)).digest()
 
 
 class VaultFormat(ABC):
@@ -377,6 +383,23 @@ class VaultFormat(ABC):
         )
         if owner is not None:
             return self.verify_recovery_key(record, vault_id=vault_id, owner=owner)
+        return self._unsigned_recovery_key(record, vault_id, escrow_id, public_key, proof_public_key)
+
+    def noted_recovery_key(
+        self, record: Mapping[str, Any], *, vault_id: str, keys_digest: bytes
+    ) -> VerifiedRecoveryKey:
+        """A registered key whose public keys are the ones noted in a recovery."""
+        require(isinstance(record, Mapping), "malformed")
+        escrow_id = _wire_uuid(record.get("escrow_id"))
+        public_key, proof_public_key = self._registered_keys(record)
+        require(recovery_keys_digest(public_key, proof_public_key) == keys_digest, "key_mismatch")
+        return self._unsigned_recovery_key(record, vault_id, escrow_id, public_key, proof_public_key)
+
+    def _unsigned_recovery_key(
+        self, record: Mapping[str, Any], vault_id: str, escrow_id: str, public_key: bytes,
+        proof_public_key: bytes | None,
+    ) -> VerifiedRecoveryKey:
+        """Public keys proven by other means than the signature, so the label is nobody's word."""
         claimed = record.get("owner_identity_id")
         label = record.get("label")
         return checked(
@@ -723,6 +746,38 @@ class FormatTwo(VaultFormat):
             version.vault_id, version.scope, version.version, version.key_commitment, recovery.escrow_id,
             recovery.public_key, sealed_key, granter_identity_id,
         )
+
+    def verify_grant_proof(
+        self, record: Mapping[str, Any], version: VerifiedVersion, recovery: VerifiedRecoveryKey,
+        granter: TrustedIdentity,
+    ) -> bool:
+        """Whether *record* shows that *granter* gave this recovery key the key of *version*.
+
+        ``False``: there is no proof for this version by this granter.  A proof
+        that is there and wrong is refused, never read as no proof.
+        """
+        version, granter = self._version(version), self._trusted(granter)
+        recovery = self._recovery(recovery, version.vault_id)
+        require(isinstance(record, Mapping) and record.get("escrow_id") == recovery.escrow_id,
+                "grant_proof_invalid")
+        proof = record.get("grant_proof")
+        if proof is None:
+            return False
+        require(isinstance(proof, Mapping) and type(proof.get("version")) is int, "grant_proof_invalid")
+        if proof["version"] != version.version or proof.get("granter_identity_id") != granter.identity_id:
+            return False
+        try:
+            message = crypto_v2.escrow_grant_message_of_hash(
+                version.vault_id, version.scope, version.version, version.key_commitment,
+                recovery.escrow_id, recovery.public_key,
+                wire_bytes(proof.get("sealed_key_sha256"), crypto.FINGERPRINT_BYTES), granter.identity_id,
+            )
+            signature = wire_bytes(proof.get("signature"), crypto.SIGNATURE_BYTES)
+            verified = crypto.verify(granter.sig_public_key, message, signature)
+        except (VaultRefused, ValueError):
+            raise VaultRefused("grant_proof_invalid") from None
+        require(verified, "grant_proof_invalid")
+        return True
 
     def _seal_recovery(self, vault_key: bytes, version: VerifiedVersion, recovery: VerifiedRecoveryKey) -> bytes:
         return crypto_v2.seal_escrow_grant(

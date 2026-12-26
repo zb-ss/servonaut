@@ -988,6 +988,24 @@ def escrow_grant_message(
     sealed_key: bytes,
     granter_identity_id: str,
 ) -> bytes:
+    sealed = _require_length(sealed_key, SEALED_VAULT_KEY_BYTES, "sealed vault key")
+    return escrow_grant_message_of_hash(
+        vault_id, scope, version, commitment, escrow_id, kem_public_key, sha256(sealed),
+        granter_identity_id,
+    )
+
+
+def escrow_grant_message_of_hash(
+    vault_id: str,
+    scope: str,
+    version: int,
+    commitment: bytes,
+    escrow_id: str,
+    kem_public_key: bytes,
+    sealed_key_sha256: bytes,
+    granter_identity_id: str,
+) -> bytes:
+    """The same message for whoever holds only the hash of the sealed key."""
     return msg(
         "svn-tv-escrow-grant-v2",
         _suite(),
@@ -997,7 +1015,7 @@ def escrow_grant_message(
         _hash32(commitment, "key commitment"),
         _uuid(escrow_id, "recovery key id"),
         sha256(_kem_public(kem_public_key, "recovery KEM public key")),
-        sha256(_require_length(sealed_key, SEALED_VAULT_KEY_BYTES, "sealed vault key")),
+        _hash32(sealed_key_sha256, "sealed vault key hash"),
         _uuid(granter_identity_id, "granter identity id"),
     )
 

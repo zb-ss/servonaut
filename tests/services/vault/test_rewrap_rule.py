@@ -407,3 +407,19 @@ def test_a_yes_for_other_content_does_not_count(version: VerifiedVersion) -> Non
     assert question.ciphertext_sha256 == DIGEST
     other = replace(question, ciphertext_sha256=b"o" * 32)
     assert judge(listed(version), version, DEPARTED, confirmed=[other]).outcome is Outcome.ASK
+
+
+@pytest.mark.parametrize("flag, shown", [(True, True), (False, False), (None, None)])
+def test_the_question_says_what_is_known_about_a_former_identity(
+    version: VerifiedVersion, flag, shown
+) -> None:
+    signers = team(ADMIN_MEMBER, former=(Former(AUTHOR.public, compromised=flag),))
+    assert judge(listed(version), version, signers).question.author_compromised is shown
+
+
+def test_of_an_identity_that_was_never_pinned_nothing_is_known(version: VerifiedVersion) -> None:
+    assert judge(listed(version), version, NEVER_PINNED).question.author_compromised is None
+
+
+def test_unless_said_nothing_is_known_about_a_former_identity() -> None:
+    assert Former(AUTHOR.public).compromised is None

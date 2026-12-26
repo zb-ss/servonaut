@@ -64,6 +64,7 @@ _MESSAGES = {
     "identity_invalid": "the identity of a person cannot be verified",
     "identity_mismatch": "these are not the keys pinned for this person",
     "other_identity": "that was signed by another identity than the one given",
+    "grant_proof_invalid": "the proof that a recovery key was given the vault key is wrong",
     "not_this_identity": "your vault identity was changed elsewhere; add this computer again",
     "pins_too_large": "there are too many trusted keys and vault states to hand to another computer",
     "creator_left": "the vault key was last changed by someone who may no longer do that; rotate it first",
@@ -79,6 +80,7 @@ _CONTRADICTIONS = frozenset({
     "server_fault", "key_mismatch", "key_reused", "keys_invalid", "keys_changed", "keys_vanished",
     "own_keys_differ", "own_keys_vanished", "pins_invalid", "not_own_keys", "identity_invalid",
     "identity_mismatch",
+    "grant_proof_invalid",
 })
 
 

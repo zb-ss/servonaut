@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import base64
+import copy
 import json
+import pickle
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,10 +12,12 @@ from typing import Any
 
 import pytest
 
-from servonaut.services.vault import crypto, crypto_v2, device_approval, hybrid_kem
+from servonaut.services.vault import crypto, crypto_v2, device_approval, hybrid_kem, pins_blob
 from servonaut.services.vault.chain import OwnIdentity, VaultRefused
 from servonaut.services.vault.device_approval import (
     Action,
+    Confirmation,
+    confirmation_outcome,
     DeviceRefused,
     HandOver,
     Joining,
@@ -72,8 +76,8 @@ class World:
     def __init__(self) -> None:
         self.new = Joining(USER)
         self.body = self.new.registration(name="laptop", platform="linux", client="cli")
-        self.pinned = pin_registration(
-            as_step0(self.body), device_id=self.body["device_id"], own=OWN, exposed=False)
+        self.pinned = pin(
+            as_step0(self.body), device_id=self.body["device_id"])
         self.challenge = self.pinned.challenge()
         self.challenged = {
             "state": "challenged", "approver_nonce": self.challenge.body["approver_nonce"],
@@ -84,15 +88,20 @@ class World:
         body, _ = self.new.reveal(self.challenged, identity_wire())
         return as_step0(self.body, state="revealed", device_nonce=body["device_nonce"], **changes)
 
-    def approved(self, *, anchors: LocalAnchors = ANCHORS) -> dict:
+    def approved(self) -> dict:
         comparison = self.challenge.compare(self.revealed())
         _, code = self.new.reveal(self.challenged, identity_wire())
-        approval = comparison.approve(
-            code, anchors=anchors, approver_device_id=APPROVER_DEVICE, exposed=False)
+        approval = comparison.approve(code, exposed=False)
         return {"state": "approved", "approver_device_id": APPROVER_DEVICE, **approval.body}
 
     def receive(self, approval: dict, now: float = NOW):
-        return self.new.receive(approval, now=now, limit=LIMIT)
+        return self.new.receive(approval, asked_at=now, limit=LIMIT)
+
+
+def pin(step0: dict, *, device_id: str, own: OwnIdentity = OWN, exposed: Any = False,
+        anchors: LocalAnchors = ANCHORS, approver: str = APPROVER_DEVICE):
+    return pin_registration(
+        step0, device_id=device_id, own=own, anchors=anchors, approver_device_id=approver, exposed=exposed)
 
 
 def refuses(call, code: str, action: Action = Action.NONE) -> None:
@@ -142,15 +151,15 @@ def test_the_published_vectors(monkeypatch: pytest.MonkeyPatch) -> None:
         "sealed_bundle": hex64(NEW["sealed_bundle_hex"]),
         "endorsement_signature": hex64(NEW["endorsement_signature_hex"]),
         "pins_blob": hex64(NEW["pins_blob_hex"]),
-    }, now=NOW, limit=LIMIT)
+    }, asked_at=NOW, limit=LIMIT)
     assert received.identity == OWN and len(received.pins.identities) == 2
-    assert new.activation(OWN) == {
+    assert new.activation(OWN, identity_wire()) == {
         "endorsement_signature": hex64(NEW["endorsement_signature_hex"]), "method": "recovery_key"}
 
     pinned_randoms = iter([bytes.fromhex(OLD["approver_nonce_hex"])])
     monkeypatch.setattr(
         device_approval, "os", SimpleNamespace(urandom=lambda size: next(pinned_randoms)))
-    pinned = pin_registration(as_step0(body), device_id=NEW["device_id"], own=OWN, exposed=False)
+    pinned = pin(as_step0(body), device_id=NEW["device_id"], exposed=False)
     comparison = pinned.challenge().compare(
         as_step0(body, state="revealed", device_nonce=reveal["device_nonce"]))
     assert comparison.code == code
@@ -168,22 +177,22 @@ def test_an_exposed_identity_is_never_sent() -> None:
     refuses(lambda: require_format2(2, exposed_sender=True), "identity_exposed")
     require_format2(2)
     world = World()
-    refuses(lambda: pin_registration(
-        as_step0(world.body), device_id=world.body["device_id"], own=OWN, exposed=True), "identity_exposed")
-    for marked in ({"exposed": True, "anchors": ANCHORS}, {"exposed": None, "anchors": ANCHORS},
-                   {"exposed": False, "anchors": replace(ANCHORS, exposed=OWN.fingerprint.hex())}):
+    refuses(lambda: pin(as_step0(world.body), device_id=world.body["device_id"], exposed=True), "identity_exposed")
+    for anchors in (replace(ANCHORS, exposed=OWN.fingerprint.hex()),):
+        refuses(lambda: pin(
+            as_step0(world.body), device_id=world.body["device_id"], anchors=anchors), "identity_exposed")
+    # A mark learnt after the code was shown refuses without accusing anybody.
+    for marked in (True, None):
         world = World()
         comparison = world.challenge.compare(world.revealed())
-        refuses(lambda: comparison.approve(
-            comparison.code, approver_device_id=APPROVER_DEVICE, **marked), "identity_exposed")
+        refuses(lambda: comparison.approve(comparison.code, exposed=marked), "identity_exposed", Action.STOP)
 
 
 def test_a_request_shown_without_the_new_key_is_not_approved() -> None:
     world = World()
     step0 = as_step0(world.body)
     del step0["device"]["device_kem_public_key"]
-    refuses(lambda: pin_registration(
-        step0, device_id=world.body["device_id"], own=OWN, exposed=False), "format1_approval")
+    refuses(lambda: pin(step0, device_id=world.body["device_id"], exposed=False), "format1_approval")
 
 
 @pytest.mark.parametrize("changes", [
@@ -201,8 +210,7 @@ def test_the_recovery_key_is_the_way_without_the_library(monkeypatch: pytest.Mon
     world = World()
     monkeypatch.setattr(hybrid_kem, "is_usable", lambda: False)
     refuses(lambda: Joining(USER), "approval_unavailable")
-    refuses(lambda: pin_registration(
-        as_step0(world.body), device_id=world.body["device_id"], own=OWN, exposed=False),
+    refuses(lambda: pin(as_step0(world.body), device_id=world.body["device_id"], exposed=False),
         "approval_unavailable")
 
 
@@ -210,8 +218,7 @@ def test_the_identity_keeps_its_mark() -> None:
     world = World()
     world.new.reveal(world.challenged, identity_wire(bundle_sent_v1=True))
     comparison = world.challenge.compare(world.revealed())
-    approval = comparison.approve(
-        comparison.code, anchors=ANCHORS, approver_device_id=APPROVER_DEVICE, exposed=False)
+    approval = comparison.approve(comparison.code, exposed=False)
     received = world.receive(
         {"state": "approved", "approver_device_id": APPROVER_DEVICE, **approval.body})
     assert received.exposed
@@ -300,7 +307,7 @@ def test_no_field_of_a_request_can_be_swapped_before_pinning(field: str) -> None
     step0 = as_step0(world.body)
     (step0["device"] if field in step0["device"] else step0)[field] = other[field]
     chosen = step0["device"]["device_id"]
-    refuses(lambda: pin_registration(step0, device_id=chosen, own=OWN, exposed=False),
+    refuses(lambda: pin(step0, device_id=chosen, exposed=False),
             "registration_invalid")
 
 
@@ -326,15 +333,13 @@ def test_a_complete_other_request_is_refused_after_pinning() -> None:
 def test_two_requests_cannot_be_exchanged() -> None:
     world = World()
     other = other_request()
-    refuses(lambda: pin_registration(
-        as_step0(other), device_id=world.body["device_id"], own=OWN, exposed=False), "registration_invalid")
+    refuses(lambda: pin(as_step0(other), device_id=world.body["device_id"], exposed=False), "registration_invalid")
 
 
 def test_a_request_for_another_account_is_refused() -> None:
     new = Joining(USER + 1)
     body = new.registration(name="n", platform="linux", client="cli")
-    refuses(lambda: pin_registration(
-        as_step0(body), device_id=body["device_id"], own=OWN, exposed=False), "registration_invalid")
+    refuses(lambda: pin(as_step0(body), device_id=body["device_id"], exposed=False), "registration_invalid")
 
 
 @pytest.mark.parametrize("changes", [
@@ -342,8 +347,7 @@ def test_a_request_for_another_account_is_refused() -> None:
 ])
 def test_a_request_that_was_challenged_before_is_not_pinned(changes: dict) -> None:
     world = World()
-    refuses(lambda: pin_registration(
-        as_step0(world.body, **changes), device_id=world.body["device_id"], own=OWN, exposed=False),
+    refuses(lambda: pin(as_step0(world.body, **changes), device_id=world.body["device_id"], exposed=False),
         "registration_over")
 
 
@@ -353,8 +357,7 @@ def test_a_replayed_request_shows_another_code() -> None:
     now = World()
     _, shown = now.new.reveal(now.challenged, identity_wire())
     # The service shows the old request to the approver instead of the new one.
-    pinned = pin_registration(
-        as_step0(old.body), device_id=old.body["device_id"], own=OWN, exposed=False)
+    pinned = pin(as_step0(old.body), device_id=old.body["device_id"], exposed=False)
     challenge = pinned.challenge()
     assert challenge.compare(old_reveal).code != shown
 
@@ -380,7 +383,7 @@ def test_the_name_is_not_part_of_the_code() -> None:
     world = World()
     step0 = as_step0(world.body)
     step0["device"]["name"] = "renamed by the service"
-    pinned = pin_registration(step0, device_id=world.body["device_id"], own=OWN, exposed=False)
+    pinned = pin(step0, device_id=world.body["device_id"], exposed=False)
     reveal, shown = world.new.reveal(
         {"state": "challenged", "approver_nonce": (challenge := pinned.challenge()).body["approver_nonce"]},
         identity_wire())
@@ -399,10 +402,8 @@ def test_one_challenge_and_one_comparison_per_request() -> None:
     comparison = world.challenge.compare(step4)
     refuses(lambda: world.challenge.compare(step4), "registration_over")
     refuses(lambda: comparison.approve(
-        "000 000" if comparison.code != "000 000" else "111 111", anchors=ANCHORS,
-        approver_device_id=APPROVER_DEVICE, exposed=False), "code_mismatch", Action.REJECT_MISMATCH)
-    refuses(lambda: comparison.approve(
-        comparison.code, anchors=ANCHORS, approver_device_id=APPROVER_DEVICE, exposed=False),
+        "000 000" if comparison.code != "000 000" else "111 111", exposed=False), "code_mismatch", Action.REJECT_MISMATCH)
+    refuses(lambda: comparison.approve(comparison.code, exposed=False),
         "registration_over")
 
 
@@ -411,14 +412,15 @@ def test_no_confirmation_is_no_approval() -> None:
         world = World()
         comparison = world.challenge.compare(world.revealed())
         refuses(lambda: comparison.approve(
-            confirmed, anchors=ANCHORS, approver_device_id=APPROVER_DEVICE, exposed=False),
+            confirmed, exposed=False),
             "code_mismatch", Action.REJECT_MISMATCH)
 
 
 def test_checked_values_cannot_be_made_by_hand() -> None:
     world = World()
     registration = world.pinned.registration
-    refuses(lambda: device_approval.PinnedRegistration(registration, OWN), "out_of_order")
+    refuses(lambda: device_approval.PinnedRegistration(
+        registration, OWN, APPROVER_DEVICE, world.pinned.pins), "out_of_order")
     refuses(lambda: device_approval.Challenge(world.pinned, b"n" * 32), "out_of_order")
     refuses(lambda: device_approval.Comparison(world.challenge, "000 000"), "out_of_order")
     refuses(lambda: device_approval.Received(OWN, b"", world.new.keys, None, False), "out_of_order")
@@ -431,11 +433,10 @@ def test_a_key_that_cannot_be_sealed_to_is_not_approved() -> None:
         new.keys.device_id, new._public.sig_public_key, new._public.enc_public_key,
         new._public.kem_public_key, new._nonce)
     body = new.registration(name="n", platform="linux", client="cli")
-    pinned = pin_registration(as_step0(body), device_id=body["device_id"], own=OWN, exposed=False)
+    pinned = pin(as_step0(body), device_id=body["device_id"], exposed=False)
     comparison = pinned.challenge().compare(
         as_step0(body, state="revealed", device_nonce=b64(new._nonce)))
-    refuses(lambda: comparison.approve(
-        comparison.code, anchors=ANCHORS, approver_device_id=APPROVER_DEVICE, exposed=False),
+    refuses(lambda: comparison.approve(comparison.code, exposed=False),
         "registration_invalid", Action.REJECT_MISMATCH)
 
 
@@ -546,7 +547,7 @@ def test_after_storing_the_approval_is_not_read_again() -> None:
     world = World()
     approval = world.approved()
     world.receive(approval)
-    world.new.handover = world.new.handover.stored()
+    world.new.stored()
     refuses(lambda: world.receive(approval), "out_of_order")
     assert world.new.handover.must_confirm
 
@@ -563,7 +564,8 @@ def test_what_was_read_in_time_can_still_be_stored() -> None:
     approval = world.approved()
     world.receive(approval)
     refuses(lambda: world.receive(approval, now=LIMIT), "approval_over", Action.STOP)
-    assert world.new.handover.stored().must_confirm
+    world.new.stored()
+    assert world.new.handover.must_confirm
 
 
 def test_a_wiped_bundle_is_not_interference() -> None:
@@ -578,53 +580,63 @@ def test_a_wiped_bundle_is_not_interference() -> None:
 def test_after_the_recovery_key_no_time_has_passed_and_nothing_is_owed(now: float) -> None:
     world = World()
     approval = world.approved()
-    world.new.activation(OWN)
+    world.new.activation(OWN, identity_wire())
     empty = {"state": "approved", "sealed_bundle": None, "pins_blob": None,
              "endorsement_signature": b64(b"e" * 64)}
     for answer in (empty, approval):
         refuses(lambda: world.receive(answer, now=now), "out_of_order", Action.NONE)
     assert not world.new.over and not world.new.handover.may_read(now=0, limit=LIMIT)
-    stored = world.new.handover.stored()
-    assert stored.may_send_other_requests and not stored.must_confirm
+    world.new.stored()
+    assert world.new.handover.may_send_other_requests and not world.new.handover.must_confirm
+
+
+def read_world() -> World:
+    world = World()
+    world.receive(world.approved())
+    return world
 
 
 def test_the_hand_over_states() -> None:
-    start = HandOver()
+    new = World().new
+    start = new.handover
     assert start.may_read(now=NOW, limit=LIMIT) and not start.may_send_other_requests
     assert not start.may_read(now=LIMIT, limit=LIMIT)
-    refuses(start.stored, "out_of_order")
-    refuses(start.confirmed, "out_of_order")
-    read = start.read(b"a", now=NOW, limit=LIMIT)
+    refuses(new.stored, "out_of_order")
+    refuses(new.confirmed, "out_of_order")
+    with pytest.raises(AttributeError):
+        new.handover = HandOver(Stage.CONFIRMED)
+
+    new = read_world().new
+    read = new.handover
     assert read.stage is Stage.READ and read.may_read(now=NOW, limit=LIMIT)
     assert not read.may_send_other_requests and not read.must_confirm
-    assert read.read(b"a", now=NOW, limit=LIMIT) == read
-    refuses(lambda: read.read(b"b", now=NOW, limit=LIMIT), "approval_changed", Action.REVOKE_RETIRED)
-    refuses(lambda: read.read(b"a", now=LIMIT, limit=LIMIT), "approval_over", Action.STOP)
-    stored = read.stored()
-    assert stored.may_send_other_requests and stored.must_confirm
+    new.stored()
+    stored = new.handover
+    assert stored.may_send_other_requests and stored.must_confirm and new._kem_seed == b""
     assert not stored.may_read(now=NOW, limit=LIMIT)
-    refuses(lambda: stored.read(b"a", now=NOW, limit=LIMIT), "out_of_order")
-    refuses(stored.storing_failed, "out_of_order")
-    refuses(stored.recovery_wrap_fetched, "out_of_order")
-    done = stored.confirmed()
-    assert done.stage is Stage.CONFIRMED and done.confirmed() == done and not done.must_confirm
-    over = start.over()
-    assert not over.may_read(now=NOW, limit=LIMIT) and not over.may_send_other_requests
-    refuses(lambda: over.read(b"a", now=NOW, limit=LIMIT), "out_of_order")
+    refuses(new.storing_failed, "out_of_order")
+    refuses(new.recovery_wrap_fetched, "out_of_order")
+    new.confirmed()
+    new.confirmed()
+    assert new.handover.stage is Stage.CONFIRMED and not new.handover.must_confirm
+    new.abandon()
+    assert new.over and not new.handover.may_send_other_requests
 
 
-def test_storing_that_fails() -> None:
-    for start in (HandOver(), HandOver().read(b"a", now=NOW, limit=LIMIT)):
-        ended, action = start.storing_failed()
-        assert (ended.stage, action) == (Stage.OVER, Action.CANCEL)
-        ended, action = start.storing_failed(activated=True)
-        assert (ended.stage, action) == (Stage.OVER, Action.REVOKE_RETIRED)
+@pytest.mark.parametrize("read", [False, True])
+def test_storing_that_fails(read: bool) -> None:
+    for activated, action in ((False, Action.CANCEL), (True, Action.REVOKE_RETIRED)):
+        new = read_world().new if read else World().new
+        assert new.storing_failed(activated=activated) is action
+        assert new.over and new._kem_seed == b""
 
 
 def test_the_recovery_wrap_counts_as_a_read() -> None:
-    fetched = HandOver().recovery_wrap_fetched()
-    assert fetched.stage is Stage.READ
-    assert fetched.stored().must_confirm
+    new = World().new
+    new.recovery_wrap_fetched()
+    assert new.handover.stage is Stage.READ
+    new.stored()
+    assert new.handover.must_confirm
 
 
 @pytest.mark.parametrize("status, code, outcome", [
@@ -642,3 +654,118 @@ def test_what_an_answer_to_a_withdrawal_means(status: int, code: str | None, out
 def test_the_refusals_are_vault_refusals() -> None:
     assert isinstance(DeviceRefused("code_mismatch"), VaultRefused)
     assert str(DeviceRefused("code_mismatch")).startswith("the codes do not match")
+
+
+@pytest.mark.parametrize("status, code, outcome", [
+    (200, None, Confirmation.CONFIRMED), (403, "device_not_active", Confirmation.DEVICE_GONE),
+    (403, "device_not_owned", Confirmation.DEVICE_GONE), (403, "forbidden", Confirmation.TRY_LATER),
+    (401, "device_signature_invalid", Confirmation.TRY_LATER), (500, None, Confirmation.TRY_LATER),
+])
+def test_what_an_answer_to_the_confirming_request_means(status, code, outcome) -> None:
+    assert confirmation_outcome(status, code) is outcome
+
+
+@pytest.mark.parametrize("changes", [
+    {"sig_public_key": b64(b"short")}, {"enc_public_key": 7}, {"self_signature": "not base64!"},
+    {"sig_public_key": None}, {"identity_id": 3}, {"fingerprint": 5},
+])
+def test_a_damaged_identity_is_named_as_such(changes: dict) -> None:
+    world = World()
+    refuses(lambda: world.new.reveal(world.challenged, identity_wire(**changes)),
+            "identity_invalid", Action.REGISTER_AGAIN)
+
+
+@pytest.mark.parametrize("field, value", [
+    ("commitment", b64(b"short")), ("commitment", 7), ("commitment", "not base64!"),
+    ("registration_signature", None), ("device_sig_public_key", b64(b"k" * 31)), ("device_id", 4),
+    ("device_kem_public_key", "not base64!"),
+])
+def test_a_damaged_request_is_named_as_such(field: str, value: Any) -> None:
+    world = World()
+    step0 = as_step0(world.body)
+    (step0["device"] if field in step0["device"] else step0)[field] = value
+    refuses(lambda: pin(step0, device_id=world.body["device_id"]), "registration_invalid")
+
+
+def test_whatever_fails_on_this_computer_fails_before_a_code_is_shown(monkeypatch) -> None:
+    world = World()
+    step0, device_id = as_step0(world.body), world.body["device_id"]
+    for given, code in (
+        ({"approver": "not-a-uuid"}, "local_state"),
+        ({"anchors": replace(ANCHORS, identity_pins={"7": "nonsense"})}, "local_state"),
+    ):
+        with pytest.raises(VaultRefused) as caught:
+            pin(step0, device_id=device_id, **given)
+        assert caught.value.code == code
+    monkeypatch.setattr(crypto_v2, "MAX_PINS_PLAIN_BYTES", 8)
+    with pytest.raises(VaultRefused) as caught:
+        pin(step0, device_id=device_id)
+    assert caught.value.code == "pins_too_large"
+
+
+@pytest.mark.parametrize("typed", ["{0}{1}", " {0} {1}\n", "{0}-{1}"])
+def test_the_code_is_compared_by_its_digits(typed: str) -> None:
+    world = World()
+    comparison = world.challenge.compare(world.revealed())
+    assert comparison.approve(typed.format(*comparison.code.split()), exposed=False)
+
+
+def test_a_finished_registration_is_not_sent_again() -> None:
+    world = World()
+    world.new.abandon()
+    refuses(lambda: world.new.registration(name="n", platform="linux", client="cli"),
+            "registration_over", Action.REGISTER_AGAIN)
+
+
+def test_a_registration_cannot_be_copied() -> None:
+    new = World().new
+    for shortcut in (copy.copy, copy.deepcopy, pickle.dumps):
+        with pytest.raises(TypeError):
+            shortcut(new)
+
+
+@pytest.mark.parametrize("user_id", [0, -1, True, "7", 7.0, None])
+def test_the_account_is_a_positive_whole_number(user_id: Any) -> None:
+    refuses(lambda: Joining(user_id), "identity_invalid")
+
+
+def test_a_bundle_is_taken_only_from_an_approved_request() -> None:
+    world = World()
+    approval = world.approved()
+    for state in ("revealed", "pending", None):
+        refuses(lambda: world.receive({**approval, "state": state}), "out_of_order")
+    assert world.receive(approval)
+
+
+def test_another_approver_is_other_content() -> None:
+    world = World()
+    approval = world.approved()
+    world.receive(approval)
+    refuses(lambda: world.receive({**approval, "approver_device_id": BOB.identity_id}),
+            "approval_changed", Action.REVOKE_RETIRED)
+
+
+def test_the_mark_of_the_pins_reaches_what_was_received(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World()
+    approval = world.approved()
+    real = pins_blob.read_pins
+    monkeypatch.setattr(pins_blob, "read_pins", lambda plain: replace(real(plain), exposed=True))
+    assert world.receive(approval).exposed
+
+
+@pytest.mark.parametrize("own, identity", [
+    (OWN, identity_wire(BOB)), (BOB, identity_wire()), (OWN, identity_wire(user_id=USER + 1)),
+    (OwnIdentity(OWN.identity_id, USER + 1, OWN.signing_seed, OWN.encryption_secret_key), identity_wire()),
+    (OWN, identity_wire(self_signature=b64(b"s" * 64))), (OWN, None), (None, identity_wire()),
+])
+def test_activation_signs_only_with_the_identity_the_service_shows(own: Any, identity: Any) -> None:
+    world = World()
+    refuses(lambda: world.new.activation(own, identity), "identity_invalid", Action.REGISTER_AGAIN)
+    assert world.new.over
+
+
+def test_no_activation_after_the_end() -> None:
+    world = World()
+    world.new.abandon()
+    refuses(lambda: world.new.activation(OWN, identity_wire()),
+            "registration_over", Action.REGISTER_AGAIN)

@@ -26,9 +26,9 @@ def format1_chain():
 CHAIN = format1_chain()
 
 
-def person(me, role="admin", state=PeerState.PINNED, **fields) -> upgrade.Person:
+def person(me, role="admin", state=PeerState.PINNED, has_access=True, **fields) -> upgrade.Person:
     identity = me.public if state is PeerState.NO_KEYS else me.with_keys
-    return upgrade.Person(me.user_id, role, PeerKeys(identity, state), **fields)
+    return upgrade.Person(me.user_id, role, has_access, PeerKeys(identity, state), **fields)
 
 
 def caller(role="owner", record=OwnRecord.PUBLISHED, exposed=False, me=BOB) -> upgrade.Caller:
@@ -65,11 +65,11 @@ def test_a_plain_upgrade() -> None:
 def test_everybody_who_is_left_out_is_named() -> None:
     result = review(people=[
         person(ALICE, "member", PeerState.NO_KEYS),
-        upgrade.Person(CAROL.user_id, "admin", None, problem="keys_invalid"),
+        upgrade.Person(CAROL.user_id, "admin", True, problem="keys_invalid"),
         person(DAVE, awaiting_approval=True),
-        upgrade.Person(40, "admin", None, grantable=False),
-        upgrade.Person(41, "admin", None),  # no identity yet
-        upgrade.Person(42, "viewer", None, problem="keys_invalid"),
+        upgrade.Person(40, "admin", False, grantable=False),
+        upgrade.Person(41, "admin", False),  # no identity yet
+        upgrade.Person(42, "viewer", False, problem="keys_invalid"),
     ])
     assert [entry.user_id for entry in result.recipients] == [BOB.user_id]
     assert result.without_keys == (ALICE.user_id,)
@@ -184,9 +184,9 @@ def test_only_checked_values_go_into_a_review() -> None:
             listed_recovery_keys=[])
     refused("not_checked", review, people=[{"user_id": 1}])
     refused("not_checked", review, people=[person(ALICE), person(ALICE)])
-    foreign = upgrade.Person(CAROL.user_id, "admin", PeerKeys(ALICE.with_keys, PeerState.PINNED))
+    foreign = upgrade.Person(CAROL.user_id, "admin", True, PeerKeys(ALICE.with_keys, PeerState.PINNED))
     refused("not_checked", review, people=[foreign])
-    plain = upgrade.Person(ALICE.user_id, "admin", PeerKeys(ALICE.public, PeerState.PINNED))
+    plain = upgrade.Person(ALICE.user_id, "admin", True, PeerKeys(ALICE.public, PeerState.PINNED))
     refused("not_checked", review, people=[plain])
     refused("not_checked", upgrade.UpgradeReview, *[None] * 17)
     refused("not_checked", upgrade.agree, {})
@@ -194,20 +194,20 @@ def test_only_checked_values_go_into_a_review() -> None:
 
 def test_a_yes_belongs_to_one_review() -> None:
     consent = upgrade.agree(review())
-    upgrade.require_consent(consent, review())
+    upgrade.agreed_upgrade(consent, review())
     changes: list[dict[str, Any]] = [
         {"people": [person(ALICE), person(CAROL)]},
         {"people": [person(CAROL)]},
-        {"people": [upgrade.Person(ALICE.user_id, "admin", PeerKeys(
+        {"people": [upgrade.Person(ALICE.user_id, "admin", True, PeerKeys(
             forge(CAROL.with_keys, user_id=ALICE.user_id), PeerState.PINNED))]},
         {"listed_recovery_keys": ["e1"]},
         {"item_types": ["secret"]},
         {"own_devices_outdated": ["d1"]},
     ]
     for change in changes:
-        refused("review_changed", upgrade.require_consent, consent, review(**change))
-    refused("review_blocked", upgrade.require_consent, consent, review(service_hint=None))
-    refused("not_checked", upgrade.require_consent, review(), review())
+        refused("review_changed", upgrade.agreed_upgrade, consent, review(**change))
+    refused("review_blocked", upgrade.agreed_upgrade, consent, review(service_hint=None))
+    refused("not_checked", upgrade.agreed_upgrade, review(), review())
 
 
 def test_a_new_version_needs_a_new_yes() -> None:
@@ -215,14 +215,17 @@ def test_a_new_version_needs_a_new_yes() -> None:
     changed = upgrade.UpgradeReview(**{
         **{f.name: getattr(review(), f.name) for f in dataclasses.fields(upgrade.UpgradeReview)},
         "record_hash": b"x" * 32, "token": upgrade._CHECKED})
-    refused("review_changed", upgrade.require_consent, consent, changed)
+    refused("review_changed", upgrade.agreed_upgrade, consent, changed)
 
 
 def test_nothing_older_for_a_vault_that_moved_on() -> None:
     upgrade.require_no_step_back(1, 1)
     upgrade.require_no_step_back(2, 2)
-    for value in (1, None, "2", True):
-        refused("older_format", upgrade.require_no_step_back, 2, value)
+    refused("older_format", upgrade.require_no_step_back, 2, 1)
+    refused("other_format", upgrade.require_no_step_back, 1, 2)
+    for value in (None, "2", True, 2.0):
+        refused("other_format", upgrade.require_no_step_back, 2, value)
+        refused("other_format", upgrade.require_no_step_back, value, 2)
 
 
 def owed(chain=None, **changes: Any) -> upgrade.Owed:
@@ -238,7 +241,7 @@ def test_the_new_recovery_key_is_owed_until_it_is_there() -> None:
     assert owed(had_recovery_key=None) is upgrade.Owed.REGISTER
     for other in (key_of("o"), key_of("n", layout=2, owner=ALICE), key_of("n", layout=2, vault_id="x")):
         assert owed(verified_recovery_keys=[other]) is upgrade.Owed.REGISTER
-    assert owed(verified_recovery_keys=[new]) is upgrade.Owed.NOTHING
+    assert owed(verified_recovery_keys=[new]) is upgrade.Owed.GRANT  # not known: repeat it
     assert owed(verified_recovery_keys=[new], granted=[]) is upgrade.Owed.GRANT
     assert owed(verified_recovery_keys=[new], granted=["n"]) is upgrade.Owed.NOTHING
 
@@ -265,3 +268,83 @@ def test_the_older_part_of_an_upgraded_vault_is_not_upgraded() -> None:
         forge(CHAIN, update_needed=True), caller=caller(), people=[], item_types=[],
         listed_recovery_keys=[], service_hint={"enabled": True})
     assert result.blockers == ("already_upgraded",)
+
+
+def test_every_key_of_the_owner_needs_its_grant() -> None:
+    keys = [key_of("n", layout=2), key_of("m", layout=2)]
+    assert owed(verified_recovery_keys=keys, granted=["n"]) is upgrade.Owed.GRANT
+    assert owed(verified_recovery_keys=keys, granted=["n", "m"]) is upgrade.Owed.NOTHING
+    earlier = key_of("e", layout=2, owner=CAROL)
+    assert owed(verified_recovery_keys=[earlier], granted=["e"]) is upgrade.Owed.REGISTER
+    mine = {"verified_recovery_keys": [earlier], "my_identity_ids": [CAROL.identity_id]}
+    assert owed(granted=["e"], **mine) is upgrade.Owed.NOTHING
+    assert owed(granted=[], **mine) is upgrade.Owed.GRANT
+
+
+def test_nobody_who_has_access_drops_out_unnamed() -> None:
+    for lost in (upgrade.Person(41, "admin", True), upgrade.Person(42, "viewer", True)):
+        refused("access_unaccounted", review, people=[person(ALICE), lost])
+    refused("not_checked", review, people=[upgrade.Person(41, "admin", None)])
+    assert review(people=[person(ALICE), person(BOB, "owner")]).blockers == ()
+
+
+def test_first_access_and_first_sight_are_said() -> None:
+    result = review(people=[
+        person(ALICE, has_access=False), person(CAROL, state=PeerState.FIRST_SIGHT)])
+    flags = {entry.user_id: (entry.first_access, entry.first_sight) for entry in result.recipients}
+    assert flags == {ALICE.user_id: (True, False), CAROL.user_id: (False, True), BOB.user_id: (False, False)}
+    assert result.warnings == ("members_get_first_access", "members_keys_first_seen")
+
+
+def test_the_service_can_only_raise_the_secrets_warning() -> None:
+    more = review(item_types=[], service_hint={"enabled": True, "named_secrets": 3, "break_glass_keys": 1})
+    assert (more.named_secrets, more.emergency_keys) == (3, 1)
+    assert {"holds_secrets_or_emergency_keys", "service_differs"} <= set(more.warnings)
+    fewer = review(item_types=["secret"], service_hint={"enabled": True, "named_secrets": 0})
+    assert fewer.named_secrets == 1 and "holds_secrets_or_emergency_keys" in fewer.warnings
+    assert review(item_types=[], service_hint={"enabled": True, "named_secrets": True}).named_secrets == 0
+
+
+def test_everybody_without_keys_is_what_the_service_is_compared_with() -> None:
+    people = [person(ALICE, "member", PeerState.NO_KEYS, awaiting_approval=True),
+              person(CAROL), upgrade.Person(41, "admin", False)]
+    hint = {"enabled": True, "members_without_keys": [ALICE.user_id, 41]}
+    assert "service_differs" not in review(people=people, service_hint=hint).warnings
+
+
+def test_the_caller_is_no_second_recipient() -> None:
+    result = review(people=[person(BOB, "owner"), person(ALICE)])
+    assert [entry.user_id for entry in result.recipients] == sorted([ALICE.user_id, BOB.user_id])
+
+
+@pytest.mark.parametrize("exposed", [True, None])
+def test_an_exposed_caller_is_no_recipient(exposed) -> None:
+    result = review(caller=caller(exposed=exposed))
+    assert [entry.user_id for entry in result.recipients] == [ALICE.user_id]
+
+
+def personal(owner):
+    scope = f"user:{owner.user_id}"
+    new = ONE.new_version(vault_id=VAULT_ID, scope=scope, creator=owner)
+    return chain_of([new.record], vault_id=VAULT_ID, scope=scope, creator=owner)
+
+
+def test_a_personal_vault_is_its_owners_and_has_one_holder() -> None:
+    given: dict[str, Any] = {
+        "people": [], "item_types": [], "listed_recovery_keys": [], "service_hint": {"enabled": True}}
+    result = upgrade.review_upgrade(personal(BOB), caller=caller(), **given)
+    assert result.blockers == () and result.warnings == ()
+    refused("not_checked", upgrade.review_upgrade, personal(ALICE), caller=caller(), **given)
+
+
+def test_a_bool_is_no_user_number() -> None:
+    hint = {"enabled": True, "members_without_keys": [True], "members_with_outdated_devices": [True]}
+    result = review(service_hint=hint)
+    assert result.members_with_outdated_devices == () and "service_differs" not in result.warnings
+
+
+def test_the_request_holds_what_was_agreed() -> None:
+    result = review(listed_recovery_keys=["e1"])
+    send = upgrade.agreed_upgrade(upgrade.agree(result), review(listed_recovery_keys=["e1"]))
+    assert (send.vault_id, send.version, send.record_hash) == (result.vault_id, result.version, result.record_hash)
+    assert send.recipients == result.recipients and send.removed_recovery_keys == ("e1",)

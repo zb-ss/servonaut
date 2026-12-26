@@ -47,6 +47,8 @@ class StepRefused(VaultRefused):
         "review_changed": "something changed since you looked at it; review the upgrade again",
         "review_blocked": "this upgrade cannot be done now",
         "older_format": "this vault has the newer format; nothing of the older one is used for it",
+        "other_format": "this value is not of the format of this vault",
+        "access_unaccounted": "somebody who can open this vault now is missing from the review",
         "not_checked": "this value was not checked",
         "update_needed": "update the app before changing this vault",
     }
@@ -69,12 +71,14 @@ _CHECKED = object()
 class Person:
     """One person of the vault's roster, after their identity and keys were checked.
 
-    *keys* comes from :func:`.identity_keys.peer_keys`; *problem* is the code it
-    refused with.  Both are ``None`` for a person who has no identity yet.
+    *has_access* says whether the roster shows a grant for them now.  *keys*
+    comes from :func:`.identity_keys.peer_keys`; *problem* is the code it refused
+    with.  Both are ``None`` for a person who has no identity yet.
     """
 
     user_id: int
     role: str
+    has_access: bool
     keys: PeerKeys | None = None
     problem: str | None = None
     awaiting_approval: bool = False
@@ -94,6 +98,10 @@ class Recipient:
     user_id: int
     role: str
     identity: TrustedIdentity
+    #: They cannot open the vault today.
+    first_access: bool = False
+    #: Their keys are pinned for the first time with this upgrade.
+    first_sight: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,31 +162,51 @@ def _ids(hint: Mapping[str, Any], name: str, kind: type) -> set | None:
 
 
 def _sort_people(people: Iterable[Person], me: OwnIdentity) -> tuple:
-    """Who gets the new key, and why the others do not."""
+    """Who gets the new key, why the others do not, and everybody without keys."""
     recipients: list[Recipient] = []
-    without, unusable, waiting, barred = [], [], [], []
+    without, unusable, waiting, barred, keyless = [], [], [], [], []
     seen: set[int] = set()
     for person in people:
         _require(isinstance(person, Person) and person.user_id not in seen, "not_checked")
+        _require(type(person.has_access) is bool, "not_checked")
         seen.add(person.user_id)
-        if person.role not in _MEMBER_ROLES or person.user_id == me.user_id:
+        if person.user_id == me.user_id:
             continue
-        if person.problem is not None:
-            unusable.append((person.user_id, person.problem))
-        elif not person.grantable:
-            barred.append(person.user_id)
-        elif person.awaiting_approval:
-            waiting.append(person.user_id)
-        elif person.keys is None:
-            continue  # no identity yet: there is nothing they could lose
-        elif person.keys.state is PeerState.NO_KEYS:
-            without.append(person.user_id)
-        else:
-            identity = person.keys.identity
-            _require(identity.user_id == person.user_id and identity.has_keys, "not_checked")
-            recipients.append(Recipient(person.user_id, person.role, identity))
+        member = person.role in _MEMBER_ROLES
+        has_none = person.keys is None or person.keys.state is PeerState.NO_KEYS
+        if member and person.problem is None and has_none:
+            keyless.append(person.user_id)
+        listed = unusable, barred, waiting, without, recipients
+        before = sum(map(len, listed))
+        if member:
+            if person.problem is not None:
+                unusable.append((person.user_id, person.problem))
+            elif not person.grantable:
+                barred.append(person.user_id)
+            elif person.awaiting_approval:
+                waiting.append(person.user_id)
+            elif person.keys is None:
+                pass  # no identity yet
+            elif person.keys.state is PeerState.NO_KEYS:
+                without.append(person.user_id)
+            else:
+                identity = person.keys.identity
+                _require(identity.user_id == person.user_id and identity.has_keys, "not_checked")
+                recipients.append(Recipient(
+                    person.user_id, person.role, identity, not person.has_access,
+                    person.keys.state is PeerState.FIRST_SIGHT,
+                ))
+        # Nobody who can open the vault today may drop out without being named.
+        _require(not person.has_access or sum(map(len, listed)) > before, "access_unaccounted")
     recipients.sort(key=lambda entry: entry.user_id)
-    return recipients, *(tuple(sorted(group)) for group in (without, unusable, waiting, barred))
+    groups = (without, unusable, waiting, barred, keyless)
+    return recipients, *(tuple(sorted(group)) for group in groups)
+
+
+def _said_count(hint: Mapping[str, Any], name: str, found: int) -> int:
+    """The higher of the service's count and the checked one: a warning only gets stricter."""
+    said = hint.get(name)
+    return max(found, said) if type(said) is int else found
 
 
 def review_upgrade(
@@ -201,7 +229,7 @@ def review_upgrade(
     _require(isinstance(chain, VerifiedChain) and isinstance(caller, Caller), "not_checked")
     me = caller.me
     hint = service_hint if isinstance(service_hint, Mapping) else {}
-    recipients, without, unusable, waiting, barred = _sort_people(people, me)
+    recipients, without, unusable, waiting, barred, keyless = _sort_people(people, me)
     if caller.own_record is OwnRecord.PUBLISHED and caller.exposed is False and hybrid_kem.is_usable():
         recipients = sorted(
             [*recipients, Recipient(me.user_id, caller.role, me.with_keys)], key=lambda entry: entry.user_id
@@ -222,14 +250,19 @@ def review_upgrade(
 
     others = [entry for entry in recipients if entry.user_id != me.user_id]
     found_sole = not any(entry.role in _MANAGER_ROLES for entry in others)
-    sole = found_sole or hint.get("sole_holder_after_upgrade") is True
+    # A personal vault has one holder by its nature.
+    sole = not chain.head.personal and (found_sole or hint.get("sole_holder_after_upgrade") is True)
     blockers = _blockers(chain, caller, hint, removed)
-    differs = _differs(hint, without, listed_recovery_keys, secrets, emergency, found_sole, own_devices_outdated)
+    differs = _differs(hint, keyless, listed_recovery_keys, secrets, emergency, found_sole, own_devices_outdated)
+    secrets = _said_count(hint, "named_secrets", secrets)
+    emergency = _said_count(hint, "break_glass_keys", emergency)
     warnings = tuple(code for code, applies in (
         ("members_without_keys", without),
         ("members_keys_unusable", unusable),
         ("members_awaiting_approval", waiting),
         ("members_not_grantable", barred),
+        ("members_get_first_access", any(entry.first_access for entry in others)),
+        ("members_keys_first_seen", any(entry.first_sight for entry in others)),
         ("own_devices_outdated", outdated),
         ("members_devices_outdated", member_devices),
         ("holds_secrets_or_emergency_keys", secrets or emergency),
@@ -286,16 +319,32 @@ def agree(review: UpgradeReview) -> Consent:
     return Consent(review, _CHECKED)
 
 
-def require_consent(consent: Consent, review_now: UpgradeReview) -> None:
+@dataclass(frozen=True)
+class UpgradeSend:
+    """What the upgrade request holds: exactly what was agreed to."""
+
+    vault_id: str
+    version: int
+    record_hash: bytes
+    recipients: tuple[Recipient, ...]
+    removed_recovery_keys: tuple[str, ...]
+
+
+def agreed_upgrade(consent: Consent, review_now: UpgradeReview) -> UpgradeSend:
     """Right before the upgrade is sent: the yes must be to what is true now."""
     _require(isinstance(consent, Consent) and isinstance(review_now, UpgradeReview), "not_checked")
     _require(not review_now.blockers, "review_blocked")
     _require(consent.review == review_now, "review_changed")
+    review = consent.review
+    removed = tuple(entry.escrow_id for entry in review.removed_recovery_keys)
+    return UpgradeSend(review.vault_id, review.version, review.record_hash, review.recipients, removed)
 
 
 def require_no_step_back(vault_format: int, value_format: int) -> None:
-    """Nothing of an older format is made or used for a vault that has moved on."""
-    _require(type(value_format) is int and value_format >= vault_format, "older_format")
+    """A grant, wrap or recovery key has exactly the format of its vault."""
+    _require(type(vault_format) is int and type(value_format) is int, "other_format")
+    _require(value_format >= vault_format, "older_format")
+    _require(value_format == vault_format, "other_format")
 
 
 class Owed(enum.Enum):
@@ -312,13 +361,17 @@ def owed_recovery_key(
     is_owner: bool,
     had_recovery_key: bool | None,
     verified_recovery_keys: Iterable[VerifiedRecoveryKey],
-    granted: Collection[str] | None = None,
+    granted: Collection[str] = (),
+    my_identity_ids: Collection[str] = (),
 ) -> Owed:
     """What an upgraded vault still owes its owner; asked at every opening.
 
     *had_recovery_key* is what this computer noted at the upgrade, ``None`` on a
-    computer that did not see it, which asks too.  *granted* are the ids the
-    service accepted a grant for, if known.
+    computer that did not see it, which asks too.  *verified_recovery_keys* are
+    the live ones of the vault and *granted* those with a valid proof of a grant
+    of the current version (:func:`.recovery_key_v2.proven_recovery_keys`); what
+    the service only says does not count.  *my_identity_ids* are the
+    pinned earlier identities of the owner: their keys are still the owner's.
     """
     _require(isinstance(chain, VerifiedChain) and isinstance(me, OwnIdentity), "not_checked")
     upgraded = chain.format >= FORMAT_TWO and any(version.format == FORMAT_ONE for version in chain.versions)
@@ -326,9 +379,10 @@ def owed_recovery_key(
         return Owed.NOTHING
     mine = [key.escrow_id for key in verified_recovery_keys
             if key.vault_id == chain.vault_id and key.format == FORMAT_TWO
-            and key.owner_identity_id == me.identity_id]
+            and key.owner_identity_id in {me.identity_id, *my_identity_ids}]
     if not mine:
         return Owed.REGISTER
-    if granted is not None and not any(escrow_id in granted for escrow_id in mine):
+    # Repeating a grant is harmless; a printed key that opens nothing is not.
+    if not all(escrow_id in granted for escrow_id in mine):
         return Owed.GRANT
     return Owed.NOTHING
