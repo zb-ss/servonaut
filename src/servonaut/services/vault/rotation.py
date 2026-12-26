@@ -47,7 +47,7 @@ _UNREADABLE_LIST = (
 )
 _NOT_VERIFIED = "Key rotation did not run: vault item {item} could not be verified on this computer. Nothing was changed."
 # The service's refusals of a rotation whose inputs are no longer current.
-_CHANGED_CODES = frozenset({"item_set_changed", "version_conflict"})
+_CHANGED_CODES = frozenset({"item_set_changed", "version_conflict", "concurrent_change"})
 _ASK_TEAM = " Ask your team who saved it."
 _REMOVE = (
     " If nobody needs it, remove it with `servonaut vault delete {item} --vault {vault} --unverified`, "

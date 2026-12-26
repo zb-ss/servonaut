@@ -34,7 +34,8 @@ from servonaut.services.vault.display import (
     terminal_safe,
 )
 from servonaut.services.vault.errors import (
-    UNBIND_NOT_AVAILABLE, HostKeysNeeded, VaultDuplicateKey, VaultKeyInUse, VaultUserError, vault_failure_reason,
+    UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultDuplicateKey, VaultKeyInUse, VaultUserError,
+    vault_failure_reason,
 )
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
 
@@ -388,6 +389,16 @@ def _recovery_keys_failed(results: Any) -> bool:
         isinstance(run, Mapping) and (run.get("recovery_keys_failed") or run.get("recovery_keys_error"))
         for run in results
     )
+
+
+def _print_report_advice(report: Any) -> None:
+    """What a stored device report leaves to do; said beside the answer, also with ``--json``."""
+    if not isinstance(report, Mapping):
+        return
+    if report.get("report") == "stored":
+        print("This computer is already removed from your devices: the report was stored.", file=sys.stderr)
+    if report.get("identity_reset_recommended") is True:
+        print("Reset your vault identity next: `servonaut vault reset-identity`.", file=sys.stderr)
 
 
 def _print(value: Any, *, json_output: bool, revealed: bool = False) -> None:
@@ -1303,7 +1314,9 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 if not _confirm(args, f"Revoke device {args.device_id} as {args.reason}"):
                     return _EXIT_ABORTED
-                _print(await _invoke(services, "revoke_device", device_id=args.device_id, reason=args.reason), json_output=output)
+                report = await _invoke(services, "revoke_device", device_id=args.device_id, reason=args.reason)
+                _print(report, json_output=output)
+                _print_report_advice(report)
         elif command == "create":
             created = await _invoke(services, "create_vault", team=args.team, name=args.name, grant_policy=args.grant_policy)
             if output:
@@ -1510,6 +1523,14 @@ async def _handle(args: argparse.Namespace) -> int:
         return _EXIT_ERROR
     except ClientUpdateRequiredError as exc:
         print(exc.message, file=sys.stderr)
+        return _EXIT_ERROR
+    except DeviceReportError as exc:
+        if output:
+            _print({
+                "device_id": exc.device_id, "report": exc.outcome, "error": str(exc),
+                "device_still_trusted": {"refused": True, "removed": False}.get(exc.outcome),
+            }, json_output=True)
+        print(str(exc), file=sys.stderr)
         return _EXIT_ERROR
     except APIError as exc:
         message = await _not_found_message(services, args) if exc.status == 404 else None

@@ -45,6 +45,7 @@ from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, 
 from .display import IdentityApprovalRequest, terminal_safe
 from .errors import (
     APP_KEY_NOT_SHOWN,
+    DeviceReportError,
     NO_LOCAL_IDENTITY,
     RECOVERY_KEY_NOT_A_KEY,
     RECOVERY_KEY_NOT_THIS_IDENTITY,
@@ -1021,7 +1022,54 @@ class VaultCommandService:
         return await self.identity.list_devices()
 
     async def revoke_device(self, *, device_id: str, reason: str) -> dict[str, Any]:
-        return await self.identity.revoke_device(device_id, reason=reason)
+        """Report a device; a failure says whether it is still trusted (:class:`DeviceReportError`).
+
+        Sending the same report again is harmless, so that is always the next step.
+        """
+        local = self.store.identity
+        own = local is not None and local.device.device_id == device_id
+        try:
+            result = await self.identity.revoke_device(device_id, reason=reason)
+        except APIError as exc:
+            if own and exc.code == "device_not_active":
+                return await self._report_from_removed_device(device_id, reason, exc)
+            if exc.status == 404:
+                raise
+            unsure = exc.status >= 500 and exc.code != "feature_disabled"
+            raise DeviceReportError(device_id, reason, exc, outcome="unknown" if unsure else "refused") from exc
+        except Exception as exc:
+            if not is_transport_failure(exc):
+                raise
+            raise DeviceReportError(device_id, reason, exc, outcome="unknown") from exc
+        if reason == "retired":
+            return result
+        return await self._with_reset_advice(result)
+
+    async def _report_from_removed_device(self, device_id: str, reason: str, cause: APIError) -> dict[str, Any]:
+        """This computer can no longer sign: an earlier answer was lost, or it was removed for another reason.
+
+        A stored ``lost`` or ``compromised`` shows in the identity; without that
+        mark the stronger report did not arrive.
+        """
+        answer = {"device_id": device_id, "report": "stored"}
+        if reason == "retired":
+            return answer
+        answer = await self._with_reset_advice(answer)
+        if answer.get("identity_reset_recommended") is not True:
+            raise DeviceReportError(device_id, reason, cause, outcome="removed") from cause
+        return answer
+
+    async def _with_reset_advice(self, result: Mapping[str, Any]) -> dict[str, Any]:
+        """Whether the identity needs a reset, read after the report: a repeated answer does not say."""
+        answer = {key: value for key, value in result.items() if key != "identity_reset_recommended"}
+        try:
+            status = await self.identity.status()
+            answer["identity_reset_recommended"] = status["identity"]["trust_status"] == "compromised"
+        except Exception as exc:  # the report is stored; a yes in its own answer still counts
+            if result.get("identity_reset_recommended") is True:
+                answer["identity_reset_recommended"] = True
+            logger.debug("Could not read the identity after a device report: %s", loggable_failure(exc))
+        return answer
 
     async def recover(
         self, *, recovery_key: str, device_name: str | None, platform: str | None,
