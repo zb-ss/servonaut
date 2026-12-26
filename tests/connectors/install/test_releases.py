@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -241,3 +242,72 @@ def test_the_python_sweep_leaves_a_folder_set_aside(tmp_path):
     releases.sweep_pythons(root, set(), set())
 
     assert aside.is_dir()
+
+
+# -- what a managed Python held ---------------------------------------------
+
+
+def _managed(root, name="cpython-3.12.1-x", *, note=True):
+    pythons = releases.private_folder(releases.private_folder(root) / "python")
+    folder = releases.private_folder(pythons / name)
+    (folder / "bin").mkdir()
+    (folder / "bin" / "python3").write_text("made up")
+    if note:
+        releases.note_python(folder)
+    return folder
+
+
+def _environment_of(tmp_path, folder):
+    """An environment made from *folder*, as its ``pyvenv.cfg`` says."""
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text(f"home = {folder / 'bin'}\n")
+    return venv / "bin" / "python"
+
+
+def test_what_a_managed_python_held(tmp_path):
+    root = tmp_path / "root"
+    folder = _managed(root)
+    note = folder.with_name(f".tree-{folder.name}.json")
+    interpreter = _environment_of(tmp_path, folder)
+
+    def state():
+        found = releases.python_state(folder)
+        assert releases.shared_python_state(root, interpreter) == found
+        return found
+
+    assert state() == releases.UNCHANGED
+    (folder / "bin" / "python3").write_text("made uP")
+    assert state() == releases.CHANGED
+    shutil.rmtree(folder)
+    assert state() == releases.CHANGED  # gone altogether
+    for damaged in (b"nonsense", b"{}", b'{"sha256": 1}'):
+        note.write_bytes(damaged)
+        assert state() == releases.UNKNOWN
+
+
+def test_an_environment_of_no_managed_python_is_not_known(tmp_path):
+    root = tmp_path / "root"
+    _managed(root)
+
+    interpreter = _environment_of(tmp_path, tmp_path / "elsewhere")
+
+    assert releases.shared_python_state(root, interpreter) == releases.UNKNOWN
+
+
+def test_the_python_sweep_takes_the_note_with_the_folder(tmp_path):
+    root = releases.private_folder(tmp_path / "root")
+    unused = _managed(root, "cpython-3.12.1-x")
+    kept = _managed(root, "cpython-3.12.2-x")
+    gone_but_used = _managed(root, "cpython-3.12.3-x")
+    orphan = _managed(root, "cpython-3.12.4-x")
+    interpreter = _environment_of(tmp_path, gone_but_used)
+    shutil.rmtree(gone_but_used)
+    shutil.rmtree(orphan)
+
+    releases.sweep_pythons(root, {"3.12.2"}, {str(interpreter)})
+
+    assert not unused.exists() and kept.is_dir()
+    assert sorted(p.name for p in kept.parent.glob(".tree-*")) == [
+        ".tree-cpython-3.12.2-x.json", ".tree-cpython-3.12.3-x.json",
+    ]

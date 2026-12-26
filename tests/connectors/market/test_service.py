@@ -29,7 +29,7 @@ from servonaut.connectors.limits import limits_from
 from servonaut.connectors.market import gate, service
 from servonaut.connectors.market.index_store import IndexStore
 from servonaut.connectors.market.model import InstalledVersion
-from servonaut.connectors.market.service import ConnectorMarket, MarketError
+from servonaut.connectors.market.service import ConnectorMarket, MarketError, Verified
 from servonaut.connectors.store import ConnectorStore, StoreError, default_root
 
 from ..install.test_builder import _Tools
@@ -224,9 +224,22 @@ def test_a_first_install_asks_once_and_records_what_it_verified(world):
     assert _record() == record and record.version == "1.0.0"
     assert _releases() == [record.install.release] and _staging() == []
     assert record.install.key_id == _SIGNING.key_id
-    assert world.market.verify(_FAMILY)
+    assert world.market.verify(_FAMILY) == Verified(True, releases.UNKNOWN)
     (Path(record.path) / "__main__.py").write_text("changed")
-    assert not world.market.verify(_FAMILY)
+    assert world.market.verify(_FAMILY) == Verified(False, releases.UNKNOWN)
+
+
+def test_verify_looks_at_the_shared_python_too(world):
+    _publish("1.0.0")
+    world.install()
+    python = default_root() / "python" / "cpython-3.12.14-made-up"
+    python.mkdir(parents=True)  # as the managed tools leave it
+    (python / "library.py").write_text("made up")
+    releases.note_python(python)
+
+    assert world.market.verify(_FAMILY) == Verified(True, releases.UNCHANGED)
+    (python / "library.py").write_text("made uP")
+    assert world.market.verify(_FAMILY) == Verified(True, releases.CHANGED)
 
 
 def test_a_no_changes_nothing(world):
@@ -270,7 +283,7 @@ def test_a_failed_start_check_leaves_the_old_version(world, settings):
     assert (caught.value.code, caught.value.detail) == ("start_failed", "It did not answer.")
     assert len(world.started) == 1  # also with a setting missing
     assert _bytes() == before and _releases() == [old.install.release]
-    assert world.market.verify(_FAMILY)
+    assert world.market.verify(_FAMILY).files_unchanged
     _save_account(**_PANEL)
     assert _usable_release()
 
@@ -616,7 +629,7 @@ def test_after_the_record_is_written_the_release_stays(world, monkeypatch, where
 
     assert record.version == "1.0.1" and _record() == record
     assert record.install.release in _releases()
-    assert world.market.verify(_FAMILY)
+    assert world.market.verify(_FAMILY).files_unchanged
 
 
 def test_an_interrupt_before_the_record_leaves_the_accounts(world, monkeypatch):

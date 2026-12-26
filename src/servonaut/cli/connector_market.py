@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Callable, List, Optional
 
 import servonaut
 from servonaut.cli import connector_text as text
+from servonaut.connectors.install import releases
 from servonaut.connectors.limits import market_limits_from
 from servonaut.connectors.market import gate
 from servonaut.connectors.market.index_store import IndexStore
@@ -120,10 +121,12 @@ def _info(args: argparse.Namespace, market: ConnectorMarket) -> int:
 
 def _verify(args: argparse.Namespace, market: ConnectorMarket) -> int:
     family = args.connector.rsplit("/", 1)[-1]
-    unchanged = market.verify(family)
+    found = market.verify(family)
     record = _installed(family)
-    print(text.verified(f"{record.title} {record.version}", record.id, unchanged))
-    return _OK if unchanged else _FAILED
+    name = f"{record.title} {record.version}"
+    print(text.verified(name, record.id, found.files_unchanged, found.python))
+    changed = not found.files_unchanged or found.python == releases.CHANGED
+    return _FAILED if changed else _OK
 
 
 # -- installing ----------------------------------------------------------------

@@ -8,7 +8,6 @@ whatever the caller's download already checked.
 
 from __future__ import annotations
 
-import contextlib
 import errno
 import hashlib
 import logging
@@ -24,6 +23,7 @@ from typing import Mapping, Optional, Protocol, Sequence
 
 from servonaut.connectors.download import WRONG_FILE as _WRONG_DOWNLOAD
 from servonaut.connectors.download import DownloadError
+from servonaut.connectors.install import releases
 from servonaut.connectors.install.pins import PythonPin, UvPin
 from servonaut.connectors.private_files import check_folder, private_folder
 from servonaut.utils.pinned_asset import AssetRules, extract_pinned_member
@@ -226,16 +226,23 @@ def put_back_asides(pythons: Path, version: str = "") -> None:
     for aside in sorted(pythons.glob(f"{_ASIDE}*")):
         found = prefix.fullmatch(aside.name)
         if found and not os.path.lexists(pythons / found[1]):
-            with contextlib.suppress(OSError):
-                os.rename(aside, pythons / found[1])
+            _move_back([(aside, pythons / found[1])])
 
 
 def find_python(pythons: Path, version: str, run: Run) -> Optional[Path]:
-    """The managed interpreter of *version* below *pythons*, if one works."""
+    """The managed interpreter of *version* below *pythons*, if one works.
+
+    One whose files have changed since it was installed does not count.
+    """
     put_back_asides(pythons, version)
     for folder in _installed_folders(pythons, version):
         interpreter = _interpreter(folder)
-        if interpreter.is_file() and _answers(interpreter, version, run):
+        if not interpreter.is_file():
+            continue
+        if releases.python_state(folder) == releases.CHANGED:  # before it is run
+            logger.warning("The files of %s have changed.", folder.name)
+            continue
+        if _answers(interpreter, version, run):
             return interpreter
     return None
 
@@ -256,9 +263,10 @@ def ensure_python(
     """The pinned Python, installed by ``uv`` from an archive fetched here.
 
     ``uv`` gets the archive through a folder given as its mirror, so it
-    downloads nothing itself. A folder of this version that does not work is
-    replaced only once the new archive is here and checked, and it comes back
-    when the install fails: every connector's environment points at it.
+    downloads nothing itself. A folder of this version that does not work, or
+    has changed since it was installed, is replaced only once the new archive
+    is here and checked, and it comes back when the install fails: every
+    connector's environment points at it.
 
     Raises:
         ToolError: The download failed, a file is not the pinned one, an
@@ -277,15 +285,28 @@ def ensure_python(
     if not has_hash(uv, uv_sha256):
         raise ToolError(WRONG_FILE, str(uv))
     aside = _set_aside(pythons, version)
+    releases.forget_pythons(pythons, version)
     try:
         found = _install_python(pythons, mirror, version, uv, run)
     except BaseException:
         _put_back(pythons, version, aside)
         raise
+    _note(pythons, version, found)  # first: nothing below changes what it holds
     shutil.rmtree(mirror)
     for old in pythons.glob(f"{_ASIDE}*"):
+        releases.forget_python(old)
         shutil.rmtree(old, ignore_errors=True)
     return found
+
+
+def _note(pythons: Path, version: str, interpreter: Path) -> None:
+    """What ``verify`` compares with later; without it the Python still works."""
+    for folder in _installed_folders(pythons, version):
+        if _interpreter(folder) == interpreter:
+            try:
+                releases.note_python(folder)
+            except OSError as exc:
+                logger.warning("No note of what %s holds: %s", folder.name, exc)
 
 
 def _set_aside(pythons: Path, version: str) -> list:
@@ -294,7 +315,13 @@ def _set_aside(pythons: Path, version: str) -> list:
     try:
         for folder in _installed_folders(pythons, version):
             aside = pythons / f"{_ASIDE}{secrets.token_hex(4)}-{folder.name}"
-            os.rename(folder, aside)
+            # The note first: a stop in between leaves none, never a wrong one.
+            releases.move_python_note(folder, aside)
+            try:
+                os.rename(folder, aside)
+            except BaseException:
+                releases.move_python_note(aside, folder)
+                raise
             moved.append((aside, folder))
     except BaseException:
         _move_back(moved)
@@ -310,8 +337,11 @@ def _put_back(pythons: Path, version: str, moved: list) -> None:
 
 def _move_back(moved: list) -> None:
     for aside, folder in moved:
-        with contextlib.suppress(OSError):
+        try:
             os.rename(aside, folder)
+        except OSError:
+            continue
+        releases.move_python_note(aside, folder)
 
 
 def _install_python(pythons: Path, mirror: Path, version: str, uv: Path, run: Run) -> Path:
@@ -325,7 +355,9 @@ def _install_python(pythons: Path, mirror: Path, version: str, uv: Path, run: Ru
         "UV_NO_CONFIG": "1",
     }
     try:
-        run([str(uv), "python", "install", version], environment)
+        # The byte-code is made now: no connector may write into this shared
+        # folder, so each start would compile the standard library again.
+        run([str(uv), "python", "install", version, "--compile-bytecode"], environment)
     except StepFailed as exc:
         raise ToolError(PYTHON_FAILED, str(exc)) from exc
     found = find_python(pythons, version, run)

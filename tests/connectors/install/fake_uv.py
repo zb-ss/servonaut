@@ -42,7 +42,7 @@ INTERPRETER = (
 # Command words -> (options taking a value, flags, positional arguments).
 COMMANDS = {
     ("venv",): ({"--python"}, set(), 1),
-    ("python", "install"): (set(), set(), 1),
+    ("python", "install"): (set(), {"--compile-bytecode"}, 1),
     ("pip", "install"): (
         {"--python", "--only-binary", "--link-mode", "--default-index", "-r"},
         {"--require-hashes", "--no-build"}, 0,
@@ -121,6 +121,9 @@ def _misbehave(how: str) -> None:
 
 def _venv(target: pathlib.Path) -> None:
     (target / SITE).mkdir(parents=True)
+    pythons = os.environ["UV_PYTHON_INSTALL_DIR"]  # the real one says it here too
+    home = pathlib.Path(pythons, "cpython-3.12.14-made-up", "bin")
+    (target / "pyvenv.cfg").write_text(f"home = {home}\n", encoding="utf-8")
     (target / INTERPRETER).parent.mkdir(parents=True, exist_ok=True)
     (target / INTERPRETER).write_bytes(b"made-up interpreter")
     (target / INTERPRETER).chmod(0o755)

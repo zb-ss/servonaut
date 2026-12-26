@@ -277,6 +277,8 @@ def test_verify_sees_a_changed_file_and_a_reinstall_repairs_it(world):
     found = world.run("verify", FAMILY)
     assert found.returncode == 1 and "have changed since they were installed" in found.stdout
     assert f"servonaut connector install {connector.CONNECTOR_ID} --reinstall" in found.stdout
+    # The stand-in installer leaves no shared Python, so there is nothing to compare.
+    assert "shares with other connectors could not be checked" in found.stdout
 
     with world.talk("install", connector.CONNECTOR_ID, "--reinstall") as app:
         app.expect("again? [y/N] ")

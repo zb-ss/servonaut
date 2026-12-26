@@ -43,6 +43,11 @@ _RECORD_MAX_BYTES = 8192
 _NAME_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9a-f]{4})?-[0-9a-f]{16}")
 _USE_SUFFIX = ".use"
 _GONE_PREFIX = ".gone-"
+# What a managed Python held when it was installed, in a file beside its folder.
+# uv writes the folder's path into it, so the digest says nothing elsewhere.
+_NOTE_PREFIX, _NOTE_SUFFIX = ".tree-", ".json"
+_NOTE_MAX_BYTES = 1024
+UNCHANGED, CHANGED, UNKNOWN = "unchanged", "changed", "unknown"
 # A folder of one managed Python, as ``uv`` names it; group 1 is its version.
 _PYTHON_RE = re.compile(r"cpython-([0-9]+\.[0-9]+\.[0-9]+)(?:\+[a-z]+)?-")
 # Removal and a starting process take the gate only for a moment.
@@ -392,6 +397,77 @@ def sweep_pythons(
     for link in _folders(pythons):  # uv's links to what has just gone
         if link.is_symlink() and not link.exists():
             link.unlink(missing_ok=True)
+    for note in pythons.glob(f"{_NOTE_PREFIX}*{_NOTE_SUFFIX}"):  # without their folder
+        name = note.name[len(_NOTE_PREFIX) : -len(_NOTE_SUFFIX)]
+        if name not in used and not os.path.lexists(pythons / name):
+            forget_python(pythons / name)
+
+
+# -- what a managed Python held -----------------------------------------------
+
+
+def _note_of(folder: Path) -> Path:
+    return folder.with_name(f"{_NOTE_PREFIX}{folder.name}{_NOTE_SUFFIX}")
+
+
+def note_python(folder: Path) -> None:
+    """Keep the digest of the freshly installed Python in *folder*.
+
+    Raises:
+        OSError: A file can't be read, or the note can't be written.
+    """
+    data = json.dumps({"sha256": tree_digest(folder)}).encode("utf-8")
+    write_file(_note_of(folder), data)
+
+
+def forget_python(folder: Path) -> None:
+    with contextlib.suppress(OSError):
+        _note_of(folder).unlink()
+
+
+def forget_pythons(pythons: Path, version: str) -> None:
+    """Drop the notes of *version*, before another folder can take such a name."""
+    for note in pythons.glob(f"{_NOTE_PREFIX}cpython-{version}-*{_NOTE_SUFFIX}"):
+        with contextlib.suppress(OSError):
+            note.unlink()
+
+
+def move_python_note(folder: Path, to: Path) -> None:
+    """The note goes where its folder goes; without one, *to* has none either."""
+    try:
+        os.replace(_note_of(folder), _note_of(to))
+    except OSError:
+        forget_python(to)
+
+
+def python_state(folder: Path) -> str:
+    """Whether the Python in *folder* is as it was installed.
+
+    Returns:
+        ``UNKNOWN`` when there is no note to compare with, or a file can't be read.
+    """
+    noted = _read_strings(_note_of(folder), _NOTE_MAX_BYTES)
+    if noted is None or "sha256" not in noted:
+        return UNKNOWN
+    if not folder.is_dir():
+        return CHANGED
+    try:
+        found = tree_digest(folder)
+    except OSError as exc:
+        logger.warning("%s could not be checked: %s", folder.name, exc)
+        return UNKNOWN
+    return UNCHANGED if found == noted["sha256"] else CHANGED
+
+
+def shared_python_state(root: Path, interpreter: Path) -> str:
+    """:func:`python_state` of the managed Python *interpreter* is made from."""
+    pythons = root / "python"
+    if not is_own_folder(pythons):
+        return UNKNOWN
+    states = {python_state(pythons / n) for n in _folders_used(pythons, {str(interpreter)})}
+    if CHANGED in states:
+        return CHANGED
+    return UNCHANGED if states == {UNCHANGED} else UNKNOWN
 
 
 # -- the record and the digest -------------------------------------------------
@@ -458,7 +534,12 @@ def write_record(folder: Path, record: Mapping[str, str]) -> None:
 
 def read_record(folder: Path) -> Optional[Dict[str, str]]:
     """``release.json`` of *folder*, or None when it holds none that reads."""
-    data = read_plain_file(folder / RECORD_FILE, _RECORD_MAX_BYTES)
+    return _read_strings(folder / RECORD_FILE, _RECORD_MAX_BYTES)
+
+
+def _read_strings(path: Path, max_bytes: int) -> Optional[Dict[str, str]]:
+    """A JSON object of strings in the plain file *path*, or None."""
+    data = read_plain_file(path, max_bytes)
     try:
         record = json.loads(data.decode("utf-8")) if data is not None else None
     except (ValueError, RecursionError):
