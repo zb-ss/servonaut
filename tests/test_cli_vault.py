@@ -2524,3 +2524,27 @@ def test_the_sentence_about_a_rotation_says_only_what_the_answer_holds(answer, s
     from servonaut.services.vault.display import rotation_summary
 
     assert rotation_summary(answer) == said
+
+
+@pytest.mark.parametrize("can_open,code", [(True, 0), (False, 1)])
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_escrow_setup_says_when_the_new_key_cannot_open_the_vault_yet(capsys, can_open, code, as_json) -> None:
+    result = {"escrow_id": "key-1", "recovery_key": "SVTR1-EXAMPLE", "can_open_vault": can_open}
+    service = SimpleNamespace(setup_escrow=AsyncMock(return_value=result))
+    argv = ["vault", "escrow", "setup", "--vault", VAULT_ID, "--label", "Office safe"]
+
+    assert _run_with(service, [*argv, *(["--json"] if as_json else [])]) == code
+
+    captured = capsys.readouterr()
+    assert ("servonaut vault grants process" in captured.err) is not can_open
+    if as_json:
+        assert json.loads(captured.out)["can_open_vault"] is can_open
+
+
+@pytest.mark.parametrize("field", ["recovery_keys_failed", "recovery_keys_error"])
+def test_vault_grants_process_fails_when_a_recovery_key_is_left_without_access(capsys, field) -> None:
+    results = [{"accepted": [], "skipped": [], "pending_confirmation": [], field: 1}]
+    service = SimpleNamespace(process_grants=AsyncMock(return_value=results))
+
+    assert _run_with(service, ["vault", "grants", "process", "--yes"]) == 1
+    assert "cannot open the vault" in capsys.readouterr().out

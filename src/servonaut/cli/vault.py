@@ -376,6 +376,20 @@ def _redact_revealed(value: Any) -> Any:
     return value
 
 
+_RECOVERY_KEY_CANNOT_OPEN = (
+    "The recovery key is registered, but it cannot open the vault yet. "
+    "Run `servonaut vault grants process` to repeat the grant."
+)
+
+
+def _recovery_keys_failed(results: Any) -> bool:
+    """Whether a grant run left a recovery key without the vault key."""
+    return isinstance(results, list) and any(
+        isinstance(run, Mapping) and (run.get("recovery_keys_failed") or run.get("recovery_keys_error"))
+        for run in results
+    )
+
+
 def _print(value: Any, *, json_output: bool, revealed: bool = False) -> None:
     if json_output:
         # JSON is a machine boundary. ``json.dumps`` escapes control
@@ -1439,7 +1453,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print(processed, json_output=True)
             else:
                 print(grant_summary(_plain(processed)))
-            if _vaults_failed(processed):
+            if _vaults_failed(processed) or _recovery_keys_failed(processed):
                 return _EXIT_ERROR
         elif command == "verify-member":
             member = await _invoke(services, "verify_member", member=args.member)
@@ -1449,16 +1463,17 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_member(_plain(member))
         elif command == "escrow":
             if args.vault_escrow_command == "setup":
-                _print(
-                    await _invoke(
-                        services,
-                        "setup_escrow",
-                        vault_id=args.vault,
-                        label=args.label,
-                        recovery_confirmation=_confirm_recovery_key,
-                    ),
-                    json_output=output,
+                registered = await _invoke(
+                    services,
+                    "setup_escrow",
+                    vault_id=args.vault,
+                    label=args.label,
+                    recovery_confirmation=_confirm_recovery_key,
                 )
+                _print(registered, json_output=output)
+                if isinstance(registered, Mapping) and registered.get("can_open_vault") is False:
+                    print(_RECOVERY_KEY_CANNOT_OPEN, file=sys.stderr)
+                    return _EXIT_ERROR
             else:
                 if not _confirm(args, "Recover this vault with the offline escrow key"):
                     return _EXIT_ABORTED

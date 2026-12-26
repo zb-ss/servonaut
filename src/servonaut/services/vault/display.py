@@ -247,9 +247,9 @@ def grant_summary(results: Any) -> str:
     ]
     standing += [terminal_safe(run["rotation_blocked"]) for run in runs if run.get("rotation_blocked")]
     identity_sentences = _identity_sentences(runs)
-    failures = _failure_sentences(runs)
+    failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
     if not (granted or skipped or unsupported or pending or identity_sentences):
-        if failures and len(failures) == len(runs):
+        if failures and len(_failure_sentences(runs)) == len(runs):
             return " ".join(failures)
         return " ".join(["No one is waiting for access.", *standing, *failures])
     sentences = []
@@ -271,6 +271,24 @@ def grant_summary(results: Any) -> str:
     if unsupported:
         sentences.append(_unsupported_sentence(unsupported))
     return " ".join([*sentences, *identity_sentences, *standing, *failures])
+
+
+def _recovery_key_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
+    """Recovery keys that got the vault key in this run, or still cannot open their vault."""
+    granted = sum(int(run.get("recovery_keys_granted") or 0) for run in runs)
+    failed = sum(int(run.get("recovery_keys_failed") or 0) for run in runs)
+    sentences = []
+    if granted:
+        sentences.append(f"{_count(granted, 'recovery key', 'recovery keys')} can now open the vault.")
+    if failed:
+        sentences.append(
+            f"{_count(failed, 'recovery key', 'recovery keys')} still cannot open the vault; run this again."
+        )
+    errors = dict.fromkeys(
+        terminal_safe(run["recovery_keys_error"]) for run in runs if run.get("recovery_keys_error")
+    )
+    sentences += [f"Recovery keys still cannot open the vault: {reason}." for reason in errors]
+    return sentences
 
 
 def _unsupported_sentence(number: int) -> str:

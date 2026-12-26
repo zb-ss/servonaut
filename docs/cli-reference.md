@@ -833,9 +833,14 @@ server's old Bitwarden reference. It never deletes the Bitwarden item; cancel
 or a failed proof leaves the existing server access in place.
 
 For a sole-owner team, `servonaut vault escrow setup --vault VAULT_ID --label
-LABEL` prints an offline recovery key once. `servonaut vault escrow recover`
-uses a hidden prompt. A lost or compromised report can require a fresh MFA
-login before escrow recovery.
+LABEL` prints an offline recovery key once. From this version on the new key
+can open the vault right away. If it cannot, the command says so, exits with
+`1` (`--json`: `"can_open_vault": false`), and `servonaut vault grants process`
+repeats the grant; a key made with an earlier version gets its access the same
+way. The label has 1 to 100 characters, with no control characters and no
+blanks at its start or end. `servonaut vault escrow recover` uses a hidden
+prompt. A lost or compromised report can require a fresh MFA login before
+escrow recovery.
 
 ---
 

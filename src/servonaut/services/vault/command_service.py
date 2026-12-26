@@ -72,6 +72,7 @@ from .grant_processor import GrantProcessor, describe_run
 from .identity_review import IdentityReview, RunAnswers
 from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform
 from .identity_store import IDENTITY_EXISTS, IdentityStore
+from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
@@ -96,6 +97,7 @@ from .team_vault_client import (
     _uuid,
     current_identity,
     is_personal_scope,
+    require_current_grant,
     identity_encryption_public,
     identity_signing_seed,
 )
@@ -322,6 +324,8 @@ class _ApprovalCounter:
         self.changed_approved = 0
         self.answers = RunAnswers()
         self.vault_id = ""
+        # Why the service refuses this identity's recovery key grants, once it did.
+        self.recovery_refusal: str | None = None
 
     async def __call__(self, entry: Mapping[str, Any], safety_number: str, changed: bool) -> Any:
         recipient = None if isinstance(entry, IdentityApprovalRequest) or not isinstance(entry, Mapping) else entry.get("identity")
@@ -389,10 +393,12 @@ async def _process_vault_grants(
     waiting = outcome["pending"]
     rotation = vault.get("rotation", {})
     left_out: list[Any] = []
+    rotated_now = False
     if is_administrator and isinstance(rotation, Mapping) and rotation.get("required") is True:
         try:
             rotated = await service.rotation.rotate(str(vault["vault_id"]))
             left_out = (rotated or {}).get("skipped") or []
+            rotated_now = True
         except VaultRotationBlockedError as exc:
             exc.vault_id = str(vault["vault_id"])
             blocked[exc.vault_id] = exc
@@ -402,12 +408,49 @@ async def _process_vault_grants(
         run = describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
     # A rotation of this run says whom it left out, also when no grants were processed.
     run["skipped"] = [*(run.get("skipped") or []), *(row for row in left_out if row not in (run.get("skipped") or []))]
+    recovery = await _catch_up_recovery_keys(service, vault, approvals, reread=rotated_now)
+    run.update(recovery)
     # Set here, never taken from a service response, so what people are told is this client's own finding.
     run.pop("vault_failed", None)
     run["identity_approvals"] = {"approved": approved, "pending": waiting}
     run["vault_blocked"] = False
     run["grants_processed"] = bool(grant_flow)
     return run
+
+
+async def _catch_up_recovery_keys(
+    service: Any, vault: Mapping[str, Any], approvals: _ApprovalCounter, *, reread: bool,
+) -> dict[str, Any]:
+    """Give the owner's own recovery keys the current vault key, once per vault and run.
+
+    Returns what the run has to say about it: nothing unless a key got access
+    now or still cannot open the vault.
+    """
+    if not vault.get("escrow") or approvals.recovery_refusal is not None:
+        return {}
+    try:
+        if reread:
+            vault = await service.vaults.get_vault(str(vault["vault_id"]))
+        identity = current_identity(service.store)
+        keys = keys_needing_grant(vault, identity)
+        if not keys:
+            return {}
+        outcome = await grant_recovery_keys(service.vaults, vault, keys, identity)
+    except Exception as exc:  # the rest of the run stands; the next one tries again
+        # A reported identity is this request's answer, said once; it does not undo the run.
+        refused = isinstance(exc, APIError) and exc.code in {"identity_compromised", "identity_unconfirmed"}
+        if not refused and stops_every_vault(exc):
+            raise
+        reason = vault_failure_reason(exc)
+        if refused:
+            approvals.recovery_refusal = reason
+        return {"recovery_keys_error": reason}
+    said: dict[str, Any] = {}
+    if outcome.granted:
+        said["recovery_keys_granted"] = len(outcome.granted)
+    if outcome.failed:
+        said["recovery_keys_failed"] = len(outcome.failed)
+    return said
 
 
 async def _run_vaults(
@@ -2910,11 +2953,17 @@ class VaultCommandService:
         self, *, vault_id: str, label: str,
         recovery_confirmation: Callable[[str], bool | Awaitable[bool]] | None = None,
     ) -> dict[str, Any]:
-        """Register an offline escrow recipient and return its one-time key."""
-        if not isinstance(label, str) or not 1 <= len(label) <= 200:
-            raise ValueError("escrow label must contain 1 to 200 characters")
+        """Register an offline escrow recipient, give it the vault key and return the one-time key.
+
+        ``can_open_vault`` is ``False`` when the key was registered but the
+        vault key could not be given to it; a grant run repeats that.
+        """
+        check_label(label)
         vault = await self.vaults.get_vault(vault_id)
         identity = current_identity(self.store)
+        # A key made for a vault that cannot be opened here would open nothing.
+        self.vaults.open_my_grant(vault)
+        require_current_grant(vault)
         remote_identity = self._identity_in_vault(vault, str(identity.identity_id))
         if remote_identity is not None and remote_identity.get("grantable") is not True:
             raise VaultStateError("a non-grantable identity cannot register an escrow")
@@ -2939,10 +2988,23 @@ class VaultCommandService:
                     "signature": base64.b64encode(signature).decode("ascii"),
                 },
             )
-            return {"escrow": result, "escrow_id": escrow_id, "recovery_key": recovery_key}
+            answer = {"escrow": result, "escrow_id": escrow_id, "recovery_key": recovery_key}
+            answer.update(await self._open_vault_to(vault_id, escrow_id, enc_public_key, identity))
+            return answer
         finally:
             for index in range(len(raw_key)):
                 raw_key[index] = 0
+
+    async def _open_vault_to(
+        self, vault_id: str, escrow_id: str, enc_public_key: bytes, identity: Any,
+    ) -> dict[str, Any]:
+        """Give a newly registered recovery key the vault key; never raises for a refusal."""
+        try:
+            vault = await self.vaults.get_vault(vault_id)
+            outcome = await grant_recovery_keys(self.vaults, vault, [(escrow_id, enc_public_key)], identity)
+        except Exception as exc:  # the key is registered: the person must hear that it cannot open yet
+            return {"can_open_vault": False, "grant_error": vault_failure_reason(exc)}
+        return {"can_open_vault": escrow_id in outcome.ready}
 
     async def recover_escrow(self, *, vault_id: str, escrow_key: str) -> dict[str, Any]:
         """Use an offline escrow key for the two-step, server-bound recovery."""

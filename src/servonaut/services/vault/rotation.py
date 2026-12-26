@@ -18,6 +18,7 @@ from . import crypto
 from .display import UNKNOWN_STATUS_REASON, terminal_safe
 from .grant_processor import ACCESS_STATUSES, NO_ACCESS_STATUSES, Approval
 from .items import APP_KEY_TYPES
+from .recovery_keys import recovery_key_grant, signature_valid
 from .roster_pins import decode_b64
 from .team_vault_client import (
     TeamVaultClient,
@@ -487,7 +488,7 @@ class RotationService:
                 continue
             owner_key = own_key if own_key is not None else self._escrow_owner_key(vault, identities, escrow)
             enc_key = decode_b64(escrow["enc_public_key"], "escrow.enc_public_key")
-            if not crypto.verify(owner_key, crypto.escrow_message(str(vault["vault_id"]), str(escrow["escrow_id"]), enc_key, str(escrow["label"]), str(escrow["owner_identity_id"])), decode_b64(escrow["signature"], "escrow.signature")):
+            if not signature_valid(str(vault["vault_id"]), escrow, owner_key):
                 raise VaultStateError("escrow signature is invalid")
             checked.append((str(escrow["escrow_id"]), enc_key))
         return checked
@@ -506,12 +507,10 @@ class RotationService:
         return decode_b64(owner["sig_public_key"], "owner.sig_public_key")
 
     def _escrow_grants(self, vault: Mapping[str, Any], version: int, public_key: bytes, vault_key: bytes, identity: Any) -> list[dict[str, Any]]:
-        grants: list[dict[str, Any]] = []
-        for escrow_id, enc_key in self._checked_escrows(vault, identity):
-            sealed = crypto.seal(vault_key, enc_key)
-            message = crypto.grant_message(str(vault["vault_id"]), str(vault["scope"]), version, public_key, 0, escrow_id, crypto.sha256(enc_key), sealed, str(identity.identity_id))
-            grants.append({"escrow_id": escrow_id, "sealed_private_key": base64.b64encode(sealed).decode(), "signature": base64.b64encode(crypto.sign(identity_signing_seed(identity), message)).decode()})
-        return grants
+        return [
+            recovery_key_grant(vault, version, public_key, vault_key, escrow_id, enc_key, identity)
+            for escrow_id, enc_key in self._checked_escrows(vault, identity)
+        ]
 
     def _rewrap_item(self, vault: Mapping[str, Any], item: Mapping[str, Any], old_key: bytes, new_key: bytes, new_public: bytes, identity: Any) -> dict[str, Any]:
         old_record = self._version(vault, int(item["key_version"]))

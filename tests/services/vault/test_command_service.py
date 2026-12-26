@@ -1132,7 +1132,10 @@ async def test_escrow_confirmation_happens_before_any_registration_request() -> 
     class Vaults:
         async def get_vault(self, _vault_id: str) -> dict[str, object]:
             calls.append("get")
-            return {}
+            return {"current_version": 1, "my_grant": {"version": 1}}
+
+        def open_my_grant(self, _vault: object) -> bytes:
+            return b"k" * 32
 
         async def _signed(self, *_args: object) -> dict[str, object]:
             calls.append("post")
