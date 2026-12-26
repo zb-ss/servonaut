@@ -171,7 +171,7 @@ def test_an_exposed_identity_is_never_sent() -> None:
     refuses(lambda: pin_registration(
         as_step0(world.body), device_id=world.body["device_id"], own=OWN, exposed=True), "identity_exposed")
     for marked in ({"exposed": True, "anchors": ANCHORS}, {"exposed": None, "anchors": ANCHORS},
-                   {"exposed": False, "anchors": replace(ANCHORS, exposed=True)}):
+                   {"exposed": False, "anchors": replace(ANCHORS, exposed=OWN.fingerprint.hex())}):
         world = World()
         comparison = world.challenge.compare(world.revealed())
         refuses(lambda: comparison.approve(

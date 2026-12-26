@@ -16,6 +16,7 @@ from typing import Any
 
 from . import crypto
 from .chain import (
+    OfferedIdentity,
     TrustedIdentity,
     VaultRefused,
     VerifiedVersion,
@@ -46,6 +47,16 @@ class Member:
 
 
 @dataclass(frozen=True)
+class Former:
+    """A pinned identity that is nobody's current one, with what is known about it."""
+
+    identity: TrustedIdentity
+    compromised: bool = False
+    retired: bool = False
+    erased: bool = False
+
+
+@dataclass(frozen=True)
 class Signers:
     """Whose signatures can be checked, and how far each identity is trusted.
 
@@ -57,10 +68,23 @@ class Signers:
     """
 
     members: tuple[Member, ...] = ()
-    former: tuple[TrustedIdentity, ...] = ()
-    offered: tuple[TrustedIdentity, ...] = ()
+    former: tuple[Former, ...] = ()
+    offered: tuple[OfferedIdentity, ...] = ()
     awaiting_approval: frozenset[int] = frozenset()
     me: TrustedIdentity | None = None
+
+    def __post_init__(self) -> None:
+        for group, kind in ((self.members, Member), (self.former, Former)):
+            require(
+                all(type(entry) is kind and isinstance(entry.identity, TrustedIdentity) for entry in group),
+                "unverified",
+            )
+        require(all(isinstance(entry, OfferedIdentity) for entry in self.offered), "unverified")
+        require(self.me is None or isinstance(self.me, TrustedIdentity), "unverified")
+        # With two entries for one identity one of them would silently win.
+        known = [entry.identity.identity_id for entry in (*self.members, *self.former)]
+        offered = [identity.identity_id for identity in self.offered]
+        require(len(known) == len(set(known)) and len(offered) == len(set(offered)), "unverified")
 
     def current(self, version: VerifiedVersion) -> dict[str, Member]:
         """The current members by identity id."""
@@ -68,23 +92,29 @@ class Signers:
             require(isinstance(self.me, TrustedIdentity), "unverified")
             require(version.scope == f"user:{self.me.user_id}", "personal_owner")
             return {self.me.identity_id: Member(self.me, "owner")}
-        require(all(isinstance(member, Member) for member in self.members), "unverified")
         return {member.identity.identity_id: member for member in self.members if member.current}
 
     def pinned(self) -> dict[str, TrustedIdentity]:
-        known = [*self.former, *(member.identity for member in self.members)]
+        known = [entry.identity for entry in (*self.former, *self.members)]
         known += [] if self.me is None else [self.me]
-        require(all(isinstance(identity, TrustedIdentity) for identity in known), "unverified")
         return {identity.identity_id: identity for identity in known}
+
+    def compromised(self) -> frozenset[str]:
+        return frozenset(
+            entry.identity.identity_id for entry in (*self.members, *self.former) if entry.compromised
+        )
 
 
 @dataclass(frozen=True)
 class Seen:
-    """What this app accepted of an item under the reading rule."""
+    """What this app accepted of an item under the reading rule.
+
+    The author is ``None`` if no signature of theirs was verified.
+    """
 
     revision: int
     ciphertext_sha256: bytes
-    author_identity_id: str
+    author_identity_id: str | None
 
 
 @dataclass(frozen=True)
@@ -104,6 +134,8 @@ class Question:
     author_fingerprint: bytes
     author_seen_before: bool
     author_compromised: bool
+    #: This person's identity known here is another one: the name is not confirmed.
+    identity_here_differs: bool
 
 
 class Outcome(enum.Enum):
@@ -111,6 +143,8 @@ class Outcome(enum.Enum):
     ASK = "ask"
     ALARM = "alarm"
     REFUSED = "refused"
+    #: The list is older than what was accepted here: read the vault again.
+    RELOAD = "reload"
 
 
 class Rule(enum.Enum):
@@ -128,8 +162,6 @@ class Verdict:
     rule: Rule | None = None
     reason: str | None = None
     question: Question | None = None
-    #: To remember, when the item passed the reading rule.
-    record: Seen | None = None
 
 
 @dataclass(frozen=True)
@@ -186,7 +218,9 @@ def _wrap_verifies(version: VerifiedVersion, item: _Item, signer: TrustedIdentit
     return crypto.verify(signer.sig_public_key, message, item.wrap_signature)
 
 
-def _content_verifies(version: VerifiedVersion, item: _Item, author: TrustedIdentity) -> bool:
+def _content_verifies(
+    version: VerifiedVersion, item: _Item, author: TrustedIdentity | OfferedIdentity
+) -> bool:
     message = content_message(version.vault_id, item)
     return crypto.verify(author.sig_public_key, message, item.content_signature)
 
@@ -203,7 +237,7 @@ def _against_seen(item: _Item, seen: Seen | None) -> str | None:
         return "older_revision"
     if not hmac.compare_digest(seen.ciphertext_sha256, item.ciphertext_sha256):
         return "other_content"
-    return None if seen.author_identity_id == item.author_id else "other_author"
+    return None if seen.author_identity_id in (None, item.author_id) else "other_author"
 
 
 def _judge(
@@ -216,7 +250,8 @@ def _judge(
     record = seen.get(item.item_id)
     contradiction = _against_seen(item, record)
     if contradiction is not None:
-        return _stop(item.item_id, Outcome.ALARM, contradiction)
+        outcome = Outcome.RELOAD if contradiction == "older_revision" else Outcome.ALARM
+        return _stop(item.item_id, outcome, contradiction)
     if item.key_version != version.version:
         return _stop(item.item_id, Outcome.REFUSED, "key_version")
     current, pinned = signers.current(version), signers.pinned()
@@ -228,8 +263,7 @@ def _judge(
         and _wrap_verifies(version, item, wrapper_member.identity)
     )
     if by_author or by_manager:
-        accepted = Seen(item.revision, item.ciphertext_sha256, item.author_id)
-        return Verdict(item.item_id, Outcome.REWRAP, rule=Rule.READING, record=accepted)
+        return Verdict(item.item_id, Outcome.REWRAP, rule=Rule.READING)
     return _judge_departed(item, version, signers, pinned, seen, confirmed)
 
 
@@ -242,7 +276,6 @@ def _judge_departed(
     confirmed: Collection[Question],
 ) -> Verdict:
     """An item of an author who is no current member: seen before, or ask."""
-    require(all(isinstance(identity, TrustedIdentity) for identity in signers.offered), "unverified")
     offered = {identity.identity_id: identity for identity in signers.offered}
     author = pinned.get(item.author_id) or offered.get(item.author_id)
     if author is None:
@@ -255,14 +288,15 @@ def _judge_departed(
         return _stop(item.item_id, Outcome.REFUSED, "unknown_signer")
     if not (_content_verifies(version, item, author) and _wrap_verifies(version, item, wrapper)):
         return _stop(item.item_id, Outcome.REFUSED, "signature")
-    trusted = item.author_id in pinned and item.wrapper_id in pinned
-    if trusted and seen.get(item.item_id) == Seen(item.revision, item.ciphertext_sha256, item.author_id):
+    # Rule 2 needs a pinned wrapper only: the record vouches for the content and its author.
+    if item.wrapper_id in pinned and seen.get(item.item_id) == Seen(item.revision, item.ciphertext_sha256, item.author_id):
         return Verdict(item.item_id, Outcome.REWRAP, rule=Rule.SEEN)
     question = Question(
         version.vault_id, item.item_id, item.item_type, item.revision, item.ciphertext_sha256,
         item.author_id, author.user_id, author.fingerprint,
         item.author_id in pinned or any(entry.author_identity_id == item.author_id for entry in seen.values()),
-        any(member.compromised and member.identity.identity_id == item.author_id for member in signers.members),
+        item.author_id in signers.compromised(),
+        item.author_id not in pinned and any(known.user_id == author.user_id for known in pinned.values()),
     )
     if question in confirmed:
         return Verdict(item.item_id, Outcome.REWRAP, rule=Rule.CONFIRMED)
@@ -287,11 +321,13 @@ def judge_items(
     """
     require(isinstance(version, VerifiedVersion) and isinstance(signers, Signers), "unverified")
     signers.current(version)
-    signers.pinned()
+    require(isinstance(seen, Mapping) and all(map(_is_record, seen.values())), "local_state")
     answers = confirmed if person_present is True else ()
     verdicts: list[Verdict] = []
     listed: set[str] = set()
     for entry in items:
+        if isinstance(entry, Mapping) and entry.get("deleted") is True:
+            continue  # A deleted item has no key to wrap again.
         item_id = entry.get("item_id") if isinstance(entry, Mapping) else None
         item_id = item_id if isinstance(item_id, str) and item_id else None
         try:
@@ -305,6 +341,41 @@ def judge_items(
             # A value of the list that no message can be built from.
             verdicts.append(_stop(item_id, Outcome.REFUSED, "malformed"))
     return verdicts
+
+
+def _is_record(value: Any) -> bool:
+    return (
+        isinstance(value, Seen)
+        and type(value.revision) is int
+        and isinstance(value.ciphertext_sha256, bytes)
+        and (value.author_identity_id is None or isinstance(value.author_identity_id, str))
+    )
+
+
+def seen_record(
+    item: Any, version: VerifiedVersion, signers: Signers, *, passed_reading_rule: bool
+) -> Seen | None:
+    """What to remember of an item, or ``None``.  The only way a record is made.
+
+    *passed_reading_rule* is the outcome of the app's own reading rule, which
+    also accepts an earlier, approved identity of a member.  Nothing is recorded
+    for an author or wrapper marked compromised; records from before stay.  The
+    author is recorded only if their content signature verifies here.
+    """
+    require(isinstance(version, VerifiedVersion) and isinstance(signers, Signers), "unverified")
+    if passed_reading_rule is not True or (isinstance(item, Mapping) and item.get("deleted") is True):
+        return None
+    try:
+        parsed = _parse(item)
+        compromised = signers.compromised()
+        if parsed.author_id in compromised or parsed.wrapper_id in compromised:
+            return None
+        known = {identity.identity_id: identity for identity in signers.offered}
+        author = {**known, **signers.pinned()}.get(parsed.author_id)
+        verified = author is not None and _content_verifies(version, parsed, author)
+    except (VaultRefused, ValueError):
+        return None
+    return Seen(parsed.revision, parsed.ciphertext_sha256, parsed.author_id if verified else None)
 
 
 def may_write_under(

@@ -37,7 +37,8 @@ class LocalAnchors:
     vault_heads: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     vault_heads_v2: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     ca_teams: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
-    exposed: bool = False
+    #: The hex fingerprint of the identity of ours that is marked as exposed.
+    exposed: str | None = None
 
 
 @dataclass(frozen=True)
@@ -174,21 +175,25 @@ def _ca_pin(slug: str, entry: Any) -> crypto_v2.CaPin:
     )
 
 
-def export_pins(anchors: LocalAnchors) -> crypto_v2.Pins:
-    """The stored anchors in the order the writer keeps."""
+def export_pins(anchors: LocalAnchors, *, bundle_fingerprint: bytes | None = None) -> crypto_v2.Pins:
+    """The stored anchors in the order the writer keeps.
+
+    The mark of the pins is about the identity whose bundle they go with.
+    Anything unreadable here is this computer's own state.
+    """
     try:
-        return _export(anchors)
-    except VaultRefused:
-        raise
-    except (crypto.VaultCryptoError, AttributeError, TypeError, ValueError, OverflowError):
-        raise VaultRefused("pins_invalid") from None
+        return _export(anchors, bundle_fingerprint)
+    except (
+        VaultRefused, crypto.VaultCryptoError, AttributeError, TypeError, ValueError, OverflowError
+    ):
+        raise VaultRefused("local_state") from None
 
 
-def _export(anchors: LocalAnchors) -> crypto_v2.Pins:
-    _check(type(anchors.exposed) is bool)
+def _export(anchors: LocalAnchors, bundle_fingerprint: bytes | None) -> crypto_v2.Pins:
+    _check(anchors.exposed is None or isinstance(anchors.exposed, str))
     vault_ids = sorted({*anchors.vault_heads, *anchors.vault_heads_v2}, key=lambda name: _text(name).encode())
     pins = crypto_v2.Pins(
-        anchors.exposed,
+        bundle_fingerprint is not None and anchors.exposed == bundle_fingerprint.hex(),
         tuple(_identity_pins(anchors)),
         tuple(_local_head(anchors, vault_id) for vault_id in vault_ids),
         tuple(
@@ -200,21 +205,24 @@ def _export(anchors: LocalAnchors) -> crypto_v2.Pins:
     return pins
 
 
-def build_pins(anchors: LocalAnchors) -> BuiltPins:
+def build_pins(anchors: LocalAnchors, *, bundle_fingerprint: bytes) -> BuiltPins:
     """The pins plaintext, checked with the reader of the other computer.
 
     Over the size limit, earlier identities are left out first, from the end of
     the list.  If the rest still does not fit, nothing is built.
     """
-    pins = export_pins(anchors)
+    require(isinstance(bundle_fingerprint, bytes), "local_state")
+    pins = export_pins(anchors, bundle_fingerprint=bundle_fingerprint)
     try:
         kept, left_out = _fit(pins)
         plain = crypto_v2.encode_pins(kept)
-    except VaultRefused:
-        raise
+        read_pins(plain)  # A value the other computer would refuse looks like tampering there.
+    except VaultRefused as exc:
+        if exc.code == "pins_too_large":
+            raise
+        raise VaultRefused("local_state") from None
     except (crypto.VaultCryptoError, TypeError, ValueError, OverflowError):
-        raise VaultRefused("pins_invalid") from None
-    read_pins(plain)  # A value the other computer would refuse looks like tampering there.
+        raise VaultRefused("local_state") from None
     return BuiltPins(plain, left_out)
 
 
@@ -273,14 +281,20 @@ def read_pins(plain: bytes) -> crypto_v2.Pins:
 
 
 def merge_pins(
-    anchors: LocalAnchors, pins: crypto_v2.Pins, *, accepted: Collection[Conflict] = ()
+    anchors: LocalAnchors,
+    pins: crypto_v2.Pins,
+    *,
+    bundle_fingerprint: bytes,
+    accepted: Collection[Conflict] = (),
 ) -> Merged:
     """Merge strictly read pins into what this computer already holds.
 
     A conflicting entry is left as it is here.  *accepted* holds the conflicts
     for which a person chose the handed-over value; an answer counts only while
-    both values are still the ones that were shown.
+    both values are still the ones that were shown.  *bundle_fingerprint* is
+    that of the identity which came with the pins; a mark for another one ends.
     """
+    require(isinstance(bundle_fingerprint, bytes), "local_state")
     export_pins(anchors)  # What is stored here must be readable before it is merged.
     conflicts: list[Conflict] = []
 
@@ -300,7 +314,9 @@ def merge_pins(
     teams = {slug: dict(entry) for slug, entry in anchors.ca_teams.items()}
     for ca in pins.ca_pins:
         _merge_ca(teams, ca, refused)
-    merged = LocalAnchors(identities, keys, old, new, teams, anchors.exposed or pins.exposed)
+    mine = bundle_fingerprint.hex()
+    exposed = mine if pins.exposed or anchors.exposed == mine else None
+    merged = LocalAnchors(identities, keys, old, new, teams, exposed)
     return Merged(merged, tuple(conflicts))
 
 
@@ -313,9 +329,12 @@ def _merge_identities(identities: dict, keys: dict, pins: crypto_v2.Pins, refuse
         here = identities.get(name)
         offered = {pin.fingerprint.hex() for pin in entries}
         theirs = next((pin.fingerprint.hex() for pin in entries if pin.current), None)
-        if here is not None and here not in offered:
+        if here is not None and theirs != here and f"{name}:{theirs}" in identities:
+            theirs = None  # The approving computer is behind: the current one stays.
+        # Without a current one handed over, a yes would change nothing.
+        if here is not None and theirs is not None and here not in offered:
             # The approving computer has never seen what is pinned here.
-            if refused(Conflict("identity", name, here, theirs or ", ".join(sorted(offered)))):
+            if refused(Conflict("identity", name, here, theirs)):
                 continue
         clash = _keys_clash(keys, user_id, entries)
         if clash is not None and refused(clash):
@@ -375,7 +394,11 @@ def _shown(head: crypto_v2.VaultHeadPin) -> str:
 
 
 def _merge_ca(teams: dict, ca: crypto_v2.CaPin, refused) -> None:
-    """Continue an SSH CA pin the way a rollover does; never go back."""
+    """Continue an SSH CA pin the way a rollover does; never go back.
+
+    The user CA and the host CA are judged on their own.  The team's entry
+    changes only if neither is refused.
+    """
     here = teams.get(ca.team_slug)
     if here is None:
         teams[ca.team_slug] = _ca_entry({}, ca, list(ca.retired_user_ca_fingerprints))
@@ -384,31 +407,38 @@ def _merge_ca(teams: dict, ca: crypto_v2.CaPin, refused) -> None:
     my_retired = here.get("retired_user_ca_fingerprints", [])
     # Stored ones come last: they are the ones kept when the list is full.
     retired = [key for key in ca.retired_user_ca_fingerprints if key not in my_retired] + list(my_retired)
-    conflict = Conflict("ca", ca.team_slug, mine.user_ca_fingerprint, ca.user_ca_fingerprint)
     ours, theirs = mine.user_ca_generation, ca.user_ca_generation
     known = ours is not None and theirs is not None
+    # A yes to a generation that is not newer could only lower what is stored.
+    askable = not (known and theirs <= ours)
+    same_user = ca.user_ca_fingerprint == mine.user_ca_fingerprint
+    # An approving computer that still has a retired key is behind: ours stays.
+    take_user = not same_user and ca.user_ca_fingerprint not in my_retired
+    kept = True
+    user = Conflict("ca", ca.team_slug, mine.user_ca_fingerprint, ca.user_ca_fingerprint, askable)
+    if same_user and known and ours != theirs:
+        kept = not refused(replace(user, askable=False))
+    elif take_user and not (mine.user_ca_fingerprint in ca.retired_user_ca_fingerprints and askable):
+        kept = not refused(user)
     if ca.host_ca_fingerprint != mine.host_ca_fingerprint:
-        hosts = replace(conflict, here=mine.host_ca_fingerprint, handed_over=ca.host_ca_fingerprint)
-        if refused(hosts):
-            return
-    elif ca.user_ca_fingerprint == mine.user_ca_fingerprint:
-        if known and ours != theirs:
-            refused(replace(conflict, askable=False))
-            return
-        ca = replace(
-            ca,
-            user_ca_generation=theirs if ours is None else ours,
-            next_user_ca_fingerprint=mine.next_user_ca_fingerprint or ca.next_user_ca_fingerprint,
+        host = Conflict(
+            "ca_host", ca.team_slug, mine.host_ca_fingerprint, ca.host_ca_fingerprint, askable
         )
-    elif ca.user_ca_fingerprint in my_retired:
-        # The approving computer is behind: what is here stays.
-        ca = mine
-    elif mine.user_ca_fingerprint not in ca.retired_user_ca_fingerprints or (known and theirs <= ours):
-        if refused(conflict):
-            return
-    if ca.user_ca_fingerprint != mine.user_ca_fingerprint:
+        kept = not refused(host) and kept
+    if not kept:
+        return
+    if take_user:
+        merged = replace(ca, user_ca_generation=ours if theirs is None else theirs)
         retired.append(mine.user_ca_fingerprint)
-    teams[ca.team_slug] = _ca_entry(here, ca, retired)
+    else:
+        merged = replace(mine, host_ca_fingerprint=ca.host_ca_fingerprint)
+        if same_user:
+            merged = replace(
+                merged,
+                user_ca_generation=theirs if ours is None else ours,
+                next_user_ca_fingerprint=mine.next_user_ca_fingerprint or ca.next_user_ca_fingerprint,
+            )
+    teams[ca.team_slug] = _ca_entry(here, merged, retired)
 
 
 def _ca_entry(here: Mapping[str, Any], ca: crypto_v2.CaPin, retired: list[str]) -> dict[str, Any]:

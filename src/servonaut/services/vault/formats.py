@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import hmac
 import secrets
+import unicodedata
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
@@ -31,12 +32,16 @@ from .chain import (
     VaultRefused,
     VerifiedRecoveryKey,
     VerifiedVersion,
+    checked,
     require,
+    require_scope,
     wire_bytes,
     wire_int,
 )
 
-_MAX_LABEL = 200
+MAX_LABEL = 100
+# What a record of the first format may hold from before the limit was lowered.
+_MAX_OLD_LABEL = 200
 
 
 @dataclass(frozen=True)
@@ -70,11 +75,12 @@ def _wire_uuid(value: Any) -> str:
     return value
 
 
-def _wire_label(value: Any) -> str:
-    require(isinstance(value, str) and 1 <= len(value) <= _MAX_LABEL, "malformed")
-    # A lone surrogate is valid JSON and cannot be signed.
-    require(not any("\ud800" <= character <= "\udfff" for character in value), "malformed")
-    return value
+def is_label(value: Any) -> bool:
+    """A label a recovery key may be given."""
+    return (
+        isinstance(value, str) and 1 <= len(value) <= MAX_LABEL and value == value.strip()
+        and not any(unicodedata.category(character) in ("Cc", "Cs") for character in value)
+    )
 
 
 class VaultFormat(ABC):
@@ -153,6 +159,11 @@ class VaultFormat(ABC):
     ) -> NewVersion:
         """A fresh vault key and its signed record: version 1, or the successor of *previous*."""
         creator = self._own(creator)
+        _wire_uuid(vault_id)
+        require_scope(scope)
+        require(
+            not scope.startswith("user:") or scope == f"user:{creator.user_id}", "personal_owner"
+        )
         if previous is None:
             require(previous_key is None, "unverified")
             number, prev_hash = 1, crypto.ZERO_HASH
@@ -169,8 +180,8 @@ class VaultFormat(ABC):
         message = self._version_message(vault_id, scope, number, key_field, prev_hash, creator.identity_id)
         signature = crypto.sign(creator.signing_seed, message)
         record = self._version_record(number, key_field, prev_hash, _b64(signature))
-        facts = VerifiedVersion(
-            vault_id, scope, number, self.number,
+        facts = checked(
+            VerifiedVersion, vault_id, scope, number, self.number,
             key_field if self.number == FORMAT_ONE else None,
             key_field if self.number == FORMAT_TWO else None,
             prev_hash, crypto.record_hash(message, signature), creator.identity_id,
@@ -226,7 +237,7 @@ class VaultFormat(ABC):
         version, granter, me = self._version(version), self._trusted(granter), self._own(me)
         require(isinstance(grant, Mapping), "malformed")
         require(wire_int(grant.get("version")) == version.version, "numbering")
-        require(grant.get("granter_identity_id") == granter.identity_id, "creator_not_pinned")
+        require(grant.get("granter_identity_id") == granter.identity_id, "other_identity")
         self._refuse_foreign_keys(version, me, granter)
         sealed = wire_bytes(grant.get("sealed_private_key"))
         message = self.grant_message(version, self._recipient(me), sealed, granter.identity_id)
@@ -244,10 +255,15 @@ class VaultFormat(ABC):
         return {"identity_id": recipient.identity_id, "fingerprint": recipient.fingerprint.hex()}
 
     def approve(self, vault_id: str, recipient: TrustedIdentity, approver: OwnIdentity) -> dict[str, str]:
-        """The request body that approves a recipient the person has compared."""
+        """The request body that approves a recipient the person has compared.
+
+        Its form goes by the recipient: one with a keys record is approved with
+        both fingerprints, in a vault of either format.
+        """
         recipient, approver = self._trusted(recipient), self._own(approver)
-        message = self.approval_message(vault_id, recipient, approver.identity_id)
-        return {**self._approval_fields(recipient), "approval_signature": approver.sign(message)}
+        maker = TWO if recipient.has_keys else self
+        message = maker.approval_message(vault_id, recipient, approver.identity_id)
+        return {**maker._approval_fields(recipient), "approval_signature": approver.sign(message)}
 
     # --- items -------------------------------------------------------------
 
@@ -274,6 +290,13 @@ class VaultFormat(ABC):
         wrapper_identity_id: str,
     ) -> bytes:
         """What the wrapper signs.  A hash taken from a list is recomputed by whoever reads the item."""
+
+    def refuse_reused_key(self, previous_key: bytes, version: VerifiedVersion) -> None:
+        """For a key held from before: refuse a later version that committed to it again.
+
+        A version of the first format has nothing to check here.
+        """
+        self._version(version)
 
     # --- vault recovery keys -----------------------------------------------
 
@@ -302,11 +325,11 @@ class VaultFormat(ABC):
     def new_recovery_key(self, *, vault_id: str, label: str, owner: OwnIdentity) -> NewRecoveryKey:
         """A fresh recovery key.  Nothing is registered until the caller sends the body."""
         owner = self._own(owner)
-        label = _wire_label(label)
+        require(is_label(label), "malformed")
         secret = secrets.token_bytes(crypto.KEY_BYTES)
         escrow_id = str(uuid.uuid4())
-        facts = VerifiedRecoveryKey(
-            vault_id, escrow_id, self.number, label,
+        facts = checked(
+            VerifiedRecoveryKey, vault_id, escrow_id, self.number, label,
             self.recovery_public_key(secret, escrow_id), self._proof_public_key(secret, escrow_id),
             owner.identity_id,
         )
@@ -321,15 +344,45 @@ class VaultFormat(ABC):
         """A registered recovery key, checked against its pinned owner."""
         owner = self._trusted(owner)
         require(isinstance(record, Mapping), "malformed")
-        require(record.get("owner_identity_id") == owner.identity_id, "creator_not_pinned")
+        require(record.get("owner_identity_id") == owner.identity_id, "other_identity")
         public_key, proof_public_key = self._registered_keys(record)
-        facts = VerifiedRecoveryKey(
-            vault_id, _wire_uuid(record.get("escrow_id")), self.number, _wire_label(record.get("label")),
-            public_key, proof_public_key, owner.identity_id,
+        facts = checked(
+            VerifiedRecoveryKey, vault_id, _wire_uuid(record.get("escrow_id")), self.number,
+            self._record_label(record.get("label")), public_key, proof_public_key, owner.identity_id,
         )
         signature = wire_bytes(record.get("signature"), crypto.SIGNATURE_BYTES)
         require(crypto.verify(owner.sig_public_key, self._registration_message(facts), signature), "signature")
         return facts
+
+    def _record_label(self, value: Any) -> str:
+        require(is_label(value), "malformed")
+        return value
+
+    def proved_recovery_key(
+        self, record: Mapping[str, Any], *, vault_id: str, secret: bytes, owner: TrustedIdentity | None
+    ) -> VerifiedRecoveryKey:
+        """A registered key that the typed key *secret* proves, for a recovery only.
+
+        Every public key of the record must be the one the secret makes.  With a
+        pinned *owner* the registration signature must verify as well; without
+        one it is not needed, and the label is then nobody's word.
+        """
+        require(isinstance(record, Mapping), "malformed")
+        escrow_id = _wire_uuid(record.get("escrow_id"))
+        public_key, proof_public_key = self._registered_keys(record)
+        require(
+            self.recovery_public_key(secret, escrow_id) == public_key
+            and self._proof_public_key(secret, escrow_id) == proof_public_key,
+            "key_mismatch",
+        )
+        if owner is not None:
+            return self.verify_recovery_key(record, vault_id=vault_id, owner=owner)
+        claimed = record.get("owner_identity_id")
+        label = record.get("label")
+        return checked(
+            VerifiedRecoveryKey, vault_id, escrow_id, self.number, label if is_label(label) else "",
+            public_key, proof_public_key, claimed if isinstance(claimed, str) else "", False,
+        )
 
     @abstractmethod
     def recovery_grant_message(
@@ -370,7 +423,7 @@ class VaultFormat(ABC):
         version, granter = self._version(version), self._trusted(granter)
         recovery = self._recovery(recovery, version.vault_id)
         require(isinstance(grant, Mapping), "malformed")
-        require(grant.get("granter_identity_id") == granter.identity_id, "creator_not_pinned")
+        require(grant.get("granter_identity_id") == granter.identity_id, "other_identity")
         require(self.recovery_public_key(secret, recovery.escrow_id) == recovery.public_key, "key_mismatch")
         sealed = wire_bytes(grant.get("sealed_private_key"))
         message = self.recovery_grant_message(version, recovery, sealed, granter.identity_id)
@@ -396,6 +449,12 @@ class FormatOne(VaultFormat):
 
     number = FORMAT_ONE
     recovery_prefix = "SVTR1"
+
+    def _record_label(self, value: Any) -> str:
+        # A lone surrogate is valid JSON and cannot be signed.
+        require(isinstance(value, str) and 1 <= len(value) <= _MAX_OLD_LABEL, "malformed")
+        require(not any(unicodedata.category(character) == "Cs" for character in value), "malformed")
+        return value
 
     def check_key(self, vault_key: bytes, version: VerifiedVersion) -> None:
         version = self._version(version)
@@ -542,7 +601,6 @@ class FormatTwo(VaultFormat):
         require(not crypto_v2.reuses_key(previous_key, vault_id, scope, number, key_field), "key_reused")
 
     def refuse_reused_key(self, previous_key: bytes, version: VerifiedVersion) -> None:
-        """For a key held from before: refuse a later version that committed to it again."""
         version = self._version(version)
         self._refuse_reused_key(
             previous_key, version.vault_id, version.scope, version.version, version.key_commitment

@@ -18,11 +18,11 @@ import hmac
 import os
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import InitVar, dataclass, field, replace
 from typing import Any
 
 from . import crypto, crypto_v2, hybrid_kem, pins_blob
-from .chain import OwnIdentity, VaultRefused, wire_bytes, wire_text
+from .chain import Checked, OwnIdentity, VaultRefused, wire_bytes, wire_text
 from .identity_keys import learned_exposed
 
 FORMAT = 2
@@ -62,6 +62,11 @@ _TEXTS = {
 
 class DeviceRefused(VaultRefused):
     """A step of adding a computer that must not happen."""
+
+    contradictions = frozenset({
+        "format1_approval", "registration_invalid", "registration_changed", "identity_invalid",
+        "code_mismatch", "approval_invalid", "approval_changed",
+    })
 
     def __init__(self, code: str, action: Action = Action.NONE) -> None:
         self.code = code
@@ -130,7 +135,7 @@ def _shown_identity(wire: Any, user_id: int) -> _ShownIdentity:
             wire_bytes(wire.get("enc_public_key"), crypto.KEY_BYTES),
             bytes.fromhex(wire_text(wire.get("fingerprint"))),
             wire_bytes(wire.get("self_signature"), crypto.SIGNATURE_BYTES),
-            learned_exposed(False, wire),
+            learned_exposed(None, bytes.fromhex(wire_text(wire.get("fingerprint"))), wire) is not None,
         )
         _require(type(wire.get("user_id")) is int and wire.get("user_id") == user_id, "identity_invalid")
         verified = crypto.verify_identity(
@@ -244,7 +249,7 @@ class NewKeys:
 
 
 @dataclass(frozen=True)
-class Received:
+class Received(Checked):
     """Everything to store, all of it checked.  Merge the pins before storing."""
 
     identity: OwnIdentity
@@ -253,10 +258,10 @@ class Received:
     pins: crypto_v2.Pins
     #: Set if either computer knows the identity as exposed.
     exposed: bool
-    token: object = field(repr=False, compare=False, default=None)
+    token: InitVar[object] = None
 
-    def __post_init__(self) -> None:
-        _made_here(self.token)
+    def __post_init__(self, token: object) -> None:
+        _made_here(token)
 
 
 class Joining:
@@ -366,7 +371,7 @@ class Joining:
             return self._open(*parts)
         except DeviceRefused as exc:
             raise self._end(exc.code, exc.action) from None
-        except (crypto.IntegrityError, crypto.VaultCryptoError, TypeError, ValueError):
+        except (VaultRefused, crypto.VaultCryptoError, TypeError, ValueError):
             raise self._end("approval_invalid", Action.REVOKE_RETIRED) from None
 
     def _parts(self, approval: Mapping[str, Any]) -> tuple[bytes, tuple[bytes, bytes, bytes, str]]:
@@ -467,16 +472,16 @@ def _registration(wire: Any, user_id: int) -> _Registration:
 
 
 @dataclass(frozen=True)
-class PinnedRegistration:
+class PinnedRegistration(Checked):
     """A request whose keys and commitment are fixed before its one challenge."""
 
     registration: _Registration
     own: OwnIdentity
-    token: object = field(repr=False, compare=False, default=None)
+    token: InitVar[object] = None
     _spent: list = field(repr=False, compare=False, default_factory=list)
 
-    def __post_init__(self) -> None:
-        _made_here(self.token)
+    def __post_init__(self, token: object) -> None:
+        _made_here(token)
 
     @property
     def device_id(self) -> str:
@@ -508,14 +513,14 @@ def pin_registration(
 
 
 @dataclass(frozen=True)
-class Challenge:
+class Challenge(Checked):
     pinned: PinnedRegistration
     approver_nonce: bytes
-    token: object = field(repr=False, compare=False, default=None)
+    token: InitVar[object] = None
     _spent: list = field(repr=False, compare=False, default_factory=list)
 
-    def __post_init__(self) -> None:
-        _made_here(self.token)
+    def __post_init__(self, token: object) -> None:
+        _made_here(token)
 
     @property
     def body(self) -> dict[str, str]:
@@ -558,7 +563,7 @@ class Approval:
     left_out: int
 
 
-class Comparison:
+class Comparison(Checked):
     """One code to compare, once."""
 
     def __init__(self, challenge: Challenge, code: str, token: object = None) -> None:
@@ -585,9 +590,9 @@ class Comparison:
             isinstance(confirmed_code, str) and confirmed_code == self.code,
             "code_mismatch", Action.REJECT_MISMATCH,
         )
-        _require(exposed is False and anchors.exposed is False, "identity_exposed")
         own, pinned = self._challenge.pinned.own, self._challenge.pinned.registration
-        built = pins_blob.build_pins(anchors)
+        _require(exposed is False and anchors.exposed != own.fingerprint.hex(), "identity_exposed")
+        built = pins_blob.build_pins(anchors, bundle_fingerprint=own.fingerprint)
         keys = pinned.keys
         try:
             sealed = crypto_v2.seal_bundle(

@@ -5,17 +5,19 @@ from __future__ import annotations
 import base64
 import dataclasses
 import json
+import pickle
 from typing import Any
 
 import pytest
 
 from servonaut.services.vault import crypto, crypto_v2, hybrid_kem
 from servonaut.services.vault import recovery_key_v2 as rk
+from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.identity_keys import OwnRecord
-from servonaut.services.vault.rewrap_rule import Member, Signers
+from servonaut.services.vault.rewrap_rule import Former, Member, Signers
 
 from test_formats import (
-    ALICE, BOB, ONE, SCOPE, TWO, V2, VAULT_ID, b64, chain_of, raw, random_identity, upgraded_chain,
+    ALICE, BOB, ONE, SCOPE, TWO, V2, VAULT_ID, b64, chain_of, raw, forge, random_identity, upgraded_chain,
 )
 
 CHAIN = upgraded_chain()
@@ -144,8 +146,8 @@ def test_the_longest_label_is_taken() -> None:
 def test_no_key_for_another_vault_key_or_under_a_creator_who_left() -> None:
     with pytest.raises(crypto.IntegrityError):
         make(vault_key=b"x" * 32)
-    with pytest.raises(crypto.IntegrityError) as error:
-        make(signers=Signers(members=(Member(ALICE.with_keys, "admin"),), former=(BOB.with_keys,)))
+    with pytest.raises(VaultRefused) as error:
+        make(signers=Signers(members=(Member(ALICE.with_keys, "admin"),), former=(Former(BOB.with_keys),)))
     assert error.value.code == "creator_left"
 
 
@@ -176,7 +178,7 @@ def test_wrong_key_removed_key_and_unlisted_key_differ() -> None:
     refused("recovery_key_removed", find, made.printed, [], remembered=[made.facts])
     refused("recovery_key_removed", find, made.printed, [listed(made, revoked_at="2027-01-01T00:00:00Z")])
     refused("recovery_key_wrong", find, made.printed, [],
-            remembered=[dataclasses.replace(made.facts, vault_id="another")])
+            remembered=[forge(made.facts, vault_id="another")])
     refused("recovery_not_current", find, made.printed, [listed(made)], usable_ids=[])
     assert find(made.printed, [listed(made)], usable_ids=[made.facts.escrow_id])
 
@@ -190,18 +192,40 @@ def test_the_right_record_is_picked_among_several_and_broken_ones() -> None:
 
 @pytest.mark.parametrize("changes", [
     {"label": "other"}, {"signature": b64(b"s" * 64)}, {"proof_public_key": b64(b"p" * 32)},
-    {"owner_identity_id": MALLORY.identity_id}, {"owner_identity_id": ALICE.identity_id},
 ])
 def test_a_record_that_does_not_verify_is_not_used(changes: dict) -> None:
     made = make()
     refused("recovery_record_invalid", find, made.printed, [listed(made, **changes)])
 
 
-def test_a_recovery_key_the_service_added_itself_is_not_used() -> None:
-    """Signed by somebody this computer does not know as the owner."""
-    forged = TWO.new_recovery_key(vault_id=VAULT_ID, label="safe", owner=MALLORY)
-    record = {**forged.body, "owner_identity_id": MALLORY.identity_id}
-    refused("recovery_record_invalid", find, forged.display, [record])
+@pytest.mark.parametrize("owners", [[], [ALICE.with_keys]])
+def test_the_typed_key_is_enough_without_the_owner(owners: list) -> None:
+    """A computer added after the owner's reset has no pin of the earlier identity."""
+    made = make()
+    found = find(made.printed, [listed(made, signature=b64(b"s" * 64))], owners=owners)
+    assert not found.recovery.label_verified
+    assert rk.answer_challenge(found, challenge_answer(made), pinned=PINNED).vault_key == KEY
+    assert find(made.printed, [listed(made)]).recovery.label_verified
+
+
+def test_a_record_with_another_proof_key_is_refused_without_the_owner_too() -> None:
+    made = make()
+    refused("recovery_record_invalid", find, made.printed,
+            [listed(made, proof_public_key=b64(b"p" * 32))], owners=[])
+
+
+def test_only_the_reduced_older_part_takes_no_recovery_key() -> None:
+    refused("update_needed", make, forge(CHAIN, update_needed=True))
+
+
+def test_no_shortcut_to_a_found_key_or_a_recovery() -> None:
+    made = make()
+    found = find(made.printed, [listed(made)])
+    done = rk.answer_challenge(found, challenge_answer(made), pinned=PINNED)
+    for value in (found, done):
+        refused("not_checked", dataclasses.replace, value)
+        with pytest.raises(TypeError):
+            pickle.dumps(value)
 
 
 @pytest.mark.parametrize(("changes", "code"), [
@@ -261,7 +285,7 @@ def test_nothing_else_is_written_before_the_rotation() -> None:
     made = make()
     done = rk.answer_challenge(find(made.printed, [listed(made)]), challenge_answer(made), pinned=PINNED)
     refused("rotate_first", rk.require_rotated_since, done, CHAIN)
-    newer = dataclasses.replace(CHAIN, versions=(*CHAIN.versions, dataclasses.replace(CHAIN.head, version=4)))
+    newer = forge(CHAIN, versions=(*CHAIN.versions, forge(CHAIN.head, version=4)))
     rk.require_rotated_since(done, newer)
 
 
@@ -270,6 +294,11 @@ def test_only_checked_values_are_used() -> None:
     refused("not_checked", rk.answer_challenge, {}, challenge_answer(made), pinned=PINNED)
     refused("not_checked", rk.FoundRecoveryKey, made.facts, CHAIN, BOB, b"s")
     refused("not_checked", make, {})
+
+
+def test_only_what_contradicts_is_an_integrity_error() -> None:
+    assert isinstance(rk.RecoveryRefused("recovery_grant_invalid"), crypto.IntegrityError)
+    assert not isinstance(rk.RecoveryRefused("owner_only"), crypto.IntegrityError)
 
 
 def test_every_code_has_a_sentence() -> None:

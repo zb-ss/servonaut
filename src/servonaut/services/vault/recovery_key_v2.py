@@ -8,14 +8,14 @@ Nothing is sent or stored.
 
 from __future__ import annotations
 
-import unicodedata
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from typing import Any
 
 from . import crypto, crypto_v2, hybrid_kem
 from .chain import (
     FORMAT_TWO,
+    Checked,
     OwnIdentity,
     TrustedIdentity,
     VaultRefused,
@@ -24,16 +24,18 @@ from .chain import (
     wire_bytes,
 )
 from .format_upgrade import StepRefused
-from .formats import TWO
+from .formats import TWO, is_label
 from .identity_keys import OwnRecord
 from .rewrap_rule import Signers, require_current_creator
 
 _IDENTITY_PREFIX = "SVRK1"
 _PREFIXES = {1: "SVTR1", 2: crypto_v2.RECOVERY_KEY_PREFIX}
-_LABEL_CHARACTERS = 100
 
 
 class RecoveryRefused(StepRefused):
+    contradictions = frozenset({
+        "recovery_record_invalid", "recovery_grant_invalid", "recovery_challenge_invalid",
+    })
     texts = {
         **StepRefused.texts,
         "owner_only": "only the owner of the vault can do this",
@@ -71,6 +73,7 @@ def _require_able(
 ) -> None:
     """Everything known before a key is made or used."""
     _require(isinstance(chain, VerifiedChain) and isinstance(me, OwnIdentity), "not_checked")
+    _require(not chain.update_needed, "update_needed")
     _require(chain.format == FORMAT_TWO, "older_format")
     _require(is_owner is True, "owner_only")
     if chain.head.personal:
@@ -107,11 +110,7 @@ def make_recovery_key(
 ) -> MadeRecoveryKey:
     """A new recovery key with its registration and its grant of the current version."""
     _require_able(chain, me, is_owner, own_record, exposed)
-    _require(
-        isinstance(label, str) and 0 < len(label) <= _LABEL_CHARACTERS and label == label.strip()
-        and not any(unicodedata.category(character) == "Cc" for character in label),
-        "label_invalid",
-    )
+    _require(is_label(label), "label_invalid")
     require_current_creator(chain.head, signers)
     made = TWO.new_recovery_key(vault_id=chain.vault_id, label=label, owner=me)
     grant = TWO.seal_recovery_grant(vault_key, chain.head, made.facts, me)
@@ -136,17 +135,17 @@ def typed_key(text: str, *, vault_format: int) -> bytes:
 
 
 @dataclass(frozen=True)
-class FoundRecoveryKey:
+class FoundRecoveryKey(Checked):
     """The registered key a typed key belongs to: only now is a challenge asked for."""
 
     recovery: VerifiedRecoveryKey
     chain: VerifiedChain
     me: OwnIdentity
     secret: bytes = field(repr=False)
-    token: object = field(repr=False, compare=False, default=None)
+    token: InitVar[object] = None
 
-    def __post_init__(self) -> None:
-        _require(self.token is _CHECKED, "not_checked")
+    def __post_init__(self, token: object) -> None:
+        _require(token is _CHECKED, "not_checked")
 
     @property
     def escrow_id(self) -> str:
@@ -167,18 +166,20 @@ def find_recovery_key(
     *,
     chain: VerifiedChain,
     records: Iterable[Any],
-    owners: Iterable[TrustedIdentity],
     me: OwnIdentity,
     is_owner: bool,
     own_record: OwnRecord,
     exposed: bool,
+    owners: Iterable[TrustedIdentity] = (),
     remembered: Iterable[VerifiedRecoveryKey] = (),
     usable_ids: Collection[str] | None = None,
 ) -> FoundRecoveryKey:
     """Find which of the vault's recovery keys was typed.
 
-    *records* is the vault object's list, *owners* the pinned identities of the
-    owner, earlier ones included, *remembered* the recovery keys this computer
+    *records* is the vault object's list.  The typed key itself proves the
+    registered one, so *owners*, the pinned identities of the owner, earlier ones
+    included, only add a check; without the right one the label of the result is
+    not verified.  *remembered* the recovery keys this computer
     verified before and *usable_ids* those the service says open the current
     version, if it says.
     """
@@ -195,9 +196,8 @@ def find_recovery_key(
     record = matching[0]
     _require(record.get("revoked_at") is None, "recovery_key_removed")
     owner = pinned.get(str(record.get("owner_identity_id")))
-    _require(owner is not None, "recovery_record_invalid")
     try:
-        recovery = TWO.verify_recovery_key(record, vault_id=chain.vault_id, owner=owner)
+        recovery = TWO.proved_recovery_key(record, vault_id=chain.vault_id, secret=secret, owner=owner)
     except (VaultRefused, crypto.VaultCryptoError):
         raise RecoveryRefused("recovery_record_invalid") from None
     _require(usable_ids is None or recovery.escrow_id in usable_ids, "recovery_not_current")
@@ -205,12 +205,16 @@ def find_recovery_key(
 
 
 @dataclass(frozen=True)
-class Recovery:
+class Recovery(Checked):
     """The body of the recover request.  A rotation follows before anything else is written."""
 
     body: dict[str, Any]
     version: int
     vault_key: bytes = field(repr=False)
+    token: InitVar[object] = None
+
+    def __post_init__(self, token: object) -> None:
+        _require(token is _CHECKED, "not_checked")
 
 
 def answer_challenge(
@@ -245,7 +249,7 @@ def answer_challenge(
         TWO.recovery_proof(challenge, head, found.recovery, found.secret, found.me)
     )
     body["grant"] = TWO.seal_grant(vault_key, head, found.me.with_keys, found.me)
-    return Recovery(body, head.version, vault_key)
+    return Recovery(body, head.version, vault_key, _CHECKED)
 
 
 def require_rotated_since(recovery: Recovery, chain: VerifiedChain) -> None:

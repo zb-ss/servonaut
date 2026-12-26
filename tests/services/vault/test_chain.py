@@ -64,6 +64,8 @@ def vault(layouts: tuple[int, ...] = (1, 2), *, scope: str = TEAM, creator: OwnI
 def check(value: Any, **kwargs: Any) -> chain.VerifiedChain:
     kwargs.setdefault("creator_keys", KEYS)
     kwargs.setdefault("vault_id", VAULT_ID)
+    kwargs.setdefault("known", chain.FIRST_SIGHT)
+    kwargs.setdefault("sent_header", True)
     return verify_chain(value, **kwargs)
 
 
@@ -185,7 +187,8 @@ def test_the_known_head_cannot_be_taken_back() -> None:
     refused("rolled_back", fork, known=head)
     refused("rolled_back", value, known=KnownHead(3, head.record_hash, 1))
     refused("rolled_back", value, known=KnownHead(2, head.record_hash, 1))
-    refused("malformed", value, known=KnownHead(0, head.record_hash, 2))
+    with pytest.raises(VaultRefused, match="stored"):
+        KnownHead(0, head.record_hash, 2)
     refused("unverified", value, known=(3, head.record_hash, 2))
 
 
@@ -381,7 +384,7 @@ def test_first_format_chains_get_the_same_answer_as_before() -> None:
         except Exception:  # noqa: BLE001 - any failure of the old path is a refusal
             before = None
         try:
-            result = check(value, known=known)
+            result = check(value, known=chain.FIRST_SIGHT if known is None else known)
             after: Any = (result.head.version, result.head.record_hash)
         except VaultRefused:
             after = None
@@ -389,3 +392,103 @@ def test_first_format_chains_get_the_same_answer_as_before() -> None:
         accepted += after is not None
         refused_count += after is None
     assert accepted > 500 and refused_count > 2000
+
+
+def reduced(**changes: Any) -> dict[str, Any]:
+    """What an app without the header is shown of an upgraded vault."""
+    value = vault((1, 1))
+    value.update(format=2, my_grant={"version": 2, "update_required": True})
+    value.update(changes)
+    return value
+
+
+@pytest.mark.parametrize("changes", [{}, {"my_grant": None}, {"format": 1}, {"format": 3}])
+def test_an_app_without_the_header_takes_the_older_part(changes: dict[str, Any]) -> None:
+    result = check(reduced(**changes), sent_header=False)
+    assert result.format == 1 and result.update_needed
+    assert not check(vault((1,)), sent_header=False).update_needed
+
+
+@pytest.mark.parametrize("changes, code", [
+    ({"format": 0}, "format_label"), ({"format": "2"}, "format_label"), ({"format": True}, "format_label"),
+    ({"my_grant": {"update_required": 1}}, "server_fault"),
+    ({"my_grant": {"update_required": "yes"}}, "server_fault"),
+])
+def test_only_the_reduced_object_is_let_through(changes: dict[str, Any], code: str) -> None:
+    refused(code, reduced(**changes), sent_header=False)
+
+
+@pytest.mark.parametrize("flag", [True, 1, "yes", 0])
+def test_an_app_that_sent_the_header_needs_no_update(flag: Any) -> None:
+    value = vault((1,))
+    value["my_grant"] = {"update_required": flag}
+    refused("server_fault", value)
+
+
+@pytest.mark.parametrize("sent", [None, 1, "no"])
+def test_whether_the_header_was_sent_is_said_plainly(sent: Any) -> None:
+    refused("unverified", vault((1,)), sent_header=sent)
+
+
+def test_a_head_of_a_newer_app_says_update() -> None:
+    value = vault((2,))
+    head = check(value).head
+    refused("update_app", value, known=KnownHead(1, head.record_hash, 3))
+
+
+@pytest.mark.parametrize("args", [(1, b"h" * 31, 1), (True, b"h" * 32, 1), (1, "h" * 32, 1), (1, b"h" * 32, 0)])
+def test_a_damaged_stored_head_blames_this_computer(args: tuple) -> None:
+    with pytest.raises(VaultRefused) as caught:
+        KnownHead(*args)
+    assert caught.value.code == "local_state"
+
+
+def test_no_stored_head_has_to_be_said() -> None:
+    with pytest.raises(TypeError):
+        verify_chain(vault((1,)), vault_id=VAULT_ID, creator_keys=KEYS, sent_header=True)
+    refused("unverified", vault((1,)), known=None)
+
+
+@pytest.mark.parametrize("scope", ["garbage", "USER:42", "team:", "team:0", "user:x"])
+def test_a_scope_of_no_known_shape_is_refused(scope: str) -> None:
+    refused("malformed", vault((1,), scope=scope), me=ME)
+
+
+def test_a_personal_scope_must_be_exactly_mine() -> None:
+    refused("personal_owner", vault((1,), scope="user:420", creator=ME), me=ME)
+
+
+def test_every_creator_that_is_not_pinned_is_named() -> None:
+    value = vault((1, 1, 1), creators=[STRANGER, ME, OTHER])
+    error = refused("creator_not_pinned", value, creator_keys={ME.identity_id: ME.sig_public_key})
+    assert error.identity_id == STRANGER.identity_id
+    assert error.identity_ids == (STRANGER.identity_id, OTHER.identity_id)
+
+
+def test_a_chain_with_keys_yet_to_approve_is_of_another_kind() -> None:
+    value = vault((1, 2))
+    seen = chain.check_unpinned_chain(
+        value, vault_id=VAULT_ID, candidate_keys=KEYS, known=chain.FIRST_SIGHT, sent_header=True)
+    assert not isinstance(seen, chain.VerifiedChain) and not hasattr(seen, "versions")
+    assert (seen.version, seen.format, seen.creator_identity_ids) == (2, 2, (OTHER.identity_id,))
+
+
+@pytest.mark.parametrize("value", ["AAAA AAAA", "AAAAAAA", "AA=="])
+def test_only_strict_base64_of_the_right_length_is_read(value: str) -> None:
+    with pytest.raises(VaultRefused):
+        chain.wire_bytes(value, 6)
+
+
+def test_stray_characters_in_base64_are_not_skipped() -> None:
+    with pytest.raises(VaultRefused):
+        chain.wire_bytes("AAAA\nAAAA", 6)
+
+
+def test_only_a_contradiction_is_an_integrity_error() -> None:
+    for code in ("signature", "rolled_back", "keys_changed", "malformed", "pins_invalid"):
+        assert isinstance(VaultRefused(code), crypto.IntegrityError)
+    for code in ("creator_not_pinned", "identity_exposed", "no_keys", "keys_unknown_suite", "creator_left",
+                 "not_sole_owner", "pins_too_large", "local_state", "update_app", "not_this_identity"):
+        error = VaultRefused(code)
+        assert isinstance(error, VaultRefused) and not isinstance(error, (crypto.IntegrityError, ValueError))
+        assert error.code == code and str(error)

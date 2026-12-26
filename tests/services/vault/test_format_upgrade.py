@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import dataclasses
+import pickle
 from typing import Any
 
 import pytest
 
 from servonaut.services.vault import format_upgrade as upgrade
 from servonaut.services.vault import hybrid_kem
-from servonaut.services.vault.chain import VerifiedRecoveryKey
+from servonaut.services.vault.chain import VerifiedRecoveryKey, checked
 from servonaut.services.vault.identity_keys import OwnRecord, PeerKeys, PeerState
 
-from test_formats import ALICE, BOB, ONE, SCOPE, TWO, VAULT_ID, chain_of, random_identity, upgraded_chain
+from test_formats import ALICE, BOB, ONE, SCOPE, TWO, VAULT_ID, chain_of, forge, random_identity, upgraded_chain
 
 CAROL, DAVE = random_identity(31), random_identity(32)
 
@@ -50,7 +51,7 @@ def refused(code: str, call, *args: Any, **kwargs: Any) -> None:
 
 
 def key_of(escrow_id: str, layout: int = 1, owner=BOB, vault_id: str = VAULT_ID) -> VerifiedRecoveryKey:
-    return VerifiedRecoveryKey(vault_id, escrow_id, layout, "safe", b"k", None, owner.identity_id)
+    return checked(VerifiedRecoveryKey, vault_id, escrow_id, layout, "safe", b"k", None, owner.identity_id)
 
 
 def test_a_plain_upgrade() -> None:
@@ -198,7 +199,7 @@ def test_a_yes_belongs_to_one_review() -> None:
         {"people": [person(ALICE), person(CAROL)]},
         {"people": [person(CAROL)]},
         {"people": [upgrade.Person(ALICE.user_id, "admin", PeerKeys(
-            dataclasses.replace(CAROL.with_keys, user_id=ALICE.user_id), PeerState.PINNED))]},
+            forge(CAROL.with_keys, user_id=ALICE.user_id), PeerState.PINNED))]},
         {"listed_recovery_keys": ["e1"]},
         {"item_types": ["secret"]},
         {"own_devices_outdated": ["d1"]},
@@ -211,7 +212,9 @@ def test_a_yes_belongs_to_one_review() -> None:
 
 def test_a_new_version_needs_a_new_yes() -> None:
     consent = upgrade.agree(review())
-    changed = dataclasses.replace(review(), record_hash=b"x" * 32)
+    changed = upgrade.UpgradeReview(**{
+        **{f.name: getattr(review(), f.name) for f in dataclasses.fields(upgrade.UpgradeReview)},
+        "record_hash": b"x" * 32, "token": upgrade._CHECKED})
     refused("review_changed", upgrade.require_consent, consent, changed)
 
 
@@ -246,3 +249,19 @@ def test_who_owes_nothing() -> None:
     assert owed(format1_chain()) is upgrade.Owed.NOTHING
     born = TWO.new_version(vault_id=VAULT_ID, scope=SCOPE, creator=BOB)
     assert owed(chain_of([born.record], vault_id=VAULT_ID, scope=SCOPE, creator=BOB)) is upgrade.Owed.NOTHING
+
+
+def test_no_shortcut_to_a_review_or_a_yes() -> None:
+    result = review()
+    for value in (result, upgrade.agree(result)):
+        refused("not_checked", dataclasses.replace, value)
+        with pytest.raises(TypeError):
+            pickle.dumps(value)
+    refused("not_checked", upgrade.Consent, result)
+
+
+def test_the_older_part_of_an_upgraded_vault_is_not_upgraded() -> None:
+    result = upgrade.review_upgrade(
+        forge(CHAIN, update_needed=True), caller=caller(), people=[], item_types=[],
+        listed_recovery_keys=[], service_hint={"enabled": True})
+    assert result.blockers == ("already_upgraded",)

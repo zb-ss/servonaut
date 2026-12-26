@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import enum
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass
 from typing import Any
 
 from . import hybrid_kem
 from .chain import (
     FORMAT_ONE,
     FORMAT_TWO,
+    Checked,
     OwnIdentity,
     TrustedIdentity,
     VaultRefused,
@@ -33,6 +34,8 @@ _NAMED_SECRET, _EMERGENCY_KEY = "secret", "break_glass"
 class StepRefused(VaultRefused):
     """A step of an upgrade or a recovery that must not happen."""
 
+    contradictions = frozenset({"older_format"})
+
     texts = {
         "already_upgraded": "this vault has the newer format already",
         "upgrades_unavailable": "this service does not offer the upgrade",
@@ -45,6 +48,7 @@ class StepRefused(VaultRefused):
         "review_blocked": "this upgrade cannot be done now",
         "older_format": "this vault has the newer format; nothing of the older one is used for it",
         "not_checked": "this value was not checked",
+        "update_needed": "update the app before changing this vault",
     }
 
     def __init__(self, code: str) -> None:
@@ -100,7 +104,7 @@ class RemovedRecoveryKey:
 
 
 @dataclass(frozen=True)
-class UpgradeReview:
+class UpgradeReview(Checked):
     """What happens if this vault is upgraded now.  User ids, never names."""
 
     vault_id: str
@@ -122,17 +126,21 @@ class UpgradeReview:
     makes_recovery_key: bool
     blockers: tuple[str, ...]
     warnings: tuple[str, ...]
-    token: object = field(repr=False, compare=False, default=None)
+    token: InitVar[object] = None
 
-    def __post_init__(self) -> None:
-        _require(self.token is _CHECKED, "not_checked")
+    def __post_init__(self, token: object) -> None:
+        _require(token is _CHECKED, "not_checked")
 
 
 @dataclass(frozen=True)
-class Consent:
+class Consent(Checked):
     """A person's yes to one review."""
 
     review: UpgradeReview
+    token: InitVar[object] = None
+
+    def __post_init__(self, token: object) -> None:
+        _require(token is _CHECKED, "not_checked")
 
 
 def _ids(hint: Mapping[str, Any], name: str, kind: type) -> set | None:
@@ -243,7 +251,7 @@ def _blockers(
     if chain.head.personal:
         _require(chain.scope == f"user:{caller.me.user_id}", "not_checked")
     return tuple(code for code, applies in (
-        ("already_upgraded", chain.format != FORMAT_ONE),
+        ("already_upgraded", chain.format != FORMAT_ONE or chain.update_needed),
         ("upgrades_unavailable", hint.get("enabled") is not True),
         ("cannot_upgrade", caller.role not in _MANAGER_ROLES),
         ("kem_unavailable", not hybrid_kem.is_usable()),
@@ -275,7 +283,7 @@ def _differs(
 def agree(review: UpgradeReview) -> Consent:
     _require(isinstance(review, UpgradeReview), "not_checked")
     _require(not review.blockers, "review_blocked")
-    return Consent(review)
+    return Consent(review, _CHECKED)
 
 
 def require_consent(consent: Consent, review_now: UpgradeReview) -> None:

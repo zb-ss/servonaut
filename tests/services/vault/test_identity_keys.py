@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import base64
 import random
-from dataclasses import replace
 
 import pytest
+from test_formats import forge
 
 from servonaut.services.vault import crypto, crypto_v2, hybrid_kem, identity_keys
 from servonaut.services.vault.chain import OwnIdentity, VaultRefused
@@ -103,12 +103,14 @@ def test_other_keys_for_us_are_an_alarm(
 def test_a_complete_record_of_somebody_else_is_an_alarm(
     mine: identity_keys.OwnKeys, theirs: identity_keys.OwnKeys
 ) -> None:
-    for shown in (wire(ME, theirs.record), wire(OTHER, theirs.record), None,
+    for shown in (wire(ME, theirs.record), None,
                   {**wire(ME, mine.record), "user_id": 43},
                   wire(ME, {**mine.record, "suite": "zz"}), wire(ME, {})):
         refuses("own_keys_differ", lambda: check_own_record(ME, shown, published=None))
     refuses("own_keys_differ", lambda: check_own_record(
         ME, wire(ME, mine.record), published=b"\0" * 32))
+    for other in ({**wire(ME, mine.record), "identity_id": OTHER.identity_id}, wire(OTHER, None)):
+        refuses("not_this_identity", lambda: check_own_record(ME, other, published=None))
 
 
 @pytest.mark.parametrize("field, size", [("signature", 64), ("dsa_signature", 4627)])
@@ -120,6 +122,7 @@ def test_our_keys_with_a_bad_signature_are_damaged(
 
 
 def peer(record: dict | None, *, pinned: bytes | None = None, listed=None, who=OTHER):
+    listed = identity_keys.NOT_GIVEN if listed is None else listed
     return peer_keys(wire(who, record), who.public, pinned=pinned, listed=listed)
 
 
@@ -156,7 +159,7 @@ def test_both_signatures_of_a_teammate_must_verify(
 
 
 def test_a_record_signed_with_another_identity_key_is_refused(theirs: identity_keys.OwnKeys) -> None:
-    pinned = replace(OTHER.public, sig_public_key=ME.sig_public_key)
+    pinned = forge(OTHER.public, sig_public_key=ME.sig_public_key)
     shown = {**wire(OTHER, theirs.record), "fingerprint": pinned.fingerprint.hex()}
     refuses("keys_invalid", lambda: peer_keys(shown, pinned, pinned=None))
 
@@ -213,17 +216,22 @@ def test_random_damage_is_always_refused(theirs: identity_keys.OwnKeys) -> None:
         assert result.identity == theirs.identity
 
 
-@pytest.mark.parametrize("kept, said, expected", [
-    (False, None, False), (False, False, False), (False, True, True), (True, False, True),
-    (True, None, True), (False, 0, True), (False, "false", True), (None, None, True),
+MINE, FORMER = ME.fingerprint.hex(), OTHER.fingerprint.hex()
+
+
+@pytest.mark.parametrize("kept, said, marked", [
+    (None, None, False), (None, False, False), (None, True, True), (MINE, False, True),
+    (MINE, None, True), (None, 0, True), (None, "false", True), (FORMER, False, False),
+    (FORMER, True, True),
 ])
-def test_the_exposed_mark_is_kept_once_learned(kept, said, expected: bool) -> None:
+def test_the_mark_belongs_to_one_identity_and_stays_with_it(kept, said, marked: bool) -> None:
     shown = {} if said is None else {"bundle_sent_v1": said}
-    assert learned_exposed(kept, shown) is expected
+    assert learned_exposed(kept, ME.fingerprint, shown) == (MINE if marked else None)
 
 
-def test_the_mark_without_an_identity_object() -> None:
-    assert learned_exposed(True) and not learned_exposed(False)
+@pytest.mark.parametrize("kept", [True, False, 1, b"x"])
+def test_a_stored_mark_of_another_type_is_not_read_as_one(kept) -> None:
+    refuses("local_state", lambda: learned_exposed(kept, ME.fingerprint))
 
 
 def test_exposed_keys_take_nothing_new_but_the_first_format_goes_on() -> None:
@@ -231,3 +239,20 @@ def test_exposed_keys_take_nothing_new_but_the_first_format_goes_on() -> None:
     refuses("identity_exposed", lambda: require_new_use(None, 3))
     require_new_use(True, 1)
     require_new_use(False, 2)
+
+
+def test_stored_fingerprints_are_bytes_not_hex(theirs: identity_keys.OwnKeys) -> None:
+    text = theirs.identity.keys_fingerprint.hex()
+    refuses("local_state", lambda: peer(theirs.record, pinned=text))
+    refuses("local_state", lambda: check_own_record(ME, wire(ME, None), published=text))
+
+
+def test_a_roster_without_keys_contradicts_a_record(theirs: identity_keys.OwnKeys) -> None:
+    refuses("keys_invalid", lambda: peer_keys(wire(OTHER, theirs.record), OTHER.public, pinned=None, listed=None))
+    assert peer_keys(wire(OTHER, None), OTHER.public, pinned=None, listed=None).state is PeerState.NO_KEYS
+
+
+def test_the_identity_object_needs_a_real_user_number(theirs: identity_keys.OwnKeys) -> None:
+    one = forge(OTHER.public, user_id=1)
+    shown = {**wire(OTHER, None), "user_id": True}
+    refuses("keys_invalid", lambda: peer_keys(shown, one, pinned=None))

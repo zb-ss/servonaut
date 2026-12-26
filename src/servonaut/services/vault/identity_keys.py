@@ -19,9 +19,17 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import crypto, crypto_v2, hybrid_kem
-from .chain import OwnIdentity, TrustedIdentity, VaultRefused, require, wire_bytes
+from .chain import OwnIdentity, TrustedIdentity, VaultRefused, checked, require, wire_bytes
 
 _TEST_INFO = b"servonaut identity keys self test"
+
+
+class _Roster(enum.Enum):
+    NOT_GIVEN = "not_given"
+
+
+#: No roster entry to compare with; ``None`` means that the roster shows no keys.
+NOT_GIVEN = _Roster.NOT_GIVEN
 
 
 @dataclass(frozen=True)
@@ -92,9 +100,9 @@ def own_keys(identity: OwnIdentity, *, exposed: bool) -> OwnKeys:
         "signature": _b64(signature),
         "dsa_signature": _b64(dsa_signature),
     }
-    trusted = TrustedIdentity(
-        identity.identity_id, identity.user_id, identity.sig_public_key, identity.enc_public_key,
-        kem_public, dsa_public,
+    trusted = checked(
+        TrustedIdentity, identity.identity_id, identity.user_id, identity.sig_public_key,
+        identity.enc_public_key, kem_public, dsa_public,
     )
     return OwnKeys(trusted, record)
 
@@ -164,6 +172,14 @@ def check_own_record(identity: OwnIdentity, wire: Any, *, published: bytes | Non
     *wire* is the identity object with the complete record and *published* the
     fingerprint kept from the first time the record was read back.
     """
+    require(published is None or isinstance(published, bytes), "local_state")
+    if isinstance(wire, Mapping):
+        # Another identity of ours is a reset elsewhere, not a substituted key.
+        shown = (wire.get("identity_id"), wire.get("fingerprint"))
+        ours = (identity.identity_id, identity.fingerprint.hex())
+        require(
+            not all(isinstance(value, str) for value in shown) or shown == ours, "not_this_identity"
+        )
     require(
         _names(wire, identity.identity_id, identity.user_id, identity.fingerprint), "own_keys_differ"
     )
@@ -187,27 +203,31 @@ def check_own_record(identity: OwnIdentity, wire: Any, *, published: bytes | Non
 
 
 def peer_keys(
-    wire: Any, trusted: TrustedIdentity, *, pinned: bytes | None, listed: Any = None
+    wire: Any, trusted: TrustedIdentity, *, pinned: bytes | None, listed: Any = NOT_GIVEN
 ) -> PeerKeys:
     """The keys of a teammate whose signing key is pinned as *trusted*.
 
     *wire* is the identity object with the complete record, *listed* the short
-    form of a roster entry and *pinned* the keys fingerprint kept from before.
+    form of a roster entry (or :data:`NOT_GIVEN`) and *pinned* the keys fingerprint kept from before.
     A record that changed or vanished refuses: there is no way back to the first
     format for a pinned person.
     """
+    require(isinstance(trusted, TrustedIdentity), "unverified")
+    require(pinned is None or isinstance(pinned, bytes), "local_state")
     who = trusted.identity_id
-    plain = TrustedIdentity(who, trusted.user_id, trusted.sig_public_key, trusted.enc_public_key)
+    plain = checked(
+        TrustedIdentity, who, trusted.user_id, trusted.sig_public_key, trusted.enc_public_key
+    )
     require(_names(wire, who, trusted.user_id, trusted.fingerprint), "keys_invalid")
     if wire.get("keys_v2") is None:
         if pinned is not None:
             raise VaultRefused("keys_vanished", identity_id=who)
-        require(listed is None, "keys_invalid")
+        require(listed is None or listed is NOT_GIVEN, "keys_invalid")
         return PeerKeys(plain, PeerState.NO_KEYS)
     record = _parse(wire["keys_v2"])
     if not _signed(record, plain):
         raise VaultRefused("keys_invalid", identity_id=who)
-    if listed is not None:
+    if listed is not NOT_GIVEN:
         require(
             isinstance(listed, Mapping)
             and listed.get("suite") == crypto_v2.SUITE
@@ -216,8 +236,8 @@ def peer_keys(
         )
     if pinned is not None and not hmac.compare_digest(pinned, record.fingerprint):
         raise VaultRefused("keys_changed", identity_id=who)
-    keyed = TrustedIdentity(
-        who, trusted.user_id, trusted.sig_public_key, trusted.enc_public_key,
+    keyed = checked(
+        TrustedIdentity, who, trusted.user_id, trusted.sig_public_key, trusted.enc_public_key,
         record.kem_public_key, record.dsa_public_key,
     )
     return PeerKeys(keyed, PeerState.FIRST_SIGHT if pinned is None else PeerState.PINNED)
@@ -226,14 +246,19 @@ def peer_keys(
 # --- The exposed mark -------------------------------------------------------
 
 
-def learned_exposed(kept: bool, wire: Any = None) -> bool:
-    """Whether our identity is exposed.  Once known it stays, whatever is said later.
+def learned_exposed(kept: str | None, fingerprint: bytes, wire: Any = None) -> str | None:
+    """The mark to store: the hex fingerprint of an exposed identity, or ``None``.
 
-    *wire* is our own identity object.  Anything there but false or nothing at
-    all counts as the mark.
+    *kept* is the stored mark, ``None`` if the state has none, *fingerprint* that
+    of our identity now and *wire* our own identity object.  Anything there but
+    false or nothing at all counts as the mark.  Once known it stays for that
+    identity, whatever is said later; only a new identity ends it.
     """
+    require(kept is None or isinstance(kept, str), "local_state")
+    mine = fingerprint.hex()
     said = wire.get("bundle_sent_v1") if isinstance(wire, Mapping) else None
-    return kept is not False or not (said is None or said is False)
+    marked = kept == mine or not (said is None or said is False)
+    return mine if marked else None
 
 
 def require_new_use(exposed: bool, vault_format: int) -> None:
