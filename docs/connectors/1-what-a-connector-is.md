@@ -202,12 +202,21 @@ matches, else `ssh_username`, else the one in Servonaut's settings (Settings →
 General, `ec2-user` as shipped). A connector can't change the user's choices.
 Send `ssh_username` when the provider's images have one known user.
 
-Servonaut leaves out a server with a field that breaks its rule, and reports
-it. The helper package checks before that and is kinder: an address, host name,
-port or user name that doesn't fit is left out of the server, which stays; only
-a server whose `id` can't be used is left out. Servonaut makes its own id of a server from the connector's name and `id`. An `id` with
-characters other than letters, digits, `.`, `_` and `-` is replaced there by
-a hash.
+Servonaut leaves out the whole server, and reports it, when `id`, `name` or
+`state` is missing, when a value is not of its field's type, or when `id`, an
+address, `hostname`, `ssh_username` or `ssh_port` breaks its rule. It keeps the
+server when a text is only too long or a state word is new to it: `name`,
+`type` and `region` are cut, an unknown `state` becomes `unknown` and a tag
+beyond the limits is dropped.
+
+The helper package checks before that and is kinder: an address, host name,
+port or user name that doesn't fit is left out, and the server stays. Only a
+server whose `id` can't be used is left out. A `state` that is not one of the
+six, or a value of the wrong type, is an error of the whole listing.
+
+Servonaut makes its own id of a server from the connector's name and `id`. An
+`id` with characters other than letters, digits, `.`, `_` and `-` is replaced
+there by a hash.
 
 ### Limits
 

@@ -58,6 +58,9 @@ A power action in the scenario `power_refused` answers
 time for its request limit, set `limit_says_wait = False`: the stand-in sends
 none, and the limit checks ask for the code only. Do not invent a header.
 
+An unknown credential gets 401. For a provider that answers 403, set
+`refused_status = 403`; the scenario `unauthorized` still answers 401.
+
 In `states`, give the provider's word for each contract state it has.
 
 The stand-in of your tests comes from the fixture `kit_provider` in your test
