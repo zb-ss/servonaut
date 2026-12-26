@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from servonaut.services.vault.reported_holder import reported_grant
 from servonaut.services.vault import crypto
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview
@@ -329,9 +330,11 @@ def test_a_version_signed_with_it_is_refused(tmp_path):
         computer.client.open_my_grant(newer)
 
     # Not a dead end: it says what is left to do.
-    for said in ("Ask another owner or admin who still has access", "start over with a new team vault",
-                 "vault create --team web"):
+    for said in ("Ask another owner or admin who still has access", "contact support at https://",
+                 "keep the vault until then"):
         assert said in str(refused.value)
+    # A team has one vault and it cannot be removed, so no command makes another.
+    assert "vault create" not in str(refused.value)
     assert computer.note() is None
 
 
@@ -442,3 +445,33 @@ def test_the_warning_says_the_items_cannot_be_vouched_for():
     lines = " ".join(member_approval_lines(request, "1234", True))
 
     assert "this computer can't tell whether Sam saved them. Check them before you use them." in lines
+
+
+def _verdict(vault, user_id=1):
+    return reported_grant(
+        vault, user_id=user_id, note=None,
+        fingerprint_of=lambda identity: bytes.fromhex(identity["fingerprint"]),
+    )
+
+
+def test_a_key_that_identity_made_is_refused_by_the_judgement_itself():
+    vault = _vault()
+    vault["versions"][0]["creator_identity_id"] = SAM_ID
+
+    refusal = _verdict(vault).refusal
+
+    assert "changed with that identity" in refusal and "contact support at https://" in refusal
+
+
+@pytest.mark.parametrize("change, says", [
+    (lambda vault: vault["roster"][1].update(role="member"), "can no longer give access"),
+    (lambda vault: vault["my_grant"].update(version=0), "earlier vault key"),
+    (lambda vault: vault.update(kind="personal"), "only the team's owner"),
+])
+def test_every_refusal_says_what_to_do_next(change, says):
+    vault = _vault()
+    change(vault)
+
+    refusal = _verdict(vault).refusal
+
+    assert says in refusal and "ask " in refusal.lower()

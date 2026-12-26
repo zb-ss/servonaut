@@ -11,21 +11,29 @@ from servonaut.utils.markup import literal
 Scrub = Callable[[object], str]
 
 
+def _quoted(name: str, scrub: Scrub) -> str:
+    return f'"{scrub(name)}"'
+
+
+def _names(names: tuple[str, ...], scrub: Scrub) -> str:
+    return ", ".join(_quoted(name, scrub) for name in names)
+
+
 def _waiting(vault: VaultAtStake, scrub: Scrub) -> str:
-    return ", ".join(scrub(name) for name in vault.waiting) or tr("nobody yet")
+    return _names(vault.waiting, scrub) or tr("nobody yet")
 
 
 def _holders(vault: VaultAtStake, scrub: Scrub) -> str:
-    return ", ".join(scrub(name) for name in vault.reported_holders) or tr("one other member")
+    return _names(vault.reported_holders, scrub) or tr("one other member")
 
 
 def _clause(vault: VaultAtStake, scrub: Scrub) -> str:
     if vault.others_reported:
         return tr("besides you only {who} can open {vault}, whose vault identity was reported as well "
                   "(waiting for access: {names})",
-                  who=_holders(vault, scrub), vault=scrub(vault.name), names=_waiting(vault, scrub))
+                  who=_holders(vault, scrub), vault=_quoted(vault.name, scrub), names=_waiting(vault, scrub))
     return tr("you are the only member who can open {vault} (waiting for access: {names})",
-              vault=scrub(vault.name), names=_waiting(vault, scrub))
+              vault=_quoted(vault.name, scrub), names=_waiting(vault, scrub))
 
 
 def let_in_message(impact: ResetImpact, scrub: Scrub) -> str:
@@ -39,12 +47,12 @@ def let_in_message(impact: ResetImpact, scrub: Scrub) -> str:
                   "can open your team vaults: this could not be checked.")
     return tr("Your vault identity was reported compromised. Before you reset it, make sure someone else can "
               "open your team vaults {names}: this could not be checked.",
-              names=", ".join(scrub(name) for name in impact.unchecked))
+              names=_names(impact.unchecked, scrub))
 
 
 def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
     """What is at stake with one vault, the loss itself first."""
-    name = scrub(vault.name)
+    name = _quoted(vault.name, scrub)
     lines = []
     if vault.others_reported:
         lines.append(tr("{vault}: after the reset only {who} could still open it, and that vault identity was "
@@ -65,7 +73,7 @@ def _general_lines(impact: ResetImpact, scrub: Scrub) -> list[str]:
     lines = []
     if impact.unchecked:
         lines.append(tr("Could not check who else can open: {names}. Do not rely on anyone else having the key.",
-                        names=", ".join(scrub(name) for name in impact.unchecked)))
+                        names=_names(impact.unchecked, scrub)))
     if not impact.complete:
         lines.append(tr("Could not check all your team vaults. Where you are the only one who can open one, its "
                         "items are lost for the whole team."))
@@ -83,7 +91,7 @@ def description_lines(impact: ResetImpact, vault: VaultAtStake | None, scrub: Sc
     lines.append(tr("To keep it, cancel and let somebody else in first with Process grants."))
     if len(impact.team_vaults) > 1:
         lines.append(tr("Team vaults at stake, each asked about in turn: {names}",
-                        names=", ".join(scrub(other.name) for other in impact.team_vaults)))
+                        names=_names(tuple(other.name for other in impact.team_vaults), scrub)))
     return [*lines, *_general_lines(impact, scrub)]
 
 
@@ -97,7 +105,9 @@ def _dialog(impact: ResetImpact, vault: VaultAtStake | None, scrub: Scrub) -> Co
 
 async def confirm_reset(app: Any, impact: ResetImpact, scrub: Scrub) -> bool:
     """Ask; a vault that would be lost for its team is confirmed by typing its name, one by one."""
-    for vault in impact.team_vaults or (None,):
+    # A team vault that could not be checked is asked about like one that would be lost.
+    blind = impact.team_vaults and (impact.unchecked or not impact.complete)
+    for vault in (*impact.team_vaults, None) if blind else impact.team_vaults or (None,):
         if not await app.push_screen_wait(_dialog(impact, vault, scrub)):
             return False
     return True

@@ -459,6 +459,29 @@ class TeamVaultClient:
         if user_id is not None:
             self._state.confirm_access(vault_id, user_id, fingerprint.hex())
 
+    def approved_by_me(self, vault_id: str, entry: Mapping[str, Any], fingerprint: bytes) -> bool:
+        """Whether this person approved the identity of *entry* themself, on any of their computers.
+
+        Only the recorded signature of this person's current identity over
+        exactly this member and safety number says so.
+        """
+        identity = getattr(self._identity_store, "identity", None)
+        approval = entry.get("approval")
+        if identity is None or not isinstance(approval, Mapping):
+            return False
+        own_id = str(_value(identity, "identity_id"))
+        signature = approval.get("approval_signature")
+        if approval.get("approver_identity_id") != own_id or not isinstance(signature, str):
+            return False
+        try:
+            message = crypto.recipient_approval_message(
+                vault_id, int(entry["user_id"]), str(entry["identity"]["identity_id"]), fingerprint, own_id,
+            )
+            own_key = crypto.public_from_seed(identity_signing_seed(identity))
+            return crypto.verify(own_key, message, decode_b64(signature, "approval_signature"))
+        except Exception:  # noqa: BLE001 - anything unreadable is not this person's approval
+            return False
+
     def _settle_key_change(self, vault: Mapping[str, Any], records: list[dict[str, Any]]) -> None:
         """Drop the note once a newer key version signed with this person's identity was verified."""
         vault_id = str(vault.get("vault_id"))

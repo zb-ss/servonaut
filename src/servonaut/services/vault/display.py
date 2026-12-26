@@ -457,3 +457,20 @@ TEAM_VAULT_KEY_NOTE = (
     "import into it, and keep that copy after leaving the team. To avoid that, give each "
     "member their own key, or use SSH certificates (servonaut ca enable)."
 )
+
+
+def key_change_required(vault: Mapping[str, Any]) -> bool:
+    """Whether the service says this vault's key has to be changed."""
+    rotation = vault.get("rotation")
+    return isinstance(rotation, Mapping) and rotation.get("required") is True
+
+
+def key_change_required_line(vault: Mapping[str, Any]) -> Optional[str]:
+    """What to do about it, by what this user may do; None when nothing is due."""
+    if not key_change_required(vault):
+        return None
+    name = terminal_safe(vault.get("name") or "Unnamed vault")
+    if vault.get("my_role") not in {"owner", "admin"}:
+        return f'The key of "{name}" must be changed: ask an owner or admin to do it.'
+    vault_id = terminal_safe(vault.get("vault_id") or "")
+    return f'The key of "{name}" must be changed: run `servonaut vault rotate --vault {vault_id} --yes`.'

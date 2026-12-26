@@ -67,9 +67,9 @@ async def test_each_vault_at_stake_is_confirmed_by_its_name(monkeypatch, stop_at
                          and not screen._busy_work)
         assert [word for word, _text in seen] == ["Ops [bold]", "Store"][:asked]
         first = seen[0][1].splitlines()
-        assert first[0].startswith("Ops [bold]: you are the only one") and "Sam" in seen[0][1]
-        assert "Ops [bold], Store" in seen[0][1]
-        assert all(text.startswith(f"{word}: ") for word, text in seen)
+        assert first[0].startswith('"Ops [bold]": you are the only one') and '"Sam"' in seen[0][1]
+        assert '"Ops [bold]", "Store"' in seen[0][1]
+        assert all(text.startswith(f'"{word}": ') for word, text in seen)
         if requested:
             await wait_until(lambda: "belongs to nothing" in _status(screen))
 
@@ -127,3 +127,19 @@ async def test_the_question_fits_with_a_long_name_and_three_vaults(size):
         await wait_until(lambda: all(fits(name) for name in ("#confirm_input", "#btn_confirm", "#btn_cancel")))
         dialog.query_one("#confirm_input").value = _LONG
         await wait_until(lambda: not dialog.query_one("#btn_confirm").disabled)
+
+
+@pytest.mark.asyncio
+async def test_a_vault_that_could_not_be_checked_is_typed_for_as_well(monkeypatch):
+    service = _Service(ResetImpact(_AT_STAKE.team_vaults, ("Lab",)))
+    app = _StyledVaultHost(service)
+    seen: list[tuple[str, str]] = []
+    async with app.run_test(size=(160, 50)):
+        screen = await _ready(app)
+        app.stop_at = 9
+        monkeypatch.setattr(app, "push_screen_wait", _asking(app, seen))
+        screen.action_reset()
+        await wait_until(lambda: service.requested == 1 and not screen._busy_work)
+
+        assert [word for word, _text in seen] == ["Ops [bold]", "Store", "RESET"]
+        assert '"Lab"' in seen[-1][1]

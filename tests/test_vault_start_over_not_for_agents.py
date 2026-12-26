@@ -1,7 +1,8 @@
 """No agent may remove a vault: no tool, chat call, relay command or relay event reaches it.
 
 The check reads the source. It follows names, so a new tool or caller is
-covered without listing it here.
+covered without listing it here. Reading source has a limit: a name put together
+from parts at run time is not noticed.
 """
 
 from __future__ import annotations

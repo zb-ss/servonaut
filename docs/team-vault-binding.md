@@ -203,6 +203,7 @@ there should reset that identity yet: it holds the last copy of the vault key.
 5. The other members wait until you let them in again. Run
    `servonaut vault grants process --vault VAULT_ID`: it asks you about each
    of them, with their safety number, also members you had let in before.
+   What you confirm on one computer counts on your others.
 
 Items last saved under the reported identity are listed by id. Your computer
 cannot tell whether that member saved them, so check them before you use them.

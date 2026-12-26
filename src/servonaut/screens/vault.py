@@ -50,6 +50,7 @@ from servonaut.services.vault import onboarding
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
     VAULT_KEY_ROTATED_FIRST, approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
+    key_change_required,
     rotation_summary, ssh_rotation_failure,
     strip_terminal_controls, terminal_safe,
 )
@@ -1980,11 +1981,20 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         """Said until the key of a vault taken from a reported identity was changed."""
         due = getattr(self._service(), "key_change_due_ids", None)
         ids = due() if callable(due) else []
-        if not isinstance(ids, list) or vault.get("vault_id") not in ids:
-            return None
         name = vault.get("name") or tr("Unnamed vault")
+        if not isinstance(ids, list) or vault.get("vault_id") not in ids:
+            return self._required_key_change_line(vault, name)
         return tr("{vault}: access came from a member whose vault identity was reported. Change the vault key "
                   "now (Rotate vault key). Until then nothing is written to it and nobody is given access.",
+                  vault=self.scrub_text(name))
+
+    def _required_key_change_line(self, vault: Mapping[str, Any], name: object) -> Optional[str]:
+        """Said while the service says the vault key has to be changed."""
+        if not key_change_required(vault):
+            return None
+        if vault.get("my_role") in {"owner", "admin"}:
+            return tr("{vault}: the vault key must be changed (Rotate vault key).", vault=self.scrub_text(name))
+        return tr("{vault}: the vault key must be changed. Ask an owner or admin to do it.",
                   vault=self.scrub_text(name))
 
     def _blocked_explanation(self, vault: Mapping[str, Any]) -> Optional[str]:

@@ -17,18 +17,25 @@ from types import MappingProxyType
 from typing import Any, Optional
 
 from .display import terminal_safe
+from .errors import CONTACT_URL
 
 REPORTED_STATUS = "identity_compromised"
 _GRANTING_ROLES = frozenset({"owner", "admin"})
 _NAMED_ITEMS = 5
 
-_NOT_OWNER = "only the team's owner can take access from a member whose vault identity was reported"
+_SUPPORT = f"if nobody can, contact support at {CONTACT_URL}; keep the vault until then"
+_NOT_OWNER = (
+    "only the team's owner can take access from a member whose vault identity was reported; ask the owner "
+    "to do that and then to give you access"
+)
 _OTHERS_HOLD = (
     "somebody else still holds the vault key with an identity that was not reported; ask them for access"
 )
-_NOT_A_GRANTER = "the member who granted it can no longer give access in this team"
-_OLD_KEY = "it is for an earlier vault key"
-_THEIR_KEY = "the vault key itself was changed with that identity"
+_NOT_A_GRANTER = (
+    f"the member who granted it can no longer give access in this team; ask an owner or admin who has access, and {_SUPPORT}"
+)
+_OLD_KEY = f"it is for an earlier vault key; ask somebody who has the current key for access, and {_SUPPORT}"
+_THEIR_KEY = f"the vault key itself was changed with that identity; {_SUPPORT}"
 
 
 @dataclass(frozen=True)
@@ -132,13 +139,11 @@ def signed_key_refusal(vault: Mapping[str, Any], unknown: set[str]) -> Optional[
     )
     if not reported:
         return None
-    team = vault.get("team")
-    slug = terminal_safe(team.get("slug") or "") if isinstance(team, Mapping) else ""
     return (
         "a version of this vault's key was made with a vault identity that was reported as lost or "
         "compromised, so it is not accepted here. Ask another owner or admin who still has access, or use a "
-        "computer where you approved that member's identity before. If neither exists, start over with a new "
-        f"team vault (`servonaut vault create --team {slug or '<team>'}`) and add the secrets again."
+        "computer where you approved that member's identity before. If neither exists, contact support at "
+        f"{CONTACT_URL}; keep the vault until then."
     )
 
 

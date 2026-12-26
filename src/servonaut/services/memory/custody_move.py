@@ -42,7 +42,9 @@ from servonaut.services.memory.key_custody import (
 from servonaut.services.memory.rate_limiter import RateLimitKey
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.items import MEMORY_KEY
-from servonaut.services.vault.onboarding import CONFIRM_IDENTITY, NextStep, identity_step
+from servonaut.services.vault.onboarding import (
+    CONFIRM_IDENTITY, RESET_IDENTITY, NextStep, before_reset, identity_step,
+)
 from servonaut.services.vault.team_vault_client import VaultStateError
 
 logger = logging.getLogger(__name__)
@@ -245,6 +247,8 @@ class MemoryCustodyMover:
             raise MoveStopped("vault_not_ready", _MSG_VAULT_LOCKED)
         status = await self._vault.status()
         step = identity_step(status)
+        if step is RESET_IDENTITY:
+            step = before_reset(step, await self._vault.reset_impact())
         if step is not None:
             raise MoveStopped("vault_not_ready", _identity_step_message(step))
         return await self._fetch_record()

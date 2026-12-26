@@ -136,7 +136,8 @@ class GrantProcessor:
             # with a reported identity, or this vault's key was taken back from one.
             doubtful = str(recipient.get("identity_id")) != str(identity.identity_id) and (
                 not approval_stands(vault, entry.get("approval"))
-                or (confirmed is not None and fingerprint.hex() not in confirmed)
+                or (confirmed is not None and fingerprint.hex() not in confirmed
+                    and not self._vaults.approved_by_me(str(vault["vault_id"]), entry, fingerprint))
             )
             needs_local_check = is_changed or doubtful or (needs_approval and (self._strict or not web_approval))
             if needs_local_check:

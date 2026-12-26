@@ -21,7 +21,7 @@ from e2e.journeys.vault.test_cli_vault import (
 pytestmark = [pytest.mark.e2e_pr]
 
 _OTHER_USER = 4243
-_NAME_PROMPT = "to give up this vault, or press Enter to stop:"
+_NAME_PROMPT = 'to give up the team vault "Team vault", or press Enter to stop:'
 
 
 def _only_holder(journey, fake_cloud, account_home, servonaut_cmd):
@@ -89,7 +89,7 @@ def test_a_team_vault_is_given_up_by_name_or_not_at_all(
 
     scripted = cli(home, "vault", "reset-identity", "--reason", "rotate", "--yes")
     assert scripted.returncode == 5, scripted.describe()
-    for said in ('"Team vault"', f"Waiting for access: User {_OTHER_USER}", "--yes does not skip that"):
+    for said in ('"Team vault"', f'Waiting for access: "User {_OTHER_USER}', "--yes does not skip that"):
         assert said in scripted.stderr, scripted.describe()
 
     returncode, text = _reset_at_terminal(journey, home, servonaut_cmd, "")

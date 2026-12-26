@@ -305,3 +305,18 @@ async def test_demo_mode_hides_the_vault_name_in_the_due_key_change(size) -> Non
         for selector in ("#vault_status", "#vault_inspector_facts"):
             shown = _text(screen, selector)
             assert "[hidden]: access came from" in shown and "Platform" not in shown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role, says", [
+    ("owner", "must be changed (Rotate vault key)"), ("member", "Ask an owner or admin"),
+])
+async def test_a_key_change_the_service_asks_for_is_said(role, says) -> None:
+    row = {**_team(), "my_role": role, "rotation": {"required": True}}
+    app = _StyledVaultHost(_OnboardingService(vaults=[row]))
+    async with app.run_test(size=_SIZES[0]) as pilot:
+        screen = await _loaded(app, pilot)
+
+        for selector in ("#vault_status", "#vault_inspector_facts"):
+            shown = _text(screen, selector)
+            assert "the vault key must be changed" in shown and says in shown

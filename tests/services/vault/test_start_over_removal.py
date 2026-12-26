@@ -1128,3 +1128,10 @@ async def test_an_identity_reported_before_the_new_vault_was_made(tmp_path):
     result = await world.flow.start(world.answers(create_new_vault=True))
     assert (result.outcome, result.new_vault) == ("removed", "identity_reported")
     assert "`servonaut vault status`" in result.new_vault_error
+
+
+@pytest.mark.parametrize("name", [
+    "Ops\u200bStore", "Ops\u00a0Store", "\uff2f\uff50\uff53", "Ops\u2800", "y", "Yes", "no",
+])
+def test_a_name_that_cannot_be_typed_as_it_looks_is_not_the_word_to_type(name):
+    assert confirm_word(name) == CONFIRM_PHRASE

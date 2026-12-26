@@ -250,9 +250,9 @@ _INACTIVE_DEVICE_REASONS = {
 }
 
 # Where people reach Servonaut support.
-_CONTACT_URL = "https://servonaut.dev/contact"
+CONTACT_URL = "https://servonaut.dev/contact"
 NOT_VERIFIED = (
-    f"the data could not be verified on this computer; if this stays so, contact support at {_CONTACT_URL}"
+    f"the data could not be verified on this computer; if this stays so, contact support at {CONTACT_URL}"
 )
 
 # Refusals the user can act on; keyed by the server's machine-readable code.
@@ -277,7 +277,7 @@ _ACTIONABLE_CODES = {
     # has not cleared yet; the pause covers the whole service.
     "ssh_ca_enable_frozen": (
         "switching on SSH certificates is paused on the Servonaut service for now; "
-        f"nothing is wrong with your setup, so contact support at {_CONTACT_URL} to ask for them for your team"
+        f"nothing is wrong with your setup, so contact support at {CONTACT_URL} to ask for them for your team"
     ),
     # Another switch-on is in progress somewhere on the service, not necessarily
     # for this team.
@@ -328,13 +328,13 @@ PERSONAL_HAS_NO_RECOVERY_KEY = "This vault has no recovery key in use, so there 
 _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     "vault_still_openable": (
         "the Servonaut service says your vault identity can still open this vault; refresh and open it, "
-        f"and if it still does not open, contact support at {_CONTACT_URL}"
+        f"and if it still does not open, contact support at {CONTACT_URL}"
     ),
     "recovery_key_exists": _RECOVERY_KEY_STAYS,
     "version_conflict": "the vault changed while you were reading; review it again",
     "invalid_signature": (
         "the Servonaut service did not accept the signature; review the vault again, and if this stays so, "
-        f"contact support at {_CONTACT_URL}"
+        f"contact support at {CONTACT_URL}"
     ),
     "no_identity": _ACTIONABLE_CODES["no_identity"],
     "identity_unconfirmed": _ACTIONABLE_CODES["identity_unconfirmed"],
@@ -356,7 +356,7 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     ),
     "capability_missing": "this Servonaut service cannot remove a vault yet; try again later",
     "vault_unverified": (
-        f"the vault's data does not fit together; if this stays so, contact support at {_CONTACT_URL}"
+        f"the vault's data does not fit together; if this stays so, contact support at {CONTACT_URL}"
     ),
     "name_mismatch": "what you typed does not match",
     "unreadable_answer": "the service's answer about this vault could not be read; try again, or update Servonaut",

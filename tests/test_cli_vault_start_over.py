@@ -755,3 +755,15 @@ async def test_a_recovery_says_only_what_is_known(escrow_list, says):
     service.store = SimpleNamespace(identity=SimpleNamespace(identity_id="mine"))
     message = await service.escrow_recovery_refusal(VAULT_ID)
     assert says in message and "delete" not in message and "give up" not in message
+
+
+@pytest.mark.parametrize("interrupt", [asyncio.CancelledError, KeyboardInterrupt])
+def test_an_interrupt_while_closing_does_not_replace_the_answer(monkeypatch, capsys, interrupt):
+    service = Service()
+    service.close = AsyncMock(side_effect=interrupt)
+    try:
+        status, out, err = run(service, monkeypatch, capsys, "--json", typed="Personal\n")
+    except KeyboardInterrupt:
+        pytest.fail("the interrupt left the command")
+    assert status == 0 and one_object(out)["outcome"] == "removed"
+    assert "Nothing was removed" not in err

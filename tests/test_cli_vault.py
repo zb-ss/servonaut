@@ -2643,7 +2643,7 @@ def test_each_team_vault_at_stake_is_typed_out_whatever_yes_says(monkeypatch, ca
     got, service = _run_reset(monkeypatch, _AT_STAKE, "--yes", typed=typed)
     err = capsys.readouterr().err
     assert got == status and bool(service.asked) is (status == 0)
-    for said in ('"Ops" (team web)', "Waiting for access: Sam", "only Kim could still open it",
+    for said in ('"Ops" (team web)', 'Waiting for access: "Sam"', 'only "Kim" could still open it',
                  '"Store"', "vault start-over", "lost for the whole team"):
         assert said in err
     # Only the vault nobody else holds is called lost.
@@ -2671,13 +2671,72 @@ def test_without_a_terminal_a_team_loss_refuses(monkeypatch, capsys):
     (ResetImpact(unchecked=("Ops",)), 'Could not check who else can open: "Ops"'),
     (ResetImpact(complete=False), "Could not check all your team vaults"),
 ])
-def test_what_could_not_be_checked_is_said_before_the_usual_question(monkeypatch, capsys, impact, says):
-    got, service = _run_reset(monkeypatch, impact, typed="n\n")
+def test_what_could_not_be_checked_has_to_be_typed_out_whatever_yes_says(monkeypatch, capsys, impact, says):
+    got, service = _run_reset(monkeypatch, impact, "--yes", typed="y\n")
     err = capsys.readouterr().err
-    assert got == 5 and not service.asked and says in err and "[y/N]" in err
+    assert got == 5 and not service.asked and says in err and "Type RESET" in err and "[y/N]" not in err
+    got, service = _run_reset(monkeypatch, impact, "--yes", terminal=False, typed="RESET\n")
+    assert got == 5 and not service.asked and "--yes does not skip that" in capsys.readouterr().err
+    got, service = _run_reset(monkeypatch, impact, typed="RESET\n")
+    assert got == 0 and service.asked
+
+
+@pytest.mark.parametrize("typed", ["Ops\nstore\n", "Ops\n Store\n", "Ops\nyes\n", "anything\nStore\n"])
+def test_a_wrong_word_gives_no_vault_up(monkeypatch, capsys, typed):
+    got, service = _run_reset(monkeypatch, _AT_STAKE, "--yes", typed=typed)
+    assert got == 5 and not service.asked and "Nothing was reset." in capsys.readouterr().err
+
+
+def test_the_vault_is_named_where_the_word_to_type_is_not_its_name(monkeypatch, capsys):
+    stake = ResetImpact((VaultAtStake("vault-1", "Ops", "RESET", "web", (), False),
+                         VaultAtStake("vault-2", "Store", "RESET", "web", (), False)))
+    _run_reset(monkeypatch, stake, typed="RESET\nRESET\n")
+    err = capsys.readouterr().err
+    assert 'Type RESET to give up the team vault "Ops"' in err
+    assert 'Type RESET to give up the team vault "Store"' in err
 
 
 def test_a_refused_reset_says_the_shown_key_is_worthless(monkeypatch, capsys):
     refused = APIError(code="rate_limited", message="", status=429)
     got, _service = _run_reset(monkeypatch, ResetImpact(), "--yes", refuses=refused)
     assert got == 1 and "belongs to nothing" in capsys.readouterr().err
+
+
+_DUE_VAULT = {
+    "vault_id": "v-1", "name": "Ops", "kind": "team", "team": {"slug": "web"},
+    "rotation": {"required": True}, "counts": {},
+}
+
+
+def _run_read(role, command, due_here=()):
+    service = SimpleNamespace(
+        status=AsyncMock(return_value={"fingerprint": "f"}),
+        next_step=AsyncMock(return_value={"code": "ready"}),
+        list_vaults=AsyncMock(return_value=[{**_DUE_VAULT, "my_role": role}]),
+        key_change_due_ids=lambda: list(due_here),
+    )
+    vault.set_vault_service_factory(lambda: service)
+    try:
+        return vault.handle_vault_command(_parser().parse_args(["vault", command]))
+    finally:
+        vault.set_vault_service_factory(None)
+
+
+@pytest.mark.parametrize("command", ["status", "list"])
+@pytest.mark.parametrize("role, says", [
+    ("owner", "run `servonaut vault rotate --vault v-1 --yes`"),
+    ("admin", "run `servonaut vault rotate --vault v-1 --yes`"),
+    ("member", "ask an owner or admin"),
+])
+def test_a_due_key_change_is_said_with_what_this_user_can_do(capsys, command, role, says):
+    assert _run_read(role, command) == 0
+
+    out = capsys.readouterr().out
+
+    assert 'The key of "Ops" must be changed' in out and says in out
+
+
+def test_a_key_that_was_taken_back_is_said_after_every_command(capsys):
+    assert _run_read("owner", "list", due_here=["v-1"]) == 0
+
+    assert "v-1" in capsys.readouterr().err

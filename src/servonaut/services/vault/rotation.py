@@ -460,6 +460,7 @@ class RotationService:
                 continue
             doubtful = not approval_stands(vault, entry.get("approval")) or (
                 confirmed is not None and pins.verify_identity(recipient).hex() not in confirmed
+                and not self._vaults.approved_by_me(vault_id, entry, pins.verify_identity(recipient))
             )
             changed = status == "identity_changed" or pins.differs_from_current(recipient)
             # A roster recipient awaiting approval, or whose identity differs

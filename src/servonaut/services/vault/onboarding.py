@@ -165,9 +165,9 @@ _REPORTED = "Your vault identity was reported compromised."
 
 
 def _at_stake_clause(vault: VaultAtStake) -> str:
-    waiting = ", ".join(vault.waiting) or "nobody yet"
+    waiting = ", ".join(f'"{name}"' for name in vault.waiting) or "nobody yet"
     if vault.others_reported:
-        who = ", ".join(vault.reported_holders) or "one other member"
+        who = ", ".join(f'"{name}"' for name in vault.reported_holders) or "one other member"
         what = f'besides you only {who} can open "{vault.name}", whose vault identity was reported as well'
     else:
         what = f'you are the only member who can open "{vault.name}"'

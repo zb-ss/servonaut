@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+import unicodedata
 import uuid
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
@@ -38,6 +39,9 @@ _FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/=]{1,64}")
 # Typed instead of a name that cannot be typed back exactly.
 CONFIRM_PHRASE = "START OVER"
 _MAX_TYPED_NAME = 64
+# Printable characters that show as empty space.
+_BLANK_LOOKALIKES = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+_ANSWER_WORDS = frozenset({"y", "yes", "n", "no"})
 
 
 @dataclass(frozen=True)
@@ -328,11 +332,20 @@ def _counts(value: object) -> RemovalCounts:
     return RemovalCounts(*numbers, retired)
 
 
+def _can_be_typed_as_seen(name: str) -> bool:
+    """Plain text whose every character is what it looks like, and no answer to a yes/no question."""
+    return (
+        name.isprintable() and unicodedata.normalize("NFKC", name) == name
+        and not _BLANK_LOOKALIKES.intersection(name) and name.casefold() not in _ANSWER_WORDS
+    )
+
+
 def confirm_word(name: object) -> str:
     """What has to be typed to remove the vault called *name*."""
     typeable = (
         isinstance(name, str) and 0 < len(name) <= _MAX_TYPED_NAME
         and name == name.strip() and terminal_safe(name) == name
+        and _can_be_typed_as_seen(name)
     )
     return name if typeable else CONFIRM_PHRASE
 

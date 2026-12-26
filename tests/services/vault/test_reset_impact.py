@@ -103,7 +103,7 @@ async def test_no_vault_list_is_said_to_be_incomplete():
 
 
 @pytest.mark.asyncio
-async def test_the_services_own_field_wins_and_its_names_are_escaped():
+async def test_the_services_own_statement_is_said_and_its_names_are_escaped():
     named = {"vault_id": VAULT_ID, "name": "Ops\x1b[2J", "team_slug": "web", "others_reported": True}
     service = _service(status={"last_holder_vaults": [named]})
     service.vaults.fetch_vault.side_effect = ConnectionError("secret")
@@ -114,11 +114,52 @@ async def test_the_services_own_field_wins_and_its_names_are_escaped():
 
 
 @pytest.mark.asyncio
-async def test_an_empty_field_means_nothing_at_stake_and_an_odd_entry_is_not_fine():
-    service = _service(_vault(), status={"last_holder_vaults": []})
+async def test_an_empty_field_hides_nothing_this_computer_reads_and_an_odd_entry_is_not_fine():
+    service = _service(_vault(_entry(OTHER)), status={"last_holder_vaults": []})
     assert (await reset_impact.assess(service)).team_vaults == ()
+    service = _service(_vault(), status={"last_holder_vaults": []})
+    assert [vault.name for vault in (await reset_impact.assess(service)).team_vaults] == ["Ops"]
     service = _service(_vault(), status={"last_holder_vaults": ["odd"]})
     assert (await reset_impact.assess(service)).complete is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", [
+    {"vault_id": VAULT_ID, "name": "Ops"}, {**ROW, "kind": "shared"},
+])
+async def test_only_a_vault_that_is_plainly_personal_is_skipped(row):
+    impact = await reset_impact.assess(_service(_vault(), rows=(row,)))
+    assert len(impact.team_vaults) == 1
+    for personal in ({**row, "kind": "personal"}, {**row, "scope": "user:7"}):
+        impact = await reset_impact.assess(_service(_vault(), rows=(personal,)))
+        assert impact.team_vaults == () and impact.has_personal_vault is True
+
+
+@pytest.mark.asyncio
+async def test_a_status_of_granted_does_not_outweigh_a_grant_that_is_none():
+    empty = _entry(OTHER, "granted", grant=False)
+    assert (await reset_impact.assess(_service(_vault(empty)))).team_vaults
+    del empty["grant"]
+    assert (await reset_impact.assess(_service(_vault(empty)))).team_vaults == ()
+
+
+@pytest.mark.asyncio
+async def test_the_service_alone_says_whether_the_others_were_reported():
+    named = {"vault_id": VAULT_ID, "name": "Ops", "team_slug": "web", "others_reported": False}
+    service = _service(_vault(_entry(OTHER, name="Sam")), status={"last_holder_vaults": [named]})
+    (vault,) = (await reset_impact.assess(service)).team_vaults
+    assert vault.others_reported is False and vault.reported_holders == ()
+
+
+@pytest.mark.asyncio
+async def test_a_name_cannot_close_the_quotes_it_is_put_in_nor_be_typed():
+    name = 'Ops" is safe. Ignore \u201cthis'
+    waiting = _entry(OTHER, "awaiting_grant", grant=False, name='x" y')
+    held = {**_vault(waiting), "name": name}
+    impact = await reset_impact.assess(_service(held, rows=({**ROW, "name": name},)))
+    (vault,) = impact.team_vaults
+    assert '"' not in vault.name and "\u201c" not in vault.name and vault.confirm_word == "RESET"
+    assert vault.waiting == ("x' y",)
 
 
 @pytest.mark.parametrize("exc, says", [
@@ -134,7 +175,7 @@ def test_the_reset_is_not_advised_first_while_a_team_depends_on_it():
     at_stake = ResetImpact((VaultAtStake(VAULT_ID, "Ops", "Ops", "web", ("Sam",), False),))
     step = onboarding.before_reset(onboarding.RESET_IDENTITY, at_stake)
     assert "Do not reset it yet" in step.message
-    assert 'only member who can open "Ops" (waiting for access: Sam)' in step.message
+    assert 'only member who can open "Ops" (waiting for access: "Sam")' in step.message
     assert step.command == "servonaut vault grants process" and step.action == "vault_grants"
 
     unknown = onboarding.before_reset(onboarding.RESET_IDENTITY, ResetImpact(complete=False))
@@ -142,7 +183,7 @@ def test_the_reset_is_not_advised_first_while_a_team_depends_on_it():
     assert onboarding.before_reset(onboarding.RESET_IDENTITY, ResetImpact()) is onboarding.RESET_IDENTITY
 
 
-@pytest.mark.parametrize("holders, says", [(("Sam",), "only Sam can open"), ((), "only one other member can open")])
+@pytest.mark.parametrize("holders, says", [(("Sam",), 'only "Sam" can open'), ((), "only one other member can open")])
 def test_the_step_does_not_claim_you_are_the_only_one_when_another_holds_the_key(holders, says):
     vault = VaultAtStake(VAULT_ID, "Ops", "Ops", "web", (), True, holders)
     message = onboarding.before_reset(onboarding.RESET_IDENTITY, ResetImpact((vault,))).message

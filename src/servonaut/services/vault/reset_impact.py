@@ -25,6 +25,7 @@ _REPORTED = "identity_compromised"
 _WAY_BACK, _UNSURE = "way_back", "unsure"
 # Typed for a vault whose own name cannot be typed.
 _FALLBACK_WORD = "RESET"
+_QUOTES = str.maketrans({'"': "'", "\u201c": "'", "\u201d": "'", "\uff02": "'"})
 
 
 @dataclass(frozen=True)
@@ -81,28 +82,34 @@ async def assess(service: Any) -> ResetImpact:
     status = await _read(service.identity.status)
     user_id = await _read(service._user_id)
     rows = await _read(service.vaults.list_vaults)
-    personal = None if rows is None else any(row.get("kind") == "personal" for row in rows)
-    reported = status.get("last_holder_vaults") if isinstance(status, Mapping) else None
-    if isinstance(reported, list):
-        entries = [entry for entry in reported if isinstance(entry, Mapping)]
-        found = [await _reported(service, entry, user_id) for entry in entries]
-        at_stake = [vault for vault in found if vault is not None]
-        return ResetImpact(tuple(at_stake), (), len(entries) == len(reported), personal)
+    personal = None if rows is None else any(_is_personal(row) for row in rows)
+    named = status.get("last_holder_vaults") if isinstance(status, Mapping) else None
+    entries = [entry for entry in named if isinstance(entry, Mapping)] if isinstance(named, list) else []
+    complete = not isinstance(named, list) or len(entries) == len(named)
+    # What the service names and what this computer reads: either one is enough to say it.
+    found = [await _reported(service, entry, user_id) for entry in entries]
+    at_stake = [vault for vault in found if vault is not None]
+    named_ids = {str(entry.get("vault_id")) for entry in entries}
+    unchecked: list[str] = []
     if rows is None or user_id is None:
-        return ResetImpact(complete=False, has_personal_vault=personal)
-    at_stake, unchecked = [], []
+        return ResetImpact(tuple(at_stake), (), False, personal)
     for row in rows:
-        if row.get("kind") != "team":
+        if _is_personal(row) or str(row.get("vault_id")) in named_ids:
             continue
         try:
-            found = _worked_out(await service.vaults.fetch_vault(str(row.get("vault_id"))), user_id)
+            worked_out = _worked_out(await service.vaults.fetch_vault(str(row.get("vault_id"))), user_id)
         except Exception as exc:  # noqa: BLE001 - unreadable is its own answer
             logger.info("Could not read who holds a vault key (%s)", loggable_failure(exc))
-            unchecked.append(terminal_safe(row.get("name")))
+            unchecked.append(_shown(row.get("name")))
             continue
-        if found is not None:
-            at_stake.append(found)
-    return ResetImpact(tuple(at_stake), tuple(unchecked), True, personal)
+        if worked_out is not None:
+            at_stake.append(worked_out)
+    return ResetImpact(tuple(at_stake), tuple(unchecked), complete, personal)
+
+
+def _shown(name: object) -> str:
+    """A name as it is put between quotes: it cannot close them."""
+    return terminal_safe(name).translate(_QUOTES)
 
 
 async def _read(call: Any) -> Any:
@@ -135,7 +142,15 @@ def _recovery(vault: Mapping[str, Any]) -> Optional[str]:
 
 
 def _holds_key(entry: Mapping[str, Any]) -> bool:
-    return entry.get("grant") is not None or entry.get("status") == "granted"
+    """By the grant; the status speaks only for an answer that does not say anything about one."""
+    if "grant" in entry:
+        return entry["grant"] is not None
+    return entry.get("status") == "granted"
+
+
+def _is_personal(row: Mapping[str, Any]) -> bool:
+    """Only a vault that is plainly someone's own; anything unclear counts as a team vault."""
+    return row.get("kind") == "personal" or str(row.get("scope", "")).startswith("user:")
 
 
 async def _reported(service: Any, entry: Mapping[str, Any], user_id: Optional[int]) -> Optional[VaultAtStake]:
@@ -162,22 +177,22 @@ def _at_stake(
 ) -> VaultAtStake:
     members = _members(vault, user_id)
     waiting = tuple(
-        terminal_safe(member_label(member)) for member in members if member.get("status") in _WAITING
+        _shown(member_label(member)) for member in members if member.get("status") in _WAITING
     )
     holders = tuple(
-        terminal_safe(member_label(member)) for member in members
-        if _holds_key(member) or (others_reported and member.get("status") == _REPORTED)
+        _shown(member_label(member)) for member in members
+        if others_reported and (_holds_key(member) or member.get("status") == _REPORTED)
     )
-    others_reported = others_reported or bool(holders)
     try:
         unsure = _recovery(vault) == _UNSURE
     except Exception:  # noqa: BLE001 - a list that cannot be read may hold one
         unsure = True
     team = named.get("team")
     slug = named.get("team_slug") or (team.get("slug") if isinstance(team, Mapping) else "")
-    word = confirm_word(named.get("name"))
+    name = named.get("name")
+    word = confirm_word(name) if _shown(name) == str(name) else CONFIRM_PHRASE
     return VaultAtStake(
-        vault_id=terminal_safe(named.get("vault_id")), name=terminal_safe(named.get("name")),
+        vault_id=terminal_safe(named.get("vault_id")), name=_shown(name),
         confirm_word=_FALLBACK_WORD if word == CONFIRM_PHRASE else word, team=terminal_safe(slug or ""),
         waiting=waiting, others_reported=others_reported, reported_holders=holders,
         recovery_key_unsure=unsure,

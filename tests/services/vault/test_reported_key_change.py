@@ -450,3 +450,69 @@ async def test_the_changed_vault_is_read_again_so_that_the_note_goes(tmp_path):
     await RotationService(client, items).rotate(VAULT_ID)
 
     assert computer.note() is None
+
+
+# -- the owner's two computers ----------------------------------------------
+
+
+async def _approved_on_the_first_computer(tmp_path):
+    first, vault = _after_the_change(tmp_path / "first")
+    await _grant_run(first, vault, answer=True)
+    body = next(call.args[2] for call in first.client._signed.await_args_list
+                if call.args[1].endswith("/recipients/3/approve"))
+    vault["roster"][2]["approval"] = {
+        "via": "cli", "approver_identity_id": base.OWNER_ID, "approval_signature": body["approval_signature"],
+    }
+    return vault
+
+
+def _second_computer(tmp_path, vault):
+    """Took the same key back, saw it changed, and was never asked about anybody."""
+    computer = base._Computer(tmp_path / "second")
+    state = VaultLocalState(computer.state_path)
+    state.settle_reported_grant(VAULT_ID, 1)
+    computer.client._signed = AsyncMock(return_value={"accepted": []})
+    return computer
+
+
+@pytest.mark.asyncio
+async def test_who_the_owner_confirmed_on_the_other_computer_is_not_asked_about_again(tmp_path):
+    vault = await _approved_on_the_first_computer(tmp_path)
+    second = _second_computer(tmp_path, vault)
+
+    run, asked = await _grant_run(second, vault, answer=True)
+    assert asked == [] and run["pending_confirmation"] == []
+    assert second.client._signed.await_args.args[1].endswith("/grants")
+
+    third = _second_computer(tmp_path / "rotating", vault)
+    assert _users(await _rotate(third, vault)) == [1, 3]
+
+
+@pytest.mark.parametrize("change", [
+    {"approval_signature": None},
+    {"approval_signature": base._b64(b"0" * 64)},
+    {"approver_identity_id": base.SAM_ID},
+    {"via": "cli", "approval_signature": "not base64"},
+])
+@pytest.mark.asyncio
+async def test_only_a_signature_of_this_persons_identity_counts_as_confirmed(tmp_path, change):
+    vault = await _approved_on_the_first_computer(tmp_path)
+    vault["roster"][2]["approval"].update(change)
+    second = _second_computer(tmp_path, vault)
+
+    run, _asked = await _grant_run(second, vault)
+
+    assert [entry["user_id"] for entry in run["pending_confirmation"]] == [3]
+    second.client._signed.assert_not_awaited()
+
+
+def test_an_approval_of_another_identity_of_that_member_does_not_count(tmp_path):
+    computer = base._Computer(tmp_path)
+    signature = crypto.sign(base.OWNER_SEED, crypto.recipient_approval_message(
+        VAULT_ID, 3, KIM_ID, b"1" * 32, base.OWNER_ID))
+    entry = {"user_id": 3, "identity": {"identity_id": KIM_ID}, "approval": {
+        "approver_identity_id": base.OWNER_ID, "approval_signature": base._b64(signature)}}
+
+    assert computer.client.approved_by_me(VAULT_ID, entry, b"1" * 32) is True
+    assert computer.client.approved_by_me(VAULT_ID, entry, b"2" * 32) is False
+    assert computer.client.approved_by_me("another", entry, b"1" * 32) is False

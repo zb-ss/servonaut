@@ -34,6 +34,7 @@ from servonaut.services.vault.display import (
     approval_question,
     grant_summary,
     member_approval_lines,
+    key_change_required_line,
     rotation_summary,
     ssh_rotation_failure,
     terminal_safe,
@@ -441,6 +442,15 @@ async def _next_step(services: Any, status: Any) -> Optional[dict[str, Any]]:
     return dict(step) if isinstance(step, Mapping) else None
 
 
+async def _listed_vaults(services: Any) -> Any:
+    """For a note after a status read, which never fails because of it."""
+    try:
+        return await _invoke(services, "list_vaults")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not list the vaults (%s)", type(exc).__name__)
+        return []
+
+
 def _print_next_step(step: Optional[Mapping[str, Any]]) -> None:
     if not step or step.get("code") == "ready":
         return
@@ -464,6 +474,13 @@ _VAULT_STATE_WORDS = {
 }
 
 
+def _print_key_changes_required(vaults: Any) -> None:
+    for vault in vaults if isinstance(vaults, list) else []:
+        line = key_change_required_line(vault) if isinstance(vault, Mapping) else None
+        if line:
+            print(line)
+
+
 def _print_vaults(vaults: Any) -> None:
     """``vault list`` for people: one line per vault, the columns the Vault screen shows."""
     rows = [vault for vault in vaults if isinstance(vault, Mapping)] if isinstance(vaults, list) else []
@@ -482,6 +499,7 @@ def _print_vaults(vaults: Any) -> None:
     widths = [max(len(row[column]) for row in table) for column in range(len(table[0]))]
     for row in table:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
+    _print_key_changes_required(rows)
 
 
 def _print_created_vault(vault: Any) -> None:
@@ -526,17 +544,22 @@ def _confirm(args: argparse.Namespace, prompt: str) -> bool:
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
 
+def _quoted(names: Any) -> str:
+    """Names in quotes, so that one cannot read as part of the sentence around it."""
+    return ", ".join(f'"{name}"' for name in names)
+
+
 def _vault_lines(vault: Any) -> list[str]:
     team = f" (team {vault.team})" if vault.team else ""
     lines = [f'  "{vault.name}"{team}']
     if vault.others_reported:
-        who = ", ".join(vault.reported_holders) or "one other member"
+        who = _quoted(vault.reported_holders) or "one other member"
         lines.append(f"    After the reset only {who} could still open it, and that vault identity was "
                      "reported compromised.")
     if vault.recovery_key_unsure:
         lines.append("    Its recovery key may not open it: it gets the vault's key only when that key is "
                      "next changed.")
-    lines.append(f"    Waiting for access: {', '.join(vault.waiting) or 'nobody'}")
+    lines.append(f"    Waiting for access: {_quoted(vault.waiting) or 'nobody'}")
     return lines
 
 
@@ -573,16 +596,20 @@ def _confirm_reset(args: argparse.Namespace, impact: Any) -> bool:
     """A loss for a whole team is typed out, vault by vault; ``--yes`` never skips that."""
     for line in _reset_warning(impact):
         print(line, file=sys.stderr)
-    if not impact.team_vaults:
+    # A team vault that could not be checked counts like one that would be lost.
+    blind = bool(impact.unchecked) or not impact.complete
+    if not impact.team_vaults and not blind:
         return _confirm(args, "Resetting an identity can remove vault access")
     if not sys.stdin.isatty():
         print("Nothing was reset: losing a team vault has to be confirmed by typing its name in a terminal, "
               "and --yes does not skip that.", file=sys.stderr)
         return False
-    for vault in impact.team_vaults:
-        print(f"Type {vault.confirm_word} to give up this vault, or press Enter to stop: ",
-              end="", file=sys.stderr, flush=True)
-        if sys.stdin.readline().rstrip("\r\n") != vault.confirm_word:
+    asked = [(vault.confirm_word, f'give up the team vault "{vault.name}"') for vault in impact.team_vaults]
+    if blind:
+        asked.append(("RESET", "reset although not every team vault could be checked"))
+    for word, what in asked:
+        print(f"Type {word} to {what}, or press Enter to stop: ", end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().rstrip("\r\n") != word:
             print("Stopped. Nothing was reset.", file=sys.stderr)
             return False
     return True
@@ -1338,6 +1365,7 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 _print(status, json_output=False)
                 _print_next_step(step)
+                _print_key_changes_required(await _listed_vaults(services))
         elif command == "setup":
             result = await _invoke(
                 services,

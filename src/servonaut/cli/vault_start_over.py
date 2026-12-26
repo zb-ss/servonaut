@@ -517,7 +517,7 @@ async def _close(service: Any) -> None:
         result = close()
         if hasattr(result, "__await__"):
             await result
-    except Exception:  # noqa: BLE001 - cleanup never replaces the command's answer
+    except BaseException:  # noqa: BLE001 - not even an interrupt here replaces the command's answer
         logger.debug("Closing the vault service failed", exc_info=True)
 
 
