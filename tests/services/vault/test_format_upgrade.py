@@ -1,4 +1,4 @@
-"""Tests for the review before a vault upgrade and what is owed after it."""
+"""Tests for the review before a vault upgrade."""
 
 from __future__ import annotations
 
@@ -228,32 +228,6 @@ def test_nothing_older_for_a_vault_that_moved_on() -> None:
         refused("other_format", upgrade.require_no_step_back, value, 2)
 
 
-def owed(chain=None, **changes: Any) -> upgrade.Owed:
-    given: dict[str, Any] = {
-        "me": BOB, "is_owner": True, "had_recovery_key": True, "verified_recovery_keys": []}
-    given.update(changes)
-    return upgrade.owed_recovery_key(chain or upgraded_chain(), **given)
-
-
-def test_the_new_recovery_key_is_owed_until_it_is_there() -> None:
-    new = key_of("n", layout=2)
-    assert owed() is upgrade.Owed.REGISTER
-    assert owed(had_recovery_key=None) is upgrade.Owed.REGISTER
-    for other in (key_of("o"), key_of("n", layout=2, owner=ALICE), key_of("n", layout=2, vault_id="x")):
-        assert owed(verified_recovery_keys=[other]) is upgrade.Owed.REGISTER
-    assert owed(verified_recovery_keys=[new]) is upgrade.Owed.GRANT  # not known: repeat it
-    assert owed(verified_recovery_keys=[new], granted=[]) is upgrade.Owed.GRANT
-    assert owed(verified_recovery_keys=[new], granted=["n"]) is upgrade.Owed.NOTHING
-
-
-def test_who_owes_nothing() -> None:
-    assert owed(is_owner=False) is upgrade.Owed.NOTHING
-    assert owed(had_recovery_key=False) is upgrade.Owed.NOTHING
-    assert owed(format1_chain()) is upgrade.Owed.NOTHING
-    born = TWO.new_version(vault_id=VAULT_ID, scope=SCOPE, creator=BOB)
-    assert owed(chain_of([born.record], vault_id=VAULT_ID, scope=SCOPE, creator=BOB)) is upgrade.Owed.NOTHING
-
-
 def test_no_shortcut_to_a_review_or_a_yes() -> None:
     result = review()
     for value in (result, upgrade.agree(result)):
@@ -268,17 +242,6 @@ def test_the_older_part_of_an_upgraded_vault_is_not_upgraded() -> None:
         forge(CHAIN, update_needed=True), caller=caller(), people=[], item_types=[],
         listed_recovery_keys=[], service_hint={"enabled": True})
     assert result.blockers == ("already_upgraded",)
-
-
-def test_every_key_of_the_owner_needs_its_grant() -> None:
-    keys = [key_of("n", layout=2), key_of("m", layout=2)]
-    assert owed(verified_recovery_keys=keys, granted=["n"]) is upgrade.Owed.GRANT
-    assert owed(verified_recovery_keys=keys, granted=["n", "m"]) is upgrade.Owed.NOTHING
-    earlier = key_of("e", layout=2, owner=CAROL)
-    assert owed(verified_recovery_keys=[earlier], granted=["e"]) is upgrade.Owed.REGISTER
-    mine = {"verified_recovery_keys": [earlier], "my_identity_ids": [CAROL.identity_id]}
-    assert owed(granted=["e"], **mine) is upgrade.Owed.NOTHING
-    assert owed(granted=[], **mine) is upgrade.Owed.GRANT
 
 
 def test_nobody_who_has_access_drops_out_unnamed() -> None:

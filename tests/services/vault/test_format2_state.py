@@ -24,7 +24,7 @@ from servonaut.services.vault.chain import (
 from servonaut.services.vault.format2_state import SeenWrite
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.pins_blob import LocalAnchors, build_pins
-from servonaut.services.vault.recovery_key_v2 import RotationOwed
+from servonaut.services.vault.recovery_key_v2 import RemovalOwed, RotationOwed
 from servonaut.services.vault.rewrap_rule import Seen
 
 VAULT = "3f0c8d2a-9b1e-4c6f-8d7a-5e4b3c2a1f00"
@@ -315,6 +315,29 @@ def test_only_a_verified_newer_version_settles_the_note(state) -> None:
     assert state.rotation_owed(VAULT) is None
 
 
+def test_a_recovery_key_made_here_is_noted_until_proven_or_removed(state) -> None:
+    for name in (ESCROW, "second", ESCROW):
+        state.remember_registered_recovery_key(VAULT, name)
+    assert state.registered_recovery_keys(VAULT) == {ESCROW, "second"}
+    assert state.registered_recovery_keys(OTHER_VAULT) == frozenset()
+    state.forget_registered_recovery_key(VAULT, ESCROW)
+    assert state.registered_recovery_keys(VAULT) == {"second"}
+    state.remember_removed_recovery_key(VAULT, "second")
+    state.remember_registered_recovery_key(VAULT, "second")
+    assert state.registered_recovery_keys(VAULT) == frozenset()
+
+
+def test_the_note_of_a_removal_is_settled_by_a_newer_version(state) -> None:
+    assert state.removal_rotation_owed(VAULT) is None
+    state.owe_removal_rotation(RemovalOwed(VAULT, 3))
+    state.owe_removal_rotation(RemovalOwed(VAULT, 2))
+    state.owe_rotation(note(4))
+    state.settle_rotation(chain_at(3))
+    assert state.removal_rotation_owed(VAULT) == RemovalOwed(VAULT, 3)
+    state.settle_rotation(chain_at(4))
+    assert state.removal_rotation_owed(VAULT) is None and state.rotation_owed(VAULT) == note(4)
+
+
 # --- discarded vaults -------------------------------------------------------
 
 
@@ -324,6 +347,8 @@ def fill(state: VaultLocalState, vault_id: str) -> None:
     state.remember_removed_recovery_key(vault_id, ESCROW)
     state.record_had_recovery_key(vault_id, True)
     state.owe_rotation(note(vault_id=vault_id))
+    state.remember_registered_recovery_key(vault_id, "made here")
+    state.owe_removal_rotation(RemovalOwed(vault_id, 2))
 
 
 def test_a_discarded_vault_is_remembered_and_keeps_nothing_else(state, path) -> None:
@@ -388,7 +413,10 @@ DAMAGE = [
         [], {VAULT: []}, {VAULT: {**GOOD_NOTE, "version": 0}}, {VAULT: {**GOOD_NOTE, "escrow_id": ""}},
         {VAULT: without(GOOD_NOTE, "keys_digest")},
     )
-] + [("discarded_vaults", value, ("was_discarded", VAULT)) for value in ({}, [None])]
+] + [("registered_recovery_keys", value, ("registered_recovery_keys", VAULT)) for value in (
+    [], {VAULT: "a"})] + [("removal_owed", value, ("removal_rotation_owed", VAULT)) for value in (
+    [], {VAULT: []}, {VAULT: {"version": 0}})] + [
+    ("discarded_vaults", value, ("was_discarded", VAULT)) for value in ({}, [None])]
 
 
 @pytest.mark.parametrize("key, value, read", DAMAGE)
@@ -467,10 +495,12 @@ def test_the_released_app_keeps_every_new_key_and_sees_no_rollback(state, path) 
     state.remember_removed_recovery_key(VAULT, ESCROW)
     state.record_had_recovery_key(VAULT, True)
     state.owe_rotation(note())
+    state.remember_registered_recovery_key(VAULT, "made here")
+    state.owe_removal_rotation(RemovalOwed(VAULT, 3))
     state.discard_vault("22222222-2222-4222-8222-222222222222")  # leak-guard:allow, an invented id
     new_keys = {
         "vault_heads_v2", "keys_pins", "own_keys", "exposed", "items_seen", "compromised", "discarded_vaults",
-        "removed_recovery_keys", "had_recovery_key", "recovery_owed",
+        "removed_recovery_keys", "had_recovery_key", "recovery_owed", "registered_recovery_keys", "removal_owed",
     }
     before = {key: document(path)[key] for key in new_keys}
 

@@ -19,6 +19,7 @@ from servonaut.services.vault.rewrap_rule import Former, Member, Signers
 from test_formats import (
     ALICE, BOB, ONE, SCOPE, TWO, V2, VAULT_ID, b64, chain_of, raw, forge, random_identity, upgraded_chain,
 )
+from test_format_upgrade import format1_chain
 
 CHAIN = upgraded_chain()
 KEY = raw(V2["vault"]["upgraded_record"]["vault_key_hex"])
@@ -64,6 +65,7 @@ def challenge_answer(made: rk.MadeRecoveryKey, **changes: Any) -> dict[str, Any]
 
 
 PINNED = {BOB.identity_id: BOB.with_keys}
+FACTS = make().facts
 
 
 def test_a_key_is_made_registered_and_used_again() -> None:
@@ -468,10 +470,8 @@ def test_keys_that_are_never_sealed_to() -> None:
     proof = proof_of(made)
     record, identifier = listed(made, grant_proof=proof), made.facts.escrow_id
     removed = rotation([record], removed_ids=[identifier], answers={identifier: True})
-    former = rotation([record], owners=[ALICE.with_keys])
-    for plan in (removed, former):
-        assert (plan.step, plan.seal, plan.questions, plan.left_out) == (
-            rk.RotationStep.ROTATE, (), (), (identifier,))
+    assert (removed.step, removed.seal, removed.questions, removed.left_out) == (
+        rk.RotationStep.ROTATE, (), (), (identifier,))
     gone = rotation([listed(made, revoked_at="2027-01-01T00:00:00Z")])
     assert (gone.step, gone.seal, gone.left_out, gone.questions) == (rk.RotationStep.ROTATE, (), (), ())
 
@@ -571,3 +571,194 @@ def test_asking_for_proven_keys_still_refuses_a_bad_record() -> None:
 def test_a_vault_that_cannot_be_rotated_here_is_named() -> None:
     refused("update_needed", rk.recovery_keys_at_rotation, forge(CHAIN, update_needed=True), records=[],
             owners=[], signers=SIGNERS, is_owner=True, removed_ids=[])
+
+
+# --- Whose proof counts -----------------------------------------------------
+
+
+@pytest.mark.parametrize("signers", [
+    Signers(members=(Member(BOB.with_keys, "owner"), Member(ALICE.with_keys, "member"))),
+    Signers(members=(Member(BOB.with_keys, "owner"), Member(ALICE.with_keys, "viewer"))),
+    Signers(members=(Member(BOB.with_keys, "owner"), Member(ALICE.with_keys, "admin", retired=True))),
+    Signers(members=(Member(BOB.with_keys, "owner"), Member(ALICE.with_keys, "admin", compromised=True))),
+    Signers(members=(Member(BOB.with_keys, "owner"), Member(ALICE.with_keys, "admin")),
+            awaiting_approval=frozenset({ALICE.user_id})),
+    Signers(members=(Member(BOB.with_keys, "owner"),), former=(Former(ALICE.with_keys),)),
+], ids=["member", "viewer", "retired", "compromised", "awaiting approval", "left"])
+def test_a_proof_of_somebody_who_could_not_have_granted_is_no_proof(signers: Signers) -> None:
+    made = make()
+    for proof in (proof_of(made, by=ALICE), proof_of(made, by=ALICE, signature=b64(b"s" * 64))):
+        assert proven(made, signers, grant_proof=proof) == frozenset()
+        plan = rotation([listed(made, grant_proof=proof)], signers=signers)
+        assert [(q.escrow_id, q.problem) for q in plan.questions] == [(made.facts.escrow_id, None)]
+
+
+def test_a_proof_of_a_current_admin_counts() -> None:
+    made = make()
+    assert proven(made, grant_proof=proof_of(made, by=ALICE)) == {made.facts.escrow_id}
+
+
+def test_a_no_wins_over_a_proof_and_over_the_recovery() -> None:
+    made = make()
+    identifier = made.facts.escrow_id
+    record = listed(made, grant_proof=proof_of(made))
+    done = rk.answer_challenge(find(made.printed, [listed(made)]), challenge_answer(made), pinned=PINNED)
+    for note_ in (None, done.owed):
+        plan = rotation([record], note=note_, answers={identifier: False})
+        assert (plan.step, plan.seal, plan.declined) == (rk.RotationStep.REMOVE_FIRST, (), (identifier,))
+
+
+@pytest.mark.parametrize("is_owner, step", [
+    (True, rk.RotationStep.REMOVE_FIRST), (False, rk.RotationStep.ASK_OWNER),
+])
+def test_a_key_of_an_unknown_owner_is_asked_about_and_only_a_no_goes_on(is_owner, step) -> None:
+    made = make(label="drawer")
+    identifier = made.facts.escrow_id
+    records = [listed(made, grant_proof=proof_of(made), created_at="2027-01-02T00:00:00Z")]
+    for answers in ({}, {identifier: True}):
+        plan = rotation(records, owners=[ALICE.with_keys], is_owner=is_owner, answers=answers)
+        assert (plan.step, plan.seal, plan.left_out) == (rk.RotationStep.ASK, (), ())
+        assert plan.questions == (rk.RecoveryKeyQuestion(identifier, None, None, "owner_unknown"),)
+    no = rotation(records, owners=[], is_owner=is_owner, answers={identifier: False})
+    assert (no.step, no.declined, no.left_out) == (step, (identifier,), ())
+    assert rk.RecoveryRefused.texts["owner_unknown"].startswith("this computer can't check who made")
+
+
+# --- The note ---------------------------------------------------------------
+
+NOTE = rk.RotationOwed(VAULT_ID, CHAIN.head.version, STORED["escrow_id"], b"d" * 32)
+
+
+@pytest.mark.parametrize("changes", [
+    {"vault_id": ""}, {"vault_id": 1}, {"version": True}, {"version": 0}, {"escrow_id": ""},
+    {"escrow_id": None}, {"keys_digest": "d" * 32}, {"keys_digest": b"d"},
+])
+def test_every_part_of_a_note_is_checked_wherever_it_is_read(changes: dict) -> None:
+    damaged = dataclasses.replace(NOTE, **changes)
+    refused_local = [
+        lambda: rk.require_no_rotation_owed(damaged, CHAIN),
+        lambda: rotation([], note=damaged),
+        lambda: rk.recovery_key_for_rotation({"escrow_id": damaged.escrow_id}, note=damaged),
+    ]
+    for call in refused_local:
+        with pytest.raises(VaultRefused) as error:
+            call()
+        assert error.value.code == "local_state"
+
+
+def test_a_note_about_an_earlier_version_no_longer_seals_to_its_key() -> None:
+    made = make()
+    done = rk.answer_challenge(find(made.printed, [listed(made)]), challenge_answer(made), pinned=PINNED)
+    old = dataclasses.replace(done.owed, version=CHAIN.head.version - 1)
+    plan = rotation([listed(made)], note=old)
+    assert plan.step is rk.RotationStep.ASK and plan.seal == ()
+    assert rotation([listed(made)], owners=[], note=old).questions[0].problem == "owner_unknown"
+
+
+def test_a_removal_owes_a_change_of_the_key_too() -> None:
+    removal = rk.RemovalOwed(VAULT_ID, CHAIN.head.version)
+    refused("rotate_first", rk.require_no_rotation_owed, removal, CHAIN)
+    rk.require_no_rotation_owed(dataclasses.replace(removal, version=CHAIN.head.version - 1), CHAIN)
+
+
+# --- Copies and removal dates -----------------------------------------------
+
+
+@pytest.mark.parametrize("first", ["unsigned", "signed"])
+def test_a_recovery_takes_the_copy_the_owner_signed(first: str) -> None:
+    made = make(label="drawer")
+    unsigned = listed(made, owner_identity_id=ALICE.identity_id, label="the service's words")
+    records = [unsigned, listed(made)] if first == "unsigned" else [listed(made), unsigned]
+    found = find(made.printed, records)
+    assert (found.recovery.label, found.recovery.owner_verified) == ("drawer", True)
+
+
+@pytest.mark.parametrize("said", [False, 0, "", [], True, 7])
+def test_a_removal_date_that_is_no_text_is_neither_live_nor_removed(said) -> None:
+    made = make()
+    record = listed(made, revoked_at=said, grant_proof=proof_of(made))
+    plan = rotation([record])
+    assert plan.step is rk.RotationStep.ASK and plan.seal == ()
+    assert [q.problem for q in plan.questions] == ["recovery_record_invalid"]
+    assert proven(made, grant_proof=proof_of(made), revoked_at=said) == frozenset()
+    refused("recovery_record_invalid", find, made.printed, [record])
+
+
+def test_a_missing_removal_date_is_live() -> None:
+    made = make()
+    record = listed(made, grant_proof=proof_of(made))
+    del record["revoked_at"]
+    assert [key.escrow_id for key in rotation([record]).seal] == [made.facts.escrow_id]
+
+
+def test_the_key_of_a_recovery_with_an_unreadable_removal_date_is_not_used() -> None:
+    made = make()
+    done = rk.answer_challenge(find(made.printed, [listed(made)]), challenge_answer(made), pinned=PINNED)
+    refused("recovery_record_invalid", rk.recovery_key_for_rotation, listed(made, revoked_at=False), note=done.owed)
+    refused("recovery_key_removed", rk.recovery_key_for_rotation, listed(made, revoked_at="x"), note=done.owed)
+
+
+# --- What an opening owes ---------------------------------------------------
+
+
+def key(name: str, **changes: Any):
+    """A verified live recovery key of the owner."""
+    return forge(FACTS, escrow_id=name, **changes)
+
+
+def owed(*names: str, chain=CHAIN, **changes: Any) -> rk.OwedRecovery:
+    given: dict[str, Any] = {
+        "me": BOB, "is_owner": True, "had_recovery_key": True,
+        "verified_recovery_keys": [key(name) for name in names]}
+    given.update(changes)
+    return rk.owed_recovery_key(chain, **given)
+
+
+def test_the_new_recovery_key_is_owed_until_it_is_there() -> None:
+    assert owed().step is rk.Owed.REGISTER
+    assert owed(had_recovery_key=None).step is rk.Owed.REGISTER
+    for other in (key("n", format=1), key("n", owner_identity_id=ALICE.identity_id), key("n", vault_id="x")):
+        assert owed(verified_recovery_keys=[other]).step is rk.Owed.REGISTER
+    assert owed("n", granted=["n"]) == rk.OwedRecovery(rk.Owed.NOTHING)
+
+
+def test_only_a_key_made_here_gets_the_vault_key_unasked() -> None:
+    assert owed("n", registered_here=["n"]) == rk.OwedRecovery(rk.Owed.GRANT, grant=("n",))
+    asked = owed("m", "n", registered_here=["n"])
+    assert asked.step is rk.Owed.ASK and asked.grant == ()
+    assert [(q.escrow_id, q.label, q.problem) for q in asked.questions] == [("m", FACTS.label, None)]
+    yes = owed("m", "n", registered_here=["n"], answers={"m": True})
+    assert (yes.step, yes.grant) == (rk.Owed.GRANT, ("m", "n"))
+    no = owed("m", granted=["m"], answers={"m": False})
+    assert no == rk.OwedRecovery(rk.Owed.REMOVE, declined=("m",))
+    assert owed("m", answers={"m": 1}).step is rk.Owed.ASK
+
+
+def test_a_key_removed_here_gets_nothing_and_is_no_way_back() -> None:
+    assert owed("n", removed_ids=["n"], registered_here=["n"], answers={"n": True}).step is rk.Owed.REGISTER
+    assert owed("n", granted=["n"], removed_ids=["n"]).step is rk.Owed.REGISTER
+    assert owed("m", "n", granted=["m"], removed_ids=["n"]) == rk.OwedRecovery(rk.Owed.NOTHING)
+
+
+def test_an_earlier_identity_of_the_owner_is_the_owner() -> None:
+    earlier = key("e", owner_identity_id=ALICE.identity_id)
+    mine = {"verified_recovery_keys": [earlier], "my_identity_ids": [ALICE.identity_id]}
+    assert owed(granted=["e"], **mine).step is rk.Owed.NOTHING
+    assert owed(**mine).step is rk.Owed.ASK
+
+
+def test_who_owes_nothing() -> None:
+    nothing = rk.OwedRecovery(rk.Owed.NOTHING)
+    assert owed(is_owner=False) == owed(had_recovery_key=False) == nothing
+    assert owed(is_owner=1) == nothing
+    assert owed(chain=format1_chain()) == nothing
+    born = TWO.new_version(vault_id=VAULT_ID, scope=SCOPE, creator=BOB)
+    assert owed(chain=chain_of([born.record], vault_id=VAULT_ID, scope=SCOPE, creator=BOB)) == nothing
+
+
+@pytest.mark.parametrize("which", ["note", "removal"])
+def test_nothing_is_granted_or_made_before_the_change_that_is_owed(which: str) -> None:
+    value = NOTE if which == "note" else rk.RemovalOwed(VAULT_ID, CHAIN.head.version)
+    refused("rotate_first", owed, "n", registered_here=["n"], **{which: value})
+    refused("rotate_first", owed, **{which: value})
+    assert owed(**{which: dataclasses.replace(value, version=1)}).step is rk.Owed.REGISTER

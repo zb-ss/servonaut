@@ -8,7 +8,6 @@ Nothing is sent or stored here.
 
 from __future__ import annotations
 
-import enum
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import InitVar, dataclass
 from typing import Any
@@ -345,44 +344,3 @@ def require_no_step_back(vault_format: int, value_format: int) -> None:
     # Its own code: this value is the service's, and going back is a contradiction.
     _require(value_format >= vault_format, "format_step_back")
     _require(value_format == vault_format, "other_format")
-
-
-class Owed(enum.Enum):
-    NOTHING = "nothing"
-    REGISTER = "register"
-    #: Registered, but the current vault key was never given to it.
-    GRANT = "grant"
-
-
-def owed_recovery_key(
-    chain: VerifiedChain,
-    *,
-    me: OwnIdentity,
-    is_owner: bool,
-    had_recovery_key: bool | None,
-    verified_recovery_keys: Iterable[VerifiedRecoveryKey],
-    granted: Collection[str] = (),
-    my_identity_ids: Collection[str] = (),
-) -> Owed:
-    """What an upgraded vault still owes its owner; asked at every opening.
-
-    *had_recovery_key* is what this computer noted at the upgrade, ``None`` on a
-    computer that did not see it, which asks too.  *verified_recovery_keys* are
-    the live ones of the vault and *granted* those with a valid proof of a grant
-    of the current version (:func:`.recovery_key_v2.proven_recovery_keys`); what
-    the service only says does not count.  *my_identity_ids* are the
-    pinned earlier identities of the owner: their keys are still the owner's.
-    """
-    _require(isinstance(chain, VerifiedChain) and isinstance(me, OwnIdentity), "not_checked")
-    upgraded = chain.format >= FORMAT_TWO and any(version.format == FORMAT_ONE for version in chain.versions)
-    if not upgraded or is_owner is not True or had_recovery_key is False:
-        return Owed.NOTHING
-    mine = [key.escrow_id for key in verified_recovery_keys
-            if key.vault_id == chain.vault_id and key.format == FORMAT_TWO
-            and key.owner_identity_id in {me.identity_id, *my_identity_ids}]
-    if not mine:
-        return Owed.REGISTER
-    # Repeating a grant is harmless; a printed key that opens nothing is not.
-    if not all(escrow_id in granted for escrow_id in mine):
-        return Owed.GRANT
-    return Owed.NOTHING

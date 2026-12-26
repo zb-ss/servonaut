@@ -16,6 +16,7 @@ from typing import Any
 
 from . import crypto, crypto_v2, hybrid_kem
 from .chain import (
+    FORMAT_ONE,
     FORMAT_TWO,
     Checked,
     OwnIdentity,
@@ -33,6 +34,8 @@ from .rewrap_rule import Signers, require_current_creator
 
 _IDENTITY_PREFIX = "SVRK1"
 _PREFIXES = {1: "SVTR1", 2: crypto_v2.RECOVERY_KEY_PREFIX}
+#: Who may give the vault key to a recovery key.
+_GRANTERS = frozenset({"owner", "admin"})
 
 
 class RecoveryRefused(StepRefused):
@@ -62,6 +65,8 @@ class RecoveryRefused(StepRefused):
                                     "does not know",
         "recovery_grant_invalid": "what the recovery key was given cannot be verified",
         "rotate_first": "rotate the vault key before anything else is written",
+        "owner_unknown": "this computer can't check who made this recovery key; it may have been made under an "
+                         "earlier identity of the owner that this computer has not seen",
     }
 
 
@@ -215,9 +220,12 @@ def find_recovery_key(
         except (VaultRefused, crypto.VaultCryptoError):
             continue
     _require(proven, "recovery_record_invalid")
-    live = [recovery for record, recovery in proven if record.get("revoked_at") is None]
-    _require(live, "recovery_key_removed")
-    recovery = live[0]
+    live = [recovery for record, recovery in proven if _revocation(record) is _Revocation.LIVE]
+    if not live:
+        removed = any(_revocation(record) is _Revocation.REMOVED for record, _ in proven)
+        raise RecoveryRefused("recovery_key_removed" if removed else "recovery_record_invalid")
+    # A copy under the pinned owner's signature goes before one whose label is nobody's word.
+    recovery = max(live, key=lambda found: found.owner_verified)
     _require(usable_ids is None or recovery.escrow_id in usable_ids, "recovery_not_current")
     return FoundRecoveryKey(recovery, chain, me, secret, _CHECKED)
 
@@ -235,15 +243,37 @@ class RotationOwed:
     keys_digest: bytes
 
 
-def require_no_rotation_owed(note: RotationOwed | None, chain: VerifiedChain) -> None:
-    """At every write to a vault: no rotation is owed after a recovery."""
+@dataclass(frozen=True)
+class RemovalOwed:
+    """Written to the state before a recovery key is removed.
+
+    The removed key only stops working once a newer version of the vault is
+    verified.
+    """
+
+    vault_id: str
+    version: int
+
+
+def require_note(note: Any) -> None:
+    """A note this computer wrote is whole; anything else is its own damage."""
+    require(isinstance(note, (RotationOwed, RemovalOwed)), "local_state")
+    require(isinstance(note.vault_id, str) and bool(note.vault_id), "local_state")
+    require(type(note.version) is int and note.version >= 1, "local_state")
+    if isinstance(note, RotationOwed):
+        require(isinstance(note.escrow_id, str) and bool(note.escrow_id), "local_state")
+        require(
+            isinstance(note.keys_digest, bytes) and len(note.keys_digest) == crypto.FINGERPRINT_BYTES,
+            "local_state",
+        )
+
+
+def require_no_rotation_owed(note: RotationOwed | RemovalOwed | None, chain: VerifiedChain) -> None:
+    """At every write to a vault: no rotation is owed after a recovery or a removal."""
     _require(isinstance(chain, VerifiedChain), "not_checked")
     if note is None:
         return
-    require(
-        isinstance(note, RotationOwed) and type(note.version) is int and note.version >= 1,
-        "local_state",
-    )
+    require_note(note)
     _require(note.vault_id == chain.vault_id, "other_vault")
     _require(chain.head.version > note.version, "rotate_first")
 
@@ -254,11 +284,14 @@ def recovery_key_for_rotation(record: Any, *, note: RotationOwed) -> VerifiedRec
     Its public keys are the ones noted at the recovery.  The label is not verified.
     """
     require(isinstance(note, RotationOwed), "local_state")
+    require_note(note)
     _require(
         isinstance(record, Mapping) and record.get("escrow_id") == note.escrow_id,
         "recovery_record_invalid",
     )
-    _require(record.get("revoked_at") is None, "recovery_key_removed")
+    revoked = _revocation(record)
+    _require(revoked is not _Revocation.REMOVED, "recovery_key_removed")
+    _require(revoked is _Revocation.LIVE, "recovery_record_invalid")
     try:
         return TWO.noted_recovery_key(record, vault_id=note.vault_id, keys_digest=note.keys_digest)
     except (VaultRefused, crypto.VaultCryptoError):
@@ -357,7 +390,8 @@ class RecoveryKeyQuestion:
     label: str | None
     #: As the service says it; not signed.
     created_at: str | None
-    #: ``None``, ``grant_proof_invalid`` or ``recovery_record_invalid``.
+    #: ``None``, ``grant_proof_invalid``, ``recovery_record_invalid`` or
+    #: ``owner_unknown``: nothing is wrong with it that this computer could tell.
     problem: str | None = None
 
 
@@ -367,7 +401,7 @@ class RecoveryRotation:
     seal: tuple[VerifiedRecoveryKey, ...] = ()
     questions: tuple[RecoveryKeyQuestion, ...] = ()
     declined: tuple[str, ...] = ()
-    #: Live keys that are neither sealed to nor asked about; removed before a rotation.
+    #: Keys this computer removed that are still listed; removed again before a rotation.
     left_out: tuple[str, ...] = ()
 
 
@@ -377,10 +411,13 @@ def _proven(record: Mapping[str, Any], chain: VerifiedChain, key: VerifiedRecove
         return False
     named = proof.get("granter_identity_id") if isinstance(proof, Mapping) else None
     require(isinstance(named, str), "grant_proof_invalid")
-    granter = signers.pinned().get(named)
-    if granter is None or named in signers.compromised():
-        return False  # nobody whose word counts: the same as no proof
-    return TWO.verify_grant_proof(record, chain.head, key, granter)
+    member = signers.current(chain.head).get(named)
+    if (
+        member is None or member.role not in _GRANTERS or named in signers.compromised()
+        or (not chain.head.personal and member.identity.user_id in signers.awaiting_approval)
+    ):
+        return False  # could not have made the grant: the same as no proof
+    return TWO.verify_grant_proof(record, chain.head, key, member.identity)
 
 
 def proven_recovery_keys(
@@ -388,28 +425,46 @@ def proven_recovery_keys(
 ) -> frozenset[str]:
     """The ids of those *keys* whose record proves a grant of the current version.
 
-    The granter is pinned and not marked compromised.
+    The granter is a current owner or admin of the vault, not marked
+    compromised and not waiting for approval.
     """
     _require(isinstance(chain, VerifiedChain) and isinstance(signers, Signers), "not_checked")
     by_id = {key.escrow_id: key for key in keys if key.vault_id == chain.vault_id and key.format == FORMAT_TWO}
     return frozenset(
         record["escrow_id"] for record in records
         if isinstance(record, Mapping) and isinstance(record.get("escrow_id"), str)
-        and record["escrow_id"] in by_id and record.get("revoked_at") is None
+        and record["escrow_id"] in by_id and _revocation(record) is _Revocation.LIVE
         and _proven(record, chain, by_id[record["escrow_id"]], signers)
     )
 
 
+class _Revocation(enum.Enum):
+    LIVE = "live"
+    REMOVED = "removed"
+    UNREADABLE = "unreadable"
+
+
+def _revocation(record: Mapping[str, Any]) -> _Revocation:
+    """Whether the list says a key is removed: nothing is live, a date is removed."""
+    said = record.get("revoked_at")
+    if said is None:
+        return _Revocation.LIVE
+    return _Revocation.REMOVED if isinstance(said, str) and said else _Revocation.UNREADABLE
+
+
 def _live(records: Iterable[Any]) -> list[tuple[str, Mapping[str, Any], bool]]:
-    """Id, record and whether the list contradicts itself, for every live recovery key."""
+    """Id, record and whether it is unusable as listed, for every key that is not removed."""
     live: dict[str, Mapping[str, Any]] = {}
     differing: set[str] = set()
     for record in records:
         # Without an id there is nothing that could be removed.
         _require(isinstance(record, Mapping) and _is_id(record.get("escrow_id")),
                  "recovery_record_invalid")
-        if record.get("revoked_at") is None and live.setdefault(record["escrow_id"], record) != record:
-            # Two records under one id would leave the choice to the order of the list.
+        revoked = _revocation(record)
+        if revoked is _Revocation.REMOVED:
+            continue
+        # Two records under one id would leave the choice to the order of the list.
+        if live.setdefault(record["escrow_id"], record) != record or revoked is _Revocation.UNREADABLE:
             differing.add(record["escrow_id"])
     return [(escrow_id, live[escrow_id], escrow_id in differing) for escrow_id in sorted(live)]
 
@@ -455,19 +510,23 @@ def recovery_keys_at_rotation(
     """Which recovery keys a new version of the vault key is sealed to.
 
     Unasked only to a key with a proof of the current grant, and to the key just
-    used for a recovery (*note*).  *owners* are the pinned identities of the
-    current owner, earlier ones included: a key that another identity registered
-    is left out.  *removed_ids* this computer remembers as removed; they are never
-    sealed to.  *answers* holds the person's yes or no by recovery key id.  A key
-    that cannot be checked is asked about, and only a no moves past it: one bad
-    record must not keep the vault key from ever being changed.
+    used for a recovery (*note*, while it is about this version).  *owners* are the
+    pinned identities of the current owner, earlier ones included.  *removed_ids*
+    this computer remembers as removed; they are never sealed to.  *answers* holds
+    the person's yes or no by recovery key id; a no counts whatever else holds.  A
+    key that cannot be checked, or that an identity not among *owners* registered,
+    is asked about, and only a no moves past it: one bad record must not keep the
+    vault key from ever being changed.
     """
     _require(isinstance(chain, VerifiedChain) and isinstance(signers, Signers), "not_checked")
     _require(not chain.update_needed, "update_needed")
     _require(chain.format == FORMAT_TWO, "older_format")
     if note is not None:
         require(isinstance(note, RotationOwed), "local_state")
+        require_note(note)
         _require(note.vault_id == chain.vault_id, "other_vault")
+        # A note about an earlier version has been settled by a change of the key.
+        note = note if note.version == chain.head.version else None
     pinned = {owner.identity_id: owner for owner in owners}
     answers = {} if answers is None else answers
     seal, questions, declined, left_out = [], [], [], []
@@ -477,10 +536,14 @@ def recovery_keys_at_rotation(
         if escrow_id in removed_ids:
             left_out.append(escrow_id)
             continue
-        if owner is None and not used and not differing:
-            left_out.append(escrow_id)
-            continue
         answer = answers.get(escrow_id)
+        if answer is False:
+            declined.append(escrow_id)
+            continue
+        if owner is None and not used and not differing:
+            # No label and no date: nothing on the record is anybody's word here.
+            questions.append(RecoveryKeyQuestion(escrow_id, None, None, "owner_unknown"))
+            continue
         key, label, problem = None, None, "recovery_record_invalid"
         if not differing and used:
             signed = _verified(record, chain, owner)
@@ -500,8 +563,6 @@ def recovery_keys_at_rotation(
                     key, problem = None, "grant_proof_invalid"
         if key is not None:
             seal.append(key)
-        elif answer is False:
-            declined.append(escrow_id)
         else:
             questions.append(_question(record, label, problem))
     if questions:
@@ -520,3 +581,85 @@ def require_rotated_since(recovery: Recovery, chain: VerifiedChain) -> None:
     """Before any write after a recovery: the key of that vault was rotated."""
     _require(isinstance(recovery, Recovery), "not_checked")
     require_no_rotation_owed(recovery.owed, chain)
+
+
+# --- At an opening by the owner ---------------------------------------------
+
+
+class Owed(enum.Enum):
+    NOTHING = "nothing"
+    #: Make a recovery key.
+    REGISTER = "register"
+    #: Give the current vault key to ``grant``.
+    GRANT = "grant"
+    #: Ask about ``questions`` first: a yes gives the key the vault key, a no removes it.
+    ASK = "ask"
+    #: Remove ``declined`` and change the vault key.
+    REMOVE = "remove"
+
+
+@dataclass(frozen=True)
+class OwedRecovery:
+    step: Owed
+    grant: tuple[str, ...] = ()
+    questions: tuple[RecoveryKeyQuestion, ...] = ()
+    declined: tuple[str, ...] = ()
+
+
+def owed_recovery_key(
+    chain: VerifiedChain,
+    *,
+    me: OwnIdentity,
+    is_owner: bool,
+    had_recovery_key: bool | None,
+    verified_recovery_keys: Iterable[VerifiedRecoveryKey],
+    granted: Collection[str] = (),
+    my_identity_ids: Collection[str] = (),
+    removed_ids: Collection[str] = (),
+    registered_here: Collection[str] = (),
+    answers: Mapping[str, bool] | None = None,
+    note: RotationOwed | None = None,
+    removal: RemovalOwed | None = None,
+) -> OwedRecovery:
+    """What an upgraded vault still owes its owner; asked at every opening.
+
+    *had_recovery_key* is what this computer noted at the upgrade, ``None`` on a
+    computer that did not see it, which asks too.  *verified_recovery_keys* are
+    the live ones of the vault and *granted* those with a proof of a grant of the
+    current version (:func:`proven_recovery_keys`); what the service only says
+    does not count.  *my_identity_ids* are the earlier identities of the owner:
+    their keys are still the owner's.  *removed_ids* were removed here: they get
+    nothing and are no way back.  Only a key in *registered_here*, made on this
+    computer and not yet proven, gets the vault key unasked.  *note* and
+    *removal* refuse everything while a change of the vault key is owed.
+    """
+    _require(isinstance(chain, VerifiedChain) and isinstance(me, OwnIdentity), "not_checked")
+    for owed_note in (note, removal):
+        require_no_rotation_owed(owed_note, chain)
+    upgraded = chain.format >= FORMAT_TWO and any(version.format == FORMAT_ONE for version in chain.versions)
+    if not upgraded or is_owner is not True or had_recovery_key is False:
+        return OwedRecovery(Owed.NOTHING)
+    owner_ids = {me.identity_id, *my_identity_ids}
+    mine = {key.escrow_id: key for key in verified_recovery_keys
+            if key.vault_id == chain.vault_id and key.format == FORMAT_TWO
+            and key.owner_identity_id in owner_ids and key.escrow_id not in removed_ids}
+    if not mine:
+        return OwedRecovery(Owed.REGISTER)
+    answers = {} if answers is None else answers
+    grant, questions, declined = [], [], []
+    for escrow_id, key in sorted(mine.items()):
+        answer = answers.get(escrow_id)
+        if answer is False:
+            declined.append(escrow_id)
+        elif escrow_id in granted:
+            continue
+        elif escrow_id in registered_here or answer is True:
+            grant.append(escrow_id)
+        else:
+            questions.append(RecoveryKeyQuestion(escrow_id, key.label, None))
+    if questions:
+        return OwedRecovery(Owed.ASK, questions=tuple(questions), declined=tuple(declined))
+    if declined:
+        return OwedRecovery(Owed.REMOVE, declined=tuple(declined))
+    return OwedRecovery(Owed.GRANT, grant=tuple(grant)) if grant else OwedRecovery(Owed.NOTHING)
+
