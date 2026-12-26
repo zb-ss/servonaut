@@ -50,6 +50,7 @@
     border: round $border-blurred;
     background: transparent;
     overflow-y: auto;
+    scrollbar-size-vertical: 1;
 }
 
 InstanceListScreen.-narrow #fleet_inspector,
@@ -113,7 +114,7 @@ InstanceListScreen.-chat-open #fleet_inspector {
     text-style: bold;
 }
 
-/* The inspector's blanket button size would stretch the link. */
+/* Undoes the blanket button size. */
 #fleet_inspector Button.fleet-copy-row {
     width: auto;
     height: 1;
