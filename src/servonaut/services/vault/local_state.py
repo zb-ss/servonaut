@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import VaultUserError
-from .state_lock import state_lock
+from .state_lock import remove_stale_temporaries, state_lock
 
 # For a head recorded without saying what it was checked against.
 _UNCHECKED = object()
@@ -89,6 +89,7 @@ class VaultLocalState:
         if self._path.exists():
             _require_safe_file(self._path)
         encoded = _encode(state)
+        remove_stale_temporaries(self._path.parent, f".{self._path.name}.")
         fd, temporary_name = tempfile.mkstemp(
             dir=self._path.parent,
             prefix=f".{self._path.name}.",
