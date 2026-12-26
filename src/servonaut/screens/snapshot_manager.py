@@ -414,9 +414,10 @@ class SnapshotManagerScreen(WorkspaceScreen):
             if self._is_vault_snapshot(snap):
                 # The text is the client's own (key missing or vault locked).
                 self.notify(self._short_err(exc), severity="error", markup=False)
+                self._set_status(f"[$text-error]{escape(self._short_err(exc))}[/$text-error]")
             else:
                 self.notify(tr("Wrong passphrase or corrupted snapshot."), severity="error")
-            self._set_status(tr("[$text-error]Decryption failed.[/$text-error]"))
+                self._set_status(tr("[$text-error]Decryption failed.[/$text-error]"))
         except Exception as exc:
             logger.error("Restore failed: %s", exc)
             self.notify(

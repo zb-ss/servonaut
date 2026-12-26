@@ -299,6 +299,8 @@ def test_vault_snapshot_decrypt_failure_does_not_blame_the_passphrase():
     asyncio.run(screen._do_restore({"id": "s1", "key_custody": "vault"}, None))
     assert screen.notify.call_args[0][0] == "not in your vault"
     assert screen.notify.call_args.kwargs["markup"] is False
+    status = screen._set_status.call_args[0][0]
+    assert "not in your vault" in status and "Decryption failed" not in status
 
 
 def test_a_refused_push_shows_the_client_text_not_push_failed():

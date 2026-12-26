@@ -899,8 +899,8 @@ class TestVaultMode:
         mock_api.get.return_value = _vault_snapshot(bytes(range(32)), "{}")
         with pytest.raises(ConfigKeyError) as info:
             _run(svc.restore_by_id("s1"))
-        assert "not in your vault yet" in str(info.value)
-        assert info.value.code == "config_key_not_ready"
+        assert "unlock your vault" in str(info.value)
+        assert info.value.code == "config_key_custody_vault"
 
     def test_passphrase_snapshot_path_unchanged_in_vault_service(self, vault_service, mock_api):
         mock_api.get.return_value = {"snapshots": [{"id": "a", "key_custody": "passphrase"}]}

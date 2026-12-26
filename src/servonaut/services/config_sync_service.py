@@ -263,7 +263,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
     async def _decrypt_vault(self, result: dict) -> dict:
         items = self._key_items()
         if items is None:
-            raise ConfigKeyError("config_key_not_ready")
+            raise ConfigKeyError("config_key_custody_vault")
         wanted = result.get("key_id")
         for payload in await self._vault_keys(items):
             if payload.get("public_fingerprint") != wanted:
