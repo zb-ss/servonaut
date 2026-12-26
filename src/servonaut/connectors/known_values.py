@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlsplit
 
 from servonaut.config.accounts import account_cache_path
 from servonaut.config.secrets import resolve_secret
+from servonaut.connectors.hand_added import dismissed_parts
 from servonaut.connectors.manifest import ManifestError, load_manifest
 from servonaut.connectors.store import ConnectorStore, Record, default_root
 
@@ -69,7 +70,11 @@ def known_values(section: Mapping[str, Any]) -> List[Value]:
     for hidden in _tables(section, "hidden_custom_servers"):
         found.append((NAME, str(hidden.get("name") or "")))
         found.append((ID, str(hidden.get("server_id") or "")))
-    found.extend((TEXT, text) for text in _texts(section.get("dismissed_matches")))
+    for text in _texts(section.get("dismissed_matches")):
+        found.append((TEXT, text))
+        parts = dismissed_parts(text)
+        if parts:  # the name may be of a server that is not configured any more
+            found.extend(((NAME, parts[0]), (ID, parts[2])))
     if found:
         found.extend(_proxy_values())
     return [(kind, value) for kind, value in found if value]

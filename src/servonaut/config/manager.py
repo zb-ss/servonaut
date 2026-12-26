@@ -1468,6 +1468,31 @@ class ConfigManager:
                 setattr(config, key, getattr(updated, key))
             return config
 
+    def update_connectors(self, change: Callable[[ConnectorsConfig], None]) -> ConnectorsConfig:
+        """Change the ``connectors`` section and save it.
+
+        *change* is applied to what the file holds, unless this process has an
+        unsaved change of its own, so that what ``servonaut connector`` wrote
+        meanwhile is kept. A failed save leaves the loaded config as it was.
+
+        Returns:
+            The section as saved.
+        """
+        self.get()
+        lock = self._config_lock()
+        with lock.hold(*_config_lock_seconds()):
+            config = self.get()
+            self._keep_outside_connectors(config)
+            section = copy.deepcopy(config.connectors)
+            change(section)
+            updated = replace(config, connectors=section)
+            if lock.is_interprocess:
+                self._save_locked(updated)
+            else:
+                updated = self._save_without_identity_updates(updated)
+            config.connectors = updated.connectors
+            return config.connectors
+
     def _validate(self, config: AppConfig) -> List[str]:
         """Validate configuration and return list of warnings.
 

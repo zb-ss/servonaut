@@ -20,6 +20,7 @@ from textual.timer import Timer
 from textual.widgets import Button, Footer, Input, Label, Static, TextArea
 from textual.worker import Worker, WorkerState
 
+from servonaut.connectors.hand_added import drop_hidden, hidden_custom_ids
 from servonaut.i18n import tr, trc, trn
 from servonaut.providers.asked import asked_by_user
 from servonaut.providers.descriptors import registered, title_for
@@ -63,6 +64,7 @@ from servonaut.screens._demo_resolve import (
     connection_instance,
     display_text,
     fleet_rows,
+    real_fleet_rows,
     real_instance_id,
     reconcile_team_memory,
     refuse_unresolved,
@@ -1546,10 +1548,27 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             lambda row: self._filter.matches(row, shared_ids=table._shared_by),
         )
         table.set_marks(self._marks, redraw=False)
-        table.populate(self._instances)
+        table.populate(self._listed_instances())
         self._sync_empty_fleet()
         self._sync_memory_banner()
         self._update_detail_panel()
+
+    def _listed_instances(self) -> List[dict]:
+        """The servers the table lists: all but the hand-added ones the user hid.
+
+        ``app.instances`` keeps them, so that lookups by name or id still work.
+        """
+        manager = getattr(self.app, "config_manager", None)
+        if manager is None:  # hosts without services
+            return self._instances
+        # The real records decide: demo mode's stand-ins match nothing.
+        real = real_fleet_rows(self.app) if getattr(self.app, "demo_mode", False) else None
+        hidden = hidden_custom_ids(real or self._instances, manager.get().connectors)
+        if not hidden:
+            return self._instances
+        return drop_hidden(
+            self._instances, hidden, lambda shown: real_instance_id(self.app, shown),
+        )
 
     def _sync_empty_fleet(self) -> None:
         """Show the onboarding card only when providers are idle and no servers exist."""
