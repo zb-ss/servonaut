@@ -1457,6 +1457,27 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         self._audit.log(tool_name, args, payload, False, 'opt_out_unchecked')
         return payload
 
+    async def _with_unchecked_marks(
+        self, entries: List[Dict[str, Any]], config: Any,
+    ) -> List[Dict[str, Any]]:
+        """*entries*, those of team copies the memory tools refuse now marked with the reason.
+
+        Memory this computer collected about a team's copy is filed under the
+        copy's id, so such an entry is marked like one only the team has.
+        """
+        shared = await self._shared_server_rows() if config.memory.per_server_overrides else []
+        if not entries or not shared:
+            return entries
+        own = await self._directory.all_instances()
+        copies = {str(row.get('id')) for row in shared if own_server_for(row, own) is None}
+        reason = self._unchecked_opt_out(config, shared)
+        if not reason:
+            return entries
+        return [
+            {**entry, 'opt_out_unchecked': reason} if entry.get('instance_id') in copies else entry
+            for entry in entries
+        ]
+
     async def run_command(
         self, instance_id: str, command: str, transport: str = "auto",
     ) -> str:
@@ -3675,6 +3696,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 extras['shared_listing'] = 'failed'
             if listing_state is SharedState.UNAVAILABLE:
                 extras.setdefault('shared_listing', 'unavailable')
+        result_entries = await self._with_unchecked_marks(result_entries, config)
 
         result = json.dumps(result_entries, indent=2)
         self._audit.log(
@@ -3708,7 +3730,6 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             logger.debug("Shared listing not read (%s)", type(exc).__name__)
             return entries, SharedState.UNAVAILABLE
         twins = {id(row): own_server_for(row, own) for row in rows}
-        unchecked = self._unchecked_opt_out(config, rows) if rows else ""
         answers = self._saved_answers_or_none()
         rows = [row for row in rows if not self._share_opted_out(config, row, twins[id(row)])]
         # A team server the user said is another server is still listed, as
@@ -3754,8 +3775,6 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 'shared_modules': sorted(modules),
                 'last_probe_at': one_line(listing.last_probe_at, 40),
             }
-            if unchecked and twins[id(row)] is None:
-                entry['opt_out_unchecked'] = unchecked
             added.append(entry)
             by_id[entry['instance_id']] = entry
         self._mark_granted_entries(result, listings.listings, answers)
