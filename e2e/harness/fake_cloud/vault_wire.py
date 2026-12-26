@@ -109,3 +109,109 @@ def _verify(public_key: Optional[bytes], message: bytes, signature: bytes) -> bo
     except (BadSignatureError, ValueError):
         return False
     return True
+
+
+# ---------------------------------------------------------------------------
+# Format 2 (``svn-v2``): what a server can build and check. Written from the
+# wire format on its own, so it is a second reading of the client's encoding.
+# ---------------------------------------------------------------------------
+
+SUITE = "svn-v2"
+FORMAT2_HEADER = "X-Servonaut-Vault-Format"
+FORMAT2_HANDOVER_BYTE = 0x02
+KEM_PUBLIC_BYTES = 1665
+DSA_PUBLIC_BYTES = 2592
+DSA_SIGNATURE_BYTES = 4627
+ED25519_SIGNATURE_BYTES = 64
+KEY_COMMITMENT_BYTES = 32
+SEALED_GRANT_BYTES = 1714
+SEALED_BUNDLE_BYTES = 1751
+ITEM_WRAP_BYTES = 73
+FORMAT1_ITEM_WRAP_BYTES = 80
+FORMAT1_SEALED_KEY_BYTES = 80
+FORMAT1_BUNDLE_BYTES = 117
+PINS_MIN_BYTES = 42
+PINS_MAX_BYTES = 262_144
+RECOVERY_CHALLENGE_BYTES = 40
+
+
+def _sha256(value: bytes) -> bytes:
+    return hashlib.sha256(value).digest()
+
+
+def keys_fingerprint(fingerprint: bytes, kem_public: bytes, dsa_public: bytes) -> bytes:
+    return _digest("svn-vi-keys-fp-v2", fingerprint, SUITE, kem_public, dsa_public)
+
+
+def keys_message(identity_id: str, user_id: int, fingerprint: bytes, kem_public: bytes, dsa_public: bytes) -> bytes:
+    return _lp("svn-vi-keys-v2", identity_id, user_id, fingerprint, SUITE, kem_public, dsa_public)
+
+
+def approval_message(vault_id: str, user_id: int, identity_id: str, fingerprint: bytes,
+                     keys_fp: bytes, approver_identity_id: str) -> bytes:
+    return _lp("svn-vi-approve-v2", SUITE, vault_id, user_id, identity_id, fingerprint, keys_fp, approver_identity_id)
+
+
+def version_message(vault_id: str, scope: str, version: int, commitment: bytes, prev_hash: bytes,
+                    creator_identity_id: str) -> bytes:
+    return _lp("svn-tv-version-v2", vault_id, scope, version, SUITE, commitment, prev_hash, creator_identity_id)
+
+
+def record_hash(message: bytes, signature: bytes) -> bytes:
+    """The chain hash of a version record; one domain for both formats."""
+    return _digest("svn-tv-version-hash-v1", message, signature)
+
+
+def grant_message(vault_id: str, scope: str, version: int, commitment: bytes, user_id: int, identity_id: str,
+                  fingerprint: bytes, keys_fp: bytes, sealed: bytes, granter_identity_id: str) -> bytes:
+    return _lp("svn-tv-grant-v2", vault_id, scope, version, SUITE, commitment, user_id, identity_id,
+               fingerprint, keys_fp, _sha256(sealed), granter_identity_id)
+
+
+def item_wrap_message(vault_id: str, item_id: str, revision: int, key_version: int, wrapped: bytes,
+                      ciphertext_hash: bytes, wrapper_identity_id: str) -> bytes:
+    return _lp("svn-vault-item-wrap-v2", SUITE, vault_id, item_id, revision, key_version,
+               _sha256(wrapped), ciphertext_hash, wrapper_identity_id)
+
+
+def item_content_message(vault_id: str, item_id: str, item_type: str, revision: int, nonce: bytes,
+                         ciphertext_hash: bytes, public_fingerprint: Optional[str], author_identity_id: str) -> bytes:
+    """The content signature of an item; the same bytes in both formats."""
+    return _lp("svn-vault-item-content-v1", vault_id, item_id, item_type, revision, nonce, ciphertext_hash,
+               public_fingerprint or "", author_identity_id)
+
+
+def item_tombstone_message(vault_id: str, item_id: str, revision: int, deleter_identity_id: str) -> bytes:
+    """The signature of a delete; the same bytes in both formats."""
+    return _lp("svn-vault-item-delete-v1", vault_id, item_id, revision, deleter_identity_id)
+
+
+def device_commitment(device_id: str, sig_key: bytes, enc_key: bytes, kem_key: bytes, nonce: bytes) -> bytes:
+    return _digest("svn-dev-commit-v2", SUITE, device_id, sig_key, enc_key, kem_key, nonce)
+
+
+def device_registration_message(device_id: str, user_id: int, sig_key: bytes, enc_key: bytes,
+                                kem_key: bytes, commitment: bytes) -> bytes:
+    return _lp("svn-dev-reg-v2", SUITE, device_id, user_id, sig_key, enc_key, kem_key, commitment)
+
+
+def device_endorsement_message(identity_id: str, user_id: int, device_id: str, sig_key: bytes,
+                               enc_key: bytes, kem_key: bytes) -> bytes:
+    return _lp("svn-dev-endorse-v2", SUITE, identity_id, user_id, device_id, sig_key, enc_key, kem_key)
+
+
+def recovery_key_message(vault_id: str, escrow_id: str, label: str, kem_public: bytes, proof_public: bytes,
+                         owner_identity_id: str) -> bytes:
+    return _lp("svn-tv-escrow-v2", SUITE, vault_id, escrow_id, label, kem_public, proof_public, owner_identity_id)
+
+
+def recovery_grant_message(vault_id: str, scope: str, version: int, commitment: bytes, escrow_id: str,
+                           kem_public: bytes, sealed: bytes, granter_identity_id: str) -> bytes:
+    return _lp("svn-tv-escrow-grant-v2", SUITE, vault_id, scope, version, commitment, escrow_id,
+               _sha256(kem_public), _sha256(sealed), granter_identity_id)
+
+
+def recovery_proof_message(vault_id: str, version: int, escrow_id: str, user_id: int, identity_id: str,
+                           keys_fp: bytes, challenge: bytes) -> bytes:
+    return _lp("svn-tv-escrow-proof-v2", SUITE, vault_id, version, escrow_id, user_id, identity_id,
+               keys_fp, challenge)

@@ -48,8 +48,9 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from e2e.harness.fake_cloud.routes_auth import bearer_ok, json_body, unauthorized
-from e2e.harness.fake_cloud import routes_vault_discard
+from e2e.harness.fake_cloud import routes_vault_discard, routes_vault_format2
 from e2e.harness.fake_cloud.routes_vault_discard import VaultRecovery
+from e2e.harness.fake_cloud.routes_vault_format2 import VaultFormat2
 from e2e.harness.fake_cloud.state import ScenarioStore
 from e2e.harness.fake_cloud.vault_wire import (
     KEY_BYTES,
@@ -161,10 +162,21 @@ class _Device:
     revoked_at: Optional[str] = None
     revoke_reason: Optional[str] = None
     last_seen_at: Optional[str] = None
+    # Format 2: the hybrid key of a device that registered in it, the highest
+    # format header it has sent, the pins of its approval and whether the
+    # sealed values were collected.
+    kem_key: Optional[bytes] = None
+    max_vault_format: int = 1
+    pins_blob: Optional[bytes] = None
+    bundle_fetched: bool = False
 
 
-class VaultCloud(VaultRecovery):
+class VaultCloud(VaultFormat2, VaultRecovery):
     """Thread-safe opaque Vault state with strict device authentication."""
+
+    team_id = TEAM_ID
+    team_slug = TEAM_SLUG
+    _new_device = _Device
 
     def __init__(
         self, user_id: Callable[[], int], *,
@@ -224,6 +236,7 @@ class VaultCloud(VaultRecovery):
             # (vault_id, item_id) -> {"members": m, "servers": s} for other members' bindings.
             self._other_member_bindings: dict[tuple[str, str], dict[str, int]] = {}
             self._reset_recovery()
+            self._reset_format2()
 
     def set_capabilities(self, capabilities: Optional[Any]) -> None:
         """Control: the optional feature strings the service announces on vaults.
@@ -541,10 +554,10 @@ class VaultCloud(VaultRecovery):
         return self._identities.get(user_id)
 
     def _public_identity(self, identity: dict[str, Any]) -> dict[str, Any]:
-        return copy.deepcopy(identity)
+        return self.f2_identity(copy.deepcopy(identity))
 
     def _public_device(self, device: _Device, current: Optional[str]) -> dict[str, Any]:
-        return {
+        return self.f2_device({
             "device_id": device.device_id, "name": device.name, "platform": device.platform,
             "client": device.client, "device_sig_public_key": _b64(device.sig_key),
             "device_enc_public_key": _b64(device.enc_key), "status": device.status,
@@ -555,7 +568,7 @@ class VaultCloud(VaultRecovery):
             "created_at": device.created_at, "activated_at": device.activated_at,
             "last_seen_at": device.last_seen_at, "revoked_at": device.revoked_at,
             "revoke_reason": device.revoke_reason, "is_current": current == device.device_id,
-        }
+        }, device)
 
     @staticmethod
     def _ssh_fingerprint(public_key: Optional[str]) -> Optional[str]:
@@ -687,7 +700,7 @@ class VaultCloud(VaultRecovery):
             identity = self._identity(user_id)
             devices = [self._public_device(d, current_device) for d in self._devices.values() if d.user_id == user_id]
             wrap = self._recovery_wraps.get(user_id)
-            return {
+            return self.f2_identity_status({
                 "identity": self._public_identity(identity) if identity else None,
                 "pending_reset": self.pending_reset(user_id), "previous_identities": [], "devices": devices,
                 "recovery_wrap": {"present": wrap is not None, "created_at": wrap["created_at"] if wrap else None,
@@ -695,7 +708,7 @@ class VaultCloud(VaultRecovery):
                 "settings": {"request_signature_skew_seconds": MAX_SKEW_SECONDS,
                              "device_approval_ttl_seconds": 900, "poll_after_seconds": 300},
                 "mfa": None,
-            }
+            }, user_id)
 
     def _parsed_enrollment(
         self, user_id: int, body: dict[str, Any],
@@ -817,7 +830,7 @@ class VaultCloud(VaultRecovery):
         for row in rows:
             row.pop("roster", None)
             row.pop("identities", None)
-        return rows
+        return self.f2_list(rows)
 
     def _role(self, vault: dict[str, Any], user_id: int) -> Optional[str]:
         if vault["kind"] == "personal":
@@ -918,7 +931,7 @@ class VaultCloud(VaultRecovery):
         if vault["kind"] == "team":
             answer["roster"] = copy.deepcopy(roster)
             answer["identities"] = self._referenced_identities(vault, roster)
-        return answer
+        return self.f2_vault(answer, vault, user_id)
 
     def create_personal(self, user_id: int, body: dict[str, Any], *, team_slug: Optional[str] = None) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -1061,8 +1074,9 @@ class VaultCloud(VaultRecovery):
                 "wrapper_identity_id": str(body.get("author_identity_id", "")),
                 "updated_at": _now(), "deleted_at": None,
             })
+            self._note_item_write(vault_id, item_id, old, item)
             self._items[vault_id][item_id] = item
-            return 201 if old is None else 200, copy.deepcopy(item)
+            return 201 if old is None else 200, self.f2_item(copy.deepcopy(item))
 
     def add_grants(self, vault_id: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -1215,7 +1229,7 @@ class VaultCloud(VaultRecovery):
                 and binding.get("vault_id") == item["vault_id"]
                 and binding.get("vault_item_id") == item["item_id"]
             ]
-            return payload
+            return self.f2_item(payload)
 
     def delete_item(self, vault_id: str, item_id: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -1856,6 +1870,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
         device, failure = vault.authenticate(request, allow_pending=pending, unsigned=unsigned)
         if failure:
             return failure
+        answered = await vault.format2_gate(request, device)
+        if answered is not None:
+            return answered
         return await handler(request, device)
 
     def route(handler: Any, *, pending: bool = False, unsigned: bool = False) -> Any:
@@ -1929,6 +1946,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
         )
         if failure:
             return failure
+        answered = await vault.format2_gate(request, None)
+        if answered is not None:
+            return answered
         status, response = vault.register_device(body)
         return web.json_response(response, status=status)
 
@@ -2011,6 +2031,7 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
             return _error("invalid_signature", "Device endorsement did not verify", 422)
         target.status, target.activation_method, target.endorsed_by_device_id = "active", "device_approval", device.device_id
         target.sealed_bundle, target.endorsement_signature, target.activated_at = sealed, endorsement, _now()
+        vault.note_format1_approval(identity["identity_id"], target.device_id)
         return web.json_response({"device": vault._public_device(target, None)})
 
     async def reject(request: web.Request, device: Optional[_Device]) -> web.Response:
@@ -2406,6 +2427,7 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     router.add_put("/api/v1/me/instances/{provider}/{instance_id}/credential-binding", route(binding_put))
     router.add_put("/api/v1/teams/{slug}/servers/{server_id}/credential-binding", route(team_binding_put))
     routes_vault_discard.add_routes(app, store, vault, route)
+    routes_vault_format2.add_routes(app, store, vault, route)
     ssh_ca = "/api/v1/teams/{slug}/ssh-ca"
     router.add_get(ssh_ca, bearer_read(ca_get))
     router.add_post(ssh_ca, route(ca_enable))

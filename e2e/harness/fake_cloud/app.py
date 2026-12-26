@@ -401,7 +401,9 @@ class FakeCloud(LoopbackServer):
         routes_hosted_mcp.add_routes(app, self._store, self.hosted_mcp)
         routes_memory_summary.add_routes(app, self._store, self.summaries)
         routes_memory.add_routes(app, self._store, self.memory, self.vault.authenticate)
-        routes_configs.add_routes(app, self._store, self.configs)
+        routes_configs.add_routes(
+            app, self._store, self.configs,
+            lambda request: self.vault.format2_config_refusal(request, self._store.snapshot().user_id))
         routes_secrets.add_routes(app, self._store, self.secrets)
         routes_vault.add_routes(app, self._store, self.vault)
         routes_findings.add_routes(app, self._store, self.findings)
