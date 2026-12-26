@@ -34,18 +34,18 @@ class TestDispatchHardening:
         )
         out = _run(_dispatch_tool(tools, "whoami", {}))
         assert len(out) == 1
-        assert out[0].text.startswith("tool 'whoami' failed:")
-        assert "backend unreachable" in out[0].text
+        assert out[0].text.startswith("Error: whoami failed with an unexpected RuntimeError.")
+        assert "backend unreachable" not in out[0].text
 
     def test_wrapped_native_credential_update_uses_mcp_instructions(self):
-        async def failed_lease():
+        async def failed_lease(instance_id):
             try:
                 raise ClientUpdateRequiredError(details={"minimum_version": "99.0.0"})
             except ClientUpdateRequiredError as error:
                 raise RuntimeError("native credential unavailable") from error
 
         tools = SimpleNamespace(get_server_info=failed_lease)
-        out = _run(_dispatch_tool(tools, "get_server_info", {}))
+        out = _run(_dispatch_tool(tools, "get_server_info", {"instance_id": "web-1"}))
         assert "Update to 99.0.0" in out[0].text
         assert "Reconnect the MCP server after updating" in out[0].text
         assert "native credential unavailable" not in out[0].text
@@ -79,6 +79,7 @@ class TestDispatchHardening:
 
     def test_arguments_forwarded(self):
         handler = AsyncMock(return_value="ok")
-        tools = SimpleNamespace(whoami=handler)
-        _run(_dispatch_tool(tools, "whoami", {"foo": 1, "bar": "x"}))
-        handler.assert_awaited_once_with(foo=1, bar="x")
+        tools = SimpleNamespace(run_command=handler)
+        arguments = {"instance_id": "web-1", "command": "uptime"}
+        _run(_dispatch_tool(tools, "run_command", arguments))
+        handler.assert_awaited_once_with(**arguments)

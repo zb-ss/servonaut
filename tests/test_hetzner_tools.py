@@ -26,6 +26,7 @@ from servonaut.mcp.tool_schemas import chat_tool_names, mcp_tool_list
 from servonaut.mcp.tools import ServonautTools
 from servonaut.services.hetzner_service import HetznerImageNotFoundError
 from tests._account_fixtures import audit_rows, build_registry, make_tools
+from servonaut.services.hetzner_service import HetznerError
 
 
 def _run(coro):
@@ -193,7 +194,7 @@ class TestHetznerImages:
 
     def test_distinguishes_empty_missing_and_provider_failure(self):
         service = MagicMock()
-        service.list_server_images = AsyncMock(side_effect=[[], RuntimeError("unreachable")])
+        service.list_server_images = AsyncMock(side_effect=[[], HetznerError("unreachable")])
         service.get_server_image = AsyncMock(side_effect=HetznerImageNotFoundError(404))
         tools = _make_tools(guard_level=GuardLevel.READONLY, hetzner_service=service)
 
@@ -203,7 +204,7 @@ class TestHetznerImages:
         assert "image 404 not found" in _run(tools.hetzner_get_image(404))
         assert "Error reading Hetzner images: unreachable" == _run(tools.hetzner_list_images())
         assert [(row[2], row[3]) for row in audit_rows(tools)] == [
-            (True, ""), (False, "image_not_found"), (False, "api_error"),
+            (True, ""), (False, "image_not_found"), (False, "api_error: unreachable"),
         ]
 
     def test_default_images_use_the_registry_even_with_a_different_cached_default(self, monkeypatch):
@@ -599,7 +600,7 @@ class TestHetznerPowerTools:
         svc = MagicMock()
         setattr(
             svc, service_method,
-            AsyncMock(side_effect=RuntimeError("hcloud 503")),
+            AsyncMock(side_effect=HetznerError("hcloud 503")),
         )
         tools = _make_tools(hetzner_service=svc)
         out = _run(getattr(tools, tool_name)("demo-1"))
@@ -642,7 +643,7 @@ class TestHetznerDeleteSSHKey:
 
     def test_api_error_wrapped(self):
         svc = MagicMock()
-        svc.delete_ssh_key = AsyncMock(side_effect=RuntimeError("hcloud 404"))
+        svc.delete_ssh_key = AsyncMock(side_effect=HetznerError("hcloud 404"))
         tools = _make_tools(hetzner_service=svc)
         out = _run(tools.hetzner_delete_ssh_key("ghost"))
         assert "hcloud 404" in out

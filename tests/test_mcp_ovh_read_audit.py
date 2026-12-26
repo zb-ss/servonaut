@@ -15,6 +15,8 @@ import pytest
 
 from servonaut.mcp.guards import GuardLevel
 from tests.test_mcp_tools import make_tools
+from servonaut.services.ovh_service import OVHFetchError
+from servonaut.services.tool_failures import MissingLibraryError
 
 _UNAVAILABLE = "Error: OVH {} is not available. Ensure OVH is configured and enabled."
 _VPS = {"id": "vps-1", "name": "vps-1", "provider_type": "vps"}
@@ -110,7 +112,7 @@ def _deny_guard(tool: str) -> Callable:
 
 def _ssh_client_unavailable(tools):
     service = MagicMock()
-    type(service).client = PropertyMock(side_effect=ImportError("python-ovh is not installed"))
+    type(service).client = PropertyMock(side_effect=MissingLibraryError("python-ovh is not installed"))
     tools._ovh_service = service
 
 
@@ -134,7 +136,7 @@ def _cases():
                   "Blocked: denied_for_test", "guard_denied"),
             _case(tool, lambda tools: None, False, "ovh_unavailable",
                   _UNAVAILABLE.format(_UNAVAILABLE_LABELS[tool]), "unavailable"),
-            _case(tool, _wire(tool, RuntimeError("boom")), False, "api_error: boom",
+            _case(tool, _wire(tool, OVHFetchError("boom")), False, "api_error: boom",
                   "Error fetching", "api_error"),
         ]
         if tool != "ovh_billing":  # billing renders "no data" rows instead

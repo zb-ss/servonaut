@@ -343,7 +343,8 @@ class TestNoTeamCostsNothing:
             finally:
                 loop.close()
         assert found == {} and started == []
-        assert took < 0.2
+        # Far from the 5 seconds it may wait, also on a busy machine.
+        assert took < 2.5
         assert panel.statuses == []
 
     def test_the_stub_lookup_is_not_called_either(self):

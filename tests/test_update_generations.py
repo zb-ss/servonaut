@@ -220,7 +220,7 @@ async def test_mcp_reconnect_diagnostics_and_concurrent_notice_preserve_results(
     async def check_status(**_kwargs):
         return MCPDisplayText("State: running")
 
-    async def api_request():
+    async def api_request(**_kwargs):
         return '{"body": {"ok": true}}'
 
     async def get_server_info(**_kwargs):
@@ -232,7 +232,11 @@ async def test_mcp_reconnect_diagnostics_and_concurrent_notice_preserve_results(
     )
 
     async def dispatch(name):
-        return await _dispatch_tool(tools, name, {}, hint)
+        arguments = {
+            "api_request": {"method": "GET", "path": "/api/v1/me"},
+            "check_status": {"instance_id": "web-1"}, "get_server_info": {"instance_id": "web-1"},
+        }
+        return await _dispatch_tool(tools, name, arguments.get(name, {}), hint)
 
     try:
         assert len(await dispatch("api_request")) == 1
