@@ -25,6 +25,7 @@ from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import cell, message_content
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._demo_resolve import replace_instances
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
@@ -63,7 +64,7 @@ def _price_label(price: str, currency: str) -> str:
     return f"{price} {currency}"
 
 
-class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
+class OVHCloudCreateScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
     """Wizard for creating a new OVH Public Cloud instance.
 
     Lets the user choose a flavor, OS image, and optional SSH key, then
@@ -828,7 +829,7 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.warning("Post-create instance refresh failed: %s", exc)
         # True tells the screen that opened the wizard (the OVH Manager)
         # that an instance was created, so it reloads its list.
-        self.dismiss(True)
+        self.dismiss_when_shown(True)
 
     async def _refresh_instances_after_create(self) -> None:
         """Replace the OVH slice of ``app.instances`` with a fresh fetch.
