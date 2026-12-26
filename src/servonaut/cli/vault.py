@@ -1266,11 +1266,21 @@ async def _handle(args: argparse.Namespace) -> int:
                 if not identity or not expires_at:
                     raise RuntimeError("pending-device registration did not return approval state")
                 attempt = 0
+                shown = None
+                unreachable = False
                 while True:
                     approval = await _invoke(services, "poll_pending_device", identity=identity, expires_at=expires_at)
                     state = approval.get("state") if isinstance(approval, Mapping) else None
-                    if state == "revealed":
-                        print(f"Safety number: {_plain(approval.get('safety_number'))}", file=sys.stderr)
+                    number = approval.get("safety_number") if isinstance(approval, Mapping) else None
+                    if number and number != shown:
+                        shown = number
+                        print(f"Safety number: {_plain(number)}", file=sys.stderr)
+                    if state == "unreachable" and not unreachable:
+                        print(
+                            "The service can't be reached at the moment. Still trying until the request expires.",
+                            file=sys.stderr,
+                        )
+                    unreachable = state == "unreachable"
                     if state == "approved":
                         approved_payload = approval.get("approval") if isinstance(approval, Mapping) else None
                         if not isinstance(approved_payload, Mapping):
@@ -1285,7 +1295,8 @@ async def _handle(args: argparse.Namespace) -> int:
                             json_output=output,
                         )
                         break
-                    await asyncio.sleep(_approval_poll_delay(services, attempt))
+                    retry_after = approval.get("retry_after") if isinstance(approval, Mapping) else None
+                    await asyncio.sleep(max(_approval_poll_delay(services, attempt), retry_after or 0))
                     attempt += 1
             elif args.vault_devices_command == "approve":
                 _print(await _invoke(services, "approve_device", device_id=args.device_id, confirmation=_confirm_sas), json_output=output)

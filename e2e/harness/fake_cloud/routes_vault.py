@@ -169,7 +169,7 @@ def _digest(*values: object) -> bytes:
     return hashlib.sha256(_lp(*values)).digest()
 
 
-def _error(code: str, message: str, status: int, **details: Any) -> web.Response:
+def _error(code: str, message: str, status: int, /, **details: Any) -> web.Response:
     error: dict[str, Any] = {"code": code, "message": message}
     if details:
         error["details"] = details
@@ -260,6 +260,8 @@ class VaultCloud:
             self._identities: dict[int, dict[str, Any]] = {}
             # Identities a user left behind with an identity reset (see ``retire_identity``).
             self._retired_identities: list[dict[str, Any]] = []
+            # Approval answers still to be lost on the way (``lose_approval_answers``).
+            self._lost_approvals = 0
             self._fixture_keys: dict[int, tuple[bytes, bytes]] = {}
             self._devices: dict[str, _Device] = {}
             self._recovery_wraps: dict[int, dict[str, Any]] = {}
@@ -568,6 +570,21 @@ class VaultCloud:
             self._exposures[vault_id] = []
             return {"team_slug": TEAM_SLUG, "team_id": TEAM_ID, "vault_id": vault_id}
 
+    def lose_approval_answers(self, count: int = 1) -> None:
+        """Control: drop the connection instead of answering the next approvals read."""
+        with self._lock:
+            self._lost_approvals = count
+
+    def take_lost_approval(self) -> bool:
+        with self._lock:
+            lost, self._lost_approvals = self._lost_approvals > 0, max(0, self._lost_approvals - 1)
+            return lost
+
+    def revoke_device(self, device_id: str) -> None:
+        """Control: the device is removed from another computer."""
+        with self._lock:
+            self._devices[device_id].status = "revoked"
+
     def retire_identity(self, user_id: int) -> str:
         """Control: the user's identity is reset, so a fresh ``vault setup`` creates a replacement.
 
@@ -699,6 +716,9 @@ class VaultCloud:
             if nonce_key in self._used_nonces:
                 return None, _error("device_signature_replayed", "Device signature nonce was already used", 403)
             self._used_nonces.add(nonce_key)
+            if device.status == "active" and not request.path.endswith("/devices/me/approval"):
+                # The approval is handed out until the device signs something else.
+                device.sealed_bundle = device.endorsement_signature = None
             return device, None
 
     def authenticate_bootstrap(
@@ -2098,6 +2118,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     async def approval_me(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
         target = device
+        if _approval_state(target) == "approved" and vault.take_lost_approval():
+            assert request.transport is not None
+            request.transport.close()
         return web.json_response({"state": _approval_state(target), "approver_device_id": target.approver_device_id,
                                   "approver_device_name": vault._devices[target.approver_device_id].name if target.approver_device_id else None,
                                   "approver_nonce": _b64(target.approver_nonce) if target.approver_nonce else None,
@@ -2152,6 +2175,16 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
             return _problem("reason")
         target.status = "rejected"
         return web.json_response({"state": "rejected", "attempts_remaining": 0})
+
+    async def device_remove(request: web.Request, device: Optional[_Device]) -> web.Response:
+        assert device is not None
+        target = vault._devices.get(request.match_info["device_id"])
+        if target is None or target.user_id != device.user_id:
+            return _not_found()
+        if (await json_body(request)).get("reason") not in {"retired", "lost", "compromised"}:
+            return _problem("reason")
+        target.status = "revoked"
+        return web.json_response({"device": vault._public_device(target, None)})
 
     async def device_activate(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
@@ -2528,6 +2561,7 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     # verified in ``register_device`` instead of trying generic lookup first.
     router.add_post(f"{VAULT}/devices", device_register_bootstrap)
     router.add_get(f"{VAULT}/devices", route(devices_list))
+    router.add_delete(f"{VAULT}/devices/{{device_id}}", route(device_remove))
     router.add_get(f"{VAULT}/devices/me/approval", route(approval_me, pending=True))
     router.add_post(f"{VAULT}/devices/me/approval/reveal", route(reveal, pending=True))
     router.add_post(f"{VAULT}/devices/me/activate", route(device_activate, pending=True))

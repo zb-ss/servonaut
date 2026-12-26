@@ -29,6 +29,7 @@ from servonaut.config.manager import ConfigManager
 from servonaut.services.api_client import APIClient
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.auth_service import AuthService
+from servonaut.services.retry_after import retry_after_seconds
 from servonaut.services.team_service import TeamService
 from servonaut.utils.validation import ValidationError
 
@@ -65,6 +66,7 @@ from .errors import (
     VaultKeyInUse,
     VaultRecoveryNotConfirmed,
     VaultUserError,
+    is_transport_failure,
     loggable_failure,
     vault_failure_reason,
 )
@@ -1057,6 +1059,8 @@ class VaultCommandService:
         local = self.store.identity
         return {"device": result.get("device", result), "fingerprint": local.fingerprint if local else None}
 
+    _shown_safety_number: str | None = None
+
     async def add_device(
         self, *, device_name: str | None, platform: str | None,
     ) -> dict[str, Any]:
@@ -1069,6 +1073,7 @@ class VaultCommandService:
         self._apply_key_store_setting()
         user_id = await self._user_id()
         pending = self.identity.begin_pending_device()
+        self._shown_safety_number = None
         try:
             registered = await self.identity.register_pending_device(
                 user_id=user_id,
@@ -1095,30 +1100,59 @@ class VaultCommandService:
     async def poll_pending_device(
         self, *, identity: Mapping[str, Any], expires_at: str,
     ) -> dict[str, Any]:
-        """Read one bounded new-device approval state and reveal its SAS once."""
-        self._approval_deadline(expires_at)
+        """Read one bounded new-device approval state and reveal its SAS once.
+
+        A service that cannot be reached leaves the request waiting
+        (``unreachable``) until its time limit; any other failure ends it.
+        """
+        deadline = self._approval_deadline(expires_at)
         try:
             approval = await self.identity.pending_approval_status()
             state = approval.get("state")
             if state == "challenged":
                 safety_number = self.identity.pending_sas(approval, identity=dict(identity))
+                self._shown_safety_number = safety_number
                 revealed = await self.identity.reveal_pending_nonce(approval)
                 return {"state": revealed.get("state", "revealed"), "safety_number": safety_number}
             if state in {"pending", "revealed"}:
-                return {"state": state}
+                return self._with_safety_number({"state": state})
             if state == "approved":
                 return {"state": state, "approval": approval}
             self.identity.discard_pending_device()
             raise VaultStateError("pending device approval ended unexpectedly")
-        except Exception:
-            self.identity.discard_pending_device()
-            raise
+        except Exception as exc:
+            waiting = is_transport_failure(exc) or (
+                isinstance(exc, APIError) and (exc.status == 429 or exc.status >= 500)
+            )
+            if not waiting:
+                self.identity.discard_pending_device()
+                raise
+            asked = retry_after_seconds(exc)
+            if asked is not None:
+                left = (deadline - datetime_module.datetime.now(datetime_module.timezone.utc)).total_seconds()
+                asked = min(asked, max(0.0, left))
+            return self._with_safety_number({"state": "unreachable", "retry_after": asked})
 
-    def finish_pending_device(
+    def _with_safety_number(self, answer: dict[str, Any]) -> dict[str, Any]:
+        """Add the number already worked out, for a reveal whose answer got lost."""
+        if self._shown_safety_number:
+            answer["safety_number"] = self._shown_safety_number
+        return answer
+
+    async def finish_pending_device(
         self, *, approval: Mapping[str, Any], identity: Mapping[str, Any],
     ) -> dict[str, Any]:
         """Verify and persist the approved bundle returned by polling."""
-        local = self.identity.finish_pending_approval(approval=dict(approval), identity=dict(identity))
+        try:
+            local = self.identity.finish_pending_approval(approval=dict(approval), identity=dict(identity))
+        except Exception as exc:
+            # Keys that could not be saved leave a device that opens nothing.
+            await self.cancel_pending_device()
+            if isinstance(exc, OSError):
+                raise VaultUserError(
+                    f"this computer's vault keys could not be saved: {exc.strerror or type(exc).__name__}"
+                ) from exc
+            raise
         self._remember_local_custody()
         return {"device_id": local.device.device_id, "fingerprint": local.fingerprint}
 

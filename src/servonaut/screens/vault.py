@@ -41,7 +41,7 @@ from servonaut.screens._batch_status import failure_details
 from servonaut.screens._vault_bind import apply_vault_binding, format_vault_bind_error
 from servonaut.screens.bulk_action import BulkActionModal, BulkPreset
 from servonaut.screens.vault_rename_key_modal import VaultRenameKeyModal
-from servonaut.services.api_client import ClientUpdateRequiredError
+from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.display import (
@@ -1259,7 +1259,7 @@ async def _cancel_pending_device(service: Any) -> None:
 
 
 # The identity states in which this computer has no usable identity of an existing account.
-_NEEDS_THIS_DEVICE = ("remote_identity", "custody_missing")
+_NEEDS_THIS_DEVICE = ("remote_identity", "custody_missing", "device_removed")
 
 
 class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
@@ -2018,6 +2018,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             "remote_identity": (tr("Add this device"), "vault_add_device"),
             "custody_missing": (tr("Recovery needed"), "vault_recover"),
             "custody_unavailable": (tr("Identity locked"), None),
+            "device_removed": (tr("Add this device"), "vault_add_device"),
             "unverified": (tr("Identity not verified"), None),
             "update_required": (tr("Update required"), None),
             "confirming": (tr("Waiting for e-mail"), "vault_check_link"),
@@ -2306,6 +2307,15 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._show_update_required(exc)
             return
         except Exception as exc:
+            if isinstance(exc, APIError) and exc.code == "device_not_active":
+                # The keys here stay until new ones are stored: Recover and Add device replace them.
+                self._set_identity_state("device_removed")
+                self._next_action = "vault_add_device"
+                self._status(tr(
+                    "This computer is no longer one of your vault devices. Choose Recover and enter your "
+                    "recovery key, or Add device to have a device where your vault is unlocked approve it again."
+                ))
+                return
             self._set_identity_state("unverified")
             self._status(tr("Could not load vault metadata ({reason}).", reason=vault_failure_reason(exc)))
             return
@@ -3482,16 +3492,24 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         """Poll until another device approves this one, then save its keys here."""
         attempt = 0
+        unreachable = False
+        waiting = work.message
         while True:
             approval = await _invoke(service, "poll_pending_device", identity=identity, expires_at=expires_at)
             state = approval.get("state") if isinstance(approval, Mapping) else None
-            if state == "revealed" and approval.get("safety_number"):
+            if unreachable and state != "unreachable":
+                work.say(waiting)
+            unreachable = state == "unreachable"
+            if state in ("revealed", "unreachable") and approval.get("safety_number"):
                 self._status(tr(
                     "Safety number: {number}. Check that the other device shows "
                     "exactly this number, then approve it there.",
                     number=approval.get("safety_number"),
                 ))
-                work.say(tr("Waiting for the other device to approve…"))
+                waiting = tr("Waiting for the other device to approve…")
+                work.say(waiting)
+            if unreachable:
+                work.say(tr("The service can't be reached at the moment. Still trying until the request expires…"))
             if state == "approved":
                 approved_payload = approval.get("approval") if isinstance(approval, Mapping) else None
                 if not isinstance(approved_payload, Mapping):
@@ -3499,7 +3517,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 work.say(tr("Saving this computer's vault keys…"))
                 await _invoke(service, "finish_pending_device", approval=approved_payload, identity=identity)
                 return
-            await asyncio.sleep(_approval_poll_delay(service, attempt))
+            await asyncio.sleep(max(_approval_poll_delay(service, attempt), approval.get("retry_after") or 0))
             attempt += 1
 
     async def _load_devices(self) -> None:
