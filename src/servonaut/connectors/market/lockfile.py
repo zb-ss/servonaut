@@ -26,7 +26,7 @@ from servonaut.connectors import rules
 LOCK_MAX_BYTES = 1_048_576
 _MAX_NAME = _MAX_VERSION = 64
 _MAX_MARKER = 300
-_MAX_HASHES = 64
+_MAX_HASHES = 1000  # one a file: some packages have more than 150
 
 TOO_LARGE = "lock_too_large"
 UNREADABLE = "lock_unreadable"
