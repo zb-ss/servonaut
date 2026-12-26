@@ -9,7 +9,9 @@ from servonaut.services.api_client import APIError, DeviceSignatureExpiredError,
 from servonaut.services.retry_after import is_rate_limited
 from servonaut.utils.endpoints import EndpointOverrideError
 
-from .errors import NO_ANSWER, VaultUserError, is_transport_failure, loggable_failure, vault_failure_reason
+from .errors import (
+    NO_ANSWER, VaultUserError, is_transport_failure, is_unverified_data, loggable_failure, vault_failure_reason,
+)
 from .grant_processor import describe_run
 from .identity_client import IdentityProtocolError
 from .identity_store import IdentityStoreError
@@ -49,16 +51,18 @@ def ends_the_requests(exc: Exception) -> bool:
 def failed_run(vault: Mapping[str, Any], exc: Exception) -> dict[str, Any]:
     """The run entry of a vault that failed and is tried again in the next run.
 
-    ``reason`` is filled only with text written for users.
+    ``reason`` is filled only with text written for users, and ``retry_helps``
+    is False when only something else than another run can clear it.
     """
     run = describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
     # The roster was not worked through, so nothing is said about where members stand.
     run["access_counts"] = {}
     run["vault_blocked"] = False
     run["grants_processed"] = False
-    if isinstance(exc, (APIError, VaultUserError)):
+    not_verified = is_unverified_data(exc)
+    if isinstance(exc, (APIError, VaultUserError)) or not_verified:
         reason = vault_failure_reason(exc)
     else:
         reason = NO_ANSWER if _got_no_answer(exc) else ""
-    run["vault_failed"] = {"kind": loggable_failure(exc), "reason": reason}
+    run["vault_failed"] = {"kind": loggable_failure(exc), "reason": reason, "retry_helps": not not_verified}
     return run

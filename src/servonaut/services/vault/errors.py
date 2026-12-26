@@ -15,6 +15,7 @@ from typing import Any
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 
+from .crypto import IntegrityError
 from .display import strip_terminal_controls, terminal_safe
 
 NO_ANSWER = "the Servonaut service did not answer"
@@ -204,6 +205,9 @@ _INACTIVE_DEVICE_REASONS = {
 
 # Where people reach Servonaut support.
 _CONTACT_URL = "https://servonaut.dev/contact"
+NOT_VERIFIED = (
+    f"the data could not be verified on this computer; if this stays so, contact support at {_CONTACT_URL}"
+)
 
 # Refusals the user can act on; keyed by the server's machine-readable code.
 _ACTIONABLE_CODES = {
@@ -315,6 +319,15 @@ def is_transport_failure(exc: BaseException) -> bool:
     )
 
 
+def is_unverified_data(exc: BaseException) -> bool:
+    """Whether signed vault data did not verify, which another try does not change.
+
+    The subclasses mean something else: a vault that changed meanwhile, or a
+    changed identity that waits for approval.
+    """
+    return type(exc) is IntegrityError
+
+
 def loggable_failure(exc: BaseException) -> str:
     """The exception class and, for an API refusal, its status and code: never a message that may hold names."""
     if isinstance(exc, APIError):
@@ -364,4 +377,6 @@ def _failure_reason(exc: BaseException) -> str:
         return reason
     if is_transport_failure(exc):
         return NO_ANSWER
+    if is_unverified_data(exc):
+        return NOT_VERIFIED
     return type(exc).__name__

@@ -279,7 +279,8 @@ def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
             label = f"the vault {terminal_safe(vault.get('vault_id') or '')}".rstrip()
         reason = terminal_safe(failure.get("reason") or "")
         said = f"{label[0].upper()}{label[1:]} was not processed"
-        sentences.append(f"{said}{f': {reason}' if reason else ''}. Run this again to retry it.")
+        again = "" if failure.get("retry_helps") is False else " Run this again to retry it."
+        sentences.append(f"{said}{f': {reason}' if reason else ''}.{again}")
     return sentences
 
 
