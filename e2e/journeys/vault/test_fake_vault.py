@@ -743,14 +743,15 @@ def test_fake_discard_refuses_and_then_removes_everything_of_the_vault(fake_clou
     stale = _discard(fake_cloud, persona, vault_id, version=2)
     assert _code(stale) == (409, "version_conflict")
     assert stale.json()["error"]["details"] == {"current_version": 1}
-    cloud._vaults[vault_id]["grants"][user_id] = {"version": 1}
-    assert _code(_discard(fake_cloud, persona, vault_id)) == (409, "vault_still_openable")
-    del cloud._vaults[vault_id]["grants"][user_id]
     cloud.require_confirmation(user_id)
     assert _code(_discard(fake_cloud, persona, vault_id)) == (409, "identity_unconfirmed")
+    malformed = signed_call(fake_cloud, persona, "POST", DISCARD.format(vault_id), {"version": 1})
+    assert _code(malformed) == (422, "validation_failed")  # the body is checked before the identity
     cloud.confirm_identity(user_id)
-    cloud.record_recovery_key(vault_id)
-    assert _code(_discard(fake_cloud, persona, vault_id)) == (409, "recovery_key_exists")
+    escrow_id = cloud.record_recovery_key(vault_id)
+    kept = _discard(fake_cloud, persona, vault_id)
+    assert _code(kept) == (409, "recovery_key_exists")
+    assert kept.json()["error"]["details"] == {"escrow_ids": [escrow_id]}
     cloud.refuse_once("discard", "identity_compromised")
     assert _code(_discard(fake_cloud, persona, vault_id, lost=True)) == (409, "identity_compromised")
     assert signed_call(fake_cloud, None, "GET", "/api/v1/memory/keys/me").status_code == 200
@@ -761,7 +762,8 @@ def test_fake_discard_refuses_and_then_removes_everything_of_the_vault(fake_clou
     preview = signed_call(fake_cloud, persona, "GET", DISCARD.format(vault_id)).json()
     assert preview == {
         "vault_id": vault_id, "version": 1, "record_hash": cloud._vaults[vault_id]["versions"][0]["record_hash"],
-        "blocked_by": "recovery_key_exists", "escrow_ids": cloud._escrows[vault_id], "would_remove": counts,
+        "blocked_by": "recovery_key_exists", "escrow_ids": cloud._escrows[vault_id], "mfa_required": False,
+        "would_remove": counts,
         "items_by_type": {"ssh_key": 1, "memory_key": 1, "config_sync_key": 1},
         "ssh_key_fingerprints": [seeded["ssh_fingerprint"]],
     }
@@ -769,12 +771,69 @@ def test_fake_discard_refuses_and_then_removes_everything_of_the_vault(fake_clou
     removed = _discard(fake_cloud, persona, vault_id, lost=True)
 
     assert removed.status_code == 200, removed.text
-    assert removed.json() == {"vault_id": vault_id, "removed": counts}
+    assert removed.json() == {"vault_id": vault_id, "discarded": True, "removed": counts}
     assert _code(_discard(fake_cloud, persona, vault_id, lost=True)) == (404, "not_found")
     assert signed_call(fake_cloud, persona, "GET", f"/api/v1/vaults/{vault_id}").status_code == 404
     assert signed_call(fake_cloud, None, "GET", "/api/v1/memory/keys/me").status_code == 404
     assert [row["key_custody"] for row in fake_cloud.configs.all()] == ["passphrase"]
     assert signed_call(fake_cloud, None, "GET", BINDINGS).json()["data"] == []
+
+
+def test_fake_discard_goes_by_who_signed_the_current_version(fake_cloud):
+    """A grant alone does not open a personal vault that an earlier identity signed."""
+    cloud = fake_cloud.vault
+    cloud.set_capabilities(["discard_vault"])
+    seeded = seed_unopenable_personal_vault(fake_cloud)
+    persona, vault_id, user_id = seeded["persona"], seeded["vault_id"], seeded["user_id"]
+    vault = cloud._vaults[vault_id]
+    vault["grants"][user_id] = {"version": 1}
+
+    def preview():
+        return signed_call(fake_cloud, persona, "GET", DISCARD.format(vault_id)).json()["blocked_by"]
+
+    [row] = cloud.vault_list(user_id)
+    assert row["my_grant"] == {"version": 1}
+    assert row["access_recovery"] == {"state": "locked_out", "escrow_ids": []} and preview() is None
+
+    vault["versions"][-1]["creator_identity_id"] = persona["identity"]["identity_id"]
+    [row] = cloud.vault_list(user_id)
+    assert row["access_recovery"] is None and preview() == "vault_still_openable"
+    assert _code(_discard(fake_cloud, persona, vault_id, lost=True)) == (409, "vault_still_openable")
+    vault["grants"][user_id] = {"version": 0}  # for a version that was replaced
+    assert preview() is None and _discard(fake_cloud, persona, vault_id).status_code == 200
+
+
+def test_fake_giving_up_a_recovery_key_needs_a_recent_second_factor(fake_cloud):
+    cloud = fake_cloud.vault
+    cloud.set_capabilities(["discard_vault"])
+    seeded = seed_unopenable_personal_vault(fake_cloud)
+    persona, vault_id = seeded["persona"], seeded["vault_id"]
+    cloud.set_second_factor_stale()
+
+    def mfa_required():
+        return signed_call(fake_cloud, persona, "GET", DISCARD.format(vault_id)).json()["mfa_required"]
+
+    assert mfa_required() is False  # no recovery key to give up
+    cloud.record_recovery_key(vault_id)
+    assert mfa_required() is True
+    assert _code(_discard(fake_cloud, persona, vault_id)) == (409, "recovery_key_exists")
+    refused = _discard(fake_cloud, persona, vault_id, lost=True)
+    assert _code(refused) == (403, "mfa_required")
+    assert refused.json()["error"]["details"] == {"reason": "mfa_stale", "max_age_seconds": 900}
+    cloud.set_second_factor_stale(False)
+    assert mfa_required() is False
+    assert _discard(fake_cloud, persona, vault_id, lost=True).status_code == 200
+
+
+def test_fake_discard_leaves_a_team_vault_alone(fake_cloud):
+    cloud = fake_cloud.vault
+    cloud.set_capabilities(["discard_vault"])
+    persona = cloud.seed_identity(fake_cloud.entitlements()["user_id"])
+    cloud.seed_identity(4243)
+    vault_id = cloud.seed_team(persona["identity"]["user_id"], 4243)["vault_id"]
+
+    assert _code(_discard(fake_cloud, persona, vault_id)) == (422, "validation_failed")
+    assert vault_id in cloud._vaults
 
 
 def test_fake_discard_can_lose_the_answer_after_it_happened(fake_cloud):
@@ -823,6 +882,13 @@ def test_fake_says_why_an_owner_or_admin_cannot_open_a_vault(fake_cloud):
     assert seen_by() is None
     owner_grant = vault["grants"].pop(4242)
     assert seen_by() == state("held_by_member", member_user_ids=[4243])
+    cloud._identities[4243]["trust_status"] = "compromised"
+    assert seen_by() == state("held_by_member", member_user_ids=[4243])  # nobody else holds the key
+    vault["grants"][4244] = {"version": 1}
+    vault["roster"].append({**vault["roster"][1], "user_id": 4244})
+    assert seen_by() == state("held_by_member", member_user_ids=[4244])
+    del vault["grants"][4244], vault["roster"][2]
+    cloud._identities[4243]["trust_status"] = "confirmed"
     assert seen_by(4243) is None  # a plain member is told nothing
     [row] = cloud.vault_list(4242)
     assert row["access_recovery"] == seen_by() and "roster" not in row
@@ -841,17 +907,18 @@ def test_fake_says_why_an_owner_or_admin_cannot_open_a_vault(fake_cloud):
     assert seen_by() == "left out"
 
 
-def test_fake_discard_message_matches_the_published_vector():
+@pytest.mark.parametrize("lost", [False, True])
+def test_fake_discard_message_matches_the_published_vectors(lost):
     record_hash = bytes.fromhex("905b938cd7d0b4052ef8854cf9e1618108b5037360de45aaa6a31a499bdcd1ba")
     message = discard_message(
         "7a1e2b3c-4d5e-4f60-8a9b-1c2d3e4f5a6b", 3, record_hash,  # leak-guard:allow, made-up id of the vector
-        "0b6b1f3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b", False,  # leak-guard:allow, made-up id of the vector
+        "0b6b1f3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b", lost,  # leak-guard:allow, made-up id of the vector
     )
     assert message.hex() == (
         "0000001173766e2d74762d646973636172642d76310000002437613165326233632d346435652d346636302d386139622d"
         "31633264336534663561366200000008000000000000000300000020905b938cd7d0b4052ef8854cf9e1618108b5037360"
         "de45aaa6a31a499bdcd1ba0000002430623662316633652d326334642d346535662d386139622d30633164326533663461"
-        "3562000000080000000000000000"
+        "356200000008000000000000000" + str(int(lost))
     )
 
 
