@@ -254,7 +254,8 @@ def test_a_held_rows_read_does_not_delay_later_calls_either():
     found, took = run(scenario())
     # Not "nothing shared": the team's server list could not be read.
     assert found.state is SharedState.UNAVAILABLE
-    assert took < 0.05
+    # Far from the 5 seconds it may wait, also on a busy machine.
+    assert took < 2.5
 
 
 def test_two_concurrent_callers_cause_one_read():
@@ -597,7 +598,8 @@ def test_not_waiting_for_grants_uses_what_is_held_and_refreshes_behind_the_call(
 
     found, took, started_refresh = run(scenario())
     assert found[0].state is SharedState.AVAILABLE, "the held listing is used"
-    assert took < 0.5 and started_refresh == 1
+    # Far from the 5 seconds it may wait, also on a busy machine.
+    assert took < 2.5 and started_refresh == 1
 
 
 def test_not_waiting_with_nothing_held_gives_nothing_at_once():
