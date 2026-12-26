@@ -150,12 +150,14 @@ class FakeVaults:
     """The vault client the callers use, with everything remote replaced."""
 
     def __init__(self, vault: dict[str, Any], key: bytes, me: OwnIdentity) -> None:
+        # The callers seal nothing with a key from an earlier version than the vault's.
+        vault.setdefault("my_grant", {"version": vault.get("current_version")})
         self.vault, self.key = vault, key
         self._identity_store = SimpleNamespace(identity=legacy(me))
         self.sent: list[tuple[str, str, dict[str, Any]]] = []
         self.response: dict[str, Any] = {}
-        self._pins = SimpleNamespace()
-        self._state = SimpleNamespace(record_item_revision=lambda *args: None)
+        self._pins = SimpleNamespace(snapshot=dict)
+        self._state = SimpleNamespace(load=dict, record_item_revision=lambda *args: None)
 
     async def get_vault(self, vault_id: str) -> dict[str, Any]:
         return self.vault
@@ -219,13 +221,18 @@ def test_rotation_matches_the_service_of_today(vectors: bool, fixed_seal: None, 
     }
     vaults = FakeVaults(vault, old_key, me)
     vaults.is_untrusted_signer = lambda *args: False
-    summary = {"item_id": ITEM_ID, "revision": 4, "key_version": 1, "wrapped_item_key": b64(wrapped),
+    summary = {"item_id": ITEM_ID, "type": "secure_note", "revision": 4, "key_version": 1, "wrapped_item_key": b64(wrapped),
                "ciphertext_sha256": b64(digest)}
+
+    # A row that carries its signatures is taken as it is, once it verifies.
+    signed = ("nonce", "content_signature", "wrap_signature", "author_identity_id", "wrapper_identity_id")
+    summary |= {field: "-" for field in signed} | {"public_fingerprint": None}
 
     async def list_items(vault_id: str, **kwargs: Any) -> dict[str, Any]:
         return {"data": [summary]}
 
-    service = RotationService(vaults, SimpleNamespace(list_items=list_items))
+    service = RotationService(vaults, SimpleNamespace(
+        list_items=list_items, verify_for_rewrap=lambda *args: None))
     fixed_random(100)
     asyncio.run(service.rotate(VAULT_ID))
     today = vaults.sent[-1][2]

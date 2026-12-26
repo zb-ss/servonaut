@@ -141,10 +141,12 @@ def _head(vault_id: str, entry: Any, vault_format: int | None = None) -> crypto_
     )
 
 
-def _local_head(anchors: LocalAnchors, vault_id: str) -> crypto_v2.VaultHeadPin | None:
-    """The highest head stored for a vault under either key."""
-    old = anchors.vault_heads.get(vault_id)
-    new = anchors.vault_heads_v2.get(vault_id)
+def stored_head(vault_id: str, old: Any, new: Any) -> crypto_v2.VaultHeadPin | None:
+    """The highest of a vault's two stored heads, or ``None``.
+
+    *old* is the entry of ``vault_heads`` and *new* that of ``vault_heads_v2``.
+    Entries that cannot both be true are refused like unreadable ones.
+    """
     first = None if old is None else _head(vault_id, old, 1)
     second = None if new is None else _head(vault_id, new)
     if first is None or second is None:
@@ -197,7 +199,10 @@ def _export(anchors: LocalAnchors, bundle_fingerprint: bytes | None) -> crypto_v
     pins = crypto_v2.Pins(
         marked,
         tuple(_identity_pins(anchors)),
-        tuple(_local_head(anchors, vault_id) for vault_id in vault_ids),
+        tuple(
+            stored_head(vault_id, anchors.vault_heads.get(vault_id), anchors.vault_heads_v2.get(vault_id))
+            for vault_id in vault_ids
+        ),
         tuple(
             _ca_pin(slug, anchors.ca_teams[slug])
             for slug in sorted(anchors.ca_teams, key=lambda slug: _text(slug).encode("utf-8"))
@@ -366,7 +371,8 @@ def _keys_clash(keys: dict, user_id: int, entries: list[crypto_v2.IdentityPin]) 
 def _merge_head(
     anchors: LocalAnchors, head: crypto_v2.VaultHeadPin, old: dict, new: dict, refused
 ) -> None:
-    here = _local_head(anchors, head.vault_id)
+    here = stored_head(
+        head.vault_id, anchors.vault_heads.get(head.vault_id), anchors.vault_heads_v2.get(head.vault_id))
     if here is not None:
         if head.version < here.version:
             if head.format > here.format:

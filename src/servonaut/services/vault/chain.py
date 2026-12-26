@@ -41,6 +41,8 @@ _MESSAGES = {
     "format_label": "the Servonaut service describes this vault differently from its signed records",
     "format_step_back": "the vault's history returns to an older format",
     "rolled_back": "the vault's history is older than, or differs from, what this computer has seen",
+    "head_moved": "another Servonaut window has a newer state of this vault; read the vault again",
+    "vault_removed": "this vault was removed for good, but the Servonaut service shows it again",
     "current_version": "the vault's current version does not match its signed history",
     "kind_scope": "the Servonaut service describes the wrong kind of vault",
     "personal_owner": "this personal vault does not belong to your current vault identity",
@@ -81,7 +83,7 @@ _CONTRADICTIONS = frozenset({
     "server_fault", "key_mismatch", "key_reused", "keys_invalid", "keys_changed", "keys_vanished",
     "own_keys_differ", "own_keys_vanished", "pins_invalid", "not_own_keys", "identity_invalid",
     "identity_mismatch",
-    "grant_proof_invalid",
+    "grant_proof_invalid", "vault_removed",
 })
 
 

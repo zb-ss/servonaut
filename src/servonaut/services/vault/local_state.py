@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import VaultUserError
+from .format2_state import Format2State
 from .state_lock import state_lock
 
 # For a head recorded without saying what it was checked against.
@@ -42,7 +43,7 @@ AUDIT_RAN_MEANWHILE = (
 )
 
 
-class VaultLocalState:
+class VaultLocalState(Format2State):
     """Persist public pins and monotonic version/revision observations."""
 
     def __init__(self, path: Path | None = None) -> None:

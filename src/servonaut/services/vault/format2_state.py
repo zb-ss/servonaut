@@ -1,0 +1,451 @@
+"""What this computer remembers for vault format 2.
+
+New top-level keys of the state file, which stays at ``v`` 1: apps that do not
+know them write them back unchanged.  Every write goes through ``update``, so
+processes that write at once lose nothing, and nothing here ever lowers a stored
+value.  A key that does not have its shape is ``local_state`` for whoever needs
+that key; nothing else is affected.
+"""
+from __future__ import annotations
+
+import enum
+import re
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any
+
+from . import crypto, crypto_v2
+from .chain import FIRST_SIGHT, FORMAT_ONE, FORMAT_TWO, KnownHead, VaultRefused, VerifiedChain, require
+from .identity_keys import is_exposed, learned_exposed
+from .pins_blob import stored_head
+from .recovery_key_v2 import RotationOwed
+from .rewrap_rule import Seen
+
+_HEADS_V1, _HEADS = "vault_heads", "vault_heads_v2"
+_KEYS_PINS, _OWN_KEYS, _EXPOSED = "keys_pins", "own_keys", "exposed"
+_ITEMS, _COMPROMISED, _DISCARDED = "items_seen", "compromised", "discarded_vaults"
+_REMOVED, _HAD_KEY, _OWED = "removed_recovery_keys", "had_recovery_key", "recovery_owed"
+#: Everything kept about one vault, which goes when it is discarded.
+_PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED)
+
+_HEX32 = re.compile(r"[0-9a-f]{64}")
+
+
+class SeenWrite(enum.Enum):
+    """Why what was seen of an item was not stored."""
+
+    #: A higher revision is stored already.
+    OLDER = "older"
+    #: The same revision is stored with other content or another author; it stays.
+    CONTRADICTS = "contradicts"
+
+
+def _damaged() -> VaultRefused:
+    return VaultRefused("local_state")
+
+
+def _check(condition: object) -> None:
+    require(condition, "local_state")
+
+
+def _name(value: object) -> str:
+    """An id of a caller, used as a key of the file."""
+    require(isinstance(value, str) and bool(value), "unverified")
+    return value
+
+
+def _hex(value: object) -> str:
+    """A 32-byte value of a caller, as it is stored."""
+    require(isinstance(value, bytes) and len(value) == crypto.FINGERPRINT_BYTES, "unverified")
+    return value.hex()
+
+
+def _bytes32(value: object) -> bytes:
+    _check(isinstance(value, str) and _HEX32.fullmatch(value) is not None)
+    return bytes.fromhex(value)
+
+
+def _table(state: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """A top-level map, empty if the file does not have it yet."""
+    value = state.get(key, {})
+    _check(isinstance(value, dict))
+    return value
+
+
+def _record(table: Mapping[str, Any], name: str) -> dict[str, Any]:
+    value = table.get(name, {})
+    _check(isinstance(value, dict))
+    return value
+
+
+def _strings(value: object) -> list[str]:
+    _check(isinstance(value, list) and all(isinstance(entry, str) for entry in value))
+    return value
+
+
+def _discarded(state: Mapping[str, Any], vault_id: str) -> bool:
+    return vault_id in _strings(state.get(_DISCARDED, []))
+
+
+def _head_of(state: Mapping[str, Any], vault_id: str) -> KnownHead | None:
+    """The newest head stored under either key."""
+    old = _table(state, _HEADS_V1).get(vault_id)
+    new = _table(state, _HEADS).get(vault_id)
+    try:
+        head = stored_head(vault_id, old, new)
+    except VaultRefused:
+        raise _damaged() from None
+    if head is None:
+        return None
+    require(head.format <= FORMAT_TWO, "update_app")
+    return KnownHead(head.version, head.record_hash, head.format)
+
+
+def _rotation_owed(vault_id: str, entry: object) -> RotationOwed:
+    _check(isinstance(entry, dict))
+    version, escrow_id = entry.get("version"), entry.get("escrow_id")
+    _check(type(version) is int and version >= 1 and isinstance(escrow_id, str) and bool(escrow_id))
+    return RotationOwed(vault_id, version, escrow_id, _bytes32(entry.get("keys_digest")))
+
+
+def _note_to_keep(kept: RotationOwed | None, new: RotationOwed) -> RotationOwed:
+    """The one place that decides between two notes of one vault: the higher version.
+
+    At the same version the later one wins: it names the key a recovery was
+    last tried with.
+    """
+    return new if kept is None or new.version >= kept.version else kept
+
+
+def _seen(entry: object) -> Seen:
+    _check(isinstance(entry, dict))
+    revision, author = entry.get("revision"), entry.get("author_identity_id")
+    _check(type(revision) is int and revision >= 1)
+    _check("author_identity_id" in entry and (author is None or (isinstance(author, str) and bool(author))))
+    return Seen(revision, _bytes32(entry.get("ciphertext_sha256")), author)
+
+
+def _merge_seen(stored: Seen, new: Seen) -> Seen | SeenWrite:
+    if new.revision != stored.revision:
+        return new if new.revision > stored.revision else SeenWrite.OLDER
+    authors = {stored.author_identity_id, new.author_identity_id} - {None}
+    if new.ciphertext_sha256 != stored.ciphertext_sha256 or len(authors) > 1:
+        return SeenWrite.CONTRADICTS
+    # A verified author is added to a record without one, never taken away.
+    return Seen(stored.revision, stored.ciphertext_sha256, next(iter(authors), None))
+
+
+class Format2State:
+    """The new records of the state file.  The class that holds the file inherits this."""
+
+    load: Callable[[], dict[str, Any]]
+    update: Callable[[Callable[[dict[str, Any]], None]], None]
+
+    # --- vault heads -------------------------------------------------------
+
+    def known_head(self, vault_id: str) -> Any:
+        """What to pass to ``verify_chain`` as ``known``: the stored head, or ``FIRST_SIGHT``.
+
+        A discarded vault is not new: the service showing it again is refused.
+        """
+        state = self.load()
+        require(not _discarded(state, _name(vault_id)), "vault_removed")
+        head = _head_of(state, vault_id)
+        return FIRST_SIGHT if head is None else head
+
+    def record_known_head(self, vault_id: str, head: KnownHead, *, known: Any) -> None:
+        """Store ``chain.known_head``.  Never an older version or format, never another record.
+
+        *known* is what the chain was verified against.  If something else is
+        stored by now, another writer was first (``head_moved``): read the
+        vault again.  Only against that one is a head a contradiction.
+
+        A head of the first format goes under both keys.  From the second on
+        only the new one moves: an older app is shown the first format's part.
+        """
+        _name(vault_id)
+        require(isinstance(head, KnownHead), "unverified")
+        require(head.format <= FORMAT_TWO, "update_app")
+        require(known is FIRST_SIGHT or isinstance(known, KnownHead), "unverified")
+        checked_against = None if known is FIRST_SIGHT else known
+
+        def record(state: dict[str, Any]) -> None:
+            require(not _discarded(state, vault_id), "vault_removed")
+            here = _head_of(state, vault_id)
+            require(here in (checked_against, head), "head_moved")
+            if here is not None:
+                require(head.format >= here.format, "format_step_back")
+                same = (head.version, head.record_hash) == (here.version, here.record_hash)
+                require(head.version > here.version or same, "rolled_back")
+            entry = {"version": head.version, "record_hash": head.record_hash.hex()}
+            table = _table(state, _HEADS)
+            table[vault_id] = {**_record(table, vault_id), **entry, "format": head.format}
+            state[_HEADS] = table
+            if head.format == FORMAT_ONE:
+                old = _table(state, _HEADS_V1)
+                old[vault_id] = {**_record(old, vault_id), **entry}
+                state[_HEADS_V1] = old
+
+        self.update(record)
+
+    # --- keys of other people ----------------------------------------------
+
+    def pinned_keys(self, user_id: int, identity_fingerprint: bytes, *, suite: str = crypto_v2.SUITE) -> bytes | None:
+        """The pinned keys fingerprint of that identity of that person, or ``None``."""
+        pins = _record(_table(self.load(), _KEYS_PINS), _pin_name(user_id, identity_fingerprint))
+        return None if suite not in pins else _bytes32(pins[suite])
+
+    def pin_keys(
+        self, user_id: int, identity_fingerprint: bytes, keys_fingerprint: bytes, *,
+        suite: str = crypto_v2.SUITE,
+    ) -> None:
+        """Pin at first sight; another value for a pinned one is refused, never stored.
+
+        The identity must be pinned already.  Pins of earlier identities stay,
+        as their identity pins do.
+        """
+        name, shown = _pin_name(user_id, identity_fingerprint), _hex(keys_fingerprint)
+        _name(suite)
+
+        def pin(state: dict[str, Any]) -> None:
+            require(name in _table(state, "identity_pins"), "unverified")
+            table = _table(state, _KEYS_PINS)
+            pins = _record(table, name)
+            if suite in pins:
+                require(_bytes32(pins[suite]) == keys_fingerprint, "keys_changed")
+            table[name] = {**pins, suite: shown}
+            state[_KEYS_PINS] = table
+
+        self.update(pin)
+
+    # --- our own keys ------------------------------------------------------
+
+    def published_keys(self, identity_fingerprint: bytes) -> bytes | None:
+        """The fingerprint of our keys record as first read back, for this identity only."""
+        entry = _table(self.load(), _OWN_KEYS).get(_hex(identity_fingerprint))
+        if entry is None:
+            return None
+        _check(isinstance(entry, dict))
+        require(entry.get("suite") == crypto_v2.SUITE, "update_app")
+        return _bytes32(entry.get("keys_fingerprint"))
+
+    def record_published_keys(
+        self, identity_fingerprint: bytes, keys_fingerprint: bytes, *, read_back_at: str,
+    ) -> None:
+        """Store our keys record once it was read back good.  A reset starts an entry of its own."""
+        name, shown = _hex(identity_fingerprint), _hex(keys_fingerprint)
+        _name(read_back_at)
+
+        def record(state: dict[str, Any]) -> None:
+            table = _table(state, _OWN_KEYS)
+            entry = _record(table, name)
+            if entry:
+                require(entry.get("suite") == crypto_v2.SUITE, "update_app")
+                require(_bytes32(entry.get("keys_fingerprint")) == keys_fingerprint, "own_keys_differ")
+                return
+            table[name] = {"suite": crypto_v2.SUITE, "keys_fingerprint": shown, "first_read_at": read_back_at}
+            state[_OWN_KEYS] = table
+
+        self.update(record)
+
+    # --- the exposed mark --------------------------------------------------
+
+    def exposed_mark(self, identity_fingerprint: bytes) -> str | None:
+        """The stored mark about this identity: ``kept`` and ``anchors.exposed`` of the rules."""
+        return _mark_in(self.load(), _hex(identity_fingerprint))
+
+    def is_identity_exposed(self, identity_fingerprint: bytes) -> bool:
+        return is_exposed(self.exposed_mark(identity_fingerprint), identity_fingerprint)
+
+    def learn_exposed(self, identity_fingerprint: bytes, wire: Any) -> bool:
+        """Apply ``learned_exposed`` to our identity object; say whether it is exposed.
+
+        Marks are only added, so no writer can lose one: neither a slower one
+        nor one that still holds the identity from before a reset.
+        """
+        mine = _hex(identity_fingerprint)
+        exposed = False
+
+        def learn(state: dict[str, Any]) -> None:
+            nonlocal exposed
+            marked = learned_exposed(_mark_in(state, mine), identity_fingerprint, wire)
+            exposed = marked is not None
+            if marked is not None and _mark_in(state, mine) is None:
+                state[_EXPOSED] = [*state.get(_EXPOSED, []), marked]
+
+        self.update(learn)
+        return exposed
+
+    def mark_exposed(self, identity_fingerprint: bytes) -> None:
+        """For a bundle handed to this computer that says so."""
+        self.learn_exposed(
+            identity_fingerprint, {"fingerprint": _hex(identity_fingerprint), "bundle_sent_v1": True})
+
+    # --- items -------------------------------------------------------------
+
+    def items_seen(self, vault_id: str) -> dict[str, Seen]:
+        entries = _record(_table(self.load(), _ITEMS), _name(vault_id))
+        return {item_id: _seen(entry) for item_id, entry in entries.items()}
+
+    def record_items_seen(self, vault_id: str, seen: Mapping[str, Seen]) -> dict[str, SeenWrite]:
+        """Store what ``seen_record`` returned, by item id.  Returns what was not stored, and why."""
+        _name(vault_id)
+        new = dict(seen)
+        for item_id, entry in new.items():
+            _name(item_id)
+            require(isinstance(entry, Seen) and type(entry.revision) is int and entry.revision >= 1, "unverified")
+            _hex(entry.ciphertext_sha256)
+        refused: dict[str, SeenWrite] = {}
+
+        def record(state: dict[str, Any]) -> None:
+            refused.clear()
+            if not new or _discarded(state, vault_id):
+                return
+            table = _table(state, _ITEMS)
+            entries = _record(table, vault_id)
+            for item_id, entry in new.items():
+                stored = entries.get(item_id)
+                merged = entry if stored is None else _merge_seen(_seen(stored), entry)
+                if isinstance(merged, SeenWrite):
+                    refused[item_id] = merged
+                    continue
+                entries[item_id] = {
+                    **(stored or {}), "revision": merged.revision,
+                    "ciphertext_sha256": merged.ciphertext_sha256.hex(),
+                    "author_identity_id": merged.author_identity_id,
+                }
+            table[vault_id] = entries
+            state[_ITEMS] = table
+
+        self.update(record)
+        return refused
+
+    def forget_items(self, vault_id: str) -> None:
+        """Drop the item records of a vault that is gone."""
+        _name(vault_id)
+
+        def forget(state: dict[str, Any]) -> None:
+            _table(state, _ITEMS).pop(vault_id, None)
+
+        self.update(forget)
+
+    # --- compromised identities --------------------------------------------
+
+    def compromised_identities(self) -> frozenset[bytes]:
+        """The fingerprints of every identity ever seen marked compromised."""
+        return frozenset(map(_bytes32, _strings(self.load().get(_COMPROMISED, []))))
+
+    def remember_compromised(self, identity_fingerprints: Iterable[bytes]) -> None:
+        new = [_hex(value) for value in identity_fingerprints]
+
+        def record(state: dict[str, Any]) -> None:
+            _add(state, _COMPROMISED, new)
+
+        self.update(record)
+
+    # --- vault recovery keys -----------------------------------------------
+
+    def removed_recovery_keys(self, vault_id: str) -> frozenset[str]:
+        return frozenset(_strings(_table(self.load(), _REMOVED).get(_name(vault_id), [])))
+
+    def remember_removed_recovery_key(self, vault_id: str, escrow_id: str) -> None:
+        _name(vault_id)
+        _name(escrow_id)
+
+        def record(state: dict[str, Any]) -> None:
+            if not _discarded(state, vault_id):
+                table = _table(state, _REMOVED)
+                _add(table, vault_id, [escrow_id])
+                state[_REMOVED] = table
+
+        self.update(record)
+
+    def had_recovery_key(self, vault_id: str) -> bool | None:
+        """``None``: nothing is known here."""
+        value = _table(self.load(), _HAD_KEY).get(_name(vault_id))
+        _check(value is None or isinstance(value, bool))
+        return value
+
+    def record_had_recovery_key(self, vault_id: str, had: bool) -> None:
+        """Noted at an upgrade, or a person's answer; the last one said counts."""
+        _name(vault_id)
+        require(isinstance(had, bool), "unverified")
+
+        def record(state: dict[str, Any]) -> None:
+            if not _discarded(state, vault_id):
+                table = _table(state, _HAD_KEY)
+                table[vault_id] = had
+                state[_HAD_KEY] = table
+
+        self.update(record)
+
+    def rotation_owed(self, vault_id: str) -> RotationOwed | None:
+        entry = _table(self.load(), _OWED).get(_name(vault_id))
+        return None if entry is None else _rotation_owed(vault_id, entry)
+
+    def owe_rotation(self, note: RotationOwed) -> None:
+        """Write the note of a recovery, before the request is sent."""
+        require(isinstance(note, RotationOwed) and type(note.version) is int and note.version >= 1, "unverified")
+        vault_id, digest = _name(note.vault_id), _hex(note.keys_digest)
+        _name(note.escrow_id)
+
+        def record(state: dict[str, Any]) -> None:
+            if _discarded(state, vault_id):
+                return
+            table = _table(state, _OWED)
+            stored = table.get(vault_id)
+            kept = None if stored is None else _rotation_owed(vault_id, stored)
+            if _note_to_keep(kept, note) is note:
+                table[vault_id] = {
+                    **(stored or {}), "version": note.version, "escrow_id": note.escrow_id, "keys_digest": digest}
+                state[_OWED] = table
+
+        self.update(record)
+
+    def settle_rotation(self, chain: VerifiedChain) -> None:
+        """Drop the note of a vault once a newer version of it is verified, and only then."""
+        require(isinstance(chain, VerifiedChain), "unverified")
+
+        def settle(state: dict[str, Any]) -> None:
+            table = _table(state, _OWED)
+            stored = table.get(chain.vault_id)
+            if stored is not None and chain.head.version > _rotation_owed(chain.vault_id, stored).version:
+                del table[chain.vault_id]
+
+        self.update(settle)
+
+    # --- discarded vaults --------------------------------------------------
+
+    def was_discarded(self, vault_id: str) -> bool:
+        return _discarded(self.load(), _name(vault_id))
+
+    def discard_vault(self, vault_id: str) -> None:
+        """Remember the id for good and drop everything else kept about the vault."""
+        _name(vault_id)
+
+        def discard(state: dict[str, Any]) -> None:
+            _add(state, _DISCARDED, [vault_id])
+            for key in _PER_VAULT:
+                # Damage elsewhere must not keep a vault from being discarded.
+                if isinstance(state.get(key), dict):
+                    state[key].pop(vault_id, None)
+
+        self.update(discard)
+
+
+def _add(container: dict[str, Any], key: str, values: list[str]) -> None:
+    """Add to a list that only ever grows."""
+    stored = _strings(container.get(key, []))
+    added = [value for value in dict.fromkeys(values) if value not in stored]
+    if added:
+        container[key] = [*stored, *added]
+
+
+def _mark_in(state: Mapping[str, Any], mine: str) -> str | None:
+    marks = _strings(state.get(_EXPOSED, []))
+    _check(all(_HEX32.fullmatch(mark) for mark in marks))
+    return mine if mine in marks else None
+
+
+def _pin_name(user_id: int, identity_fingerprint: bytes) -> str:
+    require(type(user_id) is int and user_id >= 1, "unverified")
+    return f"{user_id}:{_hex(identity_fingerprint)}"
