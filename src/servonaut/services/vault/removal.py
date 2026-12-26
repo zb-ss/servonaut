@@ -131,16 +131,22 @@ def check_chain(vault: Mapping[str, Any], stored_head: object) -> bytes:
 def recovery_key_labels(vault: Mapping[str, Any]) -> tuple[str, ...]:
     """The labels of the vault's recovery keys that are still in use, escaped.
 
-    An entry that cannot be read counts as in use; no list at all is an older
-    service without recovery keys.
+    Only a revocation time says that a key is no longer in use: an entry that
+    cannot be read counts as in use. No list at all is an older service without
+    recovery keys.
     """
     entries = vault.get("escrow", [])
     if not isinstance(entries, list):
         raise StartOverRefused("unreadable_answer")
     readable = [entry if isinstance(entry, Mapping) else {} for entry in entries]
     return tuple(
-        terminal_safe(entry.get("label") or "") for entry in readable if entry.get("revoked_at") is None
+        terminal_safe(entry.get("label") or "") for entry in readable if not _is_revoked(entry)
     )
+
+
+def _is_revoked(entry: Mapping[str, Any]) -> bool:
+    revoked_at = entry.get("revoked_at")
+    return isinstance(revoked_at, str) and bool(revoked_at)
 
 
 @contextlib.contextmanager
@@ -193,9 +199,10 @@ class StartOverFlow:
         )
 
     async def _unanswered_since(self) -> Optional[int]:
-        """When an unsettled request of this account was sent; None without one."""
-        if self._service.store.identity is None:
-            return None
+        """When an unsettled request of this account was sent; None without one.
+
+        Read by account: a locked key store does not make the request go away.
+        """
         note = self._service.state.start_over_note(await self._service._user_id())
         return None if note is None else int(note["sent_at"])
 
@@ -340,10 +347,12 @@ class StartOverFlow:
         shown = (
             confirmation.version, confirmation.record_hash, confirmation.would_remove,
             dict(confirmation.items_by_type), sorted(confirmation.ssh_key_fingerprints),
+            set(confirmation.give_up), sorted(confirmation.recovery_key_labels),
         )
         current = (
             preview.version, preview.record_hash, preview.would_remove,
             dict(preview.items_by_type), sorted(preview.ssh_key_fingerprints),
+            set(checked.give_up), sorted(checked.recovery_key_labels),
         )
         if shown != current:
             raise StartOverRefused("version_conflict")
@@ -394,11 +403,13 @@ class StartOverFlow:
         """
         try:
             earlier = self._service.state.start_over_note(user_id)
+            now = int(time.time())
             self._service.state.set_start_over_note({
                 "user_id": user_id, "vault_id": preview.vault_id,
                 "version": preview.version, "record_hash": preview.record_hash,
-                # The earliest open request is the one that decides how long to wait.
-                "sent_at": int(time.time()) if earlier is None else earlier["sent_at"],
+                # The person is told of the earliest open request; the last one
+                # sent decides how long the note is kept.
+                "sent_at": now if earlier is None else earlier["sent_at"], "last_sent_at": now,
             })
         except Exception as exc:
             raise StartOverRefused("could_not_check", vault_failure_reason(exc)) from exc
@@ -459,7 +470,9 @@ class StartOverFlow:
         if gone is None:
             raise StartOverRefused("outcome_unknown")
         if not gone:
-            if time.time() - note["sent_at"] > _NOTE_KEPT_SECONDS:
+            if time.time() - note["last_sent_at"] > _NOTE_KEPT_SECONDS:
+                logger.warning("A request to remove a vault got no answer and the vault is still there a day "
+                               "later; the request is no longer waited for")
                 self._drop_note(user_id)
             return None
         self._clean_up(vault_id, user_id, None)

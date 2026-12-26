@@ -380,6 +380,8 @@ class StartOverConfirmation:
     would_remove: RemovalCounts
     items_by_type: Mapping[str, int]
     ssh_key_fingerprints: tuple[str, ...]
+    give_up: tuple[str, ...]
+    recovery_key_labels: tuple[str, ...]
     typed_name: str
     # "I give it up": everything the review's ``give_up`` names.
     gives_up: bool

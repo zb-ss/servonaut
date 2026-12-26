@@ -49,6 +49,7 @@ from servonaut.services.vault.errors import (
 from servonaut.services.vault.start_over import (
     CONFIRM_PHRASE,
     STILL_OPENABLE,
+    RemovalCounts,
     StartOverConfirmation,
     StartOverResult,
     StartOverReview,
@@ -144,13 +145,13 @@ class _Command:
     # -- the run ------------------------------------------------------------
 
     async def run(self) -> int:
-        # A dry run too can find that an earlier removal went through, and finishes it here.
+        # A dry run too: finishing only reads, and after the removal there is no
+        # vault left to review.
         self._watch_memory_key()
-        if not self._args.dry_run:
-            finished = await self._service.finish_pending_start_over()
-            if finished is not None:
-                await self.finish(finished)
-                return _EXIT_OK
+        finished = await self._service.finish_pending_start_over()
+        if finished is not None:
+            await self.finish(finished)
+            return _EXIT_OK
         vault_id = await self._vault_id()
         review = await self._review(vault_id)
         if self._args.dry_run:
@@ -169,10 +170,11 @@ class _Command:
         one is the removed one and there is nothing more to do.
         """
         self.say("Your old personal vault was already removed. Finishing on this computer.")
-        if not self._args.dry_run:
-            if not self._args.no_create:
-                result = await self._service.create_vault_after_start_over(result)
-            self._report_new_vault(result)
+        if not (self._args.dry_run or self._args.no_create):
+            result = await self._service.create_vault_after_start_over(result)
+        # Said now or never: after this run nothing remembers the removal.
+        self._report_new_vault(result)
+        self._report_sync_hints(result.removed)
         self.emit(result.to_dict())
 
     async def _vault_id(self) -> str:
@@ -215,6 +217,7 @@ class _Command:
             vault_id=review.vault_id, version=review.version, record_hash=review.record_hash,
             would_remove=review.would_remove, items_by_type=review.items_by_type,
             ssh_key_fingerprints=review.ssh_key_fingerprints,
+            give_up=review.give_up, recovery_key_labels=review.recovery_key_labels,
             typed_name=typed, gives_up=gives_up, create_new_vault=not self._args.no_create,
         )
         self.removal_may_be_sent = True
@@ -345,12 +348,16 @@ class _Command:
                 "warnings."
             )
         self._report_new_vault(result)
+        self._report_sync_hints(removed)
+        self._report_old_keys(review)
+
+    def _report_sync_hints(self, removed: Optional[RemovalCounts]) -> None:
+        """What to do about the keys that were kept in the vault; unknown counts say both."""
         if removed is None or removed.memory_key_retired:
             self.say("  Memory Sync: open Memory Sync and choose Set up Memory Sync; this computer then "
                      "uploads its memory again.")
         if removed is None or removed.config_snapshots:
             self.say("  Config sync: your next upload makes a new key.")
-        self._report_old_keys(review)
 
     def _report_new_vault(self, result: StartOverResult) -> None:
         if result.new_vault == "created":

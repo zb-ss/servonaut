@@ -99,6 +99,9 @@ async def test_a_hint_about_another_vault_still_fails_as_before():
     crypto.IntegrityError("vault version signature is invalid"),
     RuntimeError("a bug"),
     APIError(code="server_error", message="", status=500),
+    APIError(code="bad_request", message="", status=400),
+    APIError(code="not_found", message="", status=404),
+    APIError(code="conflict", message="", status=409),
     APIError(code="identity_unconfirmed", message="", status=403),
 ])
 async def test_an_alarm_is_never_replaced_by_the_friendly_sentence(alarm):
@@ -150,7 +153,29 @@ def _chain(count):
 ])
 def test_only_an_intact_chain_is_reported_as_an_unknown_signer(highest, records, error, match):
     with pytest.raises(error, match=match) as raised:
-        TeamVaultClient._raise_unknown_signer(
-            {"current_version": len(records)}, records, highest, {"earlier"})
+        TeamVaultClient._raise_unknown_signer({"current_version": len(records)}, records, {}, highest)
     assert type(raised.value) is error
     assert is_unverified_data(raised.value)
+
+
+def test_a_known_signer_of_the_current_version_is_not_unknown():
+    records = _chain(2)
+    records[1]["creator_identity_id"] = "mine"
+    TeamVaultClient._raise_unknown_signer({"current_version": 2}, records, {"mine": bytes(32)}, None)
+
+
+def test_the_current_version_has_to_be_the_end_of_the_chain():
+    with pytest.raises(VaultStateError, match="does not match"):
+        TeamVaultClient._raise_unknown_signer({"current_version": 3}, _chain(2), {}, None)
+
+
+def test_a_bad_signature_of_a_known_signer_is_the_alarm():
+    records = _chain(2)
+    records[1]["creator_identity_id"] = "later"
+    message = crypto.version_message(
+        VAULT_ID, "user:7", 2, bytes(32), records[1]["prev_hash"], "later")
+    records[1]["record_hash"] = crypto.record_hash(message, records[1]["signature"])
+    wrong = {"earlier": crypto.public_from_seed(b"w" * 32)}
+    with pytest.raises(crypto.IntegrityError, match="signature is invalid") as raised:
+        TeamVaultClient._raise_unknown_signer({"current_version": 2}, records, wrong, None)
+    assert not isinstance(raised.value, crypto.UnknownSignerError)

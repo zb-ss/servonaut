@@ -159,3 +159,21 @@ def test_a_lost_answer_is_finished_by_the_next_run_and_seen_elsewhere(
     assert [row["vault_id"] for row in _listed(cli, other)] == [vault["vault_id"]]
     elsewhere = cli(other, "vault", "start-over", "--dry-run")
     assert elsewhere.returncode == 1 and "There is nothing to start over." in elsewhere.stderr, elsewhere.describe()
+
+
+def test_a_dry_run_that_finds_the_vault_gone_says_what_to_do(journey, fake_cloud, cli, account_home, servonaut_cmd):
+    home, seeded, _key = _computer(journey, fake_cloud, account_home, servonaut_cmd)
+    fake_cloud.vault.lose_discard_answer_once(then_unreadable=True)
+    returncode, text = _at_terminal(
+        journey, home, servonaut_cmd, "vault", "start-over", answers=[(_NAME_PROMPT, _NAME)])
+    assert returncode == 1 and "could not tell whether your vault was removed" in text, text
+
+    dry = cli(home, "vault", "start-over", "--dry-run")
+
+    assert dry.returncode == 0, dry.describe()
+    for said in ("already removed", "vault create --name Personal", "Set up Memory Sync", "Config sync"):
+        assert said in dry.stdout, dry.describe()
+    assert _listed(cli, home) == []
+    returncode, text = _at_terminal(journey, home, servonaut_cmd, "vault", "start-over")
+    assert returncode == 1 and "You have no personal vault" in text, text
+    assert len(_discards(fake_cloud)) == 1 and seeded["vault_id"] not in fake_cloud.vault._vaults

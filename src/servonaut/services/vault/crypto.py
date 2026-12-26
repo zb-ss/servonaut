@@ -621,13 +621,19 @@ class UnknownSignerError(IntegrityError):
     """The chain links up, but who signed its current version is not known here."""
 
 
-def require_linked_chain(records: Sequence[Mapping[str, Any]], highest_seen: tuple[int, bytes] | None = None) -> int:
-    """What can be checked of a chain without its signers' keys: numbers, links, hashes, the head seen.
+def require_linked_chain(
+    records: Sequence[Mapping[str, Any]], identity_keys: Mapping[str, bytes],
+    highest_seen: tuple[int, bytes] | None = None,
+) -> int:
+    """What can be checked of a chain when not every signer is known.
+
+    Numbers, links, hashes, the head seen, and the signature of each version
+    whose signer's key is in *identity_keys*.
 
     Returns the number of versions.
 
     Raises:
-        IntegrityError: the chain has a gap, a wrong hash, or was rolled back or forked.
+        IntegrityError: the chain has a gap, a wrong hash or signature, or was rolled back or forked.
     """
     previous = ZERO_HASH
     hashes: list[bytes] = []
@@ -638,6 +644,9 @@ def require_linked_chain(records: Sequence[Mapping[str, Any]], highest_seen: tup
             str(record["vault_id"]), str(record["scope"]), expected, record["public_key"], record["prev_hash"],
             str(record["creator_identity_id"]),
         )
+        signing_key = identity_keys.get(str(record["creator_identity_id"]))
+        if signing_key is not None and not verify(signing_key, message, record["signature"]):
+            raise IntegrityError("vault version signature is invalid")
         previous = record_hash(message, record["signature"])
         if previous != record["record_hash"]:
             raise IntegrityError("vault version record hash is invalid")

@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import io
 import json
+import os
+import signal
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -135,7 +137,7 @@ def test_typing_the_name_removes_and_reports_the_services_counts(monkeypatch, ca
     shown = service.start_over_review.return_value
     assert confirmation == StartOverConfirmation(
         VAULT_ID, 1, "hash", shown.would_remove, shown.items_by_type, shown.ssh_key_fingerprints,
-        "Personal", False, True)
+        (), (), "Personal", False, True)
     for text in (
         "Signed in as you@example.com", "Items (7): lost", "SHA256:abc", "web-1", "(5): removed",
         "Removed your personal vault: 7 items, 1 server key choices, 5 config snapshots, 2 exposure",
@@ -269,7 +271,7 @@ def test_dry_run_only_reads(monkeypatch, capsys, marker):
     assert status == 0 and service.confirmations == []
     assert one_object(out) == json.loads(json.dumps(service.start_over_review.return_value.to_dict()))
     assert "dry run" in err and "servonaut login" in err
-    service.finish_pending_start_over.assert_not_awaited()
+    service.finish_pending_start_over.assert_awaited_once()
     assert len(service.listeners) == 1
 
 
@@ -481,6 +483,8 @@ def test_a_review_that_finds_the_vault_gone_says_so_and_offers_the_new_one(monke
 
     assert status == 0 and "already removed" in out and service.confirmations == []
     assert service.create_vault_after_start_over.await_count == created
+    assert ("Created your new personal vault" if created else "vault create --name Personal") in out
+    assert "Set up Memory Sync" in out and "Config sync" in out
 
 
 @pytest.mark.parametrize("typed, status, says", [
@@ -516,6 +520,8 @@ def test_every_reason_is_named_and_given_up_with_one_word(monkeypatch, capsys, g
     service = Service(give_up=give_up, recovery_key_labels=("Office safe", ""))
     status, out, err = run(service, monkeypatch, capsys, typed="LOST\nPersonal\n")
     assert status == 0 and service.confirmations[0].gives_up is True
+    sent = service.confirmations[0]
+    assert (sent.give_up, sent.recovery_key_labels) == (give_up, ("Office safe", ""))
     assert all(text in out for text in says) and prompt in err
     assert "Recovery keys of this vault: Office safe, (no label)" in out
 
@@ -537,3 +543,33 @@ def test_a_failure_before_the_request_is_not_an_unknown_outcome(monkeypatch, cap
     service.start_over_review.side_effect = ConnectionError("secret words")
     status, out, err = run(service, monkeypatch, capsys, "--json")
     assert status == 1 and one_object(out)["code"] == "could_not_check" and "secret words" not in out + err
+
+
+def test_a_dry_run_finishes_an_earlier_removal_although_no_vault_is_left(monkeypatch, capsys):
+    service = Service()
+    service.finish_pending_start_over.return_value = removed(
+        outcome="already_removed", removed=None, new_vault="not_asked", new_vault_id=None)
+    service.personal_vault_row.return_value = None
+    status, out, _err = run(service, monkeypatch, capsys, "--dry-run")
+
+    assert status == 0 and "vault create --name Personal" in out
+    service.create_vault_after_start_over.assert_not_awaited()
+
+
+def test_ctrl_c_while_the_request_is_out_does_not_say_what_happened(monkeypatch, capsys):
+    """A real interrupt, handled the way the command's event loop handles it."""
+    service = Service()
+
+    async def interrupted(_confirmation):
+        os.kill(os.getpid(), signal.SIGINT)
+        await asyncio.sleep(30)
+
+    service.start_over = interrupted
+    # A test run started in the background ignores the signal; a terminal does not.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        status, out, err = run(service, monkeypatch, capsys, "--json", typed="Personal\n")
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert status == 1 and one_object(out)["code"] == "outcome_unknown"
+    assert "could not tell whether your vault was removed" in err and "Nothing was removed" not in err

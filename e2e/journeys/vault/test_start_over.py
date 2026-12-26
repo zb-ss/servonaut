@@ -37,6 +37,7 @@ def _answers(review, **changes):
         "vault_id": review.vault_id, "version": review.version, "record_hash": review.record_hash,
         "typed_name": review.confirm_word, "would_remove": review.would_remove,
         "items_by_type": review.items_by_type, "ssh_key_fingerprints": review.ssh_key_fingerprints,
+        "give_up": review.give_up, "recovery_key_labels": review.recovery_key_labels,
         "gives_up": False, "create_new_vault": True,
     }
     return StartOverConfirmation(**{**fields, **changes})
@@ -203,7 +204,7 @@ async def test_a_vault_this_computer_can_open_is_never_sent(fake_cloud, account_
     confirmation = StartOverConfirmation(
         vault_id=vault_id, version=1, record_hash=state["versions"][0]["record_hash"],
         would_remove=RemovalCounts(0, 0, 0, 0, False), items_by_type={}, ssh_key_fingerprints=(),
-        typed_name="Personal", gives_up=True, create_new_vault=True,
+        give_up=(), recovery_key_labels=(), typed_name="Personal", gives_up=True, create_new_vault=True,
     )
     await _refused(service.start_over(confirmation), "vault_still_openable")
 

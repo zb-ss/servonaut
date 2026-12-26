@@ -251,7 +251,7 @@ class World:
             "would_remove": RemovalCounts(**self.preview["would_remove"]),
             "items_by_type": dict(self.preview["items_by_type"]),
             "ssh_key_fingerprints": tuple(self.preview["ssh_key_fingerprints"]),
-            "gives_up": False, "create_new_vault": False,
+            "give_up": (), "recovery_key_labels": (), "gives_up": False, "create_new_vault": False,
         }
         return StartOverConfirmation(**{**fields, **changes})
 
@@ -278,6 +278,7 @@ async def test_success_signs_what_was_reviewed_and_forgets_the_vault(tmp_path):
     assert body["recovery_key_lost"] is False and body["version"] == 1
     note = dict(world.note_at_post)
     assert abs(note.pop("sent_at") - time.time()) < 60
+    assert abs(note.pop("last_sent_at") - time.time()) < 60
     assert note == {
         "user_id": USER, "vault_id": VAULT_ID, "version": 1, "record_hash": world.preview["record_hash"]}
     assert (result.outcome, result.new_vault, result.removed.items) == ("removed", "not_asked", 3)
@@ -308,17 +309,17 @@ async def test_a_recovery_key_needs_its_own_statement(tmp_path, how):
 
     review = await world.flow.review(VAULT_ID, [])
     assert review.give_up == ("recovery_key",)
-    await refused(world, "recovery_key_exists")
+    await refused(world, "recovery_key_exists", give_up=("recovery_key",))
     assert world.posted == []
 
-    await world.flow.start(world.answers(gives_up=True))
+    await world.flow.start(world.answers(gives_up=True, give_up=("recovery_key",)))
     assert world.posted[0]["recovery_key_lost"] is True
 
 
 @pytest.mark.asyncio
 async def test_a_stale_second_factor_stops_before_sending(tmp_path):
     world = World(tmp_path, blocked_by="recovery_key_exists", mfa_required=True)
-    message = await refused(world, "mfa_required", gives_up=True)
+    message = await refused(world, "mfa_required", gives_up=True, give_up=("recovery_key",))
     assert "servonaut login" in message and message.startswith("nothing was removed")
     assert world.posted == []
 
@@ -552,8 +553,9 @@ async def test_no_answer_and_nothing_readable_keeps_the_note_for_the_next_run(tm
 
 
 def _note(user_id=USER, vault_id=VAULT_ID, age=0):
+    sent_at = int(time.time()) - age
     return {"user_id": user_id, "vault_id": vault_id, "version": 1, "record_hash": "x",
-            "sent_at": int(time.time()) - age}
+            "sent_at": sent_at, "last_sent_at": sent_at}
 
 
 @pytest.mark.asyncio
@@ -791,8 +793,8 @@ async def test_a_live_key_in_the_vaults_own_list_takes_the_statement(tmp_path):
     review = await world.flow.review(VAULT_ID, [])
     [label] = review.recovery_key_labels
     assert review.give_up == ("recovery_key",) and label.startswith("Office") and "\x1b" not in label
-    await refused(world, "recovery_key_exists")
-    await world.flow.start(world.answers(gives_up=True))
+    await refused(world, "recovery_key_exists", give_up=("recovery_key",), recovery_key_labels=review.recovery_key_labels)
+    await world.flow.start(world.answers(gives_up=True, give_up=("recovery_key",), recovery_key_labels=review.recovery_key_labels))
     assert world.posted[0]["recovery_key_lost"] is True
 
 
@@ -829,10 +831,10 @@ async def test_a_recovered_key_takes_a_statement_that_is_not_sent_as_a_lost_key(
     world = World(tmp_path, _recovered_vault(), mfa_required=True)
     world.service.vaults.open_my_grant = MagicMock(side_effect=crypto.IntegrityError("unknown signer"))
     assert (await world.flow.review(VAULT_ID, [])).give_up == ("recovered",)
-    message = await refused(world, "recovered_key_exists")
+    message = await refused(world, "recovered_key_exists", give_up=("recovered",))
     assert "cannot open it yet" in message and world.posted == []
 
-    await world.flow.start(world.answers(gives_up=True))
+    await world.flow.start(world.answers(gives_up=True, give_up=("recovered",)))
     assert world.posted[0]["recovery_key_lost"] is False
 
 
@@ -855,7 +857,7 @@ async def test_any_other_failure_opening_the_grant_is_no_proof_that_it_is_closed
 @pytest.mark.parametrize("answer", ["no", "yes", 1])
 async def test_only_true_gives_anything_up(tmp_path, answer):
     world = World(tmp_path, blocked_by="recovery_key_exists")
-    await refused(world, "recovery_key_exists", gives_up=answer)
+    await refused(world, "recovery_key_exists", gives_up=answer, give_up=("recovery_key",))
     assert world.posted == []
 
 
@@ -909,7 +911,7 @@ def test_listeners_hear_whether_the_memory_key_went(retired):
     assert heard == [(USER, retired)]
 
 
-@pytest.mark.parametrize("retired, forgotten, asked", [(True, 1, 0), (None, 0, 1), (False, 0, 0)])
+@pytest.mark.parametrize("retired, forgotten, asked", [(True, 1, 0), (None, 0, 1), (False, 0, 1)])
 def test_only_a_key_the_service_retired_is_dropped(retired, forgotten, asked):
     custody = MemoryKeyCustody.__new__(MemoryKeyCustody)
     custody.forget_vault_key, custody.ask_again = MagicMock(), MagicMock()
@@ -982,9 +984,9 @@ async def test_both_reasons_are_named_and_given_up_together(tmp_path):
     world = World(tmp_path, _recovered_vault(escrow=escrow))
     world.service.vaults.open_my_grant = MagicMock(side_effect=crypto.IntegrityError("unknown signer"))
     assert (await world.flow.review(VAULT_ID, [])).give_up == ("recovery_key", "recovered")
-    message = await refused(world, "recovery_and_recovered_key_exist")
+    message = await refused(world, "recovery_and_recovered_key_exist", give_up=("recovery_key", "recovered"), recovery_key_labels=("Safe",))
     assert "give up both" in message
-    await world.flow.start(world.answers(gives_up=True))
+    await world.flow.start(world.answers(gives_up=True, give_up=("recovery_key", "recovered"), recovery_key_labels=("Safe",)))
     assert world.posted[0]["recovery_key_lost"] is True
 
 
@@ -1001,3 +1003,96 @@ async def test_a_grant_for_an_earlier_version_that_decrypts_counts(tmp_path):
     world = World(tmp_path, vault, version=2)
     world.service.vaults.open_my_grant = MagicMock(side_effect=crypto.IntegrityError("unknown signer"))
     assert (await world.flow.review(VAULT_ID, [])).give_up == ("recovered",)
+
+
+# -- what was shown, both times of an open request, and what no test noticed ------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shown", [
+    {"give_up": ("recovery_key",), "recovery_key_labels": ("Safe",)},
+    {"give_up": ("recovery_key", "recovered"), "recovery_key_labels": ()},
+])
+async def test_a_reason_or_key_the_person_never_saw_is_not_given_up(tmp_path, shown):
+    escrow = [{"escrow_id": OTHER_ID, "label": "Safe", "revoked_at": None}]
+    world = World(tmp_path, _recovered_vault(escrow=escrow))
+    world.service.vaults.open_my_grant = MagicMock(side_effect=crypto.IntegrityError("unknown signer"))
+    await refused(world, "version_conflict", gives_up=True, **shown)
+    assert world.posted == []
+
+
+@pytest.mark.asyncio
+async def test_the_day_runs_from_the_last_request(tmp_path, caplog):
+    world = World(tmp_path)
+    world.state.set_start_over_note({**_note(age=25 * 3600), "last_sent_at": int(time.time()) - 60})
+    assert await world.flow.finish_pending() is None
+    assert world.state.start_over_note(USER) is not None
+
+    world.state.set_start_over_note({**_note(age=50 * 3600), "last_sent_at": int(time.time()) - 25 * 3600})
+    assert await world.flow.finish_pending() is None
+    assert world.state.start_over_note(USER) is None and "no longer waited for" in caplog.text
+    assert VAULT_ID not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_new_request_moves_only_the_last_time(tmp_path):
+    world = World(tmp_path)
+    world.state.set_start_over_note({**_note(age=3600), "last_sent_at": int(time.time()) - 3600})
+    world.post_outcome = ConnectionError("no answer")
+    await refused(world, "outcome_pending")
+    note = world.state.start_over_note(USER)
+    assert time.time() - note["sent_at"] > 3000 and time.time() - note["last_sent_at"] < 60
+
+
+@pytest.mark.asyncio
+async def test_a_refused_request_takes_back_only_its_own_time(tmp_path):
+    world = World(tmp_path)
+    earlier = {**_note(age=60), "last_sent_at": int(time.time()) - 30}
+    world.state.set_start_over_note(earlier)
+    world.post_outcome = APIError(code="rate_limited", message="", status=429)
+    await refused(world, "rate_limited")
+    assert world.state.start_over_note(USER) == earlier
+
+
+@pytest.mark.parametrize("sent_at", [None, "today", time.time() + 86_400 * 300])
+def test_an_unreadable_or_future_time_is_stored_as_now(tmp_path, sent_at):
+    state = VaultLocalState(tmp_path / "vault" / "state.json")
+    state.set_start_over_note({**_note(), "sent_at": sent_at, "last_sent_at": sent_at})
+    state.start_over_note(USER)
+    stored = state.load()["start_over_pending"][str(USER)]
+    assert all(abs(stored[key] - time.time()) < 60 for key in ("sent_at", "last_sent_at"))
+
+
+@pytest.mark.asyncio
+async def test_a_locked_key_store_still_says_that_a_request_is_open(tmp_path):
+    world = World(tmp_path)
+    world.state.set_start_over_note(_note(age=60))
+    world.service.store.identity = None
+    message = await refused(world, "identity_not_ready")
+    assert "may still be carried out" in message and "nothing was removed" not in message
+
+
+@pytest.mark.asyncio
+async def test_a_refused_review_says_that_a_request_is_open(tmp_path):
+    world = World(tmp_path, locked_vault(capabilities=[]))
+    world.state.set_start_over_note(_note(age=60))
+    with pytest.raises(StartOverRefused) as caught:
+        await world.flow.review(VAULT_ID, [])
+    assert "may still be carried out" in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_the_review_tells_of_a_finished_removal_of_another_vault(tmp_path):
+    world = World(tmp_path)
+    world.state.set_start_over_note(_note(vault_id=OTHER_ID))
+    world.service.vaults.fetch_vault.side_effect = lambda vault_id: (
+        _gone() if vault_id == OTHER_ID else world._fetch(vault_id))
+    with pytest.raises(EarlierRemovalFinished) as finished:
+        await world.flow.review(VAULT_ID, [])
+    assert finished.value.result.vault_id == OTHER_ID
+
+
+@pytest.mark.parametrize("revoked_at", [False, "", 0, True, 1])
+def test_only_a_revocation_time_ends_a_recovery_key(revoked_at):
+    assert removal.recovery_key_labels({"escrow": [{"label": "Safe", "revoked_at": revoked_at}]}) == ("Safe",)
+    assert removal.recovery_key_labels({"escrow": [{"revoked_at": "2026-01-01T00:00:00Z"}]}) == ()

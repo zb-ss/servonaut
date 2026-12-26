@@ -85,9 +85,14 @@ class VaultLocalState:
         if note is None:
             return None
         if _is_start_over_note(note, user_id):
-            if not _is_time(note.get("sent_at")):
-                # Unknown age counts as sent now, never as old.
-                note = {**note, "sent_at": int(time.time())}
+            now = int(time.time())
+            unknown = {
+                key: now for key in ("sent_at", "last_sent_at")
+                if not _is_time(note.get(key)) or note[key] > now
+            }
+            if unknown:
+                # A time that cannot be read, or lies ahead, counts as now, never as old.
+                note = {**note, **unknown}
                 self.set_start_over_note(note)
             return dict(note)
         # Nothing can be settled from it, and it must not stand in the way for good.
