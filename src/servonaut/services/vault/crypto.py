@@ -617,6 +617,38 @@ def build_krl(ca_public_key: bytes, krl_version: int, generated_date: int, revok
     )
 
 
+class UnknownSignerError(IntegrityError):
+    """The chain links up, but who signed its current version is not known here."""
+
+
+def require_linked_chain(records: Sequence[Mapping[str, Any]], highest_seen: tuple[int, bytes] | None = None) -> int:
+    """What can be checked of a chain without its signers' keys: numbers, links, hashes, the head seen.
+
+    Returns the number of versions.
+
+    Raises:
+        IntegrityError: the chain has a gap, a wrong hash, or was rolled back or forked.
+    """
+    previous = ZERO_HASH
+    hashes: list[bytes] = []
+    for expected, record in enumerate(records, start=1):
+        if record["version"] != expected or record["prev_hash"] != previous:
+            raise IntegrityError("vault version chain has a gap or invalid predecessor")
+        message = version_message(
+            str(record["vault_id"]), str(record["scope"]), expected, record["public_key"], record["prev_hash"],
+            str(record["creator_identity_id"]),
+        )
+        previous = record_hash(message, record["signature"])
+        if previous != record["record_hash"]:
+            raise IntegrityError("vault version record hash is invalid")
+        hashes.append(previous)
+    if highest_seen is not None and (
+        len(hashes) < highest_seen[0] or hashes[highest_seen[0] - 1] != highest_seen[1]
+    ):
+        raise IntegrityError("vault version chain rolled back or forked")
+    return len(hashes)
+
+
 def verify_version_chain(records: Sequence[Mapping[str, Any]], identity_keys: Mapping[str, bytes], highest_seen: tuple[int, bytes] | None = None) -> tuple[int, bytes]:
     """Verify a complete, strictly increasing version chain against pinned keys.
 

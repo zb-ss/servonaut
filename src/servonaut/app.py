@@ -2143,10 +2143,10 @@ class ServonautApp(NoticeStartApp):
         vault = self.vault_command_service
         return vault is not None and await vault.has_remote_identity()
 
-    def _forget_memory_vault_key(self, user_id: int) -> None:
+    def _forget_memory_vault_key(self, user_id: int, memory_key_retired: bool | None) -> None:
         custody = self.memory_key_custody
         if custody is not None:
-            custody.forget_vault_key(user_id)
+            custody.vault_removed(user_id, memory_key_retired)
 
     def _forget_memory_passphrase_leftovers(self) -> None:
         custody = self.memory_key_custody

@@ -913,6 +913,12 @@ class VaultCloud(VaultRecovery):
                                   "pending_recipients": sum(entry["status"] == "awaiting_grant" for entry in roster)},
                        "poll_after_seconds": 300})
         self._add_access_recovery(answer, vault, user_id)
+        answer["escrow"] = [
+            {"escrow_id": escrow_id, "label": "Office safe", "enc_public_key": base64.b64encode(bytes(32)).decode(),
+             "owner_identity_id": vault["versions"][0]["creator_identity_id"],
+             "signature": base64.b64encode(bytes(64)).decode(), "created_at": vault["created_at"], "revoked_at": None}
+            for escrow_id in self._escrows.get(vault["vault_id"], [])
+        ]
         if self._capabilities is not None:
             answer["capabilities"] = list(self._capabilities)
         if vault["kind"] == "team":

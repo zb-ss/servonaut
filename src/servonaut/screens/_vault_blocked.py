@@ -21,7 +21,8 @@ _STATE_WORDS = {
 }
 _PERSONAL_SENTENCES = {
     "start_over": tr(
-        "Your personal vault cannot be opened any more: no device and no recovery key holds its key. "
+        "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device "
+        "and no recovery key holds its key. "
         "This version of Servonaut cannot remove it or create a new one."
     ),
     "keep_vault_recovery_key": tr(
@@ -31,7 +32,7 @@ _PERSONAL_SENTENCES = {
     ),
     "vault_state_unknown": tr(
         "Your personal vault cannot be opened on this computer, and the Servonaut service does not say "
-        "whether anything else can still open it. Nothing can be removed until it does. "
+        "whether anything else can still open it. Nothing was changed. "
         "Try again later, or update Servonaut."
     ),
     "vault_cannot_be_removed": tr(

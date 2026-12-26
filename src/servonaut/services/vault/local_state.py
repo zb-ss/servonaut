@@ -8,12 +8,19 @@ because its contents decide which server responses the client may accept.
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import stat
 import tempfile
+import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+
+logger = logging.getLogger(__name__)
 
 
 class LocalStateError(RuntimeError):
@@ -71,22 +78,42 @@ class VaultLocalState:
                 pass
             raise
 
-    def start_over_note(self) -> dict[str, Any] | None:
-        """The vault removal that was sent and not yet settled here, if any."""
-        note = self.load().get("start_over_pending")
-        return dict(note) if isinstance(note, dict) else None
+    def start_over_note(self, user_id: int) -> dict[str, Any] | None:
+        """This account's vault removal that was sent and not yet settled here, if any."""
+        notes = self.load().get("start_over_pending")
+        note = notes.get(str(user_id)) if isinstance(notes, dict) else None
+        if note is None:
+            return None
+        if _is_start_over_note(note, user_id):
+            if not _is_time(note.get("sent_at")):
+                # Unknown age counts as sent now, never as old.
+                note = {**note, "sent_at": int(time.time())}
+                self.set_start_over_note(note)
+            return dict(note)
+        # Nothing can be settled from it, and it must not stand in the way for good.
+        logger.warning("Dropping an unreadable note about a vault removal")
+        self.clear_start_over_note(user_id)
+        return None
 
     def set_start_over_note(self, note: dict[str, Any]) -> None:
-        self._change(lambda state: state.update(start_over_pending=dict(note)))
+        self._change(lambda state: _notes(state).__setitem__(str(note["user_id"]), dict(note)))
 
-    def clear_start_over_note(self, vault_id: str) -> None:
-        self._change(lambda state: _drop_note(state, vault_id))
+    def clear_start_over_note(self, user_id: int) -> None:
+        def clear(state: dict[str, Any]) -> None:
+            _notes(state).pop(str(user_id), None)
+            _drop_empty_notes(state)
+
+        self._change(clear)
 
     def forget_vault(self, vault_id: str) -> None:
         """Drop what is stored about one removed vault, the pending note included."""
         def forget(state: dict[str, Any]) -> None:
             state.get("vault_heads", {}).pop(vault_id, None)
-            _drop_note(state, vault_id)
+            notes = _notes(state)
+            for key, note in list(notes.items()):
+                if isinstance(note, dict) and note.get("vault_id") == vault_id:
+                    del notes[key]
+            _drop_empty_notes(state)
 
         self._change(forget)
 
@@ -157,10 +184,34 @@ class VaultLocalState:
         self.save(state)
 
 
-def _drop_note(state: dict[str, Any], vault_id: str) -> None:
-    note = state.get("start_over_pending")
-    if isinstance(note, dict) and note.get("vault_id") == vault_id:
-        del state["start_over_pending"]
+def _notes(state: dict[str, Any]) -> dict[str, Any]:
+    """The pending removals by account id."""
+    notes = state.get("start_over_pending")
+    if not isinstance(notes, dict):
+        notes = state["start_over_pending"] = {}
+    return notes
+
+
+def _drop_empty_notes(state: dict[str, Any]) -> None:
+    if not state.get("start_over_pending"):
+        state.pop("start_over_pending", None)
+
+
+def _is_start_over_note(note: object, user_id: int) -> bool:
+    if not isinstance(note, dict) or note.get("user_id") != user_id:
+        return False
+    vault_id, version = note.get("vault_id"), note.get("version")
+    if not isinstance(vault_id, str) or not isinstance(note.get("record_hash"), str):
+        return False
+    try:
+        uuid.UUID(vault_id)
+    except ValueError:
+        return False
+    return type(version) is int and version >= 1
+
+
+def _is_time(value: object) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
 
 
 def _ensure_safe_directory(path: Path) -> None:

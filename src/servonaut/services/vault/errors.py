@@ -15,7 +15,7 @@ from typing import Any
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 
-from .crypto import IntegrityError
+from .crypto import IntegrityError, UnknownSignerError
 from .display import strip_terminal_controls, terminal_safe
 
 NO_ANSWER = "the Servonaut service did not answer"
@@ -36,13 +36,36 @@ class VaultRecoveryNotConfirmed(VaultUserError):
 class StartOverRefused(VaultUserError):
     """Starting over did not happen. ``code`` says why; the message is safe to show.
 
-    Every message but the one for ``outcome_unknown`` states that nothing was removed.
+    A message states that nothing was removed or changed only when that is known:
+    not for ``outcome_unknown`` and ``outcome_pending``, and not while an earlier
+    request has had no answer.
     """
 
-    def __init__(self, code: str, reason: str = "") -> None:
-        text = _START_OVER_REFUSALS.get(code) or _START_OVER_REFUSALS["refused"]
-        super().__init__(text.format(reason=reason))
+    def __init__(self, code: str, reason: str = "", *, earlier_request_unanswered: bool = False) -> None:
+        text = (_START_OVER_REFUSALS.get(code) or _START_OVER_REFUSALS["refused"]).format(reason=reason)
+        if earlier_request_unanswered:
+            # Nothing about this attempt says what became of the earlier one.
+            text = f"{text.removeprefix(_NOTHING_REMOVED)}. {_EARLIER_REQUEST_OPEN}"
+        super().__init__(text)
         self.code = code
+        self._reason = reason
+
+    def while_earlier_unanswered(self) -> StartOverRefused:
+        """The same refusal, said while an earlier request without an answer is open."""
+        if self.code in ("outcome_pending", "outcome_unknown"):
+            return self
+        return StartOverRefused(self.code, self._reason, earlier_request_unanswered=True)
+
+
+class EarlierRemovalFinished(VaultUserError):
+    """A removal whose answer was lost turned out to have happened; ``result`` says which.
+
+    Raised instead of a review, so that no caller goes on as if nothing was removed.
+    """
+
+    def __init__(self, result: Any) -> None:
+        super().__init__("your old personal vault was already removed; finished on this computer")
+        self.result = result
 
 
 class HostKeysNeeded(VaultUserError):
@@ -274,6 +297,10 @@ _ACTIONABLE_CODES = {
 }
 
 _NOTHING_REMOVED = "nothing was removed: "
+_EARLIER_REQUEST_OPEN = (
+    "An earlier request to remove the vault got no answer and may still be carried out: look again in a few "
+    "minutes before you decide anything"
+)
 _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     "vault_still_openable": (
         "your current vault identity can still open this vault; refresh and open it, and if it still does "
@@ -310,10 +337,24 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     "name_mismatch": "what you typed does not match",
     "unreadable_answer": "the service's answer about this vault could not be read; try again, or update Servonaut",
     "could_not_check": "the vault could not be checked ({reason}); try again",
-    "not_removed": "the Servonaut service did not remove the vault; review it and try again",
+    "recovered_key_exists": (
+        "your vault identity holds a key to this vault that was recovered with a recovery key. This version "
+        "of Servonaut cannot open it yet. Keep the vault if you want to wait for one that can. To delete it "
+        "for good, review it again and confirm that you give it up"
+    ),
+    "recovery_and_recovered_key_exist": (
+        "a vault recovery key can still open this vault, and your vault identity holds a key to it that was "
+        "recovered with a recovery key. This version of Servonaut cannot open it yet. Keep the vault if you "
+        "want to wait for one that can. To delete it for good, review it again and confirm that you give up "
+        "both"
+    ),
     "refused": "the Servonaut service refused ({reason})",
 }.items()}
 _START_OVER_REFUSALS["vault_gone"] = "this vault no longer exists; nothing was changed on this computer"
+_START_OVER_REFUSALS["outcome_pending"] = (
+    "the Servonaut service did not answer. Your vault is still there right now, but the request may still "
+    "be carried out. Look again in a few minutes before you decide anything"
+)
 _START_OVER_REFUSALS["outcome_unknown"] = (
     "we could not tell whether your vault was removed: the Servonaut service did not answer. "
     "Nothing else was changed on this computer. Start over again; it checks first"
@@ -383,7 +424,7 @@ def is_unverified_data(exc: BaseException) -> bool:
     The subclasses mean something else: a vault that changed meanwhile, or a
     changed identity that waits for approval.
     """
-    return type(exc) is IntegrityError
+    return type(exc) in (IntegrityError, UnknownSignerError)
 
 
 def loggable_failure(exc: BaseException) -> str:

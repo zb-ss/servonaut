@@ -903,6 +903,17 @@ class MemoryKeyCustody:
             checked_at=self._now_iso(),
         ))
 
+    def vault_removed(self, user_id: int, memory_key_retired: Optional[bool]) -> None:
+        """A personal vault is gone: drop its key only when the service says it went.
+
+        When the answer was lost nothing is deleted, since the marker may
+        already name a newer key; the service is asked at the next look.
+        """
+        if memory_key_retired is None:
+            self.ask_again()
+        elif memory_key_retired:
+            self.forget_vault_key(user_id)
+
     def forget_vault_key(self, user_id: int) -> None:
         """Drop what this computer remembers of a key whose vault was removed."""
         self._record_cache = None

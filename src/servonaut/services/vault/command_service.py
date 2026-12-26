@@ -471,6 +471,17 @@ def _mark_failed(runs: list[dict[str, Any]], vault_id: str, exc: Exception) -> N
             run["vault_failed"] = failed_run(run.get("vault") or {}, exc)["vault_failed"]
 
 
+# A refusal about the vault identity has its own step, which comes first.
+_IDENTITY_CODES = frozenset({"identity_unconfirmed", "identity_compromised"})
+
+
+def _may_be_closed_vault(exc: BaseException) -> bool:
+    """Whether a closed vault produces this failure: a refused read, or an unknown signer."""
+    if isinstance(exc, APIError):
+        return exc.status == 403 and exc.code not in _IDENTITY_CODES
+    return isinstance(exc, crypto.UnknownSignerError)
+
+
 class VaultCommandService:
     """Concrete facade used by ``servonaut vault`` and ``servonaut ca``."""
 
@@ -696,12 +707,21 @@ class VaultCommandService:
             except Exception:  # noqa: BLE001 — a failing listener must not block vault use
                 logger.debug("A vault unlock listener failed", exc_info=True)
 
-    def add_vault_removed_listener(self, listener: Callable[[int], Any]) -> None:
-        """Call *listener* with the account id after this facade removed its personal vault."""
+    def add_vault_removed_listener(self, listener: Callable[[int, bool | None], Any]) -> None:
+        """Call *listener* after this facade removed a personal vault.
+
+        It gets the account id and whether the service retired the account's
+        memory key; None when its answer was lost.
+        """
         self._removal_listeners.append(listener)
 
-    def forget_removed_vault(self, vault_id: str, user_id: int) -> None:
-        """Drop what this process and computer remember of a personal vault that is gone."""
+    def forget_removed_vault(
+        self, vault_id: str, user_id: int, *, memory_key_retired: bool | None = None,
+    ) -> None:
+        """Drop what this process and computer remember of a personal vault that is gone.
+
+        *memory_key_retired* is the service's word; None when its answer was lost.
+        """
         self.state.forget_vault(vault_id)
         for key in [key for key in self._key_names if key[0] == vault_id]:
             del self._key_names[key]
@@ -712,14 +732,18 @@ class VaultCommandService:
         self._binding_generation += 1
         for listener in list(self._removal_listeners):
             try:
-                listener(user_id)
+                listener(user_id, memory_key_retired)
             except Exception:  # noqa: BLE001 — the vault is gone whatever a listener does
                 logger.warning("A listener for a removed vault failed", exc_info=True)
 
     async def start_over_review(
         self, vault_id: str, *, servers: Sequence[Mapping[str, Any]] = (),
     ) -> StartOverReview:
-        """What removing the unopenable personal vault *vault_id* would take; changes nothing."""
+        """What removing the unopenable personal vault *vault_id* would take.
+
+        It removes nothing. A removal whose answer was lost is settled first and
+        raises ``EarlierRemovalFinished`` when it did happen.
+        """
         return await StartOverFlow(self).review(vault_id, servers)
 
     async def start_over(self, confirmation: StartOverConfirmation) -> StartOverResult:
@@ -923,10 +947,11 @@ class VaultCommandService:
             # Nothing is approved from a hint; say once that this vault waits.
             background.log_blocked_vault(vault_id)
             return
-        except Exception:
-            closed = await self._closed_reason(vault_id)
+        except Exception as exc:
+            closed = await self._closed_reason(vault_id) if _may_be_closed_vault(exc) else None
             if closed is None:
                 raise
+            logger.info("A vault could not be read (%s)", loggable_failure(exc))
             background.log_closed_vault(vault_id, str(closed))
             return
         if event_type == "vault.recipient_pending" and self.config.vault.auto_grant is True:
@@ -1328,13 +1353,14 @@ class VaultCommandService:
 
     @contextlib.asynccontextmanager
     async def _explaining_closed(self, vault_id: str) -> AsyncIterator[None]:
-        """Turn a failure on a closed personal vault into the sentence the pickers show."""
+        """Turn what a closed personal vault produces into the sentence the pickers show.
+
+        Every other failure, a rollback alarm included, is passed on as it is.
+        """
         try:
             yield
-        except PersonalVaultUnopenable:
-            raise
         except Exception as exc:
-            closed = await self._closed_reason(vault_id)
+            closed = await self._closed_reason(vault_id) if _may_be_closed_vault(exc) else None
             if closed is None:
                 raise
             raise closed from exc

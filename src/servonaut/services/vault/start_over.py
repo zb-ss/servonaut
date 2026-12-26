@@ -346,16 +346,25 @@ class StartOverReview:
     confirm_word: str
     version: int
     record_hash: str
-    # A recovery key of this vault may exist: removing it takes its own statement.
-    needs_lost_statement: bool
-    # A recent second factor is missing for that statement.
+    # What removing it gives up, each needing the person's statement:
+    # "recovery_key" (one may exist), "recovered" (this identity holds a key it
+    # cannot use yet). Empty when there is nothing to give up.
+    give_up: tuple[str, ...]
+    # A recent second factor is missing for the recovery-key statement.
     mfa_required: bool
     would_remove: RemovalCounts
     items_by_type: Mapping[str, int]
     ssh_key_fingerprints: tuple[str, ...]
     # The user's own servers whose key goes; ``None`` when they could not be read.
     servers: Optional[tuple[str, ...]]
+    # The names do not add up to the service's count.
+    servers_may_be_incomplete: bool
+    # Labels of the vault's recovery keys: where a person may have kept one.
+    recovery_key_labels: tuple[str, ...]
     can_create_new_vault: bool
+    # When a request to remove it was sent that got no answer and may still be
+    # carried out (seconds since 1970); None when there is none.
+    earlier_request_unanswered: Optional[int]
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -363,14 +372,17 @@ class StartOverReview:
 
 @dataclass(frozen=True)
 class StartOverConfirmation:
-    """The person's own answers to a review. No field has a default."""
+    """The person's own answers to a review, and what that review showed. No field has a default."""
 
     vault_id: str
     version: int
     record_hash: str
+    would_remove: RemovalCounts
+    items_by_type: Mapping[str, int]
+    ssh_key_fingerprints: tuple[str, ...]
     typed_name: str
-    # "I have lost the recovery key, or I give up using it."
-    recovery_key_lost: bool
+    # "I give it up": everything the review's ``give_up`` names.
+    gives_up: bool
     create_new_vault: bool
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import os
 import uuid
 
@@ -12,9 +13,11 @@ from e2e.harness.vault_custody import seed_unopenable_personal_vault
 from e2e.journeys.vault.test_native_import import _native_service
 from servonaut.services.memory.key_custody import MemoryKeyCustody, ResolutionKind
 from servonaut.services.memory.rate_limiter import RateLimiter
+from servonaut.services.vault.app_keys import PersonalVaultUnopenable
+from servonaut.services.vault.crypto import IntegrityError
 from servonaut.services.vault.errors import StartOverRefused
 from servonaut.services.vault.personal_targets import custom_binding_id
-from servonaut.services.vault.start_over import StartOverConfirmation
+from servonaut.services.vault.start_over import RemovalCounts, StartOverConfirmation
 
 pytestmark = [pytest.mark.e2e_pr]
 
@@ -32,7 +35,9 @@ def _client(fake_cloud, account_home, monkeypatch, name="start-over"):
 def _answers(review, **changes):
     fields = {
         "vault_id": review.vault_id, "version": review.version, "record_hash": review.record_hash,
-        "typed_name": review.confirm_word, "recovery_key_lost": False, "create_new_vault": True,
+        "typed_name": review.confirm_word, "would_remove": review.would_remove,
+        "items_by_type": review.items_by_type, "ssh_key_fingerprints": review.ssh_key_fingerprints,
+        "gives_up": False, "create_new_vault": True,
     }
     return StartOverConfirmation(**{**fields, **changes})
 
@@ -61,12 +66,12 @@ async def test_reset_review_start_over_and_memory_sync_is_offered_again(
         remote_identity_provider=service.has_remote_identity,
     )
     removed_for = []
-    service.add_vault_removed_listener(custody.forget_vault_key)
-    service.add_vault_removed_listener(removed_for.append)
+    service.add_vault_removed_listener(custody.vault_removed)
+    service.add_vault_removed_listener(lambda account, retired: removed_for.append(account))
 
     review = await service.start_over_review(old["vault_id"], servers=INVENTORY)
     assert (review.vault_name, review.confirm_word, review.version) == ("Personal", "Personal", 1)
-    assert review.needs_lost_statement is False and review.mfa_required is False
+    assert review.give_up == () and review.mfa_required is False
     assert review.servers == () and review.can_create_new_vault is True
     assert review.to_dict()["would_remove"]["items"] == 0
 
@@ -91,7 +96,8 @@ async def test_a_seeded_vault_with_servers_and_a_recovery_key(fake_cloud, accoun
     cloud.set_second_factor_stale()
 
     review = await service.start_over_review(vault_id, servers=INVENTORY)
-    assert review.needs_lost_statement and review.mfa_required
+    assert review.give_up == ("recovery_key",) and review.mfa_required
+    assert review.recovery_key_labels == ("Office safe",)
     assert review.servers == ("web-1",)
     counts = review.would_remove
     assert (counts.items, counts.credential_bindings, counts.config_snapshots) == (3, 1, 1)
@@ -99,18 +105,18 @@ async def test_a_seeded_vault_with_servers_and_a_recovery_key(fake_cloud, accoun
     assert review.ssh_key_fingerprints == (seeded["ssh_fingerprint"],)
 
     await _refused(service.start_over(_answers(review)), "recovery_key_exists")
-    await _refused(service.start_over(_answers(review, recovery_key_lost=True)), "mfa_required")
+    await _refused(service.start_over(_answers(review, gives_up=True)), "mfa_required")
     await _refused(service.start_over(_answers(review, typed_name="personal vault")), "name_mismatch")
     await _refused(service.start_over(_answers(review, version=2)), "version_conflict")
     assert vault_id in cloud._vaults and "start_over_pending" not in service.state.load()
 
     cloud.set_second_factor_stale(False)
     cloud.refuse_once("discard", "mfa_required", 403)
-    message = await _refused(service.start_over(_answers(review, recovery_key_lost=True)), "mfa_required")
+    message = await _refused(service.start_over(_answers(review, gives_up=True)), "mfa_required")
     assert message.startswith("nothing was removed:") and "servonaut login" in message
     assert vault_id in cloud._vaults and "start_over_pending" not in service.state.load()
 
-    result = await service.start_over(_answers(review, recovery_key_lost=True, create_new_vault=False))
+    result = await service.start_over(_answers(review, gives_up=True, create_new_vault=False))
     assert (result.outcome, result.new_vault) == ("removed", "not_asked")
     assert result.removed == counts and vault_id not in cloud._vaults
 
@@ -153,7 +159,7 @@ async def test_a_second_run_finishes_a_removal_nobody_heard_about(
         patched.setattr(service.vaults, "fetch_vault", only_before_the_request)
         message = await _refused(service.start_over(_answers(review)), "outcome_unknown")
     assert "could not tell" in message
-    assert service.state.load()["start_over_pending"]["vault_id"] == seeded["vault_id"]
+    assert service.state.start_over_note(service.auth.user_id)["vault_id"] == seeded["vault_id"]
 
     finished = await service.finish_pending_start_over()
 
@@ -168,13 +174,13 @@ async def test_another_accounts_note_is_never_acted_on(fake_cloud, account_home,
     note = {"user_id": service.auth.user_id + 1, "vault_id": str(uuid.uuid4()), "version": 1,
             "record_hash": "x"}
     state = service.state.load()
-    state["start_over_pending"] = note
+    state["start_over_pending"] = {str(note["user_id"]): note}
     state["something_newer"] = {"kept": True}
     service.state.save(state)
 
     assert await service.finish_pending_start_over() is None
 
-    assert service.state.load()["start_over_pending"] == note
+    assert service.state.load()["start_over_pending"] == {str(note["user_id"]): note}
     assert service.state.load()["something_newer"] == {"kept": True}
 
 
@@ -195,8 +201,33 @@ async def test_a_vault_this_computer_can_open_is_never_sent(fake_cloud, account_
 
     message = await _refused(service.start_over_review(vault_id), "vault_still_openable")
     confirmation = StartOverConfirmation(
-        vault_id, 1, state["versions"][0]["record_hash"], "Personal", True, True)
+        vault_id=vault_id, version=1, record_hash=state["versions"][0]["record_hash"],
+        would_remove=RemovalCounts(0, 0, 0, 0, False), items_by_type={}, ssh_key_fingerprints=(),
+        typed_name="Personal", gives_up=True, create_new_vault=True,
+    )
     await _refused(service.start_over(confirmation), "vault_still_openable")
 
     assert sent == [] and vault_id in fake_cloud.vault._vaults
     assert "contact support" in message
+
+
+@pytest.mark.asyncio
+async def test_a_closed_vault_is_explained_and_a_rollback_is_not(fake_cloud, account_home, monkeypatch, caplog):
+    service, _home = _client(fake_cloud, account_home, monkeypatch)
+    vault_id = seed_unopenable_personal_vault(fake_cloud)["vault_id"]
+    listing = {"data": [{"type": "ssh_key", "item_id": str(uuid.uuid4()), "revision": 1}]}
+    hint = {"type": "vault.rotated", "data": {"vault_id": vault_id}}
+
+    with pytest.raises(PersonalVaultUnopenable):
+        await service.list_items(vault_id=vault_id)  # the service refuses the read
+    with pytest.raises(PersonalVaultUnopenable):
+        await service.ssh_key_choices(vault_id=vault_id, listing=listing)  # an unknown signer
+    with caplog.at_level(logging.INFO):
+        await service.handle_event(hint)
+    assert "UnknownSignerError" in caplog.text
+
+    service.state.record_vault_head(vault_id, 2, "ab" * 32)  # this computer saw a later version
+    with pytest.raises(IntegrityError, match="rolled back"):
+        await service.ssh_key_choices(vault_id=vault_id, listing=listing)
+    with pytest.raises(IntegrityError, match="rolled back"):
+        await service.handle_event(hint)

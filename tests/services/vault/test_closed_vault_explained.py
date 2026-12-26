@@ -9,9 +9,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from servonaut.services.api_client import APIError
-from servonaut.services.vault import background
+from servonaut.services.vault import background, crypto
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.command_service import VaultCommandService
+from servonaut.services.vault.errors import is_unverified_data
+from servonaut.services.vault.local_state import LocalStateError
+from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultStateError
 
 VAULT_ID = "33333333-3333-4333-8333-333333333333"
 SENTENCE = "This vault cannot be opened."
@@ -71,7 +74,7 @@ async def test_an_unreadable_list_leaves_the_first_failure():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("event", ["vault.rotation_required", "vault.rotated", "vault.recipient_pending"])
 async def test_a_hint_about_a_closed_vault_says_so_once(event, caplog):
-    service = _service([_row()], failure=ValueError("technical"))
+    service = _service([_row()], failure=APIError(code="forbidden", message="technical", status=403))
     service.process_grants = MagicMock()
     with caplog.at_level(logging.WARNING, logger=background.logger.name):
         for _ in range(2):
@@ -86,3 +89,68 @@ async def test_a_hint_about_another_vault_still_fails_as_before():
     service = _service([], failure=ValueError("technical"))
     with pytest.raises(ValueError, match="technical"):
         await service.handle_event({"type": "vault.rotated", "data": {"vault_id": VAULT_ID}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alarm", [
+    LocalStateError("Vault version rollback detected"),
+    VaultStateError("vault lists another key or user for the local identity"),
+    crypto.IntegrityError("vault version chain rolled back or forked"),
+    crypto.IntegrityError("vault version signature is invalid"),
+    RuntimeError("a bug"),
+    APIError(code="server_error", message="", status=500),
+    APIError(code="identity_unconfirmed", message="", status=403),
+])
+async def test_an_alarm_is_never_replaced_by_the_friendly_sentence(alarm):
+    service = _service([_row()], failure=alarm)
+    with pytest.raises(type(alarm)):
+        await service.list_items(vault_id=VAULT_ID)
+    with pytest.raises(type(alarm)):
+        await service.handle_event({"type": "vault.rotated", "data": {"vault_id": VAULT_ID}})
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_signer_is_explained_and_the_event_logs_the_original(caplog):
+    service = _service([_row()], failure=crypto.UnknownSignerError("unknown signer"))
+    with pytest.raises(PersonalVaultUnopenable):
+        await service.list_items(vault_id=VAULT_ID)
+    with caplog.at_level(logging.INFO):
+        await service.handle_event({"type": "vault.rotated", "data": {"vault_id": VAULT_ID}})
+    assert "UnknownSignerError" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_somebody_elses_vault_is_not_explained():
+    service = _service([_row()])
+    service.items.is_own_personal_vault = lambda _vault: False
+    with pytest.raises(APIError):
+        await service.list_items(vault_id=VAULT_ID)
+
+
+def _chain(count):
+    records, previous = [], bytes(32)
+    for number in range(1, count + 1):
+        message = crypto.version_message(VAULT_ID, "user:7", number, bytes(32), previous, "earlier")
+        signature = crypto.sign(bytes(32), message)
+        records.append({
+            "vault_id": VAULT_ID, "scope": "user:7", "version": number, "public_key": bytes(32),
+            "prev_hash": previous, "record_hash": crypto.record_hash(message, signature),
+            "creator_identity_id": "earlier", "signature": signature,
+        })
+        previous = records[-1]["record_hash"]
+    return records
+
+
+@pytest.mark.parametrize("highest, records, error, match", [
+    (None, _chain(2), crypto.UnknownSignerError, "not pinned"),
+    ((2, b"x" * 32), _chain(2), crypto.IntegrityError, "rolled back"),
+    ((3, b"x" * 32), _chain(2), crypto.IntegrityError, "rolled back"),
+    (None, [_chain(2)[1]], crypto.IntegrityError, "gap"),
+    (None, [{**_chain(1)[0], "record_hash": b"x" * 32}], crypto.IntegrityError, "record hash"),
+])
+def test_only_an_intact_chain_is_reported_as_an_unknown_signer(highest, records, error, match):
+    with pytest.raises(error, match=match) as raised:
+        TeamVaultClient._raise_unknown_signer(
+            {"current_version": len(records)}, records, highest, {"earlier"})
+    assert type(raised.value) is error
+    assert is_unverified_data(raised.value)

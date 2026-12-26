@@ -475,6 +475,7 @@ class TeamVaultClient:
         missing = {record["creator_identity_id"] for record in records} - signing_keys.keys()
         if missing:
             self._raise_approval_needed(vault, vault_id, records, signing_keys, highest, missing)
+            self._raise_unknown_signer(vault, records, highest, missing)
         head = crypto.verify_version_chain(records, signing_keys, highest)
         current_version = _positive_int(vault.get("current_version"), "vault.current_version")
         if current_version != head[0]:
@@ -482,6 +483,19 @@ class TeamVaultClient:
             raise fault("vault current version does not match its signed chain")
         self._state.record_vault_head(vault_id, head[0], head[1].hex())
         return head
+
+    @staticmethod
+    def _raise_unknown_signer(
+        vault: Mapping[str, Any], records: list[dict[str, Any]], highest: tuple[int, bytes] | None,
+        missing: set[str],
+    ) -> None:
+        """Say apart "who signed the current version is not known" from a chain that is wrong."""
+        if not records or records[-1]["creator_identity_id"] not in missing:
+            return
+        count = crypto.require_linked_chain(records, highest)
+        if _positive_int(vault.get("current_version"), "vault.current_version") != count:
+            raise VaultStateError("vault current version does not match its signed chain")
+        raise crypto.UnknownSignerError("vault version creator is not pinned")
 
     def _check_local_entry(
         self, identities: Mapping[str, Any], local_identity: Any, local_id: str | None
