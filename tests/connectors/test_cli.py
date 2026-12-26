@@ -447,8 +447,12 @@ def test_list_shows_connectors_accounts_and_problems(cli):
     _added(cli)
     code, text = cli("list")
     assert code == 0 and "hostile  Hostile 1.0.0 (unreviewed)" in text
-    assert f"folder: {cli.folder}" in text and "account lab: ready" in text
+    assert f"added from the folder {cli.folder}" in text and "account lab: ready" in text
     os.unlink(cli.python)
+    code, text = cli("list")
+    assert "account lab: the Python that runs the connector is missing" in text
+    assert "hostile: The Python that runs Hostile is missing." in text
+    assert "interpreter_missing" not in text
     report = json.loads(cli("list", "--json")[1])
     assert report["connectors"][0]["accounts"] == [
         {"label": "lab", "state": "interpreter_missing"},

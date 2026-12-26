@@ -311,7 +311,7 @@ def test_ctrl_c_while_the_list_is_fetched(cli, monkeypatch):
 # -- the list is fetched first ------------------------------------------------
 
 
-def test_the_list_is_fetched_before_the_offer(tmp_path, monkeypatch, capsys):
+def test_the_list_is_fetched_before_the_offer(tmp_path, monkeypatch, capsys, caplog):
     world = _World(tmp_path / "fake")
     monkeypatch.setattr(connector_market, "ConnectorMarket", lambda _manager: world.market)
     cli = _Cli(world, monkeypatch, capsys)
@@ -331,7 +331,8 @@ def test_the_list_is_fetched_before_the_offer(tmp_path, monkeypatch, capsys):
         code, out, err = cli("search")
 
     assert code == 0 and "Made Cloud 1.0.0" in out  # the stored one
-    assert "answered with an error (500). (http_error)\n" in err
+    assert "answered with an error (500).\n" in err and "http_error" not in err
+    assert "connector list refresh: http_error" in caplog.text
     assert "stays in use; it is valid until 3 Feb 2027." in err
 
 
@@ -377,7 +378,7 @@ def test_every_way_a_refresh_fails_has_a_sentence():
                 code, keys=keys, host="h.example.test", reason="r", now="2027-01-20",
                 path="/p", folder="/f",
             )
-            assert sentence.endswith(f"({code})") and "{" not in sentence
+            assert sentence.endswith(".") and code not in sentence and "{" not in sentence
 
 
 @pytest.mark.parametrize("accepted, expires, there, said", [
@@ -641,4 +642,7 @@ def test_the_word_of_the_list_stands_before_switched_off(cli, how):
 
     _, out, _ = cli("list")
 
-    assert f": connector_{how}, also switched off" in out
+    assert f": {how.replace('_', ' ')}, also switched off" in out
+    assert "installed from the list, files in " in out and "connector_" not in out
+    _, listed, _ = cli("list", "--json")
+    assert f'"state": "connector_{how}"' in listed

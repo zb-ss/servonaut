@@ -56,6 +56,7 @@ def _refresh(manager: "ConfigManager") -> None:
     code = result.error or result.warning
     if not code or code in (DISABLED, NOT_OPEN):
         return  # the command says so itself
+    logger.warning("connector list refresh: %s %r", code, result.detail)
     print(_refresh_lines(store, result, code, root), file=sys.stderr)
 
 

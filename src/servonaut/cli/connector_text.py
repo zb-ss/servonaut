@@ -469,6 +469,30 @@ def error(
 
 # -- installed connectors --------------------------------------------------------
 
+# Why an account can or can't be used; ``list --json`` has the codes themselves.
+ACCOUNT_STATES = {
+    "ready": "ready",
+    "switched_off": "switched off",
+    "connector_blocked": "blocked",
+    "connector_not_listed": "not listed",
+    "connector_unchecked": "not checked against the list of connectors yet",
+    "label_invalid": "its name can't be used",
+    "setting_invalid": "one of its settings is missing or wrong",
+    "record_outdated": "the connector has to be added again",
+    "interpreter_missing": "the Python that runs the connector is missing",
+    "interpreter_own": "the Python that runs the connector can't be used",
+}
+
+
+def account_state(code: str) -> str:
+    return ACCOUNT_STATES.get(code, "can't be used")
+
+
+def files_line(from_folder: bool, path: str) -> str:
+    if from_folder:
+        return f"added from the folder {path}"
+    return f"installed from the list, files in {path}"
+
 
 def verdict_block(
     code: str, *, title: str, version: str, connector_id: str, family: str,
@@ -590,13 +614,12 @@ REFRESH_CODES = tuple(_REFRESH)
 def refresh_problem(
     code: str, *, keys: bool, host: str, reason: str, now: str, path: str, folder: str,
 ) -> str:
-    """The first of the two sentences, with the error's name for support."""
-    sentence = _REFRESH.get(code, _DAMAGED).format(
+    """The first of the two sentences; the caller logs the error's name."""
+    return _REFRESH.get(code, _DAMAGED).format(
         list="list of signing keys" if keys else "list of connectors", host=clean(host),
         reason=clean(reason) or "no reason given", now=day(now), path=clean(path),
         folder=clean(folder),
     )
-    return f"{sentence} ({clean(code)})"
 
 
 def what_stays(accepted: str, expires: str, on_computer: bool) -> str:

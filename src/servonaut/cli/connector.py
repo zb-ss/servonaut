@@ -13,6 +13,7 @@ import asyncio
 import datetime
 import getpass
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -41,6 +42,8 @@ from servonaut.connectors.rules import ORIGIN_FOLDER
 from servonaut.connectors.text import outside_text
 from servonaut.connectors.titles import title_problem
 from servonaut.providers.contract import CONTRACT_VERSION, check_listing
+
+logger = logging.getLogger(__name__)
 
 _OK, _FAILED = 0, 1
 _SHOWN = 200  # characters of one text from a connector
@@ -565,22 +568,33 @@ def _list(args: argparse.Namespace, manager: ConfigManager) -> int:
     if not report["connectors"] and not report["problems"]:
         print("No connector is added.")
     for item in report["connectors"]:
-        about = item.pop("about", [])
-        mark = f" {registration.UNREVIEWED}" if item["origin"] == ORIGIN_FOLDER else ""
-        print(f"{item['family']}  {item['title']} {item['version']}{mark}")
-        print(f"  {item['origin']}: {item['path']}")
-        for account in item["accounts"]:
-            off = ", also switched off" if account.get("switched_off") else ""
-            print(f"  account {account['label']}: {account['state']}{off}")
-        for line in about:
-            print(f"  {line}")
+        _print_connector(item)
     for problem in report["problems"]:
         if problem["code"] in _SAID_ABOVE:
             continue
-        print(f"{problem['family'] or '-'}: {problem['code']}: {problem['message']}")
+        logger.info("connector list: %s %s", problem["family"] or "-", problem["code"])
+        about = f"{problem['family']}: " if problem["family"] else ""
+        print(f"{about}{problem['message']}")
     for hidden in report["hidden"]:
         print(f"Hidden hand-added server: {hidden['name']} ({hidden['family']})")
     return _OK
+
+
+def _print_connector(item: Dict[str, Any]) -> None:
+    """One connector of ``list`` for a reader: words, not codes."""
+    from servonaut.cli import connector_text as text
+
+    from_folder = item["origin"] == ORIGIN_FOLDER
+    mark = f" {registration.UNREVIEWED}" if from_folder else ""
+    print(f"{item['family']}  {item['title']} {item['version']}{mark}")
+    print(f"  {text.files_line(from_folder, item['path'])}")
+    for account in item["accounts"]:
+        if account["state"] != "ready":
+            logger.info("connector list: %s account %s", item["family"], account["state"])
+        off = ", also switched off" if account.get("switched_off") else ""
+        print(f"  account {account['label']}: {text.account_state(account['state'])}{off}")
+    for line in item.get("about", []):
+        print(f"  {line}")
 
 
 def _listed(config: AppConfig) -> Dict[str, Any]:
