@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 
 from . import crypto
 from .errors import NO_LOCAL_IDENTITY, VaultUserError
-from .reported_holder import ReportedGrant, reported_grant, signed_key_refusal
+from .reported_holder import ReportedGrant, reported_grant, reported_identity_ids, signed_key_refusal
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
 from .start_over import DiscardPreview, RemovalCounts, parse_preview, parse_removed
 
@@ -407,7 +407,7 @@ class TeamVaultClient:
             self._pins.observe(identity, confirm_changed=True)
 
     def _judge_reported_grant(self, vault: Mapping[str, Any], user_id: int) -> ReportedGrant | None:
-        note = self._state.reported_grant_note(str(vault.get("vault_id")))
+        note = self.reported_grant_note(str(vault.get("vault_id")))
         return reported_grant(vault, user_id=user_id, note=note, fingerprint_of=self._pins.verify_identity)
 
     def _approve_reported_grant(self, vault: Mapping[str, Any], pending: PendingIdentity) -> None:
@@ -418,38 +418,68 @@ class TeamVaultClient:
         if verdict is None or verdict.refusal is not None or verdict.fingerprint != pending.fingerprint:
             raise VaultChangedMeanwhileError()
         self._state.set_reported_grant_note(str(vault["vault_id"]), {
-            "user_id": user_id, "fingerprint": verdict.fingerprint, "version": verdict.version,
-            "identity_id": pending.identity_id,
-            "replaced_by": [],
+            "user_id": user_id, "reported_user_id": verdict.user_id, "identity_id": verdict.identity_id,
+            "fingerprint": verdict.fingerprint, "version": verdict.version,
         })
 
+    def _signed_in_user(self) -> int | None:
+        identity = getattr(self._identity_store, "identity", None)
+        return None if identity is None else int(_value(identity, "user_id"))
+
+    def _is_for_this_account(self, stored: Mapping[str, Any]) -> bool:
+        """What was stored for another account does not count; what cannot be read counts for everyone."""
+        user_id = self._signed_in_user()
+        return user_id is None or stored.get("user_id", user_id) == user_id
+
     def reported_grant_note(self, vault_id: str) -> Mapping[str, Any] | None:
-        return self._state.reported_grant_note(vault_id)
+        note = self._state.reported_grant_note(vault_id)
+        return note if note is not None and self._is_for_this_account(note) else None
 
     def key_change_due(self, vault_id: str) -> bool:
         """Whether this vault's key still has to be changed; see ``reported_holder``."""
-        return self._state.reported_grant_note(vault_id) is not None
+        return self.reported_grant_note(vault_id) is not None
+
+    def key_change_due_ids(self) -> list[str]:
+        return [vault_id for vault_id in self._state.reported_grant_vault_ids() if self.key_change_due(vault_id)]
 
     def require_no_key_change_due(self, vault_id: str) -> None:
         """Call after the vault was verified, before anything is written with its key."""
         if self.key_change_due(vault_id):
             raise VaultKeyChangeDue(vault_id)
 
-    def note_key_change(self, vault_id: str, record_hash: bytes) -> None:
-        """Remember the version this computer is about to add, so that seeing it settles the note."""
-        note = self._state.reported_grant_note(vault_id)
-        if note is not None:
-            note["replaced_by"] = [*note.get("replaced_by", []), record_hash.hex()]
-            self._state.set_reported_grant_note(vault_id, note)
+    def confirmed_access(self, vault_id: str) -> set[str] | None:
+        """Who was let in since this vault's key was taken back; None when nobody has to be asked."""
+        mark = self._state.ask_before_access(vault_id)
+        if mark is None or not self._is_for_this_account(mark):
+            return None
+        return set(mark["confirmed"])
 
-    def _settle_key_change(self, vault_id: str, records: list[dict[str, Any]]) -> None:
-        note = self._state.reported_grant_note(vault_id)
-        if note is None:
+    def confirm_access(self, vault_id: str, fingerprint: bytes) -> None:
+        user_id = self._signed_in_user()
+        if user_id is not None:
+            self._state.confirm_access(vault_id, user_id, fingerprint.hex())
+
+    def _settle_key_change(self, vault: Mapping[str, Any], records: list[dict[str, Any]]) -> None:
+        """Drop the note once a newer key version signed with this person's identity was verified."""
+        vault_id = str(vault.get("vault_id"))
+        note = self.reported_grant_note(vault_id)
+        identity = getattr(self._identity_store, "identity", None)
+        if note is None or identity is None:
             return
-        made_here = set(note.get("replaced_by", []))
-        if any(record["version"] > note.get("version", 0) and record["record_hash"].hex() in made_here
-               for record in records):
-            self._state.set_reported_grant_note(vault_id, None)
+        own_id = str(_value(identity, "identity_id"))
+        if note.get("damaged"):
+            # Its version is unknown. The exception ends where this person signed
+            # both the current key and their own grant of it.
+            grant = vault.get("my_grant")
+            settled = bool(records) and records[-1]["creator_identity_id"] == own_id \
+                and isinstance(grant, Mapping) and str(grant.get("granter_identity_id")) == own_id
+        else:
+            settled = any(
+                record["version"] > note["version"] and record["creator_identity_id"] == own_id
+                for record in records
+            )
+        if settled:
+            self._state.settle_reported_grant(vault_id, int(_value(identity, "user_id")))
 
     def access_blockers(self, vault: Mapping[str, Any]) -> list[PendingIdentity]:
         """Identities that keep this vault closed on this computer; real integrity faults propagate."""
@@ -498,12 +528,18 @@ class TeamVaultClient:
         if personal:
             identities = {}  # The unlocked identity is its only signer: nothing listed is used or pinned.
         signing_keys: dict[str, bytes] = {}
+        reported = set() if personal else reported_identity_ids(vault)
+        # Nor is one whose grant was accepted as reported, while its key change is due.
+        noted = (self.reported_grant_note(vault_id) or {}).get("fingerprint")
         for identity_id, identity in identities.items():
             if not isinstance(identity, Mapping):
                 raise VaultStateError("vault identity has an invalid shape")
             self._pins.verify_identity(identity)
             is_active = str(identity_id) in active_identity_ids
-            if is_active and identity.get("grantable") is True:
+            # A reported identity is never pinned at first sight, whatever else the answer says.
+            doubted = str(identity_id) in reported or identity.get("fingerprint") == noted
+            if is_active and identity.get("grantable") is True \
+                    and (not doubted or self._pins.is_pinned(identity)):
                 try:
                     # The unlocked local identity is its own trust anchor: after
                     # a reset on this machine the custody material, not an old
@@ -579,7 +615,7 @@ class TeamVaultClient:
             fault = VaultChainAheadError if head[0] > current_version else VaultStateError
             raise fault("vault current version does not match its signed chain")
         self._state.record_vault_head(vault_id, head[0], head[1].hex())
-        self._settle_key_change(vault_id, records)
+        self._settle_key_change(vault, records)
         return head
 
     @staticmethod
@@ -693,6 +729,11 @@ class TeamVaultClient:
             if not isinstance(granter, Mapping):
                 raise VaultStateError("grant signer identity is missing")
             verdict = self._judge_reported_grant(vault, int(_value(identity, "user_id")))
+            note = self.reported_grant_note(str(vault.get("vault_id")))
+            if verdict is None and note is not None \
+                    and note.get("fingerprint") == self._pins.verify_identity(granter).hex():
+                # Its grant was accepted as a reported one; the answer no longer says so.
+                raise VaultChangedMeanwhileError()
             if verdict is not None and verdict.refusal is None:
                 # A pin from before is not enough: only the approval noted for this grant is.
                 needs_approval = not verdict.approved

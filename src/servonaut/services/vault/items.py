@@ -263,13 +263,15 @@ class VaultItemService:
         return await self._signed("PUT", f"/api/v1/vaults/{vault_id}/items/{item_id}", body)
 
     async def delete_item(
-        self, vault_id: str, item_id: str, revision: int, *, unbind: bool = False,
+        self, vault_id: str, item_id: str, revision: int, *, unbind: bool = False, unverified: bool = False,
     ) -> dict[str, Any]:
         _uuid(vault_id, "vault_id")
         _uuid(item_id, "item_id")
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
             raise ValueError("delete revision must be positive")
-        if self._vaults.key_change_due(vault_id):
+        # Removing an item that does not verify is what a key change asks for, and
+        # it writes nothing with the vault key.
+        if not unverified and self._vaults.key_change_due(vault_id):
             # A key change made on this computer is only settled once it was verified.
             self._vaults.verify_vault(await self._vaults.get_vault(vault_id))
             self._vaults.require_no_key_change_due(vault_id)
@@ -387,7 +389,8 @@ class VaultItemService:
         )
         if not content_ok or not wrap_ok:
             raise VaultItemNotTrustedError("item content or wrap signature does not match its signer")
-        if not (author.approved or (wrapper.approved and wrapper.manages)):
+        counts = counts_as_wrapper(wrapper_id, self._vaults.reported_grant_note(vault_id))
+        if not (author.approved or (wrapper.approved and wrapper.manages and counts)):
             raise VaultItemSignerNotApproved()
 
     def _rewrap_signer(self, vault: Mapping[str, Any], identity_id: str) -> _RewrapSigner:

@@ -196,9 +196,13 @@ there should reset that identity yet: it holds the last copy of the vault key.
    compare the reported member's safety number with them over a channel you
    trust, and accept only if it matches. Only the owner can accept it, and
    `--yes` does not.
-4. The vault key is changed right after, and the reported member gets no access
-   to the new key. If Servonaut still says to change the key, run
-   `servonaut vault rotate --vault VAULT_ID --yes`.
+4. The vault key is changed right after, and only you get the new one. If
+   Servonaut still says to change the key, run
+   `servonaut vault rotate --vault VAULT_ID --yes`. If it names an item that
+   cannot be verified, remove it as it says, then change the key.
+5. The other members wait until you let them in again. Run
+   `servonaut vault grants process --vault VAULT_ID`: it asks you about each
+   of them, with their safety number, also members you had let in before.
 
 Items last saved under the reported identity are listed by id. Your computer
 cannot tell whether that member saved them, so check them before you use them.

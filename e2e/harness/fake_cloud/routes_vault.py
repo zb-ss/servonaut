@@ -508,6 +508,21 @@ class VaultCloud(VaultRecovery):
             self._exposures[vault_id] = []
             return {"team_slug": TEAM_SLUG, "team_id": TEAM_ID, "vault_id": vault_id}
 
+    def add_waiting_member(self, vault_id: str, user_id: int, *, approved_by: int) -> None:
+        """Control: a member who was approved by *approved_by* and has no grant yet."""
+        with self._lock:
+            vault, identity = self._vaults[vault_id], self._identities[user_id]
+            vault["roster"].append({
+                "user_id": user_id, "email": f"user-{user_id}@example.test", "name": f"User {user_id}",
+                "display_name": f"User {user_id}", "role": "member", "status": "awaiting_grant",
+                "identity_id": identity["identity_id"], "fingerprint": identity["fingerprint"],
+                "identity": self._public_identity(identity), "grant_status": "awaiting_grant", "joined_at": _now(),
+            })
+            vault.setdefault("approval_records", {})[user_id] = {
+                "approved_by_user_id": approved_by, "approved_at": _now(), "via": "cli",
+                "approver_identity_id": self._identities[approved_by]["identity_id"], "approval_signature": None,
+            }
+
     def report_identity_compromised(self, user_id: int) -> None:
         """Control: the user's identity was reported; the team's vaults become due for a key change.
 
@@ -962,6 +977,7 @@ class VaultCloud(VaultRecovery):
         wanted = {entry.get("identity_id") for entry in roster}
         wanted |= {version.get("creator_identity_id") for version in vault["versions"]}
         wanted |= {grant.get("granter_identity_id") for grant in vault["grants"].values()}
+        wanted |= {record.get("approver_identity_id") for record in vault.get("approval_records", {}).values()}
         authored = set()
         for item in self._items.get(vault["vault_id"], {}).values():
             authored |= {item.get("author_identity_id"), item.get("wrapper_identity_id")}
@@ -997,7 +1013,9 @@ class VaultCloud(VaultRecovery):
             answer["capabilities"] = list(self._capabilities)
         if vault["kind"] == "team":
             answer["roster"] = [
-                {**copy.deepcopy(entry), "grant": copy.deepcopy(vault["grants"].get(entry["user_id"]))}
+                {**copy.deepcopy(entry), "grant": copy.deepcopy(vault["grants"].get(entry["user_id"])),
+                 **({"approval": copy.deepcopy(record)}
+                    if (record := vault.get("approval_records", {}).get(entry["user_id"])) else {})}
                 for entry in roster
             ]
             answer["identities"] = self._referenced_identities(vault, roster)
@@ -1212,6 +1230,10 @@ class VaultCloud(VaultRecovery):
             if not _verify(_decode(approver["sig_public_key"], KEY_BYTES), message, signature):
                 return _refusal(422, "invalid_signature", "Approval signature did not verify")
             vault.setdefault("approvals", {})[int(recipient)] = target["identity_id"]
+            vault.setdefault("approval_records", {})[int(recipient)] = {
+                "approved_by_user_id": user_id, "approved_at": _now(), "via": "cli",
+                "approver_identity_id": approver["identity_id"], "approval_signature": _b64(signature),
+            }
             return 200, {"approved": True, "recipient_user_id": int(recipient), "recipient_identity_id": target["identity_id"]}
 
     def rotate(self, vault_id: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:

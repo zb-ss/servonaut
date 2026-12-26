@@ -111,33 +111,61 @@ class VaultLocalState:
         self._change(clear)
 
     def reported_grant_note(self, vault_id: str) -> dict[str, Any] | None:
-        """The approval of a reported identity's grant that is not settled by a key change yet."""
+        """The approval of a reported identity's grant that is not settled by a key change yet.
+
+        A note that cannot be read is ``{"damaged": True}``: it approves
+        nothing, and the key change it stands for is still due.
+        """
         notes = self.load().get("reported_grants")
-        note = notes.get(vault_id) if isinstance(notes, dict) else None
-        return dict(note) if isinstance(note, dict) else None
+        if notes is None or (isinstance(notes, dict) and vault_id not in notes):
+            return None
+        note = notes[vault_id] if isinstance(notes, dict) else None
+        return dict(note) if _is_reported_grant_note(note) else {"damaged": True}
 
     def reported_grant_vault_ids(self) -> list[str]:
         notes = self.load().get("reported_grants")
         return sorted(notes) if isinstance(notes, dict) else []
 
     def set_reported_grant_note(self, vault_id: str, note: dict[str, Any] | None) -> None:
-        def change(state: dict[str, Any]) -> None:
-            notes = state.get("reported_grants")
-            notes = dict(notes) if isinstance(notes, dict) else {}
-            notes.pop(vault_id, None)
-            if note is not None:
-                notes[vault_id] = dict(note)
-            state["reported_grants"] = notes
-            if not notes:
-                del state["reported_grants"]
+        self._change(lambda state: _put(state, "reported_grants", vault_id, note))
 
-        self._change(change)
+    def ask_before_access(self, vault_id: str) -> dict[str, Any] | None:
+        """The mark left by such a key change: who was confirmed for this vault since.
+
+        ``user_id`` is missing from a mark that cannot be read.
+        """
+        marks = self.load().get("ask_before_access")
+        if marks is None or (isinstance(marks, dict) and vault_id not in marks):
+            return None
+        mark = marks[vault_id] if isinstance(marks, dict) else None
+        if isinstance(mark, dict) and type(mark.get("user_id")) is int and isinstance(mark.get("confirmed"), list):
+            return {"user_id": mark["user_id"], "confirmed": [str(value) for value in mark["confirmed"]]}
+        return {"confirmed": []}
+
+    def settle_reported_grant(self, vault_id: str, user_id: int) -> None:
+        """Drop the note and leave the mark, in one write."""
+        def settle(state: dict[str, Any]) -> None:
+            _put(state, "reported_grants", vault_id, None)
+            _put(state, "ask_before_access", vault_id, {"user_id": user_id, "confirmed": []})
+
+        self._change(settle)
+
+    def confirm_access(self, vault_id: str, user_id: int, fingerprint: str) -> None:
+        """Remember that the person let this identity in; only a marked vault keeps track."""
+        mark = self.ask_before_access(vault_id)
+        if mark is None:
+            return
+        confirmed = sorted({*(mark["confirmed"] if mark.get("user_id") == user_id else []), fingerprint})
+        self._change(lambda state: _put(
+            state, "ask_before_access", vault_id, {"user_id": user_id, "confirmed": confirmed},
+        ))
 
     def forget_vault(self, vault_id: str) -> None:
         """Drop what is stored about one removed vault, the pending note included."""
         def forget(state: dict[str, Any]) -> None:
             state.get("vault_heads", {}).pop(vault_id, None)
-            state.get("reported_grants", {}).pop(vault_id, None)
+            _put(state, "reported_grants", vault_id, None)
+            _put(state, "ask_before_access", vault_id, None)
             notes = _notes(state)
             for key, note in list(notes.items()):
                 if isinstance(note, dict) and note.get("vault_id") == vault_id:
@@ -260,3 +288,22 @@ def _require_safe_file(path: Path) -> None:
         raise LocalStateError("Vault state path is not a regular file")
     if info.st_mode & 0o077:
         raise LocalStateError("Vault state file permissions are too broad")
+
+
+def _put(state: dict[str, Any], section: str, key: str, value: dict[str, Any] | None) -> None:
+    """Set or drop one entry of an optional section; an empty or unreadable section goes."""
+    entries = state.get(section)
+    entries = dict(entries) if isinstance(entries, dict) else {}
+    entries.pop(key, None)
+    if value is not None:
+        entries[key] = dict(value)
+    if entries:
+        state[section] = entries
+    else:
+        state.pop(section, None)
+
+
+def _is_reported_grant_note(note: Any) -> bool:
+    return isinstance(note, dict) and all(
+        type(note.get(key)) is int and note[key] > 0 for key in ("user_id", "reported_user_id", "version")
+    ) and all(isinstance(note.get(key), str) and note[key] for key in ("identity_id", "fingerprint"))

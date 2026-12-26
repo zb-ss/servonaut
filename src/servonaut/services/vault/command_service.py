@@ -2052,11 +2052,13 @@ class VaultCommandService:
 
     async def _delete_key_item(
         self, vault_id: str, item_id: str, revision: int, *, unbind: bool,
-        checks: _KeyChecks, servers: Sequence[Mapping[str, Any]],
+        checks: _KeyChecks, servers: Sequence[Mapping[str, Any]], unverified: bool = False,
     ) -> None:
         """Send the delete; the service's 409 ``item_in_use`` becomes a :class:`VaultKeyInUse`."""
         try:
-            await self.items.delete_item(vault_id, item_id, revision, unbind=unbind)
+            await self.items.delete_item(
+                vault_id, item_id, revision, unbind=unbind, **({"unverified": True} if unverified else {}),
+            )
         except APIError as exc:
             if exc.status != 409 or exc.code != "item_in_use":
                 raise
@@ -2190,7 +2192,7 @@ class VaultCommandService:
         if unbind and not checks.can_unbind:
             raise VaultUserError(UNBIND_NOT_AVAILABLE)
         await self._delete_key_item(
-            vault_id, item_id, item["revision"], unbind=unbind, checks=checks, servers=servers,
+            vault_id, item_id, item["revision"], unbind=unbind, checks=checks, servers=servers, unverified=True,
         )
         if unbind:
             # Remembered binding answers may name the deleted key; a reconnect must read them again.
@@ -2303,13 +2305,13 @@ class VaultCommandService:
 
     def key_change_due_ids(self) -> list[str]:
         """Vaults whose key was taken from a reported identity and is not changed yet."""
-        return self.state.reported_grant_vault_ids()
+        return self.vaults.key_change_due_ids()
 
     def reported_items(
         self, *, vault_id: str, rows: Sequence[Mapping[str, Any]], names: Mapping[str, Any],
     ) -> list[str]:
         """While the key change is due: the listed items last saved under the reported identity."""
-        note = self.state.reported_grant_note(vault_id)
+        note = self.vaults.reported_grant_note(vault_id)
         return [] if note is None else saved_under(rows, str(note.get("identity_id")), names)
 
     async def rotate(self, *, vault_id: str) -> dict[str, Any]:

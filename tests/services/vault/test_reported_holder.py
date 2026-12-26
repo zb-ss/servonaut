@@ -384,26 +384,29 @@ def _changed(vault, creator_secret=b"w" * 32):
     return newer
 
 
-def test_the_note_goes_once_the_key_change_made_here_was_verified(tmp_path):
+def test_the_note_goes_once_a_newer_key_of_this_person_was_verified(tmp_path):
     computer, vault = _Computer(tmp_path), _vault()
     _approve(computer, vault)
-    newer = _changed(vault)
-    computer.client.note_key_change(VAULT_ID, base64.b64decode(newer["versions"][-1]["record_hash"]))
 
-    computer.restart().verify_vault(newer)
+    # Changed by this person, on this computer or another one of theirs.
+    computer.restart().verify_vault(_changed(vault))
 
     assert computer.note() is None
+    assert computer.client.confirmed_access(VAULT_ID) == set()
     computer.client.require_no_key_change_due(VAULT_ID)
 
 
-def test_a_newer_version_from_somewhere_else_does_not_settle_the_note(tmp_path):
+def test_a_newer_version_made_by_somebody_else_does_not_settle_the_note(tmp_path):
     computer, vault = _Computer(tmp_path), _vault()
     _approve(computer, vault)
-    computer.client.note_key_change(VAULT_ID, b"x" * 32)
+    previous = base64.b64decode(vault["versions"][-1]["record_hash"])
+    newer = {**vault, "current_version": 2, "versions": [
+        *vault["versions"], _version(2, previous, FORMER_ID, FORMER_SEED, b"w" * 32),
+    ]}
 
-    computer.client.verify_vault(_changed(vault))
+    computer.client.verify_vault(newer)
 
-    assert computer.note() is not None
+    assert computer.note() is not None and computer.client.confirmed_access(VAULT_ID) is None
     with pytest.raises(VaultKeyChangeDue):
         computer.client.require_no_key_change_due(VAULT_ID)
 

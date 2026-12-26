@@ -16,7 +16,14 @@ from urllib.parse import urlencode
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
 from . import crypto
-from .reported_holder import REPORTED_STATUS, saved_under, saved_under_sentence
+from .reported_holder import (
+    REPORTED_STATUS,
+    approval_stands,
+    others_wait_sentence,
+    reported_identity_ids,
+    saved_under,
+    saved_under_sentence,
+)
 from .display import terminal_safe
 from .grant_processor import Approval
 from .items import APP_KEY_TYPES
@@ -203,11 +210,6 @@ class RotationService:
             identity_signing_seed(identity),
             crypto.version_message(vault_id, str(vault["scope"]), new_version, new_public, previous_hash, str(identity.identity_id)),
         )
-        new_record_hash = crypto.record_hash(
-            crypto.version_message(vault_id, str(vault["scope"]), new_version, new_public, previous_hash,
-                                   str(identity.identity_id)),
-            version_signature,
-        )
         metadata = await self._all_item_metadata(vault_id, waits)
         digest = self._refusal_digest(vault, metadata, identity)
         await self._repeat_refusal(vault, vault_id, digest, waits)
@@ -216,7 +218,10 @@ class RotationService:
             items = await self._trusted_items(vault, vault_id, metadata, waits)
             # Checked before anything is asked or sent; the grants are made after the approvals.
             self._checked_escrows(vault, identity)
-            grants = await self._recipient_grants(vault, new_version, new_public, new_key, identity, approval)
+            waiting: list[str] = []
+            grants = await self._recipient_grants(
+                vault, new_version, new_public, new_key, identity, approval, waiting,
+            )
             escrow_grants = self._escrow_grants(vault, new_version, new_public, new_key, identity)
         except VaultRotationBlockedError as exc:
             self._refusals[vault_id] = (digest, time.monotonic(), str(exc), exc.item_id)
@@ -227,8 +232,9 @@ class RotationService:
             await asyncio.sleep(0)
             item_rewraps.append(self._rewrap_item(vault, item, old_key, new_key, new_public, identity))
         note = self._vaults.reported_grant_note(vault_id)
-        reported_items = None if note is None else saved_under_sentence(saved_under(items, note["identity_id"]))
-        self._vaults.note_key_change(vault_id, new_record_hash)
+        reported_items = None if note is None else saved_under_sentence(
+            saved_under(items, str(note.get("identity_id"))),
+        )
         result = await self._vaults._signed(
             "POST", f"/api/v1/vaults/{vault_id}/rotate",
             {
@@ -247,8 +253,12 @@ class RotationService:
         await self._settle_note(vault_id)
         # This client's own finding: nothing of that name is taken from the service.
         result.pop("reported_items_note", None)
+        result.pop("others_wait_note", None)
         if reported_items:
             result["reported_items_note"] = reported_items
+        others = others_wait_sentence(waiting)
+        if others:
+            result["others_wait_note"] = others
         return result
 
     async def _settle_note(self, vault_id: str) -> None:
@@ -418,8 +428,10 @@ class RotationService:
 
     async def _recipient_grants(
         self, vault: Mapping[str, Any], version: int, public_key: bytes, vault_key: bytes,
-        identity: Any, approval: Approval | None,
+        identity: Any, approval: Approval | None, waiting: list[str] | None = None,
     ) -> list[dict[str, Any]]:
+        """The grants of the new key; names those left to be asked about in *waiting*."""
+        waiting = [] if waiting is None else waiting
         grants: list[dict[str, Any]] = []
         own_id = str(identity.identity_id)
         own = {"identity_id": own_id, "user_id": identity.user_id, "enc_public_key": base64.b64encode(identity_encryption_public(identity)).decode(), "fingerprint": identity.fingerprint, "grantable": True}
@@ -427,6 +439,11 @@ class RotationService:
         pins = self._vaults._pins
         # A personal vault has one recipient: its owner.
         roster = [] if is_personal_scope(vault) else vault.get("roster", [])
+        vault_id = str(vault["vault_id"])
+        # A key taken back from a reported identity goes to nobody else at once:
+        # the roster's word about them is what that identity could have shaped.
+        taken_back = self._vaults.key_change_due(vault_id)
+        confirmed = self._vaults.confirmed_access(vault_id)
         for entry in roster:
             if not isinstance(entry, Mapping) or str(entry.get("role")) not in {"member", "admin", "owner"}:
                 continue
@@ -438,23 +455,32 @@ class RotationService:
             status = str(entry.get("status", ""))
             if status == REPORTED_STATUS:
                 continue
+            if taken_back:
+                waiting.append(listed_member_name(vault, recipient) or "a member")
+                continue
+            doubtful = not approval_stands(vault, entry.get("approval")) or (
+                confirmed is not None and pins.verify_identity(recipient).hex() not in confirmed
+            )
             changed = status == "identity_changed" or pins.differs_from_current(recipient)
             # A roster recipient awaiting approval, or whose identity differs
             # from its pin, is never sealed to merely because local strict
             # verification is disabled, and is not pinned before the approver
             # accepts: an approver may compare the safety number and create the
             # signed server approval below; until then it is excluded entirely.
-            if changed or status == "awaiting_approval":
+            if changed or doubtful or status == "awaiting_approval":
                 fingerprint = pins.verify_identity(recipient)
-                if approval is None:
-                    continue
-                accepted = approval(entry, crypto.safety_number(fingerprint), changed)
-                if inspect.isawaitable(accepted):
-                    accepted = await accepted
+                accepted: Any = False
+                if approval is not None:
+                    accepted = approval(entry, crypto.safety_number(fingerprint), changed)
+                    if inspect.isawaitable(accepted):
+                        accepted = await accepted
                 if accepted is not True:
+                    if doubtful:
+                        waiting.append(listed_member_name(vault, recipient) or "a member")
                     continue
                 pins.observe(recipient, confirm_changed=changed)
                 await self._approve_recipient(vault, entry, fingerprint, identity)
+                self._vaults.confirm_access(vault_id, fingerprint)
             else:
                 pins.observe(recipient)
             recipients.append(recipient)
@@ -499,6 +525,12 @@ class RotationService:
         owner_ids = {str(entry.get("identity", {}).get("identity_id")) for entry in roster if isinstance(entry, Mapping) and entry.get("role") == "owner"}
         if personal:
             owner_ids.add(str(identity.identity_id))
+        # Never to a reported identity's recovery key; after taking the key back
+        # only to the person's own.
+        if not personal:
+            if self._vaults.key_change_due(str(vault["vault_id"])):
+                owner_ids &= {str(identity.identity_id)}
+            owner_ids -= reported_identity_ids(vault)
         checked: list[tuple[str, bytes]] = []
         for escrow in vault.get("escrow", []):
             if not isinstance(escrow, Mapping) or str(escrow.get("owner_identity_id")) not in owner_ids:

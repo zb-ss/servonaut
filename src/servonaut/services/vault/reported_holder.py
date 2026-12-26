@@ -36,6 +36,7 @@ class ReportedGrant:
     """A grant for this person that a reported identity signed."""
 
     fingerprint: str
+    identity_id: str
     user_id: int
     version: int
     # Why this grant cannot be accepted at all; None when the person may approve it.
@@ -83,10 +84,40 @@ def reported_grant(
         refusal = _THEIR_KEY
     elif grant.get("version") != current:
         refusal = _OLD_KEY
+    reported_user = int(signer["user_id"])
     approved = refusal is None and note is not None and (
-        note.get("user_id"), note.get("fingerprint"), note.get("version")
-    ) == (user_id, fingerprint, current)
-    return ReportedGrant(fingerprint, int(signer["user_id"]), int(grant.get("version", 0)), refusal, approved)
+        note.get("user_id"), note.get("reported_user_id"), note.get("fingerprint"), note.get("version")
+    ) == (user_id, reported_user, fingerprint, current)
+    return ReportedGrant(
+        fingerprint, granter_id, reported_user, int(grant.get("version", 0)), refusal, approved,
+    )
+
+
+def reported_identity_ids(vault: Mapping[str, Any]) -> set[str]:
+    """The identities the roster lists as reported."""
+    return {
+        str(_identity_id(entry) or entry.get("identity_id"))
+        for entry in vault.get("roster") or []
+        if isinstance(entry, Mapping) and entry.get("status") == REPORTED_STATUS
+    }
+
+
+def approval_stands(vault: Mapping[str, Any], approval: Any) -> bool:
+    """Whether a member's recorded approval can still be relied on; True without one.
+
+    An approval made on the web names no identity.  One made in Servonaut must
+    name an identity the vault lists and that was not reported: the roster
+    cannot say this, since a reset shows the approver's new identity there.
+    """
+    if approval is None:
+        return True
+    if not isinstance(approval, Mapping):
+        return False
+    if approval.get("via") == "web":
+        return True
+    identities = vault.get("identities")
+    approver = identities.get(str(approval.get("approver_identity_id"))) if isinstance(identities, Mapping) else None
+    return isinstance(approver, Mapping) and approver.get("trust_status") != "compromised"
 
 
 def signed_key_refusal(vault: Mapping[str, Any], unknown: set[str]) -> Optional[str]:
@@ -145,13 +176,24 @@ def counts_as_wrapper(identity_id: str, note: Optional[Mapping[str, Any]]) -> bo
     return note is None or note.get("identity_id") != identity_id
 
 
+def others_wait_sentence(names: Sequence[str]) -> Optional[str]:
+    """Who was not given a changed key and how they are asked about; None without any."""
+    if not names:
+        return None
+    return (
+        f"Not given the new key yet: {', '.join(names)}. Run `servonaut vault grants process`: it asks you "
+        "about each of them before they get access."
+    )
+
+
 def saved_under(
     rows: Sequence[Mapping[str, Any]], identity_id: str, names: Mapping[str, Any] = MappingProxyType({}),
 ) -> list[str]:
     """What the listed live items last saved under *identity_id* are called, from what is loaded."""
     found = []
     for row in rows:
-        if row.get("deleted") is True or str(row.get("author_identity_id")) != identity_id:
+        signers = (str(row.get("author_identity_id")), str(row.get("wrapper_identity_id")))
+        if row.get("deleted") is True or identity_id not in signers:
             continue
         item_id = str(row.get("item_id"))
         found.append(terminal_safe(row.get("name") or names.get(item_id) or f"{row.get('type')} {item_id}"))

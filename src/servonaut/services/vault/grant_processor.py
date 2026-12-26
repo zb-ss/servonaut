@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from . import crypto
+from .reported_holder import approval_stands
 from .roster_pins import IdentityPinChangedError
 from .team_vault_client import (
     TeamVaultClient,
@@ -99,6 +100,7 @@ class GrantProcessor:
         version_key = base64.b64decode(version_record["public_key"], validate=True)
         grants: list[dict[str, Any]] = []
         pending: list[dict[str, Any]] = []
+        confirmed = self._vaults.confirmed_access(str(vault["vault_id"]))
         for entry in vault.get("roster", []):
             if not isinstance(entry, Mapping):
                 continue
@@ -130,7 +132,13 @@ class GrantProcessor:
                 fingerprint = self._vaults._pins.verify_identity(recipient)
             if is_changed and not self._declares_entry_user(entry, recipient):
                 continue
-            needs_local_check = is_changed or (needs_approval and (self._strict or not web_approval))
+            # Not let in on the service's word alone: the recorded approval was made
+            # with a reported identity, or this vault's key was taken back from one.
+            doubtful = str(recipient.get("identity_id")) != str(identity.identity_id) and (
+                not approval_stands(vault, entry.get("approval"))
+                or (confirmed is not None and fingerprint.hex() not in confirmed)
+            )
+            needs_local_check = is_changed or doubtful or (needs_approval and (self._strict or not web_approval))
             if needs_local_check:
                 if approval is None:
                     pending.append(self._pending(entry, fingerprint, is_changed))
@@ -142,8 +150,9 @@ class GrantProcessor:
                     pending.append(self._pending(entry, fingerprint, is_changed))
                     continue
                 self._vaults._pins.observe(recipient, confirm_changed=is_changed)
-                if needs_approval:
+                if needs_approval or doubtful:
                     await self._approve(vault, entry, fingerprint, identity)
+                self._vaults.confirm_access(str(vault["vault_id"]), fingerprint)
             grants.append(
                 self._grant(vault, version, version_key, vault_key, recipient, fingerprint, identity)
             )

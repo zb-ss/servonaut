@@ -2040,6 +2040,7 @@ def _real_grant_service(*, member_status: str = "identity_changed"):
         None, SimpleNamespace(identity=local), pins,
         SimpleNamespace(
             load=lambda: {"vault_heads": {}}, record_item_revision=lambda *_: None, reported_grant_note=lambda _vault_id: None,
+            ask_before_access=lambda _vault_id: None, confirm_access=lambda *_: None,
             record_vault_head=lambda *_: None,
         ),
     )

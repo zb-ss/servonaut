@@ -26,6 +26,8 @@ class _State:
         self.saved = False
     def load(self): return self.data
     def reported_grant_note(self, _vault_id): return None
+    def ask_before_access(self, _vault_id): return None
+    def confirm_access(self, _vault_id, _user_id, _fingerprint): pass
     def record_item_revision(self, _item_id, _revision): pass
     def record_vault_head(self, vault_id, version, record_hash):
         self.saved = True

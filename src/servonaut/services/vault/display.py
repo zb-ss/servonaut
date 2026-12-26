@@ -317,8 +317,9 @@ def rotation_summary(result: Any) -> str:
         waiting = counts.get("pending_recipients")
         if type(waiting) is int and waiting > 0:
             sentences.append(f"{_count(waiting, 'person is', 'people are')} still waiting for it.")
-    if answer.get("reported_items_note"):
-        sentences.append(str(answer["reported_items_note"]))
+    for key in ("reported_items_note", "others_wait_note"):
+        if answer.get(key):
+            sentences.append(str(answer[key]))
     return " ".join(sentences)
 
 

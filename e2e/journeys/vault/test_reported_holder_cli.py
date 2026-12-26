@@ -27,6 +27,8 @@ pytestmark = [pytest.mark.e2e_pr]
 _OTHER_USER = 4243
 _ITEM_ID = str(uuid.uuid4())
 _THEIR_ITEM_ID = str(uuid.uuid4())
+_PLANTED_ITEM_ID = str(uuid.uuid4())
+_THIRD_USER = 4244
 
 
 def _b64(value: bytes) -> str:
@@ -119,3 +121,80 @@ def test_the_owner_takes_access_back_and_changes_the_key(
     # The reported member's item went through the key change too.
     other = cli(home, "vault", "show", "--vault", vault_id, _THEIR_ITEM_ID, "--reveal", "--yes")
     assert other.returncode == 0 and "their-value" in other.stdout, other.describe()
+
+
+def _recover_on(journey, home, servonaut_cmd, recovery_key):
+    process, master = _start_on_pty(
+        [*servonaut_cmd, "vault", "recover", "--device-name", "second", "--platform", "linux"],
+        env=journey.child_env(home), cwd=home.base, size=(200, 50))
+    screen = _PlainText()
+    try:
+        _read_until(master, screen, lambda text: "recovery key:" in text, time.monotonic() + 30, "the key prompt")
+        os.write(master, f"{recovery_key}\n".encode())
+        _read_until(master, screen, lambda _text: False, time.monotonic() + 30, "recovery to end")
+        assert process.wait(timeout=30) == 0, screen.text
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=10)
+        os.close(master)
+
+
+def test_nothing_the_reported_member_left_behind_gets_through_the_key_change(
+    journey, fake_cloud, cli, account_home, servonaut_cmd,
+):
+    """A planted item, a member they approved, and the owner's second computer."""
+    _configure_test_custody(journey)
+    home = account_home("reported-leftovers")
+    vault = fake_cloud.vault
+    me = vault._user_id()
+    first = vault.seed_identity(me)
+    theirs = vault.seed_identity(_OTHER_USER)
+    vault.seed_identity(_THIRD_USER)
+    vault_id = vault.seed_team(me, _OTHER_USER)["vault_id"]
+    vault.set_member_role(vault_id, _OTHER_USER, "admin")
+    _write_item(vault, vault_id, first)
+    _write_item(vault, vault_id, theirs, _PLANTED_ITEM_ID, "planted")
+    planted = vault._items[vault_id][_PLANTED_ITEM_ID]
+    planted["content_signature"] = planted["wrap_signature"] = _b64(b"0" * 64)
+    vault.add_waiting_member(vault_id, _THIRD_USER, approved_by=_OTHER_USER)
+    vault.lose_identity(me)
+    vault.report_identity_compromised(_OTHER_USER)
+    setup, recovery_key = _setup_with_recovery_confirmation(journey, home, servonaut_cmd)
+    assert setup.returncode == 0, setup.text
+    vault.grant_from(vault_id, _OTHER_USER, me)
+
+    # The second computer accepts the same grant while the key is not due for a change.
+    second = account_home("reported-leftovers-second")
+    _recover_on(journey, second, servonaut_cmd, recovery_key)
+    _assert_only_getpass_tty_access(journey)
+    due = dict(vault._vaults[vault_id]["rotation"])
+    vault._vaults[vault_id]["rotation"] = {**due, "required": False}
+    returncode, text = _answer_yes_at_terminal(
+        journey, second, servonaut_cmd, "vault", "grants", "process", "--vault", vault_id, questions=2)
+    assert returncode == 0 and "was reported as lost or compromised" in text, text
+    vault._vaults[vault_id]["rotation"] = due
+    waiting = cli(second, "vault", "show", "--vault", vault_id, _ITEM_ID, "--reveal", "--yes")
+    assert waiting.returncode == 0 and "Change the vault key now" in waiting.stderr, waiting.describe()
+
+    # The first computer: approve both identities, then the key change meets the planted item.
+    returncode, text = _answer_yes_at_terminal(
+        journey, home, servonaut_cmd, "vault", "grants", "process", "--vault", vault_id, questions=2)
+    assert "--unverified" in text and vault._vaults[vault_id]["current_version"] == 1, text
+
+    removed = cli(home, "vault", "delete", _PLANTED_ITEM_ID, "--vault", vault_id, "--unverified", "--yes")
+    assert removed.returncode == 0, removed.describe()
+    changed = cli(home, "vault", "rotate", "--vault", vault_id, "--yes")
+    assert changed.returncode == 0, changed.describe()
+    assert "Not given the new key yet: User 4244" in changed.stdout, changed.describe()
+    state = vault._vaults[vault_id]
+    assert [user for user, grant in state["grants"].items() if grant["version"] == 2] == [me]
+
+    # Nothing lets the third member in without a question.
+    quiet = cli(home, "vault", "grants", "process", "--vault", vault_id, "--yes")
+    assert _THIRD_USER not in vault._vaults[vault_id]["grants"], quiet.describe()
+
+    # The other computer sees the change and has nothing left to do.
+    settled = cli(second, "vault", "show", "--vault", vault_id, _ITEM_ID, "--reveal", "--yes")
+    assert settled.returncode == 0 and "kept-value" in settled.stdout, settled.describe()
+    assert "Change the vault key now" not in settled.stderr, settled.describe()
