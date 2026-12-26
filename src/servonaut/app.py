@@ -48,6 +48,7 @@ from servonaut.styles.themes import (
 
 from servonaut.utils.instance_resolver import resolve_instance_from_lists
 from servonaut.utils.click_policy import click_action_allowed
+from servonaut.utils.lasting_notes import LastingNotes
 from servonaut.utils.label_width_guard import install as install_label_width_guard
 from servonaut.utils.markup import is_web_url
 from servonaut.utils.markup_backstop import install as install_markup_backstop
@@ -412,6 +413,8 @@ class ServonautApp(NoticeStartApp):
         self.instances = []
         self._team_list_cache = None
         self.workspace_state = WorkspaceState()
+        # States that last, drawn above the server list (see utils/lasting_notes).
+        self.lasting_notes = LastingNotes()
         self.memory_first_connect_seen = set()
         self.memory_annotations_pulled_seen = set()
         self._initial_screen = initial_screen

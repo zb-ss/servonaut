@@ -2,7 +2,8 @@
 
 A load cycle starts when the first provider begins fetching and ends when the
 last one answers. Each provider moves from loading to done (with its server
-count), or to stale/failed when its answer could not be trusted. The tracker
+count), to incomplete when its fresh answer left servers out, or to
+stale/failed when its answer could not be trusted. The tracker
 is plain data; :func:`render_load` turns it into the text the screen shows:
 
 * first run (nothing listed yet): a block with one line per provider;
@@ -38,6 +39,7 @@ SPINNER_FRAMES = ("◐", "◓", "◑", "◒")
 class Phase(enum.Enum):
     LOADING = "loading"
     DONE = "done"
+    INCOMPLETE = "incomplete"
     STALE = "stale"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -124,14 +126,21 @@ class FleetLoad:
         """Stop reporting a provider that has nothing to say (no team plan, say)."""
         self.providers.pop(key, None)
 
-    def finish(self, key: str, *, count: int, error: str = "") -> None:
-        """A provider answered with *count* servers; *error* says its answer is cached."""
+    def finish(self, key: str, *, count: int, error: str = "", left_out: bool = False) -> None:
+        """A provider answered with *count* servers.
+
+        *error* says its answer is cached, or with *left_out* that it is fresh
+        but misses servers; the screen says why on the lasting line.
+        """
         load = self.providers.get(key)
         if load is None:
             return
         load.count = count
         load.reason = error
-        if not error:
+        if left_out:
+            load.phase = Phase.INCOMPLETE
+            self.delivered = True
+        elif not error:
             load.phase = Phase.DONE
             self.delivered = True
         else:
@@ -191,6 +200,9 @@ def _line(load: ProviderLoad, redact: Callable[[str], str], spinner: str = "◐"
             "{name} · {count} server", "{name} · {count} servers", count=load.count, name=name,
         )
         return Content.assemble(literal("✓", "$text-success"), " ", literal(done))
+    if load.phase is Phase.INCOMPLETE:
+        incomplete = tr("{name} · incomplete", name=name)
+        return Content.assemble(literal("⚠", "$text-warning"), " ", literal(incomplete))
     if load.phase is Phase.LOADING:
         return Content.assemble(literal(spinner, "$text-accent"), f" {name}{_where(load)}")
     if load.phase is Phase.CANCELLED:
@@ -224,6 +236,8 @@ def _marked(load: ProviderLoad) -> str:
         return f"{name} …"
     if load.phase is Phase.FAILED:
         return tr("{name} failed", name=name)
+    if load.phase is Phase.INCOMPLETE:
+        return tr("{name} incomplete", name=name)
     return tr("{name} stale", name=name)
 
 

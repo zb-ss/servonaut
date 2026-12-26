@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from servonaut.config.accounts import AccountRef
 from servonaut.services.load_progress import LoadProgress
@@ -27,6 +27,16 @@ ACCOUNT_ID_KEY = "account_id"
 # Present (True) only when the row's provider has more than one account:
 # surfaces then show and accept the row as "<account>/<name>".
 QUALIFIED_KEY = "account_qualified"
+
+
+class ListingGap(NamedTuple):
+    """One thing a fresh list is missing."""
+
+    # The account's label when the provider has several, else empty.
+    account: str
+    # What of the account (a project, say); may be empty.
+    scope: str
+    reason: str
 
 
 @dataclass
@@ -103,6 +113,10 @@ class AccountFleet:
         self.last_fetch_error: Optional[str] = None
         # True when some rows are fresh and others are cached fallbacks.
         self.last_fetch_partial: bool = False
+        # True when every row is fresh but some servers are missing.
+        self.left_out: bool = False
+        # What is missing then, one entry per problem.
+        self.gaps: List[ListingGap] = []
         # The same messages by account key, for a listing of one account.
         self._account_errors: Dict[str, str] = {}
         # Accounts whose servers were already listed by an earlier account
@@ -183,6 +197,33 @@ class AccountFleet:
                 return False
         return True
 
+    def saved_problem(self) -> Optional[str]:
+        """What the fresh saved lists left out, labelled like a refresh, or None.
+
+        Reads files only; no provider is asked.
+        """
+        messages = []
+        for binding in self.bindings:
+            read = getattr(binding.service, "saved_problem", None)
+            problem = read() if callable(read) else None
+            if isinstance(problem, str) and problem:
+                messages.append(self._labelled(binding, problem))
+        return "; ".join(messages) or None
+
+    def saved_gaps(self) -> List[ListingGap]:
+        """:meth:`saved_problem`, one entry per problem."""
+        found: List[ListingGap] = []
+        for binding in self.bindings:
+            read = getattr(binding.service, "saved_gaps", None)
+            found.extend(self._as_gaps(binding, read() if callable(read) else []))
+        return found
+
+    def _as_gaps(self, binding: AccountBinding, pairs: object) -> List[ListingGap]:
+        account = binding.ref.label if self.multi else ""
+        if not isinstance(pairs, list):
+            return []
+        return [ListingGap(account, scope, reason) for scope, reason in pairs]
+
     async def fetch_instances_cached(self, force_refresh: bool = False) -> List[dict]:
         """Refresh (or read the cache of) every account concurrently.
 
@@ -203,7 +244,10 @@ class AccountFleet:
             f"{label}: not available: {reason}" for label, reason in self.unavailable.items()
         ]
         partial = False
+        # An error that is not a gap in a fresh listing: old or missing rows.
+        fell_back = bool(errors)
         self._account_errors = {}
+        gaps: List[ListingGap] = []
         clean = 0
         raised: List[BaseException] = []
         for binding, result in zip(self.bindings, results):
@@ -213,6 +257,7 @@ class AccountFleet:
                 raised.append(result)
                 self._account_errors[binding.ref.key] = self._labelled(
                     binding, str(result) or type(result).__name__)
+                fell_back = True
                 errors.append(self._account_errors[binding.ref.key])
                 continue
             rows.extend(result)
@@ -220,12 +265,18 @@ class AccountFleet:
             if isinstance(error, str) and error:
                 self._account_errors[binding.ref.key] = self._labelled(binding, error)
                 errors.append(self._account_errors[binding.ref.key])
+                if getattr(binding.service, "last_fetch_left_out", False) is not True:
+                    fell_back = True
+                else:
+                    pairs = getattr(binding.service, "last_fetch_gaps", None)
+                    gaps.extend(self._as_gaps(binding, pairs) or self._as_gaps(binding, [("", error)]))
             else:
                 clean += 1
             if getattr(binding.service, "last_fetch_partial", False) is True:
                 partial = True
 
         self.last_fetch_error = "; ".join(errors) if errors else None
+        self.left_out = False
         if raised and len(raised) == len(self.bindings):
             self.last_fetch_partial = False
             raise raised[0]
@@ -238,6 +289,8 @@ class AccountFleet:
             errors.extend(self.repeat_messages())
             self.last_fetch_error = "; ".join(errors)
             self.last_fetch_partial = True
+        self.left_out = bool(errors) and not fell_back
+        self.gaps = gaps + self._repeat_gaps() if self.left_out else []
         return kept
 
     def account_fetch_status(self, account: str) -> Tuple[Optional[str], bool]:
@@ -282,20 +335,23 @@ class AccountFleet:
         Empty unless ``report_repeats`` is set. With *account* (a label, in
         lower case), only that account's servers.
         """
+        return [
+            f"{gap.account}: {gap.reason}" for gap in self._repeat_gaps()
+            if account is None or gap.account.lower() == account
+        ]
+
+    def _repeat_gaps(self) -> List[ListingGap]:
         if not self._report_repeats:
             return []
-        messages = []
+        gaps = []
         for (later, earlier), count in self._repeats.items():
-            if account is not None and later.lower() != account:
-                continue
             template = (
-                "{label}: 1 server has the same id as a server of {earlier} and is not listed"
+                "1 server has the same id as a server of {earlier} and is not listed"
                 if count == 1 else
-                "{label}: {count} servers have the same id as servers of {earlier} "
-                "and are not listed"
+                "{count} servers have the same id as servers of {earlier} and are not listed"
             )
-            messages.append(template.format(label=later, count=count, earlier=earlier))
-        return messages
+            gaps.append(ListingGap(later, "", template.format(count=count, earlier=earlier)))
+        return gaps
 
     def _dedupe(self, rows: List[dict]) -> List[dict]:
         """Drop rows whose id an earlier account already listed.

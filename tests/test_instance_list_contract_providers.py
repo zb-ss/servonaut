@@ -26,6 +26,7 @@ from servonaut.providers.descriptors import (
 )
 from servonaut.providers.rows import record_to_row
 from servonaut.screens.instance_list import FleetChip, InstanceListScreen
+from servonaut.widgets.fleet_notes import FleetNotes
 from servonaut.services.accounts import AccountRegistry
 from servonaut.utils.platform_utils import CopyOutcome
 from servonaut.widgets import fleet_values
@@ -150,6 +151,11 @@ def _chips(app) -> dict:
 def _status(app) -> str:
     status = app.screen.query_one("#fleet_load_status", Static)
     return str(status.render()) if status.display else ""
+
+
+def _notes(app) -> str:
+    notes = app.screen.query_one(FleetNotes)
+    return str(notes.render()) if notes.display else ""
 
 
 def _prime_caches(app_config_dir: Path) -> None:
@@ -336,10 +342,11 @@ async def test_an_incomplete_listing_is_shown_and_never_cached(
     app = _app(tmp_path)
     async with _running(app, size):
         assert _names(app) == BOTH
-        assert (
-            f"{TITLE} refresh incomplete. lab: Not every {TITLE} server could be listed."
-        ) in app.toasts
-        assert f"{TITLE} · stale: lab: Not every" in _status(app)
+        assert f"{TITLE} · incomplete (lab): Not every" in _notes(app)
+        # Said once, on the line that stays: no notice, no load report.
+        assert not any("incomplete" in toast for toast in app.toasts)
+        assert _status(app) == ""
+        assert "failed" not in str(app.screen.query_one("#fleet_updated").render())
         assert (tmp_path / f"{FAMILY}_cache.prod.json").exists()
         assert not (tmp_path / f"{FAMILY}_cache.lab.json").exists()
 
@@ -354,10 +361,10 @@ async def test_a_repeated_id_across_accounts_is_reported(tmp_path) -> None:
         app = _app(tmp_path)
         async with _running(app):
             assert _names(app) == [("web-1", "prod"), ("web-2", "lab")]
-            assert any(
-                toast.startswith(f"{TITLE} refresh incomplete.") and "same id" in toast
-                for toast in app.toasts
-            )
+            reason = app.lasting_notes.all()[0].full
+            assert reason.startswith(f"The {TITLE} server list is incomplete (lab).")
+            assert "same id" in reason
+            assert not any("incomplete" in toast for toast in app.toasts)
 
 
 @pytest.mark.asyncio

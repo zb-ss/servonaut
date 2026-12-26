@@ -44,6 +44,9 @@ def _widget_files() -> list[pathlib.Path]:
 # ---------------------------------------------------------------------------
 ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
     [
+        # The lasting notes above the server list are styled by their own
+        # class (FleetNotes.DEFAULT_CSS); the id is a stable name for them.
+        "fleet_notes",
         # files_dialogs.py ConflictDialog: the four action buttons sit in the
         # dialog's button row and take the shared Button/dialog defaults; the
         # ids exist only for the dialog's handlers and for tests.
