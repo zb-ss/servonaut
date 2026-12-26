@@ -21,6 +21,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, Static
 
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.i18n import tr
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_session_service import BwAuthState, BwSessionService
@@ -41,7 +42,7 @@ _CLI_COMMAND = "bw"
 _LOGIN_COMMAND = "bw login"  # not-ui: command
 
 
-class BwUnlockModal(ModalScreen[bool]):
+class BwUnlockModal(CloseWhenShownMixin, ModalScreen[bool]):
     """Prompt the user to unlock their Bitwarden vault.
 
     Dismisses ``True`` once a session is held (either it was already unlocked, or
@@ -99,7 +100,7 @@ class BwUnlockModal(ModalScreen[bool]):
             return
 
         if state is BwAuthState.UNLOCKED:
-            self.dismiss(True)
+            self.dismiss_when_shown(True)
             return
         if state is BwAuthState.NOT_INSTALLED:
             self._render_not_installed()
@@ -221,4 +222,4 @@ class BwUnlockModal(ModalScreen[bool]):
             return
 
         self.app.notify(tr("Bitwarden vault unlocked for this session."), markup=False)
-        self.dismiss(True)
+        self.dismiss_when_shown(True)

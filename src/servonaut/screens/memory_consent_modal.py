@@ -27,6 +27,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.utils.markup import escape_markup as escape, literal
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
@@ -66,7 +67,7 @@ _EXAMPLE_PAYLOAD = (
 )
 
 
-class MemoryInjectionConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
+class MemoryInjectionConsentModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[Optional[str]]):
     """Capture explicit user consent for memory injection.
 
     Returns via ``dismiss``:
@@ -278,13 +279,7 @@ class MemoryInjectionConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
         Under another screen (one opened while the dialog waited) it closes
         as soon as it is shown again, so it never lingers unanswered.
         """
-        self._expired = True
-        if self.app.screen is self:
-            self.dismiss(None)
-
-    def on_screen_resume(self) -> None:
-        if getattr(self, "_expired", False):
-            self.dismiss(None)
+        self.dismiss_when_shown(None)
 
     def _toggle_details(self) -> None:
         details = self.query_one("#consent_details", Static)

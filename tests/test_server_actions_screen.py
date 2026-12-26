@@ -893,6 +893,7 @@ def _make_modal(instance=None, existing_ref=None, app=None):
             (SshRefEditorModal,),
             {"app": property(lambda self: app)},
         )
+        app.screen_stack = [modal]  # the editor is on top
     return modal
 
 

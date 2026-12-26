@@ -47,6 +47,7 @@ from servonaut.services.object_storage_regions import (
 )
 from servonaut.runtime import RuntimeCapabilityError, detect_runtime
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.utils.markup import escape_markup as escape, literal
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
@@ -59,7 +60,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
+class HetznerSetupScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
     """Guided setup wizard for Hetzner Cloud — token + defaults.
 
     Opened with no arguments it sets up the primary project. ``add_extra``
@@ -1202,4 +1203,4 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def action_back(self) -> None:
         """Return to the Settings screen (or whatever pushed us)."""
-        self.app.pop_screen()
+        self.pop_when_shown()

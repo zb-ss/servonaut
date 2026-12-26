@@ -41,6 +41,7 @@ from servonaut.widgets.filterable_selection import (
 from textual.widgets import Button, Static
 
 from servonaut.i18n import tr
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens.bw_passphrase_modal import BwPassphraseModal
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_key_import import (
@@ -67,7 +68,7 @@ _SEMANTICS_TEXT = tr(
 )
 
 
-class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
+class BwKeyImportModal(CloseWhenShownMixin, PickerActions, ModalScreen[Optional[dict]]):
     """Scan-and-import modal for local SSH private keys.
 
     Dismisses a summary dict ``{"imported", "skipped", "duplicates", "failed"}``
@@ -502,7 +503,7 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
 
             self._set_status(tr("Syncing vault…"))
             await svc.sync_now()
-            self.dismiss(counts)
+            self.dismiss_when_shown(counts)
         finally:
             self._importing = False
 
