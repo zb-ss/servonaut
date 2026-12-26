@@ -6,17 +6,12 @@ import json
 import os
 import stat
 import tempfile
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator
-
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - Windows has no flock
-    fcntl = None  # type: ignore[assignment]
+from typing import ContextManager, Iterable
 
 from .errors import VaultUserError
+from .state_lock import state_lock
 
 
 class CaPinMismatchError(VaultUserError):
@@ -131,7 +126,10 @@ class CaPinStore:
 
     def pinned(self, team_slug: str) -> CaPins | None:
         """The pins held for *team_slug*, or ``None`` before first sight."""
-        entry = self._read().get("teams", {}).get(team_slug)
+        return self._pins_of(self._read().get("teams", {}).get(team_slug))
+
+    @staticmethod
+    def _pins_of(entry: object) -> CaPins | None:
         if not isinstance(entry, dict):
             return None
         return CaPins(
@@ -140,13 +138,20 @@ class CaPinStore:
         )
 
     def replace_after_confirmation(
-        self, team_slug: str, pins: CaPins, *, user_ca_generation: int | None = None,
+        self, team_slug: str, pins: CaPins, *, replacing: CaPins | None, user_ca_generation: int | None = None,
     ) -> None:
-        """Replace a pin only after the caller has completed an explicit UI check."""
+        """Replace a pin only after the caller has completed an explicit UI check.
+
+        *replacing* is what that check showed as pinned (``None`` for nothing):
+        the person's answer does not cover any other stored pin.
+        """
         with self._locked():
             data = self._read()
             teams = data.setdefault("teams", {})
-            stored = teams.get(team_slug) if isinstance(teams.get(team_slug), dict) else {}
+            entry = teams.get(team_slug)
+            if self._pins_of(entry) not in (replacing, pins):
+                raise CaPinMismatchError(CA_CHANGED.format(team=team_slug))
+            stored = entry if isinstance(entry, dict) else {}
             retired = self._retired(stored)
             if stored.get("user_ca_fingerprint") not in (None, pins.user_ca_fingerprint):
                 retired.append(str(stored["user_ca_fingerprint"]))
@@ -163,19 +168,10 @@ class CaPinStore:
             teams[team_slug] = record
             self._write(data)
 
-    @contextmanager
-    def _locked(self) -> Iterator[None]:
+    def _locked(self) -> ContextManager[None]:
         """Serialise read-modify-write between the TUI, ``connect`` and the CLI."""
-        if fcntl is None:  # pragma: no cover - platforms without flock
-            yield
-            return
-        parent = self._ensure_private_parent(create=True)
-        fd = os.open(parent / ".ca_pins.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            yield
-        finally:
-            os.close(fd)
+        self._ensure_private_parent(create=True)
+        return state_lock(self.path)
 
     def _read(self) -> dict[str, object]:
         self._ensure_private_parent(create=False)

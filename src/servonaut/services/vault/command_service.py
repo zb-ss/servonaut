@@ -39,7 +39,7 @@ from .binding_reads import BindingReadsPaused, PersonalBindingReads
 from .bindings import BindingDestinationChangedError, VaultBindingService
 from .ca_certificates import certificate_entry, is_revocable, login_labels, member_names, server_names
 from .ca_client import CertificateAuthorityClient
-from .ca_pins import CaPins
+from .ca_pins import CaPinMismatchError, CaPins
 from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, enrollment_error_code
 from .display import IdentityApprovalRequest, terminal_safe
 from .errors import (
@@ -80,6 +80,7 @@ from .known_hosts import TeamKnownHosts
 from servonaut.services.shared_servers import own_twin, team_id_text
 from servonaut.services.ssh_host_keys import trusted_host_keys
 from .roster_pins import RosterPins
+from .state_lock import StateLockError
 from .rotation import RotationService, listed_member_name, signer_advice
 from .provider import ServonautVaultProvider
 from .ssh_agent import PrivateSshAgent
@@ -112,6 +113,10 @@ _CAP_ITEM_USAGE = "item_usage"
 _CAP_OWN_SERVER_TEAM_KEYS = "own_server_team_keys"
 _CAP_DELETE_REFUSES_BOUND = "delete_refuses_bound"
 _USAGE_BATCH = 500
+
+BREAK_GLASS_NOT_RECORDED = (
+    "the logins were reported, but this computer could not record that; a later scan may report them again"
+)
 
 
 @dataclass(frozen=True)
@@ -490,7 +495,7 @@ class VaultCommandService:
         self.store = store or IdentityStore(allow_file_key_store=settings.allow_file_key_store)
         self.identity = IdentityClient(api, self.store, timeout=settings.request_timeout_seconds)
         self.state = VaultLocalState()
-        self.pins = RosterPins(self._load_pins, self._save_pins)
+        self.pins = RosterPins(self._load_pins, update=self._update_pins)
         self.vaults = TeamVaultClient(api, self.store, self.pins, self.state)
         self.items = VaultItemService(api, self.vaults)
         self.app_keys = AppKeyItems(self.vaults, self.items, self.can_create_personal_vault)
@@ -607,10 +612,8 @@ class VaultCommandService:
     def _load_pins(self) -> Mapping[str, str]:
         return self.state.load().get("identity_pins", {})
 
-    def _save_pins(self, pins: dict[str, str]) -> None:
-        state = self.state.load()
-        state["identity_pins"] = dict(pins)
-        self.state.save(state)
+    def _update_pins(self, change: Callable[[dict[str, str]], None]) -> None:
+        self.state.update(lambda state: change(state.setdefault("identity_pins", {})))
 
     async def _user_id(self) -> int:
         value = self.auth.user_id
@@ -660,11 +663,7 @@ class VaultCommandService:
         self._announce_unlock(local)
         marker = {"user_id": local.user_id, "identity_id": local.identity_id, "device_id": local.device.device_id}
         try:
-            state = self.state.load()
-            if state.get("local_custody") == marker:
-                return
-            state["local_custody"] = marker
-            self.state.save(state)
+            self.state.update(lambda state: state.update(local_custody=marker))
         except Exception:  # noqa: BLE001 — only a hint for a later message; never block vault use
             logger.debug("Could not record local vault custody", exc_info=True)
 
@@ -3911,7 +3910,7 @@ class VaultCommandService:
         if anchored is not None and not isinstance(anchored, str):
             raise VaultStateError("stored CA audit anchor is malformed")
         report = await self._ca(team).audit_issuance(expected_head=anchored, team_id=await self._team_id(team))
-        self.state.record_ca_audit_head(team, report.head_hash)
+        self.state.record_ca_audit_head(team, report.head_hash, expected=anchored)
         return report.to_dict()
 
     async def ca_hosts(self, *, team: str) -> dict[str, Any]:
@@ -4112,27 +4111,37 @@ class VaultCommandService:
         if not status.enabled or status.user_ca_fingerprint is None or status.host_ca_fingerprint is None:
             raise VaultUserError("SSH certificates are not enabled for this team")
         presented = CaPins(status.user_ca_fingerprint, status.host_ca_fingerprint)
-        pinned = client.pins.pinned(team)
-        summary = {
-            "team": team,
-            "pinned": None if pinned is None else {
-                "user_ca_fingerprint": pinned.user_ca_fingerprint,
-                "host_ca_fingerprint": pinned.host_ca_fingerprint,
-            },
-            "presented": {
-                "user_ca_fingerprint": presented.user_ca_fingerprint,
-                "host_ca_fingerprint": presented.host_ca_fingerprint,
-            },
-        }
-        if pinned == presented:
-            return {**summary, "changed": False}
-        summary["host_ca_changed"] = pinned is not None and pinned.host_ca_fingerprint != presented.host_ca_fingerprint
-        accepted = confirmation(summary)
-        if hasattr(accepted, "__await__"):
-            accepted = await accepted
-        if accepted is not True:
-            return {**summary, "changed": False, "declined": True}
-        client.pins.replace_after_confirmation(team, presented, user_ca_generation=status.user_ca_generation)
+        # Twice: another process may change the pin while the person decides.
+        for last_try in (False, True):
+            pinned = client.pins.pinned(team)
+            summary = {
+                "team": team,
+                "pinned": None if pinned is None else {
+                    "user_ca_fingerprint": pinned.user_ca_fingerprint,
+                    "host_ca_fingerprint": pinned.host_ca_fingerprint,
+                },
+                "presented": {
+                    "user_ca_fingerprint": presented.user_ca_fingerprint,
+                    "host_ca_fingerprint": presented.host_ca_fingerprint,
+                },
+            }
+            if pinned == presented:
+                return {**summary, "changed": False}
+            summary["host_ca_changed"] = pinned is not None and pinned.host_ca_fingerprint != presented.host_ca_fingerprint
+            accepted = confirmation(summary)
+            if hasattr(accepted, "__await__"):
+                accepted = await accepted
+            if accepted is not True:
+                return {**summary, "changed": False, "declined": True}
+            try:
+                client.pins.replace_after_confirmation(
+                    team, presented, replacing=pinned, user_ca_generation=status.user_ca_generation,
+                )
+            except CaPinMismatchError:
+                if last_try:
+                    raise
+                continue
+            break
         return {**summary, "changed": True}
 
     async def _execute_claimed_enrollment(
@@ -4296,9 +4305,14 @@ class VaultCommandService:
                 new_keys.append(key)
                 reported += 1
             results.append({"server_id": server_id, "status": "scanned", "events": len(events), "reported": reported})
+        outcome = {"since_hours": since_hours, "servers": results, "reported": len(new_keys)}
         if new_keys:
-            self.state.record_break_glass_reports(new_keys)
-        return {"since_hours": since_hours, "servers": results, "reported": len(new_keys)}
+            try:
+                self.state.record_break_glass_reports(new_keys)
+            except StateLockError:
+                # They are sent: failing now would have the person report them again.
+                outcome["note"] = BREAK_GLASS_NOT_RECORDED
+        return outcome
 
     async def ca_refresh(
         self, *, team: str, server: str, confirmation: Callable[[Mapping[str, Any]], str | Awaitable[str]],

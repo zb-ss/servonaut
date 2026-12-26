@@ -132,13 +132,9 @@ class GrantProcessor:
                 if approval is None:
                     pending.append(self._pending(entry, fingerprint, is_changed))
                     continue
-                accepted = approval(entry, crypto.safety_number(fingerprint), is_changed)
-                if inspect.isawaitable(accepted):
-                    accepted = await accepted
-                if not accepted:
+                if not await self._pin_if_accepted(entry, recipient, fingerprint, approval, is_changed):
                     pending.append(self._pending(entry, fingerprint, is_changed))
                     continue
-                self._vaults._pins.observe(recipient, confirm_changed=is_changed)
                 if needs_approval:
                     await self._approve(vault, entry, fingerprint, identity)
             grants.append(
@@ -170,16 +166,22 @@ class GrantProcessor:
     ) -> bool:
         """Re-pin an already granted member after the approver compares the safety number."""
         fingerprint = self._vaults._pins.verify_identity(recipient)
-        accepted: Any = False
-        if approval is not None:
-            accepted = approval(entry, crypto.safety_number(fingerprint), True)
-            if inspect.isawaitable(accepted):
-                accepted = await accepted
-        if not accepted:
+        if approval is None or not await self._pin_if_accepted(entry, recipient, fingerprint, approval, True):
             pending.append({**self._pending(entry, fingerprint, True), "already_granted": True})
             return False
-        self._vaults._pins.observe(recipient, confirm_changed=True)
         return True
+
+    async def _pin_if_accepted(
+        self, entry: Mapping[str, Any], recipient: Mapping[str, Any], fingerprint: bytes,
+        approval: Approval, is_changed: bool,
+    ) -> bool:
+        async def ask(changed: bool) -> bool:
+            accepted = approval(entry, crypto.safety_number(fingerprint), changed)
+            if inspect.isawaitable(accepted):
+                accepted = await accepted
+            return bool(accepted)
+
+        return await self._vaults._pins.observe_if_accepted(recipient, ask, changed=is_changed)
 
     async def _approve(
         self, vault: Mapping[str, Any], entry: Mapping[str, Any], fingerprint: bytes, identity: Any

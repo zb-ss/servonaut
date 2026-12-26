@@ -1285,7 +1285,7 @@ async def _rotated_answers(service: _Service) -> tuple[dict, dict]:
 def _recorded_heads(service: _Service) -> list[int]:
     """The versions recorded as this computer's vault head from here on."""
     heads: list[int] = []
-    service.client._state.record_vault_head = lambda _vault_id, version, _record_hash: heads.append(version)
+    service.client._state.record_vault_head = lambda _vault_id, version, _record_hash, _checked: heads.append(version)
     return heads
 
 

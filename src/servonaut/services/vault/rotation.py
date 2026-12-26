@@ -419,12 +419,14 @@ class RotationService:
                 fingerprint = pins.verify_identity(recipient)
                 if approval is None:
                     continue
-                accepted = approval(entry, crypto.safety_number(fingerprint), changed)
-                if inspect.isawaitable(accepted):
-                    accepted = await accepted
-                if accepted is not True:
+                async def ask(is_changed: bool) -> bool:
+                    accepted = approval(entry, crypto.safety_number(fingerprint), is_changed)
+                    if inspect.isawaitable(accepted):
+                        accepted = await accepted
+                    return accepted is True
+
+                if not await pins.observe_if_accepted(recipient, ask, changed=changed):
                     continue
-                pins.observe(recipient, confirm_changed=changed)
                 await self._approve_recipient(vault, entry, fingerprint, identity)
             else:
                 pins.observe(recipient)

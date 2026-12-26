@@ -41,6 +41,7 @@ from servonaut.services.memory.key_custody import (
 )
 from servonaut.services.memory.rate_limiter import RateLimitKey
 from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.state_lock import StateLockError
 from servonaut.services.vault.items import MEMORY_KEY
 from servonaut.services.vault.onboarding import CONFIRM_IDENTITY, NextStep, identity_step
 from servonaut.services.vault.team_vault_client import VaultStateError
@@ -431,6 +432,8 @@ async def prove_recovery_key(vault: Any, provider: Callable[[], str]) -> None:
     recovery_key = await asyncio.to_thread(provider)
     try:
         matches = await vault.verify_recovery_key(recovery_key)
+    except StateLockError as exc:
+        raise MoveStopped("vault_error", str(exc)) from exc
     except VaultUserError as exc:
         # A typo or a non-key: the vault's own sentence says how it is wrong.
         raise MoveStopped("recovery_key_invalid", str(exc)) from exc

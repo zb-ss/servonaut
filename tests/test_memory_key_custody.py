@@ -27,6 +27,7 @@ from servonaut.services.memory.key_custody import (
 from servonaut.services.memory.rate_limiter import RateLimiter
 from servonaut.services.vault.app_keys import AppKeyRef
 from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.state_lock import StateLockError
 
 USER_ID = 7
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc).timestamp()
@@ -887,3 +888,14 @@ async def test_a_refused_rotation_makes_no_keys_me_call_when_the_marker_is_curre
         await env.custody.rotate_in_vault(_uploader())
     assert caught.value.code == "item_type_exists"
     env.api.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_busy_vault_records_are_not_reported_as_a_locked_vault(tmp_path):
+    env = Env(tmp_path)
+    env.items.list_error = StateLockError("busy")
+
+    resolution = await env.custody.resolve()
+
+    assert resolution.kind is ResolutionKind.UNAVAILABLE
+    assert resolution.reason == "vault_records_busy"
