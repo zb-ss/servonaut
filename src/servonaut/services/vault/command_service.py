@@ -29,6 +29,7 @@ from servonaut.config.manager import ConfigManager
 from servonaut.services.api_client import APIClient
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.auth_service import AuthService
+from servonaut.services.retry_after import retry_after_seconds
 from servonaut.services.team_service import TeamService
 from servonaut.utils.validation import ValidationError
 
@@ -44,6 +45,7 @@ from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, 
 from .display import IdentityApprovalRequest, terminal_safe
 from .errors import (
     APP_KEY_NOT_SHOWN,
+    DeviceReportError,
     NO_LOCAL_IDENTITY,
     RECOVERY_KEY_NOT_A_KEY,
     RECOVERY_KEY_NOT_THIS_IDENTITY,
@@ -65,6 +67,7 @@ from .errors import (
     VaultKeyInUse,
     VaultRecoveryNotConfirmed,
     VaultUserError,
+    is_transport_failure,
     loggable_failure,
     vault_failure_reason,
 )
@@ -1019,7 +1022,54 @@ class VaultCommandService:
         return await self.identity.list_devices()
 
     async def revoke_device(self, *, device_id: str, reason: str) -> dict[str, Any]:
-        return await self.identity.revoke_device(device_id, reason=reason)
+        """Report a device; a failure says whether it is still trusted (:class:`DeviceReportError`).
+
+        Sending the same report again is harmless, so that is always the next step.
+        """
+        local = self.store.identity
+        own = local is not None and local.device.device_id == device_id
+        try:
+            result = await self.identity.revoke_device(device_id, reason=reason)
+        except APIError as exc:
+            if own and exc.code == "device_not_active":
+                return await self._report_from_removed_device(device_id, reason, exc)
+            if exc.status == 404:
+                raise
+            unsure = exc.status >= 500 and exc.code != "feature_disabled"
+            raise DeviceReportError(device_id, reason, exc, outcome="unknown" if unsure else "refused") from exc
+        except Exception as exc:
+            if not is_transport_failure(exc):
+                raise
+            raise DeviceReportError(device_id, reason, exc, outcome="unknown") from exc
+        if reason == "retired":
+            return result
+        return await self._with_reset_advice(result)
+
+    async def _report_from_removed_device(self, device_id: str, reason: str, cause: APIError) -> dict[str, Any]:
+        """This computer can no longer sign: an earlier answer was lost, or it was removed for another reason.
+
+        A stored ``lost`` or ``compromised`` shows in the identity; without that
+        mark the stronger report did not arrive.
+        """
+        answer = {"device_id": device_id, "report": "stored"}
+        if reason == "retired":
+            return answer
+        answer = await self._with_reset_advice(answer)
+        if answer.get("identity_reset_recommended") is not True:
+            raise DeviceReportError(device_id, reason, cause, outcome="removed") from cause
+        return answer
+
+    async def _with_reset_advice(self, result: Mapping[str, Any]) -> dict[str, Any]:
+        """Whether the identity needs a reset, read after the report: a repeated answer does not say."""
+        answer = {key: value for key, value in result.items() if key != "identity_reset_recommended"}
+        try:
+            status = await self.identity.status()
+            answer["identity_reset_recommended"] = status["identity"]["trust_status"] == "compromised"
+        except Exception as exc:  # the report is stored; a yes in its own answer still counts
+            if result.get("identity_reset_recommended") is True:
+                answer["identity_reset_recommended"] = True
+            logger.debug("Could not read the identity after a device report: %s", loggable_failure(exc))
+        return answer
 
     async def recover(
         self, *, recovery_key: str, device_name: str | None, platform: str | None,
@@ -1057,6 +1107,8 @@ class VaultCommandService:
         local = self.store.identity
         return {"device": result.get("device", result), "fingerprint": local.fingerprint if local else None}
 
+    _shown_safety_number: str | None = None
+
     async def add_device(
         self, *, device_name: str | None, platform: str | None,
     ) -> dict[str, Any]:
@@ -1069,6 +1121,7 @@ class VaultCommandService:
         self._apply_key_store_setting()
         user_id = await self._user_id()
         pending = self.identity.begin_pending_device()
+        self._shown_safety_number = None
         try:
             registered = await self.identity.register_pending_device(
                 user_id=user_id,
@@ -1095,30 +1148,59 @@ class VaultCommandService:
     async def poll_pending_device(
         self, *, identity: Mapping[str, Any], expires_at: str,
     ) -> dict[str, Any]:
-        """Read one bounded new-device approval state and reveal its SAS once."""
-        self._approval_deadline(expires_at)
+        """Read one bounded new-device approval state and reveal its SAS once.
+
+        A service that cannot be reached leaves the request waiting
+        (``unreachable``) until its time limit; any other failure ends it.
+        """
+        deadline = self._approval_deadline(expires_at)
         try:
             approval = await self.identity.pending_approval_status()
             state = approval.get("state")
             if state == "challenged":
                 safety_number = self.identity.pending_sas(approval, identity=dict(identity))
+                self._shown_safety_number = safety_number
                 revealed = await self.identity.reveal_pending_nonce(approval)
                 return {"state": revealed.get("state", "revealed"), "safety_number": safety_number}
             if state in {"pending", "revealed"}:
-                return {"state": state}
+                return self._with_safety_number({"state": state})
             if state == "approved":
                 return {"state": state, "approval": approval}
             self.identity.discard_pending_device()
             raise VaultStateError("pending device approval ended unexpectedly")
-        except Exception:
-            self.identity.discard_pending_device()
-            raise
+        except Exception as exc:
+            waiting = is_transport_failure(exc) or (
+                isinstance(exc, APIError) and (exc.status == 429 or exc.status >= 500)
+            )
+            if not waiting:
+                self.identity.discard_pending_device()
+                raise
+            asked = retry_after_seconds(exc)
+            if asked is not None:
+                left = (deadline - datetime_module.datetime.now(datetime_module.timezone.utc)).total_seconds()
+                asked = min(asked, max(0.0, left))
+            return self._with_safety_number({"state": "unreachable", "retry_after": asked})
 
-    def finish_pending_device(
+    def _with_safety_number(self, answer: dict[str, Any]) -> dict[str, Any]:
+        """Add the number already worked out, for a reveal whose answer got lost."""
+        if self._shown_safety_number:
+            answer["safety_number"] = self._shown_safety_number
+        return answer
+
+    async def finish_pending_device(
         self, *, approval: Mapping[str, Any], identity: Mapping[str, Any],
     ) -> dict[str, Any]:
         """Verify and persist the approved bundle returned by polling."""
-        local = self.identity.finish_pending_approval(approval=dict(approval), identity=dict(identity))
+        try:
+            local = self.identity.finish_pending_approval(approval=dict(approval), identity=dict(identity))
+        except Exception as exc:
+            # Keys that could not be saved leave a device that opens nothing.
+            await self.cancel_pending_device()
+            if isinstance(exc, OSError):
+                raise VaultUserError(
+                    f"this computer's vault keys could not be saved: {exc.strerror or type(exc).__name__}"
+                ) from exc
+            raise
         self._remember_local_custody()
         return {"device_id": local.device.device_id, "fingerprint": local.fingerprint}
 

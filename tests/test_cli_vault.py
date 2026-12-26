@@ -2548,3 +2548,20 @@ def test_vault_grants_process_fails_when_a_recovery_key_is_left_without_access(c
 
     assert _run_with(service, ["vault", "grants", "process", "--yes"]) == 1
     assert "cannot open the vault" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_a_refused_device_report_exits_with_an_error(capsys, as_json) -> None:
+    from servonaut.services.vault.errors import DeviceReportError
+
+    refused = DeviceReportError(
+        "device-1", "lost", APIError(code="concurrent_change", message="no", status=409), outcome="refused")
+    service = SimpleNamespace(revoke_device=AsyncMock(side_effect=refused))
+    argv = ["vault", "devices", "revoke", "device-1", "--reason", "lost", "--yes"]
+
+    assert _run_with(service, [*argv, *(["--json"] if as_json else [])]) == 1
+
+    captured = capsys.readouterr()
+    assert "still trusted" in captured.err
+    if as_json:
+        assert json.loads(captured.out)["device_still_trusted"] is True
