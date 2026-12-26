@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from servonaut.connectors.launch import LaunchSpec
 from servonaut.connectors.limits import HostLimits
@@ -57,25 +57,30 @@ async def run_for_account(
         return visit, await run_group(bench, RUN)
 
 
+#: Told before each check: its number, how many there are, and its name.
+Progress = Callable[[int, int, str], None]
+
+
 async def run_checks(
     folder: Path, python: Optional[str] = None, only: Sequence[str] = (),
-    limits: Optional[HostLimits] = None,
+    limits: Optional[HostLimits] = None, progress: Optional[Progress] = None,
 ) -> Report:
     """Every check, or those named in *only*, against the folder's stand-in."""
     try:
         bench = Bench(find_project(folder), python, limits)
     except ProjectError as exc:
         return Report((), error=str(exc))
-    return await _report(bench, _chosen(FAKE, only), "fake", bool(only))
+    return await _report(bench, _chosen(FAKE, only), "fake", bool(only), progress)
 
 
 async def run_live(
     project: Project, spec: LaunchSpec, only: Sequence[str] = (),
     expect: Optional[int] = None, try_wrong: bool = False,
+    progress: Optional[Progress] = None,
 ) -> Report:
     """The checks that only read, with a real account."""
     bench = Bench(project, spec=spec, live=True, expect=expect, try_wrong=try_wrong)
-    return await _report(bench, _chosen(LIVE, only), "live", bool(only))
+    return await _report(bench, _chosen(LIVE, only), "live", bool(only), progress)
 
 
 def _chosen(mode: str, only: Sequence[str]) -> List[Check]:
@@ -113,12 +118,15 @@ def _asked_for(check: Check, result: Result, bench: Bench) -> Result:
 
 async def _report(
     bench: Bench, chosen: List[Check], mode: str, asked: bool,
+    progress: Optional[Progress],
 ) -> Report:
     results: List[Result] = []
     error = ""
     try:
         async with bench:
-            for check in chosen:
+            for number, check in enumerate(chosen, 1):
+                if progress:
+                    progress(number, len(chosen), check.name)
                 result = await _one(check, bench)
                 results.append(_asked_for(check, result, bench) if asked else result)
     except (CouldNotRun, FakeError, ProjectError) as exc:

@@ -102,6 +102,7 @@ class Question:
     text: str
     default: Callable[[str], str]  # from the connector's name
     problem: Callable[[str], Optional[str]]
+    short: str = ""  # for the help, where the question is too long
 
 
 QUESTIONS = (
@@ -114,6 +115,7 @@ QUESTIONS = (
         "publisher", "--publisher",
         f"Publisher name (what it means: {OWN_NAME_URL})",
         lambda family: "community", _publisher_problem,
+        "Publisher name; `connector new` says what it means when it asks.",
     ),
     Question(
         "auth", "--auth",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from itertools import groupby
 from typing import Any, Dict, List, Optional, Tuple
 
 from servonaut import __version__
@@ -16,6 +17,7 @@ NOT_RUN = "not_run"
 # A real account's ids, names and output stay out of the JSON.
 _LEFT_OUT = "What it found is in the error output."
 EXIT_CODES = {PASSED: 0, FAILED: 1, NOT_RUN: 2}
+_SHARED_REASON = 3  # skips in a row from which on they are one line
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,19 @@ class Result:
     why: str = ""
     fix: str = ""
     blocked: bool = False  # asked for by name, and it could not run
+
+
+def _indented(message: str) -> List[str]:
+    return [f"         {line}" for line in message.split("\n")]
+
+
+def _check_lines(item: Result) -> List[str]:
+    lines = [f"{item.status:<8} {item.name}"]
+    if item.status != PASSED:
+        lines += _indented(item.message)
+    if item.status == FAILED:
+        lines += [f"         Why: {item.why}", f"         Do: {item.fix}"]
+    return lines
 
 
 @dataclass(frozen=True)
@@ -48,19 +63,27 @@ class Report:
         return EXIT_CODES[self.result]
 
     def lines(self) -> List[str]:
-        """One line per check; a failed one says what, why and what to do."""
+        """One line per check; a failed one says what, why and what to do.
+
+        Checks in a row that were skipped for one reason share a line.
+        """
         lines = []
-        for item in self.results:
-            lines.append(f"{item.status:<8} {item.name}")
-            if item.status == FAILED:
-                lines += [f"         {line}" for line in item.message.split("\n")]
-                lines += [f"         Why: {item.why}", f"         Do: {item.fix}"]
-            elif item.status in (WARNING, SKIPPED):
-                lines += [f"         {line}" for line in item.message.split("\n")]
-        counts = Counter(item.status for item in self.results)
-        lines.append(", ".join(
-            f"{counts[status]} {status}" for status in (PASSED, FAILED, WARNING, SKIPPED)
-        ))
+        for (status, message), group in groupby(
+            self.results, key=lambda item: (item.status, item.message),
+        ):
+            items = list(group)
+            if status == SKIPPED and len(items) >= _SHARED_REASON:
+                lines.append(f"{status:<8} {len(items)} checks")
+                lines += _indented(message)
+                continue
+            for item in items:
+                lines += _check_lines(item)
+        if self.results or not self.error:
+            counts = Counter(item.status for item in self.results)
+            lines.append(", ".join(
+                f"{counts[status]} {status}"
+                for status in (PASSED, FAILED, WARNING, SKIPPED)
+            ))
         if self.error:
             lines.append(f"The test could not run: {self.error}")
         return lines

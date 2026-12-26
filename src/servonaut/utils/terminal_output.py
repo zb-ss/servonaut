@@ -122,6 +122,11 @@ class _InertStream:
         return getattr(self._stream, name)
 
 
+def unprotected(stream: TextIO) -> TextIO:
+    """The terminal behind *stream*, for control characters of the app's own."""
+    return stream._stream if isinstance(stream, _InertStream) else stream
+
+
 def protect_cli_output() -> None:
     """Show control characters in everything the CLI prints as text.
 
@@ -135,4 +140,4 @@ def protect_cli_output() -> None:
             setattr(sys, name, _InertStream(stream))
 
 
-__all__ = ["install", "uninstall", "strip_controls", "has_controls", "first_control_index", "protect_cli_output"]
+__all__ = ["install", "uninstall", "strip_controls", "has_controls", "first_control_index", "protect_cli_output", "unprotected"]

@@ -19,7 +19,7 @@ from servonaut.connectors.store import ORIGIN_FOLDER, Record
 _NOT_PACKAGES = frozenset({"build", "dist", "node_modules", "tests"})
 _MAKE_ENVIRONMENT = (
     "Make one in the connector's folder with `{python} -m venv .venv` and then "
-    "`{inside} -m pip install -e .`, or name another Python with --python."
+    "`{inside} -m pip install -e {extras}`, or name another Python with --python."
 )
 
 
@@ -89,6 +89,7 @@ def find_interpreter(given: Optional[str], root: Path) -> str:
     how = _MAKE_ENVIRONMENT.format(
         python="py" if os.name == "nt" else "python3",
         inside=default.relative_to(root),
+        extras='".[test]"' if os.name == "nt" else "'.[test]'",
     )
     if not given and not os.path.isfile(default):
         raise ProjectError(f"The folder has no .venv. {how}")

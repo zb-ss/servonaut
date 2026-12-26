@@ -9,14 +9,26 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import difflib
 import getpass
 import json
 import os
 import sys
 import tempfile
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
@@ -90,6 +102,9 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
     connector.set_defaults(connector_parser=connector)
     actions = connector.add_subparsers(dest="connector_command")
 
+    _add_new_parser(actions)
+    _add_test_parser(actions)
+
     run = actions.add_parser("run", help="Start a connector from a folder and check it.")
     run.add_argument("folder", help="The connector's project folder.")
     run.add_argument(
@@ -107,9 +122,6 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
 
     listing = actions.add_parser("list", help="Show the added connectors.")
     listing.add_argument("--json", action="store_true", help="Print the result as JSON.")
-
-    _add_test_parser(actions)
-    _add_new_parser(actions)
 
     remove = actions.add_parser("remove", help="Remove a connector.")
     remove.add_argument("family", help="The connector's name, as `connector list` shows it.")
@@ -129,7 +141,10 @@ def _add_test_parser(actions: argparse._SubParsersAction) -> None:
     test.add_argument(
         "--only", action="append", default=[], metavar="CHECK", help="Run this check only.",
     )
-    test.add_argument("--explain", metavar="CHECK", help="Say what a check is about.")
+    test.add_argument(
+        "--explain", nargs="?", const="", metavar="CHECK",
+        help="Say what a check is about; without a name, list them all.",
+    )
     test.add_argument(
         "--live", action="store_true",
         help="Run the checks that only read, against the real provider.",
@@ -156,7 +171,7 @@ def _add_new_parser(actions: argparse._SubParsersAction) -> None:
     command.add_argument("family", help="The connector's name, like acme-cloud.")
     command.add_argument("--folder", help="Default: ./servonaut-<name>.")
     for question in QUESTIONS:
-        command.add_argument(question.option, dest=question.key, help=question.text)
+        command.add_argument(question.option, dest=question.key, help=question.short or question.text)
     command.add_argument(
         "--helper", metavar="PATH_OR_ADDRESS",
         help="Take servonaut-connector from here instead of PyPI.",
@@ -227,31 +242,76 @@ def _new(args: argparse.Namespace) -> int:
 # -- test ------------------------------------------------------------------------
 
 
+def _say_unknown(name: str, names: List[str]) -> None:
+    near = difflib.get_close_matches(name, names, n=3)
+    hint = f" Did you mean {', '.join(near)}?" if near else ""
+    print(
+        f"Error: there is no check {_clean(name)}.{hint} "
+        "`servonaut connector test --explain` lists them all.", file=sys.stderr,
+    )
+
+
+def _explain(name: str, checks: Sequence[Any], find_check: Callable) -> None:
+    if not name:
+        width = max(len(check.name) for check in checks)
+        for check in checks:
+            print(f"{check.name:<{width}}  {check.catches}")
+        return
+    check = find_check(name)
+    print(f"{check.name}\nCatches: {check.catches}\nWhy: {check.why}\nDo: {check.fix}")
+
+
+@contextmanager
+def _progress(shown: bool) -> Iterator[Optional[Callable[[int, int, str], None]]]:
+    """One line on standard error saying which check runs; cleared at the end."""
+    if not shown:
+        yield None
+        return
+    # The line is rewritten with a carriage return, which the CLI's guard would
+    # print as text. Only the app's own check names go through here.
+    from servonaut.utils.terminal_output import unprotected  # loads textual
+
+    terminal = unprotected(sys.stderr)
+    width = 0
+
+    def tell(number: int, total: int, name: str) -> None:
+        nonlocal width
+        text = f"{number} of {total}  {name}"
+        width = max(width, len(text))
+        print(f"\r{text:<{width}}", end="", file=terminal, flush=True)
+
+    try:
+        yield tell
+    finally:
+        if width:
+            print(f"\r{'':<{width}}\r", end="", file=terminal, flush=True)
+
+
 def _test(args: argparse.Namespace) -> int:
     # Imported here: the checks load ``mcp``, which every start must not need.
     from servonaut.connectors.suite.runner import CHECKS, find_check, run_checks
 
     for name in [*args.only, *([args.explain] if args.explain else [])]:
         if find_check(name) is None:
-            names = ", ".join(check.name for check in CHECKS)
-            print(f"Error: there is no check {_clean(name)}. The checks: {names}.",
-                  file=sys.stderr)
+            _say_unknown(name, [check.name for check in CHECKS])
             return _NOT_RUN
     given = args.account or args.values or args.expect_servers is not None
     if not args.live and (given or args.try_wrong_credential):
         print("Error: --account, --set, --expect-servers and --try-wrong-credential "
               "go with --live.", file=sys.stderr)
         return _NOT_RUN
-    if args.explain:
-        check = find_check(args.explain)
-        print(f"{check.name}\nCatches: {check.catches}\nWhy: {check.why}\nDo: {check.fix}")
+    if args.explain is not None:
+        _explain(args.explain, CHECKS, find_check)
         return _OK
     try:
         folder = Path(args.folder).expanduser().resolve()
-        if args.live:
-            report = _test_live(args, folder)
-        else:
-            report = asyncio.run(run_checks(folder, args.python, args.only))
+        with _progress(sys.stderr.isatty() and not args.json) as progress:
+            if args.live:
+                report = _test_live(args, folder, progress)
+            else:
+                report = asyncio.run(
+                    run_checks(folder, args.python, args.only, progress=progress),
+                )
     except (_Refused, ProjectError, StoreError, ManifestError, LaunchError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return _NOT_RUN
@@ -267,7 +327,7 @@ def _test(args: argparse.Namespace) -> int:
     return report.exit_code
 
 
-def _test_live(args: argparse.Namespace, folder: Path) -> Any:
+def _test_live(args: argparse.Namespace, folder: Path, progress: Optional[Callable]) -> Any:
     """``--live``: the only test that reads the user's config, for the account."""
     from servonaut.connectors.suite.bench import default_limits
     from servonaut.connectors.suite.runner import run_live
@@ -292,6 +352,7 @@ def _test_live(args: argparse.Namespace, folder: Path) -> Any:
         )
         return asyncio.run(run_live(
             project, spec, args.only, args.expect_servers, args.try_wrong_credential,
+            progress=progress,
         ))
 
 
