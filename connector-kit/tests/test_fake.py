@@ -13,6 +13,7 @@ import pytest
 from fake_examplecloud import FakeExampleCloud
 
 from servonaut_connector.testing import FakeProvider, FakeReply, running
+from servonaut_connector.testing._fake import FakeRequest, Scenario
 from servonaut_connector.testing._fake import SCENARIOS
 
 TOKEN = FakeExampleCloud.accounts[0]["EXAMPLECLOUD_TOKEN"]
@@ -265,3 +266,35 @@ def test_the_testing_package_itself_imports_no_third_party_module():
         text = (folder / name).read_text()
         assert not [w for w in ("httpx", "mcp", "anyio", "pytest") if f"import {w}" in text], name
     assert FakeReply().status == 200
+
+
+def test_a_part_is_found_in_the_query_before_the_path():
+    class Zoned(FakeProvider):
+        parts = ("droplets", "north")
+
+    request = FakeRequest("GET", "/v2/droplets", {"region": "north"}, {}, b"")
+    assert Zoned().part_of(request) == "north"
+    assert Zoned().part_of(FakeRequest("GET", "/v2/droplets", {}, {}, b"")) == "droplets"
+
+
+def test_a_stand_in_can_say_that_no_waiting_time_is_documented():
+    class Silent(FakeProvider):
+        limit_says_wait = False
+
+    assert "Retry-After" not in Silent().rate_limited(9).headers
+    assert Silent().describe()["limit_says_wait"] is False
+    assert FakeProvider().rate_limited(9).headers["Retry-After"] == "9"
+
+
+def test_a_stand_in_can_refuse_an_unknown_credential_with_403():
+    class Refusing(FakeProvider):
+        accounts = ({"TOKEN": "made-up-token"},)
+        credential_names = ("TOKEN",)
+        refused_status = 403
+
+    request = FakeRequest("GET", "/x", {}, {"authorization": "Bearer other"}, b"")
+    assert Refusing().answer(request)[0].status == 403
+    assert Refusing().describe()["refused_status"] == 403
+    refusing = Refusing()
+    refusing.scenario = Scenario("unauthorized")
+    assert refusing.answer(request)[0].status == 403

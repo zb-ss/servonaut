@@ -37,6 +37,7 @@ class _Listing:
         self.parts_listed = 0
         self.first_failure: ProviderError | None = None
         self.left_out: dict[str, int] = {}  # what is wrong with the id: how many
+        self.ids: set[str] = set()
 
     def report(self, scope: str, code: str, message: str) -> None:
         if self.reported < _PROBLEMS_KEPT:
@@ -169,9 +170,10 @@ class Listings:
         if faults:
             self._on_faults(server, faults)
         if record is None:
-            listing.complete = False
-            listing.left_out[faults[0].problem] = listing.left_out.get(faults[0].problem, 0) + 1
-            return {}
+            return _leave_out(listing, faults[0].problem)
+        if record["id"] in listing.ids:  # one of the two is not the server it says
+            return _leave_out(listing, "is listed already")
+        listing.ids.add(record["id"])
         return record
 
     def _check_end(self, listing: _Listing) -> None:
@@ -180,6 +182,12 @@ class Listings:
             raise listing.first_failure
         if not listing.complete and not listing.reported:
             listing.report("", "provider_unavailable", _BROKEN)
+
+
+def _leave_out(listing: _Listing, problem: str) -> dict:
+    listing.complete = False
+    listing.left_out[problem] = listing.left_out.get(problem, 0) + 1
+    return {}
 
 
 def _iterate(servers: Iterable[Server]) -> Iterator[Server]:

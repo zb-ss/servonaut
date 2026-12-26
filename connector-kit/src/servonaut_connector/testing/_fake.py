@@ -96,6 +96,13 @@ class FakeProvider:
     parts: tuple[str, ...] = ("part-a", "part-b")
     count = 4
     seed = 1
+    #: False when the provider documents no waiting time for its request limit:
+    #: the stand-in then sends none, and ``connector test`` asks for none.
+    limit_says_wait = True
+    #: The status of an answer to a credential that is refused: one that is not
+    #: of ``accounts``, and any in the scenario ``unauthorized``. 403 for a
+    #: provider that says so.
+    refused_status = 401
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -122,12 +129,23 @@ class FakeProvider:
         return None
 
     def part_of(self, request: FakeRequest) -> str | None:
-        """Which part (region, zone) the request is about."""
-        asked = [*request.query.values(), *request.path.split("/")]
-        return next((part for part in self.parts if part in asked), None)
+        """Which part (region, zone) the request is about.
+
+        Unless overridden: a part named by a query value, else by a piece of
+        the path.
+        """
+        for asked in (request.query.values(), request.path.split("/")):
+            found = next((part for part in self.parts if part in asked), None)
+            if found is not None:
+                return found
+        return None
 
     def page_of(self, request: FakeRequest) -> int:
-        """1 for the first page of a list, 2 or more for a later one."""
+        """1 for the first page of a list, 2 or more for a later one.
+
+        Unless overridden: the query value ``page``; else 2 when ``offset`` is
+        not 0 or there is a ``cursor``, ``marker`` or ``page_token``; else 1.
+        """
         query = request.query
         if "page" in query:
             return int(query["page"])
@@ -136,12 +154,21 @@ class FakeProvider:
         return 1
 
     def error(self, status: int, text: str) -> FakeReply:
-        """How the provider's error answer looks."""
+        """How the provider's error answer looks.
+
+        Unless overridden: ``{"error": text}`` with the status.
+        """
         return FakeReply(status, {"error": text})
 
     def rate_limited(self, seconds: float) -> FakeReply:
-        """How the provider says that its limit is reached."""
+        """How the provider says that its limit is reached.
+
+        Unless overridden: ``error(429, ...)`` with ``Retry-After: <seconds>``,
+        which is left out when ``limit_says_wait`` is False.
+        """
         reply = self.error(429, "too many requests")
+        if not self.limit_says_wait:
+            return reply
         return replace(reply, headers={**reply.headers, "Retry-After": f"{seconds:g}"})
 
     # -- the world ---------------------------------------------------------
@@ -181,7 +208,11 @@ class FakeProvider:
         return self.states.get(server.state, server.state)
 
     def apply_power(self, account: int, server_id: str, action: str) -> bool:
-        """What a power route calls; ``False`` when there is no such server."""
+        """What a power route calls; ``False`` when there is no such server.
+
+        In the scenario ``power_refused`` no route is called: the answer is
+        ``error(409, "the server is locked")``.
+        """
         with self.lock:
             server = self.find(account, server_id)
             if server is None:
@@ -215,6 +246,8 @@ class FakeProvider:
                 ],
                 "states": self.states, "parts": list(self.parts),
                 "credential_names": list(self.credential_names),
+                "limit_says_wait": self.limit_says_wait,
+                "refused_status": self.refused_status,
             }
 
     def credentials(self, account: int) -> list[str]:
@@ -234,7 +267,7 @@ class FakeProvider:
         if early is not None:
             return early, account
         if account is None:
-            return self.error(401, "invalid credentials"), None
+            return self.error(self.refused_status, "invalid credentials"), None
         change = request.method != "GET"
         if change and scenario.name == "power_refused":
             return self.error(409, "the server is locked"), account
@@ -277,7 +310,7 @@ class FakeProvider:
         if name == "limit":
             return self.rate_limited(scenario.seconds)
         if name == "unauthorized":
-            return self.error(401, "invalid credentials")
+            return self.error(self.refused_status, "invalid credentials")
         if name == "forbidden":
             return self.error(403, "not allowed")
         if name == "down":
