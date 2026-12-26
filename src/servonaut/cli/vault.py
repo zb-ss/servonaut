@@ -696,8 +696,10 @@ _ITEM_COMMANDS = frozenset({"show", "rename", "delete"})
 
 
 async def _not_found_message(services: Any, args: argparse.Namespace) -> Optional[str]:
-    """The sentence for a "not found" answer, or None when the command names no vault or item."""
+    """The sentence for a "not found" answer, or None when the command names no device, vault or item."""
     command, vault_id = args.vault_command, getattr(args, "vault", None)
+    if command == "devices" and getattr(args, "device_id", None):
+        return "You have no device with this ID. Run `servonaut vault devices list` to see your devices."
     if not vault_id or command not in _VAULT_COMMANDS | _ITEM_COMMANDS:
         return None
     if getattr(args, "rotate_ssh", None):

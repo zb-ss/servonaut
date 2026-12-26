@@ -1347,9 +1347,13 @@ class VaultCommandService:
             status = await self.status()
         step = onboarding.identity_step(status)
         if step is None:
-            step = onboarding.vault_step(
-                await self.list_vaults(), can_create_personal=self.can_create_personal_vault()
-            )
+            try:
+                vaults = await self.list_vaults()
+            except APIError as exc:
+                if exc.code != "device_not_active":
+                    raise
+                return onboarding.REMOVED_DEVICE.to_dict()
+            step = onboarding.vault_step(vaults, can_create_personal=self.can_create_personal_vault())
         return step.to_dict()
 
     async def creatable_vaults(self, vaults: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
