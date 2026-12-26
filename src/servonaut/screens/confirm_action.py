@@ -7,7 +7,7 @@ from typing import List, Union
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical
 from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
@@ -86,10 +86,12 @@ class ConfirmActionScreen(ModalScreen[bool]):
             else tr("Please review carefully before proceeding.")
         )
 
-        consequence_widgets: List[Static] = [
-            Static(
-                f"  • {c}",
-                classes="consequence_item dialog-consequence",
+        # The bullet has a column of its own, so a wrapped line stays beside it.
+        consequence_widgets: List[Horizontal] = [
+            Horizontal(
+                Static("  • ", classes="consequence-bullet"),
+                Static(c, classes="consequence_item dialog-consequence"),
+                classes="consequence-row",
             )
             for c in self._consequences
         ]
