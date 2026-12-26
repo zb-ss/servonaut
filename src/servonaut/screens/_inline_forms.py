@@ -8,7 +8,18 @@ brings the buttons back.
 
 from __future__ import annotations
 
-from textual.containers import Container
+from textual.containers import Container, ScrollableContainer
+from textual.widget import Widget
+
+
+def show_at_once(widget: Widget) -> None:
+    """Scroll *widget* into view now, even while the page is still moving."""
+    for page in widget.ancestors:
+        if isinstance(page, ScrollableContainer):
+            # Stop it where it is. A page that happens to pass the widget
+            # would see nothing to do and then move on.
+            page.scroll_to(y=page.scroll_y, animate=False, immediate=True)
+    widget.scroll_visible(animate=False, immediate=True)
 
 
 class InlineForm(Container):
@@ -18,7 +29,7 @@ class InlineForm(Container):
         # Sent once the layout has a place for the form. Any earlier, it still
         # has the position from the last time it was open.
         if self.display:
-            self.scroll_visible(animate=False, immediate=True)
+            show_at_once(self)
 
 
 class InlineFormsMixin:
@@ -41,7 +52,10 @@ class InlineFormsMixin:
         form = self.query_one(f"#{form_id}")
         self.query_one(f"#{self.INLINE_ACTIONS}").display = False
         form.display = True
-        # The form brings itself into view, see InlineForm.
+        if form.region:
+            # Closed and opened again before the page was drawn: it is still
+            # in its place and is not told that it appears.
+            show_at_once(form)
         self.query_one(f"#{first}").focus(scroll_visible=False)
         self.refresh_bindings()
 
@@ -57,7 +71,11 @@ class InlineFormsMixin:
         self.refresh_bindings()
 
     def _focus_table(self) -> None:
-        self.query_one(f"#{self.INLINE_TABLE}").focus()
+        # Focus alone scrolls a moment later. A form opened in that moment
+        # would be scrolled out of view again.
+        table = self.query_one(f"#{self.INLINE_TABLE}")
+        table.focus(scroll_visible=False)
+        show_at_once(table)
 
     def _close_open_form(self) -> bool:
         """Close the open form and return to the table; False when none is open."""

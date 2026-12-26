@@ -112,6 +112,12 @@ async def test_the_new_bucket_form_opens_in_view_in_a_small_terminal(tui, seed, 
         # The form takes the place of the buttons.
         assert not t.on_screen("#s3_actions").display
 
+        # Closed and opened again right away, it is still in view.
+        await t.press("escape", "n")
+        await t.wait_until(lambda: t.focused_id() == "s3_input_bucket_name", desc="name focused again")
+        await t.pilot.wait_for_scheduled_animations()
+        await t.wait_until(lambda: field.region in page.scrollable_content_region, desc="name still in view")
+
         await t.type("e2e-new")
         await t.wait_until(lambda: field.value == "e2e-new", desc="name typed")
         await t.click("#btn_s3_save_bucket")

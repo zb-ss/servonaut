@@ -16,6 +16,7 @@ from textual.geometry import Region
 from textual.screen import Screen
 from textual.widgets import Button, DataTable, Static
 
+from servonaut.screens._inline_forms import show_at_once
 from servonaut.screens.object_storage import ObjectStorageScreen
 from servonaut.screens.ovh_storage import OVHStorageScreen
 from servonaut.styles import CSS_FILES
@@ -142,6 +143,49 @@ async def test_an_open_form_is_in_view_and_gives_the_buttons_back(case: str, siz
             assert not screen.query_one(f"#{form}").display
             await wait_until(lambda: screen.focused is screen.query_one(f"#{table}", DataTable))
             await wait_until(lambda: _top_in_view(screen, f"#{table}"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_drawn_between", [False, True], ids=["in-one-go", "after-a-redraw"])
+@pytest.mark.parametrize("case", ["s3-copy", "ovh-create", "ovh-attach"])
+async def test_a_form_reopened_right_after_closing_stays_in_view(case: str, is_drawn_between: bool) -> None:
+    # The page used to go back to the table a moment later, past the new form.
+    factory, _actions, _table, form, open_form, first, _cancel = CASES[case]
+    screen = factory()
+    async with _Host(screen).run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        if isinstance(screen, ObjectStorageScreen):
+            _object(screen)
+        await pilot.pause()
+        open_form(screen)
+        await wait_until(lambda: _in_view(screen, f"#{first}"))
+
+        assert screen._close_open_form()
+        if is_drawn_between:
+            await wait_until(lambda: not screen.query_one(f"#{form}").region)
+        open_form(screen)
+        await pilot.wait_for_scheduled_animations()
+        await pilot.pause()
+        assert _in_view(screen, f"#{form} .section_header")
+        assert _in_view(screen, f"#{first}")
+
+
+@pytest.mark.asyncio
+async def test_a_moving_page_stops_at_the_form() -> None:
+    screen = OVHStorageScreen()
+    app = _Host(screen)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        screen._show_create_form()
+        await wait_until(lambda: _in_view(screen, "#input_vol_name"))
+        page = screen.query_one(".workspace-content", ScrollableContainer)
+        # Still in view, but about to leave.
+        page.scroll_to(y=0, duration=30, immediate=True)
+        assert app.animator.is_being_animated(page, "scroll_y")
+        show_at_once(screen.query_one("#create_vol_form"))
+        assert not app.animator.is_being_animated(page, "scroll_y")
+        await pilot.pause()
+        assert _in_view(screen, "#input_vol_name")
 
 
 @pytest.mark.asyncio
