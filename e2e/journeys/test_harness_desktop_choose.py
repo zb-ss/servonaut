@@ -40,10 +40,10 @@ class _LatePage:
 
 
 @asynccontextmanager
-async def _session(tmp_path, monkeypatch):
+async def _session(journey, monkeypatch):
     app = _Picker()
     async with app.run_test(size=(60, 20)) as pilot:
-        session = SimpleNamespace(app=app, tui=TuiDriver(app, pilot, [], tmp_path))
+        session = SimpleNamespace(app=app, tui=TuiDriver(app, pilot, [], journey.directory))
 
         async def click(page, desktop_app, widget) -> None:
             await pilot.click(widget)
@@ -68,14 +68,14 @@ async def _press_after_one_frame(page, session) -> None:
     await tui.wait_until(lambda: picker.value == "staging", timeout=3, desc="staging selected")
 
 
-async def test_not_waiting_for_a_late_key_picks_the_wrong_option(tmp_path, monkeypatch):
-    async with _session(tmp_path, monkeypatch) as (page, session):
+async def test_not_waiting_for_a_late_key_picks_the_wrong_option(journey, monkeypatch):
+    async with _session(journey, monkeypatch) as (page, session):
         with pytest.raises(JourneyTimeout, match="staging selected"):
             await _press_after_one_frame(page, session)
 
 
-async def test_choose_option_waits_for_each_late_key(tmp_path, monkeypatch):
-    async with _session(tmp_path, monkeypatch) as (page, session):
+async def test_choose_option_waits_for_each_late_key(journey, monkeypatch):
+    async with _session(journey, monkeypatch) as (page, session):
         await desktop.choose_option(page, session, _PICKER, label="staging", value="staging")
         assert session.tui.on_screen(_PICKER).value == "staging"
         await desktop.choose_option(page, session, _PICKER, value="primary")
