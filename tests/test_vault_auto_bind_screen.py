@@ -14,6 +14,7 @@ from servonaut.screens.vault_auto_bind import (
     VaultAutoBindReviewModal,
     VaultAutoBindScreen,
 )
+from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.auto_bind import (
     FETCHED,
     HOST_KEY_MISMATCH,
@@ -250,6 +251,21 @@ async def test_without_a_personal_vault_or_keys_it_says_what_to_do() -> None:
     app = _Host(_Service(keys=[]))
     async with app.run_test(size=(160, 50)) as pilot:
         await wait_until(lambda: "no SSH key yet" in _status(app))
+
+
+@pytest.mark.asyncio
+async def test_a_closed_personal_vault_is_not_offered_and_says_why() -> None:
+    class Closed(_Service):
+        async def own_personal_vault_id(self, vaults):
+            raise PersonalVaultUnopenable("start_over", "unused")
+
+    service = Closed(vaults=[{"vault_id": PERSONAL_VAULT, "label": "Personal", "kind": "personal"}])
+    app = _Host(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: "cannot be opened any more" in _status(app))
+        assert not app.screen._has_personal_vault
+        assert app.screen.query_one("#auto_bind_apply", Button).disabled
+        assert service.key_calls == []
 
 
 @pytest.mark.asyncio

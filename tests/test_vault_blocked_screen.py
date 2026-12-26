@@ -7,6 +7,9 @@ from typing import Any
 import pytest
 from textual.widgets import Static
 
+from servonaut.screens._vault_blocked import unopenable_sentence
+from servonaut.services.vault.app_keys import PersonalVaultUnopenable
+
 from tests._async_bounds import wait_until
 from tests.test_vault_screen import _OnboardingService, _StyledVaultHost
 
@@ -134,6 +137,41 @@ async def test_a_key_holder_who_needs_support_is_named_and_nothing_else_is_offer
         assert "Dana [bold]Example still holds its key." in status
         assert "Contact support before anybody changes anything." in status
         assert "admin" not in status
+
+
+@pytest.mark.asyncio
+async def test_an_unnamed_key_holder_is_not_to_be_made_admin() -> None:
+    row = _team()
+    del row["roster"]
+    app = _StyledVaultHost(_OnboardingService(vaults=[row]))
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _loaded(app, pilot)
+
+        status = _text(screen, "#vault_status")
+        assert "could not read who that is. Refresh before you change anything" in status
+        assert "admin" not in status
+
+
+def test_a_refused_personal_vault_is_explained_with_the_screens_own_sentence() -> None:
+    assert "no device and no recovery key" in unopenable_sentence(PersonalVaultUnopenable("start_over", "x"))
+    assert unopenable_sentence(PersonalVaultUnopenable()) is None
+    assert unopenable_sentence(OSError("offline")) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["action_grants", "action_rotate"])
+async def test_a_closed_personal_vault_with_a_grant_runs_no_vault_work(action: str) -> None:
+    vault = {**_personal(), "my_grant": {"version": 1}}
+    app = _StyledVaultHost(_OnboardingService(vaults=[vault]))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app, pilot)
+        screen._status("")
+
+        getattr(screen, action)()
+        await pilot.pause()
+
+        assert app.screen is screen
+        assert "cannot be opened any more" in _text(screen, "#vault_status")
 
 
 @pytest.mark.asyncio

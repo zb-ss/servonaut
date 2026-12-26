@@ -92,6 +92,11 @@ def is_closed(vault: Mapping[str, Any]) -> bool:
     return vault.get("kind") == "personal" and vault.get("access_recovery") is not None
 
 
+def is_closed_personal(vault: Mapping[str, Any]) -> bool:
+    """Whether *vault* is a personal vault that nothing may pick or work on."""
+    return vault.get("kind") == "personal" and is_closed(vault)
+
+
 def offer(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Offer:
     """Whether starting over may be offered for *vault*; anything unclear means no."""
     reason = _refusal(vault, status)

@@ -75,7 +75,8 @@ from .identity_store import IdentityStore
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
-from .start_over import needs_holder_names
+from .app_keys import PersonalVaultUnopenable
+from .start_over import is_closed_personal, needs_holder_names
 from .personal_targets import CUSTOM_PROVIDER, instance_target, personal_target
 from .known_hosts import TeamKnownHosts
 from servonaut.services.shared_servers import own_twin, team_id_text
@@ -1294,9 +1295,13 @@ class VaultCommandService:
         ``own_server_key_refusal`` excludes them.
         """
         choices: list[tuple[int, dict[str, str]]] = []
+        closed: PersonalVaultUnopenable | None = None
         for vault in await self.list_vaults():
             vault_id = vault.get("vault_id")
             owner = vault.get("team") if isinstance(vault.get("team"), Mapping) else {}
+            if isinstance(vault_id, str) and is_closed_personal(vault):
+                closed = closed or (self._closed_personal(vault) if team is None else None)
+                continue
             if not isinstance(vault_id, str) or vault.get("my_grant") is None:
                 continue
             if team is not None and owner.get("slug") != team:
@@ -1323,16 +1328,29 @@ class VaultCommandService:
             choices.append((0 if personal else 1, {
                 "vault_id": vault_id, "label": label, "kind": "personal" if personal else "team",
             }))
+        if closed is not None and not choices:
+            raise closed
         return [choice for _, choice in sorted(choices, key=lambda pair: (pair[0], pair[1]["label"]))]
 
     async def _check_personal_row(self, row: Mapping[str, Any]) -> None:
-        """Raise why a row listed as personal is not this user's personal vault; one vault read.
+        """Raise why a row listed as personal is not a vault this user can use; one vault read at most.
 
-        Decided by the verified vault's scope and owner.
+        Whether it is theirs is decided by the verified vault's scope and
+        owner. Their own closed vault is refused without reading it.
         """
+        closed = self._closed_personal(row) if is_closed_personal(row) else None
+        if closed is not None:
+            raise closed
         vault = await self.vaults.get_vault(str(row.get("vault_id")))
         if not self.items.is_own_personal_vault(vault):
             raise VaultUserError("the vault listed as personal is not your personal vault")
+
+    def _closed_personal(self, row: Mapping[str, Any]) -> PersonalVaultUnopenable | None:
+        """The refusal for this user's own closed personal vault, with the sentence that explains it."""
+        if not self.items.is_own_personal_vault(row):
+            return None
+        code = onboarding.closed_personal_code(row)
+        return PersonalVaultUnopenable(code, onboarding.problem_step(code, row).message)
 
     async def own_personal_vault_id(self, vaults: Sequence[Any]) -> str | None:
         """The user's personal vault among list rows; None when no row is listed as personal.
@@ -2096,7 +2114,7 @@ class VaultCommandService:
             return []
         rows = {} if vault_id else {
             row["vault_id"]: row for row in await self.vaults.list_vaults()
-            if isinstance(row.get("vault_id"), str)
+            if isinstance(row.get("vault_id"), str) and not is_closed_personal(row)
         }
 
         async def no_prompt(_entry: Mapping[str, Any], _sas: str, _changed: bool) -> bool:
@@ -2462,7 +2480,7 @@ class VaultCommandService:
         closed: VaultIdentityApprovalNeeded | None = None
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
-            if not isinstance(vault_id, str):
+            if not isinstance(vault_id, str) or is_closed_personal(summary):
                 continue
             try:
                 vault = await self.vaults.get_vault(vault_id)
@@ -2526,7 +2544,7 @@ class VaultCommandService:
         matches: list[dict[str, Any]] = []
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
-            if not isinstance(vault_id, str):
+            if not isinstance(vault_id, str) or is_closed_personal(summary):
                 continue
             vault = await self.vaults.fetch_vault(vault_id)
             try:

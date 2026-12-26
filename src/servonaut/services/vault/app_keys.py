@@ -14,6 +14,7 @@ from typing import Any
 
 from .errors import VaultUserError
 from .items import APP_KEY_TYPES, VaultItemService
+from .start_over import is_closed
 from .team_vault_client import TeamVaultClient, VaultStateError, _positive_int
 
 PERSONAL_VAULT_NAME = "Personal"
@@ -21,12 +22,17 @@ _LIST_PAGE_SIZE = 200
 
 
 class PersonalVaultUnopenable(VaultUserError):
-    """The caller's personal vault has no grant for their current vault identity."""
+    """The caller's personal vault cannot be opened with their current vault identity.
+
+    ``problem`` is the onboarding step code that says why, where the caller
+    worked it out, so a screen can show its own sentence for it.
+    """
 
     code = "personal_vault_unopenable"
 
-    def __init__(self) -> None:
-        super().__init__("your personal vault cannot be opened with your vault identity")
+    def __init__(self, problem: str | None = None, message: str | None = None) -> None:
+        super().__init__(message or "your personal vault cannot be opened with your vault identity")
+        self.problem = problem
 
 
 @dataclass(frozen=True)
@@ -68,10 +74,7 @@ class AppKeyItems:
         for row in await self._vaults.list_vaults():
             if row.get("kind") != "personal" or not row.get("vault_id"):
                 continue
-            # ``access_recovery`` is also named when a grant is there but the
-            # current version was signed by an earlier identity.
-            closed = row.get("my_grant") is None or row.get("access_recovery") is not None
-            if closed and self._items.is_own_personal_vault(row):
+            if is_closed(row) and self._items.is_own_personal_vault(row):
                 unopenable = True
                 continue
             # The list row's label is unsigned; the verified vault's scope and owner decide.

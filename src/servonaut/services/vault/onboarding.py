@@ -122,6 +122,8 @@ _PERSONAL_STEPS = {
         "waiting. Finish or cancel the reset first.",
     ),
 }
+# The part of an identity status that says the identity can be used.
+_USABLE_IDENTITY = {"remote": {"identity": {"trust_status": "confirmed"}}, "local_identity": True}
 _REFUSAL_CODES = {"reset_pending": "vault_reset_pending", "capability_missing": "vault_cannot_be_removed"}
 # ``another_admin`` is not listed: the waiting message already says it.
 _TEAM_CODES = {
@@ -211,6 +213,11 @@ def _personal_problem(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Op
     return _REFUSAL_CODES.get(result.reason or "")
 
 
+def closed_personal_code(vault: Mapping[str, Any]) -> Optional[str]:
+    """:func:`vault_problem` of a closed personal vault for someone whose identity is usable."""
+    return _personal_problem(vault, _USABLE_IDENTITY)
+
+
 def blocking_vault(
     vaults: Sequence[Mapping[str, Any]], status: Mapping[str, Any]
 ) -> Optional[tuple[str, Mapping[str, Any]]]:
@@ -251,7 +258,8 @@ def escrow_recover_command(vault: Mapping[str, Any]) -> str:
 
 
 def _holder_labels(vault: Mapping[str, Any]) -> list[str]:
-    return [terminal_safe(holder) if holder else "a member" for holder in holder_names(vault)] or ["a member"]
+    """The key holders who can be named; empty when none can."""
+    return [terminal_safe(holder) for holder in holder_names(vault) if holder]
 
 
 def _name_list(holders: list[str]) -> str:
@@ -263,6 +271,12 @@ def _name_list(holders: list[str]) -> str:
 
 def _held_message(name: str, vault: Mapping[str, Any]) -> str:
     holders = _holder_labels(vault)
+    if not holders:
+        return (
+            f'You cannot open the team vault "{name}" with your new vault identity, but a member still can. '
+            "Servonaut could not read who that is. Refresh before you change anything in the team. "
+            "Nothing is lost."
+        )
     single = len(holders) == 1
     promote = holders[0] if single else "one of them"
     # Only the team's owner can make a member an admin.
@@ -271,7 +285,7 @@ def _held_message(name: str, vault: Mapping[str, Any]) -> str:
                "Servonaut may first ask you to approve your own earlier vault identity.")
     else:
         ask = f"Ask the team's owner to make {promote} an admin."
-    needy = holders[0] if single and holders[0] != "a member" else "Whoever becomes admin"
+    needy = holders[0] if single else "Whoever becomes admin"
     return (
         f'You cannot open the team vault "{name}" with your new vault identity, but {_name_list(holders)} '
         f"still can. {ask} Their Servonaut then approves your new identity and gives you access again. "
@@ -283,7 +297,7 @@ def _support_message(name: str, vault: Mapping[str, Any]) -> str:
     holders = _holder_labels(vault)
     if len(holders) > 1:
         held = f"{_name_list(holders)} still hold its key. Ask them"
-    elif holders[0] == "a member":
+    elif not holders:
         held = "A member still holds its key. Ask them"
     else:
         held = f"{holders[0]} still holds its key. Ask {holders[0]}"

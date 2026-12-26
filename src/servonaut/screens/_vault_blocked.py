@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, Optional
 
 from servonaut.i18n import tr, trc, trn
+from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.onboarding import HOLDER_NEEDS_SUPPORT, escrow_recover_command
 from servonaut.services.vault.start_over import holder_names
 
@@ -46,6 +47,13 @@ _PERSONAL_SENTENCES = {
 _NAMED_HOLDERS = 2
 
 
+def unopenable_sentence(exc: BaseException) -> Optional[str]:
+    """The sentence for a refusal to use the personal vault; ``None`` for any other failure."""
+    if not isinstance(exc, PersonalVaultUnopenable):
+        return None
+    return _PERSONAL_SENTENCES.get(exc.problem or "")
+
+
 def state_word(state: str) -> str:
     """The word for a ``vault_state`` code."""
     return _STATE_WORDS[state]
@@ -77,12 +85,20 @@ def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show) -> str:
 
 
 def _holder_labels(vault: Mapping[str, Any], show: Show) -> list[str]:
-    return [show(name) if name else tr("a member") for name in holder_names(vault)] or [tr("a member")]
+    """The key holders who can be named; empty when none can."""
+    return [show(name) for name in holder_names(vault) if name]
 
 
 def _held_sentence(vault_name: str, vault: Mapping[str, Any], show: Show) -> str:
     holders = _holder_labels(vault, show)
-    if len(holders) == 1 and holders[0] != tr("a member"):
+    if not holders:
+        return tr(
+            'You cannot open the team vault "{vault}" with your new vault identity, but a member still can. '
+            "Servonaut could not read who that is. Refresh before you change anything in the team. "
+            "Nothing is lost.",
+            vault=vault_name,
+        )
+    if len(holders) == 1:
         needs = tr("{name} needs a device that still works, or their own recovery key.", name=holders[0])
     else:
         needs = tr("Whoever becomes admin needs a device that still works, or their own recovery key.")
@@ -135,7 +151,7 @@ def _support_sentence(vault_name: str, vault: Mapping[str, Any], show: Show) -> 
             "support before anybody changes anything.",
             vault=vault_name, names=_name_list(holders),
         )
-    if holders[0] == tr("a member"):
+    if not holders:
         return tr(
             'You cannot open the team vault "{vault}" with your new vault identity. A member still holds '
             "its key. Ask them not to reset their vault identity: that would lose the vault's items. "

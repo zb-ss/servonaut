@@ -4125,6 +4125,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if selected is None:
             self.app.notify(tr("Select a vault first."), severity="warning", markup=False)
             return
+        if selected.get("kind") == "personal" and self._refuse_without_access(selected):
+            return
         self.run_worker(
             self._process_grants(str(selected.get("vault_id") or ""), self._vault_label(selected)),
             group="vault", exclusive=True,
@@ -4154,6 +4156,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         selected = self._selected_vault()
         if selected is None:
             self.app.notify(tr("Select a vault first."), severity="warning", markup=False)
+            return
+        if selected.get("kind") == "personal" and self._refuse_without_access(selected):
             return
         vault_id = str(selected.get("vault_id") or "")
 

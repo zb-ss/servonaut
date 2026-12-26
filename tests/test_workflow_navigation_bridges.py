@@ -1985,6 +1985,7 @@ async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> N
             "permissions": {"grant": True}, "counts": {"items": 0},
         },
     ]
+    vault_svc.add_holder_names.side_effect = lambda vaults: vaults
     vault_svc.list_items.return_value = {
         "data": [{
             "item_id": "bg-1", "type": "break_glass", "revision": 1,

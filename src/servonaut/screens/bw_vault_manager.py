@@ -34,6 +34,7 @@ from textual.widgets import Button, DataTable, Footer, Label, Select, Static, Te
 
 from servonaut.screens._browser import open_browser_url
 from servonaut.screens._compact_actions import sync_compact_buttons
+from servonaut.screens._vault_blocked import unopenable_sentence
 from servonaut.screens._demo_resolve import connection_instance, display_text
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.services.bw_errors import BwError
@@ -880,7 +881,8 @@ class BwVaultManagerScreen(WorkspaceScreen):
                 choices = await vault_svc.vault_choices()
             except Exception as exc:  # noqa: BLE001
                 self.app.notify(
-                    tr("Could not read Servonaut vaults: {error}", error=self._demo_safe(str(exc))),
+                    unopenable_sentence(exc)
+                    or tr("Could not read Servonaut vaults: {error}", error=self._demo_safe(str(exc))),
                     severity="error",
                     markup=False,
                 )

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from servonaut.services.vault import onboarding
+from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.command_service import VaultCommandService
 
 
@@ -181,11 +182,27 @@ def test_a_team_owner_is_told_who_can_still_open_the_vault() -> None:
 @pytest.mark.parametrize(("members", "who"), [
     ([1, 2], "Dana Example and Lee Example still can. Make one of them"),
     ([1, 2, 3], "Dana Example, Lee Example and 1 more still can. Make one of them"),
-    ([99], "a member still can. Make a member an admin"),
-    ([], "a member still can."),
+    ([99, 1], "Dana Example still can. Make Dana Example an admin"),
 ])
-def test_several_or_unnamed_key_holders(members: list[int], who: str) -> None:
+def test_several_key_holders(members: list[int], who: str) -> None:
     assert who in onboarding.next_step(_ready_status(), [_team("held_by_member", members=members)]).message
+
+
+@pytest.mark.parametrize("role", ["owner", "admin"])
+@pytest.mark.parametrize(("members", "roster"), [([99], None), ([], None), ([1], []), ([1], "unreadable")])
+def test_a_key_holder_who_cannot_be_named_is_not_to_be_made_admin(
+    role: str, members: list[int], roster: object
+) -> None:
+    changes = {} if roster is None else {"roster": roster}
+    vault = _team("held_by_member", members=members, my_role=role, **changes)
+
+    step = onboarding.next_step(_ready_status(), [vault])
+
+    assert step.code == "held_by_member"
+    assert step.message == (
+        'You cannot open the team vault "Platform team" with your new vault identity, but a member still can. '
+        "Servonaut could not read who that is. Refresh before you change anything in the team. Nothing is lost."
+    )
 
 
 def test_names_from_the_service_cannot_steer_the_terminal() -> None:
@@ -327,4 +344,63 @@ async def test_a_vault_that_cannot_be_read_leaves_the_member_unnamed() -> None:
 
     rows = await VaultCommandService.add_holder_names(facade, [row])
 
-    assert "a member still can" in onboarding.problem_step("held_by_member", rows[0]).message
+    assert "could not read who that is" in onboarding.problem_step("held_by_member", rows[0]).message
+
+
+def _own_row(**changes: Any) -> dict[str, Any]:
+    return {**_personal("locked_out", my_grant={"version": 1}), "vault_id": "11111111-1111-4111-8111-111111111111",
+            **changes}
+
+
+def _picking_facade(rows: list[dict[str, Any]]) -> SimpleNamespace:
+    """A command service whose own personal vault rows are the caller's; no vault may be read."""
+    facade = SimpleNamespace(
+        list_vaults=AsyncMock(return_value=rows),
+        items=SimpleNamespace(is_own_personal_vault=lambda vault: True),
+        vaults=SimpleNamespace(get_vault=AsyncMock(side_effect=AssertionError("a closed vault was read"))),
+    )
+    for name in ("_closed_personal", "_check_personal_row", "vault_choices", "own_personal_vault_id"):
+        setattr(facade, name, partial(getattr(VaultCommandService, name), facade))
+    return facade
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", [{"version": 1}, None])
+async def test_a_closed_personal_vault_is_neither_picked_nor_offered(grant: dict[str, Any] | None) -> None:
+    facade = _picking_facade([_own_row(my_grant=grant)])
+
+    for ask in (lambda: facade.own_personal_vault_id([_own_row(my_grant=grant)]), facade.vault_choices):
+        with pytest.raises(PersonalVaultUnopenable) as refused:
+            await ask()
+        assert refused.value.problem == "start_over"
+        assert str(refused.value) == onboarding.problem_step("start_over", _own_row()).message
+    facade.vaults.get_vault.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_picker_for_one_team_does_not_speak_of_the_personal_vault() -> None:
+    assert await _picking_facade([_own_row()]).vault_choices(team="example-team") == []
+
+
+@pytest.mark.asyncio
+async def test_a_secret_is_not_looked_up_in_a_closed_personal_vault() -> None:
+    facade = SimpleNamespace(
+        _secret_references={},
+        vaults=SimpleNamespace(
+            list_vaults=AsyncMock(return_value=[_own_row()]),
+            get_vault=AsyncMock(side_effect=AssertionError("a closed vault was read")),
+        ),
+    )
+
+    assert await VaultCommandService._secret_reference(facade, "db_password") is None
+
+
+@pytest.mark.asyncio
+async def test_member_checks_skip_a_closed_personal_vault() -> None:
+    facade = SimpleNamespace(vaults=SimpleNamespace(
+        list_vaults=AsyncMock(return_value=[_own_row()]),
+        fetch_vault=AsyncMock(side_effect=AssertionError("a closed vault was read")),
+    ))
+
+    with pytest.raises(ValueError, match="no verified vault member"):
+        await VaultCommandService.verify_member(facade, member="someone@example.com")
