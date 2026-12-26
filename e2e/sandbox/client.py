@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.request
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -352,6 +353,21 @@ def robot_reset_fault(account: str, outcome: str, retry_after: int | None) -> in
         "account": account, "outcome": outcome, "retry_after": retry_after,
     })
     print(f"Next Robot reset for {account} will simulate {outcome.replace('_', ' ')}.")
+    return 0
+
+
+def registry_switch(switch: str) -> int:
+    """Change what the marketplace of the current sandbox serves."""
+    url = live_state()["urls"].get("registry")
+    if not url:
+        raise ClientError("this sandbox has no marketplace: start it with `up --scenario marketplace`")
+    request = urllib.request.Request(f"{url}/_switch/{switch}", method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=OWNER_REQUEST_SECONDS):
+            pass
+    except OSError as exc:
+        raise ClientError(f"the pretend registry did not take the switch: {exc}") from None
+    print(f"Registry: {switch}.")
     return 0
 
 

@@ -155,6 +155,70 @@ def _read_until(
     return True
 
 
+class Conversation:
+    """A program on a pty that asks several questions: read, answer, read on.
+
+    ``text`` is everything it drew so far, as plain text. Use it as a context
+    manager: what still runs at the end is killed.
+    """
+
+    def __init__(
+        self, argv: Sequence[str], *, env: Mapping[str, str], cwd: Path,
+        size: tuple[int, int] = DEFAULT_SIZE, timeout: float = 45.0,
+    ) -> None:
+        self._process, self._master = _start_on_pty(argv, env=env, cwd=cwd, size=size)
+        self._screen = _PlainText()
+        self._timeout = timeout
+        self._seen = 0
+
+    def __enter__(self) -> "Conversation":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        if self._process.poll() is None:
+            os.killpg(self._process.pid, signal.SIGKILL)
+            self._process.wait(timeout=10)
+        os.close(self._master)
+
+    @property
+    def pid(self) -> int:
+        return self._process.pid
+
+    @property
+    def text(self) -> str:
+        return self._screen.text.replace("\r", "")
+
+    def expect(self, wanted: str) -> None:
+        """Wait for *wanted* in what has not been waited for yet."""
+        def found(_text: str) -> bool:
+            return wanted in self.text[self._seen:]
+
+        if not self.read_until(found, f"waiting for {wanted!r}"):
+            raise TerminalTimeout(f"the program ended before {wanted!r}:\n{self.text[-2000:]}")
+        self._seen = self.text.index(wanted, self._seen) + len(wanted)
+
+    def read_until(self, done: Callable[[str], bool], what: str) -> bool:
+        """True once *done* holds; False when the program closed the terminal first."""
+        deadline = time.monotonic() + self._timeout
+        return _read_until(self._master, self._screen, done, deadline, what)
+
+    def send(self, line: str) -> None:
+        os.write(self._master, f"{line}\n".encode())
+
+    def press(self, keys: bytes) -> None:
+        os.write(self._master, keys)
+
+    def kill(self) -> None:
+        """End the program at once, as a crash would."""
+        self._process.kill()
+        self._process.wait(timeout=10)
+
+    def finish(self) -> int:
+        """Read what is left and return the exit code."""
+        self.read_until(lambda _text: False, "waiting for the end")
+        return self._process.wait(timeout=self._timeout)
+
+
 # The number of the ``read`` system call, by machine (``/proc/<pid>/syscall``).
 _READ_SYSCALL = {"x86_64": "0", "aarch64": "63"}
 
