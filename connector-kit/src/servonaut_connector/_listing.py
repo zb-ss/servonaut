@@ -37,7 +37,7 @@ class _Listing:
         self.parts_listed = 0
         self.first_failure: ProviderError | None = None
         self.left_out: dict[str, int] = {}  # what is wrong with the id: how many
-        self.ids: set[str] = set()
+        self.records: dict[str, dict] = {}  # id: what was listed under it
 
     def report(self, scope: str, code: str, message: str) -> None:
         if self.reported < _PROBLEMS_KEPT:
@@ -77,7 +77,11 @@ class Listings:
 
     @contextlib.contextmanager
     def scope(self, name: str) -> Iterator[None]:
-        """One part of the listing: its failure does not lose the other parts."""
+        """One part of the listing: its failure does not lose the other parts.
+
+        An error you catch yourself inside ``list_servers``, outside a scope,
+        is not reported: the list would read as complete.
+        """
         try:
             yield
         except ProviderError as error:
@@ -171,9 +175,12 @@ class Listings:
             self._on_faults(server, faults)
         if record is None:
             return _leave_out(listing, faults[0].problem)
-        if record["id"] in listing.ids:  # one of the two is not the server it says
+        listed = listing.records.get(record["id"])
+        if listed == record:  # seen on two pages of a list that moved
+            return {}
+        if listed is not None:  # one of the two is not the server it says
             return _leave_out(listing, "is listed already")
-        listing.ids.add(record["id"])
+        listing.records[record["id"]] = record
         return record
 
     def _check_end(self, listing: _Listing) -> None:

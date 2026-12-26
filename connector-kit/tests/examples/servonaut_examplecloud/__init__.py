@@ -23,7 +23,7 @@ def server(item: dict) -> Server:
 def list_servers():
     for region in connector.setting("regions") or ["fra1", "sgp1"]:
         with connector.scope(region):
-            for item in api.items("/servers", "servers", region=region):
+            for item in api.items("/servers", "servers", params={"region": region}):
                 yield server(item)
 
 

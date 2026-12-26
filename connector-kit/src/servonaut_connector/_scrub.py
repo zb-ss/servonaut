@@ -41,7 +41,11 @@ def _base64_forms(data: bytes) -> set[str]:
 
 
 def _url_forms(text: str) -> set[str]:
-    upper = {quote(text, safe=""), quote(text), quote_plus(text)}
+    # A variable of bytes that are no UTF-8 must not stop the connector.
+    upper = {
+        quote(text, safe="", errors="replace"), quote(text, errors="replace"),
+        quote_plus(text, errors="replace"),
+    }
     return upper | {_PERCENT.sub(lambda match: match.group().lower(), item) for item in upper}
 
 
@@ -133,8 +137,11 @@ class Scrubber:
         """Like :meth:`add`, for a value that only one request has."""
         if len(value) < _MIN_SECRET:
             return
+        forms = _forms(value)
         with self._lock:
-            self._passing.append(_forms(value))
+            if forms in self._passing:  # sent with every request: kept once
+                return
+            self._passing.append(forms)
             self._ordered = None
 
     def _needles(self) -> tuple[str, ...]:

@@ -26,7 +26,16 @@ def field_of(data: Any, path: str) -> Any:
     return data
 
 
+def _is_null(data: Any, field: str) -> bool:
+    """The list is there and says null: how some providers write an empty one."""
+    parent, _, name = field.rpartition(".")
+    holder = field_of(data, parent) if parent else data
+    return isinstance(holder, dict) and name in holder and holder[name] is None
+
+
 def items_of(data: Any, field: str | None) -> list:
+    if field is not None and _is_null(data, field):
+        return []
     found = data if field is None else field_of(data, field)
     if not isinstance(found, list):
         # Never an empty list instead: servers would be silently missing.
@@ -136,7 +145,7 @@ class Following:
             data, link, answered = fetch(path, query)
             yield items_of(data, field)
             following = field_of(data, self.next_field) if self.next_field else _next_link(link)
-            if following is None or following == "":
+            if following in (None, "", False):  # False, and so 0, also end a list
                 return
             if not isinstance(following, (str, int)):
                 raise _repeated()
@@ -200,7 +209,8 @@ def by_page(
     Set ``trust_short_pages`` only when the documentation says that only the
     last page holds fewer items: the list then also ends at a page that is
     shorter than the first one. If an answer names the number of items,
-    ``total="meta.total"`` is better.
+    ``total="meta.total"`` is better: the number of all items, not of pages or
+    of this page.
     """
     _check_names("by_page", {"page_param": page_param}, {"size_param": size_param, "total": total})
     _check_numbers("by_page", per_page=per_page, first=first, max_pages=max_pages)

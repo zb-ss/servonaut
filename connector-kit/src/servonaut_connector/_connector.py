@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from servonaut_connector import _manifest, _stdio, _tools
-from servonaut_connector._api import Api, RetryAfter
+from servonaut_connector._api import Answer, Api, RetryAfter
 from servonaut_connector._auth import Auth
 from servonaut_connector._calls import Calls
 from servonaut_connector._errors import ProviderError, SetupError
@@ -57,6 +57,7 @@ class Connector(Calls):
         self._lock = threading.Lock()  # one author call at a time
         self._testing = False
         self._ends: float | None = None  # when the running call must be done
+        self._taken = False  # a change of the running power call may be done
         self._logged: list[float] = []
         self._unknown_words: set[str] = set()
         self._reported_fields: set[str] = set()
@@ -71,9 +72,10 @@ class Connector(Calls):
         """
         declared = self._manifest.settings.get(key)
         if declared is None:
+            # The argument is not quoted: it may be a value instead of a key.
             raise SetupError(
-                f"{key!r} is not a setting in connector.toml. Declare it under "
-                "[[settings]] or correct the name."
+                "connector.setting(): that is not the key of a setting in "
+                "connector.toml. Declare it under [[settings]] or correct the key."
             )
         value = os.environ.get(declared.env)
         if value is None:
@@ -137,20 +139,21 @@ class Connector(Calls):
         """
         return private_folder(self._manifest.family)
 
-    def save(self, name: str, data: bytes | str) -> Path:
+    def save(self, name: str, text: str) -> Path:
         """Write a file in ``home`` safely: ``connector.save("token", token)``.
 
         The file is replaced as a whole and only your user can read it (0600).
-        Text is also hidden from answers and logs, as by :meth:`hide`; a text
-        over 8192 characters is not, and bytes are not.
+        The text is also hidden from answers and logs, as by :meth:`hide`; a
+        text over 8192 characters is not.
         """
+        if not isinstance(text, str):
+            raise SetupError("connector.save() takes text; decode bytes first.")
         target = self._file(name)
         handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=".save-")
         try:
-            if isinstance(data, str):
-                self._hide_text(data)
+            self._hide_text(text)
             with os.fdopen(handle, "wb") as stream:
-                stream.write(data.encode("utf-8") if isinstance(data, str) else data)
+                stream.write(text.encode("utf-8"))
             _replace(temporary, target)
         finally:
             with contextlib.suppress(FileNotFoundError):
@@ -204,7 +207,7 @@ class Connector(Calls):
         codes: Mapping[int, str] | None = None, retry_after: RetryAfter = "Retry-After",
         retry_after_is: str = "seconds", requests_per_second: float | None = None,
         max_wait_seconds: float = 3.0, headers: Mapping[str, str] | None = None,
-        check: Callable[[Any], None] | None = None,
+        check: Callable[[Answer], None] | None = None,
     ) -> Api:
         """An HTTP client for one provider address.
 
@@ -224,10 +227,11 @@ class Connector(Calls):
         ``requests_per_second``: the helper spaces requests out.
         ``max_wait_seconds``: the longest wait before one retry of a read.
         ``headers``: sent with every request.
-        ``check``: a function that gets every decoded answer of a good status
-        and raises ``ProviderError`` when the answer is a refusal.
+        ``check``: a function that gets every answer of a good status, the same
+        object as ``retry_after``, and raises ``ProviderError`` when the answer
+        is a refusal. ``.data`` is None for an empty answer.
 
-        A change sends JSON, ``api.post(path, {...})``, or a form,
+        A query goes into ``params={...}`` of a call. A change sends JSON, ``api.post(path, {...})``, or a form,
         ``api.post(path, form={...})``: send what the documentation shows.
         """
         client = Api(
@@ -259,6 +263,9 @@ class Connector(Calls):
         """``@connector.power`` does ``start``, ``stop`` or ``reboot`` for an id.
 
         It returns nothing. When the provider refuses, raise ``ProviderError``.
+        Once the provider took a change, a later failure in the same call tells
+        the user that the outcome is not known; a ``ProviderError`` you raise
+        yourself is passed on as it is.
         """
         _require_plain(function, "power")
         self._handlers["power"] = function
@@ -287,7 +294,12 @@ class Connector(Calls):
         return register
 
     def scope(self, name: str) -> contextlib.AbstractContextManager[None]:
-        """One part of the listing: ``with connector.scope(region):``."""
+        """One part of the listing: ``with connector.scope(region):``.
+
+        A part that fails is reported and the others are still listed. An error
+        you catch yourself outside a scope is not reported: the list would read
+        as complete.
+        """
         return self._listings.scope(name)
 
     def states(self, words: Mapping[Any, str]) -> Callable[[Any], str]:

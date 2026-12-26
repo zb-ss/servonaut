@@ -19,6 +19,12 @@ The control protocol, for a test runner (JSON in and out, on the same port):
     fault on and empties the record. Names: ok, limit, unauthorized, forbidden,
     down, hang, html, broken_json, empty_body, page2_fails, part_down, echo,
     redirect, power_refused, power_slow, power_error.
+    The ``power_...`` names touch only requests that call ``apply_power``; a
+    sign-in request goes through as usual. ``power_refused`` carries nothing
+    out and answers 409. ``power_error`` carries the action out and answers
+    ``status``. ``power_slow`` carries it out on arrival and answers
+    ``seconds`` late. The ``status`` of a request in the record is null until
+    it is answered.
 ``POST /__kit__/change``
     Any of ``{"count": n}``, ``{"rename": id}``, ``{"readdress": id}``,
     ``{"reorder": true}``, ``{"state": {"id": id, "state": state}}``.
@@ -52,6 +58,7 @@ from servonaut_connector.testing._fake import (
     FakeReply,
     FakeRequest,
     Scenario,
+    check_authorization,
 )
 
 _PREFIX = "/__kit__/"
@@ -123,7 +130,7 @@ class _Control:
         if listener == "other":
             reply, entry["account"] = FakeReply(200, {}), self.provider.account_of(request)
         else:
-            reply, entry["account"] = self.provider.answer(request)
+            reply, entry["account"] = self.provider._answer(request)
         entry["status"] = reply.status
         return reply
 
@@ -132,10 +139,10 @@ class _Control:
         entry = {
             "listener": listener, "method": request.method, "path": request.path,
             "query": request.query, "host": request.headers.get("x-kit-host", ""),
-            "credential_in": self.provider.places(request), "account": None, "status": None,
+            "credential_in": self.provider._places(request), "account": None, "status": None,
             "time": time.monotonic(),
         }
-        with self.provider.lock:
+        with self.provider._lock:
             if len(self.requests) < _RECORD_MAX:
                 self.requests.append(entry)
         return entry
@@ -151,14 +158,14 @@ class _Control:
     def _run(self, method: str, name: str, body: dict) -> Any:
         provider = self.provider
         if method == "GET" and name == "world":
-            return provider.describe()
+            return provider._describe()
         if method == "GET" and name == "requests":
-            with provider.lock:
-                return {"requests": list(self.requests), "actions": list(provider.actions)}
+            with provider._lock:
+                return {"requests": list(self.requests), "actions": list(provider._actions)}
         if method == "POST" and name == "scenario":
             self.switch(**body)
         elif method == "POST" and name == "change":
-            provider.change(body)
+            provider._change(body)
         elif method == "POST" and name == "reset":
             provider.reset()
             self.requests.clear()
@@ -169,21 +176,36 @@ class _Control:
     def switch(self, name: str = "ok", **options: Any) -> None:
         if name not in SCENARIOS or set(options) - {item.name for item in fields(Scenario)}:
             raise ValueError(f"unknown scenario; use one of {', '.join(SCENARIOS)}")
-        with self.provider.lock:
-            self.provider.scenario = Scenario(name, **options)
-            self.provider.actions.clear()
+        with self.provider._lock:
+            self.provider._scenario = Scenario(name, **options)
+            self.provider._actions.clear()
             self.requests.clear()
 
 
 class Running:
-    """A started stand-in: ``url``, ``provider`` and short ways to its record."""
+    """A started stand-in: ``url``, ``provider`` and short ways to its record.
+
+    What the stand-in is set to do belongs to ``provider``, not to this.
+    """
+
+    _ATTRIBUTES = ("provider", "url", "_control", "_servers")
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # A value set here would be read by nothing, and a test would still pass.
+        if name not in self._ATTRIBUTES:
+            raise AttributeError(
+                f"{name!r} can't be set on the running stand-in. Set this on "
+                "kit.fake.provider, the stand-in itself.",
+            )
+        super().__setattr__(name, value)
 
     def __init__(self, provider: FakeProvider) -> None:
+        check_authorization(provider)
         self.provider = provider
         self._control = _Control(provider)
         self._servers = [_Web(self._control, "api"), _Web(self._control, "other")]
         self.url = provider.url = self._servers[0].url
-        provider.other_url = self._servers[1].url
+        provider._other_url = self._servers[1].url
         for server in self._servers:
             threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
 
@@ -192,16 +214,16 @@ class Running:
 
     @property
     def requests(self) -> list[dict]:
-        with self.provider.lock:
+        with self.provider._lock:
             return list(self._control.requests)
 
     @property
     def actions(self) -> list[dict]:
-        with self.provider.lock:
-            return list(self.provider.actions)
+        with self.provider._lock:
+            return list(self.provider._actions)
 
     def close(self) -> None:
-        self.provider.stopped.set()
+        self.provider._stopped.set()
         for server in self._servers:
             server.shutdown()
             server.server_close()

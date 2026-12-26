@@ -47,7 +47,7 @@ def test_a_setting_in_the_wrong_form(make_connector, monkeypatch, name, value):
 
 def test_an_undeclared_setting_is_an_error_at_once(make_connector):
     connector = make_connector()
-    with pytest.raises(SetupError, match="not a setting in connector.toml"):
+    with pytest.raises(SetupError, match="not the key of a setting in connector.toml"):
         connector.setting("tokn")
     with pytest.raises(SetupError, match="not its value"):
         connector.api("https://api.acme.test", auth=bearer("tokn"))
@@ -169,7 +169,7 @@ def test_save_writes_whole_files_into_the_private_folder(make_connector, monkeyp
     path = connector.save("cache.json", "{}")
     folder = tmp_path / ".servonaut-connector" / "acme"
     assert path == folder / "cache.json" and path.read_text() == "{}"
-    assert connector.save("cache.json", b"new").read_bytes() == b"new"
+    assert connector.save("cache.json", "new").read_bytes() == b"new"
     assert [item.name for item in folder.iterdir()] == ["cache.json"]
     for name in ("../x", "a/b", ".profile"):
         with pytest.raises(SetupError):

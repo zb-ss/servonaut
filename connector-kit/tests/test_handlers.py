@@ -171,7 +171,7 @@ def test_optional_arguments_have_their_real_type(make_connector):
 def test_the_public_names_are_there_for_hints():
     import servonaut_connector
 
-    for name in ("Api", "Auth", "SignedRequest"):
+    for name in ("Answer", "Api", "Auth", "RequestToSign", "SetupError"):
         assert name in servonaut_connector.__all__ and hasattr(servonaut_connector, name)
     connector_api = servonaut_connector.Connector.api
     assert "options" not in connector_api.__code__.co_varnames

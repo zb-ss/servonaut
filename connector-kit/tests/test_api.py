@@ -41,7 +41,7 @@ def fails(call) -> ProviderError:
 
 def test_a_request_goes_to_the_test_address_and_names_the_real_host(server, api):
     server.handle = lambda request: Reply(data={"ok": 1})
-    assert api.get("/servers", region="a", skip=None) == {"ok": 1}
+    assert api.get("/servers", params={"region": "a", "skip": None}) == {"ok": 1}
     seen = server.seen[0]
     assert (seen.path, seen.query) == ("/v1/servers", {"region": "a"})
     assert seen.headers[TEST_HOST_HEADER] == "api.acme.test"
@@ -51,7 +51,7 @@ def test_a_request_goes_to_the_test_address_and_names_the_real_host(server, api)
 def test_a_query_written_in_the_path_is_kept(server, api):
     server.handle = lambda request: Reply(data={})
     api.get("/servers?kind=vm")
-    api.get("/servers?kind=vm", page=2)
+    api.get("/servers?kind=vm", params={"page": 2})
     assert [r.query for r in server.seen] == [{"kind": "vm"}, {"kind": "vm", "page": "2"}]
 
 
@@ -271,7 +271,7 @@ def test_a_signature_covers_query_and_body_and_is_hidden(server, connector, caps
 
     server.handle = lambda request: Reply(data=1)
     api = connector.api(BASE, auth=signed(sign))
-    api.post("/servers/1", {"a": 1}, force="yes")
+    api.post("/servers/1", {"a": 1}, params={"force": "yes"})
     expected = hmac.new(
         b"key", b'POST\n/v1/servers/1?force=yes\n{"a": 1}', hashlib.sha256,
     ).hexdigest()
@@ -303,7 +303,7 @@ def test_the_seconds_reach_the_app_from_a_part_of_a_listing(server, connector):
     def list_servers():
         for part in ("a", "b"):
             with connector.scope(part):
-                api.get("/servers", region=part)
+                api.get("/servers", params={"region": part})
                 yield Server(id=part)
 
     connector.list_servers(list_servers)
@@ -490,7 +490,7 @@ def test_a_change_without_a_body_says_that_it_has_none(server, api, method):
 def test_one_call_can_have_its_own_headers_and_time(server, connector):
     server.handle = lambda request: Reply(data={"items": []})
     api = connector.api(BASE, headers={"X-A": "1"}, timeout=0.2)
-    api.get("/x", headers={"X-B": "2"}, page=1)
+    api.get("/x", headers={"X-B": "2"}, params={"page": 1})
     list(api.items("/x", "items", headers={"X-B": "3"}))
     api.post("/x", {}, headers={"X-B": "4"}, timeout=5)
     sent = [{k.lower(): v for k, v in seen.headers.items()} for seen in server.seen]
@@ -527,7 +527,7 @@ def test_a_power_action_ends_before_the_app_stops_waiting(server, connector, mon
 
 def test_a_refusal_with_a_good_status_is_seen_in_reads_and_changes(server, connector):
     def check(answer):
-        if isinstance(answer, dict) and answer.get("errors"):
+        if answer.data.get("errors"):
             raise ProviderError("auth_failed", "The provider refused the token.")
 
     server.handle = lambda request: Reply(data={"errors": ["bad key"], "items": []})

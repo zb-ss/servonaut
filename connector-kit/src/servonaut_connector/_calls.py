@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
+import os
 import re
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from servonaut_connector import _manifest, _stdio, _tools
+from servonaut_connector._api import _UNSURE
 from servonaut_connector._errors import ProviderError, SetupError
 from servonaut_connector._records import STATE_RULE, STATES, Fault, Server, id_problem
 from servonaut_connector._scrub import scrubber
@@ -17,7 +21,11 @@ from servonaut_connector._scrub import scrubber
 _ACTIONS = ("start", "stop", "reboot")
 # The app waits 30 seconds for a power action: its requests end before that.
 _POWER_SECONDS = 25.0
+# The app waits 20 seconds for a listing or a state read, then stops the process.
+_CALL_SECONDS = 15.0
+_PACKAGE = os.path.dirname(os.path.abspath(__file__)) + os.sep
 _FAILED = "The connector failed. Its log says where."
+_FAILED_AFTER = f"The provider took the request, then the connector failed. {_UNSURE}"
 _CUT_FIELDS = ("name", "type", "region")
 _SHOWN = 80
 
@@ -73,8 +81,20 @@ class Calls:
         except BaseException as error:  # noqa: B036 - nothing may reach the protocol
             if self._testing:
                 raise
-            self.log(f"{_stdio.describe_error(error, str(self._folder))} (in {name[:40]!r})")
+            self._log_failure(error, name)
             return {"error": {"code": "internal", "message": _FAILED}}, True
+
+    def _log_failure(self, error: BaseException, name: str) -> None:
+        self.log(f"{_stdio.describe_error(error, str(self._folder))} (in {name[:40]!r})")
+
+    @contextlib.contextmanager
+    def _limit(self, seconds: float) -> Iterator[None]:
+        """No request of the call made inside lasts beyond ``seconds``."""
+        self._ends = time.monotonic() + seconds
+        try:
+            yield
+        finally:
+            self._ends = None
 
     def _answer(self, name: str, arguments: dict, gone: threading.Event | None) -> dict:
         if name not in self._tool_list():
@@ -97,10 +117,12 @@ class Calls:
     def _list(self, cursor: Any) -> dict:
         if cursor is not None and not isinstance(cursor, str):
             raise ProviderError("conflict", "This listing is no longer open. List again.")
-        return self._listings.page(cursor, self._handlers["list"])
+        with self._limit(_CALL_SECONDS):
+            return self._listings.page(cursor, self._handlers["list"])
 
     def _state(self, server_id: str) -> dict:
-        state = self._handlers["state"](server_id)
+        with self._limit(_CALL_SECONDS):
+            state = self._handlers["state"](server_id)
         if state not in STATES:
             raise SetupError(f"@connector.server_state: the {STATE_RULE}")
         return {"state": state}
@@ -108,11 +130,24 @@ class Calls:
     def _power(self, server_id: str, action: Any) -> dict:
         if action not in _ACTIONS or f"power.{action}" not in self._manifest.capabilities:
             raise ProviderError("unsupported", "This connector can't do that.")
-        self._ends = time.monotonic() + _POWER_SECONDS
+        self._taken = False
         try:
-            result = self._handlers["power"](server_id, action)
-        finally:
-            self._ends = None
+            with self._limit(_POWER_SECONDS):
+                self._carry_out(server_id, action)
+        except ProviderError as error:
+            # One the author raised says what happened; one of the helper does not.
+            if self._taken and _by_helper(error):
+                raise _outcome_open(error) from None
+            raise
+        except BaseException as error:  # noqa: B036 - as in _call
+            if not self._taken or self._testing:
+                raise
+            self._log_failure(error, "servonaut_power")
+            raise ProviderError("internal", _FAILED_AFTER) from None
+        return {"accepted": True}
+
+    def _carry_out(self, server_id: str, action: str) -> None:
+        result = self._handlers["power"](server_id, action)
         if result is not None:
             # Never "accepted": it may be a refusal, or work that never ran.
             getattr(result, "close", lambda: None)()
@@ -120,7 +155,6 @@ class Calls:
                 "@connector.power must return nothing. Raise ProviderError when the "
                 "provider refuses.",
             )
-        return {"accepted": True}
 
     def _extra(self, name: str, arguments: dict) -> dict:
         function, schema, free_text = self._tool_handlers[name]
@@ -147,6 +181,22 @@ class Calls:
             else:
                 outcome = "It is cut." if fault.field in _CUT_FIELDS else "It is left out."
             self.log(f"list_servers: a server's {fault.field} {fault.problem}. {outcome}")
+
+
+def _by_helper(error: BaseException) -> bool:
+    """Whether the helper's own code raised ``error``, not the author's."""
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    return trace is not None and trace.tb_frame.f_code.co_filename.startswith(_PACKAGE)
+
+
+def _outcome_open(error: ProviderError) -> ProviderError:
+    """The same failure after a change: no waiting time, which would invite a retry."""
+    message = error.message
+    if not message.endswith(_UNSURE):
+        message = f"{message} {_UNSURE}"
+    return ProviderError(error.code, message, status=error.status)
 
 
 def _fault_text(server: Server, fault: Fault) -> str:

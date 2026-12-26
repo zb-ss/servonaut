@@ -16,13 +16,13 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 
-from servonaut_connector._auth import Auth, SignedRequest
+from servonaut_connector._auth import Auth, RequestToSign, _hide_header
 from servonaut_connector._errors import CODES, ProviderError, SetupError
+from servonaut_connector._paging import Following, Numbered, items_of
 from servonaut_connector._wait import wait_seconds, within
 
 if TYPE_CHECKING:
     from servonaut_connector._connector import Connector
-    from servonaut_connector._paging import Following, Numbered
 
 # Only the test suite sets it: no manifest can declare such a name.
 TEST_API = "SERVONAUT_CONNECTOR_TEST_API"
@@ -30,6 +30,8 @@ TEST_HOST_HEADER = "X-Kit-Host"
 _MAX_ANSWER_BYTES = 8 * 1024 * 1024
 _MAX_REDIRECTS = 5
 _REDIRECTS = (301, 302, 303, 307, 308)
+# After a change these may point to its result; 307 and 308 ask to send it again.
+_SEE_OTHER = (301, 302, 303)
 _STATUS_CODES = {
     401: "auth_failed", 403: "permission_denied", 404: "not_found",
     409: "conflict", 423: "conflict", 429: "rate_limited",
@@ -46,22 +48,24 @@ _WAIT_MAX_SECONDS = 3600.0
 # not wait by itself, and a refresh would ask again at once.
 _UNSAID_PAUSE_SECONDS = 5.0
 _FORM = "application/x-www-form-urlencoded"
+# A change answered with a short word ("OK") was accepted; more may be a page.
+_PLAIN_MAX_BYTES = 200
 
 
 @dataclass(frozen=True)
-class LimitAnswer:
-    """The answer that says the request limit is reached, for ``retry_after``."""
+class Answer:
+    """What ``check`` and ``retry_after`` get: one answer of the provider."""
 
     status: int
     headers: Mapping[str, str]  # found whatever the case of the name
-    data: Any  # the decoded JSON; None when there is none
+    data: Any  # the decoded JSON; None for an empty answer or one that is not JSON
 
 
 #: Gives the seconds to wait, or None when the answer does not say.
-RetryAfter = str | Callable[[LimitAnswer], float | None]
+RetryAfter = str | Callable[[Answer], float | None]
 
 
-class _Answer:
+class _Raw:
     def __init__(self, status: int, headers: httpx.Headers, body: bytes) -> None:
         self.status = status
         self.headers = headers
@@ -80,8 +84,14 @@ class Api:
         paging: "Numbered | Following | None", timeout: float,
         codes: Mapping[int, str] | None, retry_after: RetryAfter, retry_after_is: str,
         requests_per_second: float | None, max_wait_seconds: float,
-        headers: Mapping[str, str] | None, check: Callable[[Any], None] | None,
+        headers: Mapping[str, str] | None, check: Callable[[Answer], None] | None,
     ) -> None:
+        _check_options(
+            timeout=timeout, codes=codes, retry_after=retry_after,
+            retry_after_is=retry_after_is, requests_per_second=requests_per_second,
+            max_wait_seconds=max_wait_seconds, paging=paging, auth=auth,
+            headers=headers, check=check,
+        )
         self._connector = connector
         self._auth = auth
         self._paging = paging
@@ -98,21 +108,11 @@ class Api:
         self._wait_said = False
         self._client: tuple[bool, httpx.Client] | None = None
         self._client_lock = threading.Lock()
-        self._check_options()
+        self._check_keys()
         self._base, self._unusable = self._check_base(base_url)
 
-    def _check_options(self) -> None:
-        if self._retry_form not in ("seconds", "timestamp"):
-            raise SetupError(
-                "connector.api: retry_after_is must be 'seconds' or 'timestamp'.",
-            )
-        if type(self._timeout) not in (int, float) or not self._timeout > 0:
-            raise SetupError("connector.api: timeout must be a number above 0.")
-        if self._refusal is not None and not callable(self._refusal):
-            raise SetupError("connector.api: check must be a function.")
-        if not set(self._codes.values()) <= set(CODES):
-            raise SetupError(f"connector.api: codes must be out of {', '.join(CODES)}.")
-        for key in self._auth.keys if self._auth else ():
+    def _check_keys(self) -> None:
+        for key in self._auth._keys if self._auth else ():
             if key not in self._connector._manifest.settings:
                 # The argument is not quoted: it may be the secret itself.
                 raise SetupError(
@@ -159,21 +159,21 @@ class Api:
     # -- what the author calls ---------------------------------------------
 
     def get(
-        self, path: str, /, *, timeout: float | None = None,
-        headers: Mapping[str, str] | None = None, **params: Any,
+        self, path: str, /, *, params: Mapping[str, Any] | None = None,
+        timeout: float | None = None, headers: Mapping[str, str] | None = None,
     ) -> Any:
         """Read: ``api.get("/servers/1")``. Gives the decoded JSON.
 
-        ``timeout`` and ``headers`` count for this call, and every method takes
-        them. Other names go into the query; a query value of one of these two
-        names is written into the path.
+        ``params={"page": 2}`` goes into the query; a value of None is left
+        out. ``timeout`` and ``headers`` count for this call, and every method
+        takes the three.
         """
-        return self._read(path, params, timeout=timeout, headers=headers)[0]
+        return self._read(path, _query(params), timeout=timeout, headers=headers)[0]
 
     def post(
         self, path: str, body: Any = None, /, *,
-        form: Mapping[str, Any] | None = None, timeout: float | None = None,
-        headers: Mapping[str, str] | None = None, **params: Any,
+        params: Mapping[str, Any] | None = None, form: Mapping[str, Any] | None = None,
+        timeout: float | None = None, headers: Mapping[str, str] | None = None,
     ) -> Any:
         """Change something, sent once: ``api.post("/servers/1/start")``.
 
@@ -181,34 +181,40 @@ class Api:
         sends a form-encoded body instead: many APIs want that. Send the kind
         the documentation shows.
         """
-        return self._change("POST", path, body, form, params, timeout, headers)
+        return self._change("POST", path, body, form, _query(params), timeout, headers)
 
     def put(
         self, path: str, body: Any = None, /, *,
-        form: Mapping[str, Any] | None = None, timeout: float | None = None,
-        headers: Mapping[str, str] | None = None, **params: Any,
+        params: Mapping[str, Any] | None = None, form: Mapping[str, Any] | None = None,
+        timeout: float | None = None, headers: Mapping[str, str] | None = None,
     ) -> Any:
         """Like :meth:`post`: ``api.put("/servers/1", {"name": "web-1"})``."""
-        return self._change("PUT", path, body, form, params, timeout, headers)
+        return self._change("PUT", path, body, form, _query(params), timeout, headers)
 
     def patch(
         self, path: str, body: Any = None, /, *,
-        form: Mapping[str, Any] | None = None, timeout: float | None = None,
-        headers: Mapping[str, str] | None = None, **params: Any,
+        params: Mapping[str, Any] | None = None, form: Mapping[str, Any] | None = None,
+        timeout: float | None = None, headers: Mapping[str, str] | None = None,
     ) -> Any:
         """Like :meth:`post`: ``api.patch("/servers/1", {"name": "web-1"})``."""
-        return self._change("PATCH", path, body, form, params, timeout, headers)
+        return self._change("PATCH", path, body, form, _query(params), timeout, headers)
 
     def delete(
-        self, path: str, /, *, timeout: float | None = None,
-        headers: Mapping[str, str] | None = None, **params: Any,
+        self, path: str, body: Any = None, /, *,
+        params: Mapping[str, Any] | None = None, form: Mapping[str, Any] | None = None,
+        timeout: float | None = None, headers: Mapping[str, str] | None = None,
     ) -> Any:
-        """Like :meth:`post`: ``api.delete("/servers/1/lock")``."""
-        return self._change("DELETE", path, None, None, params, timeout, headers)
+        """Like :meth:`post`: ``api.delete("/servers/1/lock")``.
+
+        Some providers mark a forced stop in a body:
+        ``api.delete("/servers/1/power", {"force": True})``.
+        """
+        return self._change("DELETE", path, body, form, _query(params), timeout, headers)
 
     def items(
-        self, path: str, field: str | None = None, /, *, timeout: float | None = None,
-        headers: Mapping[str, str] | None = None, **params: Any,
+        self, path: str, field: str | None = None, /, *,
+        params: Mapping[str, Any] | None = None, timeout: float | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> Iterator[Any]:
         """Every item of a list: ``for item in api.items("/servers", "servers")``.
 
@@ -216,14 +222,13 @@ class Api:
         the client has no paging it makes one request and gives what that
         holds, however much the provider keeps back.
         """
-        from servonaut_connector._paging import items_of
-
+        query = _query(params)
         if self._paging is None:
-            found = self.get(path, timeout=timeout, headers=headers, **params)
+            found = self.get(path, params=query, timeout=timeout, headers=headers)
             yield from items_of(found, field)
             return
         read = functools.partial(self._read, timeout=timeout, headers=headers)
-        pages = self._paging.pages(read, path, params, field)
+        pages = self._paging.pages(read, path, query, field)
         number = 0
         while True:
             try:
@@ -266,7 +271,7 @@ class Api:
                     continue
             self._check(answer)
             data = _decoded(answer.body)
-            self._look_at(data)
+            self._look_at(answer, data)
             return data, answer.headers.get("Link", ""), url
 
     def _change(
@@ -279,19 +284,31 @@ class Api:
         url = self._url(path, params)
         deadline = time.monotonic() + self._seconds_for(timeout)
         deadline += self._wait_for_turn()
-        answer = self._send(method, url, content, kind, self._capped(deadline), headers)
-        self._check(answer)
+        answer = None
+        try:
+            answer = self._send(method, url, content, kind, self._capped(deadline), headers)
+            self._check(answer)
+        except ProviderError as error:
+            # A gateway error or "look over there" often follows work that was done.
+            if answer is not None and (answer.status in _SEE_OTHER or answer.status >= 500):
+                error.message = f"{error.message} {_UNSURE}"
+            if _UNSURE in error.message:
+                self._connector._taken = True
+            raise
+        self._connector._taken = True
         try:
             data = _decoded(answer.body)
-        except ProviderError:  # it was accepted; the answer is only unreadable
-            return None
-        self._look_at(data)
+        except ProviderError as error:
+            if not _is_plain_word(answer):
+                raise _lost(True, error.message) from None
+            data = None
+        self._look_at(answer, data)
         return data
 
-    def _look_at(self, data: Any) -> None:
+    def _look_at(self, answer: _Raw, data: Any) -> None:
         """Let the author raise for a refusal that came with a good status."""
         if self._refusal is not None:
-            self._refusal(data)
+            self._refusal(Answer(answer.status, answer.headers, data))
 
     def _seconds_for(self, timeout: float | None) -> float:
         if timeout is None:
@@ -309,8 +326,8 @@ class Api:
         if self._unusable is not None:
             raise self._unusable
         base = httpx.URL(self._base)
-        if "://" in path:
-            url = httpx.URL(path)
+        if path.lower().startswith(("https://", "http://")):
+            url = _as_provider(httpx.URL(path), base)
         elif path.startswith("/") and not path.startswith("//"):
             url = httpx.URL(self._base + path)
         else:
@@ -321,13 +338,13 @@ class Api:
         given = {key: value for key, value in params.items() if value is not None}
         return url.copy_merge_params(given) if given else url
 
-    def _redirect(self, url: httpx.URL, answer: _Answer) -> httpx.URL:
-        target = url.join(answer.headers.get("Location", ""))
+    def _redirect(self, url: httpx.URL, answer: _Raw) -> httpx.URL:
+        target = _as_provider(url.join(answer.headers.get("Location", "")), url)
         if not _same_origin(target, url):
             raise ProviderError("internal", "The API redirected to another address.")
         return target
 
-    def _check(self, answer: _Answer) -> None:
+    def _check(self, answer: _Raw) -> None:
         status = answer.status
         if status < 300:
             return
@@ -352,7 +369,7 @@ class Api:
             seconds if code == _UNAVAILABLE else None, status=status,
         )
 
-    def _seconds(self, answer: _Answer, limit_reached: bool) -> float | None:
+    def _seconds(self, answer: _Raw, limit_reached: bool) -> float | None:
         """How long the provider says to wait.
 
         ``Retry-After`` is read first. What ``retry_after`` names or does
@@ -371,7 +388,7 @@ class Api:
         return wait_seconds(answer.headers.get(named), self._retry_form)
 
     def _asked(
-        self, function: Callable[[LimitAnswer], float | None], answer: _Answer,
+        self, function: Callable[[Answer], float | None], answer: _Raw,
     ) -> float | None:
         """What the author's function reads; its mistake must not hide the limit."""
         try:
@@ -379,7 +396,7 @@ class Api:
         except ProviderError:
             data = None
         try:
-            seconds = function(LimitAnswer(answer.status, answer.headers, data))
+            seconds = function(Answer(answer.status, answer.headers, data))
         except Exception as error:  # the author's code: anything can be raised
             self._connector.log(f"retry_after raised {type(error).__name__}.")
             return None
@@ -405,7 +422,7 @@ class Api:
     def _send(
         self, method: str, url: httpx.URL, content: bytes | None, kind: str | None,
         deadline: float, headers: Mapping[str, str] | None,
-    ) -> _Answer:
+    ) -> _Raw:
         left = deadline - time.monotonic()
         if left <= 0:  # nothing is sent that could not be waited for
             raise ProviderError(_UNAVAILABLE, _LATE)
@@ -427,6 +444,8 @@ class Api:
         target = _test_target(test, url) if test else url
         headers = httpx.Headers({"Accept": "application/json", **self._headers})
         headers.update(extra or {})
+        for value in [*self._headers.values(), *(extra or {}).values()]:
+            _hide_header(value)
         if kind is not None:
             headers.setdefault("Content-Type", kind)
         if content is None and method == "DELETE":
@@ -441,11 +460,18 @@ class Api:
         if test:
             request.headers[TEST_HOST_HEADER] = url.host
         if self._auth is not None:
-            self._auth.apply(self._connector, SignedRequest(
+            self._sign(RequestToSign(
                 method, str(url), url.host, url.raw_path.decode("ascii"),
                 content or b"", request.headers,
             ))
         return request, client
+
+    def _sign(self, request: RequestToSign) -> None:
+        taken = self._connector._taken
+        try:
+            self._auth._apply(self._connector, request)
+        finally:  # a sign-in made here is not the change the user asked for
+            self._connector._taken = taken
 
     def _http(self, test: bool) -> httpx.Client:
         with self._client_lock:
@@ -458,12 +484,92 @@ class Api:
                 except (ImportError, ValueError, httpx.InvalidURL):
                     raise ProviderError(
                         "invalid_settings",
-                        "The proxy set on this computer (ALL_PROXY, HTTPS_PROXY or "
-                        "HTTP_PROXY) can't be used. Change or remove it. A SOCKS proxy "
-                        "needs the Python package socksio.",
+                        "The proxy set on this computer (ALL_PROXY, HTTPS_PROXY, "
+                        "HTTP_PROXY or the system's proxy settings) can't be used. Change "
+                        "or remove it. A SOCKS proxy needs the Python package socksio.",
                     ) from None
                 self._client = (test, client)
             return self._client[1]
+
+
+def _is_number(value: Any) -> bool:
+    return type(value) in (int, float)
+
+
+def _is_code_table(codes: Any) -> bool:
+    return isinstance(codes, Mapping) and all(
+        type(status) is int and 400 <= status <= 599 and code in CODES
+        for status, code in codes.items()
+    )
+
+
+def _is_text_table(table: Any) -> bool:
+    return isinstance(table, Mapping) and all(
+        isinstance(key, str) and isinstance(value, str) for key, value in table.items()
+    )
+
+
+def _check_options(
+    *, timeout: Any, codes: Any, retry_after: Any, retry_after_is: Any,
+    requests_per_second: Any, max_wait_seconds: Any, paging: Any, auth: Any,
+    headers: Any, check: Any,
+) -> None:
+    """Refuse a wrong option at once: it would show only when the provider limits.
+
+    No value is quoted: it may hold a setting.
+    """
+    rules = (
+        (retry_after_is in ("seconds", "timestamp"),
+         "retry_after_is must be 'seconds' or 'timestamp'."),
+        (_is_number(timeout) and timeout > 0, "timeout must be a number above 0."),
+        (check is None or callable(check), "check must be a function."),
+        (codes is None or _is_code_table(codes),
+         "codes must be a table of a status from 400 to 599 (a number) to one of "
+         f"{', '.join(CODES)}."),
+        (_is_number(max_wait_seconds) and max_wait_seconds >= 0,
+         "max_wait_seconds must be a number of 0 or more."),
+        ((isinstance(retry_after, str) and retry_after != "") or callable(retry_after),
+         "retry_after must be the name of a header or a function."),
+        (requests_per_second is None
+         or (_is_number(requests_per_second) and requests_per_second > 0),
+         "requests_per_second must be a number above 0, or None."),
+        (paging is None or isinstance(paging, (Numbered, Following)),
+         "paging must be made by by_page(), by_offset(), by_cursor() or by_link()."),
+        (auth is None or isinstance(auth, Auth),
+         "auth must be made by bearer(), header(), basic() or signed()."),
+        (headers is None or _is_text_table(headers),
+         "headers must be a table of text to text."),
+    )
+    for fits, expected in rules:
+        if not fits:
+            raise SetupError(f"connector.api: {expected}")
+
+
+def _query(params: Mapping[str, Any] | None) -> dict:
+    if params is None:
+        return {}
+    if not isinstance(params, Mapping):
+        raise SetupError('params must be a table: params={"page": 2}.')
+    return dict(params)
+
+
+def _is_plain_word(answer: _Raw) -> bool:
+    """Short text such as "OK": not a page, and not JSON that broke off."""
+    text = answer.body.removeprefix(b"\xef\xbb\xbf").strip()
+    kind = answer.headers.get("Content-Type", "").lower()
+    return (
+        len(text) <= _PLAIN_MAX_BYTES
+        and not text.startswith((b"<", b"{", b"[", b'"'))
+        and "text/html" not in kind
+    )
+
+
+def _as_provider(url: httpx.URL, base: httpx.URL) -> httpx.URL:
+    """In a test, the stand-in's own address counts as the provider's."""
+    test = os.environ.get(TEST_API)
+    if test and _same_origin(url, httpx.URL(test)):
+        return url.copy_with(scheme=base.scheme, host=base.host, port=base.port)
+    return url
 
 
 def _content(body: Any, form: Mapping[str, Any] | None) -> tuple[bytes | None, str | None]:
@@ -478,7 +584,7 @@ def _content(body: Any, form: Mapping[str, Any] | None) -> tuple[bytes | None, s
     return urlencode(given, doseq=True).encode("ascii"), _FORM
 
 
-def _deliver(client: httpx.Client, request: httpx.Request, deadline: float) -> _Answer:
+def _deliver(client: httpx.Client, request: httpx.Request, deadline: float) -> _Raw:
     """Send, and say what a failure means for a request that changes something."""
     change = request.method != "GET"
     try:
@@ -505,10 +611,10 @@ def _lost(change: bool, what: str) -> ProviderError:
     return ProviderError(_UNAVAILABLE, f"{what} {_UNSURE}" if change else what)
 
 
-def _exchange(client: httpx.Client, request: httpx.Request, deadline: float) -> _Answer:
+def _exchange(client: httpx.Client, request: httpx.Request, deadline: float) -> _Raw:
     response = client.send(request, stream=True)
     try:
-        return _Answer(response.status_code, response.headers, _body(response, deadline))
+        return _Raw(response.status_code, response.headers, _body(response, deadline))
     finally:
         response.close()
 

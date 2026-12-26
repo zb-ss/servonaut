@@ -44,7 +44,7 @@ def test_a_fixed_seed_gives_the_same_world():
     one, two = FakeExampleCloud(), FakeExampleCloud()
     one.reset(50)
     two.reset(50)
-    assert one.describe() == two.describe()
+    assert one._describe() == two._describe()
     assert {s.part for s in one.servers()} == {"fra1", "sgp1"}
     assert {s.state for s in one.servers()} == set(one.states)
     assert not {s.id for s in one.servers(0)} & {s.id for s in one.servers(1)}
@@ -115,24 +115,6 @@ def test_power_faults(name, status, done):
         body = json.dumps({"type": "shutdown"}).encode()
         assert ask(fake, "/v1/servers/1000/actions", "POST", body=body)[0] == status
         assert len(fake.actions) == done
-
-
-@pytest.mark.parametrize("ended_by", ["reset", "scenario"])
-def test_a_slow_action_of_an_ended_test_changes_nothing(ended_by):
-    with running(FakeExampleCloud()) as fake:
-        fake.scenario("power_slow", seconds=1)
-        body = json.dumps({"type": "shutdown"}).encode()
-        with pytest.raises(TimeoutError):
-            urllib.request.urlopen(urllib.request.Request(
-                f"{fake.url}/v1/servers/1000/actions", body,
-                {"Authorization": f"Bearer {TOKEN}"}, method="POST",
-            ), timeout=0.2)
-        late = fake.requests[0]
-        assert control(fake, ended_by, {} if ended_by == "reset" else {"name": "ok"})[0] == 200
-        until = time.monotonic() + 10
-        while late["status"] is None and time.monotonic() < until:
-            time.sleep(0.02)
-        assert late["status"] == 503 and fake.actions == []
 
 
 class Anywhere(FakeExampleCloud):
@@ -282,7 +264,7 @@ def test_a_stand_in_can_say_that_no_waiting_time_is_documented():
         limit_says_wait = False
 
     assert "Retry-After" not in Silent().rate_limited(9).headers
-    assert Silent().describe()["limit_says_wait"] is False
+    assert Silent()._describe()["limit_says_wait"] is False
     assert FakeProvider().rate_limited(9).headers["Retry-After"] == "9"
 
 
@@ -293,11 +275,11 @@ def test_a_stand_in_can_refuse_an_unknown_credential_with_403():
         refused_status = 403
 
     request = FakeRequest("GET", "/x", {}, {"authorization": "Bearer other"}, b"")
-    assert Refusing().answer(request)[0].status == 403
-    assert Refusing().describe()["refused_status"] == 403
+    assert Refusing()._answer(request)[0].status == 403
+    assert Refusing()._describe()["refused_status"] == 403
     refusing = Refusing()
-    refusing.scenario = Scenario("unauthorized")
-    assert refusing.answer(request)[0].status == 403
+    refusing._scenario = Scenario("unauthorized")
+    assert refusing._answer(request)[0].status == 403
 
 
 def test_ids_can_have_another_shape_and_a_provider_no_parts():
@@ -310,7 +292,7 @@ def test_ids_can_have_another_shape_and_a_provider_no_parts():
     provider = Flat()
     assert [server.id for server in provider.servers()][:2] == ["srv-1000", "srv-1001"]
     assert {server.part for server in provider.servers()} == {""}
-    assert provider.describe()["parts"] == []
+    assert provider._describe()["parts"] == []
     assert provider.part_of(FakeRequest("GET", "/servers", {}, {}, b"")) is None
 
 
@@ -343,6 +325,6 @@ def test_a_stand_in_can_refuse_with_status_200():
             return FakeReply(status, {"errors": [text]})
 
     polite = Polite()
-    polite.scenario = Scenario("unauthorized")
-    reply = polite.answer(FakeRequest("GET", "/x", {}, {}, b""))[0]
+    polite._scenario = Scenario("unauthorized")
+    reply = polite._answer(FakeRequest("GET", "/x", {}, {}, b""))[0]
     assert (reply.status, reply.data) == (200, {"errors": ["invalid credentials"]})

@@ -6,13 +6,11 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-import httpx
-
-from servonaut_connector._errors import ProviderError
+from servonaut_connector._errors import ProviderError, SetupError
 from servonaut_connector._scrub import scrubber
 
 if TYPE_CHECKING:
@@ -23,10 +21,10 @@ _TOKEN_MIN = 8
 
 
 @dataclass(frozen=True)
-class SignedRequest:
-    """What a signing function sees; it sets ``headers``.
+class RequestToSign:
+    """A request before it is signed; your signing function sets ``headers``.
 
-    ``def sign(request: SignedRequest) -> None:``
+    ``def sign(request: RequestToSign) -> None:``
     """
 
     method: str
@@ -34,15 +32,25 @@ class SignedRequest:
     host: str
     path_and_query: str
     body: bytes
-    headers: httpx.Headers
+    headers: MutableMapping[str, str]
 
 
-@dataclass(frozen=True)
 class Auth:
-    """A way to sign in, made by ``bearer``, ``header``, ``basic`` or ``signed``."""
+    """A way to sign in. Only ``bearer``, ``header``, ``basic`` and ``signed`` make one."""
 
-    keys: tuple[str, ...]  # settings it needs
-    apply: Callable[["Connector", SignedRequest], None]
+    _keys: tuple[str, ...]  # settings it needs
+    _apply: Callable[["Connector", RequestToSign], None]
+
+    def __init__(self) -> None:
+        raise SetupError("Make a sign-in with bearer(), header(), basic() or signed().")
+
+    @classmethod
+    def _made(
+        cls, keys: tuple[str, ...], apply: Callable[["Connector", RequestToSign], None],
+    ) -> "Auth":
+        made = object.__new__(cls)
+        made._keys, made._apply = keys, apply
+        return made
 
 
 def _value(connector: "Connector", key: str) -> str:
@@ -68,32 +76,32 @@ def _secret_value(connector: "Connector", key: str) -> str:
 def bearer(setting: str) -> Auth:
     """``Authorization: Bearer <the setting>``: ``auth=bearer("token")``."""
 
-    def apply(connector: "Connector", request: SignedRequest) -> None:
+    def apply(connector: "Connector", request: RequestToSign) -> None:
         request.headers["Authorization"] = f"Bearer {_secret_value(connector, setting)}"
 
-    return Auth((setting,), apply)
+    return Auth._made((setting,), apply)
 
 
 def header(name: str, setting: str) -> Auth:
     """The setting in a header of its own: ``auth=header("X-Api-Key", "token")``."""
 
-    def apply(connector: "Connector", request: SignedRequest) -> None:
+    def apply(connector: "Connector", request: RequestToSign) -> None:
         request.headers[name] = _secret_value(connector, setting)
 
-    return Auth((setting,), apply)
+    return Auth._made((setting,), apply)
 
 
 def basic(user_setting: str, password_setting: str) -> Auth:
     """HTTP basic sign-in: ``auth=basic("user", "password")``."""
 
-    def apply(connector: "Connector", request: SignedRequest) -> None:
+    def apply(connector: "Connector", request: RequestToSign) -> None:
         user = _value(connector, user_setting)
         password = _secret_value(connector, password_setting)
         encoded = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
         scrubber.add(encoded)
         request.headers["Authorization"] = f"Basic {encoded}"
 
-    return Auth((user_setting, password_setting), apply)
+    return Auth._made((user_setting, password_setting), apply)
 
 
 def _hide_header(value: str) -> None:
@@ -105,18 +113,18 @@ def _hide_header(value: str) -> None:
         scrubber.add_passing(token.strip())
 
 
-def signed(sign: Callable[[SignedRequest], None]) -> Auth:
+def signed(sign: Callable[[RequestToSign], None]) -> Auth:
     """Your own signature: ``auth=signed(sign)``, where ``sign`` sets headers.
 
     Each header it sets is hidden from answers and logs, and so is what follows
     the first space in one, such as the token of ``Bearer <token>``.
     """
 
-    def apply(connector: "Connector", request: SignedRequest) -> None:
+    def apply(connector: "Connector", request: RequestToSign) -> None:
         before = dict(request.headers)
         sign(request)
         for name, value in request.headers.items():
             if before.get(name) != value:
                 _hide_header(value)
 
-    return Auth((), apply)
+    return Auth._made((), apply)
