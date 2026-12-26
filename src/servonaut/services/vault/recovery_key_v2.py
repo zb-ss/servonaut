@@ -247,8 +247,8 @@ class RotationOwed:
 class RemovalOwed:
     """Written to the state before a recovery key is removed.
 
-    The removed key only stops working once a newer version of the vault is
-    verified.
+    The removed key only stops working once this computer has changed the vault
+    key: a version that another computer made meanwhile may be sealed to it.
     """
 
     vault_id: str
@@ -269,13 +269,17 @@ def require_note(note: Any) -> None:
 
 
 def require_no_rotation_owed(note: RotationOwed | RemovalOwed | None, chain: VerifiedChain) -> None:
-    """At every write to a vault: no rotation is owed after a recovery or a removal."""
+    """At every write to a vault but the rotation itself: none is owed.
+
+    After a recovery any newer version settles that.  After a removal nothing
+    does but dropping the note, whatever the version.
+    """
     _require(isinstance(chain, VerifiedChain), "not_checked")
     if note is None:
         return
     require_note(note)
     _require(note.vault_id == chain.vault_id, "other_vault")
-    _require(chain.head.version > note.version, "rotate_first")
+    _require(isinstance(note, RotationOwed) and chain.head.version > note.version, "rotate_first")
 
 
 def recovery_key_for_rotation(record: Any, *, note: RotationOwed) -> VerifiedRecoveryKey:

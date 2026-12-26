@@ -634,9 +634,8 @@ def test_storing_that_fails(read: bool) -> None:
 def test_the_recovery_wrap_counts_as_a_read() -> None:
     new = World().new
     new.recovery_wrap_fetched()
-    assert new.handover.stage is Stage.READ
-    new.stored()
-    assert new.handover.must_confirm
+    assert new.handover.stage is Stage.READ and not new.handover.must_confirm
+    assert new.storing_failed() is Action.CANCEL
 
 
 @pytest.mark.parametrize("status, code, outcome", [
@@ -769,3 +768,83 @@ def test_no_activation_after_the_end() -> None:
     world.new.abandon()
     refuses(lambda: world.new.activation(OWN, identity_wire()),
             "registration_over", Action.REGISTER_AGAIN)
+
+
+# --- Once the keys are stored -----------------------------------------------
+
+
+def stored_world() -> World:
+    world = read_world()
+    world.new.stored()
+    return world
+
+
+@pytest.mark.parametrize("call", [
+    lambda world: world.new.reveal({"state": "pending"}, identity_wire()),
+    lambda world: world.new.reveal({**world.challenged, "approver_nonce": b64(b"o" * 32)}, identity_wire()),
+    lambda world: world.new.receive({"state": "approved"}, asked_at=NOW, limit=LIMIT),
+    lambda world: world.new.activation(BOB, identity_wire()),
+    lambda world: world.new.activation(OWN, identity_wire()),
+])
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_no_answer_changes_a_registration_whose_keys_are_stored(call, confirmed: bool) -> None:
+    world = stored_world()
+    if confirmed:
+        world.new.confirmed()
+    before = world.new.handover
+    refuses(lambda: call(world), "out_of_order")
+    assert world.new.handover == before
+
+
+def test_something_must_have_been_received_before_it_counts_as_stored() -> None:
+    new = World().new
+    new.recovery_wrap_fetched()
+    refuses(new.stored, "out_of_order")
+    new.activation(OWN, identity_wire())
+    new.stored()
+    assert new.handover.stage is Stage.STORED
+
+
+def test_an_emptied_answer_before_anything_was_read_ends_the_registration() -> None:
+    world = World()
+    world.approved()
+    refuses(lambda: world.receive({"state": "approved"}), "approval_over", Action.STOP)
+    assert world.new.over and not world.new.handover.may_read(now=NOW, limit=LIMIT)
+
+
+def activated() -> World:
+    world = World()
+    world.new.activation(OWN, identity_wire())
+    return world
+
+
+def confirmed_world() -> World:
+    world = stored_world()
+    world.new.confirmed()
+    return world
+
+
+@pytest.mark.parametrize("made, action", [
+    (World, Action.CANCEL),
+    (read_world, Action.CANCEL),
+    (activated, Action.REVOKE_RETIRED),
+    (stored_world, Action.REMOVE_AND_DELETE),
+    (confirmed_world, Action.REMOVE_AND_DELETE),
+])
+def test_what_cancelling_asks_for_depends_on_how_far_it_got(made, action: Action) -> None:
+    new = made().new
+    assert new.cancel() is action
+    assert new.over and new.cancel() is Action.NONE
+
+
+@pytest.mark.parametrize("status, code, outcome", [
+    (404, "not_found", Confirmation.DEVICE_GONE),
+    (410, "device_not_active", Confirmation.DEVICE_GONE),
+    (404, None, Confirmation.TRY_LATER),
+    (410, "gone", Confirmation.TRY_LATER),
+    (401, "device_not_active", Confirmation.TRY_LATER),
+    (426, "not_found", Confirmation.TRY_LATER),
+    (503, "not_found", Confirmation.TRY_LATER),
+])
+def test_keys_are_deleted_only_when_the_service_says_the_device_is_gone(status, code, outcome) -> None:
+    assert confirmation_outcome(status, code) is outcome

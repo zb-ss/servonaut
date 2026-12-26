@@ -658,7 +658,9 @@ def test_a_note_about_an_earlier_version_no_longer_seals_to_its_key() -> None:
 def test_a_removal_owes_a_change_of_the_key_too() -> None:
     removal = rk.RemovalOwed(VAULT_ID, CHAIN.head.version)
     refused("rotate_first", rk.require_no_rotation_owed, removal, CHAIN)
-    rk.require_no_rotation_owed(dataclasses.replace(removal, version=CHAIN.head.version - 1), CHAIN)
+    # A newer version may be another computer's, sealed to the removed key.
+    older = dataclasses.replace(removal, version=CHAIN.head.version - 1)
+    refused("rotate_first", rk.require_no_rotation_owed, older, CHAIN)
 
 
 # --- Copies and removal dates -----------------------------------------------
@@ -761,4 +763,8 @@ def test_nothing_is_granted_or_made_before_the_change_that_is_owed(which: str) -
     value = NOTE if which == "note" else rk.RemovalOwed(VAULT_ID, CHAIN.head.version)
     refused("rotate_first", owed, "n", registered_here=["n"], **{which: value})
     refused("rotate_first", owed, **{which: value})
-    assert owed(**{which: dataclasses.replace(value, version=1)}).step is rk.Owed.REGISTER
+    older = {which: dataclasses.replace(value, version=1)}
+    if which == "note":
+        assert owed(**older).step is rk.Owed.REGISTER
+    else:
+        refused("rotate_first", owed, **older)

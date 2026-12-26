@@ -43,6 +43,8 @@ class Action(enum.Enum):
     CANCEL = "cancel"
     #: Ask nothing more; this request is finished.
     STOP = "stop"
+    #: Remove this computer as ``retired``, then delete its stored keys.
+    REMOVE_AND_DELETE = "remove_and_delete"
 
 
 _TEXTS = {
@@ -227,7 +229,10 @@ def confirmation_outcome(status: int, code: str | None) -> Confirmation:
     """What an answer to the confirming request means."""
     if 200 <= status < 300:
         return Confirmation.CONFIRMED
-    if status == 403 and code in ("device_not_active", "device_not_owned"):
+    # Keys are deleted on this answer, so it takes the service's own word for it.
+    if (status == 403 and code in ("device_not_active", "device_not_owned")) or (
+        status in (404, 410) and code in ("device_not_active", "not_found")
+    ):
         return Confirmation.DEVICE_GONE
     return Confirmation.TRY_LATER
 
@@ -331,6 +336,10 @@ class Joining:
     def over(self) -> bool:
         return self.handover.stage is Stage.OVER
 
+    def _require_unstored(self) -> None:
+        """Once the keys are stored, no answer of the service changes the registration."""
+        _require(self.handover.stage not in (Stage.STORED, Stage.CONFIRMED), "out_of_order")
+
     def _end(self, code: str, action: Action) -> DeviceRefused:
         self.abandon()
         return DeviceRefused(code, action)
@@ -342,6 +351,7 @@ class Joining:
         service says the nonce arrived.
         """
         _require(not self.over, "registration_over", Action.REGISTER_AGAIN)
+        self._require_unstored()
         state = approval.get("state") if isinstance(approval, Mapping) else None
         allowed = ("challenged",) if self._approver_nonce is None else ("challenged", "revealed", "approved")
         if state not in allowed:
@@ -384,10 +394,10 @@ class Joining:
                 raise self._end("approval_over", Action.STOP)
             raise DeviceRefused("approval_over", Action.STOP)
         # An empty answer is a bundle the service has wiped, not another format.
-        _require(
-            approval.get("sealed_bundle") is not None or approval.get("pins_blob") is not None,
-            "approval_over", Action.STOP,
-        )
+        if approval.get("sealed_bundle") is None and approval.get("pins_blob") is None:
+            if self.handover.stage is Stage.WAITING:
+                raise self._end("approval_over", Action.STOP)
+            raise DeviceRefused("approval_over", Action.STOP)
         try:
             content, parts = self._parts(approval)
             self._read(content)
@@ -410,8 +420,16 @@ class Joining:
         self._handover = replace(self.handover, stage=Stage.READ)
 
     def stored(self) -> None:
-        """Everything that was received is stored."""
-        _require(self.handover.stage is Stage.READ, "out_of_order")
+        """Everything that was received is stored.
+
+        Something must have been received: what :meth:`receive` read, or the
+        identity of an activation.
+        """
+        _require(
+            self.handover.stage is Stage.READ
+            and (self.handover.content is not None or self.handover.recovery),
+            "out_of_order",
+        )
         self._handover = replace(self.handover, stage=Stage.STORED)
         self._kem_seed = b""
 
@@ -424,6 +442,16 @@ class Joining:
         """An active computer cannot cancel its request any more: it retires."""
         _require(self.handover.stage in (Stage.WAITING, Stage.READ), "out_of_order")
         self.abandon()
+        return Action.REVOKE_RETIRED if activated else Action.CANCEL
+
+    def cancel(self) -> Action:
+        """The person cancels: what to do about it, depending on how far this got."""
+        stage, activated = self.handover.stage, self.handover.recovery
+        if stage is Stage.OVER:
+            return Action.NONE
+        self.abandon()
+        if stage in (Stage.STORED, Stage.CONFIRMED):
+            return Action.REMOVE_AND_DELETE
         return Action.REVOKE_RETIRED if activated else Action.CANCEL
 
     def abandon(self) -> None:
@@ -481,6 +509,7 @@ class Joining:
         service, which must be about the same keys.
         """
         _require(not self.over, "registration_over", Action.REGISTER_AGAIN)
+        self._require_unstored()
         try:
             _require_identity(own, _shown_identity(identity, self._user_id))
         except DeviceRefused:

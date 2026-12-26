@@ -14,7 +14,16 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from . import crypto, crypto_v2
-from .chain import FIRST_SIGHT, FORMAT_ONE, FORMAT_TWO, KnownHead, VaultRefused, VerifiedChain, require
+from .chain import (
+    FIRST_SIGHT,
+    FORMAT_ONE,
+    FORMAT_TWO,
+    KnownHead,
+    VaultRefused,
+    VerifiedChain,
+    VerifiedVersion,
+    require,
+)
 from .identity_keys import is_exposed, learned_exposed
 from .pins_blob import stored_head
 from .recovery_key_v2 import RemovalOwed, RotationOwed, require_note
@@ -25,6 +34,7 @@ _KEYS_PINS, _OWN_KEYS, _EXPOSED = "keys_pins", "own_keys", "exposed"
 _ITEMS, _COMPROMISED, _DISCARDED = "items_seen", "compromised", "discarded_vaults"
 _REMOVED, _HAD_KEY, _OWED = "removed_recovery_keys", "had_recovery_key", "recovery_owed"
 _REGISTERED, _REMOVAL = "registered_recovery_keys", "removal_owed"
+_CONFIRMATION = "device_confirmation_owed"
 #: Everything kept about one vault, which goes when it is discarded.
 _PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL)
 
@@ -459,18 +469,58 @@ class Format2State:
 
         self.update(record)
 
-    def settle_rotation(self, chain: VerifiedChain) -> None:
-        """Drop the notes of a vault once a newer version of it is verified, and only then."""
+    def settle_rotation(self, chain: VerifiedChain, *, made_here: VerifiedVersion | None = None) -> None:
+        """Drop the notes of a vault that *chain* settles.
+
+        A recovery's note goes with any newer version.  A removal's only goes
+        with a newer version that this computer made (*made_here*, of the
+        rotation the service accepted) and that is in the chain.
+        """
         require(isinstance(chain, VerifiedChain), "unverified")
+        require(made_here is None or isinstance(made_here, VerifiedVersion), "unverified")
+        ours = made_here is not None and any(
+            (version.version, version.record_hash) == (made_here.version, made_here.record_hash)
+            for version in chain.versions
+        )
 
         def settle(state: dict[str, Any]) -> None:
-            for key, read in ((_OWED, _rotation_owed), (_REMOVAL, _removal_owed)):
-                table = _table(state, key)
-                stored = table.get(chain.vault_id)
-                if stored is not None and chain.head.version > read(chain.vault_id, stored).version:
-                    del table[chain.vault_id]
+            table = _table(state, _OWED)
+            stored = table.get(chain.vault_id)
+            if stored is not None and chain.head.version > _rotation_owed(chain.vault_id, stored).version:
+                del table[chain.vault_id]
+            table = _table(state, _REMOVAL)
+            stored = table.get(chain.vault_id)
+            if ours and stored is not None and made_here.version > _removal_owed(chain.vault_id, stored).version:
+                del table[chain.vault_id]
 
         self.update(settle)
+
+    # --- adding this computer ----------------------------------------------
+
+    def device_confirmation_owed(self) -> str | None:
+        """The device id whose stored keys the service has not yet accepted."""
+        value = self.load().get(_CONFIRMATION)
+        _check(value is None or (isinstance(value, str) and bool(value)))
+        return value
+
+    def owe_device_confirmation(self, device_id: str) -> None:
+        """Written together with the keys of a computer that was just added."""
+        _name(device_id)
+
+        def record(state: dict[str, Any]) -> None:
+            state[_CONFIRMATION] = device_id
+
+        self.update(record)
+
+    def forget_device_confirmation(self, device_id: str) -> None:
+        """At ``CONFIRMED``, or once the keys of that device are deleted."""
+        _name(device_id)
+
+        def forget(state: dict[str, Any]) -> None:
+            if state.get(_CONFIRMATION) == device_id:
+                del state[_CONFIRMATION]
+
+        self.update(forget)
 
     # --- discarded vaults --------------------------------------------------
 

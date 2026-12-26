@@ -73,9 +73,9 @@ def head(version: int, fmt: int = 2, name: str = "") -> KnownHead:
     return KnownHead(version, h(name or f"record {version}"), fmt)
 
 
-def chain_at(version: int, vault_id: str = VAULT) -> VerifiedChain:
+def chain_at(version: int, vault_id: str = VAULT, name: str = "r") -> VerifiedChain:
     """A chain with a head of this version, which only a test may make."""
-    record = checked(VerifiedVersion, vault_id, "user:1", version, 2, None, h("c"), h("p"), h("r"), AUTHOR)
+    record = checked(VerifiedVersion, vault_id, "user:1", version, 2, None, h("c"), h("p"), h(name), AUTHOR)
     return checked(VerifiedChain, vault_id, "user:1", (record,))
 
 
@@ -327,6 +327,37 @@ def test_a_recovery_key_made_here_is_noted_until_proven_or_removed(state) -> Non
     assert state.registered_recovery_keys(VAULT) == frozenset()
 
 
+def test_the_note_of_a_removal_stays_for_a_version_made_elsewhere(state) -> None:
+    state.owe_removal_rotation(RemovalOwed(VAULT, 3))
+    state.settle_rotation(chain_at(4))  # somebody else's
+    assert state.removal_rotation_owed(VAULT) == RemovalOwed(VAULT, 3)
+    ours = chain_at(5)
+    # Another record under our number, and our version before the chain has it.
+    for chain, made in ((chain_at(5, name="theirs"), ours.head), (chain_at(4), ours.head),
+                        (chain_at(5, OTHER_VAULT), chain_at(3, OTHER_VAULT).head)):
+        state.settle_rotation(chain, made_here=made)
+        assert state.removal_rotation_owed(VAULT) == RemovalOwed(VAULT, 3)
+    refused("unverified", state.settle_rotation, ours, made_here=5)
+    state.settle_rotation(ours, made_here=ours.head)
+    assert state.removal_rotation_owed(VAULT) is None
+
+
+def test_our_own_version_must_be_newer_than_the_removal(state) -> None:
+    state.owe_removal_rotation(RemovalOwed(VAULT, 3))
+    state.settle_rotation(chain_at(3), made_here=chain_at(3).head)
+    assert state.removal_rotation_owed(VAULT) == RemovalOwed(VAULT, 3)
+
+
+def test_the_confirmation_of_this_computer_is_owed_until_it_is_dropped(state, path) -> None:
+    assert state.device_confirmation_owed() is None
+    state.owe_device_confirmation("first")
+    state.owe_device_confirmation("second")
+    state.forget_device_confirmation("first")
+    assert state.device_confirmation_owed() == "second"
+    state.forget_device_confirmation("second")
+    assert state.device_confirmation_owed() is None and "device_confirmation_owed" not in document(path)
+
+
 def test_the_note_of_a_removal_is_settled_by_a_newer_version(state) -> None:
     assert state.removal_rotation_owed(VAULT) is None
     state.owe_removal_rotation(RemovalOwed(VAULT, 3))
@@ -334,7 +365,7 @@ def test_the_note_of_a_removal_is_settled_by_a_newer_version(state) -> None:
     state.owe_rotation(note(4))
     state.settle_rotation(chain_at(3))
     assert state.removal_rotation_owed(VAULT) == RemovalOwed(VAULT, 3)
-    state.settle_rotation(chain_at(4))
+    state.settle_rotation(chain_at(4), made_here=chain_at(4).head)
     assert state.removal_rotation_owed(VAULT) is None and state.rotation_owed(VAULT) == note(4)
 
 
@@ -413,6 +444,8 @@ DAMAGE = [
         [], {VAULT: []}, {VAULT: {**GOOD_NOTE, "version": 0}}, {VAULT: {**GOOD_NOTE, "escrow_id": ""}},
         {VAULT: without(GOOD_NOTE, "keys_digest")},
     )
+] + [
+    ("device_confirmation_owed", value, ("device_confirmation_owed",)) for value in ([], "", 1)
 ] + [("registered_recovery_keys", value, ("registered_recovery_keys", VAULT)) for value in (
     [], {VAULT: "a"})] + [("removal_owed", value, ("removal_rotation_owed", VAULT)) for value in (
     [], {VAULT: []}, {VAULT: {"version": 0}})] + [
@@ -497,10 +530,12 @@ def test_the_released_app_keeps_every_new_key_and_sees_no_rollback(state, path) 
     state.owe_rotation(note())
     state.remember_registered_recovery_key(VAULT, "made here")
     state.owe_removal_rotation(RemovalOwed(VAULT, 3))
+    state.owe_device_confirmation("this computer")
     state.discard_vault("22222222-2222-4222-8222-222222222222")  # leak-guard:allow, an invented id
     new_keys = {
         "vault_heads_v2", "keys_pins", "own_keys", "exposed", "items_seen", "compromised", "discarded_vaults",
         "removed_recovery_keys", "had_recovery_key", "recovery_owed", "registered_recovery_keys", "removal_owed",
+        "device_confirmation_owed",
     }
     before = {key: document(path)[key] for key in new_keys}
 
