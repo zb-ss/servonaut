@@ -74,6 +74,12 @@ async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
     assert "can_open_vault: True" in text, text
     recovery_key = _KEY.search(text).group(1)
 
+    # A changed vault key goes to the recovery key too, in the same step.
+    rotated = cli(cast.owner, "vault", "rotate", "--vault", vault_id, "--yes")
+    assert rotated.returncode == 0, rotated.describe()
+    processed = cli(cast.owner, "vault", "grants", "process", "--vault", vault_id)
+    assert processed.returncode == 0 and "recovery key" not in processed.stdout, processed.describe()
+
     # Every computer and the identity are gone; a new one is set up.
     cast.cloud.retire_identity(OWNER_ID)
     new_home = cast.home("n", signed_in=True)
@@ -101,4 +107,4 @@ async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
     revealed = cast.reveal(new_home, item_id)
     assert revealed.returncode == 0, revealed.describe()
     assert _json(cast.names(new_home))["data"][0]["item_id"] == item_id
-    assert cast.version() == 1  # no rotation was needed in between
+    assert cast.version() == 2  # only the change made before everything was lost

@@ -1317,6 +1317,13 @@ class VaultCloud:
             rewraps = self._item_rewraps(vault_id, body.get("item_rewraps"), old_version + 1, identity)
             if isinstance(rewraps, tuple):
                 return rewraps
+            escrow_records = [row for row in body.get("escrow_grants") or [] if isinstance(row, dict)]
+            covered = {str(row.get("escrow_id")) for row in escrow_records}
+            missing = sorted(
+                escrow_id for escrow_id, row in vault.get("escrow", {}).items()
+                if not row["revoked_at"] and escrow_id not in covered)
+            if missing:
+                return _refusal(422, "grant_coverage", "A recovery key is not covered", missing_escrow_ids=missing)
             vault["versions"].append({"version": old_version + 1, "public_key": _b64(public_key), "prev_hash": _b64(previous),
                                       "record_hash": _b64(_digest("svn-tv-version-hash-v1", message, signature)),
                                       "creator_identity_id": identity["identity_id"], "signature": _b64(signature), "created_at": _now(), "retired_at": None})
@@ -1326,6 +1333,13 @@ class VaultCloud:
                 vault["versions"].pop()
                 vault["current_version"] = old_version
                 return grant_status, grant_result
+            escrow_before = copy.deepcopy(vault.get("escrow", {}))
+            _accepted, refused = self._escrow_grants(vault, identity, escrow_records)
+            if refused:
+                vault["versions"].pop()
+                vault["current_version"] = old_version
+                vault["escrow"] = escrow_before
+                return _refusal(422, "validation_failed", "A recovery key grant is invalid", field="escrow_grants")
             for item_id, wrapped, wrap_signature in rewraps:
                 self._items[vault_id][item_id].update({
                     "key_version": old_version + 1, "wrapped_item_key": _b64(wrapped),
