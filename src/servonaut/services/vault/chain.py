@@ -46,6 +46,16 @@ _MESSAGES = {
     "key_reused": "a new vault version kept the previous vault key",
     "no_keys": "this person has not published the keys that this vault needs",
     "not_sole_owner": "a personal vault can only be shared with yourself",
+    "keys_invalid": "the published keys of a person cannot be verified",
+    "keys_unknown_suite": "a person has keys of a newer kind; update the app",
+    "keys_changed": "the keys pinned for a person were replaced; do not share anything with them",
+    "keys_vanished": "the keys pinned for a person are no longer there; do not share anything with them",
+    "own_keys_differ": "the service shows other keys for you than this computer makes; do not use this vault format",
+    "own_keys_vanished": "your published keys are no longer on the service; do not use this vault format",
+    "identity_exposed": "your identity was handed over without the newer protection; make a new identity first",
+    "pins_invalid": "the trusted keys and vault states cannot be handed to another computer as they are",
+    "pins_too_large": "there are too many trusted keys and vault states to hand to another computer",
+    "creator_left": "the vault key was last changed by someone who may no longer do that; rotate it first",
     "not_own_keys": "the keys given for your own vault identity are not yours",
 }
 
