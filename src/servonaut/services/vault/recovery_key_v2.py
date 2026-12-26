@@ -27,9 +27,9 @@ from .chain import (
     require,
     wire_bytes,
 )
-from .format_upgrade import StepRefused
+from .format_upgrade import StepRefused, require_no_step_back
 from .formats import TWO, is_label, recovery_keys_digest
-from .identity_keys import OwnRecord
+from .identity_keys import OwnRecord, require_new_use
 from .rewrap_rule import Signers, require_current_creator
 
 _IDENTITY_PREFIX = "SVRK1"
@@ -93,6 +93,36 @@ def _require_able(
     _require(own_record is OwnRecord.PUBLISHED, "own_keys_missing")
 
 
+# --- Before writing ---------------------------------------------------------
+
+
+def require_may_write(
+    chain: VerifiedChain,
+    signers: Signers,
+    *,
+    note: RotationOwed | None,
+    removal: RemovalOwed | None,
+    exposed: bool,
+    value_format: int | None = None,
+) -> None:
+    """The one check before anything is written under the current vault key.
+
+    For every write, grant and recovery key registration; not for the change of
+    the vault key itself, which is what several of these refusals ask for.
+    *note* and *removal* are what the state holds for this vault, *exposed* what
+    this computer keeps about the own identity and *value_format* the format of
+    a grant, wrap or recovery key that is about to be built.
+    """
+    _require(isinstance(chain, VerifiedChain) and isinstance(signers, Signers), "not_checked")
+    _require(not chain.update_needed, "update_needed")
+    if value_format is not None:
+        require_no_step_back(chain.format, value_format)
+    require_new_use(exposed, chain.format)
+    for owed_note in (note, removal):
+        require_no_rotation_owed(owed_note, chain)
+    require_current_creator(chain.head, signers)
+
+
 # --- Making one -------------------------------------------------------------
 
 
@@ -117,11 +147,13 @@ def make_recovery_key(
     own_record: OwnRecord,
     exposed: bool,
     signers: Signers,
+    note: RotationOwed | None,
+    removal: RemovalOwed | None,
 ) -> MadeRecoveryKey:
     """A new recovery key with its registration and its grant of the current version."""
     _require_able(chain, me, is_owner, own_record, exposed)
     _require(is_label(label), "label_invalid")
-    require_current_creator(chain.head, signers)
+    require_may_write(chain, signers, note=note, removal=removal, exposed=exposed)
     made = TWO.new_recovery_key(vault_id=chain.vault_id, label=label, owner=me)
     grant = TWO.seal_recovery_grant(vault_key, chain.head, made.facts, me)
     # Tried with the text the person will keep, before anybody sees it.

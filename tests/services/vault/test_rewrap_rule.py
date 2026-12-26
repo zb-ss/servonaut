@@ -497,3 +497,10 @@ def test_one_person_has_one_current_identity() -> None:
 def test_a_verdict_is_made_by_the_rule_only() -> None:
     with pytest.raises(VaultRefused):
         rewrap_rule.Verdict(ITEM, Outcome.REWRAP)
+
+
+def test_nothing_says_that_the_local_identity_is_compromised() -> None:
+    me = ADMIN.public
+    signers = Signers(me=me)
+    assert signers.known_compromised(me.identity_id) is False
+    assert signers.known_compromised("somebody else") is None

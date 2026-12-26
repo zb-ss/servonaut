@@ -848,3 +848,9 @@ def test_what_cancelling_asks_for_depends_on_how_far_it_got(made, action: Action
 ])
 def test_keys_are_deleted_only_when_the_service_says_the_device_is_gone(status, code, outcome) -> None:
     assert confirmation_outcome(status, code) is outcome
+
+
+def test_the_recovery_key_path_drops_the_key_of_the_bundle() -> None:
+    new = World().new
+    new.activation(OWN, identity_wire())
+    assert new._kem_seed == b""

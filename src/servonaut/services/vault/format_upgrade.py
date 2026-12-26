@@ -51,9 +51,11 @@ class StepRefused(VaultRefused):
         "update_needed": "update the app before changing this vault",
     }
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, user_id: int | None = None) -> None:
         self.code = code
         self.identity_id = None
+        #: Whom ``access_unaccounted`` is about.
+        self.user_id = user_id
         Exception.__init__(self, self.texts[code])
 
 
@@ -122,6 +124,8 @@ class UpgradeReview(Checked):
     #: ``(user id, refusal code)`` of people whose keys cannot be used.
     unusable_keys: tuple[tuple[int, str], ...]
     awaiting_approval: tuple[int, ...]
+    #: Who can open the vault today and cannot afterwards.
+    loses_access: tuple[int, ...]
     not_grantable: tuple[int, ...]
     own_devices_outdated: tuple[str, ...]
     members_with_outdated_devices: tuple[int, ...]
@@ -162,7 +166,7 @@ def _ids(hint: Mapping[str, Any], name: str, kind: type) -> set | None:
 def _sort_people(people: Iterable[Person], me: OwnIdentity) -> tuple:
     """Who gets the new key, why the others do not, and everybody without keys."""
     recipients: list[Recipient] = []
-    without, unusable, waiting, barred, keyless = [], [], [], [], []
+    without, unusable, waiting, barred, keyless, with_access = [], [], [], [], [], []
     seen: set[int] = set()
     for person in people:
         _require(isinstance(person, Person) and person.user_id not in seen, "not_checked")
@@ -195,9 +199,13 @@ def _sort_people(people: Iterable[Person], me: OwnIdentity) -> tuple:
                     person.keys.state is PeerState.FIRST_SIGHT,
                 ))
         # Nobody who can open the vault today may drop out without being named.
-        _require(not person.has_access or sum(map(len, listed)) > before, "access_unaccounted")
+        if person.has_access and sum(map(len, listed)) == before:
+            raise StepRefused("access_unaccounted", user_id=person.user_id)
+        if person.has_access:
+            with_access.append(person.user_id)
     recipients.sort(key=lambda entry: entry.user_id)
-    groups = (without, unusable, waiting, barred, keyless)
+    losing = set(with_access) - {entry.user_id for entry in recipients}
+    groups = (without, unusable, waiting, barred, keyless, losing)
     return recipients, *(tuple(sorted(group)) for group in groups)
 
 
@@ -227,7 +235,7 @@ def review_upgrade(
     _require(isinstance(chain, VerifiedChain) and isinstance(caller, Caller), "not_checked")
     me = caller.me
     hint = service_hint if isinstance(service_hint, Mapping) else {}
-    recipients, without, unusable, waiting, barred, keyless = _sort_people(people, me)
+    recipients, without, unusable, waiting, barred, keyless, losing = _sort_people(people, me)
     if caller.own_record is OwnRecord.PUBLISHED and caller.exposed is False and hybrid_kem.is_usable():
         recipients = sorted(
             [*recipients, Recipient(me.user_id, caller.role, me.with_keys)], key=lambda entry: entry.user_id
@@ -259,6 +267,7 @@ def review_upgrade(
         ("members_keys_unusable", unusable),
         ("members_awaiting_approval", waiting),
         ("members_not_grantable", barred),
+        ("members_lose_access", losing),
         ("members_get_first_access", any(entry.first_access for entry in others)),
         ("members_keys_first_seen", any(entry.first_sight for entry in others)),
         ("own_devices_outdated", outdated),
@@ -271,7 +280,7 @@ def review_upgrade(
     head = chain.head
     return UpgradeReview(
         chain.vault_id, head.version, head.record_hash, tuple(recipients), without, unusable, waiting,
-        barred, outdated, member_devices, secrets, emergency, removed,
+        losing, barred, outdated, member_devices, secrets, emergency, removed,
         bool(removed) and caller.role == "owner", blockers, warnings, _CHECKED,
     )
 

@@ -77,7 +77,7 @@ def test_everybody_who_is_left_out_is_named() -> None:
     assert result.awaiting_approval == (DAVE.user_id,) and result.not_grantable == (40,)
     assert result.warnings == (
         "members_without_keys", "members_keys_unusable", "members_awaiting_approval",
-        "members_not_grantable", "sole_holder",
+        "members_not_grantable", "members_lose_access", "sole_holder",
     )
 
 
@@ -188,7 +188,7 @@ def test_only_checked_values_go_into_a_review() -> None:
     refused("not_checked", review, people=[foreign])
     plain = upgrade.Person(ALICE.user_id, "admin", True, PeerKeys(ALICE.public, PeerState.PINNED))
     refused("not_checked", review, people=[plain])
-    refused("not_checked", upgrade.UpgradeReview, *[None] * 17)
+    refused("not_checked", upgrade.UpgradeReview, *[None] * 18)
     refused("not_checked", upgrade.agree, {})
 
 
@@ -311,3 +311,28 @@ def test_the_request_holds_what_was_agreed() -> None:
     send = upgrade.agreed_upgrade(upgrade.agree(result), review(listed_recovery_keys=["e1"]))
     assert (send.vault_id, send.version, send.record_hash) == (result.vault_id, result.version, result.record_hash)
     assert send.recipients == result.recipients and send.removed_recovery_keys == ("e1",)
+
+
+def test_who_loses_access_is_named() -> None:
+    result = review(people=[
+        person(ALICE, state=PeerState.NO_KEYS),
+        upgrade.Person(CAROL.user_id, "admin", True, problem="keys_invalid"),
+        person(DAVE, awaiting_approval=True),
+    ])
+    assert result.loses_access == tuple(sorted({ALICE.user_id, CAROL.user_id, DAVE.user_id}))
+    assert "members_lose_access" in result.warnings
+    never = review(people=[upgrade.Person(ALICE.user_id, "admin", False)])
+    assert never.loses_access == () and "members_lose_access" not in never.warnings
+    assert review().loses_access == ()
+
+
+def test_whoever_is_missing_from_the_review_is_named() -> None:
+    with pytest.raises(upgrade.StepRefused) as error:
+        review(people=[upgrade.Person(ALICE.user_id, "guest", True)])
+    assert (error.value.code, error.value.user_id) == ("access_unaccounted", ALICE.user_id)
+
+
+def test_unusable_keys_are_not_counted_as_missing_keys() -> None:
+    unusable = upgrade.Person(CAROL.user_id, "admin", True, problem="keys_invalid")
+    result = review(people=[person(ALICE), unusable], service_hint={"enabled": True, "members_without_keys": []})
+    assert "service_differs" not in result.warnings

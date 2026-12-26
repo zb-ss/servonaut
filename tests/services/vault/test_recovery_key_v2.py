@@ -38,7 +38,7 @@ def refused(code: str, call, *args: Any, **kwargs: Any) -> None:
 def make(chain=CHAIN, **changes: Any) -> rk.MadeRecoveryKey:
     given: dict[str, Any] = {
         "vault_key": KEY, "label": "office safe", "me": BOB, "is_owner": True,
-        "own_record": OwnRecord.PUBLISHED, "exposed": False, "signers": SIGNERS}
+        "own_record": OwnRecord.PUBLISHED, "exposed": False, "signers": SIGNERS, "note": None, "removal": None}
     given.update(changes)
     return rk.make_recovery_key(chain, **given)
 
@@ -459,7 +459,7 @@ def test_a_no_depends_on_who_can_remove(is_owner, step) -> None:
     assert (plan.step, plan.seal, plan.declined) == (step, (), (made.facts.escrow_id,))
 
 
-@pytest.mark.parametrize("answer", ["yes", 1, None])
+@pytest.mark.parametrize("answer", ["yes", 1, None, 0, ""])
 def test_only_a_plain_yes_or_no_answers(answer) -> None:
     made = make()
     assert rotation([listed(made)], answers={made.facts.escrow_id: answer}).step is rk.RotationStep.ASK
@@ -768,3 +768,67 @@ def test_nothing_is_granted_or_made_before_the_change_that_is_owed(which: str) -
         assert owed(**older).step is rk.Owed.REGISTER
     else:
         refused("rotate_first", owed, **older)
+
+
+# --- The one check before a write -------------------------------------------
+
+
+def may_write(chain=CHAIN, **changes: Any) -> None:
+    given: dict[str, Any] = {"note": None, "removal": None, "exposed": False}
+    given.update(changes)
+    rk.require_may_write(chain, given.pop("signers", SIGNERS), **given)
+
+
+@pytest.mark.parametrize("changes, code", [
+    ({"chain": forge(CHAIN, update_needed=True)}, "update_needed"),
+    ({"value_format": 1}, "format_step_back"),
+    ({"value_format": 3}, "other_format"),
+    ({"exposed": True}, "identity_exposed"),
+    ({"exposed": None}, "identity_exposed"),
+    ({"note": NOTE}, "rotate_first"),
+    ({"removal": rk.RemovalOwed(VAULT_ID, 1)}, "rotate_first"),
+    ({"signers": Signers(members=(Member(ALICE.with_keys, "owner"),))}, "creator_left"),
+    ({"signers": None}, "not_checked"),
+])
+def test_the_one_check_refuses_every_reason_not_to_write(changes: dict, code: str) -> None:
+    may_write()
+    may_write(value_format=2)
+    with pytest.raises(VaultRefused) as error:
+        may_write(**changes)
+    assert error.value.code == code
+
+
+@pytest.mark.parametrize("changes", [{"note": NOTE}, {"removal": rk.RemovalOwed(VAULT_ID, 1)}])
+def test_no_recovery_key_is_made_while_a_change_of_the_key_is_owed(changes: dict) -> None:
+    refused("rotate_first", make, **changes)
+
+
+# --- Small rules ------------------------------------------------------------
+
+
+def test_a_proven_key_of_another_vault_is_not_counted() -> None:
+    made = make()
+    other = forge(made.facts, vault_id="another")
+    assert proven(made, keys=[other], grant_proof=proof_of(made)) == frozenset()
+
+
+def test_the_rotation_rule_is_for_the_second_format_only() -> None:
+    refused("older_format", rk.recovery_keys_at_rotation, format1_chain(), records=[], owners=[],
+            signers=SIGNERS, is_owner=True, removed_ids=[])
+
+
+@pytest.mark.parametrize("made_at", [5, None, ["2027"]])
+def test_a_date_that_is_no_text_is_not_shown(made_at) -> None:
+    (question,) = rotation([listed(make(), created_at=made_at)]).questions
+    assert question.created_at is None
+
+
+def test_a_proof_is_read_only_from_the_record_of_its_key() -> None:
+    made, other = make(), make()
+    with pytest.raises(VaultRefused) as error:
+        TWO.verify_grant_proof(listed(other, grant_proof=proof_of(made)), CHAIN.head, made.facts, BOB.with_keys)
+    assert error.value.code == "grant_proof_invalid"
+
+
+def test_only_a_recovery_says_what_has_to_be_rotated() -> None:
+    refused("not_checked", rk.require_rotated_since, NOTE, CHAIN)
