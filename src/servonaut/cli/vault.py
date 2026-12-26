@@ -46,8 +46,8 @@ _EXIT_ERROR = 1
 _EXIT_USAGE = 2
 _EXIT_ABORTED = 5
 _RECOVERY_KEY_LIMIT = (
-    "This version of Servonaut cannot yet open a personal vault with this key after an identity reset; "
-    "a later version will."
+    "Servonaut cannot yet open a personal vault with this key after an identity reset. Keep the vault if "
+    "you want to wait until it can."
 )
 _VAULT_HELP = "Vault id, or the vault's name as `servonaut vault list` shows it."
 # Wrong passphrases accepted before an import gives up.
@@ -295,7 +295,11 @@ def add_vault_parser(subparsers: Any) -> None:
     )
     start_over.add_argument("--vault", default=None, help=_VAULT_HELP)
     start_over.add_argument("--dry-run", action="store_true", help="Only show what would be removed.")
-    start_over.add_argument("--no-create", action="store_true", help="Do not create a new vault afterwards.")
+    start_over.add_argument(
+        "--no-create", action="store_true",
+        help="Do not create a new vault afterwards. Without it, a run that only finishes an earlier "
+             "removal creates the new vault too.",
+    )
 
     verify = commands.add_parser(
         "verify-member",
@@ -499,11 +503,11 @@ def _print_confirmation(result: Any, *, after_setup: bool) -> None:
         expires = confirmation.get("expires_at")
         until = f" (valid until {expires})" if isinstance(expires, str) and expires else ""
         print(f"We e-mailed you a new confirmation link{until}. Open it to confirm your vault identity.")
-        print("  To confirm here instead, sign in again with two-factor (`servonaut login`) "
+        print("  To confirm here instead, sign in again with two-factor (`servonaut login --force`) "
               "and run `servonaut vault identity confirm`.")
     elif state == "pending_confirmation" and after_setup:
-        print("Confirm your vault identity: open the link we e-mailed to you, or run `servonaut login` "
-              "again (with two-factor) and then `servonaut vault identity confirm`.")
+        print("Confirm your vault identity: open the link we e-mailed to you, or run `servonaut login --force` "
+              "(with two-factor) and then `servonaut vault identity confirm`.")
 
 
 def _confirm(args: argparse.Namespace, prompt: str) -> bool:
@@ -1211,9 +1215,6 @@ async def _delete_with(
 
 async def _handle(args: argparse.Namespace) -> int:
     command = args.vault_command
-    if command == "start-over":
-        # It reports every outcome itself, in text or as one JSON object.
-        return await vault_start_over.run(args, _services)
     output = bool(getattr(args, "json", False))
     services: Any = None
     try:
@@ -1552,4 +1553,7 @@ async def _handle(args: argparse.Namespace) -> int:
 
 def handle_vault_command(args: argparse.Namespace) -> int:
     """Run a parsed vault command and return a process exit code."""
+    if args.vault_command == "start-over":
+        # It reports every outcome itself, in text or as one JSON object.
+        return vault_start_over.run_to_exit(args, _services)
     return _run(_handle(args))

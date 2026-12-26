@@ -124,7 +124,7 @@ async def test_a_preview_with_a_field_missing_is_not_read(name):
 @pytest.mark.asyncio
 async def test_discard_sends_version_statement_and_signature():
     client, api = client_answering({"vault_id": VAULT_ID, "discarded": True, "removed": counts()})
-    removed = await client.discard(VAULT_ID, version=4, recovery_key_lost=False, signature=b"s" * 64)
+    removed = await client.discard_vault(VAULT_ID, version=4, recovery_key_lost=False, signature=b"s" * 64)
     assert api.request_signed.await_args.args == ("POST", f"/api/v1/vaults/{VAULT_ID}/discard")
     assert api.request_signed.await_args.kwargs["json"] == {
         "version": 4, "recovery_key_lost": False, "signature": b64(b"s" * 64),
@@ -142,7 +142,7 @@ async def test_discard_sends_version_statement_and_signature():
 async def test_an_odd_discard_answer_is_not_read(answer):
     client, _api = client_answering(answer)
     with pytest.raises(UnreadableAnswer):
-        await client.discard(VAULT_ID, version=1, recovery_key_lost=False, signature=b"s" * 64)
+        await client.discard_vault(VAULT_ID, version=1, recovery_key_lost=False, signature=b"s" * 64)
 
 
 @pytest.mark.parametrize("name, word", [
@@ -1096,3 +1096,14 @@ async def test_the_review_tells_of_a_finished_removal_of_another_vault(tmp_path)
 def test_only_a_revocation_time_ends_a_recovery_key(revoked_at):
     assert removal.recovery_key_labels({"escrow": [{"label": "Safe", "revoked_at": revoked_at}]}) == ("Safe",)
     assert removal.recovery_key_labels({"escrow": [{"revoked_at": "2026-01-01T00:00:00Z"}]}) == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", [None, {"version": 1}])
+async def test_a_refusal_for_a_vault_signed_here_says_whether_a_grant_is_listed(tmp_path, grant):
+    world = World(tmp_path)
+    identity = world.service.store.identity
+    vault = {"versions": [{"creator_identity_id": identity.identity_id}], "my_grant": grant}
+    with pytest.raises(StartOverRefused) as caught:
+        world.flow._holds_recovered_key(vault, identity)
+    assert caught.value.opens_here is (grant is not None)

@@ -43,7 +43,7 @@ class StartOverRefused(VaultUserError):
 
     def __init__(
         self, code: str, reason: str = "", *, from_service: bool = False,
-        earlier_request_unanswered: bool = False,
+        earlier_request_unanswered: bool = False, opens_here: bool = True,
     ) -> None:
         text = (_START_OVER_REFUSALS.get(code) or _START_OVER_REFUSALS["refused"]).format(reason=reason)
         if earlier_request_unanswered:
@@ -54,6 +54,8 @@ class StartOverRefused(VaultUserError):
         self._reason = reason
         # True when the service said no, rather than a check on this computer.
         self.from_service = from_service
+        # For "can still open": False when no grant is listed for this identity.
+        self.opens_here = opens_here
         self.earlier_request_unanswered = earlier_request_unanswered
 
     def while_earlier_unanswered(self) -> StartOverRefused:
@@ -62,6 +64,7 @@ class StartOverRefused(VaultUserError):
             return self
         return StartOverRefused(
             self.code, self._reason, from_service=self.from_service, earlier_request_unanswered=True,
+            opens_here=self.opens_here,
         )
 
 
@@ -257,11 +260,11 @@ _ACTIONABLE_CODES = {
     "revision_conflict": "this item changed since it was read; reload and try again",
     "identity_unconfirmed": (
         "your vault identity is not confirmed yet; open the confirmation e-mail, "
-        "or sign in with MFA (`servonaut login`) and run `servonaut vault identity confirm`"
+        "or sign in with MFA (`servonaut login --force`) and run `servonaut vault identity confirm`"
     ),
     "identity_compromised": "this vault identity is marked compromised; reset it with `servonaut vault reset-identity`",
-    "mfa_required": "this needs a recent MFA sign-in; run `servonaut login` and try again",
-    "step_up_required": "this needs a recent MFA sign-in; run `servonaut login` and try again",
+    "mfa_required": "this needs a recent MFA sign-in; run `servonaut login --force` and try again",
+    "step_up_required": "this needs a recent MFA sign-in; run `servonaut login --force` and try again",
     "mfa_enrollment_required": "turn on two-factor authentication for your account first",
     "vault_exists": "that vault already exists: there is one personal vault per account and one vault per team",
     "ssh_ca_unavailable": (
@@ -314,8 +317,12 @@ _RECOVERY_KEY_STAYS = (
     "after an identity reset. Keep the vault if you want to wait until it can. To delete it for good, "
     "review it again and confirm that you give up the recovery key"
 )
-# The same, where no removal was asked for.
-PERSONAL_RECOVERY_KEY_NOT_YET = f"{_RECOVERY_KEY_STAYS[0].upper()}{_RECOVERY_KEY_STAYS[1:]}."
+# For a recovery that cannot work yet: nothing about removing anything.
+PERSONAL_RECOVERY_KEY_NOT_YET = (
+    "Servonaut cannot yet open a personal vault with its recovery key after an identity reset. "
+    "Keep the vault if you want to wait until it can."
+)
+PERSONAL_HAS_NO_RECOVERY_KEY = "This vault has no recovery key in use, so there is nothing to recover it with."
 _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     "vault_still_openable": (
         "the Servonaut service says your vault identity can still open this vault; refresh and open it, "
@@ -332,7 +339,7 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     "identity_compromised": _ACTIONABLE_CODES["identity_compromised"],
     "identity_not_ready": _ACTIONABLE_CODES["no_identity"],
     "reset_pending": "a reset of your vault identity is waiting; finish or cancel the reset first",
-    "mfa_required": "this needs a recent second factor; run `servonaut login` again, then repeat",
+    "mfa_required": "this needs a recent second factor; run `servonaut login --force`, then repeat",
     "vault_read_only": "the Servonaut service is not accepting vault changes right now; try again later",
     "feature_disabled": "this is switched off on the Servonaut service right now; try again later",
     "rate_limited": "too many requests; wait a minute and try again",

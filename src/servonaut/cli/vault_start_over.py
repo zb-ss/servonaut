@@ -35,6 +35,7 @@ import logging
 import signal
 import sys
 import time
+from dataclasses import replace
 from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
@@ -63,6 +64,11 @@ _NEEDS_TERMINAL = (
     "Starting over removes a vault for good, so it needs a person at a terminal. Nothing was sent.\n"
     "Run `servonaut vault start-over --dry-run` to see what it would remove."
 )
+_OUTPUT_NOT_SHOWN = (
+    "Starting over removes a vault for good, and what it would remove is printed to standard output, which "
+    "does not go to your terminal. Nothing was sent.\n"
+    "Run it again without redirecting the output, or add --dry-run."
+)
 _NO_PERSONAL_VAULT = "You have no personal vault. There is nothing to start over."
 _NOTHING_TO_DO = "Your personal vault opens with your vault identity. There is nothing to start over."
 _TEAM_VAULT = "Starting over is for your personal vault. A team vault cannot be removed this way."
@@ -77,8 +83,8 @@ _STOPPED_OPEN = (
 _GIVE_UP_TEXTS = {
     "recovery_key": (
         "This vault has its own recovery key. It starts with SVTR1- and was shown once, when it was set up. "
-        "If you have it, keep it and keep this vault: this version of Servonaut cannot open a personal vault "
-        "with it yet, a later version will. Starting over makes that key worthless."
+        "Servonaut cannot yet open a personal vault with it after an identity reset. Keep the vault if you want "
+        "to wait until it can. Starting over makes that key worthless."
     ),
     "recovered": (
         "Your vault identity holds a key to this vault that was recovered with a recovery key. This version "
@@ -113,21 +119,30 @@ class _Command:
         self.removal_may_be_sent = False
         # Set when the review found an earlier request that got no answer.
         self.earlier_request_open = False
+        # The removal that happened. Once set, nothing may say that it is unknown.
+        self.result: Optional[StartOverResult] = None
+        # Whether a new vault is to follow; it is owed from the moment of the removal.
+        self.new_vault_owed = False
+        self._emitted = False
 
     # -- output -------------------------------------------------------------
 
     def say(self, text: str = "") -> None:
         """A line for the person; never on standard output when that carries JSON."""
-        print(text, file=sys.stderr if self._json else sys.stdout, flush=True)
+        if self._json:
+            _tell(text)
+        else:
+            print(text, flush=True)
 
     def emit(self, payload: Mapping[str, Any]) -> None:
-        if self._json:
+        if self._json and not self._emitted:
+            self._emitted = True
             print(json.dumps(payload, sort_keys=True))
 
     def ask(self, prompt: str) -> str:
         """One typed line. Enter, the end of input and Ctrl+C stop the run."""
         sys.stdout.flush()
-        print(prompt, end="", file=sys.stderr, flush=True)
+        _tell(prompt, end="")
         previous = signal.signal(signal.SIGINT, signal.default_int_handler)
         try:
             line = sys.stdin.readline()
@@ -137,7 +152,7 @@ class _Command:
             signal.signal(signal.SIGINT, previous)
         answer = line.rstrip("\r\n")
         if not line.endswith("\n"):
-            print(file=sys.stderr)
+            _tell("")
         if not answer:
             raise _Stopped()
         return answer
@@ -169,13 +184,14 @@ class _Command:
         An account has one personal vault, so whatever ``--vault`` names, that
         one is the removed one and there is nothing more to do.
         """
+        self.result = result
+        self.new_vault_owed = not (self._args.dry_run or self._args.no_create)
         self.say("Your old personal vault was already removed. Finishing on this computer.")
-        if not (self._args.dry_run or self._args.no_create):
-            result = await self._service.create_vault_after_start_over(result)
         # Said now or never: after this run nothing remembers the removal.
-        self._report_new_vault(result)
         self._report_sync_hints(result.removed)
-        self.emit(result.to_dict())
+        self.say("  Public keys of the old vault may still be on your servers: remove them from "
+                 "authorized_keys.")
+        await self._make_new_vault()
 
     async def _vault_id(self) -> str:
         reference = getattr(self._args, "vault", None)
@@ -199,7 +215,7 @@ class _Command:
     def _dry_run(self, review: StartOverReview) -> int:
         self._print_review(review)
         if _needs_second_factor(review):
-            self.say("\nRemoving it needs a recent second factor: run `servonaut login` again first.")
+            self.say("\nRemoving it needs a recent second factor: run `servonaut login --force` first.")
         self.say("\nThis was a dry run. Nothing was sent.")
         self.emit(review.to_dict())
         return _EXIT_OK
@@ -218,13 +234,23 @@ class _Command:
             would_remove=review.would_remove, items_by_type=review.items_by_type,
             ssh_key_fingerprints=review.ssh_key_fingerprints,
             give_up=review.give_up, recovery_key_labels=review.recovery_key_labels,
-            typed_name=typed, gives_up=gives_up, create_new_vault=not self._args.no_create,
+            typed_name=typed, gives_up=gives_up,
+            # Made afterwards, once the removal has been reported.
+            create_new_vault=False,
         )
         self.removal_may_be_sent = True
-        result = await self._service.start_over(confirmation)
-        self._report(review, result)
-        self.emit(result.to_dict())
+        self.result = await self._service.start_over(confirmation)
+        self.new_vault_owed = not self._args.no_create
+        self._report(review, self.result)
+        await self._make_new_vault()
         return _EXIT_OK
+
+    async def _make_new_vault(self) -> None:
+        """The second part, after the removal is told; the one JSON object comes last."""
+        if self.new_vault_owed:
+            self.result = await self._service.create_vault_after_start_over(self.result)
+        self._report_new_vault(self.result)
+        self.emit(self.result.to_dict())
 
     def _ask_to_give_up(self, review: StartOverReview) -> bool:
         """One word for everything the review named; anything else keeps the vault."""
@@ -347,7 +373,6 @@ class _Command:
                 f"key choices, {removed.config_snapshots} config snapshots, {removed.open_exposures} exposure "
                 "warnings."
             )
-        self._report_new_vault(result)
         self._report_sync_hints(removed)
         self._report_old_keys(review)
 
@@ -385,14 +410,28 @@ class _Command:
     # -- how it ends without a removal ------------------------------------------
 
     def refuse(self, code: str, message: str) -> int:
-        print(message, file=sys.stderr)
+        _tell(message)
         self.emit({"outcome": "refused", "code": code, "message": message})
         return _EXIT_ERROR
+
+    def removed_anyway(self, reason: str) -> int:
+        """Something went wrong after the removal: say what is known, which is that it happened."""
+        result = self.result
+        if self.new_vault_owed and result.new_vault == "not_asked":
+            result = replace(result, new_vault="failed", new_vault_error=reason)
+        message = "Your vault was removed."
+        if result.new_vault == "failed":
+            why = terminal_safe(result.new_vault_error or "unknown")
+            message = (f"Your vault was removed. The new one was not made yet: {why}. "
+                       f"Create it with: {_CREATE_COMMAND}")
+        _tell(message)
+        self.emit(result.to_dict())
+        return _EXIT_OK
 
     def stopped(self, message: str) -> int:
         if self.earlier_request_open:
             message = _STOPPED_OPEN
-        print(message, file=sys.stderr)
+        _tell(message)
         self.emit({"outcome": "stopped"})
         return _EXIT_STOPPED
 
@@ -415,7 +454,7 @@ def _refusal_text(refused: StartOverRefused) -> str:
         return _sentence(str(refused))
     if refused.code == "not_personal":
         return _TEAM_VAULT
-    if refused.code == STILL_OPENABLE and not refused.from_service:
+    if refused.code == STILL_OPENABLE and not refused.from_service and refused.opens_here:
         return _NOTHING_TO_DO
     step = _EXPLAINED.get(refused.code)
     if step is not None:
@@ -448,8 +487,23 @@ def _memory_custody(vault: Any) -> Any:
     )
 
 
+def _is_terminal(stream: Any) -> bool:
+    return stream is not None and stream.isatty()
+
+
 def _at_terminal() -> bool:
-    return sys.stdin.isatty() and sys.stderr.isatty()
+    return _is_terminal(sys.stdin) and _is_terminal(sys.stderr)
+
+
+def _output_is_shown(args: argparse.Namespace) -> bool:
+    """With --json the review goes to the error stream; without it, to standard output."""
+    return bool(getattr(args, "json", False)) or _is_terminal(sys.stdout)
+
+
+def _tell(text: str, *, end: str = "\n") -> None:
+    """To the error stream; with none there is nowhere to say it, and never standard output."""
+    if sys.stderr is not None:
+        print(text, end=end, file=sys.stderr, flush=True)
 
 
 async def _close(service: Any) -> None:
@@ -464,11 +518,34 @@ async def _close(service: Any) -> None:
         logger.debug("Closing the vault service failed", exc_info=True)
 
 
+def run_to_exit(args: argparse.Namespace, services: Callable[[], Any]) -> int:
+    """Run the command on a loop of its own and return its exit status.
+
+    Ctrl+C cancels the run. Python 3.10 then raises KeyboardInterrupt out of the
+    loop as well, after the run has already said how it ended.
+    """
+    ended: list[int] = []
+
+    async def main() -> None:
+        ended.append(await run(args, services))
+
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        if not ended:
+            _tell(_STOPPED)
+            return _EXIT_STOPPED
+    return ended[0]
+
+
 async def run(args: argparse.Namespace, services: Callable[[], Any]) -> int:
     """Run ``vault start-over`` and return its exit status."""
     early = _Command(args, None)
-    if not args.dry_run and not _at_terminal():
-        return early.refuse("needs_terminal", _NEEDS_TERMINAL)
+    if not args.dry_run:
+        if not _at_terminal():
+            return early.refuse("needs_terminal", _NEEDS_TERMINAL)
+        if not _output_is_shown(args):
+            return early.refuse("needs_terminal", _OUTPUT_NOT_SHOWN)
     service: Optional[Any] = None
     command = early
     try:
@@ -485,7 +562,9 @@ async def run(args: argparse.Namespace, services: Callable[[], Any]) -> int:
         return command.refuse("no_personal_vault", _NO_PERSONAL_VAULT)
     except StartOverRefused as refused:
         return command.refuse(refused.code, _refusal_text(refused))
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        if command.result is not None:
+            return command.removed_anyway("interrupted")
         if not command.removal_may_be_sent:
             return command.stopped(_STOPPED)
         # Interrupted while the service was being asked: what happened is not known.
@@ -493,6 +572,8 @@ async def run(args: argparse.Namespace, services: Callable[[], Any]) -> int:
         return command.refuse(refused.code, _refusal_text(refused))
     except Exception as exc:  # exception text of a server or library never reaches the output
         logger.warning("Starting over failed (%s)", loggable_failure(exc))
+        if command.result is not None:
+            return command.removed_anyway(vault_failure_reason(exc))
         # Once the request may be out, nothing here shows that the vault is still there.
         refused = (
             StartOverRefused("outcome_unknown") if command.removal_may_be_sent

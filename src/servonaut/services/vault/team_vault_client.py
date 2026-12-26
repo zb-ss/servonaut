@@ -230,7 +230,7 @@ class TeamVaultClient:
         _uuid(vault_id, "vault_id")
         return parse_preview(await self._signed("GET", f"/api/v1/vaults/{vault_id}/discard"), vault_id)
 
-    async def discard(
+    async def discard_vault(
         self, vault_id: str, *, version: int, recovery_key_lost: bool, signature: bytes,
     ) -> RemovalCounts:
         """Remove the personal vault; *signature* covers :func:`crypto.discard_message`."""

@@ -177,3 +177,16 @@ def test_a_dry_run_that_finds_the_vault_gone_says_what_to_do(journey, fake_cloud
     returncode, text = _at_terminal(journey, home, servonaut_cmd, "vault", "start-over")
     assert returncode == 1 and "You have no personal vault" in text, text
     assert len(_discards(fake_cloud)) == 1 and seeded["vault_id"] not in fake_cloud.vault._vaults
+
+
+def test_a_dry_run_by_name_after_a_lost_answer(journey, fake_cloud, cli, account_home, servonaut_cmd):
+    home, _seeded, _key = _computer(journey, fake_cloud, account_home, servonaut_cmd)
+    fake_cloud.vault.lose_discard_answer_once(then_unreadable=True)
+    returncode, text = _at_terminal(
+        journey, home, servonaut_cmd, "vault", "start-over", answers=[(_NAME_PROMPT, _NAME)])
+    assert returncode == 1 and "could not tell whether your vault was removed" in text, text
+
+    dry = cli(home, "vault", "start-over", "--dry-run", "--vault", _NAME)
+
+    assert dry.returncode == 0 and "already removed" in dry.stdout, dry.describe()
+    assert "Nothing was removed" not in dry.stdout + dry.stderr, dry.describe()

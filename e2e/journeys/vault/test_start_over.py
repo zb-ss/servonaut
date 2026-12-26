@@ -197,7 +197,7 @@ async def test_a_vault_this_computer_can_open_is_never_sent(fake_cloud, account_
     async def discard(*args, **kwargs):
         sent.append(args)
 
-    monkeypatch.setattr(service.vaults, "discard", discard)
+    monkeypatch.setattr(service.vaults, "discard_vault", discard)
     state = fake_cloud.vault._vaults[vault_id]
 
     message = await _refused(service.start_over_review(vault_id), "vault_still_openable")

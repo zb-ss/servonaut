@@ -298,9 +298,9 @@ class StartOverFlow:
         Refuses when this identity can open the vault. True when its grant, of
         this or an earlier version, decrypts although it cannot be verified.
         """
-        if vault["versions"][-1]["creator_identity_id"] == identity.identity_id:
-            raise StartOverRefused(STILL_OPENABLE)
         grant = vault.get("my_grant")
+        if vault["versions"][-1]["creator_identity_id"] == identity.identity_id:
+            raise StartOverRefused(STILL_OPENABLE, opens_here=grant is not None)
         if grant is None:
             return False
         try:
@@ -379,7 +379,7 @@ class StartOverFlow:
         ))
         earlier = self._write_note(user_id, preview)
         try:
-            removed = await self._service.vaults.discard(
+            removed = await self._service.vaults.discard_vault(
                 vault_id, version=preview.version, recovery_key_lost=lost, signature=signature,
             )
         except APIError as exc:

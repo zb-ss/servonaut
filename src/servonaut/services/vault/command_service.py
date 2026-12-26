@@ -43,7 +43,9 @@ from .ca_pins import CaPins
 from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, enrollment_error_code
 from .display import IdentityApprovalRequest, terminal_safe
 from .errors import (
+    PERSONAL_HAS_NO_RECOVERY_KEY,
     PERSONAL_RECOVERY_KEY_NOT_YET,
+    StartOverRefused,
     APP_KEY_NOT_SHOWN,
     NO_LOCAL_IDENTITY,
     RECOVERY_KEY_NOT_A_KEY,
@@ -77,7 +79,7 @@ from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
 from .app_keys import PersonalVaultUnopenable
-from .removal import StartOverFlow
+from .removal import StartOverFlow, recovery_key_labels
 from .start_over import (
     StartOverConfirmation,
     StartOverResult,
@@ -779,8 +781,13 @@ class VaultCommandService:
         versions = vault.get("versions")
         current = versions[-1] if isinstance(versions, list) and versions else None
         creator = current.get("creator_identity_id") if isinstance(current, Mapping) else None
-        identity = current_identity(self.store)
-        return None if creator == identity.identity_id else PERSONAL_RECOVERY_KEY_NOT_YET
+        if creator == current_identity(self.store).identity_id:
+            return None
+        try:
+            in_use = bool(recovery_key_labels(vault))
+        except StartOverRefused:
+            in_use = True  # a list that cannot be read is not "none"
+        return PERSONAL_RECOVERY_KEY_NOT_YET if in_use else PERSONAL_HAS_NO_RECOVERY_KEY
 
     def device_signer(self) -> Any:
         """This device's request signer, for features that sign their own service calls."""

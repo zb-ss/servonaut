@@ -10,6 +10,8 @@ import ast
 from functools import lru_cache
 from pathlib import Path
 
+import pytest
+
 from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 from servonaut.mcp.tools import ServonautTools
 from servonaut.services.ai_tool_bridge import _TOOL_GUARDS
@@ -20,6 +22,7 @@ SERVICE = "services/vault/command_service.py"
 ENTRY_POINTS = frozenset({
     "start_over", "start_over_review", "finish_pending_start_over", "create_vault_after_start_over", "add_new_vault", "StartOverFlow",
     "StartOverConfirmation", "discard_message", "vault_start_over", "forget_removed_vault",
+    "discard_vault", "discard_preview",
 })
 # The removal itself and the one command a person runs at a terminal.
 MAY_REACH = frozenset({
@@ -33,6 +36,8 @@ MAY_REACH = frozenset({
 })
 BUILDS_CONFIRMATION = frozenset({"cli/vault_start_over.py"})
 REMOVAL_WORDS = ("start_over", "start-over", "startover", "discard")
+# Inside a string on the agent side, any of these is a way in.
+AGENT_STRINGS = ("start_over", "start-over", "startover", "/discard")
 # Where agents come in. Only here does a plain string count: elsewhere
 # "start_over" is also the name of a vault status.
 AGENT_SIDE = ("mcp/", "services/relay", "services/ai_", "services/chat", "widgets/chat")
@@ -63,11 +68,23 @@ def _used_names(tree: ast.AST, *, strings: bool = False) -> set[str]:
     return names
 
 
+def _strings(tree: ast.AST) -> list[str]:
+    return [
+        node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+
+
+def _reaches(path: str, tree: ast.AST) -> bool:
+    """Whether the module at *path* names a way into the removal."""
+    agent_side = path.startswith(AGENT_SIDE)
+    if _used_names(tree, strings=agent_side) & ENTRY_POINTS:
+        return True
+    parts = AGENT_STRINGS if agent_side else ("/discard",)
+    return any(part in value for value in _strings(tree) for part in parts)
+
+
 def test_only_the_removal_and_its_command_name_a_way_in():
-    reaching = {
-        path for path, tree in _modules().items()
-        if _used_names(tree, strings=path.startswith(AGENT_SIDE)) & ENTRY_POINTS
-    }
+    reaching = {path for path, tree in _modules().items() if _reaches(path, tree)}
     assert reaching - MAY_REACH == set()
     assert "cli/vault_start_over.py" in reaching  # the walk sees what it has to see
 
@@ -120,3 +137,14 @@ def test_relay_events_and_other_service_calls_never_reach_it():
     assert "start_over" in entries
     leaking = {name for name in methods if name not in entries and reached(name) & ENTRY_POINTS}
     assert leaking == set()
+
+
+@pytest.mark.parametrize("path, source", [
+    ("mcp/tools.py", "async def tidy(self, vaults):\n    await vaults.discard_vault('id')"),
+    ("mcp/tools.py", "async def tidy(api, vault_id):\n    await api.post(f'/api/v1/vaults/{vault_id}/discard')"),
+    ("mcp/tools.py", "importlib.import_module('servonaut.cli.vault_start_over')"),
+    ("services/relay_listener.py", "run(['servonaut', 'vault', 'start-over'])"),
+    ("services/other.py", "PATH = '/api/v1/vaults/{}/discard'"),
+])
+def test_the_ways_round_the_names_are_noticed(path, source):
+    assert _reaches(path, ast.parse(source))

@@ -9,6 +9,8 @@ import json
 import os
 import signal
 import time
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -69,9 +71,10 @@ class Service:
         self.resolve_vault_id = AsyncMock(return_value=VAULT_ID)
         self.start_over_review = AsyncMock(return_value=review(**review_changes))
         self.create_vault_after_start_over = AsyncMock(
-            side_effect=lambda result: StartOverResult(
-                result.vault_id, result.outcome, result.removed, "created", NEW_ID))
-        self.outcome = removed()
+            side_effect=lambda result: replace(result, **self.second))
+        # What the removal returns, and what becomes of the new vault made after it.
+        self.outcome = removed(new_vault="not_asked", new_vault_id=None)
+        self.second = {"new_vault": "created", "new_vault_id": NEW_ID}
 
     async def start_over(self, confirmation):
         self.confirmations.append(confirmation)
@@ -110,6 +113,7 @@ def parse(*argv):
 
 def run(service, monkeypatch, capsys, *argv, typed="", terminal=True):
     monkeypatch.setattr(vault_start_over, "_at_terminal", lambda: terminal)
+    monkeypatch.setattr(vault_start_over, "_output_is_shown", lambda _args: True)
     monkeypatch.setattr("sys.stdin", io.StringIO(typed))
     vault.set_vault_service_factory(lambda: service)
     try:
@@ -137,7 +141,8 @@ def test_typing_the_name_removes_and_reports_the_services_counts(monkeypatch, ca
     shown = service.start_over_review.return_value
     assert confirmation == StartOverConfirmation(
         VAULT_ID, 1, "hash", shown.would_remove, shown.items_by_type, shown.ssh_key_fingerprints,
-        (), (), "Personal", False, True)
+        (), (), "Personal", False, False)
+    service.create_vault_after_start_over.assert_awaited_once()
     for text in (
         "Signed in as you@example.com", "Items (7): lost", "SHA256:abc", "web-1", "(5): removed",
         "Removed your personal vault: 7 items, 1 server key choices, 5 config snapshots, 2 exposure",
@@ -223,7 +228,8 @@ def test_unread_server_names_are_not_shown_as_none(monkeypatch, capsys):
 
 def test_a_lost_answer_says_the_numbers_are_unknown(monkeypatch, capsys):
     service = Service()
-    service.outcome = removed(removed=None, new_vault="failed", new_vault_id=None, new_vault_error="boom")
+    service.outcome = removed(removed=None, new_vault="not_asked", new_vault_id=None)
+    service.second = {"new_vault": "failed", "new_vault_error": "boom"}
     status, out, _err = run(service, monkeypatch, capsys, typed="Personal\n")
     assert status == 0 and "is unknown" in out and "7 items," not in out
     assert "not created yet (boom)" in out and "vault create --name Personal" in out
@@ -231,7 +237,7 @@ def test_a_lost_answer_says_the_numbers_are_unknown(monkeypatch, capsys):
 
 def test_a_plan_without_a_personal_vault_is_said_before_and_after(monkeypatch, capsys):
     service = Service(can_create_new_vault=False)
-    service.outcome = removed(new_vault="not_in_plan", new_vault_id=None)
+    service.second = {"new_vault": "not_in_plan"}
     status, out, _err = run(service, monkeypatch, capsys, typed="Personal\n")
     assert status == 0 and out.count("does not include a personal vault") == 2
 
@@ -459,7 +465,7 @@ def test_a_recovery_that_cannot_work_never_asks_for_the_key(monkeypatch, capsys)
 ])
 async def test_which_recovery_is_refused(kind, creator, refused):
     service = VaultCommandService.__new__(VaultCommandService)
-    row = {"kind": kind, "versions": [{"creator_identity_id": creator}]}
+    row = {"kind": kind, "versions": [{"creator_identity_id": creator}], "escrow": [{"revoked_at": None}]}
     service.vaults = SimpleNamespace(fetch_vault=AsyncMock(return_value=row), get_vault=AsyncMock(
         side_effect=AssertionError("verified read")))
     service.items = SimpleNamespace(is_own_personal_vault=lambda _vault: True)
@@ -467,7 +473,7 @@ async def test_which_recovery_is_refused(kind, creator, refused):
 
     assert (await service.escrow_recovery_refusal(VAULT_ID) is not None) is refused
     if refused:
-        with pytest.raises(VaultUserError, match="vault recovery key can still open"):
+        with pytest.raises(VaultUserError, match="cannot yet open a personal vault with its recovery key"):
             await service.recover_escrow(vault_id=VAULT_ID, escrow_key="SVTR1-anything")
 
 
@@ -573,3 +579,170 @@ def test_ctrl_c_while_the_request_is_out_does_not_say_what_happened(monkeypatch,
         signal.signal(signal.SIGINT, before)
     assert status == 1 and one_object(out)["code"] == "outcome_unknown"
     assert "could not tell whether your vault was removed" in err and "Nothing was removed" not in err
+
+
+# -- what the person sees, and what may be said once the vault is gone --------------------
+
+
+class _Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+@pytest.mark.parametrize("argv, refused", [((), True), (("--json",), False), (("--dry-run",), False)])
+def test_nobody_confirms_a_removal_they_were_not_shown(monkeypatch, capsys, argv, refused):
+    service = Service()
+    monkeypatch.setattr(vault_start_over, "_at_terminal", lambda: True)
+    monkeypatch.setattr("sys.stdin", io.StringIO("Personal\n"))
+    vault.set_vault_service_factory(lambda: service)
+    try:
+        status = vault.handle_vault_command(parse("start-over", *argv))
+    finally:
+        vault.set_vault_service_factory(None)
+    err = capsys.readouterr().err
+    assert (status == 1 and "does not go to your terminal" in err) is refused
+    assert bool(service.start_over_review.await_count) is not refused
+
+
+@pytest.mark.parametrize("out, err, at_terminal", [(True, True, True), (False, True, True), (True, False, False)])
+def test_what_counts_as_a_terminal(monkeypatch, out, err, at_terminal):
+    monkeypatch.setattr("sys.stdin", _Terminal())
+    monkeypatch.setattr("sys.stderr", _Terminal() if err else io.StringIO())
+    monkeypatch.setattr("sys.stdout", _Terminal() if out else io.StringIO())
+    assert vault_start_over._at_terminal() is at_terminal
+    assert vault_start_over._output_is_shown(parse("start-over")) is out
+
+
+def test_a_dry_run_that_names_the_vault_after_a_lost_answer(monkeypatch, capsys):
+    service = Service()
+    service.finish_pending_start_over.return_value = removed(
+        outcome="already_removed", removed=None, new_vault="not_asked", new_vault_id=None)
+    service.resolve_vault_id.side_effect = VaultUserError("no vault has that name")
+    status, out, err = run(service, monkeypatch, capsys, "--dry-run", "--vault", "Personal")
+    assert status == 0 and "already removed" in out and "Nothing was removed" not in out + err
+
+
+def test_no_error_stream_leaves_one_object_on_standard_output(monkeypatch, capsys):
+    service = Service()
+    monkeypatch.setattr(vault_start_over, "_at_terminal", lambda: False)
+    monkeypatch.setattr("sys.stderr", None)
+    vault.set_vault_service_factory(lambda: service)
+    try:
+        assert vault.handle_vault_command(parse("start-over", "--dry-run", "--json")) == 0
+    finally:
+        vault.set_vault_service_factory(None)
+    assert one_object(capsys.readouterr().out)["vault_id"] == VAULT_ID
+
+
+async def _interrupted(_result):
+    raise asyncio.CancelledError()
+
+
+async def _broken(_result):
+    raise ConnectionError("secret words")
+
+
+@pytest.mark.parametrize("fails, why", [(_interrupted, "interrupted"), (_broken, "ConnectionError")])
+@pytest.mark.parametrize("earlier", [False, True])
+def test_once_the_vault_is_gone_that_is_what_is_said(monkeypatch, capsys, fails, why, earlier):
+    service = Service()
+    if earlier:
+        service.finish_pending_start_over.return_value = removed(
+            outcome="already_removed", removed=None, new_vault="not_asked", new_vault_id=None)
+    service.create_vault_after_start_over = fails
+    status, out, err = run(service, monkeypatch, capsys, "--json", typed="Personal\n")
+
+    answer = one_object(out)
+    assert status == 0 and answer["new_vault"] == "failed" and answer["vault_id"] == VAULT_ID
+    assert "Your vault was removed. The new one was not made yet" in err and "vault create --name" in err
+    for untrue in ("could not tell", "Nothing was removed", "secret words"):
+        assert untrue not in out + err
+
+
+def test_a_report_that_cannot_be_printed_does_not_make_the_removal_unknown(monkeypatch, capsys):
+    def broken(*_args):
+        raise BrokenPipeError()
+
+    monkeypatch.setattr(vault_start_over._Command, "_report_old_keys", broken)
+    status, out, err = run(Service(), monkeypatch, capsys, "--json", typed="Personal\n")
+    answer = one_object(out)
+    assert status == 0 and answer["outcome"] == "removed" and "could not tell" not in err
+    # The new vault had not been started yet, and the person hears that it is missing.
+    assert answer["new_vault"] == "failed" and "The new one was not made yet" in err
+
+
+def test_a_failure_after_the_removal_names_no_new_vault_that_was_not_wanted(monkeypatch, capsys):
+    monkeypatch.setattr(vault_start_over._Command, "_report_old_keys", MagicMock(side_effect=BrokenPipeError()))
+    status, out, err = run(Service(), monkeypatch, capsys, "--json", "--no-create", typed="Personal\n")
+    assert status == 0 and one_object(out)["new_vault"] == "not_asked" and "new one" not in err
+
+
+def test_a_finishing_run_names_the_old_keys_and_the_help_says_it_makes_the_vault(monkeypatch, capsys):
+    service = Service()
+    service.finish_pending_start_over.return_value = removed(
+        outcome="already_removed", removed=None, new_vault="not_asked", new_vault_id=None)
+    _status, out, _err = run(service, monkeypatch, capsys)
+    assert "Public keys of the old vault may still be on your servers" in out
+    with pytest.raises(SystemExit):
+        parse("start-over", "--help")
+    assert "finishes an earlier removal creates the new vault" in " ".join(capsys.readouterr().out.split())
+
+
+def test_an_interrupt_that_also_leaves_the_loop_keeps_the_answer(monkeypatch, capsys):
+    """What Python 3.10 does on Ctrl+C: KeyboardInterrupt comes out of the loop."""
+    service = Service()
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    async def removing(_confirmation):
+        asyncio.get_running_loop().call_soon(interrupt)
+        await asyncio.sleep(30)
+
+    service.start_over = removing
+    try:
+        status, out, err = run(service, monkeypatch, capsys, "--json", typed="Personal\n")
+    except KeyboardInterrupt:
+        pytest.fail("the interrupt left the command")
+    assert status == 1 and one_object(out)["code"] == "outcome_unknown"
+    assert "Traceback" not in err
+
+
+def test_an_interrupt_inside_the_run_is_handled_too(monkeypatch, capsys):
+    service = Service()
+    service.start_over_review.side_effect = KeyboardInterrupt
+    status, out, _err = run(service, monkeypatch, capsys, "--json")
+    assert status == 5 and one_object(out)["outcome"] == "stopped"
+
+
+def test_the_second_factor_is_renewed_with_a_command_that_does_something():
+    sources = Path(vault_start_over.__file__).parents[1]
+    for name in ("cli/vault_start_over.py", "services/vault/errors.py"):
+        assert "`servonaut login`" not in (sources / name).read_text()
+    assert "`servonaut login`" not in (sources / "cli/vault.py").read_text()
+    for name in ("cli/vault_start_over.py", "cli/vault.py"):
+        assert "a later version will" not in (sources / name).read_text()
+
+
+@pytest.mark.parametrize("grant_listed, short", [(True, True), (False, False)])
+def test_a_vault_is_said_to_open_only_with_a_grant(monkeypatch, capsys, grant_listed, short):
+    service = Service()
+    service.start_over_review.side_effect = StartOverRefused("vault_still_openable", opens_here=grant_listed)
+    _status, _out, err = run(service, monkeypatch, capsys)
+    assert ("There is nothing to start over" in err) is short
+    assert ("contact support" in err) is not short
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("escrow_list, says", [
+    ([], "no recovery key in use"), ([{"revoked_at": "2026-01-01T00:00:00Z"}], "no recovery key in use"),
+    (5, "Keep the vault"),
+])
+async def test_a_recovery_says_only_what_is_known(escrow_list, says):
+    service = VaultCommandService.__new__(VaultCommandService)
+    row = {"kind": "personal", "versions": [{"creator_identity_id": "earlier"}], "escrow": escrow_list}
+    service.vaults = SimpleNamespace(fetch_vault=AsyncMock(return_value=row))
+    service.items = SimpleNamespace(is_own_personal_vault=lambda _vault: True)
+    service.store = SimpleNamespace(identity=SimpleNamespace(identity_id="mine"))
+    message = await service.escrow_recovery_refusal(VAULT_ID)
+    assert says in message and "delete" not in message and "give up" not in message
