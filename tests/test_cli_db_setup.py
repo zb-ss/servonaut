@@ -518,6 +518,22 @@ def test_manual_refuses_an_unknown_server_before_asking(capsys):
     assert box.stored() == {}
 
 
+def test_manual_names_a_provider_that_could_not_be_read(capsys):
+    box = _Box("")
+    box.tools._aws_service.fetch_instances_cached = AsyncMock(
+        side_effect=RuntimeError("token refused\x1b[2J"),
+    )
+    box.tools._aws_service.last_fetch_error = None
+    box.tools._aws_service.last_fetch_partial = False
+    box.tools._aws_service.get_cached_instances.return_value = []
+
+    assert box.run("web-9", "--manual") == 1
+
+    said = capsys.readouterr().err
+    assert "Instance not found: web-9\n" in said
+    assert "Warning: the AWS inventory could not be refreshed (token refused?[2J)" in said
+
+
 def test_control_characters_from_the_box_are_not_printed(capsys):
     hostile = SHOP.replace("DB_USERNAME=shop", "DB_USERNAME=sh\x1b[2Jop")
     box = _Box(hostile)
