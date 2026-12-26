@@ -1,0 +1,122 @@
+"""Journey: the Connectors page against the pretend marketplace.
+
+The user finds a connector, installs it, is told how to add an account, sees a
+block appear, takes an update that may do more and removes the connector. The
+app runs in this process; the registry, the package index and the installer are
+the same pretend ones the command journeys use.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from textual.widgets import Button, Input, OptionList
+
+from e2e.harness import market_hook
+from e2e.harness.fake_registry import connector
+from e2e.harness.marketplace import STAND_IN, Marketplace
+
+pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
+
+_WAIT = 60.0
+
+
+@pytest.fixture
+def market(journey, e2e_ctx, seed, monkeypatch):
+    from servonaut.config.schema import ConnectorsConfig
+    from servonaut.connectors import trust_root
+    from servonaut.connectors.market import service
+
+    place = Marketplace(journey.ctx.root / "tui-market")
+    place.arm(journey.child_env(e2e_ctx.sandbox))
+    place.start()
+    for name, value in place.child_env().items():
+        monkeypatch.setenv(name, value)
+    # What the harness does to a child process, done to this one and undone after.
+    monkeypatch.setattr(trust_root, "RECOVERY_KEYS", trust_root.RECOVERY_KEYS)
+    market_hook._trust(trust_root, place.registry.recovery_keys)
+    monkeypatch.setattr(service.ConnectorMarket, "__init__", service.ConnectorMarket.__init__)
+    market_hook._stand_in(service, str(place.control), str(STAND_IN))
+    seed.config(connectors=ConnectorsConfig(package_index_url=place.index_url))
+    yield place
+    place.stop()
+
+
+def _installed(e2e_ctx) -> list:
+    path = e2e_ctx.sandbox.home / ".servonaut" / "connectors" / "installed.json"
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    records = stored["connectors"]
+    return list(records.values()) if isinstance(records, dict) else records
+
+
+def _versions(e2e_ctx) -> list:
+    return [record["version"] for record in _installed(e2e_ctx)]
+
+
+async def _answer_yes(t) -> None:
+    await t.wait_for_screen("ConnectorAskScreen", timeout=_WAIT)
+    await t.wait_until(lambda: t.focused_id() == "connectors_ask_cancel", desc="Cancel to have focus")
+    await t.click("#connectors_ask_yes")
+    screen = await t.wait_for_screen("ConnectorProgressScreen", timeout=_WAIT)
+    await t.wait_until(lambda: not screen._at_work, desc="the work to end", timeout=_WAIT)
+
+
+async def test_find_install_block_update_and_remove(tui, market, e2e_ctx):
+    async with tui() as t:
+        await t.nav("nav_connectors")
+        await t.wait_for_screen("ConnectorsScreen")
+        await t.wait_for_text(connector.TITLE, timeout=_WAIT)
+
+        await t.press("slash")
+        await t.type("journey")
+        listing = t.on_screen("#connectors_list", OptionList)
+        await t.wait_until(lambda: listing.option_count == 1, desc="one match")
+        await t.press("enter")
+        await t.press("i")
+        await _answer_yes(t)
+        await t.wait_for_text(f"Installed {connector.TITLE} {connector.OLD}.", timeout=_WAIT)
+        await t.wait_for_text(f"servonaut connector account add {connector.FAMILY}")
+        assert _versions(e2e_ctx) == [connector.OLD]
+        await t.press("escape")
+
+        market.registry.switch("block")
+        await t.wait_for_screen("ConnectorsScreen")
+        t.on_screen("#connectors_search", Input).value = ""
+        await t.press("r")
+        await t.wait_for_text("blocked · stopped", timeout=_WAIT)
+        await t.wait_until(
+            lambda: str(t.nav_button("nav_connectors").label) == "Connectors 1",
+            desc="the sidebar to count it",
+        )
+
+        market.registry.switch("new-version")
+        await t.wait_for_screen("ConnectorsScreen")
+        await t.press("r")
+        await t.wait_for_text(f"update to {connector.NEW}", timeout=_WAIT)
+        await t.press("u")
+        await t.wait_for_screen("ConnectorAskScreen", timeout=_WAIT)
+        body = t.on_screen("#connectors_ask_scroll")
+        await t.wait_for_text(connector.NEW_ADDRESS, screen_only=True)
+        body.scroll_end(animate=False)
+        await _answer_yes(t)
+        await t.wait_for_text(f"Updated {connector.TITLE} to {connector.NEW}.", timeout=_WAIT)
+        assert _versions(e2e_ctx) == [connector.NEW]
+        await t.press("escape")
+        await t.wait_for_screen("ConnectorsScreen")
+        await t.wait_until(
+            lambda: str(t.nav_button("nav_connectors").label) == "Connectors",
+            desc="nothing to need attention",
+        )
+
+        await t.press("d")
+        await t.wait_for_screen("ConfirmActionScreen")
+        t.on_screen("#confirm_input", Input).value = connector.FAMILY
+        await t.wait_until(
+            lambda: not t.on_screen("#btn_confirm", Button).disabled, desc="Remove to be offered",
+        )
+        await t.click("#btn_confirm")
+        await t.wait_until(lambda: _installed(e2e_ctx) == [], desc="it to be removed", timeout=_WAIT)

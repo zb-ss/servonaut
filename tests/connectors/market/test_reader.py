@@ -23,7 +23,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from servonaut.connectors import rules
-from servonaut.connectors.market import trust_root
+from servonaut.connectors import trust_root
 from servonaut.connectors.market.model import (
     Dropped,
     HeldKeys,

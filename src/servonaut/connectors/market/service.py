@@ -1,9 +1,9 @@
-"""Install, update, remove and check connectors of the signed list.
+"""List, install, update, remove and check connectors of the signed list.
 
 The one way in for the commands and the screens. It asks through a callback,
 returns values and raises :class:`MarketError` with a code; the sentences are
-the caller's. Nothing here refreshes the list, and every method blocks: call it
-off an event loop.
+the caller's. Only :meth:`ConnectorMarket.refresh` fetches the list, and every
+method blocks: call it off an event loop.
 
 One install lock is held while anything on disk changes. The write of
 ``installed.json`` is the only step that makes a release count: what ends
@@ -41,12 +41,17 @@ from servonaut.connectors.install.tools import put_back_asides
 from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
 from servonaut.connectors.limits import limits_from, market_limits_from
 from servonaut.connectors.manifest import ManifestError, parse_manifest
-from servonaut.connectors.market import gate, plan as planning
+from servonaut.connectors.market import catalog, gate, plan as planning
 from servonaut.connectors.market.fetch import PACKAGE_CHANGED, fetch_package
 from servonaut.connectors.market.index_store import IndexStore, NewerState
 from servonaut.connectors.market.lockfile import LockError, parse_lock
 from servonaut.connectors.market.model import Connector, IndexView
-from servonaut.connectors.market.refresh import DISABLED, NOT_OPEN, base_url
+from servonaut.connectors.market.refresh import (
+    DISABLED,
+    NOT_OPEN,
+    MarketRefresh,
+    base_url,
+)
 from servonaut.connectors.market.wheel import WheelError, check_wheel
 from servonaut.connectors.private_files import private_folder
 from servonaut.connectors.store import (
@@ -112,6 +117,30 @@ class MarketError(Exception):
         self.code = code
         self.detail = detail
         self.version = version
+
+
+@dataclass(frozen=True)
+class ListProblem:
+    """Why the list could not be fetched, and what is left to work with.
+
+    Attributes:
+        code: The refresh's error, or its warning.
+        detail: Text from outside: clean it before showing it.
+        keys_failed: Whether it is the list of signing keys.
+        host: Where it is fetched from, "" when that address can't be used.
+        expires_at: Of the stored list when it is still usable, "" when not.
+        on_computer: Whether there is a list that may be shown.
+    """
+
+    code: str
+    detail: str
+    keys_failed: bool
+    host: str
+    path: str
+    folder: str
+    accepted_at: str
+    expires_at: str
+    on_computer: bool
 
 
 @dataclass(frozen=True)
@@ -246,6 +275,132 @@ class ConnectorMarket:
     def accepted_at(self) -> str:
         """When the stored list was accepted, "" if that isn't known."""
         return self._index().attempts().accepted_at
+
+    def refresh(self) -> Optional[ListProblem]:
+        """Fetch the list now; None when there is nothing to say about it."""
+        settings, store = gate.reader_settings(), self._index()
+        limits = market_limits_from(self._manager.get())
+        result = MarketRefresh(store, settings, limits, clock=time.time).refresh()
+        code = result.error or result.warning
+        if not code or code in (DISABLED, NOT_OPEN):
+            return None  # what comes next says so itself
+        logger.warning("connector list refresh: %s %r", code, result.detail)
+        try:
+            host = base_url(settings).partition("://")[2]
+        except EndpointOverrideError:
+            host = ""
+        now = int(time.time())
+        usable = store.usable(now).view
+        return ListProblem(
+            code, result.detail, result.keys.error is not None, host,
+            str(self._root / "index" / "state.json"), str(self._root),
+            store.attempts().accepted_at, usable.expires_at if usable else "",
+            store.browse(now) is not None,
+        )
+
+    def overview(self) -> catalog.Overview:
+        """The stored list and what is installed, together.
+
+        With the marketplace switched off only what is installed is in it.
+
+        Raises:
+            MarketError: ``not_open``, ``record_unreadable`` or ``store_failed``.
+        """
+        if not gate.reader_settings().recovery_keys:
+            raise MarketError(NOT_OPEN)
+        with _failures():
+            return self._overview()
+
+    def _overview(self) -> catalog.Overview:
+        now = int(time.time())
+        view, usable = None, False
+        if market_limits_from(self._manager.get()).market_enabled:
+            index = self._index()
+            view = index.usable(now).view
+            usable = view is not None
+            view = view or index.browse(now)
+        records, unusable = self._store().scan()
+        installed = {item.family: item for item in records}
+        entries = []
+        for connector in view.connectors if view else ():
+            record = installed.get(connector.family)
+            if record is not None and record.id == connector.id:
+                del installed[connector.family]
+                entries.append(self._installed_entry(record, connector, view, usable, now))
+            else:
+                entries.append(self._offered_entry(connector, view))
+        entries += [
+            self._installed_entry(record, None, view, usable, now)
+            for record in installed.values()
+        ]
+        entries += [
+            catalog.Entry(
+                family, family, family, "", accounts=self._labels(family), unreadable=True,
+            )
+            for family in unusable
+        ]
+        return catalog.Overview(
+            tuple(entries), len(view.connectors) if view else 0,
+            view.issued_at if view else "", view.expires_at if view else "",
+            self.accepted_at() if view else "", bool(view) and not usable, view is not None,
+        )
+
+    def _offered_entry(self, connector: Connector, view: IndexView) -> catalog.Entry:
+        version = catalog.newest(connector)
+        against, needs = "no_installable_version", ""
+        if version is not None:
+            against = catalog.against(view, connector, version, servonaut.__version__)
+            needs = version.release.min_app_version
+        return catalog.Entry(
+            connector.id, connector.family, connector.title,
+            version.version if version else "", connector.summary, connector.label,
+            connector, against=against, min_app_version=needs,
+        )
+
+    def _installed_entry(
+        self, record: Record, connector: Optional[Connector],
+        view: Optional[IndexView], usable: bool, now: int,
+    ) -> catalog.Entry:
+        verdict = gate.verdict_of(self._root, record, now) if record.install else None
+        summary = connector.summary if connector else ""
+        if not summary:
+            with contextlib.suppress(ManifestError):
+                summary = accounts.load_record_manifest(record).summary
+        newer, differs = "", False
+        if connector is not None and record.install is not None:
+            if usable:
+                with contextlib.suppress(MarketError):  # nothing newer, or nothing that fits
+                    offer = self.offer(record.id)
+                    newer = offer.plan.version.version
+                    differs = offer.changes is not None and not offer.changes.is_empty
+            else:
+                newer = catalog.newer_than(
+                    view, connector, record.version, servonaut.__version__,
+                )
+        return catalog.Entry(
+            record.id, record.family, (verdict.title if verdict else "") or record.title,
+            record.version, summary, verdict.label if verdict else "", connector, record,
+            verdict, self._labels(record.family), newer, differs,
+        )
+
+    def attention(self) -> int:
+        """How many installed connectors are stopped or can't be read."""
+        with _failures():
+            records, unusable = self._store().scan()
+            now = int(time.time())
+            return len(unusable) + sum(
+                gate.verdict_of(self._root, item, now).stops
+                for item in records if item.install is not None
+            )
+
+    def tools_to_download(self) -> str:
+        """The Python version a first install also downloads, "" when it is there."""
+        if (self._root / "tools").is_dir() and (self._root / "python").is_dir():
+            return ""
+        try:
+            return load_pins().python_version
+        except PinsError:  # the offer says that this system is not supported
+            return ""
 
     def search(self, text: str = "") -> List[Connector]:
         """The connectors of the stored list that mention *text*."""

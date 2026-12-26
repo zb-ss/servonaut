@@ -19,8 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, FrozenSet, Optional, Tuple
 
-from servonaut.connectors import rules
-from servonaut.connectors.market import trust_root
+from servonaut.connectors import rules, trust_root
 from servonaut.connectors.market.index_store import (
     NO_LIST,
     STATE_DAMAGED,

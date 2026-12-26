@@ -1,0 +1,544 @@
+"""The Connectors page: search, the list with the details beside it.
+
+The page shows the stored list at once, then fetches a new one. Everything it
+asks or changes goes through :class:`ConnectorMarket`, as the commands do, on
+worker threads. While this release trusts no key it says that the marketplace
+is not open, and asks for nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from functools import partial
+from typing import Callable, List, Optional
+
+from rich.table import Table
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
+from textual.widgets import Button, Footer, Input, OptionList, Static
+from textual.widgets.option_list import Option
+
+import servonaut
+from servonaut.connectors import trust_root
+from servonaut.connectors.limits import market_limits_from
+from servonaut.connectors.market import catalog
+from servonaut.connectors.market.service import (
+    ConnectorMarket,
+    ListProblem,
+    MarketError,
+    Offer,
+)
+from servonaut.connectors.store import default_root
+from servonaut.i18n import tr, trn
+from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens.confirm_action import ConfirmActionScreen
+from servonaut.screens.connectors import _about, _text as text
+from servonaut.screens.connectors.ask import ConnectorAskScreen
+from servonaut.screens.connectors.details import ConnectorDetailsScreen
+from servonaut.screens.connectors.progress import ConnectorProgressScreen
+from servonaut.utils.markup import literal
+from servonaut.utils.theme_text import themed_text
+from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.busy_indicator import BusyIndicator
+from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.sidebar import Sidebar
+from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+
+logger = logging.getLogger(__name__)
+
+_ALL, _INSTALLED, _UPDATES, _ATTENTION = "all", "installed", "updates", "attention"
+_FILTERS = (_ALL, _INSTALLED, _UPDATES, _ATTENTION)
+
+
+def _filter_words(name: str, count: int) -> str:
+    words = {
+        _ALL: lambda: trn("All {count}", "All {count}", count=count),
+        _INSTALLED: lambda: trn("Installed {count}", "Installed {count}", count=count),
+        _UPDATES: lambda: trn("Updates {count}", "Updates {count}", count=count),
+        _ATTENTION: lambda: trn("Needs attention {count}", "Needs attention {count}", count=count),
+    }
+    return words[name]()
+
+
+class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
+    """Find, install, update and remove connectors."""
+
+    CHAT_REFLOW = True
+    CHAT_MIN_CONTENT_WIDTH = 70
+    CONTENT_NARROW_WIDTH = 110
+    AUTO_FOCUS = "#connectors_list"
+
+    BINDINGS = [
+        Binding("escape", "back", tr("Back")),
+        Binding("enter", "press_button('connectors_show_details')", tr("Details")),
+        Binding("slash", "focus_search", tr("Search")),
+        Binding("i", "press_button('connectors_install')", tr("Install")),
+        Binding("u", "press_button('connectors_update')", tr("Update")),
+        Binding("d", "press_button('connectors_remove')", tr("Remove")),
+        Binding("r", "press_button('connectors_try_again')", tr("Try again")),
+        Binding("r", "press_button('connectors_refresh')", tr("Refresh list")),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._overview = catalog.Overview()
+        self._loaded = False
+        self._filter = _ALL
+        self._selected = ""
+        self._problem: Optional[ListProblem] = None
+        self._failure = ""
+
+    # -- building ------------------------------------------------------------------
+
+    def compose(self) -> ComposeResult:
+        yield SafeHeader()
+        yield WorkspaceControls(tr("Connectors"))
+        with Horizontal(id="main-layout", classes="workspace-chat-layout"):
+            yield self.workspace_sidebar()
+            with Vertical(id="connectors", classes="workspace-content"):
+                if not trust_root.RECOVERY_KEYS:
+                    yield Static(text.not_open(), id="connectors_closed", markup=False)
+                else:
+                    yield from self._compose_page()
+        yield Footer()
+
+    def _compose_page(self) -> ComposeResult:
+        with Horizontal(id="connectors_top"):
+            yield Input(placeholder=tr("Search connectors…"), id="connectors_search")
+            yield ActionButton(tr("Refresh list"), "r", compact=True, id="connectors_refresh")
+        with Horizontal(id="connectors_filters"):
+            for name in _FILTERS:
+                yield Button(
+                    _filter_words(name, 0), id=f"connectors_filter_{name}",
+                    classes="connector-filter", compact=True,
+                )
+        with Horizontal(id="connectors_notice"):
+            yield Static(id="connectors_notice_text", markup=False)
+            yield ActionButton(tr("Try again"), "r", compact=True, id="connectors_try_again")
+        yield BusyIndicator(id="connectors_busy")
+        with Horizontal(id="connectors_columns"):
+            with Vertical(id="connectors_main"):
+                yield OptionList(id="connectors_list")
+                yield Static(id="connectors_line", markup=False)
+            with Vertical(id="connectors_pane"):
+                with VerticalScroll(id="connectors_pane_scroll", can_focus=False):
+                    yield Static(id="connectors_about", markup=False)
+                yield ActionRow(
+                    ActionButton(
+                        tr("Update"), "u", role="primary", compact=True, id="connectors_update",
+                    ),
+                    ActionButton(
+                        tr("Install"), "i", role="primary", compact=True,
+                        id="connectors_install",
+                    ),
+                    ActionButton(
+                        tr("Details"), "enter", compact=True, id="connectors_show_details",
+                    ),
+                    ActionButton(
+                        tr("Remove"), "d", role="error", compact=True, id="connectors_remove",
+                    ),
+                    id="connectors_actions",
+                )
+                yield Static(text.runs_short(), id="connectors_runs_short", markup=False)
+
+    async def on_mount(self) -> None:
+        if not trust_root.RECOVERY_KEYS:
+            return
+        self.query_one("#connectors_notice").display = False
+        self.query_one("#connectors_pane").display = False
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._show())
+        self._load(refresh=True)
+
+    def on_screen_resume(self) -> None:
+        super().on_screen_resume()
+        if self._loaded:
+            self._load(refresh=False)
+
+    # -- reading ---------------------------------------------------------------------
+
+    def _market(self) -> ConnectorMarket:
+        return ConnectorMarket(self.app.config_manager)
+
+    def _market_limits(self):
+        return market_limits_from(self.app.config_manager.get())
+
+    def _load(self, *, refresh: bool) -> None:
+        self.run_worker(
+            self._read(refresh), group="connector_market", exclusive=True, exit_on_error=False,
+        )
+
+    async def _read(self, refresh: bool) -> None:
+        busy = self.query_one("#connectors_busy", BusyIndicator)
+        busy.start(tr("Reading the list of connectors…"))
+        try:
+            market = self._market()
+            await self._read_once(market)
+            if refresh and self._market_limits().market_enabled:
+                busy.start(tr("Fetching the list of connectors…"))
+                self._problem = await asyncio.to_thread(market.refresh)
+                await self._read_once(market)
+        except Exception:  # noqa: BLE001 — the page has to say something
+            logger.exception("The connector list could not be shown")
+            self._failure = tr(
+                "The connectors could not be read. The details are in the log: {log}",
+                log="~/.servonaut/logs/servonaut.log",
+            )
+        finally:
+            busy.stop()
+        self._loaded = True
+        self._show()
+
+    async def _read_once(self, market: ConnectorMarket) -> None:
+        try:
+            self._overview = await asyncio.to_thread(market.overview)
+            self._failure = ""
+        except MarketError as exc:
+            logger.warning("connector page: %s %r", exc.code, exc.detail)
+            self._failure = text.error(exc, "", folder=str(default_root()))
+        self._loaded = True
+        self._show()
+        for sidebar in self.query(Sidebar):
+            sidebar.refresh_connector_count()
+
+    # -- showing -----------------------------------------------------------------------
+
+    def _can_change(self) -> bool:
+        """Whether something may be installed or updated from what is shown."""
+        overview = self._overview
+        return overview.has_list and not overview.out_of_date
+
+    def _matching(self, name: str) -> List[catalog.Entry]:
+        overview = self._overview
+        if name == _INSTALLED:
+            return list(overview.installed())
+        if name == _UPDATES:
+            return list(overview.updates())
+        if name == _ATTENTION:
+            return list(overview.attention())
+        return list(overview.entries)
+
+    def _shown(self) -> List[catalog.Entry]:
+        words = self.query_one("#connectors_search", Input).value.strip()
+        return [item for item in self._matching(self._filter) if item.mentions(words)]
+
+    def _show(self) -> None:
+        if not self.is_attached or not self.query("#connectors_list"):
+            return
+        for name in _FILTERS:
+            chip = self.query_one(f"#connectors_filter_{name}", Button)
+            chip.label = _filter_words(name, len(self._matching(name)))
+            chip.set_class(name == self._filter, "-chosen")
+        self._show_notice()
+        self._show_list()
+        self._show_pane()
+
+    def _show_notice(self) -> None:
+        overview, problem = self._overview, self._problem
+        rows: list = []
+        if self._failure:
+            rows.append(literal(self._failure, "bold $text-error"))
+        elif not self._market_limits().market_enabled:
+            rows.append(literal(text.switched_off(), "bold $text-warning"))
+        elif problem is not None:
+            happened, stays = text.list_problem(problem)
+            rows.append(literal(happened, "bold $text-warning"))
+            if overview.out_of_date:
+                rows.append(literal(text.run_out(overview.expires_at)))
+            rows.append(literal(stays))
+        elif overview.out_of_date:
+            rows += [
+                literal(text.run_out(overview.expires_at), "bold $text-warning"),
+                literal(text.updates_off()),
+            ]
+        self.query_one("#connectors_notice").display = bool(rows)
+        self.query_one("#connectors_notice_text", Static).update(Content(" ").join(rows))
+
+    def _empty_words(self) -> str:
+        if not self._loaded:
+            return ""
+        words = self.query_one("#connectors_search", Input).value.strip()
+        if words:
+            return tr("No connector matches “{words}”.", words=text.clean(words))
+        if self._filter == _INSTALLED:
+            return tr("No connector is installed.")
+        if self._filter == _UPDATES:
+            return tr("No update is waiting.")
+        if self._filter == _ATTENTION:
+            return tr("Nothing needs attention.")
+        if self._overview.has_list:
+            return tr("The list has no connectors.")
+        return tr(
+            "No list of connectors is on this computer yet. Refresh the list when you're "
+            "online."
+        )
+
+    def _show_list(self) -> None:
+        entries = self._shown()
+        listing = self.query_one("#connectors_list", OptionList)
+        ids = [item.id for item in entries]
+        if self._selected not in ids:
+            self._selected = ids[0] if ids else ""
+        listing.clear_options()
+        listing.add_options(Option(self._row(item), id=item.id) for item in entries)
+        if ids:
+            listing.highlighted = ids.index(self._selected)
+        line = self.query_one("#connectors_line", Static)
+        overview = self._overview
+        if not entries:
+            said = self._empty_words()
+        elif overview.has_list:
+            said = text.summary_line(overview.listed, overview.issued_at, overview.accepted_at)
+        else:
+            said = ""
+        line.update(literal(said))
+
+    def _row(self, entry: catalog.Entry) -> Table:
+        app = self.app
+        table = Table.grid(padding=(0, 2), expand=True)
+        table.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        table.add_column(width=17, no_wrap=True, overflow="ellipsis")
+        table.add_column(width=25, no_wrap=True, overflow="ellipsis")
+        name = Text.assemble(
+            themed_text(app, text.clean(entry.title), "bold"), " ",
+            themed_text(app, text.clean(entry.version)),
+        )
+        marks = [
+            themed_text(app, words, style)
+            for words, style in text.marks(entry, self._overview.out_of_date)
+        ]
+        marks += [Text("")] * (2 - len(marks))
+        table.add_row(name, themed_text(app, text.label(entry.label) or "—"), marks[0])
+        table.add_row(themed_text(app, text.clean(entry.summary), "dim"), Text(""), marks[1])
+        return table
+
+    def _entry(self) -> Optional[catalog.Entry]:
+        return next(
+            (item for item in self._overview.entries if item.id == self._selected), None,
+        )
+
+    def _show_pane(self) -> None:
+        entry = self._entry() if self._selected else None
+        pane = self.query_one("#connectors_pane")
+        pane.display = entry is not None
+        if entry is None:
+            self.refresh_bindings()
+            return
+        self.query_one("#connectors_about", Static).update(_about.lines(self._pane_rows(entry)))
+        can = self._can_change()
+        shown = {
+            "connectors_update": bool(entry.newer) and can,
+            "connectors_install": not entry.installed and not entry.against and can,
+            "connectors_show_details": not entry.unreadable,
+            "connectors_remove": entry.installed,
+        }
+        for button_id, visible in shown.items():
+            self.query_one(f"#{button_id}", Button).display = visible
+        self.query_one("#connectors_runs_short").display = not entry.needs_attention
+        self.query_one("#connectors_pane_scroll", VerticalScroll).scroll_home(animate=False)
+        self.refresh_bindings()
+
+    def _pane_rows(self, entry: catalog.Entry) -> list:
+        rows: list = [Content.assemble(
+            literal(f"{text.clean(entry.title)} {text.clean(entry.version)}", "bold $text-accent"),
+            " ", literal(text.clean(entry.id), "$text-muted"),
+        )]
+        headline, explanation, todo = text.stopped(entry)
+        out_of_date = self._overview.out_of_date
+        marks = [literal(words, style) for words, style in text.marks(entry, out_of_date)]
+        if entry.needs_attention:
+            rows.append(literal(headline, "bold $text-error"))
+            rows += explanation
+            if todo:
+                rows.append(_about.heading(tr("What to do")))
+                rows += [f"{number}. {step}" for number, step in enumerate(todo, 1)]
+            return rows
+        connector = entry.connector
+        if connector is not None:
+            rows.append(" · ".join(filter(None, (
+                text.label(entry.label), text.clean(connector.publisher.name),
+                text.clean(connector.license),
+            ))))
+        rows.append(text.clean(entry.summary))
+        if entry.installed:
+            rows.append(Content.assemble(
+                marks[0], " · ", literal(text.accounts_line(entry.accounts)),
+            ))
+            rows += marks[1:]
+        else:
+            rows += marks
+        if entry.newer and entry.differs:
+            rows.append(tr("This version differs from the one you have in what it may do."))
+        if headline:
+            rows.append(literal(headline, "bold $text-warning"))
+        rows += explanation
+        if out_of_date and (entry.newer or not entry.installed):
+            rows.append(tr("Installing and updating are off until a current list arrives."))
+        return rows
+
+    # -- events ------------------------------------------------------------------------
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "connectors_search":
+            self._show_list()
+            self._show_pane()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "connectors_search":
+            self.query_one("#connectors_list", OptionList).focus()
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if event.option_id and event.option_id != self._selected:
+            self._selected = event.option_id
+            self._show_pane()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option_id:
+            self._selected = event.option_id
+            self._details()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        button = event.button.id or ""
+        actions: dict[str, Callable[[], None]] = {
+            "connectors_refresh": partial(self._load, refresh=True),
+            "connectors_try_again": partial(self._load, refresh=True),
+            "connectors_show_details": self._details,
+            "connectors_update": self._ask,
+            "connectors_install": self._ask,
+            "connectors_remove": self._ask_removal,
+        }
+        if button.startswith("connectors_filter_"):
+            event.stop()
+            self._filter = button.removeprefix("connectors_filter_")
+            self._show()
+        elif button in actions:
+            event.stop()
+            actions[button]()
+
+    def action_focus_search(self) -> None:
+        if search := self.query("#connectors_search"):
+            search.first(Input).focus()
+
+    def action_back(self) -> None:
+        search = self.query("#connectors_search")
+        if search and search.first(Input).has_focus:
+            self.query_one("#connectors_list", OptionList).focus()
+            return
+        self.app.pop_screen()
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        # Enter belongs to whatever has the focus, unless that is the list.
+        if action == "press_button" and parameters == ("connectors_show_details",):
+            if not isinstance(self.focused, OptionList):
+                return False
+            return check_action_passthrough(self, action, parameters)
+        return super().check_action(action, parameters)
+
+    # -- asking and changing -------------------------------------------------------
+
+    def _details(self) -> None:
+        entry = self._entry()
+        if entry is None or entry.unreadable:
+            return
+        self.app.push_screen(
+            ConnectorDetailsScreen(entry, can_change=self._can_change()), self._chosen,
+        )
+
+    def _chosen(self, wanted: Optional[str]) -> None:
+        if wanted in ("install", "update"):
+            self._ask()
+        elif wanted == "remove":
+            self._ask_removal()
+
+    def _ask(self) -> None:
+        entry = self._entry()
+        if entry is not None:
+            self.run_worker(
+                self._offer(entry), group="connector_market", exclusive=True,
+                exit_on_error=False,
+            )
+
+    async def _offer(self, entry: catalog.Entry) -> None:
+        busy = self.query_one("#connectors_busy", BusyIndicator)
+        busy.start(tr("Looking at what would be installed…"))
+        market = self._market()
+        try:
+            offer: Offer = await asyncio.to_thread(market.offer, entry.id)
+            python = await asyncio.to_thread(market.tools_to_download)
+        except MarketError as exc:
+            self._say(exc, entry)
+            return
+        finally:
+            busy.stop()
+        if self.app.screen is not self:
+            return  # the user went elsewhere meanwhile
+        package_index = self._market_limits().package_index_url
+        self.app.push_screen(
+            ConnectorAskScreen(offer, package_index=package_index, python=python),
+            partial(self._answered, market, offer, package_index, python),
+        )
+
+    def _answered(
+        self, market: ConnectorMarket, offer: Offer, package_index: str, python: str,
+        agreed: Optional[bool],
+    ) -> None:
+        if agreed:
+            self.app.push_screen(ConnectorProgressScreen(
+                market, offer, package_index=package_index, python=python,
+            ))
+
+    def _say(self, exc: MarketError, entry: catalog.Entry) -> None:
+        logger.warning("connector page: %s %r", exc.code, exc.detail)
+        name = text.clean(entry.title)
+        if exc.version:
+            name = f"{name} {text.clean(exc.version)}"
+        self.app.notify(
+            text.error(exc, name, app=servonaut.__version__, folder=str(default_root())),
+            severity="error", timeout=15, markup=False,
+        )
+
+    def _ask_removal(self) -> None:
+        entry = self._entry()
+        if entry is None or not entry.installed:
+            return
+        self.app.push_screen(
+            ConfirmActionScreen(
+                title=tr("Remove {family}?", family=text.clean(entry.family)),
+                description=literal(tr(
+                    "{title} {version} ({id})", title=text.clean(entry.title),
+                    version=text.clean(entry.version), id=text.clean(entry.id),
+                )),
+                consequences=[
+                    tr("The connector is removed."),
+                    tr("Its accounts, their cached servers and their private folders are removed."),
+                ],
+                confirm_text=entry.family,
+                action_label=tr("Remove"),
+            ),
+            partial(self._removal_answered, entry),
+        )
+
+    def _removal_answered(self, entry: catalog.Entry, agreed: Optional[bool]) -> None:
+        if agreed:
+            self.run_worker(
+                self._remove(entry), group="connector_install", exclusive=True,
+                exit_on_error=False,
+            )
+
+    async def _remove(self, entry: catalog.Entry) -> None:
+        busy = self.query_one("#connectors_busy", BusyIndicator)
+        name = text.clean(entry.title)
+        busy.start(tr("Removing {name}…", name=name))
+        try:
+            await asyncio.to_thread(self._market().remove, entry.family)
+        except MarketError as exc:
+            self._say(exc, entry)
+        else:
+            self.app.notify(tr("Removed {name}.", name=name), markup=False)
+        finally:
+            busy.stop()
+        self._load(refresh=False)

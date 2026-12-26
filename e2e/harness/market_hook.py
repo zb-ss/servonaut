@@ -6,7 +6,7 @@ imported by the calls that need them. It changes two things, in memory, in
 that process:
 
 * the recovery keys the app trusts, which a release pins in
-  ``connectors/market/trust_root.py``, become the pretend registry's;
+  ``connectors/trust_root.py``, become the pretend registry's;
 * the installer and Python of the marketplace become a stand-in
   (``stand_in_uv.py``, run with this interpreter), so that nothing is
   downloaded and no real installer is looked for.
@@ -29,7 +29,7 @@ from types import MappingProxyType
 from typing import Any
 
 ENV = "SERVONAUT_E2E_MARKET"
-TRUST_MODULE = "servonaut.connectors.market.trust_root"
+TRUST_MODULE = "servonaut.connectors.trust_root"
 SERVICE_MODULE = "servonaut.connectors.market.service"
 
 

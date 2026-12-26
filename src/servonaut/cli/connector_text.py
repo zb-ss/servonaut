@@ -11,11 +11,11 @@ from datetime import datetime
 from typing import Iterable, List, Optional, Sequence
 
 from servonaut.connectors.install import releases
-from servonaut.connectors.market import gate
+from servonaut.connectors.market import catalog, gate
+from servonaut.connectors.market.catalog import newest
 from servonaut.connectors.market.model import Connector, IndexView, Version
 from servonaut.connectors.market.plan import Difference, Plan
 from servonaut.connectors.text import outside_lines, outside_text
-from servonaut.providers.contract import CONTRACT_VERSION
 
 _SHOWN = 300  # characters of one text from outside
 
@@ -70,16 +70,6 @@ def _label(label: str) -> str:
     return gate.LABEL_WORDS.get(label, clean(label))
 
 
-def _numbers(version: str) -> tuple:
-    return tuple(int(part) if part.isdigit() else 0 for part in version.split("."))
-
-
-def newest(connector: Connector) -> Optional[Version]:
-    """The highest version that says what it is; None when none does."""
-    full = [item for item in connector.versions if item.release is not None]
-    return max(full, key=lambda item: _numbers(item.version), default=None)
-
-
 # -- search and info -------------------------------------------------------------
 
 
@@ -91,15 +81,11 @@ def _publisher(connector: Connector) -> str:
 
 def mark(view: IndexView, connector: Connector, version: Version, app: str) -> str:
     """What stands against installing this version, "" when nothing does."""
-    release = version.release
-    if any(
-        block.id == connector.id and block.action == "disable"
-        and (block.versions == ("*",) or version.version in block.versions)
-        for block in view.blocked
-    ):
+    found = catalog.against(view, connector, version, app)
+    if found == catalog.AGAINST_BLOCKED:
         return "   blocked"
-    if release.contract != CONTRACT_VERSION or _numbers(release.min_app_version) > _numbers(app):
-        return f"   needs Servonaut {clean(release.min_app_version)} or newer"
+    if found == catalog.AGAINST_NEWER_APP:
+        return f"   needs Servonaut {clean(version.release.min_app_version)} or newer"
     return ""
 
 

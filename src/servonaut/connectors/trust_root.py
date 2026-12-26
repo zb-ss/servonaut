@@ -2,6 +2,9 @@
 
 These are pinned in the code and change with a release. A setting or an
 environment variable may move where the files are fetched from, never the keys.
+
+It stands outside the marketplace package so that the app can ask whether the
+marketplace is open without loading it.
 """
 
 from __future__ import annotations

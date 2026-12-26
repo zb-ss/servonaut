@@ -3726,6 +3726,8 @@ class ServonautApp(NoticeStartApp):
          tr("Team SSH certificate authority and audit")),
         (tr("Go to BW SSH vault"), "nav_bw_vault",
          tr("Bitwarden SSH-key items and the servers using them")),
+        (tr("Go to Connectors"), "nav_connectors",
+         tr("Find, install and update provider connectors")),
         (tr("Go to Findings"), "nav_findings",
          tr("Proactive monitoring findings across the fleet")),
         (tr("Go to Agent activity"), "nav_agent_activity",
@@ -4480,6 +4482,9 @@ class ServonautApp(NoticeStartApp):
             # upgrade card, or the findings inbox).
             from servonaut.screens.findings import FindingsScreen
             self.switch_screen(FindingsScreen())
+        elif target_id == "nav_connectors":
+            from servonaut.screens.connectors import ConnectorsScreen
+            self.switch_screen(ConnectorsScreen())
         elif target_id == "nav_drift":
             self._open_fleet_memory_tab("drift")
         elif target_id == "nav_memory_export":
