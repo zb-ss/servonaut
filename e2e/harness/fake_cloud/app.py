@@ -351,6 +351,10 @@ class FakeCloud(LoopbackServer):
         self.memory.bind_vault(self.vault.memory_key_ready)
         self.vault.custody_enabled = lambda: self.memory.vault_custody_enabled
         self.vault.memory_key_in_use = self.memory.key_in_use
+        self.vault.retire_memory_key = self.memory.retire_key_in
+        self.vault.drop_vault_snapshots = self.configs.drop_vault_snapshots
+        self.vault.holds_memory_key = self.memory.holds_key_in
+        self.vault.count_vault_snapshots = self.configs.count_vault_snapshots
         self.vault.config_key_in_use = lambda _user, key_id: self.configs.uses_key_id(key_id)
         self.configs.custody_enabled = lambda: self.memory.vault_custody_enabled
         self.configs.passphrase_accepted = lambda: self.memory.passphrase_custody_accepted
@@ -397,7 +401,9 @@ class FakeCloud(LoopbackServer):
         routes_hosted_mcp.add_routes(app, self._store, self.hosted_mcp)
         routes_memory_summary.add_routes(app, self._store, self.summaries)
         routes_memory.add_routes(app, self._store, self.memory, self.vault.authenticate)
-        routes_configs.add_routes(app, self._store, self.configs)
+        routes_configs.add_routes(
+            app, self._store, self.configs,
+            lambda request: self.vault.format2_config_refusal(request, self._store.snapshot().user_id))
         routes_secrets.add_routes(app, self._store, self.secrets)
         routes_vault.add_routes(app, self._store, self.vault)
         routes_findings.add_routes(app, self._store, self.findings)

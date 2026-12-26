@@ -1162,17 +1162,24 @@ _NOT_CONFIGURED = "Memory Sync is not configured. Set up Memory Sync first."
 async def _unlocked_for_pull(sync: Any) -> bool:
     """Whether Memory Sync is usable, trying the vault first and never prompting.
 
-    A key kept in a vault that cannot be opened here gets the vault text (the
-    caller exits 6); a passphrase account stays "not configured" because this
-    command has no way to ask for the passphrase.
+    A key that is locked away or cannot be read gets the text that says why
+    (the caller exits 6); a passphrase account stays "not configured" because
+    this command has no way to ask for the passphrase.
     """
     from servonaut.services.memory.custody_errors import custody_error_message
-    from servonaut.services.memory.interfaces import VaultCustodyLocked
+    from servonaut.services.memory.interfaces import VaultCustodyLocked, VaultCustodyUnavailable
     from servonaut.services.memory.sync_service import VaultUnlock
 
     if not getattr(sync, "is_configured", False):
-        if await sync.unlock_from_vault() is VaultUnlock.VAULT_LOCKED:
-            print(custody_error_message(VaultCustodyLocked()), file=sys.stderr)
+        sync.ask_key_service_again()
+        outcome = await sync.unlock_from_vault()
+        if outcome in (VaultUnlock.VAULT_LOCKED, VaultUnlock.UNAVAILABLE):
+            fallback = (
+                VaultCustodyLocked() if outcome is VaultUnlock.VAULT_LOCKED
+                else VaultCustodyUnavailable("keys_me_unavailable")
+            )
+            text = custody_error_message(sync.unlock_problem) or custody_error_message(fallback)
+            print(text, file=sys.stderr)
             return False
     if not getattr(sync, "is_configured", False):
         print(_NOT_CONFIGURED, file=sys.stderr)
@@ -1663,7 +1670,7 @@ def _cmd_move_key_to_vault(args: Any) -> int:
     except MoveStopped as exc:
         return _fail_move(exc.message, _EXIT_GENERIC_ERROR, use_json)
     except VaultUserError as exc:
-        return _fail_move(str(exc), _EXIT_GENERIC_ERROR, use_json)
+        return _fail_move(custody_error_message(exc) or str(exc), _EXIT_GENERIC_ERROR, use_json)
     except APIError as exc:
         message = custody_error_message(exc) or "The Servonaut service refused the request."
         return _fail_move(message, _EXIT_GENERIC_ERROR, use_json)

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from servonaut.cli import vault
+from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.api_client import APIError
 
@@ -1857,10 +1858,48 @@ def test_vault_list_shows_one_line_per_vault(capsys) -> None:
     assert _run_with(service, ["vault", "list"]) == 0
 
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0].split() == ["Name", "Kind", "Items", "Open", "exposures", "Vault", "ID"]
-    assert lines[1].split() == ["Personal", "personal", "2", "0", VAULT_ID]
-    assert lines[2].split() == ["Team", "vault", "team", "example-team", "0", "0", TEAM_VAULT_ID]
+    assert lines[0].split() == ["Name", "Kind", "State", "Items", "Open", "exposures", "Vault", "ID"]
+    assert lines[1].split() == ["Personal", "personal", "open", "2", "0", VAULT_ID]
+    assert lines[2].split() == ["Team", "vault", "team", "example-team", "open", "0", "0", TEAM_VAULT_ID]
     assert len(lines) == 3
+
+
+def test_vault_list_says_which_vaults_cannot_be_opened(capsys) -> None:
+    personal = {**_vault_record("Personal", "personal", VAULT_ID), "my_grant": None,
+                "access_recovery": {"state": "locked_out"}}
+    team = {**_vault_record("Team vault", "team", TEAM_VAULT_ID, team={"slug": "example-team"}),
+            "my_grant": None, "my_role": "owner",
+            "access_recovery": {"state": "held_by_member", "member_user_ids": [7]}}
+    service = SimpleNamespace(list_vaults=AsyncMock(return_value=[personal, team]))
+
+    assert _run_with(service, ["vault", "list"]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "cannot be opened" in lines[1]
+    assert "held by a member" in lines[2]
+
+
+def test_vault_status_explains_an_unopenable_vault_without_naming_a_missing_command(capsys) -> None:
+    status = {"remote": {"identity": {"trust_status": "confirmed"}, "pending_reset": None},
+              "local_identity": "local-fingerprint"}
+    vaults = [{"vault_id": VAULT_ID, "kind": "personal", "my_grant": None,
+               "access_recovery": {"state": "locked_out"}, "capabilities": ["discard_vault"]}]
+    facade = SimpleNamespace(
+        list_vaults=AsyncMock(return_value=vaults), can_create_personal_vault=lambda: True,
+        add_holder_names=AsyncMock(return_value=vaults),
+    )
+
+    async def next_step(status):
+        return await VaultCommandService.next_step(facade, status)
+
+    service = SimpleNamespace(status=AsyncMock(return_value=status), next_step=next_step)
+
+    assert _run_with(service, ["vault", "status"]) == 0
+
+    out = capsys.readouterr().out
+    assert "Next step: Your personal vault cannot be opened any more" in out
+    assert "Run:" not in out
+    assert "start-over" not in out
 
 
 def test_vault_list_without_vaults_says_how_to_create_one(capsys) -> None:

@@ -43,7 +43,9 @@ from servonaut.screens.bulk_action import BulkActionModal, BulkPreset
 from servonaut.screens.vault_rename_key_modal import VaultRenameKeyModal
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
+from servonaut.screens._vault_blocked import blocked_sentence, state_word
 from servonaut.services.vault import onboarding
+from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
     approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
@@ -1325,6 +1327,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         super().__init__()
         self._setup_running = False
         self._vaults: list[dict[str, Any]] = []
+        # The identity status read with the vault list: what may be said about an unopenable vault.
+        self._identity_status: Mapping[str, Any] = {}
         self._items: list[dict[str, Any]] = []
         self._key_names: dict[str, Optional[str]] = {}
         self._devices: list[dict[str, Any]] = []
@@ -1957,10 +1961,21 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         return [
             self._title_fact(row.get("name") or tr("Unnamed vault")),
             self._fact(tr("Kind"), _KIND_WORD.get(row.get("kind"), row.get("kind"))),
+            self._fact(tr("State"), state_word(vault_state(row))),
             self._fact(tr("Items"), counts.get("items", 0)),
             self._fact(tr("Open exposures"), counts.get("open_exposures", 0)),
             self._fact(tr("Vault ID"), row.get("vault_id")),
+            *self._blocked_facts(row),
         ]
+
+    def _blocked_facts(self, row: Mapping[str, Any]) -> list[Content]:
+        """Why this vault cannot be opened, under its facts."""
+        explanation = self._blocked_explanation(row)
+        return [Content(""), Content(explanation)] if explanation else []
+
+    def _blocked_explanation(self, vault: Mapping[str, Any]) -> Optional[str]:
+        code = onboarding.vault_problem(vault, self._identity_status)
+        return None if code is None else blocked_sentence(code, vault, self.scrub_text)
 
     def _item_facts(self, row: Mapping[str, Any]) -> list[Content]:
         if row.get("type") in APP_KEY_LABELS:
@@ -2321,7 +2336,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         self._resume_after_update_refusal()
         self._set_identity_state("ready")
-        self._vaults = [dict(row) for row in vaults or []]
+        self._vaults = await self._with_holder_names(service, [dict(row) for row in vaults or []])
         for view in _SCOPED_VIEWS:
             self._view_counts.pop(view, None)
         fingerprint = getattr(status, "fingerprint", None)
@@ -2332,16 +2347,32 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             if fingerprint else tr("Identity fingerprint: not enrolled")
         )
         if isinstance(status, Mapping):
+            self._identity_status = status
             step = onboarding.next_step(
                 status, self._vaults, can_create_personal=await self._can_create_personal(service)
             )
             if step.code != "ready":
-                line += f" · {step.message}"
+                line += f" · {self._step_message(step, status)}"
             label = {"reset_identity": tr("Recovery needed")}.get(step.code, tr("Identity available"))
             self._identity_summary(label, step.action)
         self._status(line)
         self._table_mode = "vaults"
         self._render_vaults()
+
+    @staticmethod
+    async def _with_holder_names(service: Any, vaults: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        try:
+            return await _invoke(service, "add_holder_names", vaults=vaults)
+        except Exception:
+            return vaults  # names are a courtesy: the sentence then says "a member"
+
+    def _step_message(self, step: onboarding.NextStep, status: Mapping[str, Any]) -> str:
+        """The step's own message; a vault that cannot be opened is explained in the screen's language."""
+        blocked = onboarding.blocking_vault(self._vaults, status)
+        if blocked is None or blocked[0] != step.code:
+            return step.message
+        code, vault = blocked
+        return blocked_sentence(code, vault, self.scrub_text)
 
     def _show_update_required(self, error: ClientUpdateRequiredError) -> None:
         self._set_identity_state("update_required")
@@ -2360,7 +2391,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return False
 
     def _refuse_without_access(self, vault: Mapping[str, Any]) -> bool:
-        """Explain a team vault this user holds no key for, instead of a server refusal."""
+        """Explain a vault this user holds no key for, instead of a server refusal."""
+        explanation = self._blocked_explanation(vault)
+        if explanation is not None:
+            self._status(explanation)
+            return True
         if not onboarding.is_awaiting_access(vault):
             return False
         self._status(onboarding.AWAITING_ACCESS.message)
@@ -2524,6 +2559,13 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self.app.notify(tr("Could not check which vaults you can create ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
             return
         if not options:
+            personal = next((row for row in self._vaults if row.get("kind") == "personal"), None)
+            explanation = None if personal is None else self._blocked_explanation(personal)
+            if explanation is not None:
+                self._status(tr(
+                    "{reason} A new personal vault cannot be created while this one exists.", reason=explanation,
+                ))
+                return
             self._status(
                 tr("There is no vault to create: you already have a personal vault or your plan does not include one, "
                 "and each team you own or administer already has a vault.")

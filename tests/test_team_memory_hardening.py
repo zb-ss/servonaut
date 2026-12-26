@@ -906,3 +906,57 @@ class TestOneOwnServerPredicate:
         assert asyncio.run(tools._memory_target(dict(self.ROW)))["id"] == "i-mine"
         own["public_ip"] = "10.0.0.6"  # another server: the team row stays its own
         assert asyncio.run(tools._memory_target(dict(self.ROW)))["id"] == "share-1"
+
+
+@pytest.mark.asyncio
+async def test_an_unopenable_vault_is_not_reported_as_never_set_up():
+    """The MCP server must not tell a set-up account to set Memory Sync up."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from servonaut.services.memory.headless_shared import (
+        HeadlessSharedMemory,
+        LockReason,
+        locked_hint,
+        upload_locked_text,
+    )
+    from servonaut.services.memory.interfaces import VaultCustodyUnavailable
+    from servonaut.services.memory.sync_service import VaultUnlock
+
+    sync = MagicMock(is_configured=False)
+    sync.unlock_from_vault = AsyncMock(return_value=VaultUnlock.UNAVAILABLE)
+    sync.unlock_problem = VaultCustodyUnavailable("personal_vault_unopenable")
+    sync.is_enrolled_locally.return_value = False
+
+    reason = await HeadlessSharedMemory(MagicMock(), sync, MagicMock()).check_lock()
+
+    assert reason is LockReason.VAULT_UNOPENABLE
+    for text in (locked_hint(reason), upload_locked_text(reason)):
+        assert "cannot be opened with your vault identity" in text
+        assert "not set up" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["vault_key_missing", "vault_key_unchecked"])
+async def test_an_open_vault_without_the_key_is_not_told_to_unlock(cause):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from servonaut.services.memory.headless_shared import (
+        HeadlessSharedMemory,
+        LockReason,
+        locked_hint,
+        upload_locked_text,
+    )
+    from servonaut.services.memory.interfaces import VaultCustodyLocked
+    from servonaut.services.memory.sync_service import VaultUnlock
+
+    sync = MagicMock(is_configured=False)
+    sync.unlock_from_vault = AsyncMock(return_value=VaultUnlock.VAULT_LOCKED)
+    sync.unlock_problem = VaultCustodyLocked(cause)
+
+    reason = await HeadlessSharedMemory(MagicMock(), sync, MagicMock()).check_lock()
+
+    assert reason is LockReason.VAULT_KEY_MISSING
+    assert "choose Try again" in locked_hint(reason)
+    assert "The Memory Sync key is not in your vault." in upload_locked_text(reason)
+    for text in (locked_hint(reason), upload_locked_text(reason)):
+        assert "Unlock" not in text and "add this device" not in text

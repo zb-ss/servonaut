@@ -496,3 +496,12 @@ def test_the_marker_never_holds_a_private_key(tmp_path) -> None:
     raw = env.marker_path.read_text()
     assert base64.b64encode(pair.private_key).decode() not in raw
     assert set(json.loads(raw)) <= {"v", "user_id", "custody", "fingerprint", "public_key", "checked_at"}
+
+
+@pytest.mark.asyncio
+async def test_unlock_from_vault_keeps_why_it_could_not(tmp_path) -> None:
+    env = Env(tmp_path)
+    env.items.list_error = OFFLINE
+    sync = _sync_with(env)
+    assert await sync.unlock_from_vault() is VaultUnlock.UNAVAILABLE
+    assert str(sync.unlock_problem) == "vault_unreadable"

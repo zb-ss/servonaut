@@ -20,6 +20,15 @@ PERSONAL_VAULT_NAME = "Personal"
 _LIST_PAGE_SIZE = 200
 
 
+class PersonalVaultUnopenable(VaultUserError):
+    """The caller's personal vault has no grant for their current vault identity."""
+
+    code = "personal_vault_unopenable"
+
+    def __init__(self) -> None:
+        super().__init__("your personal vault cannot be opened with your vault identity")
+
+
 @dataclass(frozen=True)
 class AppKeyRef:
     """A live key item: ids and public values only, never key material."""
@@ -48,14 +57,29 @@ class AppKeyItems:
         self._can_create_personal_vault = can_create_personal_vault
 
     async def personal_vault_id(self, create: bool = False) -> str | None:
-        """The personal vault's id; it is created only when *create* is set and the plan allows it."""
+        """The personal vault's id; it is created only when *create* is set and the plan allows it.
+
+        Raises:
+            PersonalVaultUnopenable: the list shows the caller's own vault
+                without a grant, or names a way to recover its access, so no
+                app can open it.
+        """
+        unopenable = False
         for row in await self._vaults.list_vaults():
             if row.get("kind") != "personal" or not row.get("vault_id"):
+                continue
+            # ``access_recovery`` is also named when a grant is there but the
+            # current version was signed by an earlier identity.
+            closed = row.get("my_grant") is None or row.get("access_recovery") is not None
+            if closed and self._items.is_own_personal_vault(row):
+                unopenable = True
                 continue
             # The list row's label is unsigned; the verified vault's scope and owner decide.
             vault = await self._vaults.get_vault(str(row["vault_id"]))
             if self._items.is_own_personal_vault(vault):
                 return str(row["vault_id"])
+        if unopenable:
+            raise PersonalVaultUnopenable()
         if not create or not self._can_create_personal_vault():
             return None
         created = await self._vaults.create_personal(PERSONAL_VAULT_NAME)

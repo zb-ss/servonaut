@@ -86,6 +86,29 @@ class ConfigSnapshots:
         with self._lock:
             return any(s.get("key_id") == key_id for s in self._snapshots)
 
+    def count_vault_snapshots(self, key_ids: set[str]) -> int:
+        """How many vault snapshots are sealed under *key_ids*."""
+        with self._lock:
+            return sum(s["key_custody"] == "vault" and s["key_id"] in key_ids for s in self._snapshots)
+
+    def drop_vault_snapshots(self, key_ids: set[str]) -> int:
+        """Delete the vault snapshots sealed under *key_ids* (their vault was discarded)."""
+        with self._lock:
+            keep = [s for s in self._snapshots if not (s["key_custody"] == "vault" and s["key_id"] in key_ids)]
+            dropped = len(self._snapshots) - len(keep)
+            self._snapshots = keep
+            return dropped
+
+    def seed_passphrase_snapshot(self, *, name: str = "default") -> dict[str, Any]:
+        """A snapshot sealed under a passphrase key (random ciphertext of the right shape)."""
+        return self._append({
+            "name": name, "encryption": ENCRYPTION,
+            "data": base64.b64encode(os.urandom(48)).decode(),
+            "salt": base64.b64encode(os.urandom(16)).decode(),
+            "iv": base64.b64encode(os.urandom(12)).decode(),
+            "tag": base64.b64encode(os.urandom(16)).decode(),
+        }, "passphrase", None)
+
     def seed_vault_snapshot(self, key_id: Optional[str] = None, *, name: str = "default") -> dict[str, Any]:
         """A snapshot sealed under a vault key (random ciphertext of the right shape)."""
         key_id = key_id or os.urandom(32).hex()
@@ -217,14 +240,21 @@ class ConfigSnapshots:
             return len(self._snapshots) != before
 
 
-def add_routes(app: web.Application, store: ScenarioStore, snapshots: ConfigSnapshots) -> None:
-    """Register the config-snapshot routes on *app*."""
+def add_routes(app: web.Application, store: ScenarioStore, snapshots: ConfigSnapshots,
+               update_required: Callable[[web.Request], Optional[web.Response]] = lambda _request: None) -> None:
+    """Register the config-snapshot routes on *app*.
 
-    def guarded(handler: Any) -> Any:
+    *update_required* is the 426 an app gets while the account's config key is
+    in a vault it cannot open. It applies to reading and writing snapshots, not
+    to renaming or deleting them.
+    """
+
+    def guarded(handler: Any, *, needs_key: bool = True) -> Any:
         async def wrapper(request: web.Request) -> web.StreamResponse:
             if not bearer_ok(request, store):
                 return unauthorized()
-            return await handler(request)
+            refusal = update_required(request) if needs_key else None
+            return refusal if refusal is not None else await handler(request)
 
         return wrapper
 
@@ -264,11 +294,15 @@ def add_routes(app: web.Application, store: ScenarioStore, snapshots: ConfigSnap
             return _not_found()
         return web.Response(status=204)
 
+    async def restore(_request: web.Request) -> web.Response:
+        raise web.HTTPNotFound()  # Not modelled; only its 426 is.
+
     one = f"{CONFIGS}/{{snapshot_id}}"
+    app.router.add_post(f"{one}/restore", guarded(restore))
     app.router.add_post(CONFIGS, guarded(push))
     app.router.add_get(CONFIGS, guarded(listing))
-    app.router.add_delete(CONFIGS, guarded(delete_many))
+    app.router.add_delete(CONFIGS, guarded(delete_many, needs_key=False))
     app.router.add_get(f"{CONFIGS}/latest", guarded(latest))
     app.router.add_get(one, guarded(fetch))
-    app.router.add_patch(one, guarded(rename))
-    app.router.add_delete(one, guarded(delete))
+    app.router.add_patch(one, guarded(rename, needs_key=False))
+    app.router.add_delete(one, guarded(delete, needs_key=False))

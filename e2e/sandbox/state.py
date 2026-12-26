@@ -40,7 +40,10 @@ SCHEMA = 2
 SINGLE = "single"
 MULTI_ACCOUNT = "multi-account"
 CONTRACT_PROVIDER = "contract-provider"
-SCENARIOS = (SINGLE, MULTI_ACCOUNT, CONTRACT_PROVIDER)
+VAULT_START_OVER = "vault-start-over"
+# The vault capability that scenario's service announces.
+DISCARD_CAPABILITY = "discard_vault"
+SCENARIOS = (SINGLE, MULTI_ACCOUNT, CONTRACT_PROVIDER, VAULT_START_OVER)
 STATE_FILE = "state.json"
 MARKER = ".servonaut-qa-sandbox"
 POINTER_DIR = "servonaut-qa"

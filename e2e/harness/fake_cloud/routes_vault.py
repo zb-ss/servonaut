@@ -24,7 +24,6 @@ import copy
 import datetime as dt
 import hashlib
 import hmac
-import json
 import os
 import re
 import struct
@@ -49,12 +48,28 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from e2e.harness.fake_cloud.routes_auth import bearer_ok, json_body, unauthorized
+from e2e.harness.fake_cloud import routes_vault_discard, routes_vault_format2
+from e2e.harness.fake_cloud.routes_vault_discard import VaultRecovery, retired_identity
+from e2e.harness.fake_cloud.routes_vault_format2 import VaultFormat2
 from e2e.harness.fake_cloud.state import ScenarioStore
+from e2e.harness.fake_cloud.vault_wire import (
+    KEY_BYTES,
+    _approval_expiry,
+    _b64,
+    _decode,
+    _digest,
+    _error,
+    _fingerprint,
+    _lp,
+    _now,
+    _refusal,
+    _uuid,
+    _verify,
+    json_dumps,
+)
 
 VAULT = "/api/v1/vault"
 VAULTS = "/api/v1/vaults"
-UUID = uuid.UUID
-KEY_BYTES = 32
 SIG_BYTES = 64
 REQUEST_NONCE_BYTES = 16
 DEVICE_NONCE_BYTES = 32
@@ -99,89 +114,6 @@ CA_ACTIVATION_REFUSALS = {
     "frozen": (409, "ssh_ca_enable_frozen", "Switching on SSH certificates is paused. Contact support."),
     "busy": (503, "ssh_ca_busy", "Another SSH CA activation is in progress. Try again shortly."),
 }
-
-
-def _now() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat()
-
-
-def _approval_expiry() -> str:
-    """A real future deadline for client-side pending-device validation."""
-    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=15)).isoformat()
-
-
-def _b64(value: bytes) -> str:
-    return base64.b64encode(value).decode("ascii")
-
-
-def json_dumps(value: object) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
-
-
-def _decode(value: object, size: Optional[int] = None) -> Optional[bytes]:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        decoded = base64.b64decode(value, validate=True)
-    except (ValueError, TypeError):
-        return None
-    return decoded if size is None or len(decoded) == size else None
-
-
-def _uuid(value: object) -> Optional[str]:
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = UUID(value)
-    except (ValueError, AttributeError):
-        return None
-    return value if str(parsed) == value and parsed.version == 4 else None
-
-
-def _fingerprint(value: object) -> Optional[bytes]:
-    """The identity fingerprint is a lowercase hexadecimal wire value."""
-    if not isinstance(value, str) or len(value) != KEY_BYTES * 2:
-        return None
-    try:
-        decoded = bytes.fromhex(value)
-    except ValueError:
-        return None
-    return decoded if decoded.hex() == value else None
-
-
-def _lp(*values: object) -> bytes:
-    """Contract §3.1 length-prefix encoding."""
-    encoded: list[bytes] = []
-    for value in values:
-        if isinstance(value, str):
-            raw = value.encode("utf-8")
-        elif isinstance(value, bytes):
-            raw = value
-        elif isinstance(value, int):
-            raw = struct.pack(">Q", value)
-        else:
-            raise TypeError(f"cannot LP encode {type(value)!r}")
-        encoded.append(struct.pack(">I", len(raw)) + raw)
-    return b"".join(encoded)
-
-
-def _digest(*values: object) -> bytes:
-    return hashlib.sha256(_lp(*values)).digest()
-
-
-def _error(code: str, message: str, status: int, /, **details: Any) -> web.Response:
-    error: dict[str, Any] = {"code": code, "message": message}
-    if details:
-        error["details"] = details
-    return web.json_response({"error": error}, status=status)
-
-
-def _refusal(status: int, code: str, message: str, **details: Any) -> tuple[int, dict[str, Any]]:
-    """The (status, body) form of :func:`_error`, for state methods shared with controls."""
-    error: dict[str, Any] = {"code": code, "message": message}
-    if details:
-        error["details"] = details
-    return status, {"error": error}
 
 
 # Item types that hold a Servonaut key: personal vault only, a fingerprint of
@@ -229,10 +161,22 @@ class _Device:
     activated_at: Optional[str] = None
     revoked_at: Optional[str] = None
     revoke_reason: Optional[str] = None
+    last_seen_at: Optional[str] = None
+    # Format 2: the hybrid key of a device that registered in it, the highest
+    # format header it has sent, the pins of its approval and whether the
+    # sealed values were collected.
+    kem_key: Optional[bytes] = None
+    max_vault_format: int = 1
+    pins_blob: Optional[bytes] = None
+    bundle_fetched: bool = False
 
 
-class VaultCloud:
+class VaultCloud(VaultFormat2, VaultRecovery):
     """Thread-safe opaque Vault state with strict device authentication."""
+
+    team_id = TEAM_ID
+    team_slug = TEAM_SLUG
+    _new_device = _Device
 
     def __init__(
         self, user_id: Callable[[], int], *,
@@ -253,6 +197,11 @@ class VaultCloud:
         self.custody_enabled: Callable[[], bool] = lambda: True
         self.memory_key_in_use: Optional[Callable[[int, str], bool]] = None
         self.config_key_in_use: Optional[Callable[[int, str], bool]] = None
+        # What else a discarded vault takes with it: the Memory Sync key, config snapshots.
+        self.retire_memory_key: Callable[[int, set[str]], bool] = lambda _user, _fingerprints: False
+        self.drop_vault_snapshots: Callable[[set[str]], int] = lambda _key_ids: 0
+        self.holds_memory_key: Callable[[int, set[str]], bool] = lambda _user, _fingerprints: False
+        self.count_vault_snapshots: Callable[[set[str]], int] = lambda _key_ids: 0
         self.reset()
 
     def reset(self) -> None:
@@ -288,6 +237,8 @@ class VaultCloud:
             self._capabilities: Optional[list[str]] = None
             # (vault_id, item_id) -> {"members": m, "servers": s} for other members' bindings.
             self._other_member_bindings: dict[tuple[str, str], dict[str, int]] = {}
+            self._reset_recovery()
+            self._reset_format2()
 
     def set_capabilities(self, capabilities: Optional[Any]) -> None:
         """Control: the optional feature strings the service announces on vaults.
@@ -585,14 +536,15 @@ class VaultCloud:
         with self._lock:
             self._devices[device_id].status = "revoked"
 
-    def retire_identity(self, user_id: int) -> str:
+    def retire_identity(self, user_id: int, *, compromised: bool = False) -> str:
         """Control: the user's identity is reset, so a fresh ``vault setup`` creates a replacement.
 
         The identity moves to the retired list; the user's devices, recovery
         wrap and grants (in every vault) go with it. What the retired identity
         already signed stays on the vaults (versions, grants it made, items it
         wrote), and a vault response still names it where it is referenced.
-        Returns the retired identity's id.
+        With ``compromised`` it was given up as compromised, which its
+        ``trust_status`` goes on saying. Returns the retired identity's id.
 
         The real service confirms a reset by e-mail before it takes effect;
         the fake applies it at once, which is the only simplification here.
@@ -610,7 +562,7 @@ class VaultCloud:
                 if not any(int(member["user_id"]) == user_id for member in members):
                     raise ValueError(f"user {user_id} has a static roster entry that would keep the old identity")
                 vault["roster"] = [entry for entry in vault["roster"] if entry["user_id"] != user_id]
-            self._retired_identities.append({**identity, "status": "retired", "grantable": False})
+            self._retired_identities.append(retired_identity(identity, compromised))
             del self._identities[user_id]
             self._fixture_keys.pop(user_id, None)
             self._recovery_wraps.pop(user_id, None)
@@ -624,10 +576,10 @@ class VaultCloud:
         return self._identities.get(user_id)
 
     def _public_identity(self, identity: dict[str, Any]) -> dict[str, Any]:
-        return copy.deepcopy(identity)
+        return self.f2_identity(copy.deepcopy(identity))
 
     def _public_device(self, device: _Device, current: Optional[str]) -> dict[str, Any]:
-        return {
+        return self.f2_device({
             "device_id": device.device_id, "name": device.name, "platform": device.platform,
             "client": device.client, "device_sig_public_key": _b64(device.sig_key),
             "device_enc_public_key": _b64(device.enc_key), "status": device.status,
@@ -636,9 +588,9 @@ class VaultCloud:
             "ssh_public_key": device.ssh_public_key,
             "ssh_key_fingerprint": self._ssh_fingerprint(device.ssh_public_key),
             "created_at": device.created_at, "activated_at": device.activated_at,
-            "last_seen_at": None, "revoked_at": device.revoked_at,
+            "last_seen_at": device.last_seen_at, "revoked_at": device.revoked_at,
             "revoke_reason": device.revoke_reason, "is_current": current == device.device_id,
-        }
+        }, device)
 
     @staticmethod
     def _ssh_fingerprint(public_key: Optional[str]) -> Optional[str]:
@@ -716,9 +668,7 @@ class VaultCloud:
             if nonce_key in self._used_nonces:
                 return None, _error("device_signature_replayed", "Device signature nonce was already used", 403)
             self._used_nonces.add(nonce_key)
-            if device.status == "active" and not request.path.endswith("/devices/me/approval"):
-                # The approval is handed out until the device signs something else.
-                device.sealed_bundle = device.endorsement_signature = None
+            device.last_seen_at = _now()
             return device, None
 
     def authenticate_bootstrap(
@@ -772,55 +722,65 @@ class VaultCloud:
             identity = self._identity(user_id)
             devices = [self._public_device(d, current_device) for d in self._devices.values() if d.user_id == user_id]
             wrap = self._recovery_wraps.get(user_id)
-            return {
+            return self.f2_identity_status({
                 "identity": self._public_identity(identity) if identity else None,
-                "pending_reset": None, "previous_identities": [], "devices": devices,
+                "pending_reset": self.pending_reset(user_id), "previous_identities": [], "devices": devices,
                 "recovery_wrap": {"present": wrap is not None, "created_at": wrap["created_at"] if wrap else None,
                                   "last_fetched_at": wrap.get("last_fetched_at") if wrap else None},
                 "settings": {"request_signature_skew_seconds": MAX_SKEW_SECONDS,
                              "device_approval_ttl_seconds": 900, "poll_after_seconds": 300},
                 "mfa": None,
-            }
+            }, user_id)
+
+    def _parsed_enrollment(
+        self, user_id: int, body: dict[str, Any],
+    ) -> tuple[Optional[tuple[dict[str, Any], _Device, bytes]], Optional[tuple[int, dict[str, Any]]]]:
+        """``(identity, device, recovery blob)`` from an enrolment body, or the refusal."""
+        identity_body, device_body, recovery = body.get("identity"), body.get("device"), body.get("recovery_wrap")
+        if not isinstance(identity_body, dict) or not isinstance(device_body, dict) or not isinstance(recovery, dict):
+            return None, (422, {"error": {"code": "validation_failed", "message": "identity, device and recovery_wrap are required"}})
+        identity_id, device_id = _uuid(identity_body.get("identity_id")), _uuid(device_body.get("device_id"))
+        sig_pk, enc_pk = _decode(identity_body.get("sig_public_key"), KEY_BYTES), _decode(identity_body.get("enc_public_key"), KEY_BYTES)
+        self_sig = _decode(identity_body.get("self_signature"), SIG_BYTES)
+        device_sig = _decode(device_body.get("device_sig_public_key"), KEY_BYTES)
+        device_enc = _decode(device_body.get("device_enc_public_key"), KEY_BYTES)
+        registration = _decode(device_body.get("registration_signature"), SIG_BYTES)
+        endorsement = _decode(device_body.get("endorsement_signature"), SIG_BYTES)
+        blob = _decode(recovery.get("blob"), RECOVERY_WRAP_BYTES)
+        if not all((identity_id, device_id, sig_pk, enc_pk, self_sig, device_sig, device_enc, registration, endorsement, blob)):
+            return None, (422, {"error": {"code": "validation_failed", "message": "Invalid identity enrolment shape"}})
+        try:
+            VerifyKey(sig_pk).verify(_lp("svn-vi-self-v1", identity_id, user_id, sig_pk, enc_pk), self_sig)
+            VerifyKey(device_sig).verify(_lp("svn-dev-reg-v1", device_id, user_id, device_sig, device_enc, b"\0" * 32), registration)
+            VerifyKey(sig_pk).verify(_lp("svn-dev-endorse-v1", identity_id, user_id, device_id, device_sig, device_enc), endorsement)
+        except BadSignatureError:
+            return None, (422, {"error": {"code": "invalid_signature", "message": "Identity enrolment signature did not verify"}})
+        fingerprint = _digest("svn-vi-fp-v1", sig_pk, enc_pk)
+        identity = {"identity_id": identity_id, "user_id": user_id, "sig_public_key": _b64(sig_pk),
+                    "enc_public_key": _b64(enc_pk), "fingerprint": fingerprint.hex(),
+                    "self_signature": _b64(self_sig), "alg": "svn-v1", "status": "active", "created_at": _now()}
+        device = _Device(user_id, device_id, str(device_body.get("name") or "device"),
+                         str(device_body.get("platform") or "other"), str(device_body.get("client") or "cli"),
+                         device_sig, device_enc, status="active", activation_method="first_device",
+                         created_at=_now(), activated_at=_now())
+        return (identity, device, blob), None
 
     def enrol_identity(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         with self._lock:
             user_id = self._user_id()
             if self._identity(user_id) is not None:
                 return 409, {"error": {"code": "identity_exists", "message": "An identity already exists"}}
-            identity_body, device_body, recovery = body.get("identity"), body.get("device"), body.get("recovery_wrap")
-            if not isinstance(identity_body, dict) or not isinstance(device_body, dict) or not isinstance(recovery, dict):
-                return 422, {"error": {"code": "validation_failed", "message": "identity, device and recovery_wrap are required"}}
-            identity_id, device_id = _uuid(identity_body.get("identity_id")), _uuid(device_body.get("device_id"))
-            sig_pk, enc_pk = _decode(identity_body.get("sig_public_key"), KEY_BYTES), _decode(identity_body.get("enc_public_key"), KEY_BYTES)
-            self_sig = _decode(identity_body.get("self_signature"), SIG_BYTES)
-            device_sig = _decode(device_body.get("device_sig_public_key"), KEY_BYTES)
-            device_enc = _decode(device_body.get("device_enc_public_key"), KEY_BYTES)
-            registration = _decode(device_body.get("registration_signature"), SIG_BYTES)
-            endorsement = _decode(device_body.get("endorsement_signature"), SIG_BYTES)
-            blob = _decode(recovery.get("blob"), RECOVERY_WRAP_BYTES)
-            if not all((identity_id, device_id, sig_pk, enc_pk, self_sig, device_sig, device_enc, registration, endorsement, blob)):
-                return 422, {"error": {"code": "validation_failed", "message": "Invalid identity enrolment shape"}}
-            try:
-                VerifyKey(sig_pk).verify(_lp("svn-vi-self-v1", identity_id, user_id, sig_pk, enc_pk), self_sig)
-                VerifyKey(device_sig).verify(_lp("svn-dev-reg-v1", device_id, user_id, device_sig, device_enc, b"\0" * 32), registration)
-                VerifyKey(sig_pk).verify(_lp("svn-dev-endorse-v1", identity_id, user_id, device_id, device_sig, device_enc), endorsement)
-            except BadSignatureError:
-                return 422, {"error": {"code": "invalid_signature", "message": "Identity enrolment signature did not verify"}}
-            fingerprint = _digest("svn-vi-fp-v1", sig_pk, enc_pk)
+            parsed, failure = self._parsed_enrollment(user_id, body)
+            if failure is not None:
+                return failure
+            identity, device, blob = parsed
             confirmed = self.identity_confirmation == "auto"
-            identity = {"identity_id": identity_id, "user_id": user_id, "sig_public_key": _b64(sig_pk),
-                        "enc_public_key": _b64(enc_pk), "fingerprint": fingerprint.hex(),
-                        "self_signature": _b64(self_sig), "alg": "svn-v1", "status": "active",
-                        "trust_status": "confirmed" if confirmed else "pending_confirmation",
-                        "grantable": confirmed, "confirmed_via": "fixture" if confirmed else None, "created_at": _now()}
-            device = _Device(user_id, device_id, str(device_body.get("name") or "device"),
-                             str(device_body.get("platform") or "other"), str(device_body.get("client") or "cli"),
-                             device_sig, device_enc, status="active", activation_method="first_device",
-                             created_at=_now(), activated_at=_now())
-            self._identities[user_id], self._devices[device_id] = identity, device
+            identity.update({"trust_status": "confirmed" if confirmed else "pending_confirmation",
+                             "grantable": confirmed, "confirmed_via": "fixture" if confirmed else None})
+            self._identities[user_id], self._devices[device.device_id] = identity, device
             self._recovery_wraps[user_id] = {"blob": blob, "created_at": _now(), "last_fetched_at": None}
             confirmation = {"state": "confirmed", "expires_at": None} if confirmed else self._link_sent("pending_confirmation")
-            return 201, {"identity": self._public_identity(identity), "device": self._public_device(device, device_id),
+            return 201, {"identity": self._public_identity(identity), "device": self._public_device(device, device.device_id),
                          "confirmation": confirmation}
 
     @staticmethod
@@ -837,8 +797,14 @@ class VaultCloud:
             identity.update({"trust_status": "pending_confirmation", "grantable": False, "confirmed_via": None})
 
     def confirm_identity(self, user_id: int, *, via: str = "email") -> None:
-        """Control: the user opened the e-mailed link (or confirmed with MFA)."""
+        """Control: the user opened the e-mailed link (or confirmed with MFA).
+
+        With a reset waiting, the link confirms the reset.
+        """
         with self._lock:
+            if user_id in self._pending_resets:
+                self.confirm_reset(user_id)
+                return
             identity = self._identity(user_id)
             if identity is None:
                 raise KeyError(user_id)
@@ -881,7 +847,12 @@ class VaultCloud:
                          "approval": {"state": "pending", "expires_at": _approval_expiry(), "attempts_remaining": 1}}
 
     def vault_list(self, user_id: int) -> list[dict[str, Any]]:
-        return [self._vault_payload(vault, user_id) for vault in self._vaults.values() if self._role(vault, user_id)]
+        rows = [self._vault_payload(vault, user_id) for vault in self._vaults.values() if self._role(vault, user_id)]
+        # Only the single team vault carries the people; list rows do not.
+        for row in rows:
+            row.pop("roster", None)
+            row.pop("identities", None)
+        return self.f2_list(rows)
 
     def _role(self, vault: dict[str, Any], user_id: int) -> Optional[str]:
         if vault["kind"] == "personal":
@@ -955,7 +926,8 @@ class VaultCloud:
         authored = set()
         for item in self._items.get(vault["vault_id"], {}).values():
             authored |= {item.get("author_identity_id"), item.get("wrapper_identity_id")}
-        # A retired identity is named wherever a version, grant or item still refers to it.
+        wanted |= self._recovery_identity_ids(vault["vault_id"])
+        # A retired identity is named wherever a version, grant, recovery key or item still refers to it.
         named = [row for row in self._retired_identities if row["identity_id"] in wanted | authored]
         current = [identity for identity in self._identities.values() if identity["identity_id"] in wanted]
         return {identity["identity_id"]: self._public_identity(identity) for identity in [*current, *named]}
@@ -975,18 +947,14 @@ class VaultCloud:
                                        "grant": write, "rotate": write, "manage": write, "view_exposures": write},
                        "counts": {"items": live_item_count, "open_exposures": open_exposure_count,
                                   "pending_recipients": sum(entry["status"] == "awaiting_grant" for entry in roster)},
-                       "poll_after_seconds": 300, "access_recovery": None})
+                       "poll_after_seconds": 300})
+        self._add_access_recovery(answer, vault, user_id)
         if self._capabilities is not None:
             answer["capabilities"] = list(self._capabilities)
-        escrow = [
-            {key: row[key] for key in ("escrow_id", "label", "enc_public_key", "owner_identity_id", "signature", "created_at", "revoked_at")}
-            for row in vault.get("escrow", {}).values()
-        ]
-        answer["escrow"] = escrow
         if vault["kind"] == "team":
             answer["roster"] = copy.deepcopy(roster)
             answer["identities"] = self._referenced_identities(vault, roster)
-        return answer
+        return self.f2_vault(answer, vault, user_id)
 
     def create_personal(self, user_id: int, body: dict[str, Any], *, team_slug: Optional[str] = None) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -996,7 +964,7 @@ class VaultCloud:
             kind = "team" if team_slug is not None else "personal"
             existing = next((v for v in self._vaults.values() if v["kind"] == kind and ((v.get("team") or {}).get("slug") == team_slug if team_slug else v["owner_user_id"] == user_id)), None)
             if existing:
-                return 409, {"error": {"code": "already_exists", "message": "Vault already exists"}}
+                return 409, {"error": {"code": "vault_exists", "message": "Vault already exists"}}
             vault_id = _uuid(body.get("vault_id"))
             version = body.get("version")
             grants = body.get("grants")
@@ -1029,94 +997,6 @@ class VaultCloud:
             vault["grants"][user_id] = {"grant_id": str(uuid.uuid4()), "version": 1, "sealed_private_key": _b64(sealed), "granter_identity_id": identity["identity_id"], "signature": _b64(grant_sig), "created_at": _now()}
             self._vaults[vault_id], self._items[vault_id], self._exposures[vault_id] = vault, {}, []
             return 201, self._vault_payload(vault, user_id)
-
-    def register_escrow(self, vault_id: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:
-        """``POST …/escrow``: the vault's owner registers an offline recovery key (contract 6.9)."""
-        with self._lock:
-            vault = self._vaults.get(vault_id)
-            identity = self._identity(user_id)
-            if vault is None or identity is None or self._role(vault, user_id) != "owner":
-                return 404, {"error": {"code": "not_found", "message": "Vault not found"}}
-            escrow_id = _uuid(body.get("escrow_id"))
-            enc_key = _decode(body.get("enc_public_key"), KEY_BYTES)
-            signature = _decode(body.get("signature"), SIG_BYTES)
-            label = body.get("label")
-            if escrow_id is None or enc_key is None or signature is None or not isinstance(label, str) or not label:
-                return 422, {"error": {"code": "validation_failed", "message": "Recovery key is invalid"}}
-            message = _lp("svn-tv-escrow-v1", vault_id, escrow_id, enc_key, label, identity["identity_id"])
-            if not _verify(_decode(identity["sig_public_key"], KEY_BYTES), message, signature):
-                return 422, {"error": {"code": "invalid_signature", "message": "Recovery key signature did not verify"}}
-            row = {"escrow_id": escrow_id, "label": label, "enc_public_key": _b64(enc_key),
-                   "owner_identity_id": identity["identity_id"], "signature": _b64(signature),
-                   "created_at": _now(), "revoked_at": None, "grant": None}
-            vault.setdefault("escrow", {})[escrow_id] = row
-            return 201, {key: value for key, value in row.items() if key != "grant"}
-
-    def _escrow_grants(
-        self, vault: dict[str, Any], identity: dict[str, Any], records: list[Any],
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Store the valid grants to recovery keys; ``(accepted, skipped)``, as the service answers."""
-        record = vault["versions"][-1]
-        accepted: list[dict[str, Any]] = []
-        skipped: list[dict[str, Any]] = []
-        for grant in records:
-            escrow_id = str(grant.get("escrow_id", ""))
-            row = vault.get("escrow", {}).get(escrow_id)
-            sealed = _decode(grant.get("sealed_private_key"), SEALED_KEY_BYTES)
-            signature = _decode(grant.get("signature"), SIG_BYTES)
-            if row is None:
-                skipped.append({"escrow_id": escrow_id, "reason": "unknown_escrow"})
-                continue
-            if row["grant"] is not None and row["grant"]["version"] == vault["current_version"]:
-                skipped.append({"escrow_id": escrow_id, "reason": "already_granted"})
-                continue
-            message = None if sealed is None else _lp(
-                "svn-tv-grant-v1", vault["vault_id"], vault["scope"], vault["current_version"],
-                _decode(record["public_key"], KEY_BYTES), 0, escrow_id,
-                hashlib.sha256(_decode(row["enc_public_key"], KEY_BYTES)).digest(),
-                hashlib.sha256(sealed).digest(), identity["identity_id"])
-            if message is None or signature is None or not _verify(
-                    _decode(identity["sig_public_key"], KEY_BYTES), message, signature):
-                skipped.append({"escrow_id": escrow_id, "reason": "invalid_signature"})
-                continue
-            row["grant"] = {"grant_id": str(uuid.uuid4()), "version": vault["current_version"],
-                            "sealed_private_key": _b64(sealed), "granter_identity_id": identity["identity_id"],
-                            "signature": _b64(signature), "created_at": _now()}
-            accepted.append({"escrow_id": escrow_id, "grant_id": row["grant"]["grant_id"]})
-        return accepted, skipped
-
-    def escrow_challenge(self, vault_id: str, escrow_id: str, user_id: int) -> tuple[int, dict[str, Any]]:
-        """Step one of a recovery: the key's own grant and a proof only that key can open."""
-        with self._lock:
-            vault = self._vaults.get(vault_id)
-            row = (vault or {}).get("escrow", {}).get(escrow_id)
-            if vault is None or row is None or self._role(vault, user_id) != "owner":
-                return 404, {"error": {"code": "not_found", "message": "Recovery key not found"}}
-            if row["grant"] is None or row["grant"]["version"] != vault["current_version"]:
-                return 409, {"error": {"code": "escrow_unusable", "message": "The recovery key cannot open the vault",
-                                       "details": {"escrow_id": escrow_id}}}
-            row["proof"] = os.urandom(40)
-            sealed = SealedBox(PublicKey(_decode(row["enc_public_key"], KEY_BYTES))).encrypt(row["proof"])
-            return 200, {"escrow_id": escrow_id, "version": vault["current_version"], "escrow_grant": row["grant"],
-                         "challenge": {"sealed": _b64(sealed), "expires_at": _approval_expiry()}}
-
-    def escrow_recover(
-        self, vault_id: str, escrow_id: str, body: dict[str, Any], user_id: int,
-    ) -> tuple[int, dict[str, Any]]:
-        """Step two: the proof, and the owner's grant of the current version to their own identity."""
-        with self._lock:
-            vault = self._vaults.get(vault_id)
-            row = (vault or {}).get("escrow", {}).get(escrow_id)
-            if vault is None or row is None or self._role(vault, user_id) != "owner":
-                return 404, {"error": {"code": "not_found", "message": "Recovery key not found"}}
-            proof = _decode(body.get("proof"), 40)
-            if proof is None or not hmac.compare_digest(proof, row.pop("proof", b"")):
-                return 422, {"error": {"code": "invalid_recovery_proof", "message": "The proof did not match"}}
-            status, answer = self.add_grants(
-                vault_id, {"version": vault["current_version"], "grants": [body.get("grant")]}, user_id)
-            if status != 200:
-                return status, answer
-            return 200, self._vault_payload(vault, user_id)
 
     def app_key_fingerprints(self, user_id: int, item_type: str) -> list[str]:
         """Fingerprints of the live *item_type* items in the user's personal vault."""
@@ -1217,8 +1097,9 @@ class VaultCloud:
                 "wrapper_identity_id": str(body.get("author_identity_id", "")),
                 "updated_at": _now(), "deleted_at": None,
             })
+            self._note_item_write(vault_id, item_id, old, item)
             self._items[vault_id][item_id] = item
-            return 201 if old is None else 200, copy.deepcopy(item)
+            return 201 if old is None else 200, self.f2_item(copy.deepcopy(item))
 
     def add_grants(self, vault_id: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -1228,10 +1109,6 @@ class VaultCloud:
                 return 404, {"error": {"code": "not_found", "message": "Vault not found"}}
             version = int(body.get("version", 0))
             records = body.get("grants")
-            escrow_records = body.get("escrow_grants")
-            if escrow_records is not None and version != vault["current_version"]:
-                return 409, {"error": {"code": "version_conflict", "message": "The vault key changed",
-                                       "details": {"current_version": vault["current_version"]}}}
             if version != vault["current_version"] or not isinstance(records, list):
                 return 422, {"error": {"code": "validation_failed", "message": "Grant version or records are invalid"}}
             record = vault["versions"][-1]
@@ -1263,11 +1140,7 @@ class VaultCloud:
                     if roster["user_id"] == recipient_user:
                         roster["status"], roster["grant_status"] = "granted", "granted"
                 accepted.append({"recipient_user_id": recipient_user, "recipient_identity_id": recipient_id})
-            result: dict[str, Any] = {"accepted": accepted, "skipped": skipped}
-            if escrow_records is not None:
-                result["escrow_accepted"], result["escrow_skipped"] = self._escrow_grants(
-                    vault, identity, escrow_records)
-            return 200, result
+            return 200, {"accepted": accepted, "skipped": skipped}
 
     def approve_recipient(self, vault_id: str, recipient: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:
         """``POST …/recipients/{user_id}/approve``: an owner or admin signs that they compared a member's identity.
@@ -1379,7 +1252,7 @@ class VaultCloud:
                 and binding.get("vault_id") == item["vault_id"]
                 and binding.get("vault_item_id") == item["item_id"]
             ]
-            return payload
+            return self.f2_item(payload)
 
     def delete_item(self, vault_id: str, item_id: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -2020,6 +1893,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
         device, failure = vault.authenticate(request, allow_pending=pending, unsigned=unsigned)
         if failure:
             return failure
+        answered = await vault.format2_gate(request, device)
+        if answered is not None:
+            return answered
         return await handler(request, device)
 
     def route(handler: Any, *, pending: bool = False, unsigned: bool = False) -> Any:
@@ -2047,6 +1923,20 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
             return failure
         status, body = vault.enrol_identity(body)
         return web.json_response(body, status=status)
+
+    async def identity_reset(request: web.Request, device: Optional[_Device]) -> web.Response:
+        # Signed with the replacement device, which the service does not know yet.
+        body = await json_body(request)
+        candidate = body.get("device")
+        failure = vault.authenticate_bootstrap(
+            request,
+            device_id=candidate.get("device_id") if isinstance(candidate, dict) else None,
+            signing_key=candidate.get("device_sig_public_key") if isinstance(candidate, dict) else None,
+        )
+        if failure:
+            return failure
+        status, response = vault.request_reset(current_user(), body)
+        return web.json_response(response, status=status)
 
     async def recovery_get(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
@@ -2079,6 +1969,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
         )
         if failure:
             return failure
+        answered = await vault.format2_gate(request, None)
+        if answered is not None:
+            return answered
         status, response = vault.register_device(body)
         return web.json_response(response, status=status)
 
@@ -2118,6 +2011,8 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     async def approval_me(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
         target = device
+        if target.sealed_bundle is not None:
+            target.bundle_fetched = True
         if _approval_state(target) == "approved" and vault.take_lost_approval():
             assert request.transport is not None
             request.transport.close()
@@ -2164,6 +2059,7 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
             return _error("invalid_signature", "Device endorsement did not verify", 422)
         target.status, target.activation_method, target.endorsed_by_device_id = "active", "device_approval", device.device_id
         target.sealed_bundle, target.endorsement_signature, target.activated_at = sealed, endorsement, _now()
+        vault.note_format1_approval(identity["identity_id"], target.device_id)
         return web.json_response({"device": vault._public_device(target, None)})
 
     async def reject(request: web.Request, device: Optional[_Device]) -> web.Response:
@@ -2175,16 +2071,6 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
             return _problem("reason")
         target.status = "rejected"
         return web.json_response({"state": "rejected", "attempts_remaining": 0})
-
-    async def device_remove(request: web.Request, device: Optional[_Device]) -> web.Response:
-        assert device is not None
-        target = vault._devices.get(request.match_info["device_id"])
-        if target is None or target.user_id != device.user_id:
-            return _not_found()
-        if (await json_body(request)).get("reason") not in {"retired", "lost", "compromised"}:
-            return _problem("reason")
-        target.status = "revoked"
-        return web.json_response({"device": vault._public_device(target, None)})
 
     async def device_activate(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
@@ -2235,8 +2121,8 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
         return web.json_response(vault._vault_payload(item, device.user_id))
 
     def _no_grant(vault_row: dict[str, Any], user_id: int) -> Optional[web.Response]:
-        # The service refuses item reads to a team member who holds no grant yet.
-        if vault_row["kind"] == "team" and vault_row["grants"].get(user_id) is None:
+        # The service refuses item reads to anyone who holds no grant.
+        if vault_row["grants"].get(user_id) is None:
             return _error("forbidden", "You have not been granted access to this vault yet.", 403)
         return None
 
@@ -2278,26 +2164,12 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
 
     async def grants(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
-        status, body = vault.add_grants(request.match_info["vault_id"], await json_body(request), device.user_id)
-        return web.json_response(body, status=status)
-
-    async def escrow_create(request: web.Request, device: Optional[_Device]) -> web.Response:
-        assert device is not None
-        status, body = vault.register_escrow(
-            request.match_info["vault_id"], await json_body(request), device.user_id)
-        return web.json_response(body, status=status)
-
-    async def escrow_challenge(request: web.Request, device: Optional[_Device]) -> web.Response:
-        assert device is not None
-        status, body = vault.escrow_challenge(
-            request.match_info["vault_id"], request.match_info["escrow_id"], device.user_id)
-        return web.json_response(body, status=status)
-
-    async def escrow_recover(request: web.Request, device: Optional[_Device]) -> web.Response:
-        assert device is not None
-        status, body = vault.escrow_recover(
-            request.match_info["vault_id"], request.match_info["escrow_id"], await json_body(request),
-            device.user_id)
+        body = await json_body(request)
+        if "escrow_grants" in body:  # A service without format 2: the gate answered for any other.
+            answered = vault.format1_recovery("grants", request, device.user_id, body)
+            if answered is not None:
+                return answered
+        status, body = vault.add_grants(request.match_info["vault_id"], body, device.user_id)
         return web.json_response(body, status=status)
 
     async def recipient_approve(request: web.Request, device: Optional[_Device]) -> web.Response:
@@ -2309,8 +2181,13 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
 
     async def rotate(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
-        status, body = vault.rotate(request.match_info["vault_id"], await json_body(request), device.user_id)
-        return web.json_response(body, status=status)
+        body = await json_body(request)
+        if "escrow_grants" in body or vault._recovery_records:  # Recovery keys are covered first.
+            answered = vault.format1_recovery("rotate", request, device.user_id, body)
+            if answered is not None:
+                return answered
+        status, payload = vault.rotate(request.match_info["vault_id"], body, device.user_id)
+        return web.json_response(payload, status=status)
 
     async def exposures(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
@@ -2555,13 +2432,13 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     router.add_get(f"{VAULT}/identity/me", route(identity_me, unsigned=True))
     router.add_post(f"{VAULT}/identity", route(identity_enrol, unsigned=True))
     router.add_post(f"{VAULT}/identity/me/confirmation", route(identity_confirmation))
+    router.add_post(f"{VAULT}/identity/reset", route(identity_reset, unsigned=True))
     router.add_get(f"{VAULT}/identity/me/recovery-wrap", route(recovery_get, pending=True))
     router.add_put(f"{VAULT}/identity/me/recovery-wrap", route(recovery_put))
     # The registering device is not stored yet; its registration signature is
     # verified in ``register_device`` instead of trying generic lookup first.
     router.add_post(f"{VAULT}/devices", device_register_bootstrap)
     router.add_get(f"{VAULT}/devices", route(devices_list))
-    router.add_delete(f"{VAULT}/devices/{{device_id}}", route(device_remove))
     router.add_get(f"{VAULT}/devices/me/approval", route(approval_me, pending=True))
     router.add_post(f"{VAULT}/devices/me/approval/reveal", route(reveal, pending=True))
     router.add_post(f"{VAULT}/devices/me/activate", route(device_activate, pending=True))
@@ -2580,9 +2457,6 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     router.add_put(f"{VAULTS}/{{vault_id}}/items/{{item_id}}", route(item_put))
     router.add_delete(f"{VAULTS}/{{vault_id}}/items/{{item_id}}", route(item_delete))
     router.add_post(f"{VAULTS}/{{vault_id}}/grants", route(grants))
-    router.add_post(f"{VAULTS}/{{vault_id}}/escrow", route(escrow_create))
-    router.add_post(f"{VAULTS}/{{vault_id}}/escrow/{{escrow_id}}/recovery-challenge", route(escrow_challenge))
-    router.add_post(f"{VAULTS}/{{vault_id}}/escrow/{{escrow_id}}/recover", route(escrow_recover))
     router.add_post(f"{VAULTS}/{{vault_id}}/recipients/{{user_id}}/approve", route(recipient_approve))
     router.add_post(f"{VAULTS}/{{vault_id}}/rotate", route(rotate))
     router.add_get(f"{VAULTS}/{{vault_id}}/exposures", route(exposures))
@@ -2590,6 +2464,8 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     router.add_get("/api/v1/me/instances/{provider}/{instance_id}/credential-binding", route(binding_get))
     router.add_put("/api/v1/me/instances/{provider}/{instance_id}/credential-binding", route(binding_put))
     router.add_put("/api/v1/teams/{slug}/servers/{server_id}/credential-binding", route(team_binding_put))
+    routes_vault_discard.add_routes(app, store, vault, route)
+    routes_vault_format2.add_routes(app, store, vault, route)
     ssh_ca = "/api/v1/teams/{slug}/ssh-ca"
     router.add_get(ssh_ca, bearer_read(ca_get))
     router.add_post(ssh_ca, route(ca_enable))
@@ -2620,16 +2496,6 @@ def _approval_state(device: _Device) -> str:
     if device.status == "active":
         return "approved"
     return device.status
-
-
-def _verify(public_key: Optional[bytes], message: bytes, signature: bytes) -> bool:
-    if public_key is None:
-        return False
-    try:
-        VerifyKey(public_key).verify(message, signature)
-    except (BadSignatureError, ValueError):
-        return False
-    return True
 
 
 def _valid_binding(vault: VaultCloud, body: dict[str, Any], device: _Device, target: str) -> bool:

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 
 def setup_vault(journey: Any, home: Any, servonaut_cmd: list[str]) -> tuple[Any, str]:
@@ -153,6 +153,129 @@ def put_key_item(
     return fake_cloud.vault.put_item(
         personal["vault_id"], item_id or str(uuid.uuid4()), body, personal["user_id"],
     )
+
+
+def _keep_identity(vault: Any, uid: int) -> Callable[[], None]:
+    """Remember what the account's identity holds now; the answer puts it back.
+
+    Retiring the throwaway identity would otherwise revoke the account's own
+    devices and drop its grants and keys with it.
+    """
+    identity = vault._identities.get(uid)
+    held = [(store, store[uid]) for store in (vault._recovery_wraps, vault._fixture_keys) if uid in store]
+    devices = [
+        (device, device.status, device.revoked_at, device.revoke_reason)
+        for device in vault._devices.values() if device.user_id == uid
+    ]
+    grants = [(row, row["grants"][uid]) for row in vault._vaults.values() if uid in row["grants"]]
+
+    def restore() -> None:
+        vault._identities[uid] = identity
+        for store, value in held:
+            store[uid] = value
+        for device, status, revoked_at, reason in devices:
+            device.status, device.revoked_at, device.revoke_reason = status, revoked_at, reason
+        for row, grant in grants:
+            row["grants"][uid] = grant
+
+    return restore
+
+
+def seed_unopenable_personal_vault(
+    fake_cloud: Any, user_id: Optional[int] = None, *, current_identity: bool = True,
+    recovery_key: bool = False, memory_key: bool = True, config_snapshots: int = 1,
+    passphrase_snapshots: int = 1, servers: tuple[tuple[str, str], ...] = (("custom", "custom-web-1"),),
+) -> dict[str, Any]:
+    """A personal vault whose identity was reset, so nothing can open it any more.
+
+    Version 1 is signed by the earlier identity and there is no grant. The
+    vault holds an SSH key bound to *servers* with an open exposure, plus the
+    Memory Sync and config sync keys with a snapshot sealed under the latter.
+    Item contents are random bytes: nobody can open them anyway.
+
+    With *current_identity* the account keeps its identity, or gets one (its
+    keys are returned as ``persona``). Without it the account has none, and a
+    client sets one up as on a new computer.
+    """
+    import os
+    import uuid
+
+    from nacl.public import PrivateKey
+    from nacl.signing import SigningKey
+
+    from servonaut.services.vault.crypto import record_hash, version_message
+
+    uid = user_id if user_id is not None else fake_cloud.entitlements()["user_id"]
+    vault = fake_cloud.vault
+    kept = vault._identities.get(uid)
+    restore_kept = _keep_identity(vault, uid)
+
+    def random_b64(size: int) -> str:
+        return base64.b64encode(os.urandom(size)).decode()
+
+    # The earlier identity creates the vault, then is left behind.
+    earlier = vault.seed_identity(uid, name="old laptop")
+    old_id = earlier["identity"]["identity_id"]
+    signing = SigningKey(base64.b64decode(earlier["identity_signing_key"]))
+    vault_id = str(uuid.uuid4())
+    row = vault._new_vault(vault_id, "personal", f"user:{uid}", uid, None, [uid])
+    public_key = bytes(PrivateKey.generate().public_key)
+    message = version_message(vault_id, row["scope"], 1, public_key, bytes(32), old_id)
+    signature = signing.sign(message).signature
+    row["versions"] = [{
+        "version": 1, "public_key": base64.b64encode(public_key).decode(),
+        "prev_hash": base64.b64encode(bytes(32)).decode(),
+        "record_hash": base64.b64encode(record_hash(message, signature)).decode(),
+        "creator_identity_id": old_id, "signature": base64.b64encode(signature).decode(),
+        "created_at": row["created_at"], "retired_at": None,
+    }]
+    vault._vaults[vault_id] = row
+    vault._items[vault_id], vault._exposures[vault_id] = {}, []
+
+    def add_item(item_type: str, fingerprint: str) -> str:
+        item_id = str(uuid.uuid4())
+        status, answer = put_key_item(
+            fake_cloud, {"vault_id": vault_id, "user_id": uid}, item_type, fingerprint, item_id=item_id,
+            key_version=1, author_identity_id=old_id, wrapped_item_key=random_b64(80),
+            content_signature=random_b64(64),
+        )
+        assert status == 201, answer
+        return item_id
+
+    ssh_fingerprint = "SHA256:" + random_b64(32).rstrip("=")
+    seeded: dict[str, Any] = {"vault_id": vault_id, "user_id": uid, "earlier_identity_id": old_id,
+                              "ssh_fingerprint": ssh_fingerprint}
+    seeded["ssh_item_id"] = add_item("ssh_key", ssh_fingerprint)
+    if memory_key:
+        seeded["memory_fingerprint"] = fake_cloud.memory.seed_vault_custody_key(uid)["fingerprint"]
+        add_item("memory_key", seeded["memory_fingerprint"])
+    if config_snapshots:
+        seeded["config_key_id"] = os.urandom(32).hex()
+        add_item("config_sync_key", seeded["config_key_id"])
+        for _ in range(config_snapshots):
+            fake_cloud.configs.seed_vault_snapshot(seeded["config_key_id"])
+    for _ in range(passphrase_snapshots):
+        fake_cloud.configs.seed_passphrase_snapshot()
+    for provider, instance_id in servers:
+        vault._bindings[(provider, instance_id)] = {
+            "vault_id": vault_id, "vault_item_id": seeded["ssh_item_id"], "hostname": "web-1.example.test",
+            "port": 22, "login_user": "deploy", "public_fingerprint": ssh_fingerprint, "host_keys": [],
+            "binder_identity_id": old_id, "binding_revision": 1, "signature": random_b64(64),
+            "target": f"instance:{provider}:{instance_id}", "source": "servonaut_vault", "valid": True,
+            "updated_at": row["created_at"],
+        }
+    vault.open_exposure(vault_id, seeded["ssh_item_id"], public_fingerprint=ssh_fingerprint)
+    if recovery_key:
+        vault.record_recovery_key(vault_id)
+
+    vault._drop_identity(uid)
+    if kept is not None:
+        restore_kept()
+        vault._rename_in_rosters(uid, kept)
+    elif current_identity:
+        seeded["persona"] = vault.seed_identity(uid)
+        vault._rename_in_rosters(uid, seeded["persona"]["identity"])
+    return seeded
 
 
 def signed_call(

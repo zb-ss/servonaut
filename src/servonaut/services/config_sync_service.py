@@ -177,6 +177,17 @@ class ConfigKeyError(config_crypto.DecryptionError):
 # How far back to look for a vault snapshot: the most the service lists at once.
 _MODE_SNAPSHOTS = 100
 
+
+async def _key_refs(items: "AppKeyItems") -> list:
+    """The vault's config sync key items; an unopenable personal vault is a key problem."""
+    from servonaut.services.vault.app_keys import PersonalVaultUnopenable
+
+    try:
+        return await items.list(CONFIG_KEY_ITEM)
+    except PersonalVaultUnopenable as exc:
+        raise ConfigKeyError("config_personal_vault_unopenable") from exc
+
+
 _UNKNOWN_KEY_TEXT = (
     "This snapshot was sealed with a vault key that is not in your vault. "
     "Unlock your vault or add this device to it, then try again."
@@ -217,7 +228,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
         passphrase snapshot and no local probe); passphrase otherwise.
         """
         items = self._key_items()
-        if items is not None and await items.list(CONFIG_KEY_ITEM):
+        if items is not None and await _key_refs(items):
             return "vault"
         snapshots = await self.list_snapshots(limit=_MODE_SNAPSHOTS)
         custodies = {snap.get("key_custody") for snap in snapshots}
@@ -230,7 +241,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
     async def _vault_keys(self, items: "AppKeyItems") -> List[Dict[str, Any]]:
         """Payloads of the live config sync key items, newest first."""
         payloads = []
-        for ref in await items.list(CONFIG_KEY_ITEM):
+        for ref in await _key_refs(items):
             payload = await items.read(CONFIG_KEY_ITEM, ref.public_fingerprint)
             if payload is not None:
                 payloads.append(payload)

@@ -23,6 +23,7 @@ from typing import Any, Optional
 
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.items import APP_KEY_LABELS
+from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
     TEAM_VAULT_KEY_NOTE,
     approval_question,
@@ -458,17 +459,24 @@ def _vault_kind(vault: Mapping[str, Any]) -> str:
     return terminal_safe(vault.get("kind") or "")
 
 
+_VAULT_STATE_WORDS = {
+    "open": "open", "cannot_open": "cannot be opened", "recovery_key": "recovery key only",
+    "held_by_member": "held by a member", "waiting": "waiting for access", "no_access": "no access",
+}
+
+
 def _print_vaults(vaults: Any) -> None:
     """``vault list`` for people: one line per vault, the columns the Vault screen shows."""
     rows = [vault for vault in vaults if isinstance(vault, Mapping)] if isinstance(vaults, list) else []
     if not rows:
         print("You have no vaults yet: run `servonaut vault create`.")
         return
-    table = [("Name", "Kind", "Items", "Open exposures", "Vault ID")]
+    table = [("Name", "Kind", "State", "Items", "Open exposures", "Vault ID")]
     for vault in rows:
         counts = vault.get("counts") if isinstance(vault.get("counts"), Mapping) else {}
         table.append((
             terminal_safe(vault.get("name") or "Unnamed vault"), _vault_kind(vault),
+            _VAULT_STATE_WORDS[vault_state(vault)],
             str(counts.get("items", 0)), str(counts.get("open_exposures", 0)),
             terminal_safe(vault.get("vault_id") or ""),
         ))
