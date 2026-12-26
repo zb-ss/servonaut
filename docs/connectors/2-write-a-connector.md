@@ -119,7 +119,7 @@ def server(item: dict) -> Server:
 def list_servers():
     for region in connector.setting("regions") or REGIONS:
         with connector.scope(region):
-            for item in api.items("/servers", "servers", region=region):
+            for item in api.items("/servers", "servers", params={"region": region}):
                 yield server(item)
 
 
@@ -171,11 +171,13 @@ their rules are in the [reference](1-what-a-connector-is.md#one-server).
   and the last request is saved. Set `trust_short_pages=True` only when the
   documentation says that only the last page holds fewer items.
 - **One address per zone.** When each zone has its own host, make one
-  `connector.api` for each and list every host under `hosts`. One listing has
-  60 seconds for all zones together, so give the listing call a short time
-  limit, `api.get(path, timeout=8)` or `api.items(..., timeout=8)`, and not
-  `connector.api`: power actions and state reads keep the default. The same
-  holds for one path per location.
+  `connector.api` for each and list every host under `hosts`. One list call
+  ends after 15 seconds, and a zone that was not read by then is reported as a
+  problem. So give the listing a short time limit of its own,
+  `api.items(..., timeout=3)` or `api.get(path, timeout=3)`: a few zones that
+  don't answer then leave time for the others. Leave `connector.api` as it is,
+  because power actions and state reads need longer. The same holds for one
+  path per location.
 - **A second list.** When addresses or zone names come from another address
   of the API, read it once before the loop, into a table by server id, with
   `api.items` or `api.get`.
@@ -184,8 +186,8 @@ their rules are in the [reference](1-what-a-connector-is.md#one-server).
 - **Paths.** The client does not escape what you put into a path. An id that
   holds a space, `?`, `#` or `\` never reaches your functions, but `/` can:
   write `quote(id, safe="")` when the provider's ids or names may hold it, and
-  for every other value you put into a path. Query values given as
-  `api.get("/x", name=value)` are escaped.
+  for every other value you put into a path. Query values go into
+  `params`, which escapes them: `api.get("/x", params={"name": value})`.
 
 ### A list the four styles can't page
 
@@ -219,14 +221,23 @@ The function gets the id and `start`, `stop` or `reboot`. It returns nothing.
 `api.post(path, {...})` sends JSON and `api.post(path, form={...})` sends a
 form: send what the documentation shows, and let your stand-in refuse the
 other kind by its `content-type`.
-`api.put(path)` and `api.delete(path)` send no body and `Content-Length: 0`;
-`api.delete` takes none at all.
+`api.put(path)` and `api.delete(path)` send no body and `Content-Length: 0`.
+`api.delete` takes a body or `form=` too: some providers mark a forced stop
+there.
 When the provider refuses, raise `ProviderError("conflict", "...")` with a
 short sentence of your own.
 
 Do not send a request that changes something more than once. Do not retry a
 power request. `api.post`, `put`, `patch` and `delete` send one request,
 whatever the answer is.
+
+A change is accepted when the answer is empty or a short plain word, such as
+`OK`; `api.post` then returns `None`. Otherwise the user is told that it is
+not known whether it was carried out: a page, broken JSON, a redirect 301, 302
+or 303, a status 500 or above, or no answer in time. The same holds for a
+failure after a change was taken, except a `ProviderError` of your own. If the
+provider documents a success field, require it in your power function:
+`if not (answer or {}).get("success"): raise ProviderError("internal", "...")`.
 
 List only the actions you built under `capabilities`. Say in the README what
 "stop" does at this provider: it asks the system to shut down, or it cuts the
@@ -244,18 +255,21 @@ the body and in the query, and name it in a test.
 | 404 | `not_found` |
 | 409, 423 | `conflict` |
 | 429 | `rate_limited`, with the seconds from `Retry-After` |
-| 500 and above, nothing in time, no connection, something that is not JSON | `provider_unavailable` |
+| 500 and above, nothing in time, no connection, a read that is not JSON | `provider_unavailable` |
 | any other 4xx | `internal` |
 
 `codes={422: "conflict"}` changes the table for your provider.
 
-Some APIs refuse with status 200. Give `connector.api` a `check`: it sees
-every answer of a good status, of reads and of changes, and raises for a
-refusal. Without it a wrong key only shows as a list that is missing:
+Some APIs refuse with status 200. Give `connector.api` a `check`: it sees every
+answer of a good status, of reads and of changes, as an `Answer` with `status`,
+`headers` and `data`, and raises for a refusal. `data` is `None` for an empty
+answer and for a short plain word. Without it a wrong key only shows as a list
+that is missing:
 
 ```python
 def check(answer):
-    refusal = answer.get("errors") if isinstance(answer, dict) else None
+    data = answer.data
+    refusal = data.get("errors") if isinstance(data, dict) else None
     if not refusal:
         return
     if "bad_token" in str(refusal):  # the word the documentation gives
@@ -269,11 +283,6 @@ api = connector.api("https://api.acme.test/v1", auth=bearer("token"), check=chec
 Your stand-in gives such an answer when its `error` returns that body and,
 for a refused credential, `refused_status = 200`.
 
-A power answer of a good status that is HTML or empty counts as accepted:
-`api.post` returns `None` for it. If the provider documents a success field,
-require it in your power function:
-`if not (answer or {}).get("success"): raise ProviderError("internal", "...")`.
-
 A documentation that names no error statuses is no reason to stop: keep the
 table above, write "not in the documentation" in your evidence, and say that
 only a real account can confirm it.
@@ -284,13 +293,14 @@ the evidence, and say in the README what a user would notice.
 
 For the waiting time, `Retry-After` is read first. When the provider says it
 elsewhere, `retry_after` names another header, with `retry_after_is` for its
-form, or is a function that gets the answer (`status`, `headers`, `data`) and
+form, or is a function that gets the same `Answer` as `check` and
 returns the seconds, or None:
 `retry_after=lambda answer: answer.data.get("retry_after")`.
 
-A request that signs each call uses `signed(sign)`. `sign` gets the `method`,
-the `url`, the `host`, `path_and_query` as it is sent (percent-encoded), the
-`body` as bytes and the `headers`, and sets headers.
+A request that signs each call uses `signed(sign)`. `sign` gets a
+`RequestToSign` with the `method`, the `url`, the `host`, `path_and_query` as
+it is sent (percent-encoded), the `body` as bytes and the `headers`, and sets
+headers.
 
 When a limit answer says no time, or names a moment that has passed, the
 helper answers `rate_limited` for 5 seconds without asking the provider again,
@@ -305,7 +315,8 @@ the log.
 `api.get`, `post`, `put`, `patch`, `delete` and `items` take `timeout=` and
 `headers=` for one call: `api.post(path, timeout=20)`. Servonaut waits 30
 seconds for a power action, and 20 for a state read or one page of a listing.
-The helper ends the requests of a power action after 25 seconds together, so
+The helper ends a list call and a state read after 15 seconds, and the
+requests of a power action after 25 seconds together, so
 a provider that answers only when the work is done is reported as not
 answering: say that in the README. A change that was sent and got no answer
 always says that it isn't known whether it was carried out.

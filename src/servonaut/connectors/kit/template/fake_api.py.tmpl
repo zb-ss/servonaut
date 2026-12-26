@@ -27,6 +27,7 @@ class {{class}}(FakeProvider):
     )
     credential_names = ("{{env}}_TOKEN",)
     credential_in = ("header:authorization",)
+    authorization = "Bearer {{{env}}_TOKEN}"  # the whole header the API takes
 {{/bearer}}
 {{#header}}
     accounts = (
@@ -43,6 +44,7 @@ class {{class}}(FakeProvider):
     )
     credential_names = ("{{env}}_PASSWORD",)
     credential_in = ("header:authorization",)
+    authorization = "Basic {{{env}}_USER}:{{{env}}_PASSWORD}"  # compared decoded
 {{/basic}}
 {{#signed}}
     accounts = (

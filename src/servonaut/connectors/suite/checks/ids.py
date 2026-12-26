@@ -32,6 +32,23 @@ def _changed(
     return None
 
 
+def _replaced(bench: Bench, before: Listed, after: Listed, event: str) -> Optional[str]:
+    """The sentence for an id that is gone while a new one is listed *event*.
+
+    Needs no match by name or address. A server that is only missing, or only
+    added, is for other checks.
+    """
+    then, now = ({str(item.get("id")) for item in listed.entries} for listed in (before, after))
+    gone, new = then - now, now - then
+    if not gone or not new:
+        return None
+    return (
+        f"{event.capitalize()}, the id {bench.clean(min(gone), 100)} is gone and the id "
+        f"{bench.clean(min(new), 100)} is listed instead. An id must never change: keys, "
+        "notes and memory are stored under it. Use the provider's permanent id."
+    )
+
+
 def _steps(first: str) -> List[tuple]:
     stopped, running = ({"state": {"id": first, "state": word}} for word in ("stopped", "running"))
     return [
@@ -87,7 +104,10 @@ async def stable(bench: Bench) -> Outcome:
                     if changes else await bench.listed()  # a new start
                 )
             now = [by_id[item["id"]] for item in servers]
-            message = _changed(bench, before, after, servers, now, event)
+            message = (
+                _changed(bench, before, after, servers, now, event)
+                or _replaced(bench, before, after, event)
+            )
             if message:
                 return failed(message)
     return passed()

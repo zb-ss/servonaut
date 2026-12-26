@@ -13,7 +13,7 @@ import pytest
 
 from servonaut.connectors.suite import bench as bench_module
 from servonaut.connectors.suite.bench import default_limits
-from servonaut.connectors.suite.checks import CHECKS, errors, listing, power, secrets
+from servonaut.connectors.suite.checks import CHECKS, errors, ids, listing, power, secrets
 from servonaut.connectors.suite.checks.base import FAKE
 from servonaut.connectors.suite.project import find_project
 from servonaut.connectors.suite.runner import run_checks
@@ -622,3 +622,32 @@ def test_saying_which_values_are_examples_is_no_placeholder(tmp_path, text):
     (project.folder / "docs").mkdir()
     (project.folder / "docs" / "evidence.md").write_text(text, encoding="utf-8")
     assert one(project, "package.placeholders").status == "passed"
+
+
+def test_a_changed_id_is_seen_when_the_server_can_not_be_matched_again(tmp_path):
+    """Matched by its name only, and a longer name is shown cut off."""
+    project = Sloppy(tmp_path, "name_id")
+    code = project.package / "__init__.py"
+    text = code.read_text(encoding="utf-8")
+    for old, new in (_HIDDEN[0], ('"name": item["name"],', '"name": item["name"][:7],')):
+        assert old in text
+        text = text.replace(old, new)
+    project.write(code, text)
+    result = one(project, "list.ids-stable")
+    assert result.status == "failed", result.message
+    assert result.message.startswith(
+        "After it was renamed, the id web-0 is gone and the id web-0-renamed is listed "
+        "instead."
+    )
+
+
+@pytest.mark.parametrize("then, now, gone_and_new", [
+    (["1", "2"], ["2", "1"], False), (["1", "2"], ["1"], False),
+    (["1"], ["1", "2"], False), (["1", "2"], ["1", "3"], True),
+])
+def test_only_an_id_replaced_by_another_counts_as_changed(then, now, gone_and_new):
+    before, after = ([{"id": item} for item in ids_of] for ids_of in (then, now))
+    message = ids._replaced(SimpleNamespace(clean=lambda value, _: value),
+                            SimpleNamespace(entries=before), SimpleNamespace(entries=after),
+                            "after a restart")
+    assert bool(message) is gone_and_new

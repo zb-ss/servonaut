@@ -32,6 +32,7 @@ The class in that file marks your part with "Yours":
 | You write | What it is |
 |---|---|
 | `accounts`, `credential_names`, `credential_in` | The settings of an account, and where the credential may stand, for example `("header:authorization",)` |
+| `authorization` | The whole `Authorization` header an account sends, if the API takes one: `"Bearer {ACME_TOKEN}"` or `"Basic {ACME_USER}:{ACME_PASSWORD}"` |
 | `states`, `parts`, `count` | The provider's status words, its regions, and how many servers to make. Keep `count` above one page |
 | `render` | One server as the provider describes it |
 | `routes` | The provider's addresses |
@@ -61,8 +62,14 @@ Your `routes` can also use these:
 | `find(account, server_id)` | One server of the account, or `None` |
 | `word(server)` | The provider's status word of a server |
 | `apply_power(account, server_id, action)` | Carries out `start`, `stop` or `reboot`; `False` when there is no such server |
+| `reset(count)` | A fresh world with that many servers |
+| `url` | The stand-in's own address |
 
-A power action in the scenario `power_refused` answers
+Names that begin with `_` belong to the stand-in.
+
+The scenarios `power_slow`, `power_error` and `power_refused` touch only
+requests that call `apply_power`; a sign-in request goes through. In
+`power_refused` your route ends at that call and the answer is
 `error(409, "the server is locked")`. If the provider documents no waiting
 time for its request limit, set `limit_says_wait = False`: the stand-in sends
 none, and the limit checks ask for the code only. Do not invent a header.
@@ -111,8 +118,9 @@ file, which returns an instance of your class. Set up its servers or its
 behaviour there.
 
 In your own tests the fixture `kit` calls the connector and switches faults.
-`kit.fake.provider` is your class: `kit.fake.provider.page_limit = 30`
-changes the stand-in for one test.
+`kit.fake.provider` is your class: `kit.fake.provider.count = 0` and then
+`kit.fake.provider.reset()` give one test a provider without servers. Set such
+things there; setting one on `kit.fake` raises.
 
 ```python
 def test_a_refused_credential_asks_the_user_to_sign_in_again(kit):

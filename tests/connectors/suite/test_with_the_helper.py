@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import subprocess
 import sys
 import sysconfig
 import venv
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from servonaut.connectors.kit import new
 from servonaut.connectors.suite.runner import run_checks
 
 pytestmark = pytest.mark.skipif(sys.version_info < (3, 11), reason="the helper needs 3.11")
@@ -47,3 +49,17 @@ def test_the_example_passes_every_check(tmp_path):
         ("package.version", "skipped"), ("package.placeholders", "warning"),
         ("power.undeclared", "skipped"),
     ], report.lines()
+
+
+@pytest.mark.parametrize("auth", new.AUTHS)
+def test_a_new_project_passes_its_own_tests(tmp_path, auth):
+    """What ``connector new`` writes, run against the helper of this repository."""
+    answers = new.answers("acme", {"auth": auth}, yes=True, ask=None, tell=print)
+    new.write_project(tmp_path, new.project_files(answers, new.helper_requirement()))
+    paths = os.pathsep.join([str(tmp_path / "src"), str(KIT / "src")])
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "tests"],
+        cwd=tmp_path, env={**os.environ, "PYTHONPATH": paths},
+        capture_output=True, text=True, timeout=50,
+    )
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-2000:]
