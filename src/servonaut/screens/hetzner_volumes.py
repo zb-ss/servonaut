@@ -69,6 +69,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 56
     CONTENT_NARROW_WIDTH = 94
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (32, "-tall")]
     BINDINGS = [
         Binding("escape", "back", tr("Back")), Binding("f5", "refresh", tr("Refresh")),
         Binding("c", "create", trc("short button label", "New")), Binding("m", "manage", tr("Actions")),
@@ -96,7 +97,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
         yield WorkspaceControls(tr("Hetzner volumes"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
-            with Vertical(id="hetzner_volumes_workspace", classes="workspace-content provider-inspect"):
+            with Vertical(id="hetzner_volumes_workspace", classes="workspace-content provider-inspect provider-inspect-rows"):
                 yield Static(tr("Hetzner volumes"), classes="screen-title")
                 yield AccountPicker(
                     provider_accounts(self.app, "hetzner"), value=self._account or None,

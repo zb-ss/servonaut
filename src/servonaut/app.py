@@ -892,6 +892,12 @@ class ServonautApp(NoticeStartApp):
         self.memory_service.set_instance_resolver(
             self.connection_instance, self.real_instance_id,
         )
+        # Scanning the fleet only needs local memory and SSH, so it is not
+        # part of the cloud services that wait for a sign-in.
+        from servonaut.services.memory.fleet_scan_service import FleetScanService
+        self.fleet_scan_service = FleetScanService(
+            self.memory_service, max_parallel=4,
+        )
         from servonaut.services.live_stats_service import LiveStatsService
         self.live_stats_service = LiveStatsService(
             lambda instance: self.memory_service.make_ssh_runner(
@@ -2065,15 +2071,6 @@ class ServonautApp(NoticeStartApp):
             )
         except Exception as exc:
             logger.debug("FleetService init failed: %s", exc)
-
-        try:
-            from servonaut.services.memory.fleet_scan_service import FleetScanService
-            if self.memory_service is not None:
-                self.fleet_scan_service = FleetScanService(
-                    self.memory_service, max_parallel=4
-                )
-        except Exception as exc:
-            logger.debug("FleetScanService init failed: %s", exc)
 
         try:
             from servonaut.services.memory.settings_service import MemorySettingsService

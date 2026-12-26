@@ -289,11 +289,8 @@ async def test_storage_refresh_loading_keeps_existing_rows_and_form_draft(
         screen = await parent.open_case(case, app, pilot)
         table = screen.query_one("#volumes_table", DataTable)
         before = _rows(table)
-        screen.query_one("#btn_create").scroll_visible(animate=False, immediate=True)
-        await pilot.pause()
-        await _click(pilot, "#btn_create")
         field = screen.query_one("#input_vol_name", Input)
-        field.value = "volume-draft"
+        form = screen.query_one("#create_vol_form")
         controls = _buttons(screen)
         notices = _notifications(app, monkeypatch)
         held = _HeldRead(
@@ -306,9 +303,14 @@ async def test_storage_refresh_loading_keeps_existing_rows_and_form_draft(
             await pilot.pause()
             await _click(pilot, "#btn_refresh")
             await _assert_pending(screen, pilot, held)
-            assert _rows(table) == before and field.value == "volume-draft"
+            # An open form takes the place of the buttons, Refresh among them,
+            # so the form opens while the refresh is still running.
+            await pilot.press("n")
+            await wait_until(lambda: app.focused is field)
+            field.value = "volume-draft"
+            assert _rows(table) == before
             await _settle(screen, pilot, held)
-            assert field.value == "volume-draft"
+            assert form.display and field.value == "volume-draft"
             assert _buttons(screen) == controls
             if fail:
                 # Existing aggregation publishes only successful project reads.

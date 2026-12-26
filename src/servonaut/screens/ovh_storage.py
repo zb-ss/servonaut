@@ -23,6 +23,7 @@ from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.utils.markup import cell, inert_text, message_content
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._inline_forms import InlineForm, InlineFormsMixin
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_settings,
@@ -42,7 +43,7 @@ from servonaut.widgets.redrawn_table import RedrawnTable
 logger = logging.getLogger(__name__)
 
 
-class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
+class OVHStorageScreen(ButtonKeysMixin, InlineFormsMixin, WorkspaceScreen):
     """Manage OVH Public Cloud block storage volumes."""
 
     DEFAULT_CSS = """
@@ -58,6 +59,10 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 64
     CONTENT_NARROW_WIDTH = 112
+
+    INLINE_ACTIONS = "storage_actions"
+    INLINE_TABLE = "volumes_table"
+    INLINE_FORMS = ("create_vol_form", "attach_vol_form", "snapshot_form")
 
     BINDINGS = [
         Binding("escape", "back", tr("Back"), show=True),
@@ -133,7 +138,7 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                     classes="provider-aux-selection", markup=False,
                 ),
                 actions,
-                Container(
+                InlineForm(
                     Static(f"[bold]{tr('Create volume')}[/bold]", classes="section_header"),
                     Label(tr("Name:")),
                     Input(placeholder="my-volume", id="input_vol_name"),  # not-ui: example name
@@ -150,7 +155,7 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                     ),
                     id="create_vol_form",
                 ),
-                Container(
+                InlineForm(
                     Static(f"[bold]{tr('Attach volume')}[/bold]", classes="section_header"),
                     Label(tr("Instance ID:")),
                     Input(placeholder="instance-uuid", id="input_attach_instance_id"),  # not-ui: identifier format
@@ -161,7 +166,7 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                     ),
                     id="attach_vol_form",
                 ),
-                Container(
+                InlineForm(
                     Static(f"[bold]{tr('Create snapshot')}[/bold]", classes="section_header"),
                     Label(tr("Snapshot name:")),
                     Input(placeholder="snapshot-name", id="input_snapshot_name"),  # not-ui: example name
@@ -230,34 +235,20 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         table.cursor_type = "row"
         table.add_columns(tr("Name"), tr("Size (GB)"), tr("Region"), tr("Status"), tr("Attached to"))
 
-    def _hide_all_forms(self) -> None:
-        self.query_one("#create_vol_form").display = False
-        self.query_one("#attach_vol_form").display = False
-        self.query_one("#snapshot_form").display = False
-
     def _show_create_form(self) -> None:
-        self._hide_all_forms()
-        form = self.query_one("#create_vol_form")
         self.query_one("#input_vol_name", Input).value = ""
         self.query_one("#input_vol_size", Input).value = ""
         self.query_one("#input_vol_region", Input).value = ""
         self.query_one("#input_vol_type", Input).value = "classic"
-        form.display = True
-        self.query_one("#input_vol_name", Input).focus()
+        self._open_form("create_vol_form", "input_vol_name")
 
     def _show_attach_form(self) -> None:
-        self._hide_all_forms()
-        form = self.query_one("#attach_vol_form")
         self.query_one("#input_attach_instance_id", Input).value = ""
-        form.display = True
-        self.query_one("#input_attach_instance_id", Input).focus()
+        self._open_form("attach_vol_form", "input_attach_instance_id")
 
     def _show_snapshot_form(self) -> None:
-        self._hide_all_forms()
-        form = self.query_one("#snapshot_form")
         self.query_one("#input_snapshot_name", Input).value = ""
-        form.display = True
-        self.query_one("#input_snapshot_name", Input).focus()
+        self._open_form("snapshot_form", "input_snapshot_name")
 
     # ------------------------------------------------------------------
     # Data loading
@@ -447,15 +438,6 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._close_open_form():
             return
         self.app.pop_screen()
-
-    def _close_open_form(self) -> bool:
-        """Close an open volume form like its Cancel; False when none is open."""
-        forms = ("create_vol_form", "attach_vol_form", "snapshot_form")
-        if not any(self.query_one(f"#{form_id}").display for form_id in forms):
-            return False
-        self._hide_all_forms()
-        self.query_one("#volumes_table").focus()
-        return True
 
     def action_refresh(self) -> None:
         self._hide_all_forms()
