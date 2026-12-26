@@ -136,6 +136,11 @@ class MadeRecoveryKey:
     grant: dict[str, str]
     facts: VerifiedRecoveryKey
 
+    @property
+    def short_id(self) -> str:
+        """Shown beside the printed key, so that a later question names the sheet."""
+        return self.facts.escrow_id[:8]
+
 
 def make_recovery_key(
     chain: VerifiedChain,
@@ -413,12 +418,23 @@ class RotationStep(enum.Enum):
 
 
 @dataclass(frozen=True)
+class KnownRecoveryKey:
+    """A recovery key whose owner's signature this computer once verified."""
+
+    label: str
+    #: The day of the first time.
+    first_verified: str
+
+
+@dataclass(frozen=True)
 class RecoveryKeyQuestion:
     """A live recovery key a person has to decide about.
 
     Without *problem* nothing shows that it was given the current vault key, and
-    a yes seals the new one to it.  With a problem it cannot be checked: it is
-    never sealed to, a yes changes nothing, and only removing it goes on.
+    a yes seals the new one to it; so too with ``grant_proof_invalid``, where the
+    key is the owner's and only the note of who gave it access is wrong.  With
+    any other problem it cannot be checked: it is never sealed to, a yes changes
+    nothing, and only removing it goes on.
     """
 
     escrow_id: str
@@ -429,6 +445,8 @@ class RecoveryKeyQuestion:
     #: ``None``, ``grant_proof_invalid``, ``recovery_record_invalid`` or
     #: ``owner_unknown``: nothing is wrong with it that this computer could tell.
     problem: str | None = None
+    #: The label this computer verified for this id before; ``None``: it never did.
+    known_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -439,6 +457,8 @@ class RecoveryRotation:
     declined: tuple[str, ...] = ()
     #: Keys this computer removed that are still listed; removed again before a rotation.
     left_out: tuple[str, ...] = ()
+    #: Keys whose record verified under a pinned owner just now; the state remembers them.
+    verified: tuple[VerifiedRecoveryKey, ...] = ()
 
 
 def _proven(record: Mapping[str, Any], chain: VerifiedChain, key: VerifiedRecoveryKey, signers: Signers) -> bool:
@@ -493,12 +513,12 @@ def _live(records: Iterable[Any]) -> list[tuple[str, Mapping[str, Any], bool]]:
     live: dict[str, Mapping[str, Any]] = {}
     differing: set[str] = set()
     for record in records:
-        # Without an id there is nothing that could be removed.
-        _require(isinstance(record, Mapping) and _is_id(record.get("escrow_id")),
-                 "recovery_record_invalid")
+        _require(isinstance(record, Mapping), "recovery_record_invalid")
         revoked = _revocation(record)
         if revoked is _Revocation.REMOVED:
             continue
+        # Without an id there is nothing that could be removed.
+        _require(_is_id(record.get("escrow_id")), "recovery_record_invalid")
         # Two records under one id would leave the choice to the order of the list.
         if live.setdefault(record["escrow_id"], record) != record or revoked is _Revocation.UNREADABLE:
             differing.add(record["escrow_id"])
@@ -525,11 +545,13 @@ def _verified(
 
 
 def _question(
-    record: Mapping[str, Any], label: str | None, problem: str | None = None
+    record: Mapping[str, Any], label: str | None, problem: str | None,
+    known: KnownRecoveryKey | None,
 ) -> RecoveryKeyQuestion:
     made = record.get("created_at")
     return RecoveryKeyQuestion(
-        record["escrow_id"], label, made if isinstance(made, str) else None, problem)
+        record["escrow_id"], label, made if isinstance(made, str) else None, problem,
+        None if known is None else known.label)
 
 
 def recovery_keys_at_rotation(
@@ -540,6 +562,7 @@ def recovery_keys_at_rotation(
     signers: Signers,
     is_owner: bool,
     removed_ids: Collection[str],
+    known: Mapping[str, KnownRecoveryKey],
     answers: Mapping[str, bool] | None = None,
     note: RotationOwed | None = None,
 ) -> RecoveryRotation:
@@ -549,7 +572,8 @@ def recovery_keys_at_rotation(
     used for a recovery (*note*, while it is about this version).  *owners* are the
     pinned identities of the current owner, earlier ones included.  *removed_ids*
     this computer remembers as removed; they are never sealed to.  *answers* holds
-    the person's yes or no by recovery key id; a no counts whatever else holds.  A
+    the person's yes or no by recovery key id; a no counts whatever else holds.
+    *known* is what this computer verified before, for the questions.  A
     key that cannot be checked, or that an identity not among *owners* registered,
     is asked about, and only a no moves past it: one bad record must not keep the
     vault key from ever being changed.
@@ -565,42 +589,44 @@ def recovery_keys_at_rotation(
         note = note if note.version == chain.head.version else None
     pinned = {owner.identity_id: owner for owner in owners}
     answers = {} if answers is None else answers
-    seal, questions, declined, left_out = [], [], [], []
+    seal, questions, declined, left_out, verified = [], [], [], [], []
     for escrow_id, record, differing in _live(records):
         owner = pinned.get(str(record.get("owner_identity_id")))
         used = note is not None and escrow_id == note.escrow_id
         if escrow_id in removed_ids:
             left_out.append(escrow_id)
             continue
+        signed = None if differing else _verified(record, chain, owner)
+        if signed is not None:
+            verified.append(signed)
         answer = answers.get(escrow_id)
         if answer is False:
             declined.append(escrow_id)
             continue
         if owner is None and not used and not differing:
             # No label and no date: nothing on the record is anybody's word here.
-            questions.append(RecoveryKeyQuestion(escrow_id, None, None, "owner_unknown"))
+            questions.append(_question({"escrow_id": escrow_id}, None, "owner_unknown", known.get(escrow_id)))
             continue
         key, label, problem = None, None, "recovery_record_invalid"
         if not differing and used:
-            signed = _verified(record, chain, owner)
             label = None if signed is None else signed.label
             try:
                 key, problem = recovery_key_for_rotation(record, note=note), None
             except RecoveryRefused:
                 pass
-        elif not differing:
-            key = _verified(record, chain, owner)
-            if key is not None:
-                label, problem = key.label, None
-                try:
-                    if not (_proven(record, chain, key, signers) or answer is True):
-                        key = None
-                except (VaultRefused, crypto.VaultCryptoError):
-                    key, problem = None, "grant_proof_invalid"
+        elif signed is not None:
+            key, label, problem = signed, signed.label, None
+            try:
+                proven = _proven(record, chain, key, signers)
+            except (VaultRefused, crypto.VaultCryptoError):
+                # The key is the owner's; only the note of who gave it access is wrong.
+                proven, problem = False, "grant_proof_invalid"
+            if not (proven or answer is True):
+                key = None
         if key is not None:
             seal.append(key)
         else:
-            questions.append(_question(record, label, problem))
+            questions.append(_question(record, label, problem, known.get(escrow_id)))
     if questions:
         step = RotationStep.ASK
     elif declined:
@@ -609,7 +635,7 @@ def recovery_keys_at_rotation(
         step = RotationStep.ROTATE
     return RecoveryRotation(
         step, tuple(seal) if step is RotationStep.ROTATE else (), tuple(questions), tuple(declined),
-        tuple(left_out),
+        tuple(left_out), tuple(verified),
     )
 
 

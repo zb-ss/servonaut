@@ -12,7 +12,7 @@ import base64
 import enum
 import hmac
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import InitVar, dataclass, field, fields
 from functools import cached_property, lru_cache
 from typing import Any
@@ -65,6 +65,7 @@ _MESSAGES = {
     "update_app": "this vault was used with a newer app on this computer; update the app",
     "identity_invalid": "the identity of a person cannot be verified",
     "identity_mismatch": "these are not the keys pinned for this person",
+    "identity_id_changed": "this person's identity has another id than the one seen here; approve it first",
     "other_identity": "that was signed by another identity than the one given",
     "grant_proof_invalid": "the proof that a recovery key was given the vault key is wrong",
     "not_this_identity": "your vault identity was changed elsewhere; add this computer again",
@@ -282,16 +283,23 @@ def offered_identity(wire: Any) -> OfferedIdentity:
     return checked(OfferedIdentity, identity_id, user_id, *keys)
 
 
-def trust_identity(wire: Any, *, user_id: int, pinned: bytes) -> TrustedIdentity:
+def trust_identity(
+    wire: Any, *, user_id: int, pinned: bytes, bound_ids: Collection[str]
+) -> TrustedIdentity:
     """An identity of the service that is the one pinned for *user_id* as *pinned* (its fingerprint).
 
     The fingerprint covers the two keys only, so who the object says it is must
     be compared too: anyone can sign an object with another person's user id.
+    The identity id is not in the fingerprint either.  *bound_ids* are the ids
+    stored beside the pin, none before the first sight.  Another id is for a
+    person to approve.
     """
     shown = offered_identity(wire)
     require(type(user_id) is int and isinstance(pinned, bytes), "local_state")
     require(shown.user_id == user_id, "identity_mismatch")
     require(hmac.compare_digest(shown.fingerprint, pinned), "identity_mismatch")
+    if bound_ids and shown.identity_id not in bound_ids:
+        raise VaultRefused("identity_id_changed", identity_id=shown.identity_id)
     return checked(
         TrustedIdentity, shown.identity_id, shown.user_id, shown.sig_public_key, shown.enc_public_key
     )

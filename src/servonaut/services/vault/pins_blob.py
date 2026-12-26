@@ -64,6 +64,9 @@ class Conflict:
     here: str
     handed_over: str
     askable: bool = True
+    #: Set where a ``ca`` question is about the host CA too: one answer takes or leaves both.
+    host_here: str | None = None
+    host_handed_over: str | None = None
 
 
 @dataclass(frozen=True)
@@ -427,12 +430,16 @@ def _merge_ca(teams: dict, ca: crypto_v2.CaPin, refused) -> None:
     # host CA is put beside it: a yes to it would change nothing.
     blocked = False
     user = Conflict("ca", ca.team_slug, mine.user_ca_fingerprint, ca.user_ca_fingerprint, askable)
+    host_differs = ca.host_ca_fingerprint != mine.host_ca_fingerprint
     if same_user and known and ours != theirs:
         kept, blocked = not refused(replace(user, askable=False)), True
     elif take_user and not (mine.user_ca_fingerprint in ca.retired_user_ca_fingerprints and askable):
+        if askable and host_differs:
+            user = replace(user, host_here=mine.host_ca_fingerprint, host_handed_over=ca.host_ca_fingerprint)
+            host_differs = False
         kept = not refused(user)
         blocked = not askable
-    if ca.host_ca_fingerprint != mine.host_ca_fingerprint and not blocked:
+    if host_differs and not blocked:
         # A computer that still has a retired user CA is behind for the host CA too.
         host = Conflict(
             "ca_host", ca.team_slug, mine.host_ca_fingerprint, ca.host_ca_fingerprint,

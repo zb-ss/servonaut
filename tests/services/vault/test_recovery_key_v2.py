@@ -434,7 +434,8 @@ def test_a_proof_of_another_shape_is_refused(proof) -> None:
 
 def rotation(records: list, **changes: Any) -> rk.RecoveryRotation:
     given: dict[str, Any] = {
-        "records": records, "owners": [BOB.with_keys], "signers": SIGNERS, "is_owner": True, "removed_ids": []}
+        "records": records, "owners": [BOB.with_keys], "signers": SIGNERS, "is_owner": True, "removed_ids": [],
+        "known": {}}
     given.update(changes)
     return rk.recovery_keys_at_rotation(CHAIN, **given)
 
@@ -502,11 +503,10 @@ def broken(kind: str) -> tuple[rk.MadeRecoveryKey, list[dict], str, "str | None"
         return made, [listed(made, signature=b64(b"s" * 64))], "recovery_record_invalid", None
     if kind == "two records":
         return made, [listed(made), listed(made, label="other")], "recovery_record_invalid", None
-    proof = proof_of(made, signature=b64(b"s" * 64))
-    return made, [listed(made, grant_proof=proof)], "grant_proof_invalid", "drawer"
+    raise AssertionError(kind)
 
 
-@pytest.mark.parametrize("kind", ["record", "two records", "proof"])
+@pytest.mark.parametrize("kind", ["record", "two records"])
 @pytest.mark.parametrize("is_owner, step", [
     (True, rk.RotationStep.REMOVE_FIRST), (False, rk.RotationStep.ASK_OWNER),
 ])
@@ -524,6 +524,54 @@ def test_a_key_that_cannot_be_checked_is_asked_about_and_only_a_no_goes_on(kind,
     removed = rotation(records, is_owner=is_owner, removed_ids=[identifier])
     assert removed.step is rk.RotationStep.ROTATE
     assert [key.escrow_id for key in removed.seal] == [good.facts.escrow_id]
+
+
+@pytest.mark.parametrize("damage", [{"signature": b64(b"s" * 64)}, {"sealed_key_sha256": "ab" * 32}])
+def test_a_wrong_proof_is_asked_about_and_a_yes_seals(damage: dict) -> None:
+    made = make(label="drawer")
+    identifier = made.facts.escrow_id
+    records = [listed(made, grant_proof=proof_of(made, **damage))]
+    asked = rotation(records)
+    assert (asked.step, asked.seal) == (rk.RotationStep.ASK, ())
+    assert asked.questions == (rk.RecoveryKeyQuestion(identifier, "drawer", None, "grant_proof_invalid"),)
+    yes = rotation(records, answers={identifier: True})
+    assert yes.step is rk.RotationStep.ROTATE and [key.escrow_id for key in yes.seal] == [identifier]
+    no = rotation(records, answers={identifier: False})
+    assert (no.step, no.declined, no.seal) == (rk.RotationStep.REMOVE_FIRST, (identifier,), ())
+    with pytest.raises(VaultRefused):
+        rk.proven_recovery_keys(CHAIN, keys=[made.facts], records=records, signers=SIGNERS)
+
+
+@pytest.mark.parametrize("kind", ["record", "two records", "unknown owner"])
+def test_a_question_says_what_this_computer_verified_before(kind: str) -> None:
+    owners: list = [BOB.with_keys]
+    if kind == "unknown owner":
+        made, owners = make(label="drawer"), []
+        records = [listed(made, label="what the service says")]
+    else:
+        made, records, _problem, _label = broken(kind)
+    identifier = made.facts.escrow_id
+    known = {identifier: rk.KnownRecoveryKey("office safe", "2027-01-01")}
+    (before,) = rotation(records, owners=owners, known=known).questions
+    (never,) = rotation(records, owners=owners, known={"another": known[identifier]}).questions
+    assert (before.known_label, never.known_label) == ("office safe", None)
+    assert before.label is None
+
+
+def test_the_keys_that_verified_are_handed_back_to_be_remembered() -> None:
+    good, drawer, forged = make(), make(label="drawer"), make(label="forged")
+    records = [
+        listed(good, grant_proof=proof_of(good)), listed(drawer), listed(forged, signature=b64(b"s" * 64))]
+    for answers in ({}, {drawer.facts.escrow_id: False}):
+        plan = rotation(records, answers=answers)
+        assert {(key.escrow_id, key.label) for key in plan.verified} == {
+            (good.facts.escrow_id, "office safe"), (drawer.facts.escrow_id, "drawer")}
+    assert rotation(records, owners=[]).verified == ()
+
+
+def test_a_new_key_is_shown_with_the_start_of_its_id() -> None:
+    made = make()
+    assert made.short_id == made.facts.escrow_id[:8] and len(made.short_id) == 8
 
 
 @pytest.mark.parametrize("changes", [{"kem_public_key": "!"}, {"proof_public_key": b64(b"p" * 32)}])
@@ -569,7 +617,7 @@ def test_asking_for_proven_keys_still_refuses_a_bad_record() -> None:
 
 
 def test_a_vault_that_cannot_be_rotated_here_is_named() -> None:
-    refused("update_needed", rk.recovery_keys_at_rotation, forge(CHAIN, update_needed=True), records=[],
+    refused("update_needed", rk.recovery_keys_at_rotation, forge(CHAIN, update_needed=True), records=[], known={},
             owners=[], signers=SIGNERS, is_owner=True, removed_ids=[])
 
 
@@ -813,7 +861,7 @@ def test_a_proven_key_of_another_vault_is_not_counted() -> None:
 
 
 def test_the_rotation_rule_is_for_the_second_format_only() -> None:
-    refused("older_format", rk.recovery_keys_at_rotation, format1_chain(), records=[], owners=[],
+    refused("older_format", rk.recovery_keys_at_rotation, format1_chain(), records=[], known={}, owners=[],
             signers=SIGNERS, is_owner=True, removed_ids=[])
 
 
@@ -832,3 +880,34 @@ def test_a_proof_is_read_only_from_the_record_of_its_key() -> None:
 
 def test_only_a_recovery_says_what_has_to_be_rotated() -> None:
     refused("not_checked", rk.require_rotated_since, NOTE, CHAIN)
+
+
+@pytest.mark.parametrize("identifier", [None, "", 7])
+def test_a_revoked_record_is_skipped_whatever_its_id_says(identifier) -> None:
+    good, gone = make(), make(label="drawer")
+    records = [listed(good, grant_proof=proof_of(good)),
+               listed(gone, escrow_id=identifier, revoked_at="2027-01-01T00:00:00Z")]
+    plan = rotation(records)
+    assert plan.step is rk.RotationStep.ROTATE and [key.escrow_id for key in plan.seal] == [good.facts.escrow_id]
+
+
+def test_two_records_under_one_id_are_asked_about_without_a_pinned_owner() -> None:
+    made = make()
+    (question,) = rotation([listed(made), listed(made, label="other")], owners=[]).questions
+    assert (question.escrow_id, question.problem) == (made.facts.escrow_id, "recovery_record_invalid")
+
+
+def test_the_used_key_listed_twice_differently_is_not_sealed_to() -> None:
+    made = make()
+    done = rk.answer_challenge(find(made.printed, [listed(made)]), challenge_answer(made), pinned=PINNED)
+    records = [listed(made), listed(made, label="other")]
+    plan = rotation(records, note=done.owed, answers={made.facts.escrow_id: True})
+    assert (plan.step, plan.seal) == (rk.RotationStep.ASK, ())
+
+
+@pytest.mark.parametrize("spell", [str.upper, "urn:uuid:{}".format, lambda value: value.replace("-", "")],
+                         ids=["upper case", "urn", "without hyphens"])
+def test_a_record_id_is_taken_in_its_plain_spelling_only(spell) -> None:
+    made = make()
+    records = [listed(made, escrow_id=spell(made.facts.escrow_id))]
+    refused("recovery_record_invalid", rotation, records)

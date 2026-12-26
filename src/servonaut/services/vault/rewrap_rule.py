@@ -98,7 +98,11 @@ class Signers:
             require(isinstance(self.me, TrustedIdentity), "unverified")
             require(version.scope == f"user:{self.me.user_id}", "personal_owner")
             return {self.me.identity_id: Member(self.me, "owner")}
-        return {member.identity.identity_id: member for member in self.members if member.current}
+        compromised = self.compromised()
+        return {
+            member.identity.identity_id: member for member in self.members
+            if member.current and member.identity.identity_id not in compromised
+        }
 
     def pinned(self) -> dict[str, TrustedIdentity]:
         known = [entry.identity for entry in (*self.former, *self.members)]
@@ -106,8 +110,13 @@ class Signers:
         return {identity.identity_id: identity for identity in known}
 
     def compromised(self) -> frozenset[str]:
+        """The ids of every identity here that holds a signing key marked compromised."""
+        entries = (*self.members, *self.former)
+        marked = {entry.identity.sig_public_key for entry in entries if entry.compromised}
+        identities = [entry.identity for entry in entries] + list(self.offered)
+        identities += [] if self.me is None else [self.me]
         return frozenset(
-            entry.identity.identity_id for entry in (*self.members, *self.former) if entry.compromised
+            identity.identity_id for identity in identities if identity.sig_public_key in marked
         )
 
     def known_compromised(self, identity_id: str) -> bool | None:
@@ -130,6 +139,8 @@ class Seen:
     revision: int
     ciphertext_sha256: bytes
     author_identity_id: str | None
+    #: Of the listed type, nonce and public fingerprint; ``None`` in a record without it.
+    public_sha256: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -234,6 +245,13 @@ def content_message(vault_id: str, item: _Item) -> bytes:
     )
 
 
+def _public_digest(item: _Item) -> bytes:
+    """What the content signature covers besides the ids, the revision and the ciphertext."""
+    fingerprint = b"" if item.public_fingerprint is None else item.public_fingerprint.encode("utf-8")
+    return crypto.sha256(crypto.msg(
+        "svn-seen-public-v1", item.item_type.encode("utf-8"), item.nonce, fingerprint))
+
+
 def _wrap_verifies(version: VerifiedVersion, item: _Item, signer: TrustedIdentity) -> bool:
     message = format_for(version).wrap_message(
         version, item_id=item.item_id, revision=item.revision, wrapped_item_key=item.wrapped_item_key,
@@ -319,7 +337,7 @@ def _judge_departed(
     question = Question(
         version.vault_id, item.item_id, item.item_type, item.revision, item.ciphertext_sha256,
         item.author_id, author.user_id, author.fingerprint,
-        item.author_id in pinned or any(entry.author_identity_id == item.author_id for entry in seen.values()),
+        item.author_id in pinned,
         signers.known_compromised(item.author_id),
         item.author_id not in pinned and any(known.user_id == author.user_id for known in pinned.values()),
     )
@@ -335,6 +353,7 @@ def _recorded(item: _Item, record: Seen | None) -> bool:
         and record.revision == item.revision
         and hmac.compare_digest(record.ciphertext_sha256, item.ciphertext_sha256)
         and record.author_identity_id in (None, item.author_id)
+        and (record.public_sha256 is None or hmac.compare_digest(record.public_sha256, _public_digest(item)))
     )
 
 
@@ -355,6 +374,7 @@ def judge_items(
     rotation stops unless every verdict is :attr:`Outcome.REWRAP`.
     """
     require(isinstance(version, VerifiedVersion) and isinstance(signers, Signers), "unverified")
+    require(not version.update_needed, "update_needed")
     signers.current(version)
     require(isinstance(seen, Mapping) and all(map(_is_record, seen.values())), "local_state")
     answers = confirmed if person_present is True else ()
@@ -384,6 +404,7 @@ def _is_record(value: Any) -> bool:
         and type(value.revision) is int
         and isinstance(value.ciphertext_sha256, bytes)
         and (value.author_identity_id is None or isinstance(value.author_identity_id, str))
+        and (value.public_sha256 is None or isinstance(value.public_sha256, bytes))
     )
 
 
@@ -411,7 +432,8 @@ def seen_record(
         verified = author is not None and _content_verifies(version, parsed, author)
     except (VaultRefused, ValueError):
         return None
-    return Seen(parsed.revision, parsed.ciphertext_sha256, parsed.author_id if verified else None)
+    return Seen(
+        parsed.revision, parsed.ciphertext_sha256, parsed.author_id if verified else None, _public_digest(parsed))
 
 
 def may_write_under(

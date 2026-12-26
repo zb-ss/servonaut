@@ -1,6 +1,7 @@
 """What the state file holds for vault format 2."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -16,15 +17,17 @@ from servonaut.services.vault import crypto, crypto_v2, state_lock
 from servonaut.services.vault.chain import (
     FIRST_SIGHT,
     KnownHead,
+    TrustedIdentity,
     VaultRefused,
     VerifiedChain,
+    VerifiedRecoveryKey,
     VerifiedVersion,
     checked,
 )
 from servonaut.services.vault.format2_state import SeenWrite
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.pins_blob import LocalAnchors, build_pins
-from servonaut.services.vault.recovery_key_v2 import RemovalOwed, RotationOwed
+from servonaut.services.vault.recovery_key_v2 import KnownRecoveryKey, RemovalOwed, RotationOwed
 from servonaut.services.vault.rewrap_rule import Seen
 
 VAULT = "3f0c8d2a-9b1e-4c6f-8d7a-5e4b3c2a1f00"
@@ -40,6 +43,12 @@ def h(name: str) -> bytes:
 
 
 ME, KEYS = h("my identity"), h("my keys")
+SIGNING = h("my signing key")
+# For the tables, which pass arguments by position.
+KEYWORDS = {
+    "learn_exposed": {"signing_key": SIGNING}, "mark_exposed": {"signing_key": SIGNING},
+    "remember_compromised": {"signing_keys": []},
+}
 
 
 @pytest.fixture
@@ -174,6 +183,84 @@ def test_keys_are_pinned_at_first_sight_and_never_replaced(state) -> None:
     assert state.pinned_keys(7, ME) == KEYS and state.pinned_keys(7, ME, suite="later") == h("of a later suite")
 
 
+def person(identity_id: str, user_id: int = 7, key: str = "my key"):
+    return checked(TrustedIdentity, identity_id, user_id, h(key), h("encryption " + key))
+
+
+def pin_of(state: VaultLocalState, identity: TrustedIdentity, name: str | None = None) -> None:
+    value = identity.fingerprint.hex()
+    state.update(lambda data: data["identity_pins"].update({name or str(identity.user_id): value}))
+
+
+def test_a_pin_takes_the_first_id_it_is_seen_with(state) -> None:
+    mine, again = person("first id"), person("second id")
+    pin_of(state, mine)
+    assert state.bound_identity_ids(7, mine.fingerprint) == frozenset()
+    assert state.bind_identity_ids([mine, mine]) == frozenset()
+    assert state.bound_identity_ids(7, mine.fingerprint) == {"first id"}
+    assert state.bind_identity_ids([again]) == {"second id"}
+    assert state.bind_identity_ids([again, mine]) == {"second id"}
+    assert state.bound_identity_ids(7, mine.fingerprint) == {"first id"}
+    assert state.bind_identity_ids([again, mine], approved=["second id"]) == frozenset()
+    assert state.bound_identity_ids(7, mine.fingerprint) == {"first id", "second id"}
+
+
+def test_two_new_ids_for_one_pin_are_both_asked_about_and_the_rest_is_bound(state) -> None:
+    one, two, other = person("one"), person("two"), person("other", 8, "their key")
+    pin_of(state, one)
+    pin_of(state, other, f"8:{other.fingerprint.hex()}")
+    assert state.bind_identity_ids([one, two, other]) == {"one", "two"}
+    assert state.bound_identity_ids(7, one.fingerprint) == frozenset()
+    assert state.bound_identity_ids(8, other.fingerprint) == {"other"}
+
+
+@pytest.mark.parametrize("approved, waiting", [("one", "two"), ("two", "one")])
+@pytest.mark.parametrize("order", [1, -1], ids=["as listed", "reversed"])
+def test_an_approval_binds_only_the_id_it_names(state, approved: str, waiting: str, order: int) -> None:
+    both = [person("one"), person("two")][::order]
+    pin_of(state, both[0])
+    assert state.bind_identity_ids(both) == {"one", "two"}
+    assert state.bind_identity_ids(both, approved=[approved]) == {waiting}
+    for _ in range(2):
+        assert state.bind_identity_ids(both) == {waiting}
+    assert state.bind_identity_ids([person(waiting)]) == {waiting}
+    assert state.bound_identity_ids(7, both[0].fingerprint) == {approved}
+    assert state.bind_identity_ids(both, approved=[waiting]) == frozenset()
+    assert state.bound_identity_ids(7, both[0].fingerprint) == {"one", "two"}
+
+
+@pytest.mark.parametrize("claim", [person("first id", 8, "their key"), person("first id", 8)],
+                         ids=["other keys", "other user"])
+def test_an_id_of_another_pin_is_refused_and_nothing_is_stored(state, claim) -> None:
+    mine, new = person("first id"), person("new", 9, "a third key")
+    for one in (mine, claim, new):
+        pin_of(state, one)
+    state.bind_identity_ids([mine])
+    for read in ([new, claim], [claim, new]):
+        refused("identity_mismatch", state.bind_identity_ids, read)
+        assert state.bound_identity_ids(9, new.fingerprint) == frozenset()
+
+
+def test_an_id_is_bound_only_beside_a_pin(state) -> None:
+    refused("unverified", state.bind_identity_ids, [person("first id")])
+    pin_of(state, person("first id", key="another key"))
+    refused("unverified", state.bind_identity_ids, [person("first id")])
+    refused("unverified", state.bind_identity_ids, [object()])
+
+
+def test_a_marked_signing_key_stays_marked_under_new_keys(state) -> None:
+    signing = h("the signing key")
+    assert not state.is_identity_exposed(ME, signing_key=signing)
+    assert state.learn_exposed(ME, told(ME), signing_key=signing)
+    newer = h("same signing key, new encryption key")
+    assert state.is_identity_exposed(newer, signing_key=signing) and not state.is_identity_exposed(newer, signing_key=SIGNING)
+    assert state.learn_exposed(newer, told(newer, False), signing_key=signing)
+    assert state.exposed_mark(newer) == newer.hex()
+    assert not state.is_identity_exposed(h("reset"), signing_key=h("a new signing key"))
+    state.remember_compromised([ME], signing_keys=[signing])
+    assert state.compromised_signing_keys() == {signing} and state.compromised_identities() == {ME}
+
+
 def test_keys_are_pinned_only_beside_a_pinned_identity(state) -> None:
     refused("unverified", state.pin_keys, 7, ME, KEYS)
 
@@ -214,20 +301,20 @@ def told(identity: bytes, said: Any = True) -> dict[str, Any]:
 
 
 def test_a_mark_once_learned_stays(state) -> None:
-    assert not state.learn_exposed(ME, told(ME, False)) and state.exposed_mark(ME) is None
-    assert state.learn_exposed(ME, told(ME))
-    assert state.learn_exposed(ME, told(ME, False)) and state.learn_exposed(ME, None)
-    assert state.exposed_mark(ME) == ME.hex() and state.is_identity_exposed(ME)
+    assert not state.learn_exposed(ME, told(ME, False), signing_key=SIGNING) and state.exposed_mark(ME) is None
+    assert state.learn_exposed(ME, told(ME), signing_key=SIGNING)
+    assert state.learn_exposed(ME, told(ME, False), signing_key=SIGNING) and state.learn_exposed(ME, None, signing_key=SIGNING)
+    assert state.exposed_mark(ME) == ME.hex() and state.is_identity_exposed(ME, signing_key=SIGNING)
 
 
 def test_no_identity_takes_the_mark_of_another_away(state) -> None:
     newer = h("after a reset")
-    state.mark_exposed(ME)
-    assert not state.learn_exposed(newer, told(newer, False)) and not state.is_identity_exposed(newer)
-    state.mark_exposed(newer)
+    state.mark_exposed(ME, signing_key=SIGNING)
+    assert not state.learn_exposed(newer, told(newer, False), signing_key=h("a newer signing key")) and not state.is_identity_exposed(newer, signing_key=h("a newer signing key"))
+    state.mark_exposed(newer, signing_key=h("a newer signing key"))
     # A slower process still holds the identity from before the reset.
-    state.learn_exposed(ME, told(ME))
-    assert state.is_identity_exposed(newer) and state.is_identity_exposed(ME)
+    state.learn_exposed(ME, told(ME), signing_key=SIGNING)
+    assert state.is_identity_exposed(newer, signing_key=h("a newer signing key")) and state.is_identity_exposed(ME, signing_key=SIGNING)
 
 
 # --- items ------------------------------------------------------------------
@@ -276,9 +363,9 @@ def test_the_records_of_a_vault_can_be_dropped(state) -> None:
 
 
 def test_compromised_identities_only_ever_grow(state) -> None:
-    state.remember_compromised([ME, ME])
-    state.remember_compromised([h("another")])
-    state.remember_compromised([])
+    state.remember_compromised([ME, ME], signing_keys=[])
+    state.remember_compromised([h("another")], signing_keys=[])
+    state.remember_compromised([], signing_keys=[])
     assert state.compromised_identities() == {ME, h("another")}
 
 
@@ -372,6 +459,29 @@ def test_the_note_of_a_removal_is_settled_by_a_newer_version(state) -> None:
 # --- discarded vaults -------------------------------------------------------
 
 
+def recovery_key(vault_id: str = VAULT, escrow_id: str = ESCROW, label: str = "office safe", **changes: Any):
+    given = {"vault_id": vault_id, "escrow_id": escrow_id, "format": 2, "label": label, "public_key": b"k",
+             "proof_public_key": b"p", "owner_identity_id": "owner", "owner_verified": True, **changes}
+    return checked(VerifiedRecoveryKey, **given)
+
+
+def test_a_verified_recovery_key_is_remembered_by_label_until_it_is_removed(state) -> None:
+    assert state.known_recovery_keys(VAULT) == {}
+    state.remember_known_recovery_key(recovery_key(), day="2027-01-01")
+    state.remember_known_recovery_key(recovery_key(), day="2027-02-02")
+    assert state.known_recovery_keys(VAULT) == {ESCROW: KnownRecoveryKey("office safe", "2027-01-01")}
+    assert state.known_recovery_keys(OTHER_VAULT) == {}
+    state.remember_removed_recovery_key(VAULT, ESCROW)
+    state.remember_known_recovery_key(recovery_key(), day="2027-03-03")
+    assert state.known_recovery_keys(VAULT) == {}
+
+
+def test_a_label_nobody_verified_is_not_remembered(state) -> None:
+    refused("unverified", state.remember_known_recovery_key, recovery_key(owner_verified=False), day="2027-01-01")
+    refused("unverified", state.remember_known_recovery_key, {"label": "safe"}, day="2027-01-01")
+    assert state.known_recovery_keys(VAULT) == {}
+
+
 def fill(state: VaultLocalState, vault_id: str) -> None:
     """Everything but the head."""
     state.record_items_seen(vault_id, {ITEM: seen()})
@@ -380,6 +490,7 @@ def fill(state: VaultLocalState, vault_id: str) -> None:
     state.owe_rotation(note(vault_id=vault_id))
     state.remember_registered_recovery_key(vault_id, "made here")
     state.owe_removal_rotation(RemovalOwed(vault_id, 2))
+    state.remember_known_recovery_key(recovery_key(vault_id, "made here"), day="2027-01-01")
 
 
 def test_a_discarded_vault_is_remembered_and_keeps_nothing_else(state, path) -> None:
@@ -449,13 +560,19 @@ DAMAGE = [
 ] + [("registered_recovery_keys", value, ("registered_recovery_keys", VAULT)) for value in (
     [], {VAULT: "a"})] + [("removal_owed", value, ("removal_rotation_owed", VAULT)) for value in (
     [], {VAULT: []}, {VAULT: {"version": 0}})] + [
-    ("discarded_vaults", value, ("was_discarded", VAULT)) for value in ({}, [None])]
+    ("known_recovery_keys", value, ("known_recovery_keys", VAULT)) for value in (
+        [], {VAULT: []}, {VAULT: {ESCROW: {"label": "safe"}}}, {VAULT: {ESCROW: {"label": 1, "first_verified": "x"}}})
+] + [
+    ("discarded_vaults", value, ("was_discarded", VAULT)) for value in ({}, [None])] + [
+    ("identity_ids", value, ("bound_identity_ids", 7, ME)) for value in ([], {"id": 1})] + [
+    ("compromised_signing_keys", value, ("compromised_signing_keys",)) for value in ({}, ["x"])] + [
+    ("exposed_signing_keys", value, ("learn_exposed", ME, None)) for value in ({}, [1])]
 
 
 @pytest.mark.parametrize("key, value, read", DAMAGE)
 def test_a_damaged_key_is_local_damage_for_its_reader(state, path, key: str, value: Any, read: tuple) -> None:
     write(path, identity_pins={}, **{key: value})
-    error = refused("local_state", getattr(state, read[0]), *read[1:])
+    error = refused("local_state", getattr(state, read[0]), *read[1:], **KEYWORDS.get(read[0], {}))
     assert not isinstance(error, crypto.IntegrityError)
     # What the app does today is not affected.
     state.pin_identity(7, "fingerprint")
@@ -476,7 +593,7 @@ def test_a_damaged_key_is_local_damage_for_its_reader(state, path, key: str, val
 def test_a_writer_does_not_write_over_damage(state, path, key: str, value: Any, call: tuple) -> None:
     write(path, identity_pins={PIN: ME.hex()}, **{key: value})
     before = path.read_bytes()
-    refused("local_state", getattr(state, call[0]), *call[1:])
+    refused("local_state", getattr(state, call[0]), *call[1:], **KEYWORDS.get(call[0], {}))
     assert path.read_bytes() == before
 
 
@@ -519,8 +636,11 @@ def released_app() -> ModuleType:
 def test_the_released_app_keeps_every_new_key_and_sees_no_rollback(state, path) -> None:
     pinned(state).pin_keys(7, ME, KEYS)
     state.record_published_keys(ME, KEYS, read_back_at="2027-01-01T00:00:00Z")
-    state.mark_exposed(ME)
-    state.remember_compromised([h("gone")])
+    state.mark_exposed(ME, signing_key=SIGNING)
+    state.remember_compromised([h("gone")], signing_keys=[h("gone signing")])
+    state.learn_exposed(ME, told(ME), signing_key=h("my signing key"))
+    pin_of(state, person("bound"))
+    state.bind_identity_ids([person("bound")])
     store(state, VAULT, head(2, 1))
     store(state, VAULT, head(3))  # the upgrade
     store(state, OTHER_VAULT, head(1))  # made in the second format
@@ -528,6 +648,7 @@ def test_the_released_app_keeps_every_new_key_and_sees_no_rollback(state, path) 
     state.remember_removed_recovery_key(VAULT, ESCROW)
     state.record_had_recovery_key(VAULT, True)
     state.owe_rotation(note())
+    state.remember_known_recovery_key(recovery_key(escrow_id="made here"), day="2027-01-01")
     state.remember_registered_recovery_key(VAULT, "made here")
     state.owe_removal_rotation(RemovalOwed(VAULT, 3))
     state.owe_device_confirmation("this computer")
@@ -535,7 +656,8 @@ def test_the_released_app_keeps_every_new_key_and_sees_no_rollback(state, path) 
     new_keys = {
         "vault_heads_v2", "keys_pins", "own_keys", "exposed", "items_seen", "compromised", "discarded_vaults",
         "removed_recovery_keys", "had_recovery_key", "recovery_owed", "registered_recovery_keys", "removal_owed",
-        "device_confirmation_owed",
+        "device_confirmation_owed", "known_recovery_keys", "identity_ids",
+        "compromised_signing_keys", "exposed_signing_keys",
     }
     before = {key: document(path)[key] for key in new_keys}
 
@@ -558,9 +680,9 @@ def _write_many(path: str, writer: int, barrier) -> None:
     for round_ in range(_ROUNDS):
         barrier.wait(30)
         state.record_items_seen(VAULT, {f"item-{writer}-{round_}": seen()})
-        state.remember_compromised([h(f"{writer}-{round_}")])
+        state.remember_compromised([h(f"{writer}-{round_}")], signing_keys=[])
         state.remember_removed_recovery_key(VAULT, f"key-{writer}-{round_}")
-        state.mark_exposed(h(f"identity-{writer}-{round_}"))
+        state.mark_exposed(h(f"identity-{writer}-{round_}"), signing_key=SIGNING)
         state.record_known_head(f"vault-{writer}-{round_}", head(1), known=FIRST_SIGHT)
         state.owe_rotation(note(writer * 100 + round_))
 
@@ -626,3 +748,23 @@ def test_a_write_that_gets_no_lock_says_so(state, path, monkeypatch) -> None:
         thread.start()
         thread.join(30)
     assert len(caught) == 1
+
+
+def test_the_public_parts_of_a_seen_item_are_kept(state) -> None:
+    plain = seen()
+    full = dataclasses.replace(plain, public_sha256=h("parts"))
+    state.record_items_seen(VAULT, {ITEM: plain})
+    state.record_items_seen(VAULT, {ITEM: full})
+    state.record_items_seen(VAULT, {ITEM: plain})
+    assert state.items_seen(VAULT) == {ITEM: full}
+    results = state.record_items_seen(VAULT, {ITEM: dataclasses.replace(plain, public_sha256=h("others"))})
+    assert results[ITEM] is SeenWrite.CONTRADICTS and state.items_seen(VAULT) == {ITEM: full}
+
+
+@pytest.mark.parametrize("call, args", [
+    ("is_identity_exposed", (ME,)), ("learn_exposed", (ME, None)), ("mark_exposed", (ME,)),
+    ("remember_compromised", ([ME],)),
+])
+def test_a_mark_cannot_be_taken_without_the_signing_key(state, call: str, args: tuple) -> None:
+    with pytest.raises(TypeError):
+        getattr(state, call)(*args)

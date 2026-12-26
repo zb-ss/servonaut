@@ -259,18 +259,29 @@ def is_exposed(kept: str | None, fingerprint: bytes) -> bool:
     return kept == fingerprint.hex()
 
 
+def _names_another(wire: Mapping[str, Any], fingerprint: bytes) -> bool:
+    """Whether the object's keys make another identity; without both keys that is not known."""
+    try:
+        shown = crypto.identity_fingerprint(
+            wire_bytes(wire.get("sig_public_key"), crypto.KEY_BYTES),
+            wire_bytes(wire.get("enc_public_key"), crypto.KEY_BYTES))
+    except (VaultRefused, ValueError):
+        return False
+    return shown != fingerprint
+
+
 def learned_exposed(kept: str | None, fingerprint: bytes, wire: Any = None) -> str | None:
     """The mark to store: the hex fingerprint of an exposed identity, or ``None``.
 
     *kept* is the stored mark, ``None`` if the state has none, *fingerprint* that
-    of our identity now and *wire* our own identity object.  Only an object about
-    this identity says anything, and anything there but false or nothing at all
+    of our identity now and *wire* our own identity object.  An object whose keys
+    are another identity's says nothing about this one; anything there but false or nothing at all
     counts as the mark.  Once known it stays for that identity, whatever is said
     later; only a new identity ends it.
     """
     marked = is_exposed(kept, fingerprint)
     mine = fingerprint.hex()
-    if isinstance(wire, Mapping) and wire.get("fingerprint") == mine:
+    if isinstance(wire, Mapping) and not _names_another(wire, fingerprint):
         said = wire.get("bundle_sent_v1")
         marked = marked or not (said is None or said is False)
     return mine if marked else None

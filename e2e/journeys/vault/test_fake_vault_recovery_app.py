@@ -69,7 +69,7 @@ class Owner:
         chain, records = self.read()
         given: dict[str, Any] = {
             "records": records, "owners": [self.me.with_keys], "signers": self.signers, "is_owner": True,
-            "removed_ids": set()}
+            "removed_ids": set(), "known": {}}
         given.update(changes)
         return rk.recovery_keys_at_rotation(chain, **given)
 

@@ -194,9 +194,10 @@ def test_the_question_shows_the_author(version: VerifiedVersion, signers: Signer
     assert question.author_fingerprint == AUTHOR.fingerprint and question.author_seen_before is pinned
 
 
-def test_an_author_of_another_record_was_seen_before(version: VerifiedVersion) -> None:
+def test_only_a_pinned_author_is_called_seen_before(version: VerifiedVersion) -> None:
+    # A record names an id; it does not say whose keys the offered identity holds.
     seen = {OTHER_ITEM: Seen(1, DIGEST, AUTHOR.identity_id)}
-    assert judge(listed(version), version, NEVER_PINNED, seen=seen).question.author_seen_before
+    assert not judge(listed(version), version, NEVER_PINNED, seen=seen).question.author_seen_before
 
 
 def test_a_yes_counts_for_exactly_what_was_shown(version: VerifiedVersion) -> None:
@@ -347,14 +348,16 @@ def test_a_record_holds_only_what_was_verified(version: VerifiedVersion) -> None
     entry = listed(version)
     expected = Seen(4, DIGEST, AUTHOR.identity_id)
     for signers in (team(ADMIN_MEMBER, AUTHOR_MEMBER), DEPARTED):
-        assert seen_record(entry, version, signers, passed_reading_rule=True) == expected
+        record = seen_record(entry, version, signers, passed_reading_rule=True)
+        assert replace(record, public_sha256=None) == expected
     # An offered key names nobody: anyone can make one.
     for signers in (NEVER_PINNED, team(ADMIN_MEMBER)):
         unknown = seen_record(entry, version, signers, passed_reading_rule=True)
-        assert unknown == Seen(4, DIGEST, None)
+        assert replace(unknown, public_sha256=None) == Seen(4, DIGEST, None)
     claimed = {**listed(version, wrapper=ADMIN), "author_identity_id": STRANGER.identity_id}
     signers = team(ADMIN_MEMBER, former=(Former(STRANGER.public),))
-    assert seen_record(claimed, version, signers, passed_reading_rule=True) == Seen(4, DIGEST, None)
+    record = seen_record(claimed, version, signers, passed_reading_rule=True)
+    assert replace(record, public_sha256=None) == Seen(4, DIGEST, None)
     for passed in (False, None, 1):
         assert seen_record(entry, version, DEPARTED, passed_reading_rule=passed) is None
     for broken in ({}, None, {**entry, "deleted": True}):
@@ -441,7 +444,7 @@ def test_a_made_up_author_leaves_no_false_record_and_no_later_alarm(version: Ver
     false, maker = made_up(true)
     lied_to = team(ADMIN_MEMBER, former=(Former(AUTHOR.public),), offered=(offered(maker),))
     record = seen_record(false, version, lied_to, passed_reading_rule=True)
-    assert record == Seen(4, DIGEST, None)
+    assert replace(record, public_sha256=None) == Seen(4, DIGEST, None)
     verdict = judge(true, version, DEPARTED, seen={ITEM: record})
     assert (verdict.outcome, verdict.reason) == (Outcome.REWRAP, None)
 
@@ -504,3 +507,38 @@ def test_nothing_says_that_the_local_identity_is_compromised() -> None:
     signers = Signers(me=me)
     assert signers.known_compromised(me.identity_id) is False
     assert signers.known_compromised("somebody else") is None
+
+
+def test_a_record_covers_the_public_parts_the_author_signed(version: VerifiedVersion) -> None:
+    signers = team(ADMIN_MEMBER, former=(Former(AUTHOR.public),))
+    entry = listed(version, fingerprint="SHA256:first")
+    record = seen_record(entry, version, signers, passed_reading_rule=True)
+    assert judge(entry, version, signers, seen={ITEM: record}).rule is Rule.SEEN
+    # Signed by the same author for the same revision and content.
+    other = listed(version, fingerprint="SHA256:other")
+    assert judge(other, version, signers, seen={ITEM: record}).outcome is Outcome.ASK
+    # A record written without them vouches as before.
+    before = replace(record, public_sha256=None)
+    assert judge(other, version, signers, seen={ITEM: before}).rule is Rule.SEEN
+
+
+def test_no_item_is_judged_under_a_chain_this_app_cannot_read(version: VerifiedVersion) -> None:
+    fields = {name: getattr(version, name) for name in version.__dataclass_fields__ if name != "token"}
+    reduced = checked(VerifiedVersion, **{**fields, "update_needed": True})
+    with pytest.raises(VaultRefused) as error:
+        judge_items([listed(version)], reduced, team(ADMIN_MEMBER), seen={}, person_present=True)
+    assert error.value.code == "update_needed"
+
+
+def test_a_compromised_signing_key_stays_compromised_under_another_id(version: VerifiedVersion) -> None:
+    again = OwnIdentity(STRANGER.identity_id, AUTHOR.user_id, AUTHOR.signing_seed,
+                        AUTHOR.encryption_secret_key)
+    former = (Former(AUTHOR.public, compromised=True),)
+    signers = team(ADMIN_MEMBER, Member(again.public, "member"), former=former, offered=(offered(AUTHOR),))
+    assert signers.known_compromised(again.identity_id) is True
+    assert again.identity_id not in signers.current(version)
+    verdict = judge(listed(version, author=again), version, signers)
+    assert verdict.outcome is Outcome.ASK and verdict.question.author_compromised is True
+    assert seen_record(listed(version, author=again), version, signers, passed_reading_rule=True) is None
+    shown = team(ADMIN_MEMBER, former=former, offered=(offered(again),))
+    assert shown.known_compromised(again.identity_id) is True

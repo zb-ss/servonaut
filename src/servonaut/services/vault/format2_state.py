@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import enum
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import Any
 
 from . import crypto, crypto_v2
@@ -19,24 +19,30 @@ from .chain import (
     FORMAT_ONE,
     FORMAT_TWO,
     KnownHead,
+    TrustedIdentity,
     VaultRefused,
     VerifiedChain,
+    VerifiedRecoveryKey,
     VerifiedVersion,
     require,
 )
 from .identity_keys import is_exposed, learned_exposed
 from .pins_blob import stored_head
-from .recovery_key_v2 import RemovalOwed, RotationOwed, require_note
+from .recovery_key_v2 import KnownRecoveryKey, RemovalOwed, RotationOwed, require_note
 from .rewrap_rule import Seen
 
 _HEADS_V1, _HEADS = "vault_heads", "vault_heads_v2"
 _KEYS_PINS, _OWN_KEYS, _EXPOSED = "keys_pins", "own_keys", "exposed"
 _ITEMS, _COMPROMISED, _DISCARDED = "items_seen", "compromised", "discarded_vaults"
+# Beside the identity pins, not in them: an older app reads those.
+_IDENTITY_IDS = "identity_ids"
+_COMPROMISED_SIGNING, _EXPOSED_SIGNING = "compromised_signing_keys", "exposed_signing_keys"
 _REMOVED, _HAD_KEY, _OWED = "removed_recovery_keys", "had_recovery_key", "recovery_owed"
 _REGISTERED, _REMOVAL = "registered_recovery_keys", "removal_owed"
 _CONFIRMATION = "device_confirmation_owed"
+_KNOWN = "known_recovery_keys"
 #: Everything kept about one vault, which goes when it is discarded.
-_PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL)
+_PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN)
 
 _HEX32 = re.compile(r"[0-9a-f]{64}")
 
@@ -139,17 +145,20 @@ def _seen(entry: object) -> Seen:
     revision, author = entry.get("revision"), entry.get("author_identity_id")
     _check(type(revision) is int and revision >= 1)
     _check("author_identity_id" in entry and (author is None or (isinstance(author, str) and bool(author))))
-    return Seen(revision, _bytes32(entry.get("ciphertext_sha256")), author)
+    public = entry.get("public_sha256")
+    return Seen(
+        revision, _bytes32(entry.get("ciphertext_sha256")), author, None if public is None else _bytes32(public))
 
 
 def _merge_seen(stored: Seen, new: Seen) -> Seen | SeenWrite:
     if new.revision != stored.revision:
         return new if new.revision > stored.revision else SeenWrite.OLDER
     authors = {stored.author_identity_id, new.author_identity_id} - {None}
-    if new.ciphertext_sha256 != stored.ciphertext_sha256 or len(authors) > 1:
+    publics = {stored.public_sha256, new.public_sha256} - {None}
+    if new.ciphertext_sha256 != stored.ciphertext_sha256 or len(authors) > 1 or len(publics) > 1:
         return SeenWrite.CONTRADICTS
-    # A verified author is added to a record without one, never taken away.
-    return Seen(stored.revision, stored.ciphertext_sha256, next(iter(authors), None))
+    # What one record knows and the other does not is added, never taken away.
+    return Seen(stored.revision, stored.ciphertext_sha256, next(iter(authors), None), next(iter(publics), None))
 
 
 class Format2State:
@@ -235,6 +244,59 @@ class Format2State:
 
         self.update(pin)
 
+    # --- the identity ids of pinned people ---------------------------------
+
+    def bound_identity_ids(self, user_id: int, identity_fingerprint: bytes) -> frozenset[str]:
+        """The ids stored for that pin: ``bound_ids`` of ``trust_identity``."""
+        name = _pin_name(user_id, identity_fingerprint)
+        table = _table(self.load(), _IDENTITY_IDS)
+        _strings(list(table.values()))
+        return frozenset(identity_id for identity_id, bound in table.items() if bound == name)
+
+    def bind_identity_ids(
+        self, identities: Iterable[TrustedIdentity], *, approved: Collection[str] = ()
+    ) -> frozenset[str]:
+        """Store the ids of the pinned identities of one read; return those a person must approve.
+
+        A pin takes the id it is first seen with.  Another one joins it only if
+        its id is in *approved*; two new ones for one pin are both returned.  A
+        returned identity must not be used.  An id of another pin is refused,
+        and nothing of the read is stored.
+        """
+        entries = list(identities)
+        require(all(isinstance(identity, TrustedIdentity) for identity in entries), "unverified")
+        pairs = {
+            (_name(identity.identity_id), _pin_name(identity.user_id, identity.fingerprint), identity.user_id,
+             identity.fingerprint.hex())
+            for identity in entries
+        }
+        yes = frozenset(approved)
+        waiting: set[str] = set()
+
+        def bind(state: dict[str, Any]) -> None:
+            waiting.clear()
+            table = _table(state, _IDENTITY_IDS)
+            _strings(list(table.values()))
+            pins = _table(state, "identity_pins")
+            taken = set(table.values())
+            new: dict[str, str] = {}
+            for identity_id, name, user_id, fingerprint in sorted(pairs):
+                require(name in pins or pins.get(str(user_id)) == fingerprint, "unverified")
+                bound = table.get(identity_id, new.get(identity_id))
+                if bound is not None:
+                    require(bound == name, "identity_mismatch")
+                    continue
+                rivals = {other for other, pin, _, _ in pairs if pin == name}
+                if identity_id not in yes and (name in taken or len(rivals) > 1):
+                    waiting.add(identity_id)
+                    continue
+                new[identity_id] = name
+            if new:
+                state[_IDENTITY_IDS] = {**table, **new}
+
+        self.update(bind)
+        return frozenset(waiting)
+
     # --- our own keys ------------------------------------------------------
 
     def published_keys(self, identity_fingerprint: bytes) -> bytes | None:
@@ -271,32 +333,42 @@ class Format2State:
         """The stored mark about this identity: ``kept`` and ``anchors.exposed`` of the rules."""
         return _mark_in(self.load(), _hex(identity_fingerprint))
 
-    def is_identity_exposed(self, identity_fingerprint: bytes) -> bool:
+    def is_identity_exposed(self, identity_fingerprint: bytes, *, signing_key: bytes) -> bool:
+        """Whether this identity, or the signing key it holds, was ever marked."""
+        if _hex(signing_key) in _strings(self.load().get(_EXPOSED_SIGNING, [])):
+            return True
         return is_exposed(self.exposed_mark(identity_fingerprint), identity_fingerprint)
 
-    def learn_exposed(self, identity_fingerprint: bytes, wire: Any) -> bool:
+    def learn_exposed(self, identity_fingerprint: bytes, wire: Any, *, signing_key: bytes) -> bool:
         """Apply ``learned_exposed`` to our identity object; say whether it is exposed.
 
         Marks are only added, so no writer can lose one: neither a slower one
         nor one that still holds the identity from before a reset.
         """
         mine = _hex(identity_fingerprint)
+        held = _hex(signing_key)
         exposed = False
 
         def learn(state: dict[str, Any]) -> None:
             nonlocal exposed
             marked = learned_exposed(_mark_in(state, mine), identity_fingerprint, wire)
+            keys = _strings(state.get(_EXPOSED_SIGNING, []))
+            if held in keys:
+                marked = mine
             exposed = marked is not None
+            if marked is not None and held not in keys:
+                state[_EXPOSED_SIGNING] = [*keys, held]
             if marked is not None and _mark_in(state, mine) is None:
                 state[_EXPOSED] = [*state.get(_EXPOSED, []), marked]
 
         self.update(learn)
         return exposed
 
-    def mark_exposed(self, identity_fingerprint: bytes) -> None:
+    def mark_exposed(self, identity_fingerprint: bytes, *, signing_key: bytes) -> None:
         """For a bundle handed to this computer that says so."""
         self.learn_exposed(
-            identity_fingerprint, {"fingerprint": _hex(identity_fingerprint), "bundle_sent_v1": True})
+            identity_fingerprint, {"fingerprint": _hex(identity_fingerprint), "bundle_sent_v1": True},
+            signing_key=signing_key)
 
     # --- items -------------------------------------------------------------
 
@@ -331,6 +403,8 @@ class Format2State:
                     "ciphertext_sha256": merged.ciphertext_sha256.hex(),
                     "author_identity_id": merged.author_identity_id,
                 }
+                if merged.public_sha256 is not None:
+                    entries[item_id]["public_sha256"] = merged.public_sha256.hex()
             table[vault_id] = entries
             state[_ITEMS] = table
 
@@ -352,11 +426,19 @@ class Format2State:
         """The fingerprints of every identity ever seen marked compromised."""
         return frozenset(map(_bytes32, _strings(self.load().get(_COMPROMISED, []))))
 
-    def remember_compromised(self, identity_fingerprints: Iterable[bytes]) -> None:
+    def compromised_signing_keys(self) -> frozenset[bytes]:
+        """Their signing keys, so that new identity keys or a new id do not wash the mark off."""
+        return frozenset(map(_bytes32, _strings(self.load().get(_COMPROMISED_SIGNING, []))))
+
+    def remember_compromised(
+        self, identity_fingerprints: Iterable[bytes], *, signing_keys: Iterable[bytes]
+    ) -> None:
         new = [_hex(value) for value in identity_fingerprints]
+        keys = [_hex(value) for value in signing_keys]
 
         def record(state: dict[str, Any]) -> None:
             _add(state, _COMPROMISED, new)
+            _add(state, _COMPROMISED_SIGNING, keys)
 
         self.update(record)
 
@@ -375,6 +457,31 @@ class Format2State:
                 _add(table, vault_id, [escrow_id])
                 state[_REMOVED] = table
                 _drop(state, _REGISTERED, vault_id, escrow_id)
+                _forget_known(state, vault_id, escrow_id)
+
+        self.update(record)
+
+    def known_recovery_keys(self, vault_id: str) -> dict[str, KnownRecoveryKey]:
+        """The recovery keys this computer verified, by id: ``known`` of the rotation."""
+        entries = _record(_table(self.load(), _KNOWN), _name(vault_id))
+        return {escrow_id: _known_key(entry) for escrow_id, entry in entries.items()}
+
+    def remember_known_recovery_key(self, key: VerifiedRecoveryKey, *, day: str) -> None:
+        """For a key made here or whose record verified under the owner; the first day stays."""
+        require(isinstance(key, VerifiedRecoveryKey) and key.owner_verified, "unverified")
+        _name(day)
+        vault_id, escrow_id = key.vault_id, key.escrow_id
+
+        def record(state: dict[str, Any]) -> None:
+            if _discarded(state, vault_id) or escrow_id in _strings(_table(state, _REMOVED).get(vault_id, [])):
+                return
+            table = _table(state, _KNOWN)
+            entries = _record(table, vault_id)
+            stored = entries.get(escrow_id)
+            first = day if stored is None else _known_key(stored).first_verified
+            entries[escrow_id] = {**(stored or {}), "label": key.label, "first_verified": first}
+            table[vault_id] = entries
+            state[_KNOWN] = table
 
         self.update(record)
 
@@ -539,6 +646,20 @@ class Format2State:
                     state[key].pop(vault_id, None)
 
         self.update(discard)
+
+
+def _known_key(entry: object) -> KnownRecoveryKey:
+    _check(isinstance(entry, dict))
+    label, day = entry.get("label"), entry.get("first_verified")
+    _check(isinstance(label, str) and bool(label) and isinstance(day, str) and bool(day))
+    return KnownRecoveryKey(label, day)
+
+
+def _forget_known(state: dict[str, Any], vault_id: str, escrow_id: str) -> None:
+    table = _table(state, _KNOWN)
+    entries = _record(table, vault_id)
+    if entries.pop(escrow_id, None) is not None:
+        table[vault_id] = entries
 
 
 def _add(container: dict[str, Any], key: str, values: list[str]) -> None:

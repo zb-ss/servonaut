@@ -375,17 +375,24 @@ def test_no_question_when_a_yes_changes_nothing() -> None:
     assert f"42:{h('old')}" in merged.anchors.identity_pins
 
 
-def test_host_and_user_ca_are_judged_apart() -> None:
+def test_a_host_ca_behind_stays_out_of_the_answer() -> None:
     mine = ca("ca2", generation=3, retired_user_ca_fingerprints=["ca1"])
     entry, (conflict,) = ca_merge(mine, ca("ca1", host="other", generation=1))
     assert (conflict.kind, conflict.askable) == ("ca_host", False)
     assert ca_merge(mine, ca("ca1", host="other", generation=1), accepted=[conflict])[0] == mine
+
+
+def test_another_user_ca_and_host_ca_are_one_question() -> None:
+    mine = ca("ca2", generation=3)
     both = ca("ca9", host="other", generation=4)
-    entry, conflicts = ca_merge(mine, both)
-    assert [c.kind for c in conflicts] == ["ca", "ca_host"] and entry == mine
-    for one in conflicts:
-        assert ca_merge(mine, both, accepted=[one])[0] == mine
-    accepted = ca_merge(mine, both, accepted=list(conflicts))[0]
+    entry, (conflict,) = ca_merge(mine, both)
+    assert entry == mine and (conflict.kind, conflict.askable) == ("ca", True)
+    assert (conflict.here, conflict.handed_over) == ("ca2", "ca9")
+    assert (conflict.host_here, conflict.host_handed_over) == (mine["host_ca_fingerprint"], "other")
+    # An answer about another host CA is not an answer about this one.
+    assert ca_merge(mine, both, accepted=[replace(conflict, host_handed_over="third")])[0] == mine
+    accepted, conflicts = ca_merge(mine, both, accepted=[conflict])
+    assert conflicts == ()
     assert (accepted["user_ca_fingerprint"], accepted["host_ca_fingerprint"]) == ("ca9", "other")
 
 
@@ -462,3 +469,8 @@ def test_a_stored_mark_that_is_no_fingerprint_is_local_damage(exposed: str) -> N
     refuses(lambda: export_pins(here), "local_state")
     refuses(lambda: export_pins(here, bundle_fingerprint=BUNDLE), "local_state")
     refuses(lambda: merge(here, crypto_v2.Pins(False)), "local_state")
+
+
+def test_a_mark_that_cannot_be_read_stops_the_merge() -> None:
+    pins = handed(LocalAnchors())
+    refuses(lambda: merge_pins(LocalAnchors(exposed="true"), pins, bundle_fingerprint=bytes(32)), "local_state")

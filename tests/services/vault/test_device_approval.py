@@ -854,3 +854,10 @@ def test_the_recovery_key_path_drops_the_key_of_the_bundle() -> None:
     new = World().new
     new.activation(OWN, identity_wire())
     assert new._kem_seed == b""
+
+
+def test_a_mark_that_cannot_be_read_stops_the_approving_computer() -> None:
+    world = World()
+    with pytest.raises(VaultRefused) as caught:
+        pin(as_step0(world.body), device_id=world.body["device_id"], anchors=replace(ANCHORS, exposed="true"))
+    assert caught.value.code == "local_state"

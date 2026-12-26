@@ -231,11 +231,24 @@ def test_the_mark_belongs_to_one_identity_and_stays_with_it(kept, said, marked: 
     assert is_exposed(learned_exposed(kept, ME.fingerprint, shown), ME.fingerprint) is marked
 
 
-@pytest.mark.parametrize("about", [{"fingerprint": FORMER}, {}, {"fingerprint": MINE.upper()}])
-def test_an_object_about_another_identity_marks_nothing(about: dict) -> None:
-    shown = {**about, "bundle_sent_v1": True}
+def keys_of(identity) -> dict:
+    return {"sig_public_key": base64.b64encode(identity.public.sig_public_key).decode("ascii"),
+            "enc_public_key": base64.b64encode(identity.public.enc_public_key).decode("ascii")}
+
+
+@pytest.mark.parametrize("claims", [{"fingerprint": FORMER}, {"fingerprint": MINE}, {}])
+def test_an_object_with_the_keys_of_another_identity_marks_nothing(claims: dict) -> None:
+    shown = {**claims, **keys_of(OTHER), "bundle_sent_v1": True}
     assert learned_exposed(None, ME.fingerprint, shown) is None
     assert learned_exposed(MINE, ME.fingerprint, shown) == MINE
+
+
+@pytest.mark.parametrize("about", [
+    keys_of(ME), {}, {"fingerprint": FORMER}, {"fingerprint": MINE.upper()},
+    {**keys_of(OTHER), "enc_public_key": "!"}, {"sig_public_key": keys_of(OTHER)["sig_public_key"]},
+], ids=["my keys", "nothing", "a claim only", "capitals", "a broken key", "one key only"])
+def test_an_object_not_tied_to_another_identity_marks_this_one(about: dict) -> None:
+    assert learned_exposed(None, ME.fingerprint, {**about, "bundle_sent_v1": True}) == MINE
 
 
 @pytest.mark.parametrize("kept", [MINE.upper(), "true", "", MINE[:-1], MINE + "0", MINE + "\n"])

@@ -822,17 +822,17 @@ def test_no_shortcut_makes_a_checked_value() -> None:
 
 def test_an_identity_is_trusted_by_its_signature_and_the_pin() -> None:
     wire = wire_identity(ALICE)
-    assert chain.trust_identity(wire, user_id=ALICE.user_id, pinned=ALICE.fingerprint) == ALICE.public
+    assert chain.trust_identity(wire, user_id=ALICE.user_id, pinned=ALICE.fingerprint, bound_ids=()) == ALICE.public
     shown = chain.offered_identity(wire)
     assert shown.fingerprint == ALICE.fingerprint and not isinstance(shown, TrustedIdentity)
-    refused("identity_mismatch", chain.trust_identity, wire, user_id=ALICE.user_id, pinned=BOB.fingerprint)
+    refused("identity_mismatch", chain.trust_identity, wire, user_id=ALICE.user_id, pinned=BOB.fingerprint, bound_ids=())
     # A pinned person's keys under another person's number, self-signed with those keys.
     claimed = wire_identity(OwnIdentity(BOB.identity_id, BOB.user_id, ALICE.signing_seed,
                                         ALICE.encryption_secret_key))
     assert claimed["fingerprint"] == ALICE.fingerprint.hex()
-    refused("identity_mismatch", chain.trust_identity, claimed, user_id=ALICE.user_id, pinned=ALICE.fingerprint)
-    refused("local_state", chain.trust_identity, wire, user_id=str(ALICE.user_id), pinned=ALICE.fingerprint)
-    refused("local_state", chain.trust_identity, wire, user_id=ALICE.user_id, pinned=ALICE.fingerprint.hex())
+    refused("identity_mismatch", chain.trust_identity, claimed, user_id=ALICE.user_id, pinned=ALICE.fingerprint, bound_ids=())
+    refused("local_state", chain.trust_identity, wire, user_id=str(ALICE.user_id), pinned=ALICE.fingerprint, bound_ids=())
+    refused("local_state", chain.trust_identity, wire, user_id=ALICE.user_id, pinned=ALICE.fingerprint.hex(), bound_ids=())
     for broken in ({"self_signature": b64(b"s" * 64)}, {"user_id": True}, {"user_id": 9},
                    {"fingerprint": "0" * 64}, {"sig_public_key": None}, {"identity_id": ""}):
         refused("identity_invalid", chain.offered_identity, {**wire, **broken})
@@ -862,3 +862,15 @@ def test_nothing_new_is_made_under_a_version_of_a_reduced_chain(fmt) -> None:
 @pytest.mark.parametrize("vault_id", ["not a uuid", VAULT_ID.upper(), None])
 def test_a_recovery_key_for_no_vault_is_a_refusal(vault_id) -> None:
     refused("malformed", TWO.new_recovery_key, vault_id=vault_id, label="safe", owner=BOB)
+
+
+def test_another_identity_id_under_a_pin_is_asked_about() -> None:
+    wire = wire_identity(ALICE)
+    for bound in ((), (ALICE.identity_id,), (BOB.identity_id, ALICE.identity_id)):
+        trusted = chain.trust_identity(wire, user_id=ALICE.user_id, pinned=ALICE.fingerprint, bound_ids=bound)
+        assert trusted == ALICE.public
+    with pytest.raises(VaultRefused) as caught:
+        chain.trust_identity(
+            wire, user_id=ALICE.user_id, pinned=ALICE.fingerprint, bound_ids={BOB.identity_id})
+    assert (caught.value.code, caught.value.identity_id) == ("identity_id_changed", ALICE.identity_id)
+    assert not isinstance(caught.value, crypto.IntegrityError)
