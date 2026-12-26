@@ -40,6 +40,8 @@ DISCARD_CAPABILITY = "discard_vault"
 # The code for "the vault changed since you read it".
 STALE_VERSION_CODE = "version_conflict"
 SIG_BYTES = 64
+# How recent the second factor of a sign-in has to be, as the service says it.
+SECOND_FACTOR_MAX_AGE = 900
 # The requests :meth:`VaultRecovery.refuse_once` can refuse.
 REFUSABLE = ("preview", "discard", "bindings")
 
@@ -67,13 +69,14 @@ def parse_discard_body(body: dict[str, Any]) -> Optional[tuple[int, bool, bytes]
     return version, lost, signature
 
 
-def preview_answer(vault: dict[str, Any], *, blocked_by: Optional[str], escrow_ids: list[str],
+def preview_answer(vault: dict[str, Any], *, blocked_by: Optional[str], escrow_ids: list[str], mfa_required: bool,
                    would_remove: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any]:
     """``GET …/discard``: what a discard would remove now. *items* are the live ones."""
     current = vault["versions"][-1]
     return {
         "vault_id": vault["vault_id"], "version": current["version"], "record_hash": current["record_hash"],
-        "blocked_by": blocked_by, "escrow_ids": list(escrow_ids), "would_remove": would_remove,
+        "blocked_by": blocked_by, "escrow_ids": list(escrow_ids), "mfa_required": mfa_required,
+        "would_remove": would_remove,
         "items_by_type": dict(Counter(item["type"] for item in items)),
         "ssh_key_fingerprints": sorted(item["public_fingerprint"] for item in items if item["type"] == "ssh_key"),
     }
@@ -81,7 +84,7 @@ def preview_answer(vault: dict[str, Any], *, blocked_by: Optional[str], escrow_i
 
 def discard_answer(vault_id: str, removed: dict[str, Any]) -> dict[str, Any]:
     """The 200 answer of a discard: the preview's counts, for what was removed."""
-    return {"vault_id": vault_id, "removed": removed}
+    return {"vault_id": vault_id, "discarded": True, "removed": removed}
 
 
 def binding_row(provider: str, instance_id: str, binding: dict[str, Any]) -> dict[str, Any]:
@@ -101,6 +104,7 @@ class VaultRecovery:
         self._announce_access_recovery = True
         self._refusals: dict[str, tuple[int, str]] = {}
         self._lose_discard_answer = False
+        self._second_factor_stale = False
 
     # -- controls ----------------------------------------------------------
 
@@ -132,6 +136,11 @@ class VaultRecovery:
         """Control: the next successful discard happens, but its answer never arrives."""
         with self._lock:
             self._lose_discard_answer = True
+
+    def set_second_factor_stale(self, stale: bool = True) -> None:
+        """Control: the account has two-factor sign-in and its last one is (not) too long ago."""
+        with self._lock:
+            self._second_factor_stale = stale
 
     def _taken_refusal(self, route: str) -> Optional[tuple[int, dict[str, Any]]]:
         with self._lock:
@@ -224,8 +233,11 @@ class VaultRecovery:
     def _access_recovery(self, vault: dict[str, Any], user_id: int) -> Optional[dict[str, Any]]:
         """Why an owner or admin without access cannot open the vault; None for everyone else."""
         role = self._role(vault, user_id)
-        if role not in {"owner", "admin"} or user_id in vault["grants"]:
+        if role not in {"owner", "admin"} or self._can_open(vault, user_id):
             return None
+        if vault["kind"] == "personal":
+            escrow_ids = self._escrows.get(vault["vault_id"], [])
+            return access_state("escrow" if escrow_ids else "locked_out", escrow_ids=escrow_ids)
         holders = {holder: self._role(vault, holder) for holder in vault["grants"]}
         if {"owner", "admin"} & set(holders.values()):
             return access_state("another_admin")
@@ -234,26 +246,48 @@ class VaultRecovery:
             # Only the owner holds the recovery key; an admin asks them.
             return access_state("escrow", escrow_ids=escrow_ids) if role == "owner" else access_state("owner_escrow")
         members = sorted(holder for holder, held in holders.items() if held is not None)
+        # A holder whose identity was reported as compromised is named only when nobody else holds the key.
+        trusted = [holder for holder in members if not self._is_compromised(holder)]
+        members = trusted or members
         if members:
             return access_state("held_by_member", member_user_ids=members)
         return access_state("locked_out")
+
+    def _can_open(self, vault: dict[str, Any], user_id: int) -> bool:
+        """Whether *user_id* can still open the vault.
+
+        A personal vault also needs its current version to be signed by the
+        user's own identity: after a reset no client accepts the earlier one.
+        """
+        grant = vault["grants"].get(user_id)
+        if grant is None or vault["kind"] != "personal":
+            return grant is not None
+        current, identity = vault["versions"][-1], self._identity(user_id)
+        return (identity is not None and grant["version"] == current["version"]
+                and current["creator_identity_id"] == identity["identity_id"])
+
+    def _is_compromised(self, user_id: int) -> bool:
+        identity = self._identity(user_id)
+        return identity is not None and identity.get("trust_status") == "compromised"
 
     # -- discard -----------------------------------------------------------
 
     def discard_preview(self, vault_id: str, user_id: int) -> tuple[int, dict[str, Any]]:
         """``GET …/vaults/{id}/discard``: what a discard would remove; changes nothing."""
         with self._lock:
-            refusal = self._taken_refusal("preview") or self._discard_refusal(vault_id, user_id)
+            refusal = (self._taken_refusal("preview") or self._discard_refusal(vault_id, user_id)
+                       or self._identity_refusal(user_id))
             if refusal is not None:
                 return refusal
             vault = self._vaults[vault_id]
             contents = self._vault_contents(vault_id)
             escrow_ids = self._escrows.get(vault_id, [])
             blocked_by = "recovery_key_exists" if escrow_ids else None
-            if user_id in vault["grants"]:
+            if self._can_open(vault, user_id):
                 blocked_by = "vault_still_openable"
+            mfa_required = blocked_by == "recovery_key_exists" and self._second_factor_stale
         return 200, preview_answer(
-            vault, blocked_by=blocked_by, escrow_ids=escrow_ids,
+            vault, blocked_by=blocked_by, escrow_ids=escrow_ids, mfa_required=mfa_required,
             would_remove=self._removal_counts(contents, user_id), items=contents["items"],
         )
 
@@ -272,16 +306,20 @@ class VaultRecovery:
         return 200, discard_answer(vault_id, removed)
 
     def _discard_refusal(self, vault_id: str, user_id: int) -> Optional[tuple[int, dict[str, Any]]]:
-        """What refuses the preview and the discard alike."""
+        """What refuses the preview and the discard before anything else is read."""
         vault = self._vaults.get(vault_id)
         if not self._has(DISCARD_CAPABILITY) or vault is None or self._role(vault, user_id) is None:
             return _refusal(404, "not_found", "Not found")
         if vault["kind"] != "personal":
-            return _refusal(403, "forbidden", "Only a personal vault can be discarded.")
-        identity = self._identity(user_id)
-        if identity is not None and identity.get("trust_status") == "compromised":
+            return _refusal(422, "validation_failed", "Only personal vaults can be discarded.")
+        if self._identity(user_id) is None:
+            return _refusal(409, "no_identity", "Enrol an identity first")
+        return None
+
+    def _identity_refusal(self, user_id: int) -> Optional[tuple[int, dict[str, Any]]]:
+        if self._is_compromised(user_id):
             return _refusal(409, "identity_compromised", "Identity is compromised")
-        if identity is None or not identity.get("grantable"):
+        if not self._identity(user_id).get("grantable"):
             return _refusal(409, "identity_unconfirmed", "Confirm your vault identity first")
         return None
 
@@ -290,6 +328,9 @@ class VaultRecovery:
         parsed = parse_discard_body(body)
         if parsed is None:
             return _refusal(422, "validation_failed", "version, recovery_key_lost and signature are required")
+        refusal = self._identity_refusal(user_id)
+        if refusal is not None:
+            return refusal
         version, lost, signature = parsed
         vault = self._vaults[vault_id]
         current = vault["versions"][-1]
@@ -299,11 +340,15 @@ class VaultRecovery:
         identity = self._identity(user_id)
         message = discard_message(vault_id, version, _decode(current["record_hash"]), identity["identity_id"], lost)
         if not _verify(_decode(identity["sig_public_key"], KEY_BYTES), message, signature):
-            return _refusal(422, "invalid_signature", "Discard signature did not verify")
-        if user_id in vault["grants"]:
+            return _refusal(422, "invalid_signature", "Discard signature did not verify", field="signature")
+        if self._can_open(vault, user_id):
             return _refusal(409, "vault_still_openable", "Your identity can still open this vault")
-        if self._escrows.get(vault_id) and not lost:
-            return _refusal(409, "recovery_key_exists", "This vault has a recovery key")
+        escrow_ids = self._escrows.get(vault_id)
+        if escrow_ids and not lost:
+            return _refusal(409, "recovery_key_exists", "This vault has a recovery key", escrow_ids=list(escrow_ids))
+        if escrow_ids and self._second_factor_stale:
+            return _refusal(403, "mfa_required", "Sign in again with your second factor",
+                            reason="mfa_stale", max_age_seconds=SECOND_FACTOR_MAX_AGE)
         return None
 
     def _vault_contents(self, vault_id: str) -> dict[str, Any]:
