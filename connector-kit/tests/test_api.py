@@ -438,3 +438,14 @@ def test_the_function_is_asked_about_the_limit_only(server, connector):
     server.handle = lambda request: Reply(503)
     api = connector.api(BASE, retry_after=lambda answer: 1 / 0)
     assert fails(lambda: api.get("/servers")).code == "provider_unavailable"
+
+
+def test_after_a_limit_without_a_time_the_provider_is_left_alone(server, api, monkeypatch):
+    server.handle = lambda request: Reply(429)
+    assert fails(lambda: api.get("/x")).retry_after_seconds is None
+    held = fails(lambda: api.get("/x"))
+    assert held.code == "rate_limited" and len(server.seen) == 1
+    later = time.monotonic() + 6
+    monkeypatch.setattr(time, "monotonic", lambda: later)
+    server.handle = lambda request: Reply(data={})
+    assert api.get("/x") == {}

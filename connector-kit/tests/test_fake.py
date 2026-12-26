@@ -284,3 +284,13 @@ def test_a_stand_in_can_say_that_no_waiting_time_is_documented():
     assert "Retry-After" not in Silent().rate_limited(9).headers
     assert Silent().describe()["limit_says_wait"] is False
     assert FakeProvider().rate_limited(9).headers["Retry-After"] == "9"
+
+
+def test_a_stand_in_can_refuse_an_unknown_credential_with_403():
+    class Refusing(FakeProvider):
+        accounts = ({"TOKEN": "made-up-token"},)
+        credential_names = ("TOKEN",)
+        refused_status = 403
+
+    request = FakeRequest("GET", "/x", {}, {"authorization": "Bearer other"}, b"")
+    assert Refusing().answer(request)[0].status == 403

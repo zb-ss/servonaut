@@ -99,6 +99,9 @@ class FakeProvider:
     #: False when the provider documents no waiting time for its request limit:
     #: the stand-in then sends none, and ``connector test`` asks for none.
     limit_says_wait = True
+    #: The status of an answer to a credential that is not one of ``accounts``:
+    #: 403 for a provider that says so.
+    refused_status = 401
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -262,7 +265,7 @@ class FakeProvider:
         if early is not None:
             return early, account
         if account is None:
-            return self.error(401, "invalid credentials"), None
+            return self.error(self.refused_status, "invalid credentials"), None
         change = request.method != "GET"
         if change and scenario.name == "power_refused":
             return self.error(409, "the server is locked"), account

@@ -36,6 +36,9 @@ _STATUS_CODES = {
 _UNAVAILABLE = "provider_unavailable"
 # The longest wait that is remembered, whatever a provider says.
 _WAIT_MAX_SECONDS = 3600.0
+# How long nothing is asked after a limit answer that says no time: the app does
+# not wait by itself, and a refresh would ask again at once.
+_UNSAID_PAUSE_SECONDS = 5.0
 _FORM = "application/x-www-form-urlencoded"
 
 
@@ -278,8 +281,8 @@ class Api:
         if seconds is not None:
             seconds = min(seconds, _WAIT_MAX_SECONDS)
         if code == "rate_limited":
-            if seconds is not None:
-                self._not_before = time.monotonic() + seconds
+            pause = _UNSAID_PAUSE_SECONDS if seconds is None else seconds
+            self._not_before = time.monotonic() + pause
             raise ProviderError(
                 code, "The provider's request limit is reached.", seconds, status=status,
             )
