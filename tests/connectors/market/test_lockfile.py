@@ -25,7 +25,7 @@ from servonaut.connectors.market.lockfile import (
 )
 
 _FILE = Path(__file__).parents[1] / "data" / "lock_cases.json"
-_SHA256 = "27dfc55cf2ead64da7c439e6c0a11013226d573ac8c00157267896b71c2217ee"
+_SHA256 = "af873635cec9fc756c571f64e1063fc35ef0c9fadd94c5ef97373eb9b523ae6c"
 _SHARED = json.loads(_FILE.read_bytes())
 _MAX_PINS = _SHARED["config"]["max_pins"]
 _WHEEL_HASH = "c" * 64
@@ -54,8 +54,8 @@ def _run(case: dict) -> dict:
 
 def test_the_shared_file_is_the_published_one():
     assert hashlib.sha256(_FILE.read_bytes()).hexdigest() == _SHA256
-    assert len({case["name"] for case in _SHARED["cases"]}) == len(_SHARED["cases"]) == 85
-    assert _SHARED["revision"] == 2
+    assert len({case["name"] for case in _SHARED["cases"]}) == len(_SHARED["cases"]) == 86
+    assert _SHARED["revision"] == 3
 
 
 @pytest.mark.parametrize("case", _SHARED["cases"], ids=lambda case: case["name"])
@@ -63,6 +63,17 @@ def test_shared_case(case):
     assert _run(case) == case["expect"], case["proves"]
     if "text" in case:
         assert case["text"].encode("utf-8") == _bytes(case["input"])
+
+
+def test_a_lock_file_that_uv_wrote():
+    """``uv pip compile --universal --generate-hashes``, as the author guide says."""
+    pins = parse_lock((_FILE.parent / "uv_requirements.lock").read_bytes(), max_pins=_MAX_PINS)
+
+    assert [(pin.name, pin.marker, len(pin.hashes)) for pin in pins] == [
+        ("charset-normalizer", "", 172),
+        ("colorama", "sys_platform == 'win32'", 2),
+        ("idna", "", 2),
+    ]
 
 
 def test_the_pin_limit_is_the_callers():
