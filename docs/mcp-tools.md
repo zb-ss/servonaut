@@ -36,6 +36,8 @@ Running an installer again updates only Servonaut's launch command and the envir
 
 SSH-backed tools first use the configured local or vault key. If that key cannot authenticate and `SSH_AUTH_SOCK` was forwarded, Servonaut retries once with the agent, without forcing the configured identity. Authentication failures are returned and audited as failures.
 
+No tool creates or removes a vault, or resets your vault identity.
+
 ### Headless install
 
 The MCP server never loads the terminal UI, so you can install it on a server or CI machine purely as a backend for a coding agent:

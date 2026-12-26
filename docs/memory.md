@@ -323,6 +323,8 @@ When you have a vault, Memory Sync keeps its key there, as a vault item named "S
 
 An account whose key is kept in the vault is never asked for a Memory Sync passphrase, on any computer, and cannot enrol a second key. If the vault is locked or this computer is not part of it yet, Memory Sync shows **Locked** with an **Open vault** button. If the vault is unlocked but Memory Sync still did not open, press **Try again**.
 
+If your personal vault cannot be opened with your vault identity any more (for example after an identity reset), Memory Sync shows **Locked** and says so, with an **Open vault** button. After you [start over with an empty vault](cli-reference.md#starting-over-with-an-empty-personal-vault), choose **Set up Memory Sync**. This computer then uploads its local memory again under a new key. Memory uploaded before stays on the service, but it can no longer be opened.
+
 ### Setting up Memory Sync with a vault
 
 Open **Memory Sync** and press **Set up Memory Sync**. Servonaut creates the key in your vault, reads it back to check it, and then registers it with the service. No passphrase dialog appears. Before you start, keep in mind that your vault recovery key becomes the only way back to your synced memory if you lose access to your vault, so keep it safe.
@@ -384,7 +386,7 @@ The standalone MCP server and the relay use the same device key to open a vault-
 
 ### Older Servonaut versions
 
-After an account has moved to the vault, Servonaut versions older than the one that introduced vault custody cannot open Memory Sync for it. They fail without changing anything: no key is replaced and no memory is lost, and they report an error instead of the passphrase prompt. Update Servonaut on every computer (see [updates](updates.md)) before you move an account, then use the update on each one. Config sync behaves the same way: an older version cannot restore snapshots made under the vault key.
+After an account has moved to the vault, Servonaut versions older than the one that introduced vault custody cannot open Memory Sync for it. They fail without changing anything: no key is replaced and no memory is lost, and they report an error instead of the passphrase prompt. Update Servonaut on every computer (see [updates](updates.md)) before you move an account, then use the update on each one. Config sync behaves the same way: an older version cannot restore snapshots made under the vault key. After a start over, an older version shows Memory Sync as locked until a computer sets it up again.
 
 ---
 

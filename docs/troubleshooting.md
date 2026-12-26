@@ -235,6 +235,24 @@ PowerShell window: run `Remove-Item Env:SERVONAUT_PRE` or open a new window.
 See [Release candidates](release-candidates.md) for how candidates and their
 updates work.
 
+## I Lost Every Device and My Recovery Key
+
+Nobody can open your personal vault then, including Servonaut. You can start
+over with an empty one.
+
+1. Sign in with `servonaut login`.
+2. Reset your vault identity:
+   `servonaut vault reset-identity --reason lost_all_devices`. Read what it
+   says you would lose, especially team vaults only you can open.
+3. Follow `servonaut vault status`: confirm the new identity, then run
+   `servonaut vault start-over`. Add `--dry-run` first to see what it removes.
+4. Import your SSH keys again, and remove the old public keys from
+   `authorized_keys` on your servers.
+
+If you still have a recovery key that starts with `SVRK1-`, do not reset: run
+`servonaut vault recover`. See
+[Starting over](cli-reference.md#starting-over-with-an-empty-personal-vault).
+
 ## MCP Client Cannot Connect
 
 If your AI agent reports that the `servonaut` MCP server failed to connect,

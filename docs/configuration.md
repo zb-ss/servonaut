@@ -629,6 +629,8 @@ No extra install needed — `httpx` ships as a base dependency.
 The `vault` object controls local client behaviour for encrypted personal and
 team vaults. It does not contain a recovery key, a vault key, or an SSH private
 key. Those values are stored separately with operating-system key protection.
+If you lost every device and your recovery key, see
+[Starting over](cli-reference.md#starting-over-with-an-empty-personal-vault).
 
 | Field | Type | Description |
 |-------|------|-------------|
