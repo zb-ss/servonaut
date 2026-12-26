@@ -1412,6 +1412,74 @@ async def test_a_personal_vault_with_a_recovery_key_rotates() -> None:
     assert crypto.open_sealed(sealed, crypto.x25519_public(_ESCROW_SECRET), _ESCROW_SECRET) == new_key
 
 
+_OWNER_BEFORE = _Person(1, "b", "77777777-7777-4777-8777-777777777777")  # leak-guard:allow
+
+
+def _team_with_escrow(*entries: dict, listed: tuple[_Person, ...] = ()) -> _Service:
+    service = _Service([_item(OWNER)])
+    service.vault["identities"].update({person.identity_id: person.wire for person in listed})
+    service.vault["escrow"] = list(entries)
+    return service
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_key_from_before_the_owner_set_up_a_new_identity_gets_the_new_key() -> None:
+    service = _team_with_escrow(
+        _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"), listed=(_OWNER_BEFORE,))
+    service.client._pins.approve_retired(_OWNER_BEFORE.wire)
+
+    await service.rotation.rotate(VAULT_ID)
+
+    grants = service.rotations[0]["escrow_grants"]
+    assert [grant["escrow_id"] for grant in grants] == ["before", "now"]
+    new_key = service.client.open_my_grant(await service.client.get_vault(VAULT_ID))
+    for grant in grants:
+        sealed = base64.b64decode(grant["sealed_private_key"])
+        assert crypto.open_sealed(sealed, crypto.x25519_public(_ESCROW_SECRET), _ESCROW_SECRET) == new_key
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_key_of_an_earlier_owner_identity_waits_for_its_approval() -> None:
+    service = _team_with_escrow(_escrow(_OWNER_BEFORE, "before"), listed=(_OWNER_BEFORE,))
+
+    with pytest.raises(VaultRotationBlockedError, match="an earlier identity of the vault owner.*grants process"):
+        await service.rotation.rotate(VAULT_ID)
+    assert service.rotations == [] and service.posts == []
+
+    (waiting,) = service.client.pending_identities(service.vault)
+    assert waiting.identity_id == _OWNER_BEFORE.identity_id and waiting.retired
+    service.client.approve_identity(service.vault, waiting)
+    await service.rotation.rotate(VAULT_ID)
+    assert [grant["escrow_id"] for grant in service.rotations[0]["escrow_grants"]] == ["before"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["another_member", "not_listed", "listed_under_another_id"])
+async def test_a_recovery_key_nobody_shows_to_be_the_owners_gets_nothing(change) -> None:
+    signer = MEMBER if change == "another_member" else _OWNER_BEFORE
+    service = _team_with_escrow(_escrow(signer, "other"), listed=(_OWNER_BEFORE,))
+    service.client._pins.approve_retired(_OWNER_BEFORE.wire)
+    if change == "not_listed":
+        del service.vault["identities"][_OWNER_BEFORE.identity_id]
+    elif change == "listed_under_another_id":
+        service.vault["escrow"][0]["owner_identity_id"] = NEWCOMER.identity_id
+        service.vault["identities"][NEWCOMER.identity_id] = _OWNER_BEFORE.wire
+
+    await service.rotation.rotate(VAULT_ID)
+
+    assert service.rotations[0]["escrow_grants"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_key_of_an_earlier_owner_identity_needs_its_signature() -> None:
+    service = _team_with_escrow(_escrow(_OWNER_BEFORE, "before", signer=MEMBER), listed=(_OWNER_BEFORE,))
+    service.client._pins.approve_retired(_OWNER_BEFORE.wire)
+
+    with pytest.raises(VaultStateError, match="escrow signature is invalid"):
+        await service.rotation.rotate(VAULT_ID)
+    assert service.rotations == []
+
+
 @pytest.mark.asyncio
 async def test_a_recovery_key_with_a_wrong_signature_stops_a_personal_rotation() -> None:
     service = _personal_with_escrow(_escrow(OWNER, "own", signer=NEWCOMER))

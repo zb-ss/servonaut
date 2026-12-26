@@ -474,34 +474,49 @@ class RotationService:
 
     def _checked_escrows(self, vault: Mapping[str, Any], identity: Any) -> list[tuple[str, bytes]]:
         """The escrow keys a rotation seals to, as ``(escrow_id, key)``, each checked against its owner."""
-        identities = vault.get("identities", {})
         personal = is_personal_scope(vault)
         # A personal vault's escrow belongs to the unlocked identity, whose key is on this computer.
         own_key = crypto.public_from_seed(identity_signing_seed(identity)) if personal else None
-        roster = [] if personal else vault.get("roster", [])
-        owner_ids = {str(entry.get("identity", {}).get("identity_id")) for entry in roster if isinstance(entry, Mapping) and entry.get("role") == "owner"}
-        if personal:
-            owner_ids.add(str(identity.identity_id))
         checked: list[tuple[str, bytes]] = []
         for escrow in vault.get("escrow", []):
-            if not isinstance(escrow, Mapping) or str(escrow.get("owner_identity_id")) not in owner_ids:
+            if not isinstance(escrow, Mapping):
                 continue
-            owner_key = own_key if own_key is not None else self._escrow_owner_key(vault, identities, escrow)
+            if personal:
+                owner_key = own_key if str(escrow.get("owner_identity_id")) == str(identity.identity_id) else None
+            else:
+                owner_key = self._escrow_owner_key(vault, escrow)
+            if owner_key is None:
+                continue
             enc_key = decode_b64(escrow["enc_public_key"], "escrow.enc_public_key")
             if not signature_valid(str(vault["vault_id"]), escrow, owner_key):
                 raise VaultStateError("escrow signature is invalid")
             checked.append((str(escrow["escrow_id"]), enc_key))
         return checked
 
-    def _escrow_owner_key(self, vault: Mapping[str, Any], identities: Any, escrow: Mapping[str, Any]) -> bytes:
-        """The signing key of a team vault owner who holds an escrow key, once it is approved here."""
-        owner = identities.get(str(escrow["owner_identity_id"])) if isinstance(identities, Mapping) else None
-        if not isinstance(owner, Mapping):
-            raise VaultStateError("trusted escrow owner identity is missing")
+    def _escrow_owner_key(self, vault: Mapping[str, Any], escrow: Mapping[str, Any]) -> bytes | None:
+        """The signing key a team vault's recovery key was registered with, once that identity is approved here.
+
+        None for a key of somebody who does not own the vault: the service drops
+        those at a rotation. The owner's keys stay valid when the owner sets up a
+        new identity, so it is the person who counts, not the current identity.
+        """
+        owners = [entry for entry in vault.get("roster", []) if isinstance(entry, Mapping) and entry.get("role") == "owner"]
+        owner_id = str(escrow.get("owner_identity_id"))
+        is_current = any(str((entry.get("identity") or {}).get("identity_id")) == owner_id for entry in owners)
+        identities = vault.get("identities")
+        owner = identities.get(owner_id) if isinstance(identities, Mapping) else None
+        if not isinstance(owner, Mapping) or str(owner.get("identity_id")) != owner_id:
+            if is_current:
+                raise VaultStateError("trusted escrow owner identity is missing")
+            return None
+        if not is_current and owner.get("user_id") not in {entry.get("user_id") for entry in owners}:
+            return None
+        self._vaults._pins.verify_identity(owner)
         if self._vaults.is_untrusted_signer(vault, owner):
+            whose = "a member whose new identity is" if is_current else "an earlier identity of the vault owner that is"
             raise VaultRotationBlockedError(
-                "Key rotation did not run: an escrow key belongs to a member whose new identity is "
-                "not approved on this computer. Approve their new safety number with Process grants "
+                f"Key rotation did not run: an escrow key belongs to {whose} "
+                "not approved on this computer. Approve its safety number with Process grants "
                 "or `servonaut vault grants process`, then rotate again."
             )
         return decode_b64(owner["sig_public_key"], "owner.sig_public_key")
