@@ -223,7 +223,8 @@ def test_a_key_list_file_that_is_no_longer_it_gives_no_key(store, damage, tmp_pa
 
 
 @pytest.mark.parametrize("content", [
-    b"", b"not json", b"[]", b"\xff", b"[" * 60_000, b" " * (9 * 1024 * 1024),
+    b"", b"not json", b"[]", b"\xff", pytest.param(b"[" * 60_000, id="deep"),
+    pytest.param(b" " * (9 * 1024 * 1024), id="too-large"),
     json.dumps({"format": 1, "keys": None, "sequence": True}).encode(),
     json.dumps({
         "format": 1, "keys": None, "sequence": 0, "index_sha256": None,

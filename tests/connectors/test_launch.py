@@ -202,7 +202,8 @@ def test_a_required_secret_that_is_not_there(tmp_path, monkeypatch, secrets):
 
 
 @pytest.mark.parametrize("key,value", [
-    ("note", 7), ("note", "x" * 3000), ("note", "a\0b"), ("region", "west-made-up"),
+    ("note", 7), pytest.param("note", "x" * 3000, id="note-too-long"), ("note", "a\0b"),
+    ("region", "west-made-up"),
     ("projects", "web"), ("projects", ["a"] * 65), ("projects", [1]),
     ("projects", ["x" * 3000]), ("stopped", "made-up-yes"),
 ])
@@ -298,7 +299,7 @@ def test_all_variables_together_have_a_limit(tmp_path):
     assert "together too large" in message
 
 
-@pytest.mark.parametrize("value", [_LONE, "x" * 40_000])
+@pytest.mark.parametrize("value", [_LONE, pytest.param("x" * 40_000, id="too-long")])
 def test_a_copied_variable_that_can_not_be_passed_on(tmp_path, value):
     spec = _spec(tmp_path, parent={"SSL_CERT_FILE": value, "NO_PROXY": "localhost"})
     assert "SSL_CERT_FILE" not in spec.env and spec.env["NO_PROXY"] == "localhost"
