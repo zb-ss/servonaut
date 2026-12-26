@@ -399,6 +399,15 @@ class CachedProvider:
             return None
         return data if isinstance(data, dict) else None
 
+    def _rows_outdated(self) -> bool:
+        """Whether the backend says saved rows must be asked for again, however new.
+
+        Optional: a connector that may not run any more says so, so that the
+        read fails and the user learns why, with the rows still shown.
+        """
+        outdated = getattr(self._backend, "rows_outdated", None)
+        return bool(outdated and outdated())
+
     def _load_cache(self, ignore_ttl: bool = False) -> Optional[List[dict]]:
         entry = self._load_entry(ignore_ttl)
         return None if entry is None else entry[0]
@@ -418,6 +427,8 @@ class CachedProvider:
         except ValueError:
             return None
         if not ignore_ttl:
+            if self._rows_outdated():
+                return None
             age = datetime.now(written_at.tzinfo) - written_at
             if age >= timedelta(seconds=self._cache_ttl_seconds):
                 return None

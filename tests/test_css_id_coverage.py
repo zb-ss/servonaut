@@ -44,6 +44,25 @@ def _widget_files() -> list[pathlib.Path]:
 # ---------------------------------------------------------------------------
 ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
     [
+        # The Connectors pages: buttons sit in action rows and take the shared
+        # button styles, the texts need none; the ids are for handlers and tests.
+        "connectors_about",
+        "connectors_ask_cancel",
+        "connectors_ask_yes",
+        "connectors_details_back",
+        "connectors_details_install",
+        "connectors_details_remove",
+        "connectors_details_update",
+        "connectors_elapsed",
+        "connectors_install",
+        "connectors_outcome",
+        "connectors_progress_cancel",
+        "connectors_progress_done",
+        "connectors_remove",
+        "connectors_show_details",
+        "connectors_try_again",
+        "connectors_update",
+        "connectors_working",
         # files_dialogs.py ConflictDialog: the four action buttons sit in the
         # dialog's button row and take the shared Button/dialog defaults; the
         # ids exist only for the dialog's handlers and for tests.

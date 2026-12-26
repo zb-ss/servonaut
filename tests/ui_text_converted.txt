@@ -52,6 +52,13 @@ screens/cloudtrail_browser.py
 screens/cloudwatch_browser.py
 screens/command_picker.py
 screens/confirm_action.py
+screens/connectors/__init__.py
+screens/connectors/_about.py
+screens/connectors/_text.py
+screens/connectors/ask.py
+screens/connectors/details.py
+screens/connectors/page.py
+screens/connectors/progress.py
 screens/console.py
 screens/copy_mode.py
 screens/custom_servers.py

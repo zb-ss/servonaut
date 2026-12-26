@@ -693,6 +693,11 @@ def create_mcp_server():
         # name == method name; tool_schemas.py is the sole registry). Delegated
         # to _dispatch_tool so a throwing handler returns an error instead of
         # crashing the stdio loop and dropping the whole session.
+        if _connector_handler(tools, name) is not None:
+            from servonaut.connectors import upkeep
+
+            # Before a connector may be started: is the list still current?
+            upkeep.start(config_manager.get())
         return await _dispatch_tool(
             tools,
             name,
@@ -703,6 +708,7 @@ def create_mcp_server():
             install_watch=install_watch,
         )
 
+    server.config_manager = config_manager
     server.servonaut_tools = tools
     server.reconnect_hint = reconnect
     server.install_watch = install_watch
@@ -748,20 +754,23 @@ async def run_server() -> None:
 
     from servonaut.services.team_policy_refresh import kept_fresh
 
+    from servonaut.connectors import upkeep
+
+    # A stand-in server, as tests use, comes without settings of its own.
+    config_manager = getattr(server, "config_manager", None)
     try:
         # The entry point already configures UTF-8. Share those text streams:
         # the SDK's temporary wrappers otherwise close their shared buffers,
         # leaving the executable host unable to flush them after main returns.
-        async with kept_fresh(server.servonaut_tools.team_policy), stdio_server(
+        async with kept_fresh(server.servonaut_tools.team_policy), upkeep.kept_up(
+            config_manager.get if config_manager else None,
+        ), stdio_server(
             stdin=input_stream, stdout=wrap_file(sys.stdout),
         ) as (
             read_stream, write_stream,
         ):
             await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
-        from servonaut.connectors import registration
-
-        registration.shutdown()
         reconnect = getattr(server, "reconnect_hint", None)
         if reconnect is not None:
             await reconnect.close()

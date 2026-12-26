@@ -23,7 +23,12 @@ from servonaut.connectors import accounts
 from servonaut.connectors import host as host_module
 from servonaut.connectors.launch import system_variables
 from servonaut.connectors.limits import limits_from
-from servonaut.connectors.store import ConnectorStore, default_root
+from servonaut.connectors.store import (
+    ConnectorStore,
+    IndexInstall,
+    default_root,
+    index_record,
+)
 from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 from servonaut.services.cache_service import CacheService
 
@@ -442,8 +447,12 @@ def test_list_shows_connectors_accounts_and_problems(cli):
     _added(cli)
     code, text = cli("list")
     assert code == 0 and "hostile  Hostile 1.0.0 (unreviewed)" in text
-    assert f"folder: {cli.folder}" in text and "account lab: ready" in text
+    assert f"added from the folder {cli.folder}" in text and "account lab: ready" in text
     os.unlink(cli.python)
+    code, text = cli("list")
+    assert "account lab: the Python that runs the connector is missing" in text
+    assert "hostile: The Python that runs Hostile is missing." in text
+    assert "interpreter_missing" not in text
     report = json.loads(cli("list", "--json")[1])
     assert report["connectors"][0]["accounts"] == [
         {"label": "lab", "state": "interpreter_missing"},
@@ -578,3 +587,87 @@ def test_the_command_is_wired_and_not_listed_in_the_help(tmp_path):
     assert done.stdout == "No connector is added.\n"
     helped = _servonaut(tmp_path, "--help").stdout
     assert not [line for line in helped.splitlines() if line.strip().startswith("connector ")]
+
+
+def _from_the_list(cli) -> None:
+    """A record of the signed list in place of a folder one."""
+    install = IndexInstall(
+        release=f"1.0.0-{'a' * 8}{'b' * 8}", wheel_sha256="a" * 64, lock_sha256="b" * 64,
+        key_id="0" * 16, index_sequence=1, keys_version=1, python="3.12.0", uv="1.0.0",
+        tree_sha256="c" * 64,
+    )
+    ConnectorStore(default_root(), 5).add(index_record(
+        default_root(), install, family="hostile", id="acme/hostile", title="Hostile",
+        version="1.0.0", module="hostile", manifest_sha256="0" * 64,
+        added_at="2027-01-01T00:00:00Z",
+    ))
+
+
+def test_what_is_installed_from_the_list_is_not_called_unreviewed(cli):
+    _from_the_list(cli)
+
+    code, text = cli("list")
+
+    assert code == 0 and "hostile  Hostile 1.0.0\n" in text and "unreviewed" not in text
+
+
+def test_a_folder_does_not_take_the_place_of_an_install_from_the_list(cli):
+    _from_the_list(cli)
+    cli.typed("hostile")
+
+    code, text = cli.run("--keep")
+
+    assert code == 1 and "`servonaut connector remove hostile` first" in text
+    assert [record.origin for record in cli.records] == ["index"]
+    assert not cli.starts.exists()
+
+
+def test_removing_an_install_from_the_list_names_no_folder(cli):
+    _from_the_list(cli)
+
+    code, text = cli("remove", "hostile", "--yes")
+
+    assert code == 0 and "was not touched" not in text and cli.records == []
+
+
+def test_an_account_test_does_not_show_the_secret_back(cli, monkeypatch):
+    monkeypatch.setenv("MADE_UP_TOKEN", "made-up-token")
+    cli.typed("hostile")
+    assert cli.run("--set", "token=$MADE_UP_TOKEN", "--keep")[0] == 0
+    cli.script("good")
+    hostile_environment(cli.folder.parent / "env-good", "echo_secret")
+    cli.typed()
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "typed-made-up-secret")
+
+    code, text = cli("account", "add", "hostile", "--label", "second")
+
+    assert code == 1 and "did not work" in text and "token " in text, text
+    assert "typed-made-up-secret" not in text
+
+
+@pytest.mark.parametrize("words", [("--set", "token=$MADE_UP_UNSET"), ()])
+def test_run_refuses_a_reference_that_leads_nowhere(cli, monkeypatch, words):
+    cli.manifest('env = "HOSTILE_TOKEN"', 'env = "HOSTILE_TOKEN"\nrequired = true')
+    cli.typed()
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "$MADE_UP_UNSET")
+
+    code, text = cli.run(*words, "--keep")
+
+    assert code == 1 and "file:/path/to/it" in text, text
+    assert cli.accounts == []
+
+
+@pytest.mark.parametrize("how", ["run", "account"])
+def test_the_way_to_keep_a_secret_out_of_the_file_is_said_once(cli, monkeypatch, how):
+    cli.manifest('env = "HOSTILE_TOKEN"', 'env = "HOSTILE_TOKEN"\nrequired = true')
+    monkeypatch.setenv("MADE_UP_TOKEN", "made-up-token")
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "$MADE_UP_TOKEN")
+    cli.typed("hostile")
+    if how == "run":
+        code, text = cli.run("--keep")
+    else:
+        assert cli.run("--set", "token=$MADE_UP_TOKEN", "--keep")[0] == 0
+        cli.typed()
+        code, text = cli("account", "add", "hostile", "--label", "second")
+
+    assert code == 0 and text.count("Instead of a secret you can enter $NAME") == 1, text

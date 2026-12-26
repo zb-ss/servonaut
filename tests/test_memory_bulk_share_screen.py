@@ -31,7 +31,7 @@ pytestmark = pytest.mark.asyncio
 TARGETS = [
     ShareTarget("web-1", "web-1"),
     ShareTarget("web-2", "web-2"),
-    ShareTarget("vps-1.example.net", "vps-1"),
+    ShareTarget("project-1:vm-1", "vps-1"),
 ]
 
 

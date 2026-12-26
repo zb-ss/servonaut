@@ -35,7 +35,7 @@ from servonaut.connectors.errors import (
 )
 from servonaut.connectors.launch import LaunchSpec
 from servonaut.connectors.limits import HostLimits
-from servonaut.connectors.process import ConnectorProcess, stderr_tail
+from servonaut.connectors.process import ConnectorProcess, in_use, stderr_tail
 from servonaut.connectors.restart_policy import Key, RestartPolicy
 from servonaut.connectors.store import ConnectorStore, StoreError, default_root
 from servonaut.connectors.transport import ProcessInfo
@@ -240,19 +240,22 @@ class ConnectorHost:
             lambda: self._call(spec, tool, {}, timeout, ask="tool_info"), limit,
         )
 
-    async def probe(self, spec: LaunchSpec, *, full: bool = False) -> ProbeReport:
+    async def probe(
+        self, spec: LaunchSpec, *, full: bool = False, describe_only: bool = False,
+    ) -> ProbeReport:
         """Test an account with a process of its own, which is stopped again.
 
         A success ends a back-off or suspension of the account.
 
         Args:
             full: List every page, not only the first.
+            describe_only: List nothing, which needs no sign-in.
         """
         limit = self._longest(
             self._limits.test_timeout_seconds,
             self._limits.listing_timeout_seconds if full else 0,
         )
-        return await self._on_host(lambda: self._probe(spec, full), limit)
+        return await self._on_host(lambda: self._probe(spec, full, describe_only), limit)
 
     def states(self) -> List[ProcessState]:
         """The processes there are. Blocks: not for an event loop's thread."""
@@ -267,6 +270,12 @@ class ConnectorHost:
         with self._lock:
             if self._loop is not None and not self._closed:
                 self._loop.call_soon_threadsafe(self._reconcile, dict(live))
+
+    def stop_family(self, family: str) -> None:
+        """Stop every process of a connector; its calls get the stop grace."""
+        with self._lock:
+            if self._loop is not None and not self._closed:
+                self._loop.call_soon_threadsafe(self._stop_family, family)
 
     def shutdown(self, timeout: Optional[float] = None) -> None:
         """Stop every process within *timeout*, and the thread. Final."""
@@ -574,8 +583,24 @@ class ConnectorHost:
         await asyncio.wait([process.stop()])
 
     def _failed(self, process: ConnectorProcess) -> None:
-        self._policy.failed(_key(process.spec), process.spec.fingerprint)
+        spec = process.spec
+        suspended = self._policy.failed(_key(spec), spec.fingerprint)
         self._drop(process)
+        if suspended and spec.release is not None:
+            self._spawn(self._check_files(spec))
+
+    async def _check_files(self, spec: LaunchSpec) -> None:
+        """After too many failed starts: are the installed files still whole?"""
+        from servonaut.connectors.install import releases
+
+        if await asyncio.to_thread(releases.is_unchanged, spec.release):
+            return
+        self._policy.refuse(
+            _key(spec), spec.fingerprint,
+            f"The files of {spec.manifest.title} have changed since it was installed, "
+            "so it is not started. Install it again: servonaut connector install "
+            f"{spec.manifest.id} --reinstall",
+        )
 
     def _gone(self, process: ConnectorProcess) -> None:
         self._all.discard(process)
@@ -612,6 +637,11 @@ class ConnectorHost:
                 self._replace(key, process)
         self._policy.keep(live)
 
+    def _stop_family(self, family: str) -> None:
+        for key, process in list(self._processes.items()):
+            if key[0] == family:
+                self._replace(key, process)
+
     async def _states(self) -> List[ProcessState]:
         def status(process: ConnectorProcess) -> str:
             if process.stopping:
@@ -639,7 +669,9 @@ class ConnectorHost:
 
     # -- the test of an account ------------------------------------------------
 
-    async def _probe(self, spec: LaunchSpec, full: bool) -> ProbeReport:
+    async def _probe(
+        self, spec: LaunchSpec, full: bool, describe_only: bool,
+    ) -> ProbeReport:
         info, began = ProcessInfo(), time.monotonic()
         described = listing = error = None
         seen = _Seen()
@@ -648,7 +680,7 @@ class ConnectorHost:
             limit += self._limits.listing_timeout_seconds
         try:
             described, listing = await asyncio.wait_for(
-                self._visit(spec, info, full, seen), limit,
+                self._visit(spec, info, full, seen, describe_only), limit,
             )
         except asyncio.TimeoutError:
             error = _unavailable(f"{spec.manifest.title} did not finish the test in time.")
@@ -667,6 +699,7 @@ class ConnectorHost:
 
     async def _visit(
         self, spec: LaunchSpec, info: ProcessInfo, full: bool, seen: _Seen,
+        describe_only: bool,
     ) -> tuple:
         from servonaut.connectors.session import open_session  # loads ``mcp``
 
@@ -674,10 +707,12 @@ class ConnectorHost:
             supervisor = self._supervisor()
         except StoreError as exc:
             raise ProviderError(ErrorCode.INVALID_SETTINGS, str(exc)) from None
-        async with open_session(
+        async with in_use(spec), open_session(
             spec, spec.manifest, self._limits, info, supervisor=supervisor,
         ) as session:
             seen.started = time.monotonic()
+            if describe_only:
+                return session.described, None
             return session.described, await self._listing(spec, session, full, seen)
 
     async def _listing(

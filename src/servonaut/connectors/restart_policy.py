@@ -62,7 +62,8 @@ class RestartPolicy:
                 retry_after_seconds=rest,
             )
 
-    def failed(self, key: Key, fingerprint: str) -> None:
+    def failed(self, key: Key, fingerprint: str) -> bool:
+        """Note a failure; True when it was one too many and starts are suspended."""
         record = self._record(key, fingerprint)
         now = self._clock()
         failures = record.failures
@@ -72,11 +73,12 @@ class RestartPolicy:
         if len(failures) >= self.limits.restart_limit:
             failures.clear()
             record.blocked_until = now + self.limits.restart_suspend_seconds
-            return
+            return True
         wait = self.limits.restart_backoff_seconds * 2 ** (len(failures) - 1)
         wait = min(wait, self.limits.restart_backoff_max_seconds)
         # A try the user asked for must not shorten a suspension that runs.
         record.blocked_until = max(record.blocked_until, now + wait)
+        return False
 
     def refuse(self, key: Key, fingerprint: str, why: str) -> None:
         self._record(key, fingerprint).refused = why

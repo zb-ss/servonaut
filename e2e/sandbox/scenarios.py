@@ -41,7 +41,7 @@ from typing import Any, Iterable, Optional
 from unittest.mock import patch
 
 from servonaut.config.accounts import hetzner_robot_accounts
-from servonaut.config.schema import AppConfig, HetznerRobotConfig
+from servonaut.config.schema import AppConfig, ConnectorsConfig, HetznerRobotConfig
 from servonaut.services.hetzner_robot_api import ROBOT_API_URL_ENV
 from servonaut.services.hetzner_robot_service import HetznerRobotService
 from servonaut.utils.instance_resolver import display_name, qualified_reference
@@ -58,7 +58,7 @@ from e2e.harness.fake_providers import ovh as fake_ovh
 from e2e.harness.hetzner_robot import PRIMARY as ROBOT_PRIMARY, SHARED_NUMBER, STAGING as ROBOT_SECOND
 from e2e.harness.hetzner_robot import seed_robot_settings
 from e2e.harness.seed import HomeSeeder
-from e2e.sandbox.state import CONTRACT_PROVIDER, GCP, MULTI_ACCOUNT, SCENARIOS
+from e2e.sandbox.state import CONTRACT_PROVIDER, GCP, MARKETPLACE, MULTI_ACCOUNT, SCENARIOS
 
 REGION = "us-east-1"
 WAF_LOG_GROUP = "aws-waf-logs-qa"
@@ -151,8 +151,11 @@ class ScenarioSeeder:
     """Seeds the fakes and one home for a scenario."""
 
     def __init__(self, *, home: Any, moto: Any, cloudtrail: Any, providers: Any,
-                 world: Any, api_url: str, fake_cloud: Any = None) -> None:
+                 world: Any, api_url: str, fake_cloud: Any = None,
+                 package_index_url: str = "") -> None:
         self.fake_cloud = fake_cloud
+        # The marketplace scenario's pretend package index.
+        self.package_index_url = package_index_url
         self.home = home
         self.moto = moto
         self.cloudtrail = cloudtrail
@@ -179,6 +182,12 @@ class ScenarioSeeder:
         google = scenario == GCP
         if google:
             entries += self._gcp()
+        market = scenario == MARKETPLACE
+        if market:
+            fake_contract.seed_fleet(self.providers.contract, ssh_port=self.world.target.port)
+            (self.home / "lab.token").write_text(
+                self.providers.contract.get(fake_contract.PRIMARY_ACCOUNT).token, encoding="utf-8",
+            )
         self._config(multi, robot, contract, google)
         notes = [
             "SSH works for the servers marked ssh=yes; every other address is refused "
@@ -253,6 +262,13 @@ class ScenarioSeeder:
                 f"Two servers are named {gcp_fleet.WEB_1}: only {gcp_fleet.SHOP_WEB_1} "
                 "accepts SSH. build-1 is suspended. The fake's switches (API off, expired "
                 "login and so on) are not reachable from the command line."
+            )
+        if market:
+            notes.append(
+                "Marketplace: the registry offers journey/journeycloud (and one that needs a "
+                "newer app); `registry <switch>` changes what it serves. Installing asks on a "
+                "terminal. Account: connector account add journeycloud --label lab, API address "
+                f"{self.providers.contract_url}, token file:{self.home}/lab.token."
             )
         return Seeded(fleet=entries, notes=notes)
 
@@ -502,6 +518,8 @@ class ScenarioSeeder:
             instance_keys.update(gcp_fleet.instance_keys())
             connections["connection_rules"] += gcp_fleet.connection_rules()
             extra["gcp"] = gcp_fleet.gcp_config()
+        if self.package_index_url:
+            extra["connectors"] = ConnectorsConfig(package_index_url=self.package_index_url)
         seed.config(
             instance_keys=instance_keys,
             aws=seed.aws_config(default_region=REGION, accounts=aws_accounts),
