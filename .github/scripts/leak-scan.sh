@@ -29,6 +29,9 @@ ALLOWLIST_FILE="${ALLOWLIST_FILE:-.github/leak-allowlist.txt}"
 fail=0
 # Emit metadata only — sources/patterns, never matched content.
 flag() { echo "::error::LEAK GUARD — $1"; fail=1; }
+# A step of the scan itself went wrong (full disk, unreadable diff): what was
+# not scanned must never count as clean.
+broken() { flag "[$1] could not be scanned (failing closed): $2"; }
 
 # --- Tier 1: structural markers (name|ERE). Generic, safe to keep here. -----
 PHRASE_PATTERNS=(
@@ -82,10 +85,13 @@ is_allowlisted() {  # $1 = token
   return 1
 }
 
-TMPDIR_SCAN="$(mktemp -d)"
+if ! TMPDIR_SCAN="$(mktemp -d)" || [ ! -d "$TMPDIR_SCAN" ]; then
+  echo "::error::LEAK GUARD — no folder for the working files (failing closed)"
+  exit 1
+fi
 trap 'rm -rf "$TMPDIR_SCAN"' EXIT
-printf '%s' "$PR_TITLE" > "$TMPDIR_SCAN/__pr_title"
-printf '%s' "$PR_BODY"  > "$TMPDIR_SCAN/__pr_body"
+printf '%s' "$PR_TITLE" > "$TMPDIR_SCAN/__pr_title" || broken "pr-title" "its working file could not be written"
+printf '%s' "$PR_BODY"  > "$TMPDIR_SCAN/__pr_body"  || broken "pr-body" "its working file could not be written"
 
 # Per-file added-diff lines, excluding the guard's own files so a guard PR
 # doesn't self-trip on the literal patterns above.
@@ -96,7 +102,8 @@ if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
         ':(exclude).github/workflows/leak-guard.yml' \
         ':(exclude).github/scripts/leak-scan.sh' \
         ':(exclude).github/leak-allowlist.txt' 2>"$TMPDIR_SCAN/__differr")"; then
-    while IFS= read -r f; do [ -n "$f" ] && CHANGED+=("$f"); done <<< "$CHANGED_RAW"
+    # A pipe, not a here-string: bash writes a long here-string to a file first.
+    while IFS= read -r f; do [ -n "$f" ] && CHANGED+=("$f"); done < <(printf '%s\n' "$CHANGED_RAW")
   else
     DIFF_OK=0
   fi
@@ -108,8 +115,16 @@ if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] && [ "$DIFF_OK" -ne 1 ]; then
   flag "could not compute the PR diff (failing closed): $(head -1 "$TMPDIR_SCAN/__differr" 2>/dev/null)"
 fi
 
+added_lines() {  # "$@" = extra `git diff` arguments; prints the added lines, prefixed with '+'
+  git diff "${BASE_SHA}...${HEAD_SHA}" "$@" 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+'
+  local steps=("${PIPESTATUS[@]}")
+  # grep exits 1 for "no such line", which is a normal answer here.
+  [ "${steps[0]}" -eq 0 ] && [ "${steps[1]}" -le 1 ] && [ "${steps[2]}" -le 1 ]
+}
+
 scan_blob() {  # $1 = source label, $2 = file of text to scan
-  local label="$1" file="$2" name re hits tok kept entry scanf
+  local label="$1" file="$2" name re hits found tok kept entry scanf
+  [ -f "$file" ] || { broken "$label" "its working file is missing"; return; }
   [ -s "$file" ] || return 0
   # Inline escape hatch: a line containing `leak-guard:allow` is exempt from
   # tiers 1 & 2 (for vetted fixtures). The confidential denylist (tier 3)
@@ -119,19 +134,28 @@ scan_blob() {  # $1 = source label, $2 = file of text to scan
   # case) and 2 on real error — only fall back to the unfiltered file on error,
   # otherwise an all-exempt blob would be wrongly restored and re-scanned.
   grep -vF 'leak-guard:allow' "$file" > "$scanf" 2>/dev/null
-  [ "$?" -gt 1 ] && cp "$file" "$scanf"
+  if [ "$?" -gt 1 ] && ! cp "$file" "$scanf" 2>/dev/null; then
+    broken "$label" "its working file could not be written"
+    return
+  fi
   for entry in "${PHRASE_PATTERNS[@]}"; do
     name="${entry%%|*}"; re="${entry#*|}"
-    hits="$(grep -inE "$re" "$scanf" 2>/dev/null | cut -d: -f1 | paste -sd, - || true)"
-    [ -n "$hits" ] && flag "[$label] $name on line(s) $hits"
+    found="$(grep -inE -e "$re" "$scanf" 2>/dev/null)"
+    [ "$?" -gt 1 ] && broken "$label" "the search for $name failed"
+    [ -z "$found" ] && continue
+    hits="$(printf '%s\n' "$found" | cut -d: -f1 | paste -sd, -)"
+    flag "[$label] $name on line(s) $hits"
   done
   for entry in "${SHAPE_PATTERNS[@]}"; do
     name="${entry%%|*}"; re="${entry#*|}"
     kept=0
+    # -e: a pattern may start with a dash.
+    found="$(grep -oiP -e "$re" "$scanf" 2>/dev/null)"
+    [ "$?" -gt 1 ] && broken "$label" "the search for $name failed"
     while IFS= read -r tok; do
       [ -z "$tok" ] && continue
       is_allowlisted "$tok" || kept=$((kept+1))
-    done < <(grep -oiP "$re" "$scanf" 2>/dev/null || true)
+    done < <(printf '%s\n' "$found")
     [ "$kept" -gt 0 ] && flag "[$label] $name shape matched ($kept occurrence(s), value hidden)"
   done
 }
@@ -140,36 +164,42 @@ scan_blob "pr-title" "$TMPDIR_SCAN/__pr_title"
 scan_blob "pr-body"  "$TMPDIR_SCAN/__pr_body"
 # Commit messages travel with the merge and are never re-editable, so they get
 # the same tiers as the PR body.
-: > "$TMPDIR_SCAN/__commits"
+: > "$TMPDIR_SCAN/__commits" || broken "commit-messages" "their working file could not be written"
 if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
-  git log --format=%B "${BASE_SHA}..${HEAD_SHA}" > "$TMPDIR_SCAN/__commits" 2>/dev/null || true
+  git log --format=%B "${BASE_SHA}..${HEAD_SHA}" > "$TMPDIR_SCAN/__commits" 2>/dev/null \
+    || broken "commit-messages" "they could not be read or written"
 fi
 scan_blob "commit-messages" "$TMPDIR_SCAN/__commits"
 for f in "${CHANGED[@]:-}"; do
   [ -z "$f" ] && continue
-  git diff "${BASE_SHA}...${HEAD_SHA}" -- "$f" 2>/dev/null \
-    | grep -E '^\+' | grep -vE '^\+\+\+' | sed 's/^\+//' > "$TMPDIR_SCAN/__cur" || true
-  scan_blob "$f" "$TMPDIR_SCAN/__cur"
+  if added_lines -- "$f" | sed 's/^\+//' 2>/dev/null > "$TMPDIR_SCAN/__cur"; then
+    scan_blob "$f" "$TMPDIR_SCAN/__cur"
+  else
+    broken "$f" "its added lines could not be read or written"
+  fi
 done
 
 # --- Tier 3: confidential denylist (values never echoed) -------------------
 if [ -n "$EXTRA_DENYLIST" ]; then
-  {
-    cat "$TMPDIR_SCAN/__pr_title" "$TMPDIR_SCAN/__pr_body" "$TMPDIR_SCAN/__commits" 2>/dev/null
-    if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
-      git diff "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+'
-    fi
-  } > "$TMPDIR_SCAN/__all"
+  if ! {
+    cat "$TMPDIR_SCAN/__pr_title" "$TMPDIR_SCAN/__pr_body" "$TMPDIR_SCAN/__commits" 2>/dev/null \
+      && { [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ] || added_lines; }
+  } > "$TMPDIR_SCAN/__all"; then
+    broken "denylist" "the text to compare could not be read or written"
+  fi
   while IFS= read -r term; do
     term="${term%$'\r'}"
     term="${term#"${term%%[![:space:]]*}"}"; term="${term%"${term##*[![:space:]]}"}"
     [ -z "$term" ] && continue
     case "$term" in \#*) continue ;; esac
     [ "${#term}" -lt 4 ] && continue   # reject ultra-short terms (broad matches)
-    if grep -iqF -- "$term" "$TMPDIR_SCAN/__all"; then
-      flag "[denylist] a confidential term matched (value hidden). Genericize it."
-    fi
-  done <<< "$EXTRA_DENYLIST"
+    grep -iqF -- "$term" "$TMPDIR_SCAN/__all" 2>/dev/null
+    case $? in
+      0) flag "[denylist] a confidential term matched (value hidden). Genericize it." ;;
+      1) ;;
+      *) broken "denylist" "the comparison failed" ;;
+    esac
+  done < <(printf '%s\n' "$EXTRA_DENYLIST")
 fi
 
 if [ "$fail" -ne 0 ]; then
