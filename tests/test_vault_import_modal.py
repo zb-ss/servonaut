@@ -1365,11 +1365,13 @@ async def test_team_break_glass_layout_and_demo_masking(tmp_path: Path, size: tu
             modal = app.screen
             cb = modal.query_one("#vault_import_break_glass", Checkbox)
             cidr_input = modal.query_one("#vault_import_cidrs", Input)
+            picker = modal.query_one(FilterableSelection)
             cb.toggle()
-            await wait_until(lambda: cidr_input.display is True and cidr_input.region.area > 0)
+            # The field can have its place a moment before the dialog moves the list
+            # below it, so wait for both.
+            await wait_until(lambda: 0 < cidr_input.region.bottom <= picker.region.y)
             cidr_input.value = "10.0.0.0/8"
 
-            picker = modal.query_one(FilterableSelection)
             cancel_btn = modal.query_one("#vault_import_cancel", Button)
             confirm_btn = modal.query_one("#vault_import_confirm", Button)
             for widget in (cidr_input, picker, cancel_btn, confirm_btn):

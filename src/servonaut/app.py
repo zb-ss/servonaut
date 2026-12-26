@@ -105,6 +105,19 @@ def _configured_account_labels(app) -> List[str]:
         return []
 
 
+def _configured_identities(app) -> List[str]:
+    """Project ids and key identities in *app*'s config (demo scrubbing)."""
+    manager = getattr(app, "config_manager", None)
+    if manager is None:
+        return []
+    try:
+        from servonaut.services.gcp.known_values import known_values
+
+        return list(known_values(manager.get()))
+    except Exception:  # a display helper never breaks a notification
+        return []
+
+
 def _note_memory_bootstrap_outcome(task: "asyncio.Future[None]") -> None:
     """Log a shared Memory Sync bootstrap that failed.
 
@@ -290,7 +303,6 @@ class ServonautApp(NoticeStartApp):
     _announced_blocked_vaults: set[str]
     remote_audit_service = None
     findings_service = None  # proactive-monitoring thin client (paid, gated)
-    gcp_service = None
     azure_service = None
     servonaut_tools = None  # shared MCP-layer implementation (chat + MCP server)
     bw_ssh_config_service = None
@@ -475,7 +487,8 @@ class ServonautApp(NoticeStartApp):
         cached = self._demo_known_cache
         if cached is None or cached[0] != key:
             known = InventoryScrubber.for_fleet(
-                redaction, self._instances_pristine or [], redaction.real_ids_seen(),
+                redaction, self._instances_pristine or [],
+                [*redaction.real_ids_seen(), *_configured_identities(self)],
                 accounts=_configured_account_labels(self),
             )
             # Building may hand out stand-ins itself; key on the count after.
@@ -757,6 +770,7 @@ class ServonautApp(NoticeStartApp):
         # Providers whose rows are re-listed here, from the new accounts' caches.
         relisted = ("hetzner-robot", *(descriptor.id for descriptor in registered()))
         had = {family for family in relisted if self.accounts.fleet(family) is not None}
+        incomplete = self._incomplete_families()
         self.accounts.rebuild(self.config_manager.get())
         for family in relisted:
             fleet = self.accounts.fleet(family)
@@ -767,6 +781,26 @@ class ServonautApp(NoticeStartApp):
         tools = getattr(self, "servonaut_tools", None)
         if tools is not None and hasattr(tools, "bind_accounts"):
             tools.bind_accounts(self.accounts)
+        self._list_again(incomplete)
+
+    def _incomplete_families(self) -> List[str]:
+        """The registered providers whose last listing left servers out.
+
+        Such a listing is shown but never cached, so its rows would be gone
+        after the accounts are rebuilt from the caches.
+        """
+        return [
+            descriptor.id for descriptor in registered()
+            if getattr(self.accounts.fleet(descriptor.id), "last_fetch_partial", False) is True
+        ]
+
+    def _list_again(self, families: List[str]) -> None:
+        """List the servers of *families* again, in the background."""
+        from servonaut.screens.settings.accounts import refresh_provider_fleet
+
+        for family in families:
+            if self.accounts.fleet(family) is not None:
+                refresh_provider_fleet(self, family)
 
     def _init_services(self) -> None:
         """Create all service instances."""
@@ -874,15 +908,7 @@ class ServonautApp(NoticeStartApp):
         )
         self.ai_analysis_service = AIAnalysisService(self.config_manager)
         self._init_voice_services(config.voice)
-        # Initialize GCP/Azure if configured
-        try:
-            gcp_config = config.gcp if hasattr(config, 'gcp') else None
-            if gcp_config and gcp_config.enabled:
-                from servonaut.services.gcp_service import GCPService
-                self.gcp_service = GCPService(self.cache_service, gcp_config)
-        except Exception as e:
-            logger.debug("GCP service init skipped: %s", e)
-
+        # Initialize Azure if configured
         try:
             azure_config = config.azure if hasattr(config, 'azure') else None
             if azure_config and azure_config.enabled:

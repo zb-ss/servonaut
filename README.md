@@ -4,7 +4,7 @@
 
 **Your servers. Your terminal. Your AI agent. One TUI.**
 
-A terminal UI and CLI for AWS, Hetzner, OVHcloud and any SSH host. List every server in one place; connect, move files, run commands and follow logs; give AI agents the same tools through a built-in assistant and an MCP server, with guard levels and an audit log.
+A terminal UI and CLI for AWS, Hetzner, OVHcloud, Google Cloud and any SSH host. List every server in one place; connect, move files, run commands and follow logs; give AI agents the same tools through a built-in assistant and an MCP server, with guard levels and an audit log.
 
 Open source (MIT). Works without an account; an optional Servonaut Cloud account adds sync, hosted AI and monitoring.
 
@@ -62,7 +62,8 @@ A standalone console-only build is not published or downloadable yet. Use pipx o
 | Extra | Adds |
 |-------|------|
 | `servonaut[hetzner]`, `servonaut[ovh]` | The Hetzner Cloud and OVHcloud SDKs |
-| `servonaut[gcp]`, `servonaut[azure]` | The Google Cloud and Azure sign-in libraries. Listing servers from these two clouds is not available yet |
+| `servonaut[gcp]` | The Google sign-in library, for [Google Cloud](https://github.com/zb-ss/servonaut/blob/master/docs/google-cloud.md) |
+| `servonaut[azure]` | The Azure sign-in library. Listing Azure servers is not available yet |
 | `servonaut[voice]`, `servonaut[voice-streaming]`, `servonaut[voice-output]` | Voice input (batch or live) and spoken replies, all processed on your machine. See [Voice](https://github.com/zb-ss/servonaut/blob/master/docs/voice.md) |
 | `servonaut[all]` | Everything above |
 
@@ -118,10 +119,10 @@ Paste this prompt into Claude Code, Cursor or any coding assistant. It installs 
 <summary><b>Copy-paste setup prompt</b></summary>
 
 ```
-Install and configure Servonaut, a TUI for managing servers (AWS EC2, OVHcloud, Hetzner Cloud, and custom SSH servers).
+Install and configure Servonaut, a TUI for managing servers (AWS EC2, OVHcloud, Hetzner Cloud, Google Cloud, and custom SSH servers).
 
 1. Install with all optional features: `pipx install 'servonaut[all]'`
-   (bundles the MCP server and the OVH and Hetzner SDKs; AI log analysis needs no extra. Use plain `pipx install servonaut` for a minimal install.)
+   (bundles the MCP server, the OVH and Hetzner SDKs and the Google sign-in library; AI log analysis needs no extra. Use plain `pipx install servonaut` for a minimal install.)
 2. Run `servonaut` once to generate ~/.servonaut/config.json
 3. (Optional) If I have a Servonaut account, run `servonaut login` to unlock the hosted features: Servonaut AI, config sync, Memory Sync and proactive monitoring. Servonaut works fully without it.
 4. Read ~/.servonaut/config.json and help me configure:
@@ -131,7 +132,7 @@ Install and configure Servonaut, a TUI for managing servers (AWS EC2, OVHcloud, 
    - Terminal emulator if not auto-detected (`terminal_emulator`)
 5. If I use bastion or jump hosts, help me set up `connection_profiles` and `connection_rules`
 6. If I have non-AWS servers, help me add them to `custom_servers`
-7. If I use OVHcloud or Hetzner Cloud, help me add the API credentials (Settings, under each provider)
+7. If I use OVHcloud or Hetzner Cloud, help me add the API credentials (Settings, under each provider); for Google Cloud, help me sign in and name my project IDs (Settings → Google Cloud)
 8. For AI log analysis or chat with my own model, help me configure `ai_provider` (openai/anthropic/gemini/ollama)
    - Each provider has its own key field; local Ollama needs none
    - Key fields support `$ENV_VAR` and `file:~/.secrets/key` syntax so secrets stay out of the config file
@@ -147,13 +148,14 @@ Then launch `servonaut` and walk me through the key features.
 
 ### Fleet
 
-- **One list for every provider.** AWS EC2, OVHcloud (dedicated, VPS, Public Cloud), Hetzner Cloud and custom servers from any provider, searchable across regions. Quick state and provider filters, a summary line, and a server inspector that copies any value with one key. The sidebar collapses on narrow terminals. The list loads from a cache and refreshes in the background.
-- **Several accounts per provider.** AWS profiles, Hetzner projects and OVH accounts side by side; every action runs in the server's own account. [Docs](https://github.com/zb-ss/servonaut/blob/master/docs/multiple-accounts.md)
+- **One list for every provider.** AWS EC2, OVHcloud (dedicated, VPS, Public Cloud), Hetzner Cloud, Google Cloud Compute Engine and custom servers from any provider, searchable across regions. Quick state and provider filters, a summary line, and a server inspector that copies any value with one key. The sidebar collapses on narrow terminals. The list loads from a cache and refreshes in the background.
+- **Several accounts per provider.** AWS profiles, Hetzner projects, OVH accounts and Google Cloud logins side by side; every action runs in the server's own account. [Docs](https://github.com/zb-ss/servonaut/blob/master/docs/multiple-accounts.md)
 - **Server page.** A memory snapshot (OS, disks, web stack, databases, runtimes, containers) and an opt-in live resource monitor.
 - **SSH.** One key opens a session in a new terminal window. Bastion and jump hosts (ProxyJump or ProxyCommand), keepalives, per-host SSH options, key discovery, and trust-on-first-use host key checking. [Docs](https://github.com/zb-ss/servonaut/blob/master/docs/configuration.md#ssh-host-key-verification)
 - **Files.** Two panes; each shows this computer or any server. Mark entries and copy or move them in any direction, including from one server to another, through a background transfer queue. Sort by name, size or modified; the order is remembered. Overwrites and deletes always ask first.
 - **Console.** A Run tab with history and saved favourites, plus one tab per followed log with filter, pause, copy and Send to AI. Output keeps the colours a server sends.
 - **Cloud providers.** `OVH → Manage` and `Hetzner → Manage` cover the server lifecycle, SSH keys, DNS, IPs, snapshots and billing; Hetzner also has `servonaut hetzner`. [Hetzner docs](https://github.com/zb-ss/servonaut/blob/master/docs/hetzner.md)
+- **Google Cloud.** List the servers of the projects you name, connect to them, and start, stop or reboot them. Servonaut never creates or deletes anything there. [Google Cloud docs](https://github.com/zb-ss/servonaut/blob/master/docs/google-cloud.md)
 - **Keyword scan.** Search file contents across servers.
 
 ### Monitor and respond
@@ -239,7 +241,7 @@ A Servonaut Cloud account is optional. Without one, everything above works again
 - [Cloud account](https://github.com/zb-ss/servonaut/blob/master/docs/cloud-account.md), [Secrets](https://github.com/zb-ss/servonaut/blob/master/docs/secrets.md), [Database credential vault](https://github.com/zb-ss/servonaut/blob/master/docs/db-credential-vault.md) and [Bitwarden SSH keys](https://github.com/zb-ss/servonaut/blob/master/docs/bitwarden-ssh.md)
 - [Server memory](https://github.com/zb-ss/servonaut/blob/master/docs/memory.md) and [Proactive monitoring](https://github.com/zb-ss/servonaut/blob/master/docs/proactive-monitoring.md)
 - [Team agent rules](https://github.com/zb-ss/servonaut/blob/master/docs/team-agent-rules.md) and [Team vault keys](https://github.com/zb-ss/servonaut/blob/master/docs/team-vault-binding.md)
-- [Multiple accounts](https://github.com/zb-ss/servonaut/blob/master/docs/multiple-accounts.md) and [Hetzner](https://github.com/zb-ss/servonaut/blob/master/docs/hetzner.md)
+- [Multiple accounts](https://github.com/zb-ss/servonaut/blob/master/docs/multiple-accounts.md), [Hetzner](https://github.com/zb-ss/servonaut/blob/master/docs/hetzner.md) and [Google Cloud](https://github.com/zb-ss/servonaut/blob/master/docs/google-cloud.md)
 - [Voice](https://github.com/zb-ss/servonaut/blob/master/docs/voice.md), [Themes](https://github.com/zb-ss/servonaut/blob/master/docs/themes.md) and [Demo mode](https://github.com/zb-ss/servonaut/blob/master/docs/demo-mode.md)
 - [Updates](https://github.com/zb-ss/servonaut/blob/master/docs/updates.md), [Release candidates](https://github.com/zb-ss/servonaut/blob/master/docs/release-candidates.md) and [Standalone CLI](https://github.com/zb-ss/servonaut/blob/master/docs/standalone-cli.md)
 - [Architecture](https://github.com/zb-ss/servonaut/blob/master/docs/architecture.md)

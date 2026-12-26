@@ -12,7 +12,7 @@ from e2e.sandbox import state
 DESCRIPTION = """\
 A hermetic sandbox for walking Servonaut like a user: the fakes of the
 end-to-end suite (Servonaut API, package index, AWS, CloudTrail, Hetzner,
-OVH, SSH servers) plus a seeded home, kept running until `down`. One sandbox
+OVH, Google Cloud, SSH servers) plus a seeded home, kept running until `down`. One sandbox
 runs per user at a time; every command below finds it through
 ${XDG_STATE_HOME:-~/.local/state}/servonaut-qa/current.json.
 """
@@ -21,6 +21,7 @@ EPILOG = """\
 examples:
   python -m e2e.sandbox up --scenario multi-account &
   python -m e2e.sandbox up --scenario contract-provider &
+  python -m e2e.sandbox up --scenario gcp &
   python -m e2e.sandbox status
   python -m e2e.sandbox run -- servonaut hetzner list
   python -m e2e.sandbox accept-invite member@example.com   # up --teams

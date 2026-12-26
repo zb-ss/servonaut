@@ -296,6 +296,7 @@ def _resolve_providers_configured(app: Any) -> List[str]:
     - ``"aws"``      → an AWS account or aws_object_storage_service
     - ``"hetzner"``  → a Hetzner account or hetzner_object_storage_service
     - ``"ovh"``      → an OVH account or ovh_object_storage_service
+    - any registered provider (for example ``"gcp"``) → one of its accounts
 
     With an account registry any usable account counts (the primary one
     may be down while another serves), computed exactly as the headless

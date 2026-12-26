@@ -38,6 +38,8 @@ def _app(*, aws_fresh: bool, hetzner_fresh: bool = False, ovh_fresh: bool = True
     app.aws_service.last_fetch_partial = False
     app.hetzner_service.last_fetch_partial = False
     app.hetzner_robot_service = None
+    # No Google Cloud account.
+    app.gcp_service = None
     return app
 
 

@@ -10,8 +10,10 @@ import pytest
 
 from servonaut.config.schema import AIProviderConfig, AppConfig, MCPConfig
 from servonaut.models.relay_messages import CommandRequest, CommandResponse, CommandType
+from servonaut.services.accounts.registry import AccountRegistry
 from servonaut.services.relay_executors import RelayExecutors, _TRANSFERS_DIR
 from tests._team_policy_fixtures import trust_signed_team_rules
+from tests.contract_fakes import registered_fake  # noqa: F401
 
 
 # ---------------------------------------------------------------------------
@@ -1802,3 +1804,20 @@ class TestRelayBastionVaultHop:
 
         proxy_args = executors._ssh_service.build_ssh_command.call_args.kwargs["proxy_args"]
         assert proxy_args == ["-o", "ProxyCommand=own-hop"]
+
+    def test_a_server_of_a_registered_provider_can_be_the_bastion(self, registered_fake):  # noqa: F811
+        from unittest.mock import patch
+
+        executors = self._executors_with_bastion(None)
+        executors._accounts = AccountRegistry(AppConfig())
+        asyncio.run(executors._accounts.fleet(registered_fake.family).fetch_instances_cached())
+        lease = AsyncMock(return_value=None)
+        with patch("servonaut.services.ssh_credentials.bastion_lease", lease), \
+                patch("servonaut.services.relay_executors.run_ssh_subprocess",
+                      AsyncMock(return_value=(b"ok", b""))):
+            asyncio.run(executors.execute(
+                make_request(target="lab/web-1", payload={"command": "uptime"})
+            ))
+
+        rows = lease.await_args.args[1]
+        assert "examplecloud-202" in [row["id"] for row in rows]

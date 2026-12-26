@@ -364,9 +364,14 @@ class AccountRegistry:
             # Filled while building, so a failure's message can be scrubbed.
             secrets: List[str] = []
             try:
+                entries = list(accounts_source(descriptor.id)(state.config))
+                # A provider nobody set up costs nothing: no label check, and
+                # none of the modules its accounts need.
+                if not entries:
+                    continue
                 if taken is None:
                     taken = {ref.key for ref in all_account_refs(state.config)}
-                _build_registered(state, descriptor, taken, secrets)
+                _build_registered(state, descriptor, entries, taken, secrets)
             except Exception as exc:  # noqa: BLE001 - one provider never breaks another
                 logger.warning(
                     "%s is not available: %s", descriptor.title, _failure_reason(exc, secrets),
@@ -684,6 +689,7 @@ def _account_setup_failed(title: str, label: str, reason: str) -> str:
 def _build_registered(
     state: _RegistryState,
     descriptor: ProviderDescriptor,
+    entries: List[ProviderAccount],
     taken: set[str],
     secrets: List[str],
 ) -> None:
@@ -691,6 +697,9 @@ def _build_registered(
 
     An account whose backend cannot be built is unavailable on its own. Every
     account's secrets are added to *secrets* before anything else is read.
+
+    Args:
+        entries: The accounts the registration lists, the primary one first.
 
     Raises:
         Exception: The registration's account list cannot be used; nothing of
@@ -700,7 +709,6 @@ def _build_registered(
     from servonaut.services.cache_service import CacheService
 
     family = descriptor.id
-    entries: List[ProviderAccount] = list(accounts_source(family)(state.config))
     for entry in entries:
         if isinstance(entry, ProviderAccount):
             secrets.extend(secret_values(entry.secrets))
