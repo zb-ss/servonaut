@@ -66,7 +66,7 @@ def test_without_paging_one_request(make_connector, server):
 def test_the_size_is_asked_for_and_parameters_are_kept(make_connector, server):
     api = make_connector().api(BASE, paging=by_cursor("marker", "next", size_param="limit", per_page=10))
     server.handle = cursor
-    list(api.items("/servers", "data.servers", region="a"))
+    list(api.items("/servers", "data.servers", params={"region": "a"}))
     assert [r.query for r in server.seen] == [
         {"region": "a", "limit": "10"}, {"region": "a", "limit": "10", "marker": "a"},
         {"region": "a", "limit": "10", "marker": "b"},

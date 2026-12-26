@@ -253,7 +253,7 @@ jobs:
           fi
 
   connector-kit:
-    name: connector-kit / ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    name: connector-kit / ${{ matrix.os }} / Python ${{ matrix.python-version }}${{ matrix.floors && ' / lowest versions' || '' }}
     needs: connector-kit-changes
     if: needs.connector-kit-changes.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
@@ -263,6 +263,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13"]
+        floors: [false]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.14"
+          # The lowest versions pyproject.toml allows.
+          - os: ubuntu-latest
+            python-version: "3.11"
+            floors: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -272,6 +280,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+
+      - name: Pin the lowest versions the package allows
+        if: matrix.floors
+        run: |
+          set -euo pipefail
+          python -c 'import tomllib; p = tomllib.load(open("connector-kit/pyproject.toml", "rb"))["project"]; print("\n".join(d.split(",")[0].replace(">=", "==") for d in p["dependencies"] + p["optional-dependencies"]["test"]))' > "${RUNNER_TEMP}/floors.txt"
+          cat "${RUNNER_TEMP}/floors.txt"
+          echo "PIP_CONSTRAINT=${RUNNER_TEMP}/floors.txt" >> "${GITHUB_ENV}"
 
       # The app is not installed: the helper must work without it.
       - name: Install the helper package

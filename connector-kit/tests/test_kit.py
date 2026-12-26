@@ -20,7 +20,7 @@ def kit_connector(example, kit_fake):
 
 
 def test_listing_state_and_power(kit):
-    kit.fake.provider.change({"count": 1203})
+    kit.fake.provider.reset(1203)
     result = kit.list_servers()
     assert result["complete"] and len(result["servers"]) == 1203
     first = kit.fake.provider.servers()[0]
@@ -56,7 +56,7 @@ def test_the_limit_is_asked_once_and_reported(kit):
     ("page2_fails", {}), ("part_down", {"part": "sgp1"}),
 ])
 def test_part_of_the_listing_is_missing(kit, scenario, options):
-    kit.fake.provider.change({"count": 250})
+    kit.fake.provider.reset(250)
     kit.fake.scenario(scenario, **options)
     result = kit.list_servers()
     assert not result["complete"] and result["problems"]

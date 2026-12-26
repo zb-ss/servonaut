@@ -126,6 +126,7 @@ class FakeTinyCloud(FakeProvider):
     accounts = ({"TINYCLOUD_TOKEN": "fake-token-0123456789"},)
     credential_names = ("TINYCLOUD_TOKEN",)
     credential_in = ("header:authorization",)  # nowhere else
+    authorization = "Bearer {TINYCLOUD_TOKEN}"  # the header as a whole
     states = {"running": "active", "stopped": "off"}
     count = 250  # more than one page
 
@@ -197,11 +198,41 @@ and fails. A wrong **value** comes from the provider and doesn't cost the user
 the list: an address, host name, port or SSH user name that doesn't fit is left
 out, a long name, type or region is cut, and a server whose id can't be used is
 left out with the listing reported as incomplete. An id can't hold a space,
-`?`, `#`, `\`, `%2e`, `%2f`, a control character or a `.` or `..` part: encode
-it, and decode it where you use it.
+`?`, `#`, `\`, `%2e`, `%2f`, an invisible or control character or a `.` or
+`..` part: encode it, and decode it where you use it.
 
 In your tests (the `kit` fixture) each of these is an error that names the
 server, the field and the value, and so is an exception in your code.
+
+## Requests
+
+A query goes into `params`, and `timeout` and `headers` count for one call:
+`api.get("/servers", params={"region": "fra1"})`. `post`, `put`, `patch` and
+`delete` take a body as the second argument, or a form with `form={...}`.
+`check=` of `connector.api` and a function given as `retry_after=` get the same
+`Answer`: `.status`, `.headers` and `.data`, which is None for an empty answer.
+
+## When the outcome is not known
+
+A change is sent once. When it may have been carried out, the user is told
+that the outcome is not known: no answer, a status of 500 or above, `301` to `303`, a
+page instead of the API's answer. A short plain answer such as `OK` counts as
+accepted. In `@connector.power`, once the provider took a change, whatever
+fails later in the same call says the same, apart from a `ProviderError` you
+raise yourself.
+
+The app waits only so long, so one list call and one state read end after 15
+seconds and one power action after 25. A part of the list that was not read is
+reported and the list reads as incomplete, so give each part its own
+`connector.scope`.
+
+## The stand-in
+
+`kit.fake.provider` is your class, so change it for one test there:
+`kit.fake.provider.count = 0`, then `kit.fake.provider.reset()`. Its docstring,
+`help(FakeProvider)`, names what you can override and call. The scenarios
+`power_slow`, `power_error` and `power_refused` of `kit.fake.scenario` touch
+only requests that call `apply_power`, so a sign-in request goes through.
 
 ## Secrets and files
 
@@ -213,6 +244,9 @@ token = connector.hide(sign_in())
 connector.save("token", token)     # hidden, and written for your user only
 token = connector.load("token")    # hidden again; None when there is no file
 ```
+
+`save` takes text. Headers you give to `connector.api` or to a call are hidden
+too, when they are long enough to be a secret.
 
 Files are in `connector.home`, the folder `.servonaut-connector/<family>` below
 the home folder. The app gives each account a home folder of its own; other MCP
@@ -233,4 +267,5 @@ before it goes into a path.
 `basic`, `signed`), paging (`by_page`, `by_offset`, `by_cursor`, `by_link`),
 time limits and rate limits. When the provider refuses something, raise
 `ProviderError("conflict", "...")`; the client does this for HTTP errors, and
-its errors carry the HTTP `status`.
+its errors carry the HTTP `status`. A mistake in the connector or its
+manifest is a `SetupError`.

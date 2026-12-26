@@ -7,7 +7,7 @@ from servonaut_connector import (
     Connector,
     ProviderError,
     Server,
-    SignedRequest,
+    RequestToSign,
     by_cursor,
     signed,
 )
@@ -15,7 +15,7 @@ from servonaut_connector import (
 connector = Connector(__name__)
 
 
-def sign(request: SignedRequest) -> None:
+def sign(request: RequestToSign) -> None:
     """HMAC-SHA256 over method, path with query, time and the hash of the body (docs: "Authentication")."""
     stamp = str(int(time.time()))
     text = "\n".join([request.method, request.path_and_query, stamp, hashlib.sha256(request.body).hexdigest()])

@@ -153,7 +153,7 @@ def test_load_of_nothing_and_of_a_file_that_is_no_text(make_connector, monkeypat
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     connector = make_connector()
     assert connector.load("session") is None
-    connector.save("blob", b"\xff\xfe")
+    (connector.home / "blob").write_bytes(b"\xff\xfe")
     assert connector.load("blob") is None
 
 

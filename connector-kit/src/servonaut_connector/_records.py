@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any
 
 from servonaut_connector._errors import SetupError
+from servonaut_connector._format import _FORBIDDEN
 from servonaut_connector._scrub import Scrubber
 
 STATES = ("running", "stopped", "pending", "shutting-down", "terminated", "unknown")
@@ -22,8 +23,10 @@ _MAX_TAGS = 100
 _TAG_KEY_MAX = 512
 _TAG_VALUE_MAX = 1024
 _OPTIONAL_TEXT = ("type", "region", "public_ip", "private_ip", "hostname", "ssh_username")
-# An id is put into request paths: nothing that could change the path.
-_UNSAFE_IN_ID = re.compile(r"[\x00-\x20\x7f-\x9f\ud800-\udfff?#\\]|%2[eEfF]")
+# An id is put into request paths, so nothing that could change the path, and
+# nothing the app refuses as invisible.
+_INVISIBLE = "".join(f"\\U{low:08x}-\\U{high:08x}" for low, high in _FORBIDDEN)
+_UNSAFE_IN_ID = re.compile(rf"[\x20?#\\{_INVISIBLE}]|%2[eEfF]")
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _HOSTNAME = re.compile(rf"{_LABEL}(?:\.{_LABEL})*\.?")
 _HOSTNAME_MAX = 253
@@ -75,12 +78,12 @@ def id_problem(value: str) -> str | None:
     if _UNSAFE_IN_ID.search(value) or any(part in (".", "..") for part in value.split("/")):
         return (
             "holds a space, '?', '#', '\\', an encoded dot or slash, a '.' or '..' part "
-            "or a control character; encode the id"
+            "or an invisible or control character; encode the id"
         )
     return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Server:
     """One server of the account. ``id`` is the provider's permanent id.
 

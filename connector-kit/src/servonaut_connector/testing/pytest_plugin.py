@@ -72,6 +72,10 @@ class Kit:
         return self.call("servonaut_server_state", id=server_id)
 
     def power(self, server_id: str, action: str) -> dict:
+        """One power action. ``accepted`` says only that your function returned
+        without an error: read the state, or ``fake.actions``, to see that the
+        provider was asked to do it.
+        """
         return self.call("servonaut_power", id=server_id, action=action)
 
 

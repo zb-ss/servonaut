@@ -248,7 +248,7 @@ def test_an_id_that_comes_twice_is_said_and_listed_once(make_connector):
     @connector.list_servers
     def list_servers():
         yield from servers(3)
-        yield from servers(1)
+        yield Server(id="0", name="another")
 
     answer = listing(connector)
     assert [item["id"] for item in answer["servers"]] == ["0", "1", "2"]
