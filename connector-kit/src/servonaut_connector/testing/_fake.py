@@ -35,6 +35,8 @@ class FakeRequest:
     query: dict[str, str]
     headers: dict[str, str]  # names in lower case
     body: bytes
+    #: The query as it came, still percent-encoded: for one without ``name=``.
+    raw_query: str = ""
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,7 @@ class FakeProvider:
     credential_in: tuple[str, ...] = ()
     #: The provider's word for each contract state it has.
     states: dict[str, str] = {name: name for name in STATES[:4]}
+    #: Its regions or zones; ``()`` for a provider with one list for all.
     parts: tuple[str, ...] = ("part-a", "part-b")
     count = 4
     seed = 1
@@ -190,11 +193,25 @@ class FakeProvider:
         address = f"10.{account}.{index // 250}.{index % 250 + 1}"
         state = words[index % len(words)]
         return FakeServer(
-            id=str(1000 + account * 1_000_000 + index), name=f"web-{index}", state=state,
-            part=self.parts[chosen.randrange(len(self.parts))] if index > 1
-            else self.parts[index % len(self.parts)],
+            id=self.new_id(1000 + account * 1_000_000 + index), name=f"web-{index}",
+            state=state, part=self._part(index, chosen),
             public_ip=address, private_ip=f"192.168.{index // 250}.{index % 250 + 1}",
         )
+
+    def new_id(self, number: int) -> str:
+        """The id of a server; *number* is different for every server.
+
+        Override it for ids of another shape, for example
+        ``return str(uuid.UUID(int=number))``.
+        """
+        return str(number)
+
+    def _part(self, index: int, chosen: random.Random) -> str:
+        if not self.parts:
+            return ""
+        if index > 1:
+            return self.parts[chosen.randrange(len(self.parts))]
+        return self.parts[index % len(self.parts)]  # the first two parts have one
 
     def servers(self, account: int = 0, part: str | None = None) -> list[FakeServer]:
         with self.lock:

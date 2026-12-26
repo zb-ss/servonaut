@@ -6,6 +6,7 @@ import json
 import math
 import re
 import threading
+import time
 from typing import Any
 
 from servonaut_connector import _manifest, _stdio, _tools
@@ -14,6 +15,8 @@ from servonaut_connector._records import STATE_RULE, STATES, Fault, Server, id_p
 from servonaut_connector._scrub import scrubber
 
 _ACTIONS = ("start", "stop", "reboot")
+# The app waits 30 seconds for a power action: its requests end before that.
+_POWER_SECONDS = 25.0
 _FAILED = "The connector failed. Its log says where."
 _CUT_FIELDS = ("name", "type", "region")
 _SHOWN = 80
@@ -105,7 +108,11 @@ class Calls:
     def _power(self, server_id: str, action: Any) -> dict:
         if action not in _ACTIONS or f"power.{action}" not in self._manifest.capabilities:
             raise ProviderError("unsupported", "This connector can't do that.")
-        result = self._handlers["power"](server_id, action)
+        self._ends = time.monotonic() + _POWER_SECONDS
+        try:
+            result = self._handlers["power"](server_id, action)
+        finally:
+            self._ends = None
         if result is not None:
             # Never "accepted": it may be a refusal, or work that never ran.
             getattr(result, "close", lambda: None)()
