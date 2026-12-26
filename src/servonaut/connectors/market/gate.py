@@ -193,6 +193,7 @@ class _Read:
     blocks: Tuple[Block, ...]
     checked_at: str
     stopped: FrozenSet[InstalledVersion] = frozenset()
+    judged: str = ""  # the hash of the accepted index this was read from
 
 
 # Checking the signatures at every call of a connector would be wasted work.
@@ -238,13 +239,15 @@ def _read(root: Path, now: int) -> _Read:
     ):
         return kept
     store = IndexStore(root, settings)
+    # Noted first: a list accepted meanwhile then does not match what is judged.
+    judged = store.state().index_sha256
     blocks = store.blocks()
     stored = store.usable(now)
     if stored.view is None:  # only its age against it: it still says what it lacks
         stored = Stored(store.browse(now), stored.error)
     read = _Read(
         stamp, settings, now, now, stored, blocks, store.attempts().accepted_at,
-        store.not_listed(),
+        store.not_listed(), judged,
     )
     _keep(root, read, store)
     return read
@@ -254,16 +257,28 @@ def _read(root: Path, now: int) -> _Read:
 _stopped: Dict[Path, set] = {}
 
 
-def _remember(root: Path, installed: InstalledVersion, kept: FrozenSet) -> None:
+def _remember(root: Path, installed: InstalledVersion, read: "_Read") -> None:
     """Keep a "not listed" verdict beside the blocks, for every later look."""
     _stopped.setdefault(root, set()).add(installed)
-    if installed in kept:
+    # Without a list nothing was judged: only what is already kept applies.
+    if installed in read.stopped or read.stored.view is None:
         return
     try:
         with IndexStore(root, reader_settings()).writing(0) as writer:
-            writer.note_not_listed(installed)
+            writer.note_not_listed(installed, read.judged)
     except (NewerState, FileLockTimeout, OSError) as exc:  # the next look tries again
         logger.info("A verdict is not kept yet: %s", exc)
+
+
+def forget(root: Path, connector_id: str) -> None:
+    """Drop what was kept about a connector that is removed. Never raises."""
+    kept = _stopped.get(root, set())
+    kept.difference_update([item for item in kept if item.id == connector_id])
+    try:
+        with IndexStore(root, reader_settings()).writing(0) as writer:
+            writer.forget_not_listed(connector_id)
+    except (NewerState, FileLockTimeout, OSError) as exc:  # it only stays stopped
+        logger.info("A verdict is still kept: %s", exc)
 
 
 def verdict_of(root: Path, record: "Record", now: int) -> Verdict:
@@ -284,12 +299,13 @@ def verdict_of(root: Path, record: "Record", now: int) -> Verdict:
     installed = InstalledVersion(
         record.id, record.version, install.wheel_sha256, install.lock_sha256,
     )
+    view = read.stored.view
+    if view is not None and recheck(view, installed).listed:
+        _stopped.get(root, set()).discard(installed)  # a list names it again
     verdict = judge(
         installed, read.stored, read.blocks, read.checked_at,
         read.stopped | _stopped.get(root, set()),
     )
     if verdict.code == NOT_LISTED:
-        _remember(root, installed, read.stopped)
-    elif verdict.code in (LISTED, WARNED):
-        _stopped.get(root, set()).discard(installed)
+        _remember(root, installed, read)
     return verdict

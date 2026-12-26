@@ -122,14 +122,17 @@ class ReleaseRef:
 
 def new_release_name(
     root: Path, family: str, version: str, wheel_sha256: str, lock_sha256: str,
+    taken: AbstractSet[Tuple[str, str]] = frozenset(),
 ) -> str:
     """The version and the start of both hashes; more between them when taken.
 
-    An existing release is never overwritten: a process may run from it.
+    An existing release is never overwritten: a process may run from it. Nor is
+    a name in *taken*, ``(family, release)`` of every record, used again: the
+    record of a release whose files are gone would then name the new one.
     """
     hashes = f"{wheel_sha256[:8]}{lock_sha256[:8]}"
     name = f"{version}-{hashes}"
-    while os.path.lexists(release_path(root, family, name)):
+    while (family, name) in taken or os.path.lexists(release_path(root, family, name)):
         name = f"{version}-{secrets.token_hex(2)}-{hashes}"
     return name
 

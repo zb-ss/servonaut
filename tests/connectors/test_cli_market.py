@@ -16,12 +16,13 @@ import pytest
 import servonaut
 from servonaut.cli import connector, connector_account, connector_market
 from servonaut.cli import connector_text as text
+from servonaut.config.manager import ConfigManager
 from servonaut.connectors import download
 from servonaut.connectors.manifest import ToolDecl
 from servonaut.connectors.market import gate, plan, refresh, service
 from servonaut.connectors.market.index_store import STATE_DAMAGED, STATE_UNREADABLE
 from servonaut.connectors.market.model import IndexSetting, IndexView, Publisher
-from servonaut.connectors.store import default_root
+from servonaut.connectors.store import ConnectorStore, StoreError, default_root
 
 from .market.fake_host import Answer, serving
 from .market.samples import CONNECTOR, VERSION
@@ -533,3 +534,111 @@ def test_a_required_setting_and_a_terminal(cli, monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
     code, _, err = cli("account", "add", _FAMILY)
     assert code == 1 and "in a terminal" in err
+
+
+def test_without_a_terminal_nothing_is_asked_of_a_server(cli, monkeypatch):
+    asked = []
+    monkeypatch.setattr(connector_market, "_refresh", asked.append)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+
+    for words in (("install", _ID), ("update",)):
+        code, _, err = cli(*words)
+        assert code == 1 and "in a terminal" in err
+    assert asked == []
+
+
+def test_only_a_cancelled_install_is_called_cancelled(monkeypatch):
+    def work(cancel):
+        cancel.set()
+        raise service.MarketError("disk_full")
+
+    with pytest.raises(service.MarketError) as caught:
+        connector_market._cancellable(work)
+
+    assert caught.value.code == "disk_full"
+
+
+@pytest.mark.parametrize("typed", ["$MADE_UP_UNSET", "file:/nowhere/at-all"])
+def test_a_typed_secret_that_reads_as_a_reference_to_nothing(cli, monkeypatch, typed):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt: typed)
+
+    code, _, err = cli("account", "add", _FAMILY, answers=["https://panel.example.test"])
+
+    assert code == 1 and "file:/path/to/it" in err and _uids() == []
+    assert typed not in err
+
+
+def test_an_account_is_not_saved_for_a_connector_that_changed(cli, monkeypatch):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    _publish("1.0.0", "1.0.1")
+
+    def updated(*_args):
+        world = cli.world
+        world.market._manager.load()
+        world.install()
+
+    monkeypatch.setattr(connector_account, "_test", updated)
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "")
+
+    code, _, err = cli("account", "add", _FAMILY, answers=["https://panel.example.test"])
+
+    assert code == 1 and "was changed while you were answering" in err
+    assert _uids() == []
+
+
+def test_a_clean_up_that_fails_keeps_the_first_error(cli, monkeypatch, caplog):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+
+    def busy(*_args):
+        raise StoreError("The folder is in use.")
+
+    monkeypatch.setattr(ConnectorStore, "remove_home", busy)
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "")
+
+    code, _, err = cli("account", "add", _FAMILY, answers=["https://panel.example.test"])
+
+    assert code == 1 and "did not work, so it was not saved" in err
+    assert "folder of an unsaved account stays" in caplog.text
+
+
+def test_a_reinstall_asks_to_install_it_again(cli):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+
+    _, out, _ = cli("install", _ID, "--reinstall", answers=["n"])
+
+    assert "Install Made Cloud 1.0.0 again? [y/N]" in out and "Update" not in out
+
+
+def test_saved_accounts_name_the_command_that_adds_them_back(cli):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    _save_account(**_PANEL)
+    cli("remove", _FAMILY, "--keep-settings", "--yes")
+
+    _, out, _ = cli("list")
+
+    assert f"`servonaut connector install {_ID}` (from the list)" in out
+    assert "run <folder> --keep` (from a folder)" in out
+
+
+@pytest.mark.parametrize("how", ["blocked", "not_listed"])
+def test_the_word_of_the_list_stands_before_switched_off(cli, how):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    _save_account(**_PANEL)
+    if how == "blocked":
+        _publish("1.0.0", blocked=("1.0.0",))
+    else:
+        _publish("1.0.1")
+    manager = ConfigManager()
+    manager.get().connectors.enabled = False
+    manager.save(manager.get())
+
+    _, out, _ = cli("list")
+
+    assert f": connector_{how}, also switched off" in out

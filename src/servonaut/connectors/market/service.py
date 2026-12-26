@@ -351,13 +351,15 @@ class ConnectorMarket:
             before = accounts.account_snapshot(self._manager.get())
             try:
                 self._check(offer, record, progress or (lambda _step: None), cancel)
+            except BaseException:  # nothing was written yet
+                self._discard(record)
+                raise
+            try:
                 self._commit(offer, record)
             except BaseException as exc:
                 recorded = self._is_recorded(record)
                 if recorded is False:
-                    releases.remove_release(
-                        self._root, record.family, record.install.release,
-                    )
+                    self._discard(record)
                 if not recorded or not isinstance(exc, (Exception, KeyboardInterrupt)):
                     raise
                 logger.warning("Installed, then interrupted: %r", exc)
@@ -480,17 +482,23 @@ class ConnectorMarket:
         if failed:
             raise MarketError("start_failed", failed, record.version)
 
+    def _discard(self, record: Record) -> None:
+        releases.remove_release(self._root, record.family, record.install.release)
+
     def _is_recorded(self, record: Record) -> Optional[bool]:
-        """Whether ``installed.json`` names the new release: then it stays.
+        """Whether ``installed.json`` holds *record*: then its release stays.
 
         None when that can't be read. The release stays then too, and a later
         sweep removes it if nothing names it.
         """
+        store = self._store()
         try:
-            named = self._store().named_releases()
+            found = next(
+                (item for item in store.scan()[0] if item.family == record.family), None,
+            )
         except StoreError:
             return None
-        return (record.family, record.install.release) in named
+        return found == record
 
     def _tidy(self, before: list) -> None:
         """What is left to do once the change is made. It can't undo it."""
@@ -553,6 +561,9 @@ class ConnectorMarket:
             if not keep_settings:
                 accounts.remove_family_accounts(self._manager, family)
             store.remove(family)
+            for record in records:
+                if record.family == family and record.install is not None:
+                    gate.forget(self._root, record.id)
             if not keep_settings:
                 accounts.forget_family(family)
             self._follow()

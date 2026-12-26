@@ -11,7 +11,10 @@ lost file, changed key or newer app loses them::
 
     "blocks": [{"id", "family", "title", "versions", "action", "reason", "since"}]
 
-Every later format of the file keeps this part as it is (it may add keys to an
+Beside them stand the versions a list was found not to have, each as
+``[id, version, wheel_sha256, lock_sha256]``, in ``"not_listed"``.
+
+Every later format of the file keeps these two parts as they are (it may add keys to an
 entry), and an app that does not know the format still reads it. ``null`` means
 "not known", which it is until an index was accepted: also without a
 ``state.json``, which may have been lost. Whoever installs or starts a connector from the marketplace asks
@@ -227,8 +230,11 @@ class IndexStore:
         kept = document if isinstance(document, dict) else {}
         version = kept.get("format")
         if type(version) is int and version > _FORMAT_VERSION:
-            blocks = kept.get("blocks")
-            return _Loaded(unknown, STATE_NEWER, blocks if _are_blocks(blocks) else None)
+            blocks, stopped = kept.get("blocks"), kept.get("not_listed", [])
+            if not _are_blocks(blocks) or not _are_identities(stopped):
+                return _Loaded(unknown, STATE_NEWER)  # what is stopped is not known
+            unknown["not_listed"] = stopped
+            return _Loaded(unknown, STATE_NEWER, blocks)
         return _Loaded(unknown, problem or STATE_DAMAGED)
 
     def _state_bytes(self) -> Tuple[Optional[bytes], str]:
@@ -451,13 +457,24 @@ class IndexWriter:
         self.sweep()
         return FileResult("accepted"), view
 
-    def note_not_listed(self, installed: InstalledVersion) -> None:
-        """Keep that the stored list does not have *installed*."""
+    def note_not_listed(self, installed: InstalledVersion, index_sha256: str) -> None:
+        """Keep that the list *index_sha256* does not have *installed*.
+
+        Nothing is kept when another list was accepted meanwhile.
+        """
         document = self._base()
         entry = list(astuple(installed))
         kept = document.get("not_listed", [])
-        if entry not in kept:
+        if document["index_sha256"] == index_sha256 and entry not in kept:
             self._commit({**document, "not_listed": [*kept, entry]})
+
+    def forget_not_listed(self, connector_id: str) -> None:
+        """For a connector that is removed."""
+        document = self._base()
+        kept = document.get("not_listed", [])
+        left = [item for item in kept if item[0] != connector_id]
+        if left != kept:
+            self._commit({**document, "not_listed": left})
 
     def note_attempt(self, now: int, error: str = "") -> None:
         """Keep when a refresh ran and how it ended, for every process to see."""

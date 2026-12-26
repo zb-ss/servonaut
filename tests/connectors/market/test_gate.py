@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from dataclasses import replace
 
@@ -452,3 +453,55 @@ def test_a_usable_list_that_names_it_again_releases_it():
     _restarted()
 
     assert _verdict(record).code == gate.UNANSWERED
+
+
+def _newer_state(**changes) -> None:
+    path = default_root() / "index" / "state.json"
+    document = json.loads(path.read_text())
+    path.write_text(json.dumps({**document, "format": 2, **changes}))
+
+
+@pytest.mark.parametrize("changes, code", [
+    ({}, gate.NOT_LISTED), ({"not_listed": "no"}, gate.UNCHECKED),
+], ids=["kept", "unreadable"])
+def test_what_is_stopped_survives_a_newer_format(changes, code):
+    record = _installed()
+    _publish()
+    _publish(2, entry=_dropped())
+    assert _verdict(record).code == gate.NOT_LISTED
+    _newer_state(**changes)
+    _restarted()
+
+    verdict = _verdict(record)
+
+    assert (verdict.code, verdict.starts) == (code, False)
+
+
+def _late(record) -> gate.Verdict:
+    gate._reads.clear()
+    return gate.verdict_of(default_root(), record, _NOW + 90 * 86_400)
+
+
+def test_a_verdict_kept_in_memory_does_not_outlast_a_list_that_names_it():
+    record = _installed()
+    _publish(entry=_dropped())
+    assert _verdict(record).code == gate.NOT_LISTED
+    _publish(2)  # and this process does not look while it can be used
+
+    assert _late(record).code == gate.UNANSWERED
+    assert IndexStore(default_root(), _SETTINGS).not_listed() == frozenset()
+
+
+def test_a_verdict_of_a_list_that_was_replaced_is_not_written():
+    record = _installed()
+    _publish()
+    install = record.install
+    entry = InstalledVersion(
+        record.id, record.version, install.wheel_sha256, install.lock_sha256,
+    )
+    store = IndexStore(default_root(), _SETTINGS)
+
+    with store.writing(1) as writer:
+        writer.note_not_listed(entry, "0" * 64)
+
+    assert store.not_listed() == frozenset()

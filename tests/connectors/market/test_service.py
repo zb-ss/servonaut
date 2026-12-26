@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import shutil
 import json
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -26,6 +28,7 @@ from servonaut.connectors.install import releases
 from servonaut.connectors.limits import limits_from
 from servonaut.connectors.market import gate, service
 from servonaut.connectors.market.index_store import IndexStore
+from servonaut.connectors.market.model import InstalledVersion
 from servonaut.connectors.market.service import ConnectorMarket, MarketError
 from servonaut.connectors.store import ConnectorStore, StoreError, default_root
 
@@ -677,3 +680,69 @@ def test_the_sweep_at_start_deletes_nothing_through_a_link(world, tmp_path):
     world.market.sweep_leftovers()
 
     assert (elsewhere / "kept").is_dir()
+
+
+# -- a reinstall over missing files ---------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["start_failed", "cancelled", "blocked"])
+def test_a_failed_reinstall_over_missing_files_is_not_called_done(world, how):
+    _publish("1.0.0")
+    old = world.install()
+    shutil.rmtree(default_root() / "releases" / _FAMILY / old.install.release)
+    before = _bytes()
+    cancel = threading.Event()
+    if how == "start_failed":
+        world.failure = "It did not start."
+    else:
+        world.during_start = (
+            cancel.set if how == "cancelled"
+            else lambda: _publish("1.0.0", blocked=("1.0.0",))
+        )
+
+    with pytest.raises(MarketError) as caught:
+        world.market.install(
+            world.market.offer(_ID, reinstall=True), lambda *_: True, cancel=cancel,
+        )
+
+    assert caught.value.code == ("connector_blocked" if how == "blocked" else how)
+    assert _bytes() == before and _releases() == []
+
+
+def test_a_reinstall_does_not_take_the_name_a_record_holds(world):
+    _publish("1.0.0")
+    old = world.install()
+    shutil.rmtree(default_root() / "releases" / _FAMILY / old.install.release)
+
+    record = world.market.install(
+        world.market.offer(_ID, reinstall=True), lambda *_: True,
+    )
+
+    assert record.install.release != old.install.release
+    assert _releases() == [record.install.release]
+
+
+def test_an_entry_that_is_not_the_new_record_is_not_taken_for_it(world, monkeypatch):
+    _publish("1.0.0")
+    record = world.install()
+    market = world.market
+
+    assert market._is_recorded(record) is True
+    assert market._is_recorded(replace(record, added_at="2000-01-01T00:00:00Z")) is False
+
+
+def test_a_removed_connector_leaves_no_verdict(world):
+    _publish("1.0.0")
+    record = world.install()
+    install = record.install
+    entry = InstalledVersion(
+        record.id, record.version, install.wheel_sha256, install.lock_sha256,
+    )
+    store = IndexStore(default_root(), _SETTINGS)
+    with store.writing(1) as writer:
+        writer.note_not_listed(entry, store.state().index_sha256)
+    gate._stopped.setdefault(default_root(), set()).add(entry)
+
+    world.market.remove(_FAMILY)
+
+    assert store.not_listed() == frozenset() and entry not in gate._stopped[default_root()]

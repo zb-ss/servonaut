@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 
 import pytest
@@ -420,3 +420,20 @@ assert not (default_root() / "index").exists()
     )
 
     assert done.returncode == 0, done.stderr
+
+
+def test_a_stored_record_equals_the_one_written():
+    """An install counts as recorded only when what is read back is equal to it."""
+    parsed = parse_manifest(_MANIFEST.format(version="1.0.0").encode())
+    record = index_record(
+        default_root(), _install_info(index_sequence=2**40, keys_version=7),
+        family="hostile", id="community/hostile", title="Made Üp – “Cloud”",
+        version="1.0.0", module="hostile", manifest_sha256=parsed.sha256,
+        added_at="2027-01-21T10:02:11Z",
+    )
+    for made in (record, record.install):
+        assert all(getattr(made, item.name) not in (None, "", 0) for item in fields(made))
+
+    ConnectorStore(default_root(), 5).add(record)
+
+    assert ConnectorStore(default_root(), 5).record("hostile") == record

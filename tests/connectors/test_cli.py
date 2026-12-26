@@ -624,3 +624,46 @@ def test_removing_an_install_from_the_list_names_no_folder(cli):
     code, text = cli("remove", "hostile", "--yes")
 
     assert code == 0 and "was not touched" not in text and cli.records == []
+
+
+def test_an_account_test_does_not_show_the_secret_back(cli, monkeypatch):
+    monkeypatch.setenv("MADE_UP_TOKEN", "made-up-token")
+    cli.typed("hostile")
+    assert cli.run("--set", "token=$MADE_UP_TOKEN", "--keep")[0] == 0
+    cli.script("good")
+    hostile_environment(cli.folder.parent / "env-good", "echo_secret")
+    cli.typed()
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "typed-made-up-secret")
+
+    code, text = cli("account", "add", "hostile", "--label", "second")
+
+    assert code == 1 and "did not work" in text and "token " in text, text
+    assert "typed-made-up-secret" not in text
+
+
+@pytest.mark.parametrize("words", [("--set", "token=$MADE_UP_UNSET"), ()])
+def test_run_refuses_a_reference_that_leads_nowhere(cli, monkeypatch, words):
+    cli.manifest('env = "HOSTILE_TOKEN"', 'env = "HOSTILE_TOKEN"\nrequired = true')
+    cli.typed()
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "$MADE_UP_UNSET")
+
+    code, text = cli.run(*words, "--keep")
+
+    assert code == 1 and "file:/path/to/it" in text, text
+    assert cli.accounts == []
+
+
+@pytest.mark.parametrize("how", ["run", "account"])
+def test_the_way_to_keep_a_secret_out_of_the_file_is_said_once(cli, monkeypatch, how):
+    cli.manifest('env = "HOSTILE_TOKEN"', 'env = "HOSTILE_TOKEN"\nrequired = true')
+    monkeypatch.setenv("MADE_UP_TOKEN", "made-up-token")
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "$MADE_UP_TOKEN")
+    cli.typed("hostile")
+    if how == "run":
+        code, text = cli.run("--keep")
+    else:
+        assert cli.run("--set", "token=$MADE_UP_TOKEN", "--keep")[0] == 0
+        cli.typed()
+        code, text = cli("account", "add", "hostile", "--label", "second")
+
+    assert code == 0 and text.count("Instead of a secret you can enter $NAME") == 1, text

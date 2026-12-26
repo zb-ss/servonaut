@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
+from servonaut.config.secrets import is_secret_ref, resolve_secret
 from servonaut.config.schema import AppConfig, ConnectorAccount, ConnectorProviderConfig
 from servonaut.connectors import accounts, registration
 from servonaut.connectors.interpreter import is_own_interpreter, venv_python
@@ -304,6 +305,7 @@ def _put(account: ConnectorAccount, setting: Setting, value: str) -> None:
                 f"Don't put the secret {setting.key!r} on the command line: leave it "
                 "out to be asked for it, or give $NAME or file:/path."
             )
+        _check_reference(setting, value)
         account.secrets[setting.key] = value
     elif setting.kind == "file":
         account.paths[setting.key] = value
@@ -317,13 +319,41 @@ def _put(account: ConnectorAccount, setting: Setting, value: str) -> None:
         account.settings[setting.key] = value
 
 
+SECRET_HINT = (
+    "Instead of a secret you can enter $NAME (an environment variable) or "
+    "file:/path/to/it. The secret itself then does not stand in your settings file."
+)
+
+
+def _check_reference(setting: Setting, value: str) -> None:
+    """Refuse a secret that would be read as a reference that leads nowhere."""
+    if not is_secret_ref(value):
+        return
+    try:
+        resolved = resolve_secret(value, warn_unreadable=False)
+    except (ValueError, RuntimeError):  # a binary file, an unknown ``~user``
+        resolved = ""
+    if not resolved:
+        raise _Refused(
+            f"{_clean(setting.label)}: a value that starts with $ or file: is read as "
+            "a variable or a file, and this one has no value. If your secret really "
+            "starts this way, save it in a file and enter file:/path/to/it."
+        )
+
+
 def _ask_secrets(account: ConnectorAccount, manifest: Manifest) -> None:
+    hinted = False
     for setting in manifest.settings:
         if setting.kind != "secret" or not setting.required or setting.key in account.secrets:
             continue
         if not sys.stdin.isatty():
             raise _Refused(f"Give the secret {setting.key!r} as --set {setting.key}=$NAME.")
-        account.secrets[setting.key] = getpass.getpass(f"{_clean(setting.label)}: ")
+        if not hinted:
+            print(SECRET_HINT)
+            hinted = True
+        value = getpass.getpass(f"{_clean(setting.label)}: ")
+        _check_reference(setting, value)
+        account.secrets[setting.key] = value
 
 
 def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
@@ -540,7 +570,8 @@ def _list(args: argparse.Namespace, manager: ConfigManager) -> int:
         print(f"{item['family']}  {item['title']} {item['version']}{mark}")
         print(f"  {item['origin']}: {item['path']}")
         for account in item["accounts"]:
-            print(f"  account {account['label']}: {account['state']}")
+            off = ", also switched off" if account.get("switched_off") else ""
+            print(f"  account {account['label']}: {account['state']}{off}")
         for line in about:
             print(f"  {line}")
     for problem in report["problems"]:
@@ -581,12 +612,34 @@ def _not_added(
         registration.RegistrationProblem(
             section.family, section.family, "not_added",
             f"Accounts are saved for {section.family!r}, but no connector of that name is "
-            "added. Add it again with `servonaut connector run <folder> --keep`, or drop "
-            f"them with `servonaut connector remove {section.family}`.",
+            f"added. Add it again with {_how_to_add(section.family)}, or drop them with "
+            f"`servonaut connector remove {section.family}`.",
         )
         for section in config.connectors.providers
         if section.accounts and section.family not in added
     ]
+
+
+def _how_to_add(family: str) -> str:
+    """The commands that add a connector for *family* again.
+
+    Which way it was added is not kept, so a name the stored list has gets both.
+    """
+    folder = "`servonaut connector run <folder> --keep`"
+    if not (accounts.default_root() / "index").is_dir():
+        return folder
+    from servonaut.connectors.market import gate
+    from servonaut.connectors.market.index_store import IndexStore
+
+    store = IndexStore(accounts.default_root(), gate.reader_settings())
+    view = store.browse(int(time.time()))
+    listed = [
+        f"`servonaut connector install {_clean(item.id)}`"
+        for item in (view.connectors if view else ()) if item.family == family
+    ]
+    if not listed:
+        return folder
+    return f"{' or '.join(listed)} (from the list) or {folder} (from a folder)"
 
 
 def _listed_connector(config: AppConfig, record: Record) -> Dict[str, Any]:
@@ -597,13 +650,21 @@ def _listed_connector(config: AppConfig, record: Record) -> Dict[str, Any]:
         "family": record.family, "title": record.title, "version": record.version,
         "origin": record.origin, "path": _clean(record.path),
         "accounts": [
-            {
-                "label": _clean(account.label),
-                "state": accounts.account_state(config, record.family, account.uid),
-            }
+            _listed_account(config, record.family, account, found.get("verdict"))
             for account in (section.accounts if section else [])
         ],
     }
+
+
+def _listed_account(
+    config: AppConfig, family: str, account: ConnectorAccount, verdict: Optional[str],
+) -> Dict[str, Any]:
+    state = accounts.account_state(config, family, account.uid)
+    listed: Dict[str, Any] = {"label": _clean(account.label), "state": state}
+    # What the list says matters more than a switch that can be turned back.
+    if state == "switched_off" and verdict in ("blocked", "not_listed"):
+        listed.update(state=f"connector_{verdict}", switched_off=True)
+    return listed
 
 
 def _from_list(

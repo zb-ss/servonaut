@@ -55,6 +55,7 @@ from servonaut.connectors.market.lockfile import (
 )
 from servonaut.connectors.market.plan import Plan
 from servonaut.connectors.private_files import private_folder, write_file
+from servonaut.connectors.store import ConnectorStore
 from servonaut.utils.endpoints import EndpointOverrideError, validate_endpoint_url
 
 logger = logging.getLogger(__name__)
@@ -345,6 +346,7 @@ class _Build:
         releases.write_record(self._staging, record)
         name = releases.new_release_name(
             self._root, family, version.version, version.wheel_sha256, version.lock_sha256,
+            taken=ConnectorStore(self._root, 0).named_releases(),
         )
         target = releases.release_path(self._root, family, name)
         private_folder(private_folder(target.parent.parent) / family)

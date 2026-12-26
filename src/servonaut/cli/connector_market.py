@@ -172,8 +172,6 @@ def _cancellable(work: Callable[[threading.Event], object]) -> object:
     error = outcome.get("error")
     if error is None:
         return outcome.get("value")
-    if cancel.is_set() and isinstance(error, MarketError):
-        raise MarketError("cancelled") from error  # what Ctrl+C itself broke
     raise error
 
 
@@ -258,7 +256,6 @@ class _NoTerminal(Exception):
 
 
 def _install(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
-    _needs_terminal()
     offer = market.offer(args.connector, reinstall=args.reinstall)
     return _install_one(offer, market, manager)
 
@@ -294,8 +291,6 @@ def _offers(
 
 
 def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
-    if not args.check:
-        _needs_terminal()
     if not args.connector and not _from_list():
         print(text.NO_INSTALLS)
         return _OK
@@ -355,6 +350,8 @@ def handle(args: argparse.Namespace, manager: "ConfigManager") -> int:
     market = ConnectorMarket(manager)
     wanted = getattr(args, "connector", None) or getattr(args, "words", "") or ""
     try:
+        if command == "install" or (command == "update" and not args.check):
+            _needs_terminal()  # before anything is asked of a server
         if command != "verify":
             _refresh(manager)
         if command == "search":

@@ -290,9 +290,15 @@ def question(name: str, plan: Plan, accounts: Sequence[str]) -> str:
     title, number = clean(plan.connector.title), clean(plan.version.version)
     labels = ", ".join(clean(item) for item in accounts)
     old = plan.installed
+    again = old is not None and (old.id, old.version) == (
+        plan.connector.id, plan.version.version,
+    )
     return {
         "install": f"Install {title}? [y/N] ",
-        "update": f"Update {title} to {number}? [y/N] ",
+        "update": (
+            f"Install {title} {number} again? [y/N] " if again
+            else f"Update {title} to {number}? [y/N] "
+        ),
         "replace_publisher": (
             f"{title} {number} ({clean(plan.connector.id)}) is from another publisher than "
             f"the connector you have for this provider "

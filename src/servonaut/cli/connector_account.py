@@ -9,14 +9,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import logging
 import os
 import sys
 import time
 
 from servonaut.cli.connector import (
+    SECRET_HINT,
     _OK,
     _Refused,
     _check_label,
+    _check_reference,
     _clean,
     _put,
     _save_account,
@@ -29,8 +32,10 @@ from servonaut.connectors import accounts, registration
 from servonaut.connectors.launch import build_spec
 from servonaut.connectors.limits import limits_from
 from servonaut.connectors.manifest import Manifest, Setting
-from servonaut.connectors.store import Record, new_uid, release_problem
+from servonaut.connectors.store import Record, StoreError, new_uid, release_problem
 from servonaut.connectors.text import outside_text
+
+logger = logging.getLogger(__name__)
 
 _USAGE = 2
 _MESSAGE_MAX = 800
@@ -59,6 +64,7 @@ def _ask_one(account: ConnectorAccount, setting: Setting) -> None:
     if setting.kind == "secret":
         value = getpass.getpass(prompt)
         if value:  # typed here, so it may be the secret itself
+            _check_reference(setting, value)
             account.secrets[setting.key] = value
     else:
         value = input(prompt).strip()
@@ -127,6 +133,26 @@ def _test(
         )
 
 
+def _check_same(tested: Record, limits) -> None:
+    """The account is saved only for the connector it was typed for and tested with."""
+    found, _ = _installed(tested.family, limits)
+    if (found.id, found.version, found.manifest_sha256) != (
+        tested.id, tested.version, tested.manifest_sha256,
+    ):
+        raise _Refused(
+            f"{_clean(tested.title)} was changed while you were answering, so the account "
+            "was not saved. Run the command again."
+        )
+
+
+def _discard_home(family: str, uid: str, limits) -> None:
+    # A failure here must not take the place of the one people need to read.
+    try:
+        _store(limits).remove_home(family, uid)
+    except (StoreError, OSError) as exc:
+        logger.warning("The folder of an unsaved account stays: %s", exc)
+
+
 def _add(args: argparse.Namespace, manager: ConfigManager) -> int:
     if not sys.stdin.isatty():
         raise _Refused("Adding an account asks questions. Run this command in a terminal.")
@@ -135,15 +161,21 @@ def _add(args: argparse.Namespace, manager: ConfigManager) -> int:
     record, manifest = _installed(args.family, limits)
     account = ConnectorAccount(uid=new_uid(), label=args.label or record.family)
     _check_new(config, record.family, account)
+    first_secret = next(
+        (item.key for item in manifest.settings if item.kind == "secret"), None,
+    )
     for setting in manifest.settings:
+        if setting.key == first_secret:
+            print(SECRET_HINT)
         _ask_one(account, setting)
     try:
         _test(record, manifest, account, limits)
         manager.load()  # the questions may have been open for long
+        _check_same(record, limits)
         _check_new(manager.get(), record.family, account)
         _save_account(manager, record.family, account)
     except BaseException:
-        _store(limits).remove_home(record.family, account.uid)
+        _discard_home(record.family, account.uid, limits)
         raise
     print(f"Added the account {_clean(account.label)} for {_clean(record.title)}.")
     for problem in registration.sync(manager.get()):
