@@ -4973,7 +4973,7 @@ class ServonautApp(NoticeStartApp):
         try:
             if (not getattr(self, "_legacy_generation_update", False)
                     and await asyncio.to_thread(UpdateLayout.detect) is not None):
-                self.open_settings_screen("updates")
+                self._open_update_settings()
                 return
             if not self._latest_version:
                 self.notify(tr("Already up to date!"), severity="information")
@@ -4986,6 +4986,13 @@ class ServonautApp(NoticeStartApp):
         finally:
             if not self._update_in_progress:
                 self._set_update_button_disabled(False)
+
+    def _open_update_settings(self) -> None:
+        """Show Settings > Updates for the update worker, unless that closes a dialog."""
+        if any(isinstance(screen, ModalScreen) for screen in self.screen_stack):
+            self.notify(tr("Close the open dialog, then choose Update again."))
+            return
+        self.open_settings_screen("updates")
 
     async def run_requested_upgrade(self) -> tuple[bool, str]:
         """Run a manual update through the owning install."""

@@ -33,6 +33,7 @@ from textual.widgets import (
 )
 
 from servonaut.i18n import tr, trc, trn
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._demo_resolve import (
     connection_instance,
     display_text,
@@ -183,7 +184,7 @@ def _int_setting(config: Any, name: str, default: int) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else default
 
 
-class ConsoleScreen(WorkspaceScreen):
+class ConsoleScreen(CloseWhenShownMixin, WorkspaceScreen):
     """Run commands and follow logs on one server."""
 
     CHAT_REFLOW = True
@@ -761,9 +762,9 @@ class ConsoleScreen(WorkspaceScreen):
         popped = False
         try:
             await self._stop_everything()
-            # A modal or the palette may have opened meanwhile: pop only the Console.
-            if self.is_attached and self.app.screen is self:
-                self.app.pop_screen()
+            # Under a modal or the palette opened meanwhile, it leaves once shown again.
+            if self.is_attached:
+                self.pop_when_shown()
                 popped = True
         finally:
             if not popped and self.is_attached:

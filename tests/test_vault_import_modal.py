@@ -35,6 +35,7 @@ class _Harness:
         self.modal = modal
         self.app = MagicMock()
         self.app.demo_mode = False
+        self.app.screen_stack = [modal]
         self.modal.dismiss = MagicMock()
         self.modal._existing_ok = True
         self.modal._confirm = MagicMock(return_value=MagicMock())

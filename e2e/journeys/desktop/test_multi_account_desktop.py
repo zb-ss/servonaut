@@ -13,7 +13,7 @@ from __future__ import annotations
 import pytest
 
 from e2e.harness import aws, fleet
-from e2e.harness.desktop import click_widget, nav, open_session
+from e2e.harness.desktop import choose_option, click_widget, nav, open_session
 from e2e.harness.hetzner_images import PRIMARY_SNAPSHOT_ID, SECOND_SNAPSHOT_ID
 from e2e.journeys.hetzner_images import (
     IMAGES_BUTTON,
@@ -75,14 +75,7 @@ async def test_desktop_fleet_and_account_picker(desktop, seed, moto):
         assert picker.display and picker.account == "aws"
 
         # ...and picking the other account with the mouse and keyboard lists its own.
-        select = tui.on_screen("#cw_filter_account_select")
-        await click_widget(page, app, select)
-        await tui.wait_until(lambda: select.expanded, desc="the account list open")
-        # One key at a time: the menu must have moved before Enter picks.
-        menu = select.query_one("SelectOverlay")
-        await page.press("ArrowDown")
-        await tui.wait_until(lambda: menu.highlighted == 1, desc="the second account highlighted")
-        await page.press("Enter")
+        await choose_option(page, app, "#cw_filter_account_select", value=SECOND)
         await tui.wait_until(lambda: picker.account == SECOND, desc="the second account picked")
         await tui.wait_until(lambda: SECOND_GROUP in _group_options(tui), desc="second groups")
         assert PRIMARY_GROUP not in _group_options(tui)
@@ -102,14 +95,7 @@ async def test_desktop_hetzner_images_use_the_picked_project(desktop, seed, prov
         await tui.wait_for_screen("HetznerImagesScreen")
         await page.wait_for_text(str(PRIMARY_SNAPSHOT_ID))
 
-        project = tui.on_screen(PROJECT_SELECT)
-        await click_widget(page, app, project)
-        await tui.wait_until(lambda: project.expanded, desc="Hetzner projects open")
-        menu = project.query_one("SelectOverlay")
-        await page.press("ArrowDown")
-        await tui.wait_until(lambda: menu.highlighted == 1, desc="the staging project highlighted")
-        await page.press("Enter")
-        await tui.wait_until(lambda: project.value == STAGING, desc="the staging project picked")
+        await choose_option(page, app, PROJECT_SELECT, value=STAGING)
         await page.wait_for_text(str(SECOND_SNAPSHOT_ID))
         assert image_ids(tui) == {SECOND_SNAPSHOT_ID}
 

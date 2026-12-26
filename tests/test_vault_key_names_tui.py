@@ -351,9 +351,12 @@ def test_bitwarden_import_passes_the_item_name(tmp_path: Path) -> None:
     modal._picker = MagicMock(return_value=type("_Picker", (), {"selected": [0]})())
     modal.dismiss = MagicMock()
 
+    app = MagicMock(demo_mode=False, screen_stack=[modal])  # the importer is on top
+
     async def run() -> None:
-        with patch("servonaut.screens.vault_import_modal.asyncio.to_thread",
-                   new=lambda function, *args, **kwargs: _immediate(function, *args, **kwargs)):
+        with patch.object(VaultImportModal, "app", app), patch(
+                "servonaut.screens.vault_import_modal.asyncio.to_thread",
+                new=lambda function, *args, **kwargs: _immediate(function, *args, **kwargs)):
             await modal._import_selected()
 
     asyncio.run(run())

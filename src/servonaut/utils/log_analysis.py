@@ -357,14 +357,16 @@ def format_fleet_table(rows: List[Dict[str, Any]]) -> str:
     err_rows = [r for r in rows if r.get("error")]
     ok_rows.sort(key=_load_sort_key, reverse=True)
 
+    # Never cut a name: two servers could then look like one.
+    width = max(28, *(len(str(r.get("name", ""))) for r in rows))
     out: List[str] = [
-        f"{'Instance':<28} {'Load(1m)':<9} {'Cores':<6} {'L/core':<7} "
+        f"{'Instance':<{width}} {'Load(1m)':<9} {'Cores':<6} {'L/core':<7} "
         f"{'Mem':<6} {'FPM':<10} {'Web stack':<22} Listen",
-        "-" * 108,
+        "-" * (width + 80),
     ]
     for r in ok_rows:
         out.append(
-            f"{str(r.get('name', ''))[:28]:<28} "
+            f"{str(r.get('name', '')):<{width}} "
             f"{str(r.get('load1', '') or '-'):<9} "
             f"{str(r.get('cores', '') or '-'):<6} "
             f"{str(r.get('load_per_core', '') or '-'):<7} "
@@ -375,7 +377,7 @@ def format_fleet_table(rows: List[Dict[str, Any]]) -> str:
         )
     for r in err_rows:
         out.append(
-            f"{str(r.get('name', ''))[:28]:<28} "
+            f"{str(r.get('name', '')):<{width}} "
             f"{str(r.get('error', ''))[:60]}"
         )
     if err_rows:

@@ -37,6 +37,7 @@ from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widgets import Button, Footer, Input, Static
 
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.i18n import tr, trn
 from servonaut.utils.markup import escape_markup as escape, literal
 from servonaut.widgets.dialogs import (
@@ -165,28 +166,12 @@ def _note_widgets(note: str, widget_id: str) -> List[Static]:
     return [Static(literal(note), id=widget_id, classes="tool_confirm_note")]
 
 
-class _ExpiringPromptMixin:
+class _ExpiringPromptMixin(CloseWhenShownMixin):
     """A prompt that closes itself once nobody waits for its answer."""
 
-    _expired = False
-
     def expire(self) -> None:
-        """Close now, or as soon as the prompt is the active screen again.
-
-        Dismissing pops the top screen, so a covered prompt has to wait:
-        closing it now would close whatever the user opened over it.
-        """
-        self._expired = True
-        self._close_if_expired()
-
-    def on_screen_resume(self) -> None:
-        self._close_if_expired()
-
-    def _close_if_expired(self) -> None:
-        stack = self.app.screen_stack  # type: ignore[attr-defined]
-        # The stack is empty while the app closes.
-        if self._expired and stack and stack[-1] is self:
-            self.dismiss(False)  # type: ignore[attr-defined]
+        """Close now, or as soon as the prompt is the active screen again."""
+        self.dismiss_when_shown(False)
 
 
 # ---------------------------------------------------------------------------

@@ -15,6 +15,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Select, Static
 
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._demo_resolve import display_text
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
@@ -66,7 +67,7 @@ def format_local_public_key_options(
     return options
 
 
-class VaultPublicKeyPickerModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, str]]]):
+class VaultPublicKeyPickerModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[Optional[dict[str, str]]]):
     """Pick an SSH key from an own-server-eligible Vault and return only its name and public key."""
 
     BINDINGS = [
@@ -261,7 +262,7 @@ class VaultPublicKeyPickerModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, 
             self._set_status(tr("[$text-error]Could not read public key: {reason}[/$text-error]", reason=self._safe_error(exc)))
             confirm.disabled = self.query_one("#vault_pubkey_item", Select).value is Select.NULL
             return
-        self.dismiss(picked)
+        self.dismiss_when_shown(picked)
 
     def action_cancel(self) -> None:
         self.dismiss(None)

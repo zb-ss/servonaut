@@ -129,6 +129,7 @@ class TestDoSave:
         app.notify = MagicMock()
         screen.query_one = lambda sel, *a, **k: widgets[sel]
         screen.dismiss = MagicMock()
+        app.screen_stack = [screen]
         patcher = patch.object(type(screen), "app", property(lambda self: app))
         patcher.start()
         screen._patcher = patcher
@@ -188,6 +189,7 @@ class TestForgetRefsOnEdit:
         app.notify = MagicMock()
         screen.query_one = lambda sel, *a, **k: widgets[sel]
         screen.dismiss = MagicMock()
+        app.screen_stack = [screen]
         return screen
 
     def _run(self, screen, app, coro_name):
@@ -262,6 +264,7 @@ class TestCustomServerRefs:
         app.notify = MagicMock()
         screen.query_one = lambda sel, *a, **k: widgets[sel]
         screen.dismiss = MagicMock()
+        app.screen_stack = [screen]
         with patch.object(type(screen), "app", property(lambda self: app)):
             asyncio.run(getattr(screen, name)())
         return screen, bw, app
