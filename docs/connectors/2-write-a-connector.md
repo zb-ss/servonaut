@@ -41,6 +41,12 @@ or address into `pyproject.toml`: before you publish, put the version range of
 PyPI back and remove `[tool.hatch.metadata]`. `connector test` warns about it
 and `connector build` refuses it.
 
+Without a terminal it says what each option means. Every answer can be
+changed in the files later.
+
+Read the provider's page on access first and ask the person about start, stop
+and reboot, then answer.
+
 The command writes files and nothing else. It makes no environment, installs
 nothing and uses no network. It ends with code 2 when it made nothing.
 
@@ -135,10 +141,22 @@ their rules are in the [reference](1-what-a-connector-is.md#one-server).
 
 - **Id.** `id` is the provider's permanent id of the server, as text. Never
   the name, never an address. Servonaut stores keys, notes and memory of a
-  server under it.
+  server under it. When reading or changing one server also needs its zone,
+  put it in front, `zone.id`, and check both parts before they go into a path:
+
+  ```python
+  def split(id):
+      zone, _, native = id.partition(".")
+      if zone not in ZONES or not native:
+          raise ProviderError("not_found", "There is no server with this id.")
+      return zone, quote(native, safe="")
+  ```
 - **State.** `connector.states({...})` maps the provider's status words to
   the six states. A word that is not in the table becomes `unknown`, and the
-  connector's log names it once.
+  connector's log names it once. For a word that is neither starting nor
+  stopping, such as "maintenance", "error", "locked" or "migrating", choose by
+  what the user can do with the server: `running` or `stopped` when the
+  documentation says it runs or is off, `unknown` when it does not say.
 - **Regions.** If the API lists servers per region, project or zone, list
   each inside `with connector.scope(name):`. When one part fails, the others
   are still listed, the listing is marked as not complete and a problem names
@@ -152,11 +170,50 @@ their rules are in the [reference](1-what-a-connector-is.md#one-server).
   documentation says that only the last page holds fewer items.
 - **One address per zone.** When each zone has its own host, make one
   `connector.api` for each, list every host under `hosts`, and give each call
-  a short `timeout`: one listing has 60 seconds for all zones together.
+  a short `timeout`: one listing has 60 seconds for all zones together. The
+  same holds for one path per location.
+- **A second list.** When addresses or zone names come from another address
+  of the API, read it once before the loop, into a table by server id, with
+  `api.items` or `api.get`.
+- **Dotted fields.** `api.items("/server", "servers.server")` reads
+  `answer["servers"]["server"]`; `total=` takes such a path too.
+- **Paths.** The client does not escape what you put into a path. An id that
+  holds a space, `?`, `#` or `\` never reaches your functions, but `/` can:
+  write `quote(id, safe="")` when the provider's ids or names may hold it, and
+  for every other value you put into a path. Query values given as
+  `api.get("/x", name=value)` are escaped.
+
+### A list the four styles can't page
+
+Loop by hand with `api.get`. Move on by what came, and stop with an error
+when a page brings nothing new, or a list that ignores your position never
+ends:
+
+```python
+def every_server():
+    seen = set()
+    while True:
+        asked = quote(json.dumps({"From": len(seen), "Count": 100}))
+        items = api.get(f"/servers?{asked}")["Servers"]
+        if not items:
+            return
+        new = [item for item in items if item["ID"] not in seen]
+        if not new:
+            raise ProviderError("internal", "The provider's list repeats a page.")
+        seen.update(item["ID"] for item in new)
+        yield from new
+```
+
+In the stand-in, `request.raw_query` is the query as it came, still
+percent-encoded. Write `page_of` from it, so that the check of a failing
+later page works.
 
 ## Power actions
 
 The function gets the id and `start`, `stop` or `reboot`. It returns nothing.
+`api.post(path, {...})` sends JSON and `api.post(path, form={...})` sends a
+form: send what the documentation shows, and let your stand-in refuse the
+other kind by its `content-type`.
 When the provider refuses, raise `ProviderError("conflict", "...")` with a
 short sentence of your own.
 
@@ -184,6 +241,34 @@ power.
 
 `codes={422: "conflict"}` changes the table for your provider.
 
+Some APIs refuse with status 200. Give `connector.api` a `check`: it sees
+every answer of a good status, of reads and of changes, and raises for a
+refusal. Without it a wrong key only shows as a list that is missing:
+
+```python
+def check(answer):
+    refusal = answer.get("errors") if isinstance(answer, dict) else None
+    if not refusal:
+        return
+    if "bad_token" in str(refusal):  # the word the documentation gives
+        raise ProviderError("auth_failed", "The provider refused the token.")
+    raise ProviderError("internal", "The provider refused the request.")
+
+
+api = connector.api("https://api.acme.test/v1", auth=bearer("token"), check=check)
+```
+
+Your stand-in gives such an answer when its `error` returns that body and,
+for a refused credential, `refused_status = 200`.
+
+A documentation that names no error statuses is no reason to stop: keep the
+table above, write "not in the documentation" in your evidence, and say that
+only a real account can confirm it.
+
+The provider's own public client code may answer what the documentation
+leaves open, never anything else. Keep those claims in their own table in
+the evidence, and say in the README what a user would notice.
+
 For the waiting time, `Retry-After` is read first. When the provider says it
 elsewhere, `retry_after` names another header, with `retry_after_is` for its
 form, or is a function that gets the answer (`status`, `headers`, `data`) and
@@ -194,14 +279,23 @@ A request that signs each call uses `signed(sign)`. `sign` gets the `method`,
 the `url`, the `host`, `path_and_query` as it is sent (percent-encoded), the
 `body` as bytes and the `headers`, and sets headers.
 
-When a limit answer says no time at all, the helper answers `rate_limited` for
-5 seconds without asking the provider again.
+When a limit answer says no time, or names a moment that has passed, the
+helper answers `rate_limited` for 5 seconds without asking the provider again,
+and names no time: the user reads only times the provider gave.
 
 The message is a fixed sentence with the status, such as "The API answered
 401." Do not put the text of a provider's answer or of an exception into a
 message: providers repeat credentials in their answers. An exception in your
 own code becomes `internal` with a fixed sentence; its type and place go to
 the log.
+
+`api.get`, `post`, `put`, `patch`, `delete` and `items` take `timeout=` and
+`headers=` for one call: `api.post(path, timeout=20)`. Servonaut waits 30
+seconds for a power action, and 20 for a state read or one page of a listing.
+The helper ends the requests of a power action after 25 seconds together, so
+a provider that answers only when the work is done is reported as not
+answering: say that in the README. A change that was sent and got no answer
+always says that it isn't known whether it was carried out.
 
 The client also: gives every request a time limit (`timeout`, 10 seconds);
 waits once, for at most 3 seconds, when a read meets the request limit;

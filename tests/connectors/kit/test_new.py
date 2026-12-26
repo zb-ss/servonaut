@@ -279,3 +279,13 @@ def test_a_helper_from_elsewhere_is_said_with_what_to_put_back(monkeypatch, tmp_
     assert f"Written into pyproject.toml: servonaut-connector @ {address}" in said
     assert f"put {helper_requirement()} there instead" in said
     assert "allow-direct-references" not in said and "[tool.hatch.metadata]" in said
+
+
+def test_without_a_terminal_each_missing_option_is_explained(monkeypatch, tmp_path, capsys):
+    assert command(monkeypatch, tmp_path, "acme", "--auth", "basic") != 0
+    said = capsys.readouterr().err.splitlines()
+    for option in ("--title", "--publisher", "--address", "--power", "--license"):
+        assert sum(line.startswith(f"  {option}: ") for line in said) == 1
+    assert not any(line.startswith("  --auth:") for line in said)
+    assert "make the project now with --yes" in said[-1]
+    assert not (tmp_path / "servonaut-acme").exists()

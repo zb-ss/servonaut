@@ -48,7 +48,7 @@ Unless you write them:
 
 | Method | What it does |
 |---|---|
-| `error(status, text)` | Answers `{"error": text}` |
+| `error(status, text)` | Answers `{"error": text}` with the status |
 | `rate_limited(seconds)` | `error(429, ...)` with `Retry-After` |
 | `page_of(request)` | The query value `page`; else 2 for an `offset` other than 0 or a `cursor`, `marker` or `page_token`; else 1 |
 | `part_of(request)` | The part named by a query value, else by a piece of the path |
@@ -64,7 +64,38 @@ The check `error.credentials` then accepts `permission_denied` or
 `auth_failed`. Map it with `codes={403: "auth_failed"}` only when the
 provider's documentation says that 403 means a wrong key and nothing else.
 
+If the documentation names no request limit at all, set
+`limit_says_wait = False` too, give `connector.api` no `requests_per_second`
+and no `retry_after`, and say in the README that the provider documents no
+limit.
+
+A provider that documents a code for each status gets it from your `error`,
+with a row for every status the stand-in answers (401, 403, 404, 409, 429,
+500, 503):
+
+```python
+    codes = {401: "unauthorized", 404: "not_found", 429: "too_many_requests"}
+
+    def error(self, status, text):
+        return FakeReply(status, {"id": self.codes.get(status, "server_error"), "message": text})
+```
+
 In `states`, give the provider's word for each contract state it has.
+
+A test sets a setting through its variable: text as it is, a `bool` as
+`true` or `false`, a `list` as a JSON array:
+`monkeypatch.setenv("ACME_REGIONS", '["north"]')`.
+
+For a provider with one list for all its zones, set `parts = ()` and leave out
+`connector.scope`.
+
+The stand-in's ids are numbers. For another shape, write `new_id`, and let
+`render` give the id as it is (the file then needs `import uuid`):
+
+```python
+    def new_id(self, number):
+        return str(uuid.UUID(int=number))
+```
 
 The stand-in of your tests comes from the fixture `kit_provider` in your test
 file, which returns an instance of your class. Set up its servers or its

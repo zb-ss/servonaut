@@ -19,6 +19,11 @@ documentation does not say it, you do not know it. Then:
 A connector with a guessed endpoint passes every test here, because the stand-in was written from the same guess. It
 fails for the first real user. The tests can't protect you from this. Only the documentation can.
 
+One other source counts, only where the documentation is silent: the provider's own public client code. Put such a
+claim in a second table in `docs/evidence.md`, "From the provider's own client code, not from its documentation", say
+it in the README when a user would notice, and ask the person where code and documentation disagree. No documented
+error statuses is no question for them: say so, keep the helper's meanings, and that only a real account confirms.
+
 ## Ask the person first
 
 Before you change code, ask for whatever of this you do not have:
@@ -35,6 +40,12 @@ Before you change code, ask for whatever of this you do not have:
 
 Do not ask for anything you can read in the documentation.
 
+Best: read the page on access, ask, then create the project. It exists already, so change what was answered
+differently: for signing in `auth=`, the settings and the stand-in's `accounts` and `credential_in`; without power
+actions the capabilities, the function, its test and its route. Before you say you are done, the person must have
+answered whether the connector may start, stop and reboot: these act on real servers. Without an answer, take the
+power actions out and say so. Publisher `community`, the title, MIT and `source` have defaults: report them.
+
 ## How to work
 
 Work in this order. Run `pytest` after every step, and `servonaut connector test .` after every numbered part.
@@ -46,10 +57,16 @@ Work in this order. Run `pytest` after every step, and `servonaut connector test
    server; the endpoints for start, stop and reboot and what "stop" does (asks the system to shut down, or cuts the
    power); the limit on requests and what the API sends when it is reached; what an error answer looks like; whether a
    server's id can ever change and whether it is unique across accounts and regions.
-   If you can't fill a row, you have found a question for the person.
+   If you can't fill a row, you have a question for the person, or a row that says "not in the documentation" where
+   the address belongs and, last, where you looked and what the connector does instead.
+   Look for these too: whether a change takes JSON or a form (`api.post(path, form={...})`), and whether a refusal
+   can come with status 200 (raise `ProviderError` for it). If reading or changing one server also needs its region
+   or zone, make the id `zone.id` and check both parts before they go into a path.
 2. **Copy real examples.** Put the documentation's own example answers into `tests/fixtures/`, unchanged except for
    real names and addresses, and note their source in `docs/evidence.md`. Build the stand-in's answers from these
-   files, not from memory.
+   files, not from memory. If an example is not valid JSON (ids written as XXXXXXXXXXXX) or a list has none,
+   assemble one from documented examples: cut it down, mark the made-up values, and write in `docs/evidence.md`
+   which parts come from which pages.
 3. **Change the stand-in** (`tests/fake_api.py`) to answer like the real API: the same paths, the same shape of a
    list page and of one server, the same status words. Change what is marked "Yours". The faults and the record of
    requests come from the helper package. If the provider's error answer, its limit answer or its page numbers look
@@ -58,7 +75,8 @@ Work in this order. Run `pytest` after every step, and `servonaut connector test
    - `id` is the provider's permanent id of the server, as text. Never the name, never an address.
    - Map every status word in the evidence file to one of: `running`, `stopped`, `pending`, `shutting-down`,
      `terminated`, `unknown`. A server that is starting is `pending`; one that is going down is `shutting-down`.
-     Do not map a word you have not seen in the documentation.
+     For a word like "maintenance" or "locked", what the user can do with the server decides; `unknown` when the
+     documentation does not say whether it runs. Do not map a word you have not seen in the documentation.
    - If the API lists servers per region, project or zone, list each inside `with connector.scope(name):`. If it
      does not, remove the regions.
    - Follow every page. Use the paging style the documentation describes: `by_page`, `by_offset`, `by_cursor` or
@@ -67,7 +85,8 @@ Work in this order. Run `pytest` after every step, and `servonaut connector test
    - A documented request limit goes into `connector.api`: `requests_per_second`, `retry_after`,
      `retry_after_is`. `retry_after` can also be a function that reads the waiting time from the answer. If the
      documentation gives no waiting time, set `limit_says_wait = False` in the stand-in and say so in the README.
-     Never make the stand-in send a header the provider does not document.
+     Never make the stand-in send a header the provider does not document. No documented limit at all: the same, and
+     leave those options out. A call takes `timeout=` and `headers=`; a power action's requests end after 25 seconds.
    - `help(Connector.api)` lists every option of the client.
 5. **Change `connector.toml`**: the settings a user fills in, the hosts the connector contacts, and only the
    capabilities you built. Write the `help` of each setting for a person who has never seen the provider's console:
@@ -77,7 +96,7 @@ Work in this order. Run `pytest` after every step, and `servonaut connector test
 ## What you must not do
 
 - Do not put a credential, or any real address, account number or server name, into code, tests, fixtures or the
-  evidence file. Example data uses made-up names and the addresses `10.0.0.1` to `10.0.0.9`.
+  evidence file. Example data: made-up names, netmasks, `10.0.0.1` to `10.0.0.9`, IPv6 `2001:db8::1` to `2001:db8::9`.
 - Do not put the text of a provider's answer or of an exception into a message. Messages are short fixed sentences.
 - Do not send a request that changes something more than once. Do not retry a power request.
 - Do not `print`. Use `connector.log`. A secret made while running (a session token) goes through `connector.hide`.
@@ -101,8 +120,8 @@ and header in `src/` and in `tests/fake_api.py` has a row, and every row has a s
 
 - [ ] `pytest` passes.
 - [ ] `servonaut connector test .` shows `0 failed`. Every warning is either fixed or explained in the README.
-- [ ] `docs/evidence.md` has a source for everything the code uses, and no row says "made up", "assumed" or
-      "probably".
+- [ ] `docs/evidence.md` has a source for everything the code uses, or the row says "not in the documentation"; no
+      row says "made up", "assumed" or "probably".
 - [ ] Nothing of the made-up provider is left: its address ends in `.test`, its status words and regions are made up.
 - [ ] The check `package.placeholders` passes: the hosts, `source` and the evidence are the real ones. If there is
       no address for the source code yet, only `source` is left and the README says so.

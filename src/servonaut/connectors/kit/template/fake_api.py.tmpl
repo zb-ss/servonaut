@@ -111,6 +111,9 @@ class {{class}}(FakeProvider):
             return None
 {{#power}}
         if request.method == "POST" and pieces[3:] == ["actions"]:
+            # Refuse a body of the wrong kind, as the real API would.
+            if request.headers.get("content-type") != "application/json":
+                return FakeReply(415, {"error": "send JSON"})
             action = _ACTIONS[json.loads(request.body)["type"]]
             self.apply_power(account, server.id, action)
             return FakeReply(202, {})

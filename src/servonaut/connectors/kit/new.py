@@ -15,7 +15,7 @@ import shlex
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Mapping, Optional
+from typing import Callable, Dict, List, Mapping, Optional, Sequence
 
 from servonaut.connectors import rules
 from servonaut.connectors.guide import GUIDE_URL, OWN_NAME_URL, SUBMIT_URL
@@ -53,7 +53,15 @@ _MARKDOWN = re.compile(r"([\\`*_\[\]<>#|&])")
 
 
 class NewError(Exception):
-    """Why no project was made, in words for the author."""
+    """Why no project was made, in words for the author.
+
+    Attributes:
+        lines: What more there is to say, one line each.
+    """
+
+    def __init__(self, message: str, lines: Sequence[str] = ()) -> None:
+        super().__init__(message)
+        self.lines = tuple(lines)
 
 
 def family_problem(family: str) -> Optional[str]:
@@ -103,6 +111,7 @@ class Question:
     default: Callable[[str], str]  # from the connector's name
     problem: Callable[[str], Optional[str]]
     short: str = ""  # for the help, where the question is too long
+    meaning: str = ""  # without a terminal: what it is and where to change it
 
 
 QUESTIONS = (
@@ -110,29 +119,39 @@ QUESTIONS = (
         "title", "--title", "Title the user sees",
         lambda family: " ".join(word.capitalize() for word in family.split("-")),
         _title_problem,
+        meaning="What the user sees. Later: title in connector.toml.",
     ),
     Question(
         "publisher", "--publisher",
         f"Publisher name (what it means: {OWN_NAME_URL})",
         lambda family: "community", _publisher_problem,
         "Publisher name; `connector new` says what it means when it asks.",
+        meaning=f"community, unless it is your own or your company's name ({OWN_NAME_URL}). "
+        "Later: id in connector.toml.",
     ),
     Question(
         "auth", "--auth",
         "How the API signs in: bearer (a token), header, basic or signed",
         lambda family: "bearer", _one_of(AUTHS),
+        meaning="How the API signs in: bearer (a token, the default), header, basic or signed. "
+        "Later: auth= and [[settings]].",
     ),
     Question(
         "address", "--address",
         "API address: fixed, or own (each user enters theirs)",
         lambda family: "fixed", _one_of(ADDRESSES),
+        meaning="fixed: one address for everyone (the default). own: each user enters theirs. "
+        "Later: connector.api(...) and hosts.",
     ),
     Question(
         "power", "--power", "Start, stop and reboot servers: yes or no",
         lambda family: "yes", _one_of(("yes", "no")),
+        meaning="Start, stop and reboot (the default is yes). Ask the person. "
+        "Later: capabilities and the power function.",
     ),
     Question(
         "license", "--license", "Licence", lambda family: "MIT", _license_problem,
+        meaning="MIT unless the person says otherwise. Later: connector.toml and LICENSE.",
     ),
 )
 
@@ -149,11 +168,17 @@ def answers(
     problem = family_problem(family)
     if problem:
         raise NewError(problem)
-    missing = [item.option for item in QUESTIONS if given.get(item.key) is None]
+    missing = [item for item in QUESTIONS if given.get(item.key) is None]
     if missing and ask is None and not yes:
         raise NewError(
             "There is no terminal to ask at. Add --yes to take the defaults, or give: "
-            f"{', '.join(missing)}."
+            f"{', '.join(item.option for item in missing)}.",
+            [
+                *(f"{item.option}: {item.meaning}" for item in missing),
+                "Every answer can be changed in the files later. For an agent: make the "
+                "project now with --yes, plus the options you are sure of, then read "
+                "AGENTS.md in it.",
+            ],
         )
     found = {"family": family}
     for question in QUESTIONS:

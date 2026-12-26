@@ -306,6 +306,8 @@ def _new(args: argparse.Namespace) -> int:
         write_project(folder, project_files(found, helper))
     except NewError as exc:
         print(f"Error: {outside_text(str(exc), 4 * _SHOWN)}", file=sys.stderr)
+        for line in exc.lines:
+            print(f"  {outside_text(line, 4 * _SHOWN)}", file=sys.stderr)
         return _NOT_RUN
     except (EOFError, KeyboardInterrupt):
         print("\nStopped. Nothing was made.", file=sys.stderr)

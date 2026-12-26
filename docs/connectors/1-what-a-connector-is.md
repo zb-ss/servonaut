@@ -198,6 +198,22 @@ The codes: `auth_failed`, `permission_denied`, `rate_limited`, `not_found`,
 | `ssh_port` | A whole number from 1 to 65535. |
 | `tags` | Text to text. At most 100 tags; a key up to 512 and a value up to 1024 characters. A tag beyond that is dropped. |
 
+What the states mean:
+
+| State | The server |
+|---|---|
+| `running` | Is on |
+| `stopped` | Is off and can be started |
+| `pending` | Is starting, rebooting or being created |
+| `shutting-down` | Is going down |
+| `terminated` | Is destroyed and does not come back |
+| `unknown` | Can't be told |
+
+For a temporary state without a direction, such as "maintenance", "migrating"
+or "locked", what the user can do with the server decides: `running` when the
+documentation says it runs, `stopped` when it says it is off, else `unknown`.
+Such a state is not `pending`.
+
 The SSH user of a server is the one of the user's own connection rule when one
 matches, else `ssh_username`, else the one in Servonaut's settings (Settings →
 General, `ec2-user` as shipped). A connector can't change the user's choices.

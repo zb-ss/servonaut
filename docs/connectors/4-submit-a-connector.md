@@ -17,7 +17,8 @@ it, also:
 - Say in the README which rights the credential needs, where a user creates
   it, and what "stop" does at this provider.
 - Look through the project once more for anything real. Do not put a
-  credential, or any real address, account number or server name, into code,
+  credential, or any real address, account number or server name (example
+  addresses are `10.0.0.x`, `2001:db8::x` and netmasks), into code,
   tests, fixtures or the evidence file.
 - If no real account was used for a test, the README says "not yet tested
   with a real account".

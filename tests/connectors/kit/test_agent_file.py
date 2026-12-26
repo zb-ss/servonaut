@@ -28,7 +28,7 @@ _OTHER = {
     "community", "pytest", "print", "help", "source", "0 failed", "src/", ".test",
     "10.0.0.1", "10.0.0.9", "--set KEY=VALUE", "Authorization: Bearer", "X-Api-Key",
     "X-Access-Key", "X-Timestamp", "X-Signature", "GET /servers?region=&page=&per_page=",
-    "GET /servers/{id}", "POST /servers/{id}/actions", "Retry-After", "limit_says_wait = False", '{"error": "..."}',
+    "GET /servers/{id}", "POST /servers/{id}/actions", "Retry-After", "limit_says_wait = False", "zone.id", "auth=", "2001:db8::1", "2001:db8::9", "timeout=", "headers=", "api.post(path, form={...})", '{"error": "..."}',
     "servers", "server", "id", "name", "status", "size", "region", "ipv4",
     "private_ipv4", "up", "down", "booting", "halting", "north", "south", "type",
     "boot", "halt", "restart", "/v1", "https://api.acme.test/v1",
