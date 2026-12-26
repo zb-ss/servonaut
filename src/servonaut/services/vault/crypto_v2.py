@@ -696,8 +696,9 @@ def _flag(value: bool, name: str) -> bytes:
 
 
 def _vault_format(value: int) -> bytes:
-    if isinstance(value, bool) or value not in (1, 2):
-        raise VaultCryptoError("vault format must be 1 or 2")
+    # A format newer than this version knows is carried on as it is.
+    if type(value) is not int or value < 1:
+        raise VaultCryptoError("vault format must be a positive number")
     return u64(value)
 
 
