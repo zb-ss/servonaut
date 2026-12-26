@@ -2277,15 +2277,15 @@ async def test_setup_can_be_retried_after_custody_could_not_be_saved(tmp_path) -
     identity.status = AsyncMock(return_value={"identity": None})
     identity.enroll = AsyncMock(return_value={"confirmation": {"state": "confirmed"}})
     service.identity = identity
-    save = store.save
-    store.save = MagicMock(side_effect=RuntimeError("No trusted OS keyring is available"))  # type: ignore[method-assign]
+    save = store.save_new
+    store.save_new = MagicMock(side_effect=RuntimeError("No trusted OS keyring is available"))  # type: ignore[method-assign]
 
     with pytest.raises(RuntimeError, match="keyring"):
         await service.setup(device_name="d", platform="linux", recovery_confirmation=lambda _key: True)
 
     assert store.identity is None
     identity.enroll.assert_not_awaited()
-    store.save = save  # type: ignore[method-assign]
+    store.save_new = save  # type: ignore[method-assign]
     assert await service.setup(device_name="d", platform="linux", recovery_confirmation=lambda _key: True) == {
         "confirmation": {"state": "confirmed"}
     }

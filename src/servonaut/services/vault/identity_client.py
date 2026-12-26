@@ -517,9 +517,10 @@ class IdentityClient:
         return recovered
 
     def _required_identity(self) -> LocalIdentity:
-        if self._store.identity is None:
+        identity = self._store.identity
+        if identity is None:
             raise NoLocalIdentityError("A local Team Vault identity is required")
-        return self._store.identity
+        return identity
 
     def _required_pending(self) -> PendingDevice:
         if self._pending is None:
@@ -527,7 +528,8 @@ class IdentityClient:
         return self._pending
 
     def _identity_or_pending_signer(self) -> LocalDevice:
-        return self._store.identity.device if self._store.identity else self._required_pending().device
+        identity = self._store.identity
+        return identity.device if identity else self._required_pending().device
 
     def _discard_pending(self) -> None:
         if self._pending is not None:

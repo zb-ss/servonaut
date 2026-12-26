@@ -71,7 +71,7 @@ from .errors import (
 from .grant_processor import GrantProcessor, describe_run
 from .identity_review import IdentityReview, RunAnswers
 from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform
-from .identity_store import IdentityStore
+from .identity_store import IDENTITY_EXISTS, IdentityStore
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
@@ -629,7 +629,8 @@ class VaultCommandService:
 
     async def status(self) -> dict[str, Any]:
         remote = await self.identity.status()
-        fingerprint = self.store.identity.fingerprint if self.store.identity else None
+        local = self.store.identity
+        fingerprint = local.fingerprint if local else None
         return {
             "fingerprint": fingerprint, "remote": remote, "local_identity": fingerprint,
             "custody_missing": self.local_custody_missing(),
@@ -903,7 +904,7 @@ class VaultCommandService:
         # between requests, while this file remains the user's only custody.
         if self.store.has_persisted_identity():
             self.store.load()
-            raise VaultUserError("a local vault identity already exists; unlock or recover it first")
+            raise VaultUserError(IDENTITY_EXISTS)
         remote = await self.identity.status()
         if isinstance(remote, Mapping) and isinstance(remote.get("identity"), Mapping):
             raise VaultUserError("a vault identity already exists; add this device instead")
@@ -923,7 +924,7 @@ class VaultCommandService:
         # Persist before the remote mutation so a successful enrolment cannot
         # leave the only device without durable encrypted custody.
         try:
-            self.store.save(local)
+            self.store.save_new(local)
         except BaseException:
             # For example no keyring yet: nothing was enrolled, so start clean.
             self.store.wipe()
@@ -1010,7 +1011,8 @@ class VaultCommandService:
                 raise VaultUserError(RECOVERY_KEY_NOT_THIS_IDENTITY) from exc
             raise
         self._remember_local_custody()
-        return {"device": result.get("device", result), "fingerprint": self.store.identity.fingerprint if self.store.identity else None}
+        local = self.store.identity
+        return {"device": result.get("device", result), "fingerprint": local.fingerprint if local else None}
 
     async def add_device(
         self, *, device_name: str | None, platform: str | None,
