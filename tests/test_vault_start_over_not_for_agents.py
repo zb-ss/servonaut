@@ -7,6 +7,7 @@ covered without listing it here.
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterable, Sequence
 from functools import lru_cache
 from pathlib import Path
 
@@ -43,18 +44,35 @@ AGENT_STRINGS = ("start_over", "start-over", "startover", "/discard")
 AGENT_SIDE = ("mcp/", "services/relay", "services/ai_", "services/chat", "widgets/chat")
 
 
+def _tree(path: str) -> ast.Module:
+    return ast.parse((SOURCE / path).read_text(encoding="utf-8"))
+
+
 @lru_cache(maxsize=None)
-def _modules() -> dict[str, ast.Module]:
-    return {
-        path.relative_to(SOURCE).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
-        for path in sorted(SOURCE.rglob("*.py"))
-    }
+def _findings() -> tuple[frozenset[str], frozenset[str]]:
+    """The modules that name a way in, and those that build a confirmation.
+
+    One tree at a time: keeping all of them takes more memory than some machines have left.
+    """
+    reaching, builders = set(), set()
+    for file in sorted(SOURCE.rglob("*.py")):
+        path = file.relative_to(SOURCE).as_posix()
+        nodes = list(ast.walk(_tree(path)))
+        if _reaches(path, nodes):
+            reaching.add(path)
+        if any(
+            isinstance(node, ast.Call)
+            and getattr(node.func, "id", getattr(node.func, "attr", None)) == "StartOverConfirmation"
+            for node in nodes
+        ):
+            builders.add(path)
+    return frozenset(reaching), frozenset(builders)
 
 
-def _used_names(tree: ast.AST, *, strings: bool = False) -> set[str]:
-    """Every identifier and imported name in *tree*; with *strings*, one-word strings too (``getattr``)."""
+def _used_names(nodes: Iterable[ast.AST], *, strings: bool = False) -> set[str]:
+    """Every identifier and imported name in *nodes*; with *strings*, one-word strings too (``getattr``)."""
     names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Name):
             names.add(node.id)
         elif isinstance(node, ast.Attribute):
@@ -68,36 +86,27 @@ def _used_names(tree: ast.AST, *, strings: bool = False) -> set[str]:
     return names
 
 
-def _strings(tree: ast.AST) -> list[str]:
-    return [
-        node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
-    ]
+def _strings(nodes: Iterable[ast.AST]) -> list[str]:
+    return [node.value for node in nodes if isinstance(node, ast.Constant) and isinstance(node.value, str)]
 
 
-def _reaches(path: str, tree: ast.AST) -> bool:
+def _reaches(path: str, nodes: Sequence[ast.AST]) -> bool:
     """Whether the module at *path* names a way into the removal."""
     agent_side = path.startswith(AGENT_SIDE)
-    if _used_names(tree, strings=agent_side) & ENTRY_POINTS:
+    if _used_names(nodes, strings=agent_side) & ENTRY_POINTS:
         return True
     parts = AGENT_STRINGS if agent_side else ("/discard",)
-    return any(part in value for value in _strings(tree) for part in parts)
+    return any(part in value for value in _strings(nodes) for part in parts)
 
 
 def test_only_the_removal_and_its_command_name_a_way_in():
-    reaching = {path for path, tree in _modules().items() if _reaches(path, tree)}
+    reaching, _builders = _findings()
     assert reaching - MAY_REACH == set()
     assert "cli/vault_start_over.py" in reaching  # the walk sees what it has to see
 
 
 def test_only_the_command_builds_a_confirmation():
-    builders = {
-        path for path, tree in _modules().items()
-        if any(
-            isinstance(node, ast.Call)
-            and getattr(node.func, "id", getattr(node.func, "attr", None)) == "StartOverConfirmation"
-            for node in ast.walk(tree)
-        )
-    }
+    _reaching, builders = _findings()
     assert builders == BUILDS_CONFIRMATION
 
 
@@ -109,7 +118,7 @@ def test_no_agent_surface_offers_a_removal_by_name():
 def test_relay_events_and_other_service_calls_never_reach_it():
     """Follow ``self.x`` calls from every other method of the command service."""
     [service] = [
-        node for node in _modules()[SERVICE].body
+        node for node in _tree(SERVICE).body
         if isinstance(node, ast.ClassDef) and node.name == "VaultCommandService"
     ]
     methods = {
@@ -130,7 +139,7 @@ def test_relay_events_and_other_service_calls_never_reach_it():
                 if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
                 and node.value.id == "self"
             )
-        return seen | {used for name in seen for used in _used_names(methods[name])}
+        return seen | {used for name in seen for used in _used_names(ast.walk(methods[name]))}
 
     assert "handle_event" in methods
     entries = ENTRY_POINTS & set(methods)
@@ -147,4 +156,4 @@ def test_relay_events_and_other_service_calls_never_reach_it():
     ("services/other.py", "PATH = '/api/v1/vaults/{}/discard'"),
 ])
 def test_the_ways_round_the_names_are_noticed(path, source):
-    assert _reaches(path, ast.parse(source))
+    assert _reaches(path, list(ast.walk(ast.parse(source))))
