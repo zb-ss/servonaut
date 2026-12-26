@@ -26,6 +26,19 @@ def test_other_exceptions_show_only_their_class() -> None:
     assert vault_failure_reason(ValueError("SVRK1-AAAA-BBBB")) == "ValueError"
 
 
+@pytest.mark.parametrize("name", ["ConnectError", "ConnectTimeout", "ReadTimeout", "RemoteProtocolError"])
+def test_a_missing_answer_is_a_sentence_without_the_exceptions_text(name: str) -> None:
+    httpx = pytest.importorskip("httpx")
+
+    exc = getattr(httpx, name)("proxy.internal.example:3128 refused")
+
+    assert vault_failure_reason(exc) == "the Servonaut service did not answer"
+
+
+def test_a_server_that_refuses_a_connection_is_not_the_service() -> None:
+    assert vault_failure_reason(ConnectionRefusedError("ssh")) == "ConnectionRefusedError"
+
+
 @pytest.mark.parametrize(("status", "expected"), [
     ("rejected", "the other device rejected this registration"),
     ("revoked", "this device was revoked"),

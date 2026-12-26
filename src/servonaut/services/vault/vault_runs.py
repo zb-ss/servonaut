@@ -9,7 +9,7 @@ from servonaut.services.api_client import APIError, DeviceSignatureExpiredError,
 from servonaut.services.retry_after import is_rate_limited
 from servonaut.utils.endpoints import EndpointOverrideError
 
-from .errors import VaultUserError, loggable_failure, vault_failure_reason
+from .errors import NO_ANSWER, VaultUserError, is_transport_failure, loggable_failure, vault_failure_reason
 from .grant_processor import describe_run
 from .identity_client import IdentityProtocolError
 from .identity_store import IdentityStoreError
@@ -22,7 +22,6 @@ _EVERY_VAULT_ERRORS = (
     VaultIdentityMissingError, LocalStateError, EndpointOverrideError,
 )
 _EVERY_VAULT_CODES = frozenset({"device_not_active", "identity_compromised"})
-_NO_ANSWER = "the Servonaut service did not answer"
 
 
 def stops_every_vault(exc: Exception) -> bool:
@@ -33,12 +32,9 @@ def stops_every_vault(exc: Exception) -> bool:
 
 
 def _got_no_answer(exc: Exception) -> bool:
-    if isinstance(exc, (ConnectionError, asyncio.TimeoutError)) or type(exc) is TimeoutError:
-        return True
-    # Named rather than imported: httpx is an optional install.
-    return any(
-        cls.__name__ == "TransportError" and cls.__module__.partition(".")[0] == "httpx"
-        for cls in type(exc).__mro__
+    return (
+        isinstance(exc, (ConnectionError, asyncio.TimeoutError)) or type(exc) is TimeoutError
+        or is_transport_failure(exc)
     )
 
 
@@ -63,6 +59,6 @@ def failed_run(vault: Mapping[str, Any], exc: Exception) -> dict[str, Any]:
     if isinstance(exc, (APIError, VaultUserError)):
         reason = vault_failure_reason(exc)
     else:
-        reason = _NO_ANSWER if _got_no_answer(exc) else ""
+        reason = NO_ANSWER if _got_no_answer(exc) else ""
     run["vault_failed"] = {"kind": loggable_failure(exc), "reason": reason}
     return run

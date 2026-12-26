@@ -17,6 +17,8 @@ from servonaut.services.client_identity import format_update_required_message
 
 from .display import strip_terminal_controls, terminal_safe
 
+NO_ANSWER = "the Servonaut service did not answer"
+
 _SAFE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _SAFE_FIELD = re.compile(r"[a-z][a-z0-9_.-]{0,127}")
 _UUID_TEXT = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -304,6 +306,15 @@ def vault_failure_reason(exc: BaseException) -> str:
     return strip_terminal_controls(_failure_reason(exc))
 
 
+def is_transport_failure(exc: BaseException) -> bool:
+    """Whether a request to the Servonaut service got no answer (or could not be sent)."""
+    # Named rather than imported: httpx is an optional install.
+    return any(
+        cls.__name__ == "TransportError" and cls.__module__.partition(".")[0] == "httpx"
+        for cls in type(exc).__mro__
+    )
+
+
 def loggable_failure(exc: BaseException) -> str:
     """The exception class and, for an API refusal, its status and code: never a message that may hold names."""
     if isinstance(exc, APIError):
@@ -351,4 +362,6 @@ def _failure_reason(exc: BaseException) -> str:
         if isinstance(field, str) and _SAFE_FIELD.fullmatch(field):
             reason += f", field {field}"
         return reason
+    if is_transport_failure(exc):
+        return NO_ANSWER
     return type(exc).__name__

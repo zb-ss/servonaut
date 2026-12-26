@@ -157,3 +157,17 @@ def test_other_refusals_keep_their_reason(capsys):
     assert _run(Service, "items", "--vault", _VAULT) == 1
 
     assert capsys.readouterr().err == "Vault request failed (HTTP 403, invalid).\n"
+
+
+def test_no_answer_from_the_service_is_said_in_words(capsys):
+    httpx = pytest.importorskip("httpx")
+
+    class Service:
+        close = MagicMock()
+
+        async def list_items(self, **_kwargs):
+            raise httpx.ConnectTimeout("")
+
+    assert _run(Service, "items", "--vault", _VAULT) == 1
+
+    assert capsys.readouterr().err == "Vault operation failed (the Servonaut service did not answer).\n"
