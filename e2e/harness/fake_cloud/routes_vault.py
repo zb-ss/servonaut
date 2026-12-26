@@ -49,7 +49,7 @@ from cryptography.hazmat.primitives.serialization import (
 
 from e2e.harness.fake_cloud.routes_auth import bearer_ok, json_body, unauthorized
 from e2e.harness.fake_cloud import routes_vault_discard, routes_vault_format2
-from e2e.harness.fake_cloud.routes_vault_discard import VaultRecovery
+from e2e.harness.fake_cloud.routes_vault_discard import VaultRecovery, retired_identity
 from e2e.harness.fake_cloud.routes_vault_format2 import VaultFormat2
 from e2e.harness.fake_cloud.state import ScenarioStore
 from e2e.harness.fake_cloud.vault_wire import (
@@ -519,14 +519,15 @@ class VaultCloud(VaultFormat2, VaultRecovery):
             self._exposures[vault_id] = []
             return {"team_slug": TEAM_SLUG, "team_id": TEAM_ID, "vault_id": vault_id}
 
-    def retire_identity(self, user_id: int) -> str:
+    def retire_identity(self, user_id: int, *, compromised: bool = False) -> str:
         """Control: the user's identity is reset, so a fresh ``vault setup`` creates a replacement.
 
         The identity moves to the retired list; the user's devices, recovery
         wrap and grants (in every vault) go with it. What the retired identity
         already signed stays on the vaults (versions, grants it made, items it
         wrote), and a vault response still names it where it is referenced.
-        Returns the retired identity's id.
+        With ``compromised`` it was given up as compromised, which its
+        ``trust_status`` goes on saying. Returns the retired identity's id.
 
         The real service confirms a reset by e-mail before it takes effect;
         the fake applies it at once, which is the only simplification here.
@@ -540,7 +541,7 @@ class VaultCloud(VaultFormat2, VaultRecovery):
             for vault in self._vaults.values():
                 if any(entry["user_id"] == user_id for entry in vault["roster"]):
                     raise ValueError(f"user {user_id} has a static roster entry; retire an invited member")
-            self._retired_identities.append({**identity, "status": "retired", "grantable": False})
+            self._retired_identities.append(retired_identity(identity, compromised))
             del self._identities[user_id]
             self._fixture_keys.pop(user_id, None)
             self._recovery_wraps.pop(user_id, None)
@@ -904,7 +905,8 @@ class VaultCloud(VaultFormat2, VaultRecovery):
         authored = set()
         for item in self._items.get(vault["vault_id"], {}).values():
             authored |= {item.get("author_identity_id"), item.get("wrapper_identity_id")}
-        # A retired identity is named wherever a version, grant or item still refers to it.
+        wanted |= self._recovery_identity_ids(vault["vault_id"])
+        # A retired identity is named wherever a version, grant, recovery key or item still refers to it.
         named = [row for row in self._retired_identities if row["identity_id"] in wanted | authored]
         current = [identity for identity in self._identities.values() if identity["identity_id"] in wanted]
         return {identity["identity_id"]: self._public_identity(identity) for identity in [*current, *named]}

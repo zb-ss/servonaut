@@ -2072,3 +2072,163 @@ def test_the_fake_does_not_use_the_apps_format2_modules():
     folder = Path(wire.__file__).parent
     for name in ("vault_wire.py", "routes_vault_format2.py"):
         assert not re.search(r"services\.vault|crypto_v2", (folder / name).read_text()), name
+
+
+def add_key(world: World, vault_id: str) -> dict[str, Any]:
+    _proof, key = world.recovery_key(vault_id)
+    assert world.call("POST", f"/api/v1/vaults/{vault_id}/escrow", key).status_code == 201
+    return key
+
+
+def shown_keys(world: World, vault_id: str) -> list[dict[str, Any]]:
+    return world.call("GET", f"/api/v1/vaults/{vault_id}").json()["escrow"]
+
+
+def format1_key(world: World, vault_id: str) -> dict[str, Any]:
+    escrow_id, public = str(uuid.uuid4()), os.urandom(32)
+    message = wire.format1_recovery_key_message(
+        vault_id, escrow_id, public, "offline", world.identity()["identity_id"])
+    body = {"escrow_id": escrow_id, "label": "offline", "enc_public_key": b64(public),
+            "signature": world.sign(message)}
+    response = world.call("POST", f"/api/v1/vaults/{vault_id}/escrow", body)
+    assert response.status_code == 201, response.text
+    return body
+
+
+def format1_grant(world: World, vault_id: str, key: dict[str, Any], version: int, public_key: str) -> dict[str, Any]:
+    value = os.urandom(wire.FORMAT1_SEALED_KEY_BYTES)
+    message = wire.format1_recovery_grant_message(
+        vault_id, world.cloud._vaults[vault_id]["scope"], version, unb64(public_key), key["escrow_id"],
+        unb64(key["enc_public_key"]), value, world.identity()["identity_id"])
+    return {"escrow_id": key["escrow_id"], "sealed_private_key": b64(value), "signature": world.sign(message)}
+
+
+def format1_rotation(world: World, vault_id: str, escrow_grants: Any = None) -> dict[str, Any]:
+    vault = world.cloud._vaults[vault_id]
+    identity_id, number = world.identity()["identity_id"], vault["current_version"] + 1
+    public, previous = os.urandom(32), unb64(world.head(vault_id)["record_hash"])
+    message = wire._lp("svn-tv-version-v1", vault_id, vault["scope"], number, public, previous, identity_id)
+    grants = []
+    for user in (OWNER, MEMBER):
+        target, value = world.identity(user), os.urandom(wire.FORMAT1_SEALED_KEY_BYTES)
+        grant = wire._lp("svn-tv-grant-v1", vault_id, vault["scope"], number, public, user, target["identity_id"],
+                         bytes.fromhex(target["fingerprint"]), hashlib.sha256(value).digest(), identity_id)
+        grants.append({"recipient_user_id": user, "recipient_identity_id": target["identity_id"],
+                       "sealed_private_key": b64(value), "signature": world.sign(grant)})
+    body = {"expected_version": number - 1, "grants": grants, "item_rewraps": [],
+            "version": {"version": number, "public_key": b64(public), "prev_hash": b64(previous),
+                        "signature": world.sign(message)}}
+    if escrow_grants is not None:
+        body["escrow_grants"] = escrow_grants
+    return body
+
+
+def test_a_recovery_key_shows_what_proves_its_newest_grant(fake_cloud):
+    world = World(fake_cloud)
+    vault_id = world.create_personal()
+    key = add_key(world, vault_id)
+    base = f"/api/v1/vaults/{vault_id}"
+    [shown] = shown_keys(world, vault_id)
+    assert (shown["granted_version"], shown["grant_proof"]) == (None, None)
+    grant = world.recovery_grant(vault_id, key, 1, unb64(world.head(vault_id)["key_commitment"]))
+    assert world.call("POST", f"{base}/grants", {"version": 1, "format": 2, "escrow_grants": [grant]}).status_code == 200
+    [shown] = shown_keys(world, vault_id)
+    assert shown["grant_proof"] == {
+        "version": 1, "granter_identity_id": world.identity()["identity_id"], "signature": grant["signature"],
+        "sealed_key_sha256": b64(hashlib.sha256(unb64(grant["sealed_private_key"])).digest())}
+    [row] = [r for r in world.call("GET", "/api/v1/vaults").json()["data"] if r["vault_id"] == vault_id]
+    assert row["escrow"] == [shown]
+
+    record = world.cloud._recovery_records[key["escrow_id"]]
+    record["_grant"]["granter_identity_id"] = str(uuid.uuid4())
+    [shown] = shown_keys(world, vault_id)
+    assert (shown["granted_version"], shown["grant_proof"]) == (1, None)
+
+    world.cloud.omit_recovery_grant_fields()
+    [shown] = shown_keys(world, vault_id)
+    assert "granted_version" not in shown and "grant_proof" not in shown
+    removed = world.call("DELETE", f"{base}/escrow/{key['escrow_id']}").json()
+    assert "granted_version" not in removed and "grant_proof" not in removed
+
+
+@pytest.mark.parametrize("vault_format", [1, 2])
+def test_the_grants_route_wants_a_list_and_allows_no_grants_beside_recovery_keys(fake_cloud, vault_format):
+    world = World(fake_cloud)
+    vault_id = world.team() if vault_format == 1 else world.create_personal()
+    body: dict[str, Any] = {"version": 1} if vault_format == 1 else {"version": 1, "format": 2}
+    path = f"/api/v1/vaults/{vault_id}/grants"
+
+    def refused_field(**changes: Any) -> str:
+        response = world.call("POST", path, {**body, **changes})
+        assert code(response) == (422, "validation_failed"), response.text
+        return details(response).get("field", "")
+
+    if vault_format == 2:
+        assert refused_field() == "grants"
+    assert refused_field(grants=None, escrow_grants=[]) == "grants"
+    assert refused_field(grants=[], escrow_grants=None) == "escrow_grants"
+    for extra in ({}, {"grants": []}):
+        answer = world.call("POST", path, {**body, **extra, "escrow_grants": []})
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["escrow_accepted"] == [] == answer.json()["escrow_skipped"]
+
+
+def test_recovery_keys_alone_from_a_reported_owner_are_refused(fake_cloud):
+    world = World(fake_cloud)
+    vault_id = world.create_personal()
+    world.identity().update({"trust_status": "compromised", "grantable": False})
+    response = world.call("POST", f"/api/v1/vaults/{vault_id}/grants",
+                          {"version": 1, "format": 2, "escrow_grants": []})
+    assert code(response) == (409, "identity_compromised")
+
+
+def test_a_format1_recovery_key_is_granted_and_must_be_covered_by_a_rotation(fake_cloud):
+    world = World(fake_cloud)
+    vault_id = world.team()
+    key = format1_key(world, vault_id)
+    base = f"/api/v1/vaults/{vault_id}"
+    head = world.head(vault_id)
+    grant = format1_grant(world, vault_id, key, 1, head["public_key"])
+    answer = world.call("POST", f"{base}/grants", {"version": 1, "escrow_grants": [grant]}).json()
+    assert [row["escrow_id"] for row in answer["escrow_accepted"]] == [key["escrow_id"]], answer
+    again = world.call("POST", f"{base}/grants", {"version": 1, "grants": [], "escrow_grants": [grant]}).json()
+    assert again["escrow_skipped"] == [{"escrow_id": key["escrow_id"], "reason": "already_granted"}]
+    [shown] = shown_keys(world, vault_id)
+    assert (shown["format"], shown["granted_version"], shown["grant_proof"]) == (1, 1, None)
+
+    for escrow_grants in (None, []):
+        response = world.call("POST", f"{base}/rotate", format1_rotation(world, vault_id, escrow_grants))
+        assert code(response) == (422, "grant_coverage"), response.text
+        assert details(response)["missing_escrow_ids"] == [key["escrow_id"]]
+    assert world.cloud._vaults[vault_id]["current_version"] == 1
+    body = format1_rotation(world, vault_id)
+    body["escrow_grants"] = [format1_grant(world, vault_id, key, 2, body["version"]["public_key"])]
+    response = world.call("POST", f"{base}/rotate", body)
+    assert response.status_code == 200, response.text
+    [shown] = shown_keys(world, vault_id)
+    assert (shown["granted_version"], shown["grant_proof"]) == (2, None)
+
+    upgrade = world.cloud._format_upgrade(world.cloud._vaults[vault_id], OWNER)
+    assert upgrade["format1_escrow_ids"] == [key["escrow_id"]]
+    world.publish(OWNER)
+    world.publish(MEMBER)
+    assert world.call("POST", f"{base}/rotate", world.rotate_body(vault_id)).status_code == 200
+    assert shown_keys(world, vault_id) == []
+    assert world.cloud._recovery_records[key["escrow_id"]]["revoked_at"]
+
+
+@pytest.mark.parametrize("compromised, trust", [(True, "compromised"), (False, "confirmed")])
+def test_a_retired_identity_keeps_saying_it_was_compromised(fake_cloud, compromised, trust):
+    world = World(fake_cloud)
+    old = world.identity()["identity_id"]
+    vault_id = world.team()
+    enrolled = {**world.identity(), "identity_id": str(uuid.uuid4())}
+    status, _ = world.cloud.request_reset(OWNER, {})
+    assert status == 422
+    world.cloud._pending_resets[OWNER] = {
+        "reason": "compromised" if compromised else "rotate", "expires_at": None,
+        "enrollment": (enrolled, world.cloud._devices[world.owner["device"]["device_id"]], {})}
+    world.cloud.confirm_reset(OWNER)
+    listed = world.cloud._referenced_identities(world.cloud._vaults[vault_id], [])
+    assert (listed[old]["status"], listed[old]["trust_status"], listed[old]["grantable"]) == (
+        "retired", trust, False)

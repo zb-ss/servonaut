@@ -92,6 +92,14 @@ def binding_row(provider: str, instance_id: str, binding: dict[str, Any]) -> dic
     return {"provider": provider, "instance_id": instance_id, "credential_binding": copy.deepcopy(binding)}
 
 
+def retired_identity(identity: dict[str, Any], compromised: bool) -> dict[str, Any]:
+    """The record kept of a replaced identity; a reported compromise outlives the retirement."""
+    kept = {**identity, "status": "retired", "grantable": False}
+    if compromised:
+        kept["trust_status"] = "compromised"
+    return kept
+
+
 class VaultRecovery:
     """State and controls for reset, discard and the bindings list (mixed into ``VaultCloud``)."""
 
@@ -189,16 +197,16 @@ class VaultRecovery:
                 raise KeyError(user_id)
             identity, device, recovery_blob = pending["enrollment"]
             identity.update({"trust_status": "confirmed", "grantable": True, "confirmed_via": "email"})
-            retired = self._drop_identity(user_id)
+            retired = self._drop_identity(user_id, compromised=pending["reason"] == "compromised")
             self._identities[user_id], self._devices[device.device_id] = identity, device
             self._recovery_wraps[user_id] = {"blob": recovery_blob, "created_at": _now(), "last_fetched_at": None}
             self._rename_in_rosters(user_id, identity)
             return retired
 
-    def _drop_identity(self, user_id: int) -> str:
+    def _drop_identity(self, user_id: int, *, compromised: bool = False) -> str:
         """Retire the current identity: its devices are revoked, its wrap and grants removed."""
         identity = self._identities.pop(user_id)
-        self._retired_identities.append({**identity, "status": "retired", "grantable": False})
+        self._retired_identities.append(retired_identity(identity, compromised))
         self._fixture_keys.pop(user_id, None)
         self._recovery_wraps.pop(user_id, None)
         for device in self._devices.values():

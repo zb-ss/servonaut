@@ -196,6 +196,18 @@ def _downgrade() -> web.Response:
     return _error("vault_format_downgrade", "A format 1 value cannot be used here", 422)
 
 
+def _sealed_for_recovery(escrow: dict[str, Any], value: object) -> Optional[bytes]:
+    """A vault key sealed to a recovery key, shaped as that key's format seals it."""
+    if escrow["format"] == 1:
+        return _decode(value, wire.FORMAT1_SEALED_KEY_BYTES)
+    return _sealed(value, wire.SEALED_GRANT_BYTES)
+
+
+def _label_ok(label: object) -> bool:
+    return (isinstance(label, str) and 1 <= len(label) <= MAX_LABEL_CHARS and label == label.strip()
+            and not any(unicodedata.category(char) == "Cc" for char in label))
+
+
 def _sealed(value: object, size: int) -> Optional[bytes]:
     """A format 2 handover value: the right size, led by its format byte."""
     raw = _decode(value, size)
@@ -283,6 +295,7 @@ class VaultFormat2:
         self._keys_records: dict[str, dict[str, Any]] = {}
         self._bundle_sent: set[str] = set()
         self._recovery_records: dict[str, dict[str, Any]] = {}
+        self._omit_grant_fields = False
         self._recovery_hmac = os.urandom(32)
         self._expired_recovery_keys: list[bytes] = []
         self._key_changed_at: dict[tuple[str, str], str] = {}
@@ -414,6 +427,11 @@ class VaultFormat2:
                 raise ValueError("the keys changed since the page was shown")
             self._vaults[vault_id].setdefault("approvals", {})[user_id] = self._approval_row(
                 identity, approver_user_id, "web", None, keys_fingerprint)
+
+    def omit_recovery_grant_fields(self, omit: bool = True) -> None:
+        """Control: answer as an older service, whose recovery key objects say nothing of their grants."""
+        with self._lock:
+            self._omit_grant_fields = omit
 
     def expire_recovery_challenges(self) -> None:
         """Control: every recovery challenge handed out so far is too old."""
@@ -1024,6 +1042,28 @@ class VaultFormat2:
                           recovery=recovery["state"], escrow_ids=recovery["escrow_ids"])
         return _forbidden()
 
+    @staticmethod
+    def _grant_lists_refusal(body: dict[str, Any]) -> Optional[web.Response]:
+        """``grants`` may be left out only beside ``escrow_grants``; neither may be anything but objects."""
+        if "grants" not in body and "escrow_grants" not in body:
+            return _problem("grants")
+        for name in ("grants", "escrow_grants"):
+            rows = body.get(name, [])
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                return _problem(name)
+        for index, row in enumerate(body.get("escrow_grants", [])):
+            if _uuid(row.get("escrow_id")) is None:
+                return _problem(f"escrow_grants[{index}].escrow_id")
+            if _decode(row.get("signature"), wire.ED25519_SIGNATURE_BYTES) is None:
+                return _problem(f"escrow_grants[{index}].signature")
+        return None
+
+    def _escrow_shape_refusal(self, vault_format: int, grants: list[dict[str, Any]]) -> Optional[web.Response]:
+        for index, grant in enumerate(grants):
+            if _sealed_for_recovery({"format": vault_format}, grant.get("sealed_private_key")) is None:
+                return _problem(f"escrow_grants[{index}].sealed_private_key")
+        return None
+
     def _format1_grants(self, request: web.Request, vault: dict[str, Any], user_id: int,
                         header: Optional[str], body: dict[str, Any]) -> Optional[web.Response]:
         if body.get("version") != vault["current_version"]:
@@ -1033,7 +1073,20 @@ class VaultFormat2:
         for grant in body.get("grants") or []:
             if isinstance(grant, dict) and _size_of(grant.get("sealed_private_key")) == wire.SEALED_GRANT_BYTES:
                 return _problem("grants.sealed_private_key")
-        return None
+        if "escrow_grants" not in body:
+            return None
+        escrow_grants = body["escrow_grants"]
+        refusal = (self._without_live_grant(vault, user_id) or self._grant_lists_refusal(body)
+                   or self._untrusted(self._identity(user_id))
+                   or self._escrow_shape_refusal(1, escrow_grants))
+        if refusal is not None:
+            return refusal
+        status, answer = self.add_grants(
+            vault["vault_id"], {"version": body["version"], "grants": body.get("grants", [])}, user_id)
+        if status == 200:
+            answer.update(self._grant_recovery_keys(
+                vault, vault["versions"][-1], escrow_grants, self._identity(user_id)))
+        return web.json_response(answer, status=status)
 
     def _format2_grants(self, request: web.Request, vault: dict[str, Any], user_id: int,
                         header: Optional[str], body: dict[str, Any]) -> web.Response:
@@ -1044,9 +1097,10 @@ class VaultFormat2:
             return _version_conflict(vault["current_version"])
         if body.get("format") != 2:
             return _downgrade()
+        refusal = self._grant_lists_refusal(body)
+        if refusal is not None:
+            return refusal
         grants, escrow_grants = body.get("grants", []), body.get("escrow_grants", [])
-        if not isinstance(grants, list) or not all(isinstance(g, dict) for g in grants):
-            return _problem("grants")
         granter = self._identity(user_id)
         refusal = self._untrusted(granter)
         if refusal is not None:
@@ -1054,11 +1108,9 @@ class VaultFormat2:
         for index, grant in enumerate(grants):
             if _sealed(grant.get("sealed_private_key"), wire.SEALED_GRANT_BYTES) is None:
                 return _problem(f"grants[{index}].sealed_private_key")
-        if not isinstance(escrow_grants, list) or not all(isinstance(g, dict) for g in escrow_grants):
-            return _problem("escrow_grants")
-        for index, grant in enumerate(escrow_grants):
-            if _sealed(grant.get("sealed_private_key"), wire.SEALED_GRANT_BYTES) is None:
-                return _problem(f"escrow_grants[{index}].sealed_private_key")
+        refusal = self._escrow_shape_refusal(2, escrow_grants)
+        if refusal is not None:
+            return refusal
         record = vault["versions"][-1]
         accepted, skipped = [], []
         for grant in grants:
@@ -1177,6 +1229,8 @@ class VaultFormat2:
             return self._upgrade(request, vault, user_id, header, body)
         if body.get("expected_version") != vault["current_version"]:
             return None
+        if "escrow_grants" in body and not isinstance(body["escrow_grants"], list):
+            return _problem("escrow_grants")
         refusal = self._approval_refusal(vault, body.get("grants"), user_id)
         if refusal is not None:
             return refusal
@@ -1189,7 +1243,42 @@ class VaultFormat2:
         for record in body.get("item_rewraps") or []:
             if isinstance(record, dict) and _size_of(record.get("wrapped_item_key")) == wire.ITEM_WRAP_BYTES:
                 return _problem("item_rewraps.wrapped_item_key")
-        return None
+        if not any(i in self._recovery_records for i in self._live_recovery_keys(vault["vault_id"])) \
+                and not body.get("escrow_grants"):
+            return None
+        return self._format1_rotate_with_recovery_keys(vault, user_id, body)
+
+    def _format1_rotate_with_recovery_keys(self, vault: dict[str, Any], user_id: int,
+                                           body: dict[str, Any]) -> Optional[web.Response]:
+        """Cover the recovery keys first, then let the format 1 rotation do the rest."""
+        identity = self._identity(user_id)
+        version = body.get("version") if isinstance(body.get("version"), dict) else {}
+        public_key = _decode(version.get("public_key"), KEY_BYTES)
+        if identity is None or public_key is None or self._role(vault, user_id) not in MANAGER_ROLES:
+            return None
+        record = {"version": vault["current_version"] + 1, "public_key": version["public_key"]}
+        rows = self._recovery_grant_rows(vault, record, body.get("escrow_grants", []), identity)
+        if isinstance(rows, web.Response):
+            return rows
+        missing = [r["escrow_id"] for r in self._trusted_recovery_keys(vault) if r["escrow_id"] not in rows]
+        if missing:
+            return _error("grant_coverage", "A recovery key is not covered", 422, missing_escrow_ids=missing)
+        status, answer = self.rotate(vault["vault_id"], body, user_id)
+        if status == 200:
+            self._apply_recovery_grants(vault, rows)
+            answer["vault"] = self._vault_payload(vault, user_id)
+        return web.json_response(answer, status=status)
+
+    def _apply_recovery_grants(self, vault: dict[str, Any], rows: dict[str, dict[str, Any]]) -> None:
+        """After a new key version: covered keys get their grant, every other key is gone."""
+        live = self._escrows.get(vault["vault_id"], [])
+        for escrow_id in live:
+            record = self._recovery_records.get(escrow_id)
+            if record is not None and escrow_id not in rows:
+                record["revoked_at"], record["_grant"] = _now(), None
+        for escrow_id, row in rows.items():
+            self._recovery_records[escrow_id]["_grant"] = row
+        self._escrows[vault["vault_id"]] = list(rows)
 
     def _upgrade(self, request: web.Request, vault: dict[str, Any], user_id: int,
                  header: Optional[str], body: dict[str, Any]) -> web.Response:
@@ -1218,7 +1307,7 @@ class VaultFormat2:
             return _keys_missing()
         if identity["identity_id"] in self._bundle_sent:
             return _exposed()
-        old_keys = [i for i in self._live_recovery_keys(vault["vault_id"]) if i not in self._recovery_records]
+        old_keys = self._format1_recovery_key_ids(vault["vault_id"])
         if old_keys and user_id != self._owner_user_id(vault):
             return _forbidden("escrow_owner_only")
         if body.get("escrow_grants") not in (None, []):
@@ -1311,10 +1400,7 @@ class VaultFormat2:
                 if item.get("deleted_at"):
                     item["wrapped_item_key"] = None
         # Recovery keys the current owner did not register, and on an upgrade all format 1 ones, are gone.
-        keep = list(recovery)
-        self._escrows[vault_id] = keep
-        for escrow_id, row in recovery.items():
-            self._recovery_records[escrow_id]["_grant"] = row
+        self._apply_recovery_grants(vault, recovery)
         vault["rotation"] = {"required": False, "required_since": None, "reasons": [], "last_rotated_at": _now()}
         skipped = []
         for entry in self._roster(vault) if vault["kind"] == "team" else []:
@@ -1546,8 +1632,50 @@ class VaultFormat2:
 
     def _format1_recovery_key_add(self, request: web.Request, vault: dict[str, Any], user_id: int,
                                   header: Optional[str], body: dict[str, Any]) -> web.Response:
-        # The fake keeps no format 1 recovery keys over HTTP.
-        return _problem("format") if body.get("format") == 2 else _not_found()
+        if body.get("format") == 2:
+            return _problem("format")
+        if user_id != self._owner_user_id(vault):
+            return _forbidden()
+        identity = self._identity(user_id)
+        if identity is None:
+            return _error("no_identity", "No active identity", 409)
+        refusal = self._untrusted(identity)
+        if refusal is not None:
+            return refusal
+        public_key = _decode(body.get("enc_public_key"), KEY_BYTES)
+        if public_key is None:
+            return _problem("enc_public_key")
+        return self._store_recovery_key(
+            vault, user_id, identity, body,
+            lambda escrow_id, label: wire.format1_recovery_key_message(
+                vault["vault_id"], escrow_id, public_key, label, identity["identity_id"]),
+            {"format": 1, "enc_public_key": body["enc_public_key"], "kem_public_key": None,
+             "proof_public_key": None})
+
+    def _store_recovery_key(self, vault: dict[str, Any], user_id: int, identity: dict[str, Any],
+                            body: dict[str, Any], message: Any, keys: dict[str, Any]) -> web.Response:
+        """What both formats check and keep once the caller and the public keys are good."""
+        escrow_id, label = _uuid(body.get("escrow_id")), body.get("label")
+        if escrow_id is None:
+            return _problem("escrow_id")
+        if not _label_ok(label):
+            return _problem("label")
+        if escrow_id in self._recovery_records:
+            return _error("id_conflict", "This id is taken", 409)
+        if len(self._live_recovery_keys(vault["vault_id"])) >= MAX_RECOVERY_KEYS:
+            return _error("escrow_limit_reached", "Too many recovery keys", 409, max=MAX_RECOVERY_KEYS)
+        signature = _decode(body.get("signature"), wire.ED25519_SIGNATURE_BYTES)
+        if signature is None or not _verify(
+                _decode(identity["sig_public_key"], KEY_BYTES), message(escrow_id, label), signature):
+            return _bad_signature("signature")
+        record = {
+            "escrow_id": escrow_id, "label": label, **keys,
+            "owner_identity_id": identity["identity_id"], "signature": body["signature"],
+            "created_at": _now(), "revoked_at": None, "_user_id": user_id, "_grant": None, "_registered": time.time(),
+        }
+        self._recovery_records[escrow_id] = record
+        self._escrows.setdefault(vault["vault_id"], []).append(escrow_id)
+        return web.json_response(self._public_recovery_key(record), status=201)
 
     def _format2_recovery_key_add(self, request: web.Request, vault: dict[str, Any], user_id: int,
                                   header: Optional[str], body: dict[str, Any]) -> web.Response:
@@ -1559,39 +1687,53 @@ class VaultFormat2:
         refusal = self._recovery_caller_refusal(identity)
         if refusal is not None:
             return refusal
-        escrow_id, label = _uuid(body.get("escrow_id")), body.get("label")
         kem = _decode(body.get("kem_public_key"), wire.KEM_PUBLIC_BYTES)
         proof_key = _decode(body.get("proof_public_key"), KEY_BYTES)
-        signature = _decode(body.get("signature"), wire.ED25519_SIGNATURE_BYTES)
-        for field, value in (("escrow_id", escrow_id), ("kem_public_key", kem), ("proof_public_key", proof_key)):
+        for field, value in (("kem_public_key", kem), ("proof_public_key", proof_key)):
             if value is None:
                 return _problem(field)
-        if (not isinstance(label, str) or not 1 <= len(label) <= MAX_LABEL_CHARS or label != label.strip()
-                or any(unicodedata.category(char) == "Cc" for char in label)):
-            return _problem("label")
-        if escrow_id in self._recovery_records:
-            return _error("id_conflict", "This id is taken", 409)
-        if len(self._live_recovery_keys(vault["vault_id"])) >= MAX_RECOVERY_KEYS:
-            return _error("escrow_limit_reached", "Too many recovery keys", 409, max=MAX_RECOVERY_KEYS)
-        message = wire.recovery_key_message(vault["vault_id"], escrow_id, label, kem, proof_key,
-                                            identity["identity_id"])
-        if signature is None or not _verify(_decode(identity["sig_public_key"], KEY_BYTES), message, signature):
-            return _bad_signature("signature")
-        record = {
-            "escrow_id": escrow_id, "label": label, "format": 2, "enc_public_key": None,
-            "kem_public_key": body["kem_public_key"], "proof_public_key": body["proof_public_key"],
-            "owner_identity_id": identity["identity_id"], "signature": body["signature"],
-            "created_at": _now(), "revoked_at": None, "_user_id": user_id, "_grant": None, "_registered": time.time(),
-        }
-        self._recovery_records[escrow_id] = record
-        self._escrows.setdefault(vault["vault_id"], []).append(escrow_id)
-        return web.json_response(self._public_recovery_key(record), status=201)
+        return self._store_recovery_key(
+            vault, user_id, identity, body,
+            lambda escrow_id, label: wire.recovery_key_message(
+                vault["vault_id"], escrow_id, label, kem, proof_key, identity["identity_id"]),
+            {"format": 2, "enc_public_key": None, "kem_public_key": body["kem_public_key"],
+             "proof_public_key": body["proof_public_key"]})
 
-    @staticmethod
-    def _public_recovery_key(record: dict[str, Any]) -> dict[str, Any]:
+    def _public_recovery_key(self, record: dict[str, Any]) -> dict[str, Any]:
         public = {key: copy.deepcopy(value) for key, value in record.items() if not key.startswith("_")}
-        public["granted_version"] = (record["_grant"] or {}).get("version")
+        if not self._omit_grant_fields:
+            public["granted_version"] = (record["_grant"] or {}).get("version")
+            public["grant_proof"] = self._grant_proof(record)
         return public
+
+    def _grant_proof(self, record: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """What shows who sealed the key; None for format 1, without a grant or without its granter."""
+        grant = record["_grant"]
+        if record["format"] != 2 or grant is None:
+            return None
+        known = [*self._identities.values(), *self._retired_identities]
+        if all(identity["identity_id"] != grant["granter_identity_id"] for identity in known):
+            return None
+        return {
+            "version": grant["version"], "granter_identity_id": grant["granter_identity_id"],
+            "sealed_key_sha256": _b64(hashlib.sha256(_decode(grant["sealed_private_key"])).digest()),
+            "signature": grant["signature"],
+        }
+
+    def _recovery_identity_ids(self, vault_id: str) -> set[str]:
+        """Identities the vault's recovery keys name: who registered them and who granted them."""
+        ids: set[str] = set()
+        for escrow_id in self._live_recovery_keys(vault_id):
+            record = self._recovery_records.get(escrow_id)
+            if record is not None:
+                ids.add(record["owner_identity_id"])
+                ids.add((record["_grant"] or {}).get("granter_identity_id"))
+        return ids - {None}
+
+    def _format1_recovery_key_ids(self, vault_id: str) -> list[str]:
+        """Live format 1 keys, the ids a journey only recorded included."""
+        return [i for i in self._live_recovery_keys(vault_id)
+                if self._recovery_records.get(i, {}).get("format", 1) == 1]
 
     def _remove_recovery_key(self, request: web.Request, vault: dict[str, Any], user_id: int) -> web.Response:
         if user_id != self._owner_user_id(vault):
@@ -1627,7 +1769,7 @@ class VaultFormat2:
             escrow = trusted.get(str(grant.get("escrow_id")))
             if escrow is None or escrow["escrow_id"] in rows:
                 return _problem(f"escrow_grants[{index}].escrow_id")
-            if _sealed(grant.get("sealed_private_key"), wire.SEALED_GRANT_BYTES) is None:
+            if _sealed_for_recovery(escrow, grant.get("sealed_private_key")) is None:
                 return _problem(f"escrow_grants[{index}].sealed_private_key")
             row = self._recovery_grant_row(vault, record, escrow, grant, granter)
             if row is None:
@@ -1639,11 +1781,18 @@ class VaultFormat2:
     def _recovery_grant_row(vault: dict[str, Any], record: dict[str, Any], escrow: dict[str, Any],
                             grant: dict[str, Any], granter: dict[str, Any]) -> Optional[dict[str, Any]]:
         """The stored grant for one recovery key, or None when the signature does not verify."""
-        sealed = _sealed(grant.get("sealed_private_key"), wire.SEALED_GRANT_BYTES)
+        sealed = _sealed_for_recovery(escrow, grant.get("sealed_private_key"))
         signature = _decode(grant.get("signature"), wire.ED25519_SIGNATURE_BYTES)
-        message = wire.recovery_grant_message(
-            vault["vault_id"], vault["scope"], record["version"], _decode(record["key_commitment"]),
-            escrow["escrow_id"], _decode(escrow["kem_public_key"]), sealed, granter["identity_id"])
+        if sealed is None:
+            return None
+        if escrow["format"] == 1:
+            message = wire.format1_recovery_grant_message(
+                vault["vault_id"], vault["scope"], record["version"], _decode(record["public_key"]),
+                escrow["escrow_id"], _decode(escrow["enc_public_key"]), sealed, granter["identity_id"])
+        else:
+            message = wire.recovery_grant_message(
+                vault["vault_id"], vault["scope"], record["version"], _decode(record["key_commitment"]),
+                escrow["escrow_id"], _decode(escrow["kem_public_key"]), sealed, granter["identity_id"])
         if signature is None or not _verify(_decode(granter["sig_public_key"], KEY_BYTES), message, signature):
             return None
         return {"grant_id": str(uuid.uuid4()), "version": record["version"], "sealed_private_key": _b64(sealed),
@@ -1652,12 +1801,14 @@ class VaultFormat2:
     def _grant_recovery_keys(self, vault: dict[str, Any], record: dict[str, Any], grants: list[dict[str, Any]],
                              granter: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         """The grants route: each recovery key is accepted or skipped on its own."""
-        trusted = {r["escrow_id"]: r for r in self._trusted_recovery_keys(vault)}
+        # The grants route takes any live key of the vault; only a rotation asks whether it is trusted.
+        live = {i: self._recovery_records[i] for i in self._live_recovery_keys(vault["vault_id"])
+                if i in self._recovery_records}
         accepted: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
         for grant in grants:
             escrow_id = grant.get("escrow_id")
-            escrow = trusted.get(str(escrow_id))
+            escrow = live.get(str(escrow_id))
             row = None
             if escrow is None:
                 reason = "unknown_escrow"
@@ -2087,7 +2238,13 @@ class VaultFormat2:
             # Sent in either format. Copies: the stored roster must not keep it.
             answer["roster"] = [
                 {**entry, "grant": self._roster_grant(vault, entry["user_id"])} for entry in answer["roster"]]
+        listed = [
+            self._public_recovery_key(self._recovery_records[i])
+            for i in self._live_recovery_keys(vault["vault_id"]) if i in self._recovery_records
+        ]
         if not self.format2_known:
+            if listed:
+                answer["escrow"] = listed
             return answer
         current = self._vault_format(vault)
         answer["format"] = current
@@ -2095,10 +2252,7 @@ class VaultFormat2:
             version.setdefault("format", 1)
             version.setdefault("key_commitment", None)
         answer["capabilities"] = [*(self._capabilities or []), CAPABILITY]
-        answer["escrow"] = [
-            self._public_recovery_key(self._recovery_records[i])
-            for i in self._live_recovery_keys(vault["vault_id"]) if i in self._recovery_records
-        ]
+        answer["escrow"] = listed
         if vault["kind"] == "team":
             self._add_people(answer, vault, current)
         role = self._role(vault, user_id)
@@ -2157,8 +2311,7 @@ class VaultFormat2:
             "enabled": self.format2_upgrades,
             "members_without_keys": sorted(
                 u for u in others if self._identity(u) is not None and self._record_for(u) is None),
-            "format1_escrow_ids": [i for i in self._live_recovery_keys(vault["vault_id"])
-                                   if i not in self._recovery_records],
+            "format1_escrow_ids": self._format1_recovery_key_ids(vault["vault_id"]),
             "members_with_outdated_devices": sorted(u for u in others if outdated(u)),
             "own_devices_outdated": outdated(user_id),
             "named_secrets": sum(i.get("type") == "secret" for i in items),

@@ -200,6 +200,18 @@ def device_endorsement_message(identity_id: str, user_id: int, device_id: str, s
     return _lp("svn-dev-endorse-v2", SUITE, identity_id, user_id, device_id, sig_key, enc_key, kem_key)
 
 
+def format1_recovery_key_message(vault_id: str, escrow_id: str, enc_public: bytes, label: str,
+                                 owner_identity_id: str) -> bytes:
+    return _lp("svn-tv-escrow-v1", vault_id, escrow_id, enc_public, label, owner_identity_id)
+
+
+def format1_recovery_grant_message(vault_id: str, scope: str, version: int, public_key: bytes, escrow_id: str,
+                                   enc_public: bytes, sealed: bytes, granter_identity_id: str) -> bytes:
+    # A recovery key is the recipient "user 0" of the first format.
+    return _lp("svn-tv-grant-v1", vault_id, scope, version, public_key, 0, escrow_id,
+               _sha256(enc_public), _sha256(sealed), granter_identity_id)
+
+
 def recovery_key_message(vault_id: str, escrow_id: str, label: str, kem_public: bytes, proof_public: bytes,
                          owner_identity_id: str) -> bytes:
     return _lp("svn-tv-escrow-v2", SUITE, vault_id, escrow_id, label, kem_public, proof_public, owner_identity_id)
