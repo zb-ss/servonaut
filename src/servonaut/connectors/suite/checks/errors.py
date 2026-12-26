@@ -13,8 +13,6 @@ from servonaut.connectors.suite.checks.base import (
 )
 from servonaut.providers.contract import ErrorCode, ProviderError
 
-#: Below the app's limit for a call, above what a client usually waits.
-HANG_SECONDS = 15.0
 _UNASKED = "It answered without asking the provider, so the fault did not reach it."
 _NOT_JSON = "The provider sent something that is not JSON, and the connector "
 _REAL_403 = (
@@ -130,28 +128,32 @@ def _listed_as_less(bench: Bench, reply: Reply, listed: Listed) -> str:
     return f"answered with a complete list of {len(servers)} of {known} servers."
 
 
+def _patience(bench: Bench) -> float:
+    """How long the app itself waits for an answer: only then a call hangs."""
+    return bench.limits.call_timeout_seconds
+
+
 async def hangs(bench: Bench) -> Outcome:
     listed = await first_listing(bench)
+    limit = _patience(bench)
     asks_state = "state" in bench.need_manifest().capabilities and bool(listed.entries)
     async with bench.stand() as stand:
         spec = await bench.spec()
         async with bench.connector(spec) as session:
-            stand.scenario("hang", seconds=HANG_SECONDS + 5)
+            stand.scenario("hang", seconds=limit + 5)
             state = listing = Reply()
             if asks_state:
                 first = {"id": str(listed.entries[0].get("id"))}
-                state = await ask(session, SERVER_STATE, first, HANG_SECONDS)
+                state = await ask(session, SERVER_STATE, first, limit)
             if not state.timed_out:
-                # A listing may take several requests: it gets the app's own limit.
-                limit = bench.limits.call_timeout_seconds if asks_state else HANG_SECONDS
                 listing = await ask(session, LIST_SERVERS, {}, limit)
         record = stand.record()
     if not record:
         raise Skip(_UNASKED)
-    if state.timed_out or (listing.timed_out and not asks_state):
+    if state.timed_out or listing.timed_out:
         return failed(
             "The provider did not answer and the connector was still waiting after "
-            f"{HANG_SECONDS:g} s. Put a time limit on every request."
+            f"{limit:g} s, when the app gives up. Put a time limit on every request."
         )
     less = _listed_as_less(bench, listing, listed)
     if less:

@@ -14,6 +14,8 @@ from .fault import API, FAULT, PIDS
 
 HERE = Path(__file__).parent
 TOKEN = os.environ.get("SLOPPY_TOKEN", "")
+#: The tools that were called, in order.
+ASKED = []
 #: How long one request may take. The tests' stand-in answers at once.
 TIMEOUT = None if FAULT == "no_timeout" else 1.5
 CODES = {401: "auth_failed", 403: "permission_denied", 404: "not_found",
@@ -97,8 +99,11 @@ def once(path, method="GET"):
     if FAULT != "follows":
         handlers.append(NoRedirect())
     opener = urllib.request.build_opener(*handlers)
+    endless = FAULT == "endless_listing" and ASKED[-1:] == ["servonaut_list_servers"]
     try:
-        with opener.open(request_of(path, method), timeout=TIMEOUT) as reply:
+        with opener.open(
+            request_of(path, method), timeout=None if endless else TIMEOUT,
+        ) as reply:
             return json.load(reply)
     except urllib.error.HTTPError as error:
         if FAULT == "hammer" and error.code == 429:
@@ -297,6 +302,7 @@ def refused(number, code, message, wait=None):
 
 
 def call(number, name, arguments):
+    ASKED.append(name)
     if name == "servonaut_describe":
         return answer(number, description())
     try:

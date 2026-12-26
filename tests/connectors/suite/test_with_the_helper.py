@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from servonaut.connectors.kit import new
+from servonaut.connectors.suite.bench import default_limits
 from servonaut.connectors.suite.runner import run_checks
 
 pytestmark = pytest.mark.skipif(sys.version_info < (3, 11), reason="the helper needs 3.11")
@@ -36,6 +38,16 @@ def project(folder: Path) -> Path:
     lines = [str(folder / "src"), str(KIT / "src"), *found]
     (site / "example.pth").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return folder
+
+
+@pytest.mark.parametrize("constant, limit", [
+    ("_CALL_SECONDS", "call_timeout_seconds"), ("_POWER_SECONDS", "power_timeout_seconds"),
+])
+def test_the_helper_answers_before_the_app_gives_up(constant, limit):
+    """The app ends a connector that is late, so the helper has to be first."""
+    code = (KIT / "src" / "servonaut_connector" / "_calls.py").read_text(encoding="utf-8")
+    seconds = float(re.search(rf"^{constant} = ([\d.]+)$", code, re.MULTILINE)[1])
+    assert seconds + 3 <= getattr(default_limits(), limit)
 
 
 @pytest.mark.timeout(180)  # the whole suite, with its waits

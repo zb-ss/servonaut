@@ -140,13 +140,17 @@ def test_a_connector_that_does_not_start(tmp_path):
     assert {results[name].status for name in skipped} == {"skipped"}
 
 
+_GIVES_UP = (
+    "The provider did not answer and the connector was still waiting after 4 s, when the "
+    "app gives up. Put a time limit on every request."
+)
 _SAID = 'The provider said "come back in 60 seconds". The connector answered '
 
 
 @pytest.fixture
 def short_waits(monkeypatch):
     """The checks' waits, made short for a stand-in and a connector that are quick."""
-    monkeypatch.setattr(errors, "HANG_SECONDS", 4.0)
+    monkeypatch.setattr(errors, "_patience", lambda bench: 4.0)
     monkeypatch.setattr(power, "_SLOW_SECONDS", 3.0)
 
 
@@ -170,9 +174,8 @@ def short_waits(monkeypatch):
     ("down_internal", "error.down",
      "The provider was down; the connector answered internal. Answer "
      "provider_unavailable, so that the app tries again soon."),
-    ("no_timeout", "error.hangs",
-     "The provider did not answer and the connector was still waiting after 4 s. Put a "
-     "time limit on every request."),
+    ("no_timeout", "error.hangs", _GIVES_UP),
+    ("endless_listing", "error.hangs", _GIVES_UP),
     ("empty_ok", "error.garbage",
      "The provider sent something that is not JSON, and the connector answered with an "
      "empty, complete list."),
