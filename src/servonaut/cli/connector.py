@@ -40,7 +40,7 @@ from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
 from servonaut.config.secrets import is_secret_ref, resolve_secret
 from servonaut.config.schema import AppConfig, ConnectorAccount, ConnectorProviderConfig
-from servonaut.connectors import accounts, registration
+from servonaut.connectors import accounts, registration, trust_root
 from servonaut.connectors.kit.new import (
     QUESTIONS,
     NewError,
@@ -50,6 +50,7 @@ from servonaut.connectors.kit.new import (
     helper_requirement,
     next_commands,
     project_files,
+    source_address,
     write_project,
 )
 from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
@@ -107,20 +108,29 @@ _MARKET = ("search", "info", "install", "update", "verify")
 
 
 def add_market_parsers(actions: argparse._SubParsersAction) -> None:
-    """Their arguments only: the marketplace is loaded when one of them runs."""
-    search = actions.add_parser("search", help="Look through the list of connectors.")
+    """Their arguments only: the marketplace is loaded when one of them runs.
+
+    While it is not open they are left out of the help: typed by hand they
+    still say so.
+    """
+    def command(name: str, text: str) -> argparse.ArgumentParser:
+        # No key pinned yet: nothing can be fetched, installed or checked.
+        listed = {"help": text} if trust_root.RECOVERY_KEYS else {}
+        return actions.add_parser(name, **listed)
+
+    search = command("search", "Look through the list of connectors.")
     search.add_argument("words", nargs="?", default="", help="What to look for.")
-    info = actions.add_parser("info", help="Show what a connector is and may do.")
+    info = command("info", "Show what a connector is and may do.")
     info.add_argument("connector", help="Its name, as `connector search` shows it.")
-    install = actions.add_parser("install", help="Install a connector from the list.")
+    install = command("install", "Install a connector from the list.")
     install.add_argument("connector")
     install.add_argument(
         "--reinstall", action="store_true", help="Install the same version again.",
     )
-    update = actions.add_parser("update", help="Update connectors from the list.")
+    update = command("update", "Update connectors from the list.")
     update.add_argument("connector", nargs="?", help="Default: every one.")
     update.add_argument("--check", action="store_true", help="Only show what is newer.")
-    verify = actions.add_parser("verify", help="Check the files of an installed connector.")
+    verify = command("verify", "Check the files of an installed connector.")
     verify.add_argument("connector")
 
 
@@ -131,7 +141,7 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
         description="A connector lets Servonaut work with the servers of one more provider.",
     )
     connector.set_defaults(connector_parser=connector)
-    actions = connector.add_subparsers(dest="connector_command")
+    actions = connector.add_subparsers(dest="connector_command", metavar="COMMAND")
 
     _add_new_parser(actions)
     _add_test_parser(actions)
@@ -215,6 +225,9 @@ def _add_new_parser(actions: argparse._SubParsersAction) -> None:
     for question in QUESTIONS:
         command.add_argument(question.option, dest=question.key, help=question.short or question.text)
     command.add_argument(
+        "--source", metavar="ADDRESS", help="Where the source code is.",
+    )
+    command.add_argument(
         "--helper", metavar="PATH_OR_ADDRESS",
         help="Take servonaut-connector from here instead of PyPI.",
     )
@@ -286,7 +299,10 @@ def _new(args: argparse.Namespace) -> int:
             raise NewError(problem)
         check_folder(folder)
         helper = helper_requirement(args.helper)
+        source = None if args.source is None else source_address(args.source)
         found = answers(args.family, given, yes=args.yes, ask=ask, tell=print)
+        if source:
+            found["source"] = source
         write_project(folder, project_files(found, helper))
     except NewError as exc:
         print(f"Error: {outside_text(str(exc), 4 * _SHOWN)}", file=sys.stderr)
@@ -298,7 +314,18 @@ def _new(args: argparse.Namespace) -> int:
     print("Next:")
     for command in next_commands(folder):
         print(f"  {command}")
+    if args.helper is not None:
+        _say_helper(helper)
     return _OK
+
+
+def _say_helper(written: str) -> None:
+    print(
+        f"\nWritten into pyproject.toml: {_clean(written)}\n"
+        "Others can't install that, and your folder names are in it. Before you "
+        f"publish, put {helper_requirement()} there instead and remove "
+        "[tool.hatch.metadata]."
+    )
 
 
 # -- build -----------------------------------------------------------------------

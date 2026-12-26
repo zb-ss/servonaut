@@ -27,10 +27,10 @@ The rows below describe the made-up API this project starts with. Replace them.
 | `GET /servers?region=&page=&per_page=` lists one region, up to 100 a page, as `servers` | made up | `tests/fixtures/servers.json` |
 | `GET /servers/{id}` reads one server, as `server` | made up | `tests/fixtures/server.json` |
 | A server has `id`, `name`, `status`, `size`, `region`, `ipv4`, `private_ipv4` | made up | `tests/fixtures/server.json` |
-| The status words are `active`, `off`, `new`, `stopping` | made up | |
+| The status words are `up`, `down`, `booting`, `halting` | made up | |
 | The regions are `north` and `south` | made up | |
 {{#power}}
-| `POST /servers/{id}/actions` takes `type`: `power_on`, `shutdown` or `reboot` | made up | |
+| `POST /servers/{id}/actions` takes `type`: `boot`, `halt` or `restart` | made up | |
 {{/power}}
 | A limit answers 429 with `Retry-After` in seconds | made up | |
 | An error answer is `{"error": "..."}` | made up | |

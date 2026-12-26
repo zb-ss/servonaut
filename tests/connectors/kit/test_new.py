@@ -11,7 +11,9 @@ import pytest
 
 from servonaut.cli.connector import add_connector_parser, handle_connector_command
 from servonaut.connectors.kit import new
-from servonaut.connectors.kit.new import NewError, answers, next_commands, write_project
+from servonaut.connectors.kit.new import (
+    NewError, answers, helper_requirement, next_commands, write_project,
+)
 
 FILES = {"a.txt": "a", "src/pkg/b.txt": "b"}
 
@@ -253,3 +255,27 @@ def test_the_printed_line_names_the_folder(monkeypatch, tmp_path, capsys):
 def test_the_licence_names_who_holds_it():
     made = new.project_files(defaults(publisher="acme-corp"), new.helper_requirement())
     assert "the authors of servonaut-acme-cloud\n" in made["LICENSE"]
+
+
+def test_source_goes_into_the_manifest(monkeypatch, tmp_path):
+    address = "https://example.net/servonaut-acme"
+    assert command(monkeypatch, tmp_path, "acme", "--yes", "--source", address) == 0
+    manifest = tmp_path / "servonaut-acme" / "src" / "servonaut_acme" / "connector.toml"
+    text = manifest.read_text(encoding="utf-8")
+    assert f'source = "{address}"' in text
+    assert "Change this to the address" not in text
+
+
+def test_a_source_that_is_no_address_makes_nothing(monkeypatch, tmp_path, capsys):
+    assert command(monkeypatch, tmp_path, "acme", "--yes", "--source", 'x" y') != 0
+    assert "--source: give a plain https address" in capsys.readouterr().err
+    assert not (tmp_path / "servonaut-acme").exists()
+
+
+def test_a_helper_from_elsewhere_is_said_with_what_to_put_back(monkeypatch, tmp_path, capsys):
+    address = "git+https://example.net/helper.git"
+    assert command(monkeypatch, tmp_path, "acme", "--yes", "--helper", address) == 0
+    said = capsys.readouterr().out
+    assert f"Written into pyproject.toml: servonaut-connector @ {address}" in said
+    assert f"put {helper_requirement()} there instead" in said
+    assert "allow-direct-references" not in said and "[tool.hatch.metadata]" in said

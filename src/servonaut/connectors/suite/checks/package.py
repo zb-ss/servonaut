@@ -108,6 +108,14 @@ def _made_up_evidence(bench: Bench) -> bool:
     )
 
 
+def _direct_dependencies(bench: Bench) -> List[str]:
+    """The names of the dependencies that come from a path or an address."""
+    declared = _project_table(bench).get("dependencies", [])
+    lines = declared if isinstance(declared, list) else []
+    before_marker = (str(line).partition(";")[0] for line in lines)
+    return [line.partition("@")[0].strip() for line in before_marker if "@" in line]
+
+
 async def placeholders(bench: Bench) -> Outcome:
     manifest = bench.need_manifest()
     left: List[str] = [
@@ -118,6 +126,11 @@ async def placeholders(bench: Bench) -> Outcome:
         left.append(f"source in connector.toml is still at {PLACEHOLDER_SOURCE}.")
     if _made_up_evidence(bench):
         left.append("docs/evidence.md still has rows that say made up.")
+    left += [
+        f"The dependency {bench.clean(name, 128)} in pyproject.toml comes from a path "
+        "or an address. Give its version on PyPI."
+        for name in _direct_dependencies(bench)
+    ]
     return warning("\n".join(left)) if left else passed()
 
 

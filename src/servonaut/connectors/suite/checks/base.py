@@ -35,8 +35,9 @@ class Check:
     modes: str = FAKE
 
 
-def passed() -> Outcome:
-    return Outcome(PASSED)
+def passed(note: str = "") -> Outcome:
+    """*note* says what a pass did not cover; it is printed under the line."""
+    return Outcome(PASSED, note)
 
 
 def failed(message: str, fix: str = "") -> Outcome:

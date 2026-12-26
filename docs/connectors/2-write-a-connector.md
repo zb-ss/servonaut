@@ -32,10 +32,14 @@ terminal.
 | `--power` | Start, stop and reboot servers: `yes` or `no` | `yes` |
 | `--license` | Licence | `MIT` |
 
-More options: `--yes` takes every default. `--folder` names the folder; the
+More options: `--source` is the https address of your source code, for
+`connector.toml`. `--yes` takes every default. `--folder` names the folder; the
 default is `./servonaut-<name>`, and a folder that is not empty is refused.
 `--helper` takes the helper package from a folder or an address instead of
-PyPI. Use it when `pip` can't find `servonaut-connector`.
+PyPI. Use it when `pip` can't find `servonaut-connector`. It writes that path
+or address into `pyproject.toml`: before you publish, put the version range of
+PyPI back and remove `[tool.hatch.metadata]`. `connector test` warns about it
+and `connector build` refuses it.
 
 The command writes files and nothing else. It makes no environment, installs
 nothing and uses no network. It ends with code 2 when it made nothing.
@@ -142,7 +146,13 @@ their rules are in the [reference](1-what-a-connector-is.md#one-server).
   concern the whole account: they fail the listing.
 - **Pages.** `api.items` follows every page with the paging you gave to
   `connector.api`: `by_page`, `by_offset`, `by_cursor` or `by_link`. Without
-  `paging` it reads one answer only.
+  `paging` it reads one answer only. The list ends at the first empty page.
+  When an answer names the number of items, say where (`total="meta.total"`)
+  and the last request is saved. Set `trust_short_pages=True` only when the
+  documentation says that only the last page holds fewer items.
+- **One address per zone.** When each zone has its own host, make one
+  `connector.api` for each, list every host under `hosts`, and give each call
+  a short `timeout`: one listing has 60 seconds for all zones together.
 
 ## Power actions
 
@@ -172,8 +182,20 @@ power.
 | 500 and above, nothing in time, no connection, something that is not JSON | `provider_unavailable` |
 | any other 4xx | `internal` |
 
-`codes={422: "conflict"}` changes the table for your provider. `retry_after`
-and `retry_after_is` name another header or form of the waiting time.
+`codes={422: "conflict"}` changes the table for your provider.
+
+For the waiting time, `Retry-After` is read first. When the provider says it
+elsewhere, `retry_after` names another header, with `retry_after_is` for its
+form, or is a function that gets the answer (`status`, `headers`, `data`) and
+returns the seconds, or None:
+`retry_after=lambda answer: answer.data.get("retry_after")`.
+
+A request that signs each call uses `signed(sign)`. `sign` gets the `method`,
+the `url`, the `host`, `path_and_query` as it is sent (percent-encoded), the
+`body` as bytes and the `headers`, and sets headers.
+
+When a limit answer says no time at all, the helper answers `rate_limited` for
+5 seconds without asking the provider again.
 
 The message is a fixed sentence with the status, such as "The API answered
 401." Do not put the text of a provider's answer or of an exception into a

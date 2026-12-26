@@ -36,7 +36,7 @@ def _indented(message: str) -> List[str]:
 
 def _check_lines(item: Result) -> List[str]:
     lines = [f"{item.status:<8} {item.name}"]
-    if item.status != PASSED:
+    if item.status != PASSED or item.message:
         lines += _indented(item.message)
     if item.status == FAILED:
         lines += [f"         Why: {item.why}", f"         Do: {item.fix}"]

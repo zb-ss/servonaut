@@ -14,12 +14,15 @@ from servonaut.providers.contract import ErrorCode
 _WAIT_SECONDS = 60
 # A first try and a short retry or two.
 _CALM_REQUESTS = 3
+_NO_WAIT = "The stand-in says the provider documents no waiting time"
 
 
 async def _limited(bench: Bench) -> Tuple[Reply, int, int]:
     """Two calls in one process: the first answer and the requests of each."""
     if "limited" not in bench.memo:
         async with bench.stand() as stand:
+            # A stand-in that says nothing about it sends a waiting time.
+            bench.memo["says_wait"] = stand.world().get("limit_says_wait") is not False
             spec = await bench.spec()
             async with bench.connector(spec) as session:
                 stand.scenario("limit", seconds=_WAIT_SECONDS)
@@ -38,17 +41,23 @@ async def reported(bench: Bench) -> Outcome:
     await first_listing(bench)
     reply, _before, _after = await _limited(bench)
     code = bench.clean(reply.code, 64) if reply.code else "with a list"
-    said = f'The provider said "come back in {_WAIT_SECONDS} seconds". The connector '
-    if not reply.retry_after:
+    says_wait = bench.memo["says_wait"]
+    said = (
+        f'The provider said "come back in {_WAIT_SECONDS} seconds". The connector '
+        if says_wait else "The provider's request limit was reached. The connector "
+    )
+    if says_wait and not reply.retry_after:
         return failed(f"{said}answered {code} without retry_after_seconds.")
     if reply.code != ErrorCode.RATE_LIMITED.value:
         return failed(f"{said}answered {code}. Answer rate_limited.")
-    return passed()
+    return passed("" if says_wait else f"{_NO_WAIT}: only the code was checked.")
 
 
 async def respected(bench: Bench) -> Outcome:
     await first_listing(bench)
     _reply, _before, after = await _limited(bench)
+    if not bench.memo["says_wait"]:
+        raise Skip(f"{_NO_WAIT}, so there is none to keep to.")
     if after:
         return failed(
             f"The connector asked the provider {after} more times before the time it "

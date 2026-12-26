@@ -14,32 +14,47 @@ import json
 from servonaut_connector.testing import FakeProvider, FakeReply, serve
 
 {{#power}}
-_ACTIONS = {"power_on": "start", "shutdown": "stop", "reboot": "reboot"}
+_ACTIONS = {"boot": "start", "halt": "stop", "restart": "reboot"}
 
 
 {{/power}}
 class {{class}}(FakeProvider):
     # Yours: the settings of an account, and where the credential may stand.
 {{#bearer}}
-    accounts = ({"{{env}}_TOKEN": "fake-token-0123456789"},)
+    accounts = (
+        {"{{env}}_TOKEN": "fake-token-0123456789"},
+        {"{{env}}_TOKEN": "fake-token-9876543210"},
+    )
     credential_names = ("{{env}}_TOKEN",)
     credential_in = ("header:authorization",)
 {{/bearer}}
 {{#header}}
-    accounts = ({"{{env}}_TOKEN": "fake-token-0123456789"},)
+    accounts = (
+        {"{{env}}_TOKEN": "fake-token-0123456789"},
+        {"{{env}}_TOKEN": "fake-token-9876543210"},
+    )
     credential_names = ("{{env}}_TOKEN",)
     credential_in = ("header:x-api-key",)
 {{/header}}
 {{#basic}}
-    accounts = ({"{{env}}_USER": "fake-user", "{{env}}_PASSWORD": "fake-password-0123456789"},)
+    accounts = (
+        {"{{env}}_USER": "fake-user", "{{env}}_PASSWORD": "fake-password-0123456789"},
+        {"{{env}}_USER": "other-user", "{{env}}_PASSWORD": "fake-password-9876543210"},
+    )
     credential_names = ("{{env}}_PASSWORD",)
     credential_in = ("header:authorization",)
 {{/basic}}
 {{#signed}}
-    accounts = ({
-        "{{env}}_ACCESS_KEY": "fake-access-key-0123456789",
-        "{{env}}_SECRET_KEY": "fake-secret-key-0123456789",
-    },)
+    accounts = (
+        {
+            "{{env}}_ACCESS_KEY": "fake-access-key-0123456789",
+            "{{env}}_SECRET_KEY": "fake-secret-key-0123456789",
+        },
+        {
+            "{{env}}_ACCESS_KEY": "fake-access-key-9876543210",
+            "{{env}}_SECRET_KEY": "fake-secret-key-9876543210",
+        },
+    )
     credential_names = ("{{env}}_ACCESS_KEY", "{{env}}_SECRET_KEY")
     credential_in = ("header:x-access-key",)
 {{/signed}}
@@ -51,8 +66,8 @@ class {{class}}(FakeProvider):
 {{/own}}
     # Yours: the provider's status words, regions and how many servers to make.
     states = {
-        "running": "active", "stopped": "off", "pending": "new",
-        "shutting-down": "stopping",
+        "running": "up", "stopped": "down", "pending": "booting",
+        "shutting-down": "halting",
     }
     parts = ("north", "south")
     count = 250  # more than one page

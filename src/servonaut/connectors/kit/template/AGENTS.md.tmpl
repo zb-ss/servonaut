@@ -65,7 +65,9 @@ Work in this order. Run `pytest` after every step, and `servonaut connector test
      `by_link`.
    - Sign in with `bearer`, `header`, `basic` or `signed`. They take the keys of settings, never the values.
    - A documented request limit goes into `connector.api`: `requests_per_second`, `retry_after`,
-     `retry_after_is`.
+     `retry_after_is`. `retry_after` can also be a function that reads the waiting time from the answer. If the
+     documentation gives no waiting time, set `limit_says_wait = False` in the stand-in and say so in the README.
+     Never make the stand-in send a header the provider does not document.
    - `help(Connector.api)` lists every option of the client.
 5. **Change `connector.toml`**: the settings a user fills in, the hosts the connector contacts, and only the
    capabilities you built. Write the `help` of each setting for a person who has never seen the provider's console:
@@ -102,7 +104,8 @@ and header in `src/` and in `tests/fake_api.py` has a row, and every row has a s
 - [ ] `docs/evidence.md` has a source for everything the code uses, and no row says "made up", "assumed" or
       "probably".
 - [ ] Nothing of the made-up provider is left: its address ends in `.test`, its status words and regions are made up.
-- [ ] The check `package.placeholders` passes: the hosts, `source` and the evidence are the real ones.
+- [ ] The check `package.placeholders` passes: the hosts, `source` and the evidence are the real ones. If there is
+      no address for the source code yet, only `source` is left and the README says so.
 - [ ] The README says what "stop" does and which rights the credential needs.
 - [ ] If the person has an account: they ran `servonaut connector test . --live` and it passed. A setting that is
       not a secret is given as `--set KEY=VALUE`; a secret is asked for. If there is no account, the README says

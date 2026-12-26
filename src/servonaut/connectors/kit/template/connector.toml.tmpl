@@ -5,8 +5,10 @@ title = {{title_toml}}
 version = "0.1.0"
 summary = {{summary_toml}}
 license = "{{license}}"
+{{^sourced}}
 # Change this to the address of your source code.
-source = "https://example.com/servonaut-{{family}}"
+{{/sourced}}
+source = "{{source}}"
 {{#power}}
 capabilities = ["list", "state", "power.start", "power.stop", "power.reboot"]
 {{/power}}

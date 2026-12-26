@@ -44,6 +44,26 @@ the provider's error answer, its limit answer or its page numbers look
 different, say so by writing `error`, `rate_limited` or `page_of` in your
 class.
 
+Unless you write them:
+
+| Method | What it does |
+|---|---|
+| `error(status, text)` | Answers `{"error": text}` |
+| `rate_limited(seconds)` | `error(429, ...)` with `Retry-After` |
+| `page_of(request)` | The query value `page`; else 2 for an `offset` other than 0 or a `cursor`, `marker` or `page_token`; else 1 |
+| `part_of(request)` | The part named by a query value, else by a piece of the path |
+
+A power action in the scenario `power_refused` answers
+`error(409, "the server is locked")`. If the provider documents no waiting
+time for its request limit, set `limit_says_wait = False`: the stand-in sends
+none, and the limit checks ask for the code only. Do not invent a header.
+
+In `states`, give the provider's word for each contract state it has.
+
+The stand-in of your tests comes from the fixture `kit_provider` in your test
+file, which returns an instance of your class. Set up its servers or its
+behaviour there.
+
 In your own tests the fixture `kit` calls the connector and switches faults:
 
 ```python
@@ -51,6 +71,11 @@ def test_a_refused_credential_asks_the_user_to_sign_in_again(kit):
     kit.fake.scenario("unauthorized")
     assert kit.list_servers()["error"]["code"] == "auth_failed"
 ```
+
+The names for `scenario` are `ok`, `limit`, `unauthorized`, `forbidden`,
+`down`, `hang`, `html`, `broken_json`, `empty_body`, `page2_fails`,
+`part_down` (with `part="..."`), `echo`, `redirect`, `power_refused`,
+`power_slow` and `power_error`.
 
 ## Read a failed check
 
@@ -257,7 +282,8 @@ if it and its stand-in follow these rules.
 - **The control commands.** Under `/__kit__/` on the same port the stand-in
   answers `world`, `requests`, `scenario`, `change` and `reset`, in JSON. The
   checks use them to read its servers and its record of requests, to switch
-  a fault on and to change a server.
+  a fault on and to change a server. A `world` with `"limit_says_wait": false`
+  says that the provider documents no waiting time for its request limit.
 
 The exact fields and the names of the faults are at the top of
 `servonaut_connector/testing/_control.py` in the helper's source.

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import sys
 
 import pytest
 
+from servonaut.connectors import trust_root
 from servonaut.connectors.kit.new import QUESTIONS
 from servonaut.connectors.suite.report import Report, Result
 from servonaut.connectors.suite.runner import run_checks
@@ -87,9 +89,30 @@ def test_explain_without_a_name_lists_the_checks(monkeypatch, capsys):
     assert len(lines) > 40 and lines[0].startswith("package.layout  ")
 
 
-def test_the_help_order_and_no_address_in_an_option(monkeypatch, capsys):
+_MARKET = ["search", "info", "install", "update", "verify"]
+
+
+def listed(monkeypatch, capsys) -> list:
+    """The commands `connector --help` has a line for, in its order."""
     command(monkeypatch, "--help")
-    assert "{new,test,build,run,search,info,install,update,verify,list,account,remove}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "{" not in out
+    return re.findall(r"^    ([a-z]+)", out, re.MULTILINE)
+
+
+def test_a_closed_marketplace_leaves_its_commands_out_of_the_help(monkeypatch, capsys):
+    monkeypatch.setattr(trust_root, "RECOVERY_KEYS", {})
+    assert listed(monkeypatch, capsys) == ["new", "test", "build", "run", "list", "account", "remove"]
+
+
+def test_an_open_marketplace_lists_its_commands(monkeypatch, capsys):
+    monkeypatch.setattr(trust_root, "RECOVERY_KEYS", {"made-up": bytes(32)})
+    assert listed(monkeypatch, capsys) == [
+        "new", "test", "build", "run", *_MARKET, "list", "account", "remove",
+    ]
+
+
+def test_no_address_in_an_option(monkeypatch, capsys):
     command(monkeypatch, "new", "--help")
     assert "http" not in capsys.readouterr().out
     assert "http" in next(item.text for item in QUESTIONS if item.key == "publisher")

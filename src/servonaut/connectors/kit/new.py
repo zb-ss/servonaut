@@ -204,6 +204,17 @@ def helper_requirement(given: Optional[str] = None) -> str:
     return f"{_HELPER} @ {folder.resolve().as_uri()}"
 
 
+def source_address(given: str) -> str:
+    """Where the source code is, as the manifest takes it.
+
+    Raises:
+        NewError: *given* is not a plain https address.
+    """
+    if rules.is_link(given):
+        return given
+    raise NewError("--source: give a plain https address, without port or query.")
+
+
 def _env_prefix(family: str) -> str:
     """The first part of the settings' variables, one the app can pass on."""
     prefix = family.upper().replace("-", "_")
@@ -232,6 +243,7 @@ def _values(found: Mapping[str, str], helper: str) -> Dict[str, str]:
         "title_md": _MARKDOWN.sub(r"\\\1", title),
         "summary_toml": json.dumps(summary, ensure_ascii=False),
         "helper_toml": json.dumps(helper, ensure_ascii=False),
+        "source": found.get("source") or f"https://example.com/servonaut-{family}",
         "year": str(datetime.date.today().year),
         "guide": GUIDE_URL, "submit_url": SUBMIT_URL, "own_name_url": OWN_NAME_URL,
     }
@@ -242,6 +254,7 @@ def _flags(found: Mapping[str, str], helper: str) -> set:
         found["auth"]: True, found["address"]: True,
         "power": found["power"] == "yes", "mit": found["license"] == "MIT",
         "token": found["auth"] in ("bearer", "header"), "direct": " @ " in helper,
+        "sourced": bool(found.get("source")),
     }
     return {name for name, on in chosen.items() if on}
 

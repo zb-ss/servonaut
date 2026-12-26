@@ -197,8 +197,15 @@ The codes: `auth_failed`, `permission_denied`, `rate_limited`, `not_found`,
 | `ssh_port` | A whole number from 1 to 65535. |
 | `tags` | Text to text. At most 100 tags; a key up to 512 and a value up to 1024 characters. A tag beyond that is dropped. |
 
-A server with a field that breaks its rule is left out and reported. Servonaut
-makes its own id of a server from the connector's name and `id`. An `id` with
+The SSH user of a server is the one of the user's own connection rule when one
+matches, else `ssh_username`, else the one in Servonaut's settings (Settings →
+General, `ec2-user` as shipped). A connector can't change the user's choices.
+Send `ssh_username` when the provider's images have one known user.
+
+Servonaut leaves out a server with a field that breaks its rule, and reports
+it. The helper package checks before that and is kinder: an address, host name,
+port or user name that doesn't fit is left out of the server, which stays; only
+a server whose `id` can't be used is left out. Servonaut makes its own id of a server from the connector's name and `id`. An `id` with
 characters other than letters, digits, `.`, `_` and `-` is replaced there by
 a hash.
 

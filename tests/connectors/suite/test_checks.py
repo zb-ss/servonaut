@@ -379,6 +379,23 @@ def test_what_is_left_of_the_template_is_a_warning(tmp_path, change, message):
     assert project.started() == []
 
 
+@pytest.mark.parametrize("line", [
+    "made-up-helper @ file:///tmp/helper",
+    "made-up-helper @ git+https://example.net/helper.git",
+])
+def test_a_dependency_from_a_path_or_an_address_is_a_warning(tmp_path, line):
+    project = Sloppy(tmp_path)
+    project.write(
+        project.folder / "pyproject.toml",
+        f'[project]\nname = "sloppy"\nversion = "1.0.0"\ndependencies = ["{line}"]\n',
+    )
+    result = one(project, "package.placeholders")
+    assert (result.status, result.message) == ("warning", (
+        "The dependency made-up-helper in pyproject.toml comes from a path or an "
+        "address. Give its version on PyPI."
+    ))
+
+
 @pytest.mark.parametrize("table", ['dynamic = ["version"]', ""])
 def test_a_version_that_comes_from_elsewhere_is_not_compared(tmp_path, table):
     project = Sloppy(tmp_path)
@@ -427,3 +444,15 @@ def test_a_skip_for_a_reason_of_its_own_still_passes(tmp_path):
     project.write(project.folder / "pyproject.toml", '[project]\nname = "sloppy"\n')
     report = asyncio.run(run_checks(project.folder, only=["package.version"]))
     assert (report.results[0].status, report.exit_code) == ("skipped", 0)
+
+
+def test_a_provider_that_documents_no_waiting_time_needs_the_code_only(tmp_path, short_waits):
+    project = Sloppy(tmp_path)
+    fake = (project.folder / "tests" / "fake_api.py").read_text(encoding="utf-8")
+    fake = fake.replace('{"Retry-After": str(fault["seconds"])}', "{}")
+    project.fake(fake.replace('"parts": list(PARTS),', '"parts": list(PARTS), "limit_says_wait": False,'))
+    report = asyncio.run(run_checks(project.folder, only=["limit.reported", "limit.respected"]))
+    reported, respected = report.results
+    assert (reported.status, respected.status) == ("passed", "skipped")
+    assert "documents no waiting time: only the code" in reported.message
+    assert "only the code was checked" in "\n".join(report.lines())
