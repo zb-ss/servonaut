@@ -103,6 +103,9 @@ class FakeResponse:
             raise self._fail_after
         return chunk
 
+    def read1(self, amt: int = -1) -> bytes:
+        return self.read(amt)
+
     def __enter__(self) -> "FakeResponse":
         return self
 
