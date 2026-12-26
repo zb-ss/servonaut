@@ -450,7 +450,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
             raise ConfigKeyError("config_key_not_ready")
         await recovery_gate()
         say("key")
-        had_key = bool(await items.list(CONFIG_KEY_ITEM))
+        had_key = bool(await _key_refs(items))
         key_payload = await self._ensure_vault_key(items)
         key_id = key_payload["public_fingerprint"]
 
