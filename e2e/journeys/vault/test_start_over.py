@@ -112,6 +112,11 @@ async def test_a_seeded_vault_with_servers_and_a_recovery_key(fake_cloud, accoun
     assert vault_id in cloud._vaults and "start_over_pending" not in service.state.load()
 
     cloud.set_second_factor_stale(False)
+    cloud.refuse_once("discard", "concurrent_change")
+    message = await _refused(service.start_over(_answers(review, gives_up=True)), "concurrent_change")
+    assert message.startswith("nothing was removed:") and "try again" in message
+    assert vault_id in cloud._vaults and "start_over_pending" not in service.state.load()
+
     cloud.refuse_once("discard", "mfa_required", 403)
     message = await _refused(service.start_over(_answers(review, gives_up=True)), "mfa_required")
     assert message.startswith("nothing was removed:") and "servonaut login" in message

@@ -338,7 +338,11 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     ),
     "no_identity": _ACTIONABLE_CODES["no_identity"],
     "identity_unconfirmed": _ACTIONABLE_CODES["identity_unconfirmed"],
-    "identity_compromised": _ACTIONABLE_CODES["identity_compromised"],
+    "concurrent_change": "the vault was changed at the same moment; try again",
+    "identity_compromised": (
+        "your vault identity was reported compromised and has to be reset first; "
+        "`servonaut vault status` says what to do before that"
+    ),
     "identity_not_ready": _ACTIONABLE_CODES["no_identity"],
     "reset_pending": "a reset of your vault identity is waiting; finish or cancel the reset first",
     "mfa_required": "this needs a recent second factor; run `servonaut login --force`, then repeat",

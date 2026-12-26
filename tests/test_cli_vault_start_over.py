@@ -235,6 +235,14 @@ def test_a_lost_answer_says_the_numbers_are_unknown(monkeypatch, capsys):
     assert "not created yet (boom)" in out and "vault create --name Personal" in out
 
 
+def test_an_identity_reported_meanwhile_is_not_answered_with_the_create_command(monkeypatch, capsys):
+    service = Service()
+    service.second = {"new_vault": "identity_reported", "new_vault_error": "see `servonaut vault status`"}
+    status, out, _err = run(service, monkeypatch, capsys, typed="Personal\n")
+    assert status == 0 and "new one was not made: see `servonaut vault status`." in out
+    assert "vault create" not in out and "try again" not in out
+
+
 def test_a_plan_without_a_personal_vault_is_said_before_and_after(monkeypatch, capsys):
     service = Service(can_create_new_vault=False)
     service.second = {"new_vault": "not_in_plan"}
@@ -291,12 +299,13 @@ def test_json_keeps_questions_on_the_error_stream(monkeypatch, capsys):
     assert "Type the vault's name" in err and "Items (7)" in err
 
 
-def test_json_refusal_is_one_object(monkeypatch, capsys):
+@pytest.mark.parametrize("code", ["version_conflict", "concurrent_change", "identity_compromised"])
+def test_json_refusal_is_one_object(monkeypatch, capsys, code):
     service = Service()
-    service.outcome = StartOverRefused("version_conflict")
+    service.outcome = StartOverRefused(code, from_service=True)
     status, out, _err = run(service, monkeypatch, capsys, "--json", typed="Personal\n")
     body = one_object(out)
-    assert status == 1 and (body["outcome"], body["code"]) == ("refused", "version_conflict")
+    assert status == 1 and (body["outcome"], body["code"]) == ("refused", code)
     assert body["message"].startswith("Nothing was removed:")
 
 

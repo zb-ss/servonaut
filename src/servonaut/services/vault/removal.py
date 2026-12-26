@@ -49,6 +49,7 @@ PERSONAL_VAULT_NAME = "Personal"
 _SERVICE_CODES = {
     "vault_still_openable": "vault_still_openable", "recovery_key_exists": "recovery_key_exists",
     "version_conflict": "version_conflict", "invalid_signature": "invalid_signature",
+    "concurrent_change": "concurrent_change",
     "no_identity": "no_identity", "identity_unconfirmed": "identity_unconfirmed",
     "identity_compromised": "identity_compromised", "mfa_required": "mfa_required",
     "step_up_required": "mfa_required", "vault_read_only": "vault_read_only",
@@ -515,5 +516,9 @@ class StartOverFlow:
             created = await self._service.create_vault(team=None, name=PERSONAL_VAULT_NAME, grant_policy="auto")
         except Exception as exc:  # noqa: BLE001 - the old vault is gone either way
             logger.warning("The new vault was not created (%s)", loggable_failure(exc))
-            return replace(result, new_vault="failed", new_vault_error=vault_failure_reason(exc))
+            reported = isinstance(exc, APIError) and exc.code == "identity_compromised"
+            return replace(
+                result, new_vault="identity_reported" if reported else "failed",
+                new_vault_error=vault_failure_reason(exc),
+            )
         return replace(result, new_vault="created", new_vault_id=str(created.get("vault_id")))

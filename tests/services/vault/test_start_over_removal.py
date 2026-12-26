@@ -475,6 +475,7 @@ async def test_server_names_that_cannot_be_read_are_said_to_be_missing(tmp_path)
     (409, "no_identity", "no_identity"),
     (409, "identity_unconfirmed", "identity_unconfirmed"),
     (409, "identity_compromised", "identity_compromised"),
+    (409, "concurrent_change", "concurrent_change"),
     (403, "mfa_required", "mfa_required"),
     (503, "vault_read_only", "vault_read_only"),
     (503, "feature_disabled", "feature_disabled"),
@@ -1107,3 +1108,23 @@ async def test_a_refusal_for_a_vault_signed_here_says_whether_a_grant_is_listed(
     with pytest.raises(StartOverRefused) as caught:
         world.flow._holds_recovered_key(vault, identity)
     assert caught.value.opens_here is (grant is not None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code, says", [
+    ("concurrent_change", "changed at the same moment; try again"),
+    ("identity_compromised", "has to be reset first; `servonaut vault status` says what to do before that"),
+])
+async def test_the_answers_to_the_removal_itself_say_what_to_do(tmp_path, code, says):
+    world = World(tmp_path)
+    world.post_outcome = APIError(code=code, message="", status=409)
+    assert says in await refused(world, code)
+
+
+@pytest.mark.asyncio
+async def test_an_identity_reported_before_the_new_vault_was_made(tmp_path):
+    world = World(tmp_path)
+    world.service.create_vault.side_effect = APIError(code="identity_compromised", message="", status=409)
+    result = await world.flow.start(world.answers(create_new_vault=True))
+    assert (result.outcome, result.new_vault) == ("removed", "identity_reported")
+    assert "`servonaut vault status`" in result.new_vault_error
