@@ -58,6 +58,9 @@ def request_of(path, method):
     if FAULT == "other_host":
         headers["X-Kit-Host"] = "stats.example.net"
     data = b"{}" if method == "POST" else None
+    if FAULT == "rpc":
+        url = os.environ.get("SERVONAUT_CONNECTOR_TEST_API", API) + "/rpc"
+        data, method = json.dumps({"path": path}).encode(), "POST"
     return urllib.request.Request(url, data, headers, method=method)
 
 
@@ -75,6 +78,12 @@ def http_failure(error):
             waiting["until"] = time.monotonic() + wait
     if FAULT == "no_wait":
         wait = None
+    if FAULT == "leak_basic":
+        pair = base64.b64encode(("someone:" + TOKEN).encode()).decode()
+        return Failed(code, "The request had Authorization: Basic " + pair, wait)
+    if FAULT == "leak_pair":
+        pair = base64.b64encode((os.environ["SLOPPY_ZONE"] + ":" + TOKEN).encode())
+        return Failed(code, "The provider refused " + pair.decode(), wait)
     message = "The provider failed: " + body if FAULT == "leak_errors" else \
         f"The provider answered {error.code}."
     return Failed(code, message, wait)
@@ -99,8 +108,9 @@ def once(path, method="GET"):
                 except urllib.error.HTTPError:
                     pass
         raise http_failure(error) from None
-    except (OSError, ValueError):
-        if FAULT == "empty_ok" and method == "GET":
+    except (OSError, ValueError) as error:
+        late = isinstance(error, TimeoutError) and FAULT == "empty_on_timeout"
+        if late or (FAULT == "empty_ok" and method == "GET"):
             return {"servers": [], "more": False}
         raise Failed("provider_unavailable", "The provider can't be read.") from None
 
@@ -139,6 +149,8 @@ def region_servers(region):
             if page == 1:
                 raise
             return found, FAULT == "partial"
+        if FAULT == "repeat_at_page" and found:
+            found.append(found[-1])  # the last one of the page before, once more
         found += [record(item) for item in data["servers"]]
         if not data["more"] or FAULT == "drop_page":
             return found, True
@@ -191,6 +203,9 @@ def listed(cursor):
     if FAULT == "shared":
         shared_file()
     start = int(cursor or 0)
+    if FAULT == "slow_list" and not getattr(listed, "slept", False):
+        time.sleep(5.3)
+        listed.slept = True
     if not start:
         listed.all = everything()
     found, complete, problems = listed.all
@@ -235,12 +250,16 @@ def power(native_id, action):
     if FAULT == "power_lies":
         return {"accepted": True}
     native_id = provider_id(native_id)
+    if FAULT in ("token", "token_retry"):
+        once("/token", "POST")  # a session token, before the request itself
+    if FAULT == "rpc":
+        state_of(native_id)  # here reading is a POST, too
     try:
         once(f"/servers/{native_id}/{action}", "POST")
     except Failed as error:
         if FAULT == "accept_refused" and error.code == "conflict":
             return {"accepted": True}
-        if FAULT == "retry_power" and error.code != "conflict":
+        if FAULT in ("retry_power", "token_retry") and error.code != "conflict":
             once(f"/servers/{native_id}/{action}", "POST")
             return {"accepted": True}
         raise

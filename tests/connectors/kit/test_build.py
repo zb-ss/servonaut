@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 import sys
 from dataclasses import replace
@@ -147,7 +148,6 @@ HASH = "b" * 64
 
 @pytest.mark.parametrize("lock, message", [
     (b"# made by hand\n", "would refuse requirements.lock. Line 1"),
-    (f"examplehttp==1.2.3 \\\r\n    --hash=sha256:{HASH}\r\n".encode(), "Line 1"),
     (f"acme-cloud==1.0 \\\n    --hash=sha256:{HASH}\n".encode(), "its own package|own package"),
 ])
 def test_a_lock_the_app_would_refuse_stops_it(tmp_path, lock, message):
@@ -191,3 +191,47 @@ def test_a_start_loads_neither_the_packer_the_checks_nor_the_list():
         timeout=60, check=True,
     )
     assert ran.stdout.strip() == "[]"
+
+
+def test_a_lock_with_windows_line_ends_is_named_as_such(tmp_path):
+    lock = f"examplehttp==1.2.3 \\\r\n    --hash=sha256:{HASH}\r\n".encode()
+    with pytest.raises(BuildError, match="requirements.lock has Windows line ends"):
+        build(project(tmp_path, lock=lock))
+
+
+@pytest.mark.parametrize("name", [
+    "id_rsa", "id_ed25519", "server.pem", "api.key", "old.pyc", "__init__.py.orig",
+])
+def test_a_file_that_looks_like_a_key_or_a_leftover_is_said(tmp_path, name):
+    (warning,) = build(project(tmp_path, **{f"src/acme_cloud/{name}": b""})).warnings
+    assert warning.startswith(f"acme_cloud/{name} is packed into the wheel")
+
+
+@pytest.mark.parametrize("name", ["keys.py", "id_rules.py", "monkey"])
+def test_an_ordinary_name_is_not_said(tmp_path, name):
+    assert build(project(tmp_path, **{f"src/acme_cloud/{name}": b""})).warnings == ()
+
+
+def test_an_output_folder_that_is_a_file_is_said(tmp_path):
+    (tmp_path / "out").write_text("keep")
+    with pytest.raises(BuildError) as caught:
+        build(project(tmp_path / "project"), tmp_path / "out")
+    assert str(caught.value).startswith(f"The wheel could not be written to {tmp_path / 'out'}: ")
+    assert "Errno" not in str(caught.value)
+    assert (tmp_path / "out").read_text() == "keep"
+
+
+def test_a_wheel_that_can_not_be_written_leaves_no_part_of_it(tmp_path, monkeypatch):
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    folder = project(tmp_path)
+    monkeypatch.setattr(os, "replace", full)
+    with pytest.raises(BuildError, match="No space left on device"):
+        build(folder)
+    assert list((folder / "dist").iterdir()) == []
+
+
+def test_the_package_folder_can_be_named(tmp_path):
+    project(tmp_path)
+    assert build(tmp_path / "src" / "acme_cloud").wheel.parent == tmp_path / "dist"

@@ -10,7 +10,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from servonaut.connectors.errors import NoAnswer
 from servonaut.connectors.session import LIST_SERVERS, SERVER_STATE
-from servonaut.connectors.suite.bench import Bench
+from servonaut.connectors.suite.bench import Bench, basic_pairs
 from servonaut.connectors.suite.checks.base import (
     FAKE, LIVE, Check, Outcome, ask, failed, first_listing, found, passed, skipped,
     warning,
@@ -24,6 +24,7 @@ _FIELDS = ("name", "type", "region", "tags", "hostname", "ssh_username", "id")
 def _in(bench: Bench, value: object) -> List[str]:
     """The settings whose value, in any form, is in *value*."""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    text = f"{text}\n{basic_pairs(text)}"
     return [
         label for label, forms in bench.secret_forms.items()
         if any(form and form in text for form in forms)

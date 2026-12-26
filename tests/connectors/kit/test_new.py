@@ -12,7 +12,7 @@ import pytest
 from servonaut.cli.connector import add_connector_parser, handle_connector_command
 from servonaut.connectors.kit import new
 from servonaut.connectors.kit.new import (
-    NewError, answers, helper_requirement, next_commands, write_project,
+    NewError, answers, helper_requirement, next_commands, project_files, write_project,
 )
 
 FILES = {"a.txt": "a", "src/pkg/b.txt": "b"}
@@ -289,3 +289,29 @@ def test_without_a_terminal_each_missing_option_is_explained(monkeypatch, tmp_pa
     assert not any(line.startswith("  --auth:") for line in said)
     assert "make the project now with --yes" in said[-1]
     assert not (tmp_path / "servonaut-acme").exists()
+
+
+def test_a_folder_that_holds_only_git_takes_the_project(tmp_path):
+    (tmp_path / "project" / ".git").mkdir(parents=True)
+    write_project(tmp_path / "project", FILES)
+    assert tree(tmp_path / "project") == {".git", "a.txt", "src", "src/pkg", "src/pkg/b.txt"}
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs a folder that can't be written",
+)
+def test_a_parent_that_can_not_be_written_is_named(tmp_path):
+    (tmp_path / "parent" / "project").mkdir(parents=True)
+    (tmp_path / "parent").chmod(0o500)
+    try:
+        with pytest.raises(NewError) as caught:
+            write_project(tmp_path / "parent" / "project", FILES)
+    finally:
+        (tmp_path / "parent").chmod(0o700)
+    assert f"first put together in {tmp_path / 'parent'}" in str(caught.value)
+
+
+def test_a_new_project_keeps_its_line_ends_and_leaves_system_files_out():
+    files = project_files(answers("acme", {}, yes=True, ask=None, tell=print), "helper>=1")
+    assert files[".gitattributes"] == "* text=auto eol=lf\n"
+    assert ".DS_Store\n" in files[".gitignore"]

@@ -12,6 +12,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -44,6 +45,8 @@ from servonaut.providers.contract import ErrorCode, ProviderError, ServerListing
 
 TEST_API = "SERVONAUT_CONNECTOR_TEST_API"
 _SHOWN = 600
+#: A sign-in with a name and a password, as it stands in a request.
+_BASIC = re.compile(r"\bBasic\s+([A-Za-z0-9+/_-]+=*)")
 _TAIL_LINES = 5
 
 
@@ -111,6 +114,30 @@ def _forms(value: str) -> List[str]:
     ]
 
 
+def _pair_of(encoded: str) -> str:
+    """What stands behind ``Basic``, decoded; "" when it is no base64 text."""
+    padded = encoded.rstrip("=") + "=" * (-len(encoded.rstrip("=")) % 4)
+    try:
+        return base64.b64decode(padded, altchars=b"-_", validate=True).decode("utf-8", "replace")
+    except ValueError:
+        return ""
+
+
+def basic_pairs(text: str) -> str:
+    """The decoded pairs of every ``Basic`` value in *text*, one per line."""
+    return "\n".join(_pair_of(found) for found in _BASIC.findall(text))
+
+
+def _without_basic(text: str, secrets: Collection[str]) -> str:
+    """*text* without the ``Basic`` values that hold a secret."""
+    def shown(found: "re.Match[str]") -> str:
+        pair = _pair_of(found[1])
+        holds = any(secret and secret in pair for secret in secrets)
+        return "Basic <redacted>" if holds else found[0]
+
+    return _BASIC.sub(shown, text)
+
+
 class _Caller:
     def __init__(self, session: ConnectorSession, pages: List[dict]) -> None:
         self._session = session
@@ -150,25 +177,40 @@ class Bench:
         self.try_wrong = try_wrong  # send a wrong credential to a real provider
         #: Setting label -> the forms of its value.
         self.secret_forms: Dict[str, Set[str]] = {}
+        #: Everything that may not be shown.
+        self._secrets: Set[str] = set()
         if spec is not None:
-            self._name_secrets(spec)
+            for value in spec.secrets:
+                self._secrets.update(_forms(value))
+            self._note_secrets(spec.env)
         #: What one check found out and others read.
         self.memo: Dict[str, Any] = {}
         self._given_spec = spec
-        self._secrets: Set[str] = set()
-        for value in spec.secrets if spec else ():
-            self._secrets.update(_forms(value))
         self._fake: Optional[Fake] = None
         self._visit: Optional[Visit] = None
         self._watched: Dict[Path, dict] = {}
         self._big: Optional[Listed] = None
 
-    def _name_secrets(self, spec: LaunchSpec) -> None:
-        """Which setting each secret of a real account is, to name it."""
-        for setting in self.manifest.settings if self.manifest else ():
-            value = spec.env.get(setting.env)
-            if setting.kind == "secret" and value:
-                self.secret_forms[setting.label] = set(_forms(value))
+    def _note_secrets(self, given: Mapping[str, str]) -> None:
+        """Every form of each secret in *given* (variable: value), by its setting.
+
+        Also paired with each other setting, as a Basic sign-in sends a name
+        and a password.
+        """
+        settings = self.manifest.settings if self.manifest else ()
+        names = [
+            given[item.env] for item in settings
+            if item.kind != "secret" and given.get(item.env)
+        ]
+        for setting in settings:
+            value = given.get(setting.env)
+            if setting.kind != "secret" or not value:
+                continue
+            forms = set(_forms(value))
+            for name in names:
+                forms.update(_forms(f"{name}:{value}"))
+            self.secret_forms.setdefault(setting.label, set()).update(forms)
+            self._secrets.update(forms)
 
     async def __aenter__(self) -> "Bench":
         # Windows keeps a folder while a process that is just ending still uses it.
@@ -223,9 +265,8 @@ class Bench:
 
     def clean(self, value: object, limit: int = _SHOWN) -> str:
         """A connector's or stand-in's text: one line, without secrets."""
-        if not isinstance(value, str):
-            value = str(value)
-        return without(value, hiding(tuple(self._secrets)), limit, 4 * limit)
+        text = _without_basic(str(value), self._secrets)
+        return without(text, hiding(tuple(self._secrets)), limit, 4 * limit)
 
     def last_lines(self, info: ProcessInfo) -> str:
         lines = [self.clean(line, 200) for line in info.stderr_tail(self.limits.transport)]
@@ -255,9 +296,7 @@ class Bench:
                     )
                 continue
             _put(account, setting.kind, setting.key, value)
-            if setting.kind == "secret":
-                self._secrets.update(_forms(value))
-                self.secret_forms.setdefault(setting.label, set()).update(_forms(value))
+        self._note_secrets(given)
         return account
 
     async def spec(

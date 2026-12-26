@@ -34,18 +34,19 @@ terminal.
 
 More options: `--source` is the https address of your source code, for
 `connector.toml`. `--yes` takes every default. `--folder` names the folder; the
-default is `./servonaut-<name>`, and a folder that is not empty is refused.
+default is `./servonaut-<name>`, and a folder that holds more than `.git` is
+refused.
 `--helper` takes the helper package from a folder or an address instead of
 PyPI. Use it when `pip` can't find `servonaut-connector`. It writes that path
 or address into `pyproject.toml`: before you publish, put the version range of
 PyPI back and remove `[tool.hatch.metadata]`. `connector test` warns about it
 and `connector build` refuses it.
 
-Without a terminal it says what each option means. Every answer can be
-changed in the files later.
-
-Read the provider's page on access first and ask the person about start, stop
-and reboot, then answer.
+Without a terminal give `--yes`; without it the command says what each option
+means. Every answer can be changed in the files later. So the order is:
+`servonaut connector new <name> --yes`, read the provider's page on access,
+ask the person about start, stop and reboot, then change what they answered
+differently.
 
 The command writes files and nothing else. It makes no environment, installs
 nothing and uses no network. It ends with code 2 when it made nothing.
@@ -58,6 +59,7 @@ servonaut-acme-cloud/
   CLAUDE.md                 one line that points to AGENTS.md
   README.md                 for the people who will use your connector
   LICENSE, .gitignore
+  .gitattributes            keeps LF line ends on every computer
   pyproject.toml            the Python package
   docs/evidence.md          where the provider's documentation says each thing
   src/servonaut_acme_cloud/
@@ -169,9 +171,11 @@ their rules are in the [reference](1-what-a-connector-is.md#one-server).
   and the last request is saved. Set `trust_short_pages=True` only when the
   documentation says that only the last page holds fewer items.
 - **One address per zone.** When each zone has its own host, make one
-  `connector.api` for each, list every host under `hosts`, and give each call
-  a short `timeout`: one listing has 60 seconds for all zones together. The
-  same holds for one path per location.
+  `connector.api` for each and list every host under `hosts`. One listing has
+  60 seconds for all zones together, so give the listing call a short time
+  limit, `api.get(path, timeout=8)` or `api.items(..., timeout=8)`, and not
+  `connector.api`: power actions and state reads keep the default. The same
+  holds for one path per location.
 - **A second list.** When addresses or zone names come from another address
   of the API, read it once before the loop, into a table by server id, with
   `api.items` or `api.get`.
@@ -187,20 +191,21 @@ their rules are in the [reference](1-what-a-connector-is.md#one-server).
 
 Loop by hand with `api.get`. Move on by what came, and stop with an error
 when a page brings nothing new, or a list that ignores your position never
-ends:
+ends. Use a total only to report a list that ends too early, and never end
+the list by it: a total that is too low hides servers.
 
 ```python
 def every_server():
     seen = set()
     while True:
-        asked = quote(json.dumps({"From": len(seen), "Count": 100}))
-        items = api.get(f"/servers?{asked}")["Servers"]
+        asked = quote(json.dumps({"skip": len(seen), "take": 100}))
+        items = api.get(f"/servers?{asked}")["entries"]
         if not items:
             return
-        new = [item for item in items if item["ID"] not in seen]
+        new = [item for item in items if item["key"] not in seen]
         if not new:
             raise ProviderError("internal", "The provider's list repeats a page.")
-        seen.update(item["ID"] for item in new)
+        seen.update(item["key"] for item in new)
         yield from new
 ```
 
@@ -214,6 +219,8 @@ The function gets the id and `start`, `stop` or `reboot`. It returns nothing.
 `api.post(path, {...})` sends JSON and `api.post(path, form={...})` sends a
 form: send what the documentation shows, and let your stand-in refuse the
 other kind by its `content-type`.
+`api.put(path)` and `api.delete(path)` send no body and `Content-Length: 0`;
+`api.delete` takes none at all.
 When the provider refuses, raise `ProviderError("conflict", "...")` with a
 short sentence of your own.
 
@@ -223,7 +230,8 @@ whatever the answer is.
 
 List only the actions you built under `capabilities`. Say in the README what
 "stop" does at this provider: it asks the system to shut down, or it cuts the
-power.
+power. Let the stand-in refuse what turns a gentle stop into a hard one, in
+the body and in the query, and name it in a test.
 
 ## Errors: what the helper does for you
 
@@ -260,6 +268,11 @@ api = connector.api("https://api.acme.test/v1", auth=bearer("token"), check=chec
 
 Your stand-in gives such an answer when its `error` returns that body and,
 for a refused credential, `refused_status = 200`.
+
+A power answer of a good status that is HTML or empty counts as accepted:
+`api.post` returns `None` for it. If the provider documents a success field,
+require it in your power function:
+`if not (answer or {}).get("success"): raise ProviderError("internal", "...")`.
 
 A documentation that names no error statuses is no reason to stop: keep the
 table above, write "not in the documentation" in your evidence, and say that

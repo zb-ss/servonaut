@@ -129,11 +129,20 @@ def find_root(files: Mapping[str, bytes]) -> str:
     return package_root(files, found[0])
 
 
-def _is_plain(part: str) -> bool:
-    return (
-        _NAME_PART.fullmatch(part) is not None
-        and part.split(".")[0].lower() not in rules.WINDOWS_DEVICE_NAMES
-    )
+def _check_part(name: str, part: str) -> None:
+    """One folder or file of *name*: the same file on every system."""
+    if part.startswith("."):
+        raise PackError(
+            f"The name {name!r} can't be packed: a name may not begin with a dot. "
+            "Remove the file or rename it."
+        )
+    if part.split(".")[0].lower() in rules.WINDOWS_DEVICE_NAMES:
+        raise PackError(
+            f"The name {name!r} can't be packed: {part!r} is a device name on "
+            "Windows. Rename it."
+        )
+    if _NAME_PART.fullmatch(part) is None:
+        raise PackError(f"The name {name!r} can't be packed. Use letters, digits, _ . + -")
 
 
 def _check_names(names: Iterable[str]) -> None:
@@ -142,8 +151,8 @@ def _check_names(names: Iterable[str]) -> None:
         parts = name.split("/")
         if "__pycache__" in parts:
             raise PackError(f"{name} is not source. Remove every __pycache__ folder.")
-        if not all(map(_is_plain, parts)):
-            raise PackError(f"The name {name!r} can't be packed. Use letters, digits, _ . + -")
+        for part in parts:
+            _check_part(name, part)
         if name.lower() in seen:
             raise PackError(f"Two files are named {name!r} apart from case. Rename one.")
         seen.add(name.lower())

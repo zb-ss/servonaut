@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import os
 from dataclasses import replace
+from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 
+from servonaut.connectors.suite import bench as bench_module
 from servonaut.connectors.suite.bench import default_limits
-from servonaut.connectors.suite.checks import CHECKS, errors, power
+from servonaut.connectors.suite.checks import CHECKS, errors, listing, power, secrets
 from servonaut.connectors.suite.checks.base import FAKE
+from servonaut.connectors.suite.project import find_project
 from servonaut.connectors.suite.runner import run_checks
 from servonaut.connectors.suite.stand import Stand
 
-from .projects import Sloppy
+from .projects import TOKEN, Sloppy
 
 NAMES = [check.name for check in CHECKS if FAKE in check.modes]
 
@@ -362,7 +367,7 @@ def test_a_stopped_listing_points_to_the_check_that_says_why(tmp_path, fault, ca
      "The host api.sloppy.test in connector.toml is a made-up one (.test)."),
     (("https://example.net/sloppy", "https://example.com/sloppy"),
      "source in connector.toml is still at example.com."),
-    ("evidence", "docs/evidence.md still has rows that say made up."),
+    ("evidence", "docs/evidence.md still has rows whose source is made up."),
 ])
 def test_what_is_left_of_the_template_is_a_warning(tmp_path, change, message):
     project = Sloppy(tmp_path)
@@ -467,3 +472,153 @@ def test_a_provider_that_refuses_a_wrong_key_with_403(tmp_path, short_waits, fau
     results = run(project, "error.credentials")
     results.update(run(project, "error.forbidden"))
     assert [item.status for item in results.values()] == ["passed", "passed"]
+
+
+@pytest.mark.parametrize("fault", ["token", "rpc"])
+@pytest.mark.parametrize("name", ["power.once", "power.effect", "power.refused"])
+def test_other_posts_are_not_power_requests(tmp_path, short_waits, fault, name):
+    result = one(Sloppy(tmp_path, fault), name)
+    assert result.status == "passed", result.message
+
+
+def test_a_repeated_action_is_counted_behind_a_token_request(tmp_path, short_waits):
+    result = one(Sloppy(tmp_path, "token_retry"), "power.once")
+    assert (result.status, result.message) == ("failed", (
+        "For one call the provider got the start request 2 times. Never repeat a "
+        "request that changes something: a second reboot is a second outage."
+    ))
+
+
+class _Record:
+    """A stand-in whose record changes once it was asked a number of times."""
+
+    def __init__(self, before, after, asked: int = 3):
+        self.before, self.after, self.left = before, after, asked
+
+    def record(self):
+        self.left -= 1
+        return self.before if self.left > 0 else self.after
+
+    def actions(self):
+        return []
+
+
+def _post(**more):
+    return {"method": "POST", **more}
+
+
+@pytest.mark.parametrize("before, after, waits", [
+    ([_post(status=200), {"method": "GET", "status": None}], [], False),
+    ([_post(status=None)], [_post(status=202)], True),
+    ([_post()], [], True),  # no "status" in the record: wait for the action
+])
+def test_the_wait_is_for_requests_not_yet_answered(monkeypatch, before, after, waits):
+    monkeypatch.setattr(power, "_SETTLE_SECONDS", 0.3)
+    stand = _Record(before, after)
+    asyncio.run(power._settled(stand, 0))
+    assert (stand.left <= 0) is waits
+
+
+def test_a_provider_that_hangs_taken_for_an_empty_list(tmp_path, short_waits):
+    result = one(Sloppy(tmp_path, "empty_on_timeout"), "error.hangs")
+    assert (result.status, result.message) == ("failed", (
+        "The provider did not answer in time, and the connector answered with an empty, "
+        "complete list. The app would forget every server that is not in it."
+    ))
+
+
+_HIDDEN = [(
+    '"state": words.get(item["state"], item["state"]), "public_ip": item["public_ip"],',
+    '"state": words.get(item["state"], item["state"]), "private_ip": item["public_ip"],',
+), (
+    '"name": item["name"],', '"name": item["name"] + " (" + item["part"] + ")",',
+)]
+
+
+@pytest.mark.parametrize("name", ["list.ids-stable", "list.states"])
+def test_servers_that_can_not_be_matched_are_not_a_pass(tmp_path, name):
+    project = Sloppy(tmp_path, "name_id")
+    code = project.package / "__init__.py"
+    text = code.read_text(encoding="utf-8")
+    for old, new in _HIDDEN:
+        assert old in text
+        text = text.replace(old, new)
+    project.write(code, text)
+    result = one(project, name)
+    assert (result.status, result.message) == ("skipped", (
+        "The stand-in's servers could not be matched with the listed ones by name, "
+        "address or host name, so nothing was compared. Give each listed server the "
+        "provider's name or one of its addresses."
+    ))
+
+
+@pytest.mark.parametrize("field", ["name", "public_ip", "private_ip", "hostname"])
+def test_a_server_is_matched_by_what_it_shares_with_the_stand_in(field):
+    server = {"name": "web-1", "public_ip": "10.0.0.1", "private_ip": "192.168.0.1",
+              "hostname": "web-1.internal"}
+    entry = {field: server[field]}
+    assert listing.matching([entry], server) == entry
+    assert listing.matching([{}], {"name": "web-1"}) is None
+
+
+# Its base64 holds "+", so that the URL-safe form differs.
+_ODD = "made-up~??>> token"
+
+
+@pytest.mark.parametrize("form", [
+    base64.urlsafe_b64encode(_ODD.encode()).decode(), _ODD.encode().hex(),
+    quote(_ODD, safe=""),
+], ids=["url-safe base64", "hex", "url-encoded"])
+def test_a_secret_is_found_in_every_form(form):
+    searched = SimpleNamespace(secret_forms={"API token": set(bench_module._forms(_ODD))})
+    assert secrets._in(searched, f"the provider said {form}") == ["API token"]
+
+
+def test_a_run_against_the_stand_in_passes_no_proxy_on(tmp_path):
+    assert not bench_module.Bench(find_project(Sloppy(tmp_path).folder)).limits.pass_proxy_settings
+
+
+def test_a_server_repeated_at_every_page_is_found_in_the_long_list(tmp_path):
+    result = one(Sloppy(tmp_path, "repeat_at_page"), "list.once")
+    assert result.status == "failed", result.message
+    assert result.message.startswith("The server 1198 is listed twice.") or (
+        "is listed twice." in result.message
+    )
+
+
+def test_the_time_of_the_first_answer_is_not_the_time_of_the_listing(tmp_path):
+    result = one(Sloppy(tmp_path, "slow_list"), "start.time")
+    assert result.status == "passed", result.message
+
+
+@pytest.mark.parametrize("fault", ["leak_basic", "leak_pair"])
+def test_a_secret_inside_a_basic_pair_is_found_and_hidden(tmp_path, short_waits, fault):
+    project = Sloppy(tmp_path, fault)
+    fake = project.folder / "tests" / "fake_api.py"
+    project.fake(fake.read_text(encoding="utf-8").replace(
+        '{"SLOPPY_TOKEN": token}', '{"SLOPPY_TOKEN": token, "SLOPPY_ZONE": "zone-a"}',
+    ))
+    report = asyncio.run(run_checks(project.folder, only=["secret.errors", "error.down"]))
+    said = "\n".join(report.lines()) + str(report.data())
+    results = {item.name: item for item in report.results}
+    assert results["secret.errors"].message == "The API token is in an error message."
+    assert "bWFkZS11cC10b2tlbi" not in said
+    for user in ("someone", "zone-a"):
+        assert base64.b64encode(f"{user}:{TOKEN}".encode()).decode() not in said
+
+
+def test_a_basic_value_with_an_unknown_user_is_hidden(tmp_path):
+    pair = base64.b64encode(b"someone:made-up-secret-0123").decode()
+    hidden = bench_module._without_basic(f"sent Basic {pair} and Basic bm90aGluZw==", {"made-up-secret-0123"})
+    assert hidden == "sent Basic <redacted> and Basic bm90aGluZw=="
+
+
+@pytest.mark.parametrize("text", [
+    "The address 10.0.0.1 and the names are made up.\n",
+    "| A server's address | /reference, the values are made up examples of our own | |\n",
+])
+def test_saying_which_values_are_examples_is_no_placeholder(tmp_path, text):
+    project = Sloppy(tmp_path)
+    (project.folder / "docs").mkdir()
+    (project.folder / "docs" / "evidence.md").write_text(text, encoding="utf-8")
+    assert one(project, "package.placeholders").status == "passed"

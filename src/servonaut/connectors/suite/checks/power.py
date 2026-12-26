@@ -51,8 +51,18 @@ def _server(bench: Bench, stand: Any, listed: Listed, action: str) -> Tuple[str,
     return provider_id, str(entry.get("id"))
 
 
-def _changing(stand: Any) -> int:
-    return sum(1 for item in stand.record() if item.get("method") != "GET")
+def _changing(stand: Any) -> List[dict]:
+    """The requests that are not GET: power requests, and whatever else a connector
+    or its provider uses POST for."""
+    return [item for item in stand.record() if item.get("method") != "GET"]
+
+
+def _unfinished(stand: Any) -> bool:
+    """Whether the stand-in may still be at work on a request."""
+    requests = _changing(stand)
+    if all("status" in item for item in requests):
+        return any(item["status"] is None for item in requests)
+    return len(stand.actions()) < len(requests)
 
 
 async def _settled(stand: Any, seconds: float) -> None:
@@ -62,7 +72,7 @@ async def _settled(stand: Any, seconds: float) -> None:
     next check, which would then blame the connector.
     """
     until = time.monotonic() + seconds + _SETTLE_SECONDS
-    while len(stand.actions()) < _changing(stand) and time.monotonic() < until:
+    while _unfinished(stand) and time.monotonic() < until:
         await asyncio.sleep(_POLL_SECONDS)
 
 
@@ -72,8 +82,8 @@ async def _pressed(
     """One power call.
 
     Returns:
-        The reply, the server's two ids (see ``_server``), the number of changing
-        requests and what the provider carried out.
+        The reply, the server's two ids (see ``_server``), the number of requests
+        that are not GET and what the provider carried out.
     """
     listed = await first_listing(bench)
     async with bench.stand() as stand:
@@ -85,7 +95,7 @@ async def _pressed(
         )
         if "seconds" in options:
             await _settled(stand, options["seconds"])
-        sent, done = _changing(stand), stand.actions()
+        sent, done = len(_changing(stand)), stand.actions()
     return reply, provider_id, native, sent, done
 
 
@@ -95,10 +105,13 @@ async def once(bench: Bench) -> Outcome:
     tries.append((actions[0], "power_slow", {"seconds": _SLOW_SECONDS}))
     async with bench.session() as (_spec, session):
         for action, scenario, options in tries:
-            sent = (await _pressed(bench, session, action, scenario, **options))[3]
-            if sent > 1:
+            _reply, provider_id, _native, _sent, done = await _pressed(
+                bench, session, action, scenario, **options,
+            )
+            times = _carried_out(done, provider_id, action)
+            if times > 1:
                 return failed(
-                    f"For one call the provider got the {action} request {sent} times. "
+                    f"For one call the provider got the {action} request {times} times. "
                     "Never repeat a request that changes something: a second reboot is "
                     "a second outage."
                 )
@@ -129,9 +142,11 @@ async def _state_after(bench: Bench, session: Any, action: str) -> str:
     return ""
 
 
-def _carried_out(done: list, provider_id: str, action: str) -> bool:
-    return any(
-        item.get("id") == provider_id and item.get("action") == action for item in done
+def _carried_out(done: list, provider_id: str, action: str) -> int:
+    """How often the provider carried out *action* on this server."""
+    return sum(
+        1 for item in done
+        if item.get("id") == provider_id and item.get("action") == action
     )
 
 

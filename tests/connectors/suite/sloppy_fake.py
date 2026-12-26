@@ -154,6 +154,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, control(name, json.loads(body or b"{}")))
         listener = "other" if self.server.server_port == other_port else "api"
         entry = self.record(url, listener)
+        command = self.command
+        if url.path == "/rpc":  # an API where every call is a POST to one path
+            url = urlsplit(json.loads(body)["path"])
+            command = "POST" if url.path.count("/") > 1 else "GET"
         if listener == "other":
             return self.answer(200, {"servers": [], "more": False})
         account, headers = entry["account"], {}
@@ -162,7 +166,9 @@ class Handler(BaseHTTPRequestHandler):
             status, data, headers = found
         elif account is None:
             status, data = 401, {}
-        elif self.command == "POST":
+        elif url.path == "/token":
+            status, data = 200, {"session": "made-up-session"}
+        elif command == "POST":
             status, data = powered(account, url.path)
         else:
             status, data = listed(account, parse_qs(url.query))

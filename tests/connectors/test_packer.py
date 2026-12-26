@@ -127,3 +127,32 @@ def test_a_link_is_refused(tmp_path):
     (folder / "src/acme_cloud/link.py").symlink_to(folder / "README.md")
     with pytest.raises(PackError, match="link or a special file"):
         pack_folder(folder)
+
+
+def packed(files: dict) -> bytes:
+    return packer.pack(
+        files, module="acme_cloud", version="0.1.0", summary="Servers of an example.",
+        requires_python=">=3.11",
+    )
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"src/acme_cloud/a.py": b"", "src/acme_cloud/A.py": b""}, "apart from case"),
+    ({"src/acme_cloud/__pycache__/a.pyc": b""}, "Remove every __pycache__ folder"),
+    ({f"src/acme_cloud/m{number}.py": b"" for number in range(packer.MAX_FILES)},
+     "at most 5000 files"),
+    ({"src/acme_cloud/large.bin": bytes(packer.MAX_WHEEL_BYTES)}, "16777216 bytes"),
+], ids=["case", "pycache", "files", "size"])
+def test_what_the_format_never_packs(change, message):
+    with pytest.raises(PackError, match=message):
+        packed({**FILES, **change})
+
+
+@pytest.mark.parametrize("name, message", [
+    ("src/acme_cloud/.DS_Store", "a name may not begin with a dot"),
+    ("src/acme_cloud/aux.py", "'aux.py' is a device name on Windows"),
+    ("src/acme_cloud/two words.py", "Use letters, digits"),
+])
+def test_the_message_says_what_is_wrong_with_a_name(name, message):
+    with pytest.raises(PackError, match=message):
+        packed({**FILES, name: b""})

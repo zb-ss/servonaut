@@ -40,8 +40,9 @@ Before you change code, ask for whatever of this you do not have:
 
 Do not ask for anything you can read in the documentation.
 
-Best: read the page on access, ask, then create the project. It exists already, so change what was answered
-differently: for signing in `auth=`, the settings and the stand-in's `accounts` and `credential_in`; without power
+The order: run `servonaut connector new <family> --yes` (--yes is needed without a terminal), read the provider's page
+on access, ask the person, then change what they answered differently. This project is already made, so go on from
+reading that page. For signing in change `auth=`, the settings and the stand-in's `accounts` and `credential_in`; without power
 actions the capabilities, the function, its test and its route. Before you say you are done, the person must have
 answered whether the connector may start, stop and reboot: these act on real servers. Without an answer, take the
 power actions out and say so. Publisher `community`, the title, MIT and `source` have defaults: report them.
@@ -65,8 +66,8 @@ Work in this order. Run `pytest` after every step, and `servonaut connector test
 2. **Copy real examples.** Put the documentation's own example answers into `tests/fixtures/`, unchanged except for
    real names and addresses, and note their source in `docs/evidence.md`. Build the stand-in's answers from these
    files, not from memory. If an example is not valid JSON (ids written as XXXXXXXXXXXX) or a list has none,
-   assemble one from documented examples: cut it down, mark the made-up values, and write in `docs/evidence.md`
-   which parts come from which pages.
+   assemble one from documented examples: cut it down, say below the table in `docs/evidence.md` which values are
+   examples of your own, and write there which parts come from which pages.
 3. **Change the stand-in** (`tests/fake_api.py`) to answer like the real API: the same paths, the same shape of a
    list page and of one server, the same status words. Change what is marked "Yours". The faults and the record of
    requests come from the helper package. If the provider's error answer, its limit answer or its page numbers look
@@ -92,6 +93,7 @@ Work in this order. Run `pytest` after every step, and `servonaut connector test
    capabilities you built. Write the `help` of each setting for a person who has never seen the provider's console:
    where the value is created and which rights it needs.
 6. **Change the README**: what the connector does, what it needs, and what start, stop and reboot do at this provider.
+   Write about stop only what the page says.
 
 ## What you must not do
 
@@ -114,14 +116,15 @@ check fails, read its message: it says what happened and what to do. `servonaut 
 says more about a check, here `list.pages`.
 
 Before you say you are done, read `docs/evidence.md` once more against the code: every endpoint, field, status word
-and header in `src/` and in `tests/fake_api.py` has a row, and every row has a source. Remove rows you no longer use.
+and header in `src/` and in `tests/fake_api.py` has a row, also the pattern an id must match and each word that only
+the stand-in uses. Every row has a source. Remove rows you no longer use.
 
 ## Done means all of this
 
 - [ ] `pytest` passes.
 - [ ] `servonaut connector test .` shows `0 failed`. Every warning is either fixed or explained in the README.
 - [ ] `docs/evidence.md` has a source for everything the code uses, or the row says "not in the documentation"; no
-      row says "made up", "assumed" or "probably".
+      row has "made up", "assumed" or "probably" as its source.
 - [ ] Nothing of the made-up provider is left: its address ends in `.test`, its status words and regions are made up.
 - [ ] The check `package.placeholders` passes: the hosts, `source` and the evidence are the real ones. If there is
       no address for the source code yet, only `source` is left and the README says so.

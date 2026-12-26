@@ -331,6 +331,7 @@ Without a command it shows this list.
 ```bash
 servonaut connector new acme-cloud           # make a new project
 servonaut connector test .                   # check it against its stand-in
+servonaut connector build .                  # pack it and print its hashes
 servonaut connector run . --keep             # try it and add it
 servonaut connector list
 servonaut connector remove acme-cloud
@@ -341,6 +342,7 @@ servonaut connector remove acme-cloud
 | `new <name>` | Makes the project of a new connector. Installs nothing and uses no network. | `--yes`, `--folder`, `--helper`, one option per question |
 | `run <folder>` | Starts the connector once with real settings and prints what it found. With `--keep` it adds it. | `--set KEY=VALUE`, `--account`, `--label`, `--python` |
 | `test [folder]` | Runs the named checks, against the project's stand-in or, with `--live`, reading from the provider. | `--only`, `--explain`, `--json`, `--live` |
+| `build <folder>` | Packs the wheel as the registry does and prints the submission file with both hashes. Runs nothing of the project. | `--out` |
 | `list` | Shows the added connectors and their accounts. | `--json` |
 | `remove <name>` | Removes a connector. | `--keep-settings`, `--yes` |
 

@@ -53,6 +53,15 @@ Unless you write them:
 | `page_of(request)` | The query value `page`; else 2 for an `offset` other than 0 or a `cursor`, `marker` or `page_token`; else 1 |
 | `part_of(request)` | The part named by a query value, else by a piece of the path |
 
+Your `routes` can also use these:
+
+| Method | What it does |
+|---|---|
+| `servers(account, part)` | The account's servers; with `part`, those of that region or zone |
+| `find(account, server_id)` | One server of the account, or `None` |
+| `word(server)` | The provider's status word of a server |
+| `apply_power(account, server_id, action)` | Carries out `start`, `stop` or `reboot`; `False` when there is no such server |
+
 A power action in the scenario `power_refused` answers
 `error(409, "the server is locked")`. If the provider documents no waiting
 time for its request limit, set `limit_says_wait = False`: the stand-in sends
@@ -101,7 +110,9 @@ The stand-in of your tests comes from the fixture `kit_provider` in your test
 file, which returns an instance of your class. Set up its servers or its
 behaviour there.
 
-In your own tests the fixture `kit` calls the connector and switches faults:
+In your own tests the fixture `kit` calls the connector and switches faults.
+`kit.fake.provider` is your class: `kit.fake.provider.page_limit = 30`
+changes the stand-in for one test.
 
 ```python
 def test_a_refused_credential_asks_the_user_to_sign_in_again(kit):
@@ -273,7 +284,7 @@ can't find is on
 | `error.credentials` | T L | Anything but `auth_failed` for a wrong credential. | Only then is the user asked to sign in again. | Map 401 to `auth_failed`. |
 | `error.forbidden` | T | Anything but `permission_denied` for a 403. | The user has to change what the credential may do, not the credential. | Map 403 to `permission_denied`. |
 | `error.down` | T | Anything but `provider_unavailable` while the provider is down. | The app keeps what it has and tries again soon. | Map 5xx and connection errors to `provider_unavailable`. |
-| `error.hangs` | T | A request without a time limit. | The app gives up and ends the connector. | Give every request a time limit of a few seconds. |
+| `error.hangs` | T | A request without a time limit, or no answer taken for an empty list. | The app gives up and ends the connector, or forgets servers. | Give every request a time limit of a few seconds. |
 | `error.garbage` | T | An answer that is not JSON taken for an empty list. | The app would forget every server. | Treat an answer that can't be read as a failure. |
 | `error.shape` | T | A failure that is not reported as the contract says. | The app can't tell what happened or what to do. | Return `isError` with an error object that has a known code. |
 

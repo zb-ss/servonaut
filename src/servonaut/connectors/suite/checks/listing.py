@@ -21,11 +21,20 @@ _COUNTS = (0, 1, 101)
 _EXAMPLES = 3
 
 
+#: Said when nothing can be compared with the stand-in's servers.
+UNMATCHED = (
+    "The stand-in's servers could not be matched with the listed ones by name, "
+    "address or host name, so nothing was compared. Give each listed server the "
+    "provider's name or one of its addresses."
+)
+
+
 def matching(entries: List[dict], server: dict) -> Optional[dict]:
-    """The listed entry of a server of the stand-in: by its name, else its address."""
-    for field in ("name", "public_ip"):
+    """The listed entry of a server of the stand-in: by its name, else an address."""
+    for field in ("name", "public_ip", "private_ip", "hostname"):
+        wanted = server.get(field)
         for entry in entries:
-            if entry.get(field) == server[field]:
+            if wanted and entry.get(field) == wanted:
                 return entry
     return None
 
@@ -93,12 +102,20 @@ async def all_servers(bench: Bench) -> Outcome:
 
 
 async def once(bench: Bench) -> Outcome:
-    listed = await first_listing(bench)
-    seen = Counter(str(entry.get("id")) for entry in listed.entries)
-    return found([
-        f"The server {bench.clean(name, 100)} is listed twice."
-        for name, count in seen.items() if count > 1
-    ])
+    listings = [await first_listing(bench)]
+    if not bench.real:
+        # The first one may fit into one page of the provider.
+        long = await bench.big(MANY)
+        if long.listing is not None:  # else another check says why it stopped
+            listings.append(long)
+    messages: dict = {}
+    for listed in listings:
+        seen = Counter(str(entry.get("id")) for entry in listed.entries)
+        messages.update(dict.fromkeys(
+            f"The server {bench.clean(name, 100)} is listed twice."
+            for name, count in seen.items() if count > 1
+        ))
+    return found(list(messages))
 
 
 async def live_count(bench: Bench) -> Outcome:

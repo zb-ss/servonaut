@@ -10,7 +10,7 @@ from servonaut.connectors.suite.bench import Bench, Listed, Skip
 from servonaut.connectors.suite.checks.base import (
     FAKE, LIVE, RUN, Check, Outcome, failed, first_listing, found, passed, skipped,
 )
-from servonaut.connectors.suite.checks.listing import matching
+from servonaut.connectors.suite.checks.listing import UNMATCHED, matching
 from servonaut.connectors.transport import ProcessInfo
 from servonaut.providers.contract import SERVER_STATES, ErrorCode, ProviderError
 
@@ -25,6 +25,8 @@ async def _differences(bench: Bench) -> List[str]:
     async with bench.stand(_EVERY_STATE) as stand:
         servers = stand.world()["accounts"][0]["servers"]
         listed = await bench.listed()
+    if servers and not any(matching(listed.entries, server) for server in servers):
+        raise Skip(UNMATCHED)
     messages = []
     for server in servers:
         entry = matching(listed.entries, server)

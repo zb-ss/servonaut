@@ -38,6 +38,7 @@ _FILES = (
     ("CLAUDE.md", "CLAUDE.md"),
     ("evidence.md", "docs/evidence.md"),
     ("gitignore", ".gitignore"),
+    ("gitattributes", ".gitattributes"),
     ("workflow.yml", ".github/workflows/test.yml"),
     ("init.py", "src/{{package}}/__init__.py"),
     ("main.py", "src/{{package}}/__main__.py"),
@@ -326,7 +327,8 @@ def check_folder(folder: Path) -> None:
     if folder.exists():
         if not folder.is_dir():
             raise NewError(f"{folder} is a file. Name a folder.")
-        if any(folder.iterdir()):
+        # A fresh clone of an empty repository is as good as empty.
+        if any(item.name != ".git" for item in folder.iterdir()):
             raise NewError(f"{folder} is not empty. Name a new or an empty folder.")
     elif not folder.parent.is_dir():
         raise NewError(f"There is no folder {folder.parent}. Make it first.")
@@ -343,7 +345,7 @@ def write_project(folder: Path, files: Mapping[str, str]) -> None:
         # Beside the target, so that moving it in place is one step.
         parent = folder.parent if folder.name else folder.resolve().parent
         staging = parent / f".servonaut-new-{secrets.token_hex(8)}"
-        staging.mkdir()
+        _make_staging(staging, folder)
         try:
             _write(staging, files)
             _move(staging, folder)
@@ -351,6 +353,16 @@ def write_project(folder: Path, files: Mapping[str, str]) -> None:
             shutil.rmtree(staging, ignore_errors=True)
     except OSError as exc:
         raise NewError(f"{folder} could not be written: {exc.strerror or exc}.") from None
+
+
+def _make_staging(staging: Path, folder: Path) -> None:
+    try:
+        staging.mkdir()
+    except OSError as exc:
+        raise NewError(
+            f"{folder} could not be written: the project is first put together in "
+            f"{staging.parent}, and that failed: {exc.strerror or exc}."
+        ) from None
 
 
 def _write(root: Path, files: Mapping[str, str]) -> None:

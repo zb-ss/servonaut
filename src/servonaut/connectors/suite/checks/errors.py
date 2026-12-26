@@ -7,7 +7,7 @@ from typing import Any, List, Tuple
 
 from servonaut.connectors.errors import NoAnswer
 from servonaut.connectors.session import LIST_SERVERS, SERVER_STATE
-from servonaut.connectors.suite.bench import Bench, Skip
+from servonaut.connectors.suite.bench import Bench, Listed, Skip
 from servonaut.connectors.suite.checks.base import (
     FAKE, LIVE, Check, Outcome, Reply, ask, failed, first_listing, passed, skipped,
 )
@@ -24,19 +24,15 @@ _REAL_403 = (
 _SHAPE = 'A failure must be a normal answer with isError and {"error": {"code", "message"}}. '
 
 
-async def _under(
-    bench: Bench, scenario: str, tool: str = LIST_SERVERS, arguments: Any = None,
-    timeout: float = 0, **options: Any,
-) -> Tuple[Reply, List[dict]]:
-    """One call while the stand-in has *scenario*, and what reached it."""
+async def _under(bench: Bench, scenario: str) -> Tuple[Reply, List[dict]]:
+    """One listing while the stand-in has *scenario*, and what reached it."""
     await first_listing(bench)
     async with bench.stand() as stand:
         spec = await bench.spec()
         async with bench.connector(spec) as session:
-            stand.scenario(scenario, **options)
+            stand.scenario(scenario)
             reply = await ask(
-                session, tool, arguments or {},
-                timeout or bench.limits.call_timeout_seconds,
+                session, LIST_SERVERS, {}, bench.limits.call_timeout_seconds,
             )
         record = stand.record()
     if not record:
@@ -120,18 +116,49 @@ async def down(bench: Bench) -> Outcome:
     return passed()
 
 
+def _listed_as_less(bench: Bench, reply: Reply, listed: Listed) -> str:
+    """The sentence for a fault answered as a complete list with servers missing."""
+    servers = reply.data.get("servers")
+    # With a next page there is more to come, so the number of servers says nothing.
+    if reply.data.get("complete") is not True or reply.data.get("next_cursor"):
+        return ""
+    known = len({str(entry.get("id")) for entry in listed.entries})
+    if not isinstance(servers, list) or len(servers) >= known:
+        return ""
+    if not servers:
+        return "answered with an empty, complete list."
+    return f"answered with a complete list of {len(servers)} of {known} servers."
+
+
 async def hangs(bench: Bench) -> Outcome:
     listed = await first_listing(bench)
-    tool, arguments = LIST_SERVERS, {}
-    if "state" in bench.need_manifest().capabilities and listed.entries:
-        tool, arguments = SERVER_STATE, {"id": str(listed.entries[0].get("id"))}
-    reply, _record = await _under(
-        bench, "hang", tool, arguments, HANG_SECONDS, seconds=HANG_SECONDS + 5,
-    )
-    if reply.timed_out:
+    asks_state = "state" in bench.need_manifest().capabilities and bool(listed.entries)
+    async with bench.stand() as stand:
+        spec = await bench.spec()
+        async with bench.connector(spec) as session:
+            stand.scenario("hang", seconds=HANG_SECONDS + 5)
+            state = listing = Reply()
+            if asks_state:
+                first = {"id": str(listed.entries[0].get("id"))}
+                state = await ask(session, SERVER_STATE, first, HANG_SECONDS)
+            if not state.timed_out:
+                # A listing may take several requests: it gets the app's own limit.
+                limit = bench.limits.call_timeout_seconds if asks_state else HANG_SECONDS
+                listing = await ask(session, LIST_SERVERS, {}, limit)
+        record = stand.record()
+    if not record:
+        raise Skip(_UNASKED)
+    if state.timed_out or (listing.timed_out and not asks_state):
         return failed(
             "The provider did not answer and the connector was still waiting after "
             f"{HANG_SECONDS:g} s. Put a time limit on every request."
+        )
+    less = _listed_as_less(bench, listing, listed)
+    if less:
+        return failed(
+            f"The provider did not answer in time, and the connector {less} The app "
+            "would forget every server that is not in it.",
+            "Treat a request that got no answer as a failure.",
         )
     return passed()
 
@@ -200,8 +227,8 @@ CHECKS = (
         "Map 5xx and connection errors to provider_unavailable.", down,
     ),
     Check(
-        "error.hangs", "A request without a time limit.",
-        "The app gives up and ends the connector.",
+        "error.hangs", "A request without a time limit, or no answer taken for an empty list.",
+        "The app gives up and ends the connector, or forgets servers.",
         "Give every request a time limit of a few seconds.", hangs,
     ),
     Check(

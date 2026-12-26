@@ -221,3 +221,43 @@ def test_the_command_line_does_not_load_mcp_until_a_test_runs(tmp_path):
         capture_output=True, text=True, timeout=60, check=True,
     )
     assert done.stdout == "False\n"
+
+
+@pytest.mark.parametrize("words", [[], ["--live"]])
+def test_text_from_outside_is_cleaned_in_an_error(capsys, tmp_path, words):
+    folder = tmp_path / "bad\x1b[31mname"
+    folder.mkdir()
+    parser = argparse.ArgumentParser()
+    add_connector_parser(parser.add_subparsers(dest="subcommand"))
+    args = parser.parse_args(["connector", "test", str(folder), *words])
+    assert handle_connector_command(args) == 2
+    printed = capsys.readouterr()
+    assert "No connector.toml found" in printed.out + printed.err
+    assert "\x1b" not in printed.out + printed.err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM can't be sent there")
+def test_a_kill_signal_leaves_no_temporary_folder(tmp_path):
+    project = Sloppy(tmp_path / "project", "hang")
+    temporary = tmp_path / "tmp"
+    temporary.mkdir()
+    source = Path(servonaut.__file__).resolve().parents[1]
+    process = subprocess.Popen(
+        [sys.executable, "-m", "servonaut.main", "connector", "test", str(project.folder)],
+        env={**child_environment(tmp_path, source), "TMPDIR": str(temporary)},
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while len(project.started()) < 2:  # the stand-in and the connector
+            assert time.monotonic() < deadline and process.poll() is None
+            time.sleep(0.05)
+        process.send_signal(signal.SIGTERM)
+        _, errors = process.communicate(timeout=30)
+    finally:
+        process.kill()
+        process.wait()
+    assert process.returncode == 2, errors
+    assert "Stopped." in errors and "Traceback" not in errors
+    assert_all_ended(project)
+    assert not list(temporary.glob("servonaut-connector-*"))

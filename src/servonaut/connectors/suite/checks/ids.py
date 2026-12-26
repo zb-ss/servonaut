@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
-from servonaut.connectors.suite.bench import Bench, Listed
+from servonaut.connectors.suite.bench import Bench, Listed, Skip
 from servonaut.connectors.suite.checks.base import (
     FAKE, LIVE, RUN, Check, Outcome, failed, first_listing, passed, skipped, warning,
 )
-from servonaut.connectors.suite.checks.listing import matching
+from servonaut.connectors.suite.checks.listing import UNMATCHED, matching
 from servonaut.connectors.transport import ProcessInfo
 from servonaut.providers.contract import server_id
 
@@ -74,6 +74,8 @@ async def stable(bench: Bench) -> Outcome:
         servers = stand.world()["accounts"][0]["servers"]
     if not servers:
         return skipped("The stand-in has no server.")
+    if not any(matching(before.entries, server) for server in servers):
+        raise Skip(UNMATCHED)
     async with bench.session() as (spec, session):
         for event, changes in _steps(servers[0]["id"]):
             async with bench.stand() as stand:

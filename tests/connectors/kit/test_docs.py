@@ -199,6 +199,6 @@ def test_the_collectors_find_what_a_page_says():
 def test_the_reference_has_a_section_for_every_author_command():
     text = (ROOT / "docs" / "cli-reference.md").read_text(encoding="utf-8")
     section = text.split("## `servonaut connector`\n", 1)[1].split("\n## ", 1)[0]
-    for name in ("new", "run", "test", "list", "remove"):
+    for name in ("new", "run", "test", "build", "list", "remove"):
         assert f"| `{name}" in section, name
     assert not [problem for problem in map(command_problem, commands(section)) if problem]

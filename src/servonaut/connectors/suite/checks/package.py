@@ -103,8 +103,11 @@ def _made_up_evidence(bench: Bench) -> bool:
             text = stream.read(_PROJECT_MAX_BYTES).decode("utf-8", "replace")
     except OSError:
         return False
+    # A whole cell: a row may also say which of its values are examples.
     return any(
-        line.startswith("|") and _MADE_UP_ROW in line.lower() for line in text.splitlines()
+        line.startswith("|")
+        and any(cell.strip().lower() == _MADE_UP_ROW for cell in line.split("|"))
+        for line in text.splitlines()
     )
 
 
@@ -125,7 +128,7 @@ async def placeholders(bench: Bench) -> Outcome:
     if urlsplit(manifest.source).hostname == PLACEHOLDER_SOURCE:
         left.append(f"source in connector.toml is still at {PLACEHOLDER_SOURCE}.")
     if _made_up_evidence(bench):
-        left.append("docs/evidence.md still has rows that say made up.")
+        left.append("docs/evidence.md still has rows whose source is made up.")
     left += [
         f"The dependency {bench.clean(name, 128)} in pyproject.toml comes from a path "
         "or an address. Give its version on PyPI."

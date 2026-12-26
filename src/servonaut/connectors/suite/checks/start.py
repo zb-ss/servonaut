@@ -88,8 +88,10 @@ async def time_to_answer(bench: Bench) -> Outcome:
     visit = await _started(bench)
     if not visit.started:
         return skipped(_NOT_STARTED)
-    if visit.seconds > FIRST_ANSWER_SECONDS:
-        return warning(f"The first answer took {visit.seconds:.1f} s.")
+    # Until it had described itself: the listing has a time limit of its own.
+    took = visit.start_seconds or 0.0
+    if took > FIRST_ANSWER_SECONDS:
+        return warning(f"The first answer took {took:.1f} s.")
     return passed()
 
 

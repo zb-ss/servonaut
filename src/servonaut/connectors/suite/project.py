@@ -54,13 +54,20 @@ def _packages(folder: Path) -> List[Path]:
     })
 
 
+def _is_project(folder: Path) -> bool:
+    return (folder / "pyproject.toml").is_file() or venv_python(folder).exists()
+
+
 def _root_of(package: Path) -> Path:
-    """The project of a package folder that was named itself."""
-    if venv_python(package).exists() or not (package / "__init__.py").is_file():
+    """The project of a package folder that was named itself.
+
+    Its environment need not be there: packing works without one.
+    """
+    if _is_project(package) or not (package / "__init__.py").is_file():
         return package
     parent = package.parent
     project = parent.parent if parent.name == "src" else parent
-    return project if venv_python(project).exists() else package
+    return project if _is_project(project) else package
 
 
 def find_project(folder: Path) -> Project:

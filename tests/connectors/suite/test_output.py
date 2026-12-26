@@ -116,3 +116,12 @@ def test_no_address_in_an_option(monkeypatch, capsys):
     command(monkeypatch, "new", "--help")
     assert "http" not in capsys.readouterr().out
     assert "http" in next(item.text for item in QUESTIONS if item.key == "publisher")
+
+
+@pytest.mark.parametrize("mode, told", [
+    ("fake", "web-7 could not be read."),
+    ("live", "What it found is in the error output."),
+])
+def test_the_error_of_a_real_account_stays_out_of_the_json(mode, told):
+    report = Report((), error="web-7 could not be read.", mode=mode)
+    assert report.data()["error"] == told

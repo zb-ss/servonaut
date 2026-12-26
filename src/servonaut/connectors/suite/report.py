@@ -11,6 +11,7 @@ from servonaut import __version__
 from servonaut.connectors.manifest import Manifest
 from servonaut.connectors.suite.checks import SUITE
 from servonaut.connectors.suite.checks.base import FAILED, PASSED, SKIPPED, WARNING
+from servonaut.connectors.text import outside_text
 from servonaut.providers.contract import CONTRACT_VERSION
 
 NOT_RUN = "not_run"
@@ -18,6 +19,7 @@ NOT_RUN = "not_run"
 _LEFT_OUT = "What it found is in the error output."
 EXIT_CODES = {PASSED: 0, FAILED: 1, NOT_RUN: 2}
 _SHARED_REASON = 3  # skips in a row from which on they are one line
+_ERROR_SHOWN = 2000
 
 
 @dataclass(frozen=True)
@@ -85,7 +87,8 @@ class Report:
                 for status in (PASSED, FAILED, WARNING, SKIPPED)
             ))
         if self.error:
-            lines.append(f"The test could not run: {self.error}")
+            # It may name a folder or repeat what the stand-in said.
+            lines.append(f"The test could not run: {outside_text(self.error, _ERROR_SHOWN)}")
         return lines
 
     def _told(self, item: Result) -> str:

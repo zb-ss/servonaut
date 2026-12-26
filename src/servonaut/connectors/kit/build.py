@@ -8,9 +8,13 @@ there already.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import os
 import re
+import secrets
 import sys
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import List, Mapping, Optional, Set, Tuple
@@ -44,6 +48,8 @@ _MAKE_LOCK = (
 )
 _REQUIREMENT_NAME = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _TOO_LARGE = ("too_many_files", "unpacks_too_large")
+# A private key, or what an editor or Python leaves beside the sources.
+_UNWANTED = re.compile(r"(.*/)?(id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|pyc|orig))")
 
 
 class BuildError(Exception):
@@ -95,6 +101,11 @@ def _dependencies(root: Path) -> Tuple[List[str], bool]:
 
 def _pinned(lock: bytes, limits: MarketLimits) -> Set[str]:
     """The names *lock* pins, read as the app reads it."""
+    if b"\r" in lock:
+        raise BuildError(
+            f"{LOCK_FILE} has Windows line ends. Save it with LF line ends, and keep "
+            "`* text=auto eol=lf` in .gitattributes so that Git leaves them."
+        )
     try:
         pins = parse_lock(lock, max_pins=limits.lock_max_pins)
     except LockError as exc:
@@ -165,8 +176,16 @@ def _repository_path(root: Path) -> str:
     return ""
 
 
-def _warnings(manifest: Manifest, files: Mapping[str, bytes]) -> Tuple[str, ...]:
-    found = []
+def _warnings(
+    manifest: Manifest, files: Mapping[str, bytes], wheel: bytes,
+) -> Tuple[str, ...]:
+    with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
+        packed = archive.namelist()
+    found = [
+        f"{name} is packed into the wheel and looks like a key or a leftover. Remove "
+        "it if it does not belong there."
+        for name in packed if _UNWANTED.fullmatch(name)
+    ]
     windows = sorted(path for path, data in files.items() if b"\r\n" in data)
     if windows:
         found.append(
@@ -196,14 +215,35 @@ def _submission(manifest: Manifest, root: Path, packed: Packed) -> str:
     )
 
 
+def _write(target: Path, data: bytes, what: str) -> None:
+    """All of *data* at *target*, or what was there before.
+
+    Raises:
+        BuildError: It could not be written.
+    """
+    partial = target.with_name(f".{target.name}.{secrets.token_hex(8)}")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            partial.write_bytes(data)
+            os.replace(partial, target)
+        finally:
+            partial.unlink(missing_ok=True)
+    except OSError as exc:
+        raise BuildError(
+            f"{what} could not be written to {target.parent}: {exc.strerror}. Name a "
+            "folder you can write to, with room on its disk."
+        ) from None
+
+
 def build(folder: Path, out: Optional[Path] = None) -> Built:
     """Write the wheel of the connector in *folder* to *out*, or its ``dist``.
 
     Writes an empty lock file where a project without dependencies has none.
 
     Raises:
-        BuildError, ManifestError, PackError, ProjectError: Nothing was written.
-        OSError: A file could not be written.
+        BuildError, ManifestError, PackError, ProjectError: No file was left half
+            written.
     """
     project = find_project(folder)
     manifest = load_manifest(project.manifest_path)
@@ -216,12 +256,11 @@ def build(folder: Path, out: Optional[Path] = None) -> Built:
     packed = pack_files(files)
     _check_as_installed(packed, manifest, limits)
     target = (out or project.root / OUTPUT_FOLDER) / packed.name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(packed.wheel)
+    _write(target, packed.wheel, "The wheel")
     made_lock = LOCK_FILE not in found
     if made_lock:
-        (project.root / LOCK_FILE).write_bytes(packed.lock)
+        _write(project.root / LOCK_FILE, packed.lock, LOCK_FILE)
     return Built(
         target, len(packed.wheel), _submission(manifest, project.root, packed),
-        made_lock, _warnings(manifest, files),
+        made_lock, _warnings(manifest, files, packed.wheel),
     )

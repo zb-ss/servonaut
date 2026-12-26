@@ -60,7 +60,8 @@ does it with a real account.
 ### A secret in another form
 
 The checks `secret.errors` and `secret.fields` look for each secret setting
-as it is, and in its base64, hexadecimal and URL-encoded forms. They do not
+as it is, and in its base64, hexadecimal and URL-encoded forms, also as the
+password of a `Basic` sign-in with another setting as the name. They do not
 find a signature or a token that is derived from a secret: an HMAC of a
 request, a session token the provider gave in exchange for a password, a
 hash.

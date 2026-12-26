@@ -17,10 +17,11 @@ import getpass
 import json
 import logging
 import os
+import signal
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import (
@@ -265,8 +266,11 @@ def handle_connector_command(args: argparse.Namespace) -> int:
     from servonaut.connectors.suite.project import ProjectError
 
     manager = ConfigManager(Path(args.config) if getattr(args, "config", None) else None)
+    # ``run`` starts a connector in a temporary folder, which has to go with it.
+    stops = _stops_like_ctrl_c() if handler is _run else nullcontext()
     try:
-        return handler(args, manager)
+        with stops:
+            return handler(args, manager)
     except (_Refused, ProjectError, StoreError, ManifestError, LaunchError) as exc:
         print(f"Error: {outside_text(str(exc), 4 * _SHOWN)}", file=sys.stderr)
         return _FAILED
@@ -275,6 +279,23 @@ def handle_connector_command(args: argparse.Namespace) -> int:
         return _FAILED
     finally:
         registration.shutdown()
+
+
+@contextmanager
+def _stops_like_ctrl_c() -> Iterator[None]:
+    """A kill signal ends the run as Ctrl+C does, so that nothing is left behind."""
+    def stop(_number: int, frame: Any) -> None:
+        ctrl_c = signal.getsignal(signal.SIGINT)
+        if callable(ctrl_c):
+            ctrl_c(signal.SIGINT, frame)
+        else:  # started in the background, where Ctrl+C is ignored
+            raise KeyboardInterrupt
+
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before or signal.SIG_DFL)
 
 
 def _store(limits: HostLimits) -> ConnectorStore:
@@ -423,7 +444,8 @@ def _test(args: argparse.Namespace) -> int:
         return _OK
     try:
         folder = Path(args.folder).expanduser().resolve()
-        with _progress(sys.stderr.isatty() and not args.json) as progress:
+        shown = sys.stderr.isatty() and not args.json
+        with _stops_like_ctrl_c(), _progress(shown) as progress:
             if args.live:
                 report = _test_live(args, folder, progress)
             else:
@@ -431,7 +453,7 @@ def _test(args: argparse.Namespace) -> int:
                     run_checks(folder, args.python, args.only, progress=progress),
                 )
     except (_Refused, ProjectError, StoreError, ManifestError, LaunchError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(f"Error: {outside_text(str(exc), 4 * _SHOWN)}", file=sys.stderr)
         return _NOT_RUN
     except KeyboardInterrupt:
         print("\nStopped. Nothing was changed.", file=sys.stderr)

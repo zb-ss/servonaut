@@ -71,3 +71,17 @@ def test_two_packages_name_both(tmp_path):
 def test_a_file_is_not_a_project(tmp_path):
     with pytest.raises(ProjectError, match="is not a folder"):
         find_project(tmp_path / "nothing")
+
+
+@pytest.mark.parametrize("where", ["src/acme", "acme"])
+def test_the_package_folder_finds_its_project_without_an_environment(tmp_path, where):
+    package(tmp_path / where)
+    (tmp_path / "pyproject.toml").write_text("")
+    assert find_project(tmp_path / where) == Project(tmp_path, tmp_path / where)
+
+
+def test_a_project_without_src_is_its_own_project(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("")
+    package(tmp_path / "flat")
+    (tmp_path / "flat" / "pyproject.toml").write_text("")
+    assert find_project(tmp_path / "flat").root == tmp_path / "flat"
