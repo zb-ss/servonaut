@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
+from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
@@ -1491,6 +1492,9 @@ async def _handle(args: argparse.Namespace) -> int:
         return _EXIT_ERROR
     except ClientUpdateRequiredError as exc:
         print(exc.message, file=sys.stderr)
+        return _EXIT_ERROR
+    except PersonalVaultUnopenable as exc:
+        print(str(exc), file=sys.stderr)
         return _EXIT_ERROR
     except APIError as exc:
         message = await _not_found_message(services, args) if exc.status == 404 else None

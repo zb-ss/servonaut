@@ -923,6 +923,12 @@ class VaultCommandService:
             # Nothing is approved from a hint; say once that this vault waits.
             background.log_blocked_vault(vault_id)
             return
+        except Exception:
+            closed = await self._closed_reason(vault_id)
+            if closed is None:
+                raise
+            background.log_closed_vault(vault_id, str(closed))
+            return
         if event_type == "vault.recipient_pending" and self.config.vault.auto_grant is True:
             background.log_blocked_vaults(await self.process_grants(vault_id=vault_id, interactive=False))
         # Rotation/exposure/enrolment events intentionally only refresh verified
@@ -1306,7 +1312,38 @@ class VaultCommandService:
     async def get_vault(self, *, vault_id: str) -> dict[str, Any]:
         return await self.vaults.get_vault(vault_id)
 
+    async def _closed_reason(self, vault_id: str) -> PersonalVaultUnopenable | None:
+        """Why *vault_id* cannot be used, when it is the user's own closed personal vault.
+
+        Asked only after something failed; when the list cannot be read, the
+        first failure is what gets reported.
+        """
+        try:
+            for row in await self.list_vaults():
+                if row.get("vault_id") == vault_id and is_closed_personal(row):
+                    return self._closed_personal(row)
+        except Exception as exc:  # noqa: BLE001 - only a better explanation
+            logger.debug("Could not read why a vault failed (%s)", loggable_failure(exc))
+        return None
+
+    @contextlib.asynccontextmanager
+    async def _explaining_closed(self, vault_id: str) -> AsyncIterator[None]:
+        """Turn a failure on a closed personal vault into the sentence the pickers show."""
+        try:
+            yield
+        except PersonalVaultUnopenable:
+            raise
+        except Exception as exc:
+            closed = await self._closed_reason(vault_id)
+            if closed is None:
+                raise
+            raise closed from exc
+
     async def list_items(self, *, vault_id: str, include_deleted: bool = False) -> dict[str, Any]:
+        async with self._explaining_closed(vault_id):
+            return await self._all_items(vault_id, include_deleted)
+
+    async def _all_items(self, vault_id: str, include_deleted: bool) -> dict[str, Any]:
         cursor: str | None = None
         seen: set[str] = set()
         data: list[dict[str, Any]] = []
@@ -1450,7 +1487,8 @@ class VaultCommandService:
         missing = [row for row in named if self._key_name_cache_key(vault_id, row) not in self._key_names]
         unverified: set[tuple[str, str, Any]] = set()
         if missing:
-            vault = await self.vaults.get_vault(vault_id)
+            async with self._explaining_closed(vault_id):
+                vault = await self.vaults.get_vault(vault_id)
             gate = asyncio.Semaphore(_KEY_NAME_FETCHES)
 
             async def fetch(row: Mapping[str, Any]) -> tuple[Mapping[str, Any], Any]:

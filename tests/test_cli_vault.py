@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from servonaut.cli import vault
+from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.api_client import APIError
@@ -2563,3 +2564,18 @@ def test_the_sentence_about_a_rotation_says_only_what_the_answer_holds(answer, s
     from servonaut.services.vault.display import rotation_summary
 
     assert rotation_summary(answer) == said
+
+
+def test_items_of_a_closed_vault_prints_the_sentence_alone(capsys) -> None:
+    class Service:
+        async def list_items(self, **_kwargs):
+            raise PersonalVaultUnopenable("start_over", "This vault cannot be opened.")
+
+    vault.set_vault_service_factory(Service)
+    try:
+        args = _parser().parse_args(["vault", "items", "--vault", VAULT_ID])
+        assert vault.handle_vault_command(args) == 1
+    finally:
+        vault.set_vault_service_factory(None)
+
+    assert capsys.readouterr().err == "This vault cannot be opened.\n"
