@@ -123,6 +123,16 @@ def _verdict(record: Record) -> Optional["Verdict"]:
     return verdict
 
 
+def _stopped(family: str) -> bool:
+    """Whether the signed list no longer lets *family* run. Starts nothing."""
+    try:
+        record = connector_store(limits_from(_config)).record(family)
+    except StoreError:
+        return False  # the start says what is wrong with the list of connectors
+    verdict = None if record is None else _verdict(record)
+    return verdict is not None and verdict.stops
+
+
 def spec_for(family: str, uid: str, *, keeping: bool = False) -> LaunchSpec:
     """The process of one account as its settings are now.
 
@@ -181,7 +191,7 @@ def _backend(
         raise ValueError(problem)
     return ConnectorBackend(
         title, functools.partial(spec_for, family, uid), capabilities,
-        limits, _Host(limits),
+        limits, _Host(limits), functools.partial(_stopped, family),
     )
 
 

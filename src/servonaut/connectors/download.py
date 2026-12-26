@@ -15,9 +15,11 @@ import contextlib
 import functools
 import hashlib
 import http.client
+import logging
 import os
 import selectors
 import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -30,6 +32,8 @@ from typing import Iterator, List, Optional
 from servonaut import __version__
 from servonaut.utils.tls import client_ssl_context
 from servonaut.utils.transfer import HttpsOnlyRedirectHandler
+
+logger = logging.getLogger(__name__)
 
 UNREACHABLE = "unreachable"
 HTTP_ERROR = "http_error"
@@ -51,8 +55,9 @@ class DownloadError(ValueError):
     Attributes:
         code: ``unreachable``, ``http_error``, ``content_encoded``,
             ``too_large`` or ``wrong_file``.
-        detail: The HTTP status, or why it could not be reached. It can hold
-            text from outside: clean it before showing it.
+        detail: The HTTP status, or a reason a person can act on why it could
+            not be reached, else "". The status is text from outside: clean it
+            before showing it.
     """
 
     def __init__(self, code: str, detail: str = "") -> None:
@@ -235,10 +240,25 @@ def _network(watch: _Watch) -> Iterator[None]:
         raise DownloadError(HTTP_ERROR, str(exc.code)) from exc
     except urllib.error.URLError as exc:
         watch.check()
-        raise DownloadError(UNREACHABLE, str(exc.reason)) from exc
+        raise _unreachable(exc.reason) from exc
     except (OSError, http.client.HTTPException, ValueError) as exc:
         watch.check()
-        raise DownloadError(UNREACHABLE, type(exc).__name__) from exc
+        raise _unreachable(exc) from exc
+
+
+def _unreachable(reason: object) -> DownloadError:
+    """Only a reason a person can act on is kept; its class goes to the log."""
+    logger.warning("A download did not reach its server: %s", type(reason).__name__)
+    detail = ""
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        detail = "its certificate could not be verified"
+    elif isinstance(reason, ssl.SSLError):
+        detail = "the secure connection failed"
+    elif isinstance(reason, (socket.timeout, TimeoutError)):
+        detail = "timed out"
+    elif str(reason).startswith("Tunnel connection failed"):  # a proxy's answer
+        detail = "the proxy refused the connection"
+    return DownloadError(UNREACHABLE, detail)
 
 
 class _Redirect(HttpsOnlyRedirectHandler):

@@ -407,7 +407,7 @@ ERRORS = {
         "What this computer has stored about {name} can't be read. Remove it and install "
         "it again: servonaut connector remove {family}"
     ),
-    "unreachable": "Could not reach the server to download {name} ({detail}). Check your connection and try again. Nothing was changed.",
+    "unreachable": "Could not reach the server to download {name}{why}. Check your internet connection and try again. Nothing was changed.",
     "http_error": "The server answered with an error ({detail}) while {name} was downloaded. Try again later. Nothing was changed.",
     "content_encoded": "The server sent {name} in a packed form that was not asked for; a proxy on the way may be the reason. Try again later. Nothing was changed.",
     "package_changed": (
@@ -479,6 +479,11 @@ def _sentence(text: str) -> str:
     return found if not found or found[-1] in ".!?" else f"{found}."
 
 
+def _in_brackets(reason: str) -> str:
+    """A reason behind a sentence, when there is one to give."""
+    return f" ({clean(reason)})" if reason else ""
+
+
 def error(
     code: str, *, name: str, wanted: str, detail: str = "", app: str = "",
     family: str = "", folder: str = "", log: str = "",
@@ -487,6 +492,7 @@ def error(
     return ERRORS[code].format(
         name=clean(name), wanted=clean(wanted), detail=shown or "no reason given",
         app=clean(app), family=clean(family), folder=clean(folder), log=clean(log),
+        why=_in_brackets(detail),
     )
 
 
@@ -538,14 +544,14 @@ def verdict_block(
     if code == gate.NOT_LISTED:
         return [
             f"{name} ({clean(connector_id)}) is not in Servonaut's list of reviewed "
-            "connectors any more and has been stopped. This happens when a version was not "
-            "published by the Servonaut registry.",
+            "connectors any more and has been stopped. This happens when the registry took "
+            "a version out of its list, or never published it.",
             "Servonaut does not start it any more. Its servers stay in your list as they "
             "were last seen.",
             "What to do:",
             f"  1. Replace the credentials you gave it. Accounts: {labels}.",
-            f"  2. Remove it (servonaut connector remove {clean(family)}) and install it "
-            "again from the list.",
+            f"  2. Remove it (servonaut connector remove {clean(family)}). "
+            "servonaut connector search shows what the list offers now.",
         ]
     if code == gate.WARNED:
         return [
@@ -578,7 +584,7 @@ def verified(name: str, connector_id: str, unchanged: bool) -> str:
 
 _DAMAGED = "The {list} from {host} is damaged and was not used."
 _REFRESH = {
-    "unreachable": "Could not reach {host} ({reason}).",
+    "unreachable": "Could not reach {host}{why}. Check your internet connection and try again.",
     "http_error": "{host} answered with an error ({reason}).",
     "expired": "The {list} from {host} has run out. This computer says it is {now}.",
     "not_yet_valid": (
@@ -641,7 +647,7 @@ def refresh_problem(
     return _REFRESH.get(code, _DAMAGED).format(
         list="list of signing keys" if keys else "list of connectors", host=clean(host),
         reason=clean(reason) or "no reason given", now=day(now), path=clean(path),
-        folder=clean(folder),
+        folder=clean(folder), why=_in_brackets(reason),
     )
 
 

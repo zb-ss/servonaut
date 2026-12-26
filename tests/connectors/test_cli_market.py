@@ -261,7 +261,7 @@ def test_verify_list_and_remove(cli):
     )),
     ("not listed", (
         "Made Cloud 1.0.0 (community/madecloud) is not in Servonaut's list of reviewed",
-        "  2. Remove it (servonaut connector remove madecloud) and install it again",
+        "  2. Remove it (servonaut connector remove madecloud). servonaut connector search",
     )),
 ])
 def test_list_says_why_a_connector_is_stopped(cli, state, lines):
@@ -682,3 +682,35 @@ def test_the_word_of_the_list_stands_before_switched_off(cli, how):
     assert "installed from the list, files in " in out and "connector_" not in out
     _, listed, _ = cli("list", "--json")
     assert f'"state": "connector_{how}"' in listed
+
+
+def test_a_connector_off_the_list_has_words_for_both_causes():
+    lines = "\n".join(text.verdict_block(
+        gate.NOT_LISTED, title="T", version="1.0.0", connector_id=_ID, family=_FAMILY,
+        reason="", since="", checked_at="", accounts=(),
+    ))
+
+    assert "took a version out of its list, or never published it" in lines
+    assert "install it again" not in lines
+    assert "servonaut connector search shows what the list offers now" in lines
+
+
+@pytest.mark.parametrize("reason, shown", [
+    ("", ""), ("timed out", " (timed out)"),
+])
+def test_an_unreachable_server_is_said_without_a_placeholder(reason, shown):
+    said = text.refresh_problem(
+        download.UNREACHABLE, keys=False, host="h.example.test", reason=reason,
+        now="2027-01-20", path="/p", folder="/f",
+    )
+    assert said == (
+        f"Could not reach h.example.test{shown}. "
+        "Check your internet connection and try again."
+    )
+    downloading = text.error(
+        download.UNREACHABLE, name="Made Cloud", wanted="madecloud", detail=reason,
+    )
+    assert downloading == (
+        f"Could not reach the server to download Made Cloud{shown}. "
+        "Check your internet connection and try again. Nothing was changed."
+    )

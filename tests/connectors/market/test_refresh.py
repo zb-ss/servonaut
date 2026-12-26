@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import os
 import selectors
 import socket
@@ -247,7 +248,34 @@ def test_nothing_listens(monkeypatch, store):
 
     done = _market(store).refresh()
 
-    assert done.error == "unreachable" and done.detail
+    assert (done.error, done.detail) == ("unreachable", "")
+
+
+@pytest.mark.parametrize("raised, detail", [
+    (ssl.SSLCertVerificationError(1, "CERTIFICATE_VERIFY_FAILED"),
+     "its certificate could not be verified"),
+    (ssl.SSLError("WRONG_VERSION_NUMBER"), "the secure connection failed"),
+    (socket.timeout("timed out"), "timed out"),
+    (OSError("Tunnel connection failed: 407 Proxy Authentication Required"),
+     "the proxy refused the connection"),
+    (OSError(111, "Connection refused"), ""),
+    (http.client.RemoteDisconnected("closed"), ""),
+], ids=["certificate", "tls", "time limit", "proxy", "refused", "hung up"])
+@pytest.mark.parametrize("wrapped", [False, True], ids=["raised", "in a URLError"])
+def test_only_a_reason_a_person_can_act_on_is_kept(
+    store, monkeypatch, caplog, raised, detail, wrapped,
+):
+    error = urllib.error.URLError(raised) if wrapped else raised
+
+    def _fails(*_args, **_named):
+        raise error
+
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _fails)
+
+    done = _market(store).refresh()
+
+    assert (done.error, done.detail) == ("unreachable", detail)
+    assert type(raised).__name__ in caplog.text
 
 
 def test_the_proxy_of_the_user_is_used(host, monkeypatch):

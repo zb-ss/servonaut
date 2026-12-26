@@ -213,12 +213,15 @@ class ConnectorBackend:
     def __init__(
         self, title: str, spec_factory: Callable[[], LaunchSpec],
         capabilities: FrozenSet[str], limits: HostLimits, caller: ConnectorCaller,
+        rows_outdated: Callable[[], bool] = lambda: False,
     ) -> None:
         self._title = title
         self._spec_factory = spec_factory
         self._capabilities = capabilities
         self._limits = limits
         self._caller = caller
+        #: Read by the cache: saved rows of a stopped connector are not fresh.
+        self.rows_outdated = rows_outdated
 
     def _spec(self, capability: str) -> LaunchSpec:
         if capability not in self._capabilities:
