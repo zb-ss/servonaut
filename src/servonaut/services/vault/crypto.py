@@ -385,7 +385,33 @@ def decrypt_item(item_key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes) -
 
 
 def item_content_message(vault_id: str, item_id: str, item_type: str, revision: int, nonce: bytes, ciphertext: bytes, public_fingerprint: str | None, author_identity_id: str) -> bytes:
-    return msg("svn-vault-item-content-v1", _text(vault_id), _text(item_id), _text(item_type), u64(revision), _require_length(nonce, 24, "item nonce"), sha256(ciphertext), b"" if public_fingerprint is None else _text(public_fingerprint), _text(author_identity_id))
+    return item_content_message_from_hash(
+        vault_id, item_id, item_type, revision, nonce, sha256(ciphertext), public_fingerprint, author_identity_id,
+    )
+
+
+def item_content_message_from_hash(
+    vault_id: str,
+    item_id: str,
+    item_type: str,
+    revision: int,
+    nonce: bytes,
+    ciphertext_sha256: bytes,
+    public_fingerprint: str | None,
+    author_identity_id: str,
+) -> bytes:
+    """Build an item-content message from list-safe ciphertext metadata."""
+    return msg(
+        "svn-vault-item-content-v1",
+        _text(vault_id),
+        _text(item_id),
+        _text(item_type),
+        u64(revision),
+        _require_length(nonce, 24, "item nonce"),
+        _require_length(ciphertext_sha256, 32, "item ciphertext hash"),
+        b"" if public_fingerprint is None else _text(public_fingerprint),
+        _text(author_identity_id),
+    )
 
 
 def item_wrap_message(vault_id: str, item_id: str, revision: int, key_version: int, wrapped_item_key: bytes, ciphertext: bytes, wrapper_identity_id: str) -> bytes:

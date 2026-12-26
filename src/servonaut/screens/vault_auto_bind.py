@@ -616,9 +616,12 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             except Exception as exc:
                 self._status(tr("Could not load your vaults ({reason}).", reason=vault_failure_reason(exc)))
                 return
-
-            personal = [vault for vault in vaults if vault.get("kind") == "personal"]
-            personal_vault_id = str(personal[0]["vault_id"]) if personal else None
+            # Kept rather than raised: team vaults stay usable when the personal one does not check.
+            personal_vault_id, personal_fault = None, None
+            try:
+                personal_vault_id = await service.own_personal_vault_id(vaults)
+            except Exception as exc:
+                personal_fault = exc
 
             # Team role and name come from the team's real shared rows (team_rows(self.app))
             # or live team service membership when Teams hasn't been visited yet.
@@ -682,7 +685,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                 else:
                     not_offered.append(tr("{vault}: only a team owner or admin can bind its keys", vault=label))
 
-            self._has_personal_vault = bool(personal_vault_id)
+            self._has_personal_vault = bool(personal_vault_id) or personal_fault is not None
             self._team_vault_options_raw = team_vault_options_raw
             self._team_vault_map = team_vault_map
 
@@ -719,6 +722,14 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                 select.value = self._selected_target
 
             if self._selected_target == "personal":
+                if personal_fault is not None:
+                    self._team = None
+                    self._rows, self._selected = [], set()
+                    self._render_rows()
+                    self._status(tr(
+                        "Could not load your vaults ({reason}).", reason=vault_failure_reason(personal_fault),
+                    ))
+                    return
                 if not personal_vault_id:
                     self._status(tr(
                         "You have no personal vault yet: create a personal vault and import your SSH keys into it."

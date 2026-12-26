@@ -22,6 +22,7 @@ from servonaut.services.memory.key_custody import MemoryKeyCustody
 from servonaut.services.memory.rate_limiter import RateLimiter
 from servonaut.services.vault.app_keys import AppKeyRef
 from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.state_lock import StateLockError
 
 pytestmark = pytest.mark.asyncio
 
@@ -557,3 +558,13 @@ async def test_custody_code_message_gives_the_shared_wording():
 
     assert "your vault" in custody_code_message("device_signature_required")
     assert custody_code_message("not_a_custody_code") is None
+
+
+@pytest.mark.asyncio
+async def test_busy_vault_records_are_not_reported_as_a_wrong_recovery_key(env):
+    env.vault.verify_recovery_key = AsyncMock(side_effect=StateLockError("busy"))
+
+    with pytest.raises(MoveStopped) as stopped:
+        await env.run()
+
+    assert (stopped.value.reason, stopped.value.message) == ("vault_error", "busy")

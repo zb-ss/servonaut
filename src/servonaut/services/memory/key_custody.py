@@ -44,6 +44,7 @@ from servonaut.services.memory.interfaces import (
 from servonaut.services.memory.rate_limiter import RateLimitKey, RateLimitWouldBlockError
 from servonaut.services.vault.app_keys import AppKeyItems
 from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.state_lock import StateLockError
 from servonaut.services.vault.items import MEMORY_KEY
 from servonaut.services.vault.team_vault_client import VaultStateError
 
@@ -279,6 +280,9 @@ class MemoryKeyCustody:
     ) -> _VaultOutcome:
         try:
             refs = await items.list(MEMORY_KEY)
+        except StateLockError as exc:
+            return _VaultOutcome(Resolution(
+                ResolutionKind.UNAVAILABLE, reason="vault_records_busy", error=exc))
         except VaultUserError:
             return _VaultOutcome()  # locked: handled like an absent vault
         except (VaultStateError, *NETWORK_ERRORS) as exc:
@@ -344,6 +348,9 @@ class MemoryKeyCustody:
     ) -> _VaultOutcome:
         try:
             payload = await items.read(MEMORY_KEY, fingerprint)
+        except StateLockError as exc:
+            return _VaultOutcome(Resolution(
+                ResolutionKind.UNAVAILABLE, reason="vault_records_busy", error=exc))
         except VaultUserError:
             return _VaultOutcome()
         except (VaultStateError, *NETWORK_ERRORS) as exc:

@@ -25,10 +25,11 @@ from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.display import (
     TEAM_VAULT_KEY_NOTE,
-    VAULT_KEY_ROTATED_FIRST,
     approval_question,
     grant_summary,
     member_approval_lines,
+    rotation_summary,
+    vault_key_rotated_first,
     ssh_rotation_failure,
     terminal_safe,
 )
@@ -175,7 +176,9 @@ def add_vault_parser(subparsers: Any) -> None:
     rename.add_argument("item_id")
     rename.add_argument("--vault", required=True, help=_VAULT_HELP)
     rename.add_argument("--name", required=True, help="New SSH key name (1 to 200 characters).")
-    delete = commands.add_parser("delete", help="Remove an unused SSH key from the vault only.")
+    delete = commands.add_parser(
+        "delete", help="Remove an unused SSH key, or with --unverified an item that cannot be verified, from the vault only.",
+    )
     delete.add_argument("item_id")
     delete.add_argument("--vault", required=True, help=_VAULT_HELP)
     delete.add_argument(
@@ -185,6 +188,11 @@ def add_vault_parser(subparsers: Any) -> None:
     delete.add_argument(
         "--break-glass", action="store_true",
         help="Allow deleting a team vault's emergency root break-glass key (owner or admin).",
+    )
+    delete.add_argument(
+        "--unverified", action="store_true",
+        help="Remove an item of any type that cannot be verified on this computer, such as one that stops a "
+             "key rotation (vault owner or admin). Its content is lost for everybody.",
     )
     delete.add_argument("--yes", action="store_true")
 
@@ -366,6 +374,20 @@ def _redact_revealed(value: Any) -> Any:
     if isinstance(value, list):
         return [_redact_revealed(item) for item in value]
     return value
+
+
+_RECOVERY_KEY_CANNOT_OPEN = (
+    "The recovery key is registered, but it cannot open the vault yet. "
+    "Run `servonaut vault grants process` to repeat the grant."
+)
+
+
+def _recovery_keys_failed(results: Any) -> bool:
+    """Whether a grant run left a recovery key without the vault key."""
+    return isinstance(results, list) and any(
+        isinstance(run, Mapping) and (run.get("recovery_keys_failed") or run.get("recovery_keys_error"))
+        for run in results
+    )
 
 
 def _print(value: Any, *, json_output: bool, revealed: bool = False) -> None:
@@ -604,6 +626,89 @@ def _identities_waiting(processed: Any) -> bool:
         if run.get("vault_blocked") is True or (isinstance(approvals, Mapping) and approvals.get("pending")):
             return True
     return False
+
+
+def _vaults_failed(processed: Any) -> bool:
+    """Whether any vault of a run could not be processed."""
+    runs = _plain(processed)
+    return isinstance(runs, list) and any(
+        isinstance(run, Mapping) and isinstance(run.get("vault_failed"), Mapping) for run in runs
+    )
+
+
+_ITEM_TYPE_LABELS = {
+    "ssh_key": "SSH key", "break_glass": "break-glass key", "secret": "secret",
+    "memory_key": "Memory Sync key", "config_sync_key": "config sync key",
+}
+
+
+def _item_type_label(item_type: Any) -> str:
+    return _ITEM_TYPE_LABELS.get(str(item_type)) or terminal_safe(item_type or "item")
+
+
+def _print_items(listed: Any, *, vault_id: str, with_names: bool) -> None:
+    """``vault items`` for people: one line per item, without its encrypted record."""
+    data = listed.get("data") if isinstance(listed, Mapping) else None
+    rows = [row for row in data or [] if isinstance(row, Mapping)]
+    if not rows:
+        print("This vault has no items yet: add a key with "
+              f"`servonaut vault import ssh --vault {terminal_safe(vault_id)} --path PATH`.")
+        return
+    table = [("Name", "Type", "Item ID", "Fingerprint")]
+    for row in rows:
+        deleted = row.get("deleted") or row.get("deleted_at")
+        table.append((
+            terminal_safe(row.get("name") or "-"),
+            _item_type_label(row.get("type")) + (" (deleted)" if deleted else ""),
+            terminal_safe(row.get("item_id") or ""), terminal_safe(row.get("public_fingerprint") or "-"),
+        ))
+    widths = [max(len(row[column]) for row in table) for column in range(len(table[0]))]
+    for line in table:
+        print("  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip())
+    if not with_names and any(row.get("type") == "ssh_key" for row in rows):
+        print("Add --names to decrypt and show the names of SSH keys.")
+
+
+def _print_imported(result: Any) -> None:
+    """``vault import`` for people: what was stored, without its encrypted record."""
+    if not isinstance(result, Mapping):
+        _print(result, json_output=False)
+        return
+    print(f'Imported the {_item_type_label(result.get("type"))} "{terminal_safe(result.get("name") or "-")}" '
+          f'(item ID {terminal_safe(result.get("item_id") or "")}, '
+          f'fingerprint {terminal_safe(result.get("public_fingerprint") or "-")}).')
+
+
+# Commands whose "not found" answer is about the vault or item they name.
+_VAULT_COMMANDS = frozenset({"items", "import", "grants", "rotate", "exposures"})
+_ITEM_COMMANDS = frozenset({"show", "rename", "delete"})
+
+
+async def _not_found_message(services: Any, args: argparse.Namespace) -> Optional[str]:
+    """The sentence for a "not found" answer, or None when the command names no vault or item."""
+    command, vault_id = args.vault_command, getattr(args, "vault", None)
+    if not vault_id or command not in _VAULT_COMMANDS | _ITEM_COMMANDS:
+        return None
+    if getattr(args, "rotate_ssh", None):
+        return None  # a server or team may be what was not found
+    if command == "rotate" and await _is_plain_member(services, vault_id):
+        return "Only an owner or admin of this vault can rotate its key."
+    if command in _ITEM_COMMANDS:
+        return ("You have no vault or item with this ID. Run `servonaut vault list` to see your vaults, "
+                "and `servonaut vault items --vault <ID>` to see a vault's items.")
+    return "You have no vault with this ID. Run `servonaut vault list` to see your vaults."
+
+
+async def _is_plain_member(services: Any, vault_id: str) -> bool:
+    try:
+        vaults = await _invoke(services, "list_vaults")
+    except Exception:  # the first refusal is what gets reported
+        logger.debug("Could not read the role in the vault", exc_info=True)
+        return False
+    return any(
+        isinstance(row, Mapping) and row.get("vault_id") == vault_id and row.get("my_role") == "member"
+        for row in (vaults if isinstance(vaults, list) else [])
+    )
 
 
 def _print_member(member: Mapping[str, Any]) -> None:
@@ -845,14 +950,11 @@ async def _auto_bind(services: Any, args: argparse.Namespace, output: bool) -> i
                 return _EXIT_ERROR
             vault_id = str(team_vault["vault_id"])
         else:
-            personal = [
-                choice for choice in vaults
-                if isinstance(choice, Mapping) and choice.get("kind") == "personal"
-            ]
-            if not personal:
+            personal_id = await _invoke(services, "own_personal_vault_id", vaults=vaults)
+            if personal_id is None:
                 print("You have no personal vault yet: run `servonaut vault create` and import your SSH keys.", file=sys.stderr)
                 return _EXIT_ERROR
-            vault_id = str(personal[0]["vault_id"])
+            vault_id = personal_id
 
     keys = await _invoke(services, "ssh_key_choices", vault_id=vault_id, name_limit=None)
     rows = await plan_auto_bind(services, servers, keys, team=team)
@@ -956,18 +1058,16 @@ def _print_key_usage(exc: VaultKeyInUse) -> None:
 async def _warn_if_team_vault(services: Any, vault_id: str) -> None:
     """Tell the importer, on stderr, that members of a team vault can copy the key.
 
-    The kind comes from the vault list the command already reads. When it cannot
-    be read the import goes on without the note: the import itself would fail
-    on the same problem, and a note must never block an import.
+    The verified vault says who it belongs to. The note is left out only for
+    your personal vault; when that cannot be checked it is shown, and the
+    import goes on either way.
     """
     try:
-        vaults = await _invoke(services, "list_vaults")
+        shared = await _invoke(services, "others_can_read", vault_id=vault_id)
     except Exception:
-        logger.debug("Could not read the vault list for the team-vault note", exc_info=True)
-        return
-    if not isinstance(vaults, (list, tuple)):
-        return
-    if any(isinstance(v, Mapping) and v.get("vault_id") == vault_id and v.get("kind") == "team" for v in vaults):
+        logger.debug("Could not check who can read the vault", exc_info=True)
+        shared = True
+    if shared:
         print(TEAM_VAULT_KEY_NOTE, file=sys.stderr)
 
 
@@ -989,7 +1089,27 @@ async def _import_key(services: Any, args: argparse.Namespace, output: bool, sou
         raise
     logger.info("Vault key import (%s) into vault %s: %d imported, %d already in the vault, %d failed",
                 source, args.vault, 1, 0, 0)
-    _print({**result, "imported": True} if isinstance(result, Mapping) else result, json_output=output)
+    if output:
+        _print({**result, "imported": True} if isinstance(result, Mapping) else result, json_output=True)
+    else:
+        _print_imported(result)
+    return _EXIT_OK
+
+
+async def _delete_unverified(services: Any, args: argparse.Namespace, output: bool) -> int:
+    """Remove an item that does not verify, after saying what is lost."""
+    found = await _invoke(services, "unverified_item", vault_id=args.vault, item_id=args.item_id)
+    author = f" and its author {terminal_safe(found['author'])}" if found.get("author") else ""
+    print(f"Vault item {terminal_safe(found['item_id'])} could not be verified on this computer. "
+          f"As listed in the vault, its type is {terminal_safe(found['type'])}{author}. "
+          "Deleting it removes it from the vault, and its content is lost for everybody.", file=sys.stderr)
+    if not _confirm(args, "Delete this item for everybody"):
+        return _EXIT_ABORTED
+    deleted = await _invoke(
+        services, "delete_unverified_item", vault_id=args.vault, item_id=args.item_id,
+        unbind=bool(args.unbind), servers=_auto_bind_servers(),
+    )
+    _print(deleted, json_output=output)
     return _EXIT_OK
 
 
@@ -1186,7 +1306,11 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 _print_vaults(vaults)
         elif command == "items":
-            _print(await _items_with_names(services, args), json_output=output)
+            listed = await _items_with_names(services, args)
+            if output:
+                _print(listed, json_output=True)
+            else:
+                _print_items(listed, vault_id=args.vault, with_names=args.names)
         elif command == "show":
             if args.reveal and not _confirm(args, "Reveal this secret in your terminal"):
                 return _EXIT_ABORTED
@@ -1199,6 +1323,8 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 print(f"Renamed the key to {terminal_safe(renamed['name'])}.")
         elif command == "delete":
+            if args.unverified:
+                return await _delete_unverified(services, args, output)
             return await _delete_ssh_key(services, args, output)
         elif command == "import":
             await _warn_if_team_vault(services, args.vault)
@@ -1271,7 +1397,11 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "rotate":
             if not _confirm(args, "Rotate the vault key version"):
                 return _EXIT_ABORTED
-            _print(await _invoke(services, "rotate", vault_id=args.vault), json_output=output)
+            rotated = await _invoke(services, "rotate", vault_id=args.vault)
+            if output:
+                _print(rotated, json_output=True)
+            else:
+                print(rotation_summary(rotated))
         elif command == "exposures":
             if args.rotate_ssh:
                 if not args.team or not args.server:
@@ -1290,8 +1420,9 @@ async def _handle(args: argparse.Namespace) -> int:
                     servers=args.server,
                 )
                 _print(rotation, json_output=output)
-                if not output and isinstance(rotation, Mapping) and rotation.get("vault_key_rotated") is True:
-                    print(VAULT_KEY_ROTATED_FIRST)
+                first = vault_key_rotated_first(rotation) if isinstance(rotation, Mapping) else ""
+                if not output and first:
+                    print(first)
                 if not (isinstance(rotation, Mapping) and rotation.get("rotated") is True):
                     _warn_incomplete_rotation(rotation)
                     return _EXIT_ERROR
@@ -1322,6 +1453,8 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print(processed, json_output=True)
             else:
                 print(grant_summary(_plain(processed)))
+            if _vaults_failed(processed) or _recovery_keys_failed(processed):
+                return _EXIT_ERROR
         elif command == "verify-member":
             member = await _invoke(services, "verify_member", member=args.member)
             if output:
@@ -1330,16 +1463,17 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_member(_plain(member))
         elif command == "escrow":
             if args.vault_escrow_command == "setup":
-                _print(
-                    await _invoke(
-                        services,
-                        "setup_escrow",
-                        vault_id=args.vault,
-                        label=args.label,
-                        recovery_confirmation=_confirm_recovery_key,
-                    ),
-                    json_output=output,
+                registered = await _invoke(
+                    services,
+                    "setup_escrow",
+                    vault_id=args.vault,
+                    label=args.label,
+                    recovery_confirmation=_confirm_recovery_key,
                 )
+                _print(registered, json_output=output)
+                if isinstance(registered, Mapping) and registered.get("can_open_vault") is False:
+                    print(_RECOVERY_KEY_CANNOT_OPEN, file=sys.stderr)
+                    return _EXIT_ERROR
             else:
                 if not _confirm(args, "Recover this vault with the offline escrow key"):
                     return _EXIT_ABORTED
@@ -1367,7 +1501,8 @@ async def _handle(args: argparse.Namespace) -> int:
         print(exc.message, file=sys.stderr)
         return _EXIT_ERROR
     except APIError as exc:
-        print(f"Vault request failed ({vault_failure_reason(exc)}).", file=sys.stderr)
+        message = await _not_found_message(services, args) if exc.status == 404 else None
+        print(message or f"Vault request failed ({vault_failure_reason(exc)}).", file=sys.stderr)
         return _EXIT_ERROR
     except Exception as exc:  # avoid server/local exception text leaking secret material
         print(f"Vault operation failed ({vault_failure_reason(exc)}).", file=sys.stderr)

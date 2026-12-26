@@ -689,6 +689,7 @@ servonaut vault import ssh --vault VAULT_ID --path PATH [--name NAME] [--break-g
 servonaut vault import bitwarden --vault VAULT_ID --item BITWARDEN_ITEM_ID [--name NAME]
 servonaut vault rename ITEM_ID --vault VAULT_ID --name NAME
 servonaut vault delete ITEM_ID --vault VAULT_ID [--unbind] [--yes]
+servonaut vault delete ITEM_ID --vault VAULT_ID --unverified [--unbind] [--yes]
 servonaut vault bind SERVER ITEM_ID --vault VAULT_ID --team TEAM [--login USER] (--host-key 'OPENSSH_HOST_KEY' [--host-key ...] | --pin-host-key) --yes
 servonaut vault bind-personal --vault VAULT_ID --item ITEM_ID --provider PROVIDER --instance-id INSTANCE_ID --hostname HOST --login USER --host-key 'OPENSSH_HOST_KEY' [--host-key 'OPENSSH_HOST_KEY' ...]
 servonaut vault auto-bind [--vault VAULT_ID | --team TEAM] [--fetch-host-keys] [--dry-run] [--yes]
@@ -698,6 +699,19 @@ servonaut vault exposures --vault VAULT_ID --rotate-ssh ITEM_ID --team TEAM --se
 servonaut vault grants process [--vault VAULT_ID] [--yes]
 servonaut vault verify-member MEMBER
 ```
+
+`items` lists one line per item with its name, type, item ID and public key
+fingerprint. The names of SSH keys are encrypted, so they are shown only with
+`--names`. `import` answers with the same four values. Encrypted records are
+part of the `--json` output only.
+
+If a command says that you have no vault or item with an ID, check it with
+`servonaut vault list` or `servonaut vault items --vault VAULT_ID`.
+
+`grants process` without `--vault` goes through all your vaults. It exits with
+`1` when one of them could not be processed, and `--json` output marks that
+vault with `vault_failed`. When the service does not answer or its read limit is
+used up, the vaults after that one are left for the next run.
 
 Every `--vault VAULT_ID` also accepts the vault's name as `vault list` shows
 it (matched exactly, or ignoring case when that is unambiguous). If several
@@ -709,6 +723,12 @@ deletes the key, after you confirm the unbind (`--yes` skips the prompt); a key 
 shows no assignments is deleted normally, and `--unbind` only comes into play if the
 service then reports it in use. Importing a key the vault already holds is skipped with a note
 and exit code 0.
+
+A key rotation checks every item and does not run while one cannot be verified on the
+computer that rotates. `delete --unverified` (vault owner or admin, or the owner of a
+personal vault) removes such an item, of any type except Servonaut's own keys; its content
+is lost for everybody. It refuses an item that can be verified, does not look at exposures,
+and asks you to confirm (`--yes` skips the prompt).
 
 With `--json`, `import` prints one object. A stored key is
 `{"imported": true, "item_id": ..., "name": ..., "type": ..., "public_fingerprint": ..., "item": {...}}`
@@ -813,9 +833,14 @@ server's old Bitwarden reference. It never deletes the Bitwarden item; cancel
 or a failed proof leaves the existing server access in place.
 
 For a sole-owner team, `servonaut vault escrow setup --vault VAULT_ID --label
-LABEL` prints an offline recovery key once. `servonaut vault escrow recover`
-uses a hidden prompt. A lost or compromised report can require a fresh MFA
-login before escrow recovery.
+LABEL` prints an offline recovery key once. The new key can open the vault right
+away. If it cannot, the command says so, exits with `1` (`--json`:
+`"can_open_vault": false`), and `servonaut vault grants process` repeats the
+grant. Run that command once for a key made with Servonaut 2.38 or earlier. The
+label has 1 to 100 characters, with no control characters and no blanks at its
+start or end. `servonaut vault escrow recover` uses a hidden
+prompt. A lost or compromised report can require a fresh MFA login before
+escrow recovery.
 
 ---
 

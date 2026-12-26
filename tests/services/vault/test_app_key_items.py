@@ -136,7 +136,7 @@ class _State:
     def load(self):
         return self.data
 
-    def record_vault_head(self, vault_id, version, record_hash) -> None:
+    def record_vault_head(self, vault_id, version, record_hash, checked_against=None) -> None:
         self.data["vault_heads"][vault_id] = {"version": version, "record_hash": record_hash}
 
     def record_item_revision(self, _item_id, _revision) -> None:
@@ -405,7 +405,7 @@ async def test_personal_vault_id_ignores_a_relabelled_vault(changes) -> None:
 async def test_reading_from_a_team_vault_is_refused_before_it_is_opened() -> None:
     world = _World()
     ref = await world.keys.create(MEMORY_KEY, memory_payload())
-    team = {**world.vault, "kind": "team"}
+    team = {**world.vault, "kind": "team", "scope": "team:5"}
     world.vaults.verify_vault = MagicMock(side_effect=AssertionError("vault must not be opened"))
 
     with pytest.raises(VaultStateError, match="personal vault"):

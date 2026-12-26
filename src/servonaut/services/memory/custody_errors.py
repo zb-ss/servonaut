@@ -91,6 +91,9 @@ _UNAVAILABLE_MESSAGES = {
     "vault_unreadable": (
         "Your vault could not be read right now. Check your connection and try again."
     ),
+    "vault_records_busy": (
+        "This computer's vault records could not be updated. Try again in a moment."
+    ),
     "vault_key_invalid": (
         "The Memory Sync key in your vault could not be verified. Nothing was changed."
     ),

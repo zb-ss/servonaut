@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from servonaut.cli import vault
+from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.api_client import APIError
 
 VAULT_ID = "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -1007,6 +1008,9 @@ class _AutoBindService:
 
     async def resolve_vault_id(self, *, reference):
         return reference
+
+    async def own_personal_vault_id(self, *, vaults):
+        return next((row["vault_id"] for row in vaults if row.get("kind") == "personal"), None)
 
     async def vault_choices(self, *, team=None):
         return [{"vault_id": VAULT_ID, "label": "Personal", "kind": "personal"}]
@@ -2403,18 +2407,19 @@ def test_verify_member_without_earlier_identities_prints_the_plain_rows_as_befor
 
 
 class _KindImportService(_ImportService):
-    """An import service whose vault list says what kind of vault VAULT_ID is."""
+    """An import service that knows whether others can read VAULT_ID."""
 
     def __init__(self, kind: str | None) -> None:
         super().__init__()
         self.kind = kind
         self.events: list[str] = []
 
-    async def list_vaults(self):
-        self.events.append("list")
+    async def others_can_read(self, *, vault_id):
+        assert vault_id == VAULT_ID
+        self.events.append("check")
         if self.kind is None:
             raise RuntimeError("offline")
-        return [{"vault_id": VAULT_ID, "kind": self.kind}]
+        return self.kind == "team"
 
     async def import_keys(self, **kwargs):
         self.events.append("import")
@@ -2440,14 +2445,14 @@ def test_importing_into_a_team_vault_warns_on_stderr_before_the_import(tmp_path,
     assert "reveal and copy" in captured.err
     assert TEAM_VAULT_KEY_NOTE not in captured.out
     assert json.loads(captured.out)["imported"] is True
-    assert service.events == ["list", "import"]
+    assert service.events == ["check", "import"]
 
 
-@pytest.mark.parametrize("kind", ["personal", None])
-def test_no_team_note_for_a_personal_vault_or_an_unreadable_vault_list(tmp_path, capsys, kind) -> None:
+@pytest.mark.parametrize(("kind", "noted"), [("personal", False), (None, True)])
+def test_the_team_note_is_left_out_only_for_a_verified_personal_vault(tmp_path, capsys, kind, noted) -> None:
     service = _KindImportService(kind)
     assert _run_import(service, "--path", str(_plain_key(tmp_path))) == 0
-    assert "reveal and copy" not in capsys.readouterr().err
+    assert ("reveal and copy" in capsys.readouterr().err) is noted
     assert len(service.imported) == 1
 
 
@@ -2472,3 +2477,74 @@ def test_bitwarden_import_into_a_team_vault_warns_before_the_item_is_read(capsys
     assert code == 0
     assert "reveal and copy" in seen["err_at_read"]
     assert service.imported[0]["source"] == "bitwarden"
+
+
+def test_auto_bind_says_why_the_personal_vault_cannot_be_used(monkeypatch, capsys) -> None:
+    class _Unverified(_AutoBindService):
+        async def own_personal_vault_id(self, *, vaults):
+            raise VaultUserError("the vault listed as personal is not your personal vault")
+
+    monkeypatch.setattr(vault, "_auto_bind_servers", lambda: [{"id": "i-1", "name": "web-1"}])
+
+    assert _run_with(_Unverified(), ["vault", "auto-bind", "--yes"]) != 0
+    err = capsys.readouterr().err
+    assert "not your personal vault" in err and "no personal vault yet" not in err
+
+
+_ROTATED = {
+    "vault": {
+        "vault_id": VAULT_ID, "kind": "team", "name": "Deploy \x1b[31mkeys", "current_version": 3,
+        "counts": {"pending_recipients": 1}, "my_grant": {"sealed_private_key": "sealed-value"},
+    },
+    "accepted": [{"recipient_user_id": 1}, {"recipient_user_id": 2}],
+}
+
+
+def test_a_finished_rotation_is_said_in_words_and_only_json_prints_the_record(capsys) -> None:
+    service = SimpleNamespace(rotate=AsyncMock(return_value=_ROTATED))
+
+    assert _run_with(service, ["vault", "rotate", "--vault", VAULT_ID, "--yes"]) == 0
+    assert capsys.readouterr().out == (
+        'The key of "Deploy [31mkeys" was replaced (now version 3). 2 people have access. '
+        "1 person is still waiting for it.\n"
+    )
+
+    assert _run_with(service, ["vault", "--json", "rotate", "--vault", VAULT_ID, "--yes"]) == 0
+    assert json.loads(capsys.readouterr().out)["vault"]["current_version"] == 3
+
+
+@pytest.mark.parametrize(("answer", "said"), [
+    ({"vault": {"kind": "personal", "name": "Personal", "current_version": 2}, "accepted": [{}]},
+     'The key of "Personal" was replaced (now version 2).'),
+    ({"vault": {"kind": "team", "name": "Team", "current_version": 2}, "accepted": [{}]},
+     'The key of "Team" was replaced (now version 2). 1 person has access.'),
+    ("ok", "The key of the vault was replaced."),
+])
+def test_the_sentence_about_a_rotation_says_only_what_the_answer_holds(answer, said) -> None:
+    from servonaut.services.vault.display import rotation_summary
+
+    assert rotation_summary(answer) == said
+
+
+@pytest.mark.parametrize("can_open,code", [(True, 0), (False, 1)])
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_escrow_setup_says_when_the_new_key_cannot_open_the_vault_yet(capsys, can_open, code, as_json) -> None:
+    result = {"escrow_id": "key-1", "recovery_key": "SVTR1-EXAMPLE", "can_open_vault": can_open}
+    service = SimpleNamespace(setup_escrow=AsyncMock(return_value=result))
+    argv = ["vault", "escrow", "setup", "--vault", VAULT_ID, "--label", "Office safe"]
+
+    assert _run_with(service, [*argv, *(["--json"] if as_json else [])]) == code
+
+    captured = capsys.readouterr()
+    assert ("servonaut vault grants process" in captured.err) is not can_open
+    if as_json:
+        assert json.loads(captured.out)["can_open_vault"] is can_open
+
+
+@pytest.mark.parametrize("field", ["recovery_keys_failed", "recovery_keys_error"])
+def test_vault_grants_process_fails_when_a_recovery_key_is_left_without_access(capsys, field) -> None:
+    results = [{"accepted": [], "skipped": [], "pending_confirmation": [], field: 1}]
+    service = SimpleNamespace(process_grants=AsyncMock(return_value=results))
+
+    assert _run_with(service, ["vault", "grants", "process", "--yes"]) == 1
+    assert "cannot open the vault" in capsys.readouterr().out

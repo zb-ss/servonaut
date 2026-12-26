@@ -1,0 +1,104 @@
+"""A sole owner loses every computer and gets the team vault back with its recovery key."""
+from __future__ import annotations
+
+import os
+import re
+import signal
+import time
+
+import pytest
+
+from e2e.harness.processes import require_armed
+from e2e.harness.terminal import _PlainText, _read_until, _start_on_pty
+
+from .test_cli_vault import _assert_only_getpass_tty_access
+from .test_identity_approval import OWNER_ID, _json, on_terminal, start_team
+
+pytestmark = [pytest.mark.e2e_pr]
+
+_KEY = re.compile(r"(SVTR1-(?:[A-Z0-9]+-)+[A-Z0-9]+)")
+_GROUP = re.compile(r"Re-enter recovery group (\d+):")
+
+
+def _on_pty(journey, home, servonaut_cmd, answers, *args) -> tuple[int, str]:
+    """Run a command on a terminal; *answers* replies to what it has printed, until it gives None."""
+    process, master = _start_on_pty(
+        [*servonaut_cmd, *args], env=journey.child_env(home), cwd=home.base, size=(200, 50))
+    screen = _PlainText()
+    given = 0
+    try:
+        while True:
+            reply = answers(screen.text, given)
+            if reply is None:
+                break
+            if reply:
+                os.write(master, (reply + "\n").encode("ascii"))
+                given += 1
+                continue
+            if not _read_until(
+                    master, screen, lambda _text: bool(answers(screen.text, given)),
+                    time.monotonic() + 40, "a prompt"):
+                break
+        _read_until(master, screen, lambda _text: False, time.monotonic() + 40, "the command to end")
+        returncode = process.wait(timeout=40)
+        require_armed(journey.armed_log, pid=process.pid)
+        return returncode, screen.text
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=10)
+        os.close(master)
+
+
+def _confirm_groups(text: str, given: int) -> str | None:
+    key, prompts = _KEY.search(text), _GROUP.findall(text)
+    if given >= 2:
+        return None
+    if key is None or len(prompts) <= given:
+        return ""
+    return key.group(1).split("-")[int(prompts[given]) - 1]
+
+
+@pytest.mark.asyncio
+async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
+    journey, fake_cloud, cli, servonaut_cmd,
+):
+    cast = await start_team(journey, fake_cloud, cli, servonaut_cmd, invited={})
+    vault_id, item_id = cast.vault_id, cast.item_ids[0]
+
+    code, text = _on_pty(
+        journey, cast.owner, servonaut_cmd, _confirm_groups,
+        "vault", "escrow", "setup", "--vault", vault_id, "--label", "Office safe")
+    assert code == 0, text
+    _assert_only_getpass_tty_access(journey)
+    assert "can_open_vault: True" in text, text
+    recovery_key = _KEY.search(text).group(1)
+
+    # Every computer and the identity are gone; a new one is set up.
+    cast.cloud.retire_identity(OWNER_ID)
+    new_home = cast.home("n", signed_in=True)
+    cast.setup(new_home)
+    assert cast.names(new_home).returncode != 0
+
+    def recover() -> tuple[int, str]:
+        code, text = _on_pty(
+            journey, new_home, servonaut_cmd,
+            lambda shown, given: None if given else (recovery_key if "Escrow recovery key:" in shown else ""),
+            "vault", "escrow", "recover", "--vault", vault_id, "--yes")
+        _assert_only_getpass_tty_access(journey)
+        return code, text
+
+    # The new computer never saw the earlier identity, which signed the vault:
+    # it is approved first, as the message says.
+    code, text = recover()
+    assert code == 1 and "servonaut vault grants process" in text, text
+    approved = on_terminal(journey, new_home, servonaut_cmd, "vault", "grants", "process", "--vault", vault_id)
+    assert approved.prompts, approved.text
+
+    code, text = recover()
+    assert code == 0, text
+
+    revealed = cast.reveal(new_home, item_id)
+    assert revealed.returncode == 0, revealed.describe()
+    assert _json(cast.names(new_home))["data"][0]["item_id"] == item_id
+    assert cast.version() == 1  # no rotation was needed in between

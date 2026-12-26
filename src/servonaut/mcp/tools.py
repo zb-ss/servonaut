@@ -14,7 +14,7 @@ import secrets
 import time
 from collections import deque
 from pathlib import PurePosixPath
-from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from servonaut.config.accounts import AWS, HETZNER, HETZNER_ROBOT, OVH, PROVIDER_TITLES, primary_label
 from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig, mutation_confirm_ttl_seconds
@@ -1445,6 +1445,58 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         if instance.get('is_shared') is not True:
             return ""
         return self._inventory_warnings(self._cached_own_rows())
+
+    def _unchecked_opt_out(self, config: Any, shared: Sequence[Dict]) -> str:
+        """Why a team's server may be opted out without anyone seeing it, '' when none can be.
+
+        A memory opt-out can be filed under the user's own name for a server.
+        For a team's copy that name comes from the user's own row, which is
+        missing while its provider cannot be read. Only an opt-out that fits
+        no known server can be such a one. *shared* are the teams' servers.
+        """
+        own = [*self._directory.custom_rows(), *self._cached_own_rows()]
+        known = {str(row.get(key)) for row in (*own, *shared) for key in ('id', 'instance_id', 'name')}
+        memory = config.memory
+        if all(key in known or not memory.is_module_disabled_for(key) for key in memory.per_server_overrides):
+            return ""
+        warnings = self._inventory_warnings(own).strip()
+        return warnings and (
+            f"A memory opt-out fits no server that could be read, so it may belong to this one. {warnings}"
+        )
+
+    async def _refuse_unchecked_opt_out(
+        self, tool_name: str, args: Dict[str, Any], config: Any, instance: Dict,
+    ) -> Optional[str]:
+        """The refusal for a team's copy whose opt-out cannot be checked, else ``None``."""
+        if instance.get('is_shared') is not True:
+            return None
+        reason = self._unchecked_opt_out(config, [instance, *await self._shared_server_rows()])
+        if not reason:
+            return None
+        payload = json.dumps({"error": {"code": "opt_out_unchecked", "message": reason}})
+        self._audit.log(tool_name, args, payload, False, 'opt_out_unchecked')
+        return payload
+
+    async def _with_unchecked_marks(
+        self, entries: List[Dict[str, Any]], config: Any,
+    ) -> List[Dict[str, Any]]:
+        """*entries*, those of team copies the memory tools refuse now marked with the reason.
+
+        Memory this computer collected about a team's copy is filed under the
+        copy's id, so such an entry is marked like one only the team has.
+        """
+        shared = await self._shared_server_rows() if config.memory.per_server_overrides else []
+        if not entries or not shared:
+            return entries
+        own = await self._directory.all_instances()
+        copies = {str(row.get('id')) for row in shared if own_server_for(row, own) is None}
+        reason = self._unchecked_opt_out(config, shared)
+        if not reason:
+            return entries
+        return [
+            {**entry, 'opt_out_unchecked': reason} if entry.get('instance_id') in copies else entry
+            for entry in entries
+        ]
 
     async def run_command(
         self, instance_id: str, command: str, transport: str = "auto",
@@ -3112,6 +3164,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 payload, False, 'opt_out',
             )
             return payload
+        refused = await self._refuse_unchecked_opt_out(
+            'get_server_memory', {'instance_id': instance_id, 'format': format}, config, instance,
+        )
+        if refused is not None:
+            return refused
 
         meta = {
             "id": iid,
@@ -3495,6 +3552,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             })
             self._audit.log(tool_name, audit_args, payload, False, 'opt_out')
             return payload
+        refused = await self._refuse_unchecked_opt_out(tool_name, audit_args, config, instance)
+        if refused is not None:
+            return refused
 
         # Prefer build_report (per-module failure reasons) when available;
         # fall back to the legacy dict-returning refresh() for older/mocked
@@ -3656,6 +3716,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 extras['shared_listing'] = 'failed'
             if listing_state is SharedState.UNAVAILABLE:
                 extras.setdefault('shared_listing', 'unavailable')
+        result_entries = await self._with_unchecked_marks(result_entries, config)
 
         result = json.dumps(result_entries, indent=2)
         self._audit.log(
@@ -3844,6 +3905,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         if error is not None:
             return error
         instance = await self._memory_target(instance)
+        refused = await self._refuse_unchecked_opt_out(
+            'remember_server_finding', args, self._config_manager.get(), instance,
+        )
+        if refused is not None:
+            return refused
 
         try:
             # Only the record transaction runs off the event loop (the lock may
@@ -3949,6 +4015,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             return error
         requested = instance
         instance = await self._memory_target(instance)
+        refused = await self._refuse_unchecked_opt_out(
+            'recall_server_findings', args, self._config_manager.get(), instance,
+        )
+        if refused is not None:
+            return refused
 
         resolved_id = instance.get('id') or instance.get('name', instance_id)
         provider = instance_provider(instance)
