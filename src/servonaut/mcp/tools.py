@@ -284,6 +284,11 @@ def _fetch_status(inventory: Any, account: str) -> Tuple[Any, bool]:
     return error, getattr(inventory, "last_fetch_partial", False) is True
 
 
+def _listed_name(row: Dict) -> str:
+    """The name that tells *row* apart from servers of another account or team."""
+    return qualified_reference(row) if row.get('is_shared') is True else display_name(row)
+
+
 def _has_rows_of(rows: List[Dict], provider: str) -> bool:
     """Whether *rows* hold a server read from *provider* (a team's don't count)."""
     return any(
@@ -7243,7 +7248,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         lines = [f"{'Name':<30} {'ID':<20} {'State':<10} {'Public IP':<16} {'Region':<14}"]
         lines.append('-' * 90)
         for i in instances:
-            name = qualified_reference(i) if i.get('is_shared') is True else display_name(i)
+            name = _listed_name(i)
             lines.append(
                 f"{name:<30} "
                 f"{i.get('id', ''):<20} "
@@ -8685,7 +8690,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         update_notes: set[str] = set()
 
         async def _probe(inst: Dict) -> Dict:
-            name = inst.get('name') or inst.get('id') or '?'
+            name = _listed_name(inst) or inst.get('id') or '?'
             extras: Dict[str, Any] = {}
             try:
                 stdout, stderr = await self._exec_ssh(

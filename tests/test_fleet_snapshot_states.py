@@ -112,3 +112,23 @@ def test_a_server_that_does_not_answer_is_listed_with_the_reason() -> None:
     assert "connection refused" in row
     assert "1 host(s) returned no data" in result
     assert "connected" not in row
+
+
+def test_servers_with_one_name_are_told_apart_by_their_account() -> None:
+    long_name = "customer-database-replica-01"
+    result = _snapshot(
+        lambda _: [
+            _row("web-1", "running", account="prod", account_qualified=True),
+            _row("web-1", "running", account="staging", account_qualified=True),
+            _row(long_name, "running", account="staging", account_qualified=True),
+            _row("only-1", "running", account="aws"),
+        ],
+        output=_ANSWERS,
+    )
+
+    rows = [line.split()[0] for line in result.splitlines()[2:] if line]
+    assert sorted(rows) == sorted([
+        "prod/web-1", "staging/web-1", f"staging/{long_name}", "only-1",
+    ])
+    header, _, *lines = result.splitlines()
+    assert {line.index("0.10") for line in lines if line} == {header.index("Load(1m)")}
