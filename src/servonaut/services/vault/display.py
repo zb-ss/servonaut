@@ -234,10 +234,7 @@ def grant_summary(results: Any) -> str:
     runs = [run for run in results if isinstance(run, Mapping)] if isinstance(results, list) else []
     granted = sum(len(run.get("accepted") or []) for run in runs)
     skipped_rows = [row for run in runs for row in (run.get("skipped") or [])]
-    unsupported = sum(
-        1 for row in skipped_rows
-        if isinstance(row, Mapping) and row.get("reason") == UNKNOWN_STATUS_REASON
-    )
+    unsupported = _unsupported(skipped_rows)
     skipped = len(skipped_rows) - unsupported
     pending = [
         entry for run in runs for entry in (run.get("pending_confirmation") or [])
@@ -272,11 +269,23 @@ def grant_summary(results: Any) -> str:
     if skipped:
         sentences.append(f"{_count(skipped, 'grant was', 'grants were')} not applied.")
     if unsupported:
-        sentences.append(
-            f"{_count(unsupported, 'member was', 'members were')} skipped: this version of Servonaut "
-            "cannot handle their member state yet; update Servonaut."
-        )
+        sentences.append(_unsupported_sentence(unsupported))
     return " ".join([*sentences, *identity_sentences, *standing, *failures])
+
+
+def _unsupported_sentence(number: int) -> str:
+    """Said when members were left out because this version does not know their state."""
+    return (
+        f"{_count(number, 'member was', 'members were')} skipped: this version of Servonaut "
+        "cannot handle their member state yet; update Servonaut."
+    )
+
+
+def _unsupported(rows: Any) -> int:
+    return sum(
+        1 for row in rows or ()
+        if isinstance(row, Mapping) and row.get("reason") == UNKNOWN_STATUS_REASON
+    )
 
 
 def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
@@ -314,6 +323,8 @@ def rotation_summary(result: Any) -> str:
         waiting = counts.get("pending_recipients")
         if type(waiting) is int and waiting > 0:
             sentences.append(f"{_count(waiting, 'person is', 'people are')} still waiting for it.")
+    if unsupported := _unsupported(answer.get("skipped")):
+        sentences.append(_unsupported_sentence(unsupported))
     return " ".join(sentences)
 
 
@@ -406,6 +417,14 @@ def granted_access_lines(results: Any) -> list[str]:
 VAULT_KEY_ROTATED_FIRST = (
     "The vault key was rotated first, as the service required (usually after a member leaves)."
 )
+
+
+def vault_key_rotated_first(outcome: Mapping[str, Any]) -> str:
+    """What to say before an SSH key rotation's outcome when the vault key was rotated first."""
+    if outcome.get("vault_key_rotated") is not True:
+        return ""
+    left_out = _unsupported(outcome.get("members_skipped"))
+    return f"{VAULT_KEY_ROTATED_FIRST} {_unsupported_sentence(left_out)}" if left_out else VAULT_KEY_ROTATED_FIRST
 
 
 def ssh_rotation_failure(result: Any, *, retry: str) -> str:

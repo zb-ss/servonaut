@@ -15,8 +15,8 @@ from urllib.parse import urlencode
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
 from . import crypto
-from .display import terminal_safe
-from .grant_processor import ACCESS_STATUSES, Approval
+from .display import UNKNOWN_STATUS_REASON, terminal_safe
+from .grant_processor import ACCESS_STATUSES, NO_ACCESS_STATUSES, Approval
 from .items import APP_KEY_TYPES
 from .roster_pins import decode_b64
 from .team_vault_client import (
@@ -207,7 +207,9 @@ class RotationService:
             items = await self._trusted_items(vault, vault_id, metadata, waits)
             # Checked before anything is asked or sent; the grants are made after the approvals.
             self._checked_escrows(vault, identity)
-            grants = await self._recipient_grants(vault, new_version, new_public, new_key, identity, approval)
+            left_out: list[dict[str, Any]] = []
+            grants = await self._recipient_grants(
+                vault, new_version, new_public, new_key, identity, approval, left_out)
             escrow_grants = self._escrow_grants(vault, new_version, new_public, new_key, identity)
         except VaultRotationBlockedError as exc:
             self._refusals[vault_id] = (digest, time.monotonic(), str(exc), exc.item_id)
@@ -217,7 +219,7 @@ class RotationService:
         for item in items:
             await asyncio.sleep(0)
             item_rewraps.append(self._rewrap_item(vault, item, old_key, new_key, new_public, identity))
-        return await self._vaults._signed(
+        result = await self._vaults._signed(
             "POST", f"/api/v1/vaults/{vault_id}/rotate",
             {
                 "expected_version": old_version,
@@ -232,6 +234,9 @@ class RotationService:
                 "item_rewraps": item_rewraps,
             },
         )
+        if left_out:
+            result["skipped"] = [*(result.get("skipped") or []), *left_out]
+        return result
 
     def _refusal_digest(self, vault: Mapping[str, Any], metadata: list[dict[str, Any]], identity: Any) -> str:
         """A digest of everything that decides whether a rotation is refused."""
@@ -391,7 +396,7 @@ class RotationService:
 
     async def _recipient_grants(
         self, vault: Mapping[str, Any], version: int, public_key: bytes, vault_key: bytes,
-        identity: Any, approval: Approval | None,
+        identity: Any, approval: Approval | None, left_out: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         grants: list[dict[str, Any]] = []
         own_id = str(identity.identity_id)
@@ -410,6 +415,8 @@ class RotationService:
                 continue
             status = str(entry.get("status", ""))
             if status not in ACCESS_STATUSES:
+                if status not in NO_ACCESS_STATUSES and left_out is not None:
+                    left_out.append({"user_id": entry.get("user_id"), "reason": UNKNOWN_STATUS_REASON})
                 continue
             changed = status == "identity_changed" or pins.differs_from_current(recipient)
             # A roster recipient awaiting approval, or whose identity differs

@@ -45,8 +45,8 @@ from servonaut.services.api_client import ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.display import (
-    VAULT_KEY_ROTATED_FIRST, approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
-    rotation_summary, ssh_rotation_failure,
+    approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
+    rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
     strip_terminal_controls, terminal_safe,
 )
 from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
@@ -3406,7 +3406,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._rotation_hosts = [dict(host) for host in outcome.get("hosts") or [] if isinstance(host, Mapping)]
         self._table_mode = "rotation"
         self._render_rotation()
-        first = f"{VAULT_KEY_ROTATED_FIRST} " if outcome.get("vault_key_rotated") is True else ""
+        first = vault_key_rotated_first(outcome)
+        first = f"{first} " if first else ""
         if outcome.get("rotated"):
             self._status(first + _rotation_summary(outcome.get("exposures")))
             return

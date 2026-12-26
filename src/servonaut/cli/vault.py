@@ -25,11 +25,11 @@ from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.display import (
     TEAM_VAULT_KEY_NOTE,
-    VAULT_KEY_ROTATED_FIRST,
     approval_question,
     grant_summary,
     member_approval_lines,
     rotation_summary,
+    vault_key_rotated_first,
     ssh_rotation_failure,
     terminal_safe,
 )
@@ -1406,8 +1406,9 @@ async def _handle(args: argparse.Namespace) -> int:
                     servers=args.server,
                 )
                 _print(rotation, json_output=output)
-                if not output and isinstance(rotation, Mapping) and rotation.get("vault_key_rotated") is True:
-                    print(VAULT_KEY_ROTATED_FIRST)
+                first = vault_key_rotated_first(rotation) if isinstance(rotation, Mapping) else ""
+                if not output and first:
+                    print(first)
                 if not (isinstance(rotation, Mapping) and rotation.get("rotated") is True):
                     _warn_incomplete_rotation(rotation)
                     return _EXIT_ERROR

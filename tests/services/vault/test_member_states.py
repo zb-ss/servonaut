@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from servonaut.services.vault.display import grant_summary
+from servonaut.services.vault.display import grant_summary, rotation_summary, vault_key_rotated_first
 from servonaut.services.vault.grant_processor import UNKNOWN_STATUS_REASON, GrantProcessor
 
 from test_rotation_items import NEWCOMER, VAULT_ID, _item, _Service
@@ -71,3 +71,18 @@ async def test_a_rotation_does_not_seal_the_new_key_to_a_member_in_another_state
     sealed_to = {grant["recipient_user_id"] for grant in service.rotations[0]["grants"]}
     assert NEWCOMER.user_id not in sealed_to and sealed_to
     assert asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,said", [(_STRANGE, True), ("not_eligible", False)])
+async def test_a_rotation_says_whom_it_left_out_for_an_unknown_state(status, said) -> None:
+    service = _Service([_item(NEWCOMER)])
+    _with_newcomer(service, status)
+
+    result = await service.rotation.rotate(VAULT_ID)
+
+    summary = rotation_summary(result)
+    assert ("1 member was skipped" in summary and "update Servonaut" in summary) is said
+    assert "suspended" not in summary
+    first = vault_key_rotated_first({"vault_key_rotated": True, "members_skipped": result.get("skipped")})
+    assert ("1 member was skipped" in first) is said

@@ -388,9 +388,11 @@ async def _process_vault_grants(
     approved += outcome["approved"]
     waiting = outcome["pending"]
     rotation = vault.get("rotation", {})
+    left_out: list[Any] = []
     if is_administrator and isinstance(rotation, Mapping) and rotation.get("required") is True:
         try:
-            await service.rotation.rotate(str(vault["vault_id"]))
+            rotated = await service.rotation.rotate(str(vault["vault_id"]))
+            left_out = (rotated or {}).get("skipped") or []
         except VaultRotationBlockedError as exc:
             exc.vault_id = str(vault["vault_id"])
             blocked[exc.vault_id] = exc
@@ -398,6 +400,8 @@ async def _process_vault_grants(
         run = await service.grants.process_auto_grants(vault, approval=ask)
     else:
         run = describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
+    # A rotation of this run says whom it left out, also when no grants were processed.
+    run["skipped"] = [*(run.get("skipped") or []), *(row for row in left_out if row not in (run.get("skipped") or []))]
     # Set here, never taken from a service response, so what people are told is this client's own finding.
     run.pop("vault_failed", None)
     run["identity_approvals"] = {"approved": approved, "pending": waiting}
@@ -2133,7 +2137,8 @@ class VaultCommandService:
         item = await self.items.get_item(vault_id, item_id)
         if item.get("type") not in {"ssh_key", "break_glass"}:
             raise VaultStateError("only an SSH vault item can be rotated on hosts")
-        vault_key_rotated = await self._rotate_due_vault_key(vault_id, vault)
+        members_skipped = await self._rotate_due_vault_key(vault_id, vault)
+        vault_key_rotated = members_skipped is not None
         if vault_key_rotated:
             # The rotation re-wrapped every item key under the new version.
             vault = await self.vaults.get_vault(vault_id)
@@ -2156,6 +2161,7 @@ class VaultCommandService:
             result: dict[str, Any] = {
                 "rotated": False, "public_fingerprint": new_fingerprint, "hosts": [],
                 "vault_key_rotated": vault_key_rotated, "item_written": False,
+                "members_skipped": members_skipped or [],
             }
             outcomes: list[dict[str, Any]] = result["hosts"]
             try:
@@ -2192,24 +2198,26 @@ class VaultCommandService:
             for index in range(len(new_private)):
                 new_private[index] = 0
 
-    async def _rotate_due_vault_key(self, vault_id: str, vault: Mapping[str, Any]) -> bool:
-        """Rotate the vault key first when the service says it is due; ``True`` when rotated.
+    async def _rotate_due_vault_key(self, vault_id: str, vault: Mapping[str, Any]) -> list[Any] | None:
+        """Rotate the vault key first when the service says it is due.
+
+        ``None`` when it was not; otherwise whom the rotation left out.
 
         Refuses, before any server is touched, when this user may not rotate
         it or the rotation fails.
         """
         rotation = vault.get("rotation")
         if not (isinstance(rotation, Mapping) and rotation.get("required") is True):
-            return False
+            return None
         if vault.get("my_role") not in {"owner", "admin"}:
             raise VaultUserError(VAULT_ROTATION_NOT_PERMITTED.format(vault_id=vault_id))
         try:
-            await self.rotation.rotate(vault_id)
+            rotated = await self.rotation.rotate(vault_id)
         except Exception as exc:
             if isinstance(exc, APIError) and exc.status == 403:
                 raise VaultUserError(VAULT_ROTATION_NOT_PERMITTED.format(vault_id=vault_id)) from exc
             raise VaultUserError(VAULT_ROTATION_FAILED.format(reason=vault_failure_reason(exc))) from exc
-        return True
+        return (rotated or {}).get("skipped") or []
 
     async def _prepare_rotation_hosts(
         self, team: str, targets: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
