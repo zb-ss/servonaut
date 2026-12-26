@@ -44,6 +44,11 @@ def option_labels(select: Select) -> list[str]:
     return _select_parts(select).labels
 
 
+def option_values(select: Select) -> list[Any]:
+    """The values behind those prompts, in the same order."""
+    return _select_parts(select).values
+
+
 async def choose(t: Any, selector: str, matches: "str | Callable[[str], bool]") -> Any:
     """Open the Select *selector* on the active screen and pick an option.
 

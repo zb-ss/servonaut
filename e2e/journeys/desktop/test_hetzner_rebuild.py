@@ -3,31 +3,14 @@
 from __future__ import annotations
 
 import pytest
-from textual.widgets import Select
 
-from e2e.harness.controls import _select_parts
-from e2e.harness.desktop import click_widget, nav, open_session
+from e2e.harness.desktop import choose_option, click_widget, nav, open_session
 from e2e.journeys.hetzner_images import (
     IMAGES_BUTTON, PROJECT_SELECT, REBUILD_IMAGE_ID, REBUILD_SERVER_ID, REBUILD_SERVER_SELECT,
     STAGING, image_ids, seed_rebuild_target,
 )
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio]
-
-
-async def _choose(page, app, selector, expected):
-    control = app.tui.on_screen(selector, Select)
-    parts = _select_parts(control)
-    target = parts.values.index(expected)
-    await click_widget(page, app, parts.current)
-    await app.tui.wait_until(lambda: control.expanded and parts.menu.has_focus, desc=f"{selector} expanded")
-    while parts.menu.highlighted != target:
-        current = parts.menu.highlighted if parts.menu.highlighted is not None else -1
-        step = 1 if current < target else -1
-        await page.press("ArrowDown" if step == 1 else "ArrowUp")
-        await app.tui.wait_until(lambda: parts.menu.highlighted == current + step, desc="target approached")
-    await page.press("Enter")
-    await app.tui.wait_until(lambda: control.value == expected, desc=f"{selector} selected")
 
 
 async def test_desktop_rebuild_preview_cancel_sends_no_post(desktop, seed, providers):
@@ -39,13 +22,13 @@ async def test_desktop_rebuild_preview_cancel_sends_no_post(desktop, seed, provi
         await t.wait_for_screen("HetznerManagerScreen")
         await click_widget(page, app, t.on_screen(IMAGES_BUTTON))
         await t.wait_for_screen("HetznerImagesScreen")
-        await _choose(page, app, PROJECT_SELECT, STAGING)
+        await choose_option(page, app, PROJECT_SELECT, value=STAGING)
         await t.wait_until(lambda: image_ids(t) == {REBUILD_IMAGE_ID}, desc="staging snapshot")
         await click_widget(page, app, t.on_screen("#btn_hetzner_images_manage"))
         await t.wait_for_screen("HetznerImageActionsModal")
         await click_widget(page, app, t.on_screen("#btn_hetzner_images_rebuild"))
         await t.wait_for_screen("HetznerRebuildTargetModal")
-        await _choose(page, app, REBUILD_SERVER_SELECT, REBUILD_SERVER_ID)
+        await choose_option(page, app, REBUILD_SERVER_SELECT, value=REBUILD_SERVER_ID)
         mark = page.output_mark()
         await click_widget(page, app, t.on_screen("#btn_hetzner_rebuild_review"))
         await t.wait_for_screen("ConfirmActionScreen")

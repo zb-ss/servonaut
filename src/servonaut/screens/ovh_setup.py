@@ -35,6 +35,7 @@ from servonaut.services.object_storage_regions import (
 )
 from servonaut.runtime import RuntimeCapabilityError, detect_runtime
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -46,7 +47,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
+class OVHSetupScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
     """Guided setup wizard for OVHcloud API credentials.
 
     Supports both classic 3-key auth (Application key + Secret + Consumer key)
@@ -1196,4 +1197,4 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def action_back(self) -> None:
         """Return to previous screen."""
-        self.app.pop_screen()
+        self.pop_when_shown()

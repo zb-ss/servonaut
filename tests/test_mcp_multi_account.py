@@ -109,6 +109,30 @@ def test_list_instances_of_one_account_warns_about_that_account_only(
     assert "partly" not in out
 
 
+@pytest.mark.parametrize(("account", "sentence"), [
+    ("staging", "nothing is saved to show for Hetzner."),
+    ("hetzner", "Hetzner rows come from the last successful fetch."),
+])
+def test_list_instances_says_whether_the_named_account_has_saved_rows(
+    monkeypatch, account, sentence,
+):
+    registry, services = build_registry(
+        monkeypatch, hetzner={"hetzner": [WEB_PRIMARY], "staging": []},
+    )
+    services[("hetzner", account)].last_fetch_error = "token refused"
+
+    out = _run(make_tools(registry).list_instances(account=account))
+
+    assert f"token refused); {sentence}" in out
+
+
+def test_a_team_server_is_not_a_saved_row_of_the_provider():
+    from servonaut.mcp.tools import _has_rows_of
+
+    assert not _has_rows_of([{**WEB_PRIMARY, "is_shared": True}], "hetzner")
+    assert _has_rows_of([WEB_PRIMARY], "hetzner")
+
+
 # ---------------------------------------------------------------------------
 # Instance references in instance-level tools
 # ---------------------------------------------------------------------------

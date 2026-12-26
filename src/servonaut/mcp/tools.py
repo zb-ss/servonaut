@@ -51,7 +51,7 @@ from servonaut.services.accounts.headless import (
     usable_account,
 )
 from servonaut.services.accounts.fleet import AccountFleet
-from servonaut.services.accounts.registry import UnknownAccountError
+from servonaut.services.accounts.registry import UnknownAccountError, row_provider
 from servonaut.services.ip_ban_service import (
     UNLISTED_SERVER,
     aws_bans_protect,
@@ -101,6 +101,7 @@ from servonaut.utils.hetzner_network_actions import (
     network_receipt_project,
     prepare_network_request,
 )
+from servonaut.utils.instance_state import may_answer
 from servonaut.utils.instance_resolver import (
     CUSTOM_QUALIFIER,
     AmbiguousInstanceError,
@@ -135,6 +136,7 @@ from servonaut.utils.hetzner_floating_ip_actions import (
 from servonaut.utils.hetzner_volumes import canonical_volume_json, volume_receipt, volume_review
 from servonaut.utils.remote_shell import shell_quote
 from servonaut.utils.ssh_option_policy import SSHOptionRefused
+from servonaut.services.scan_service import ScanConnectionError
 
 logger = logging.getLogger(__name__)
 
@@ -300,6 +302,18 @@ def _fetch_status(inventory: Any, account: str) -> Tuple[Any, bool]:
         return inventory.account_fetch_status(account.strip())
     error = getattr(inventory, "last_fetch_error", None)
     return error, getattr(inventory, "last_fetch_partial", False) is True
+
+
+def _listed_name(row: Dict) -> str:
+    """The name that tells *row* apart from servers of another account or team."""
+    return qualified_reference(row) if row.get('is_shared') is True else display_name(row)
+
+
+def _has_rows_of(rows: List[Dict], provider: str) -> bool:
+    """Whether *rows* hold a server read from *provider* (a team's don't count)."""
+    return any(
+        not row.get('is_shared') and row_provider(row) == provider for row in rows
+    )
 
 
 def _listed_address(row: Mapping[str, Any]) -> str:
@@ -1349,6 +1363,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             instances = fold_shared_rows(
                 await self._directory.all_instances() + await self._shared_server_rows()
             )
+        listed = instances  # before the filters below hide rows
         if region:
             instances = [i for i in instances if i.get('region') == region]
         if state:
@@ -1374,9 +1389,14 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                     f"{fetch_error}"
                 )
             elif isinstance(fetch_error, str) and fetch_error:
+                saved = (
+                    f"{label} rows come from the last successful fetch."
+                    if _has_rows_of(listed, provider)
+                    else f"nothing is saved to show for {label}."
+                )
                 result += (
                     f"\n\nWarning: the {label} inventory could not be refreshed "
-                    f"({fetch_error}); {label} rows come from the last successful fetch."
+                    f"({fetch_error}); {saved}"
                 )
         self._audit.log('list_instances', args, result, True)
         return MCPDisplayText(result)
@@ -7248,7 +7268,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         lines = [f"{'Name':<30} {'ID':<20} {'State':<10} {'Public IP':<16} {'Region':<14}"]
         lines.append('-' * 90)
         for i in instances:
-            name = qualified_reference(i) if i.get('is_shared') is True else display_name(i)
+            name = _listed_name(i)
             lines.append(
                 f"{name:<30} "
                 f"{i.get('id', ''):<20} "
@@ -8634,6 +8654,20 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         'print a[n]}\' | sort -un | tr \'\\n\' \',\')"'
     )
 
+    @staticmethod
+    def _leave_out_by_state(instances: List[Dict], running_only: bool) -> Tuple[List[Dict], str]:
+        """The servers to probe, and the sentence about those left out ('' if none)."""
+        if not running_only:
+            return instances, ''
+        kept = [i for i in instances if may_answer(i.get('state'))]
+        count = len(instances) - len(kept)
+        if not count:
+            return kept, ''
+        return kept, (
+            f"\n\n{count} server(s) left out because of their state (stopped, starting, "
+            "stopping or gone). Pass running_only=false to probe them too."
+        )
+
     async def fleet_health_snapshot(
         self, region: str = "", running_only: bool = True, timeout: int = 15,
         account: str = "",
@@ -8662,14 +8696,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             instances = await self._gather_all_instances()
         if region:
             instances = [i for i in instances if i.get('region') == region]
-        if running_only:
-            instances = [
-                i for i in instances
-                if (i.get('state') or 'running').lower() in ('running', '')
-            ]
+        instances, left_out_note = self._leave_out_by_state(instances, running_only)
         if not instances:
             self._audit.log('fleet_health_snapshot', args, '0 targets', True)
-            return "No instances to probe (after region/state filtering)."
+            return "No instances to probe (after region/state filtering)." + left_out_note
 
         per_host_timeout = max(5, min(int(timeout or 15), 60))
 
@@ -8689,13 +8719,15 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         update_notes: set[str] = set()
 
         async def _probe(inst: Dict) -> Dict:
-            name = inst.get('name') or inst.get('id') or '?'
+            name = _listed_name(inst) or inst.get('id') or '?'
             extras: Dict[str, Any] = {}
             try:
-                stdout, _ = await self._exec_ssh(
+                stdout, stderr = await self._exec_ssh(
                     inst, self._FLEET_PROBE_CMD, timeout=per_host_timeout,
                     audit_extras=extras,
                 )
+                if extras.get('exit_code') == _SSH_OWN_FAILURE_EXIT_CODE and not stdout:
+                    return {'name': name, 'error': ScanConnectionError.from_ssh_stderr(stderr).reason}
                 return fleet_row_from_probe(name, stdout)
             except asyncio.TimeoutError:
                 return {'name': name, 'error': 'timeout'}
@@ -8716,7 +8748,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                     fleet_key_sources.add(extras['key_source'])
 
         rows = await asyncio.gather(*(_probe(i) for i in instances))
-        result = format_fleet_table(list(rows))
+        result = format_fleet_table(list(rows)) + left_out_note
         if host_key_notes:
             result += "\n\n" + "\n".join(sorted(host_key_notes))
         agg_extras = (
