@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import json
 import math
@@ -34,6 +35,11 @@ _STATUS_CODES = {
     409: "conflict", 423: "conflict", 429: "rate_limited",
 }
 _UNAVAILABLE = "provider_unavailable"
+_LATE = "The API did not answer in time."
+_UNREACHED = "The API could not be reached."
+_BROKEN = "The connection to the API broke."
+# A change that may have arrived must not read as "nothing happened".
+_UNSURE = "It is not known whether the change was carried out. Check that before you try again."
 # The longest wait that is remembered, whatever a provider says.
 _WAIT_MAX_SECONDS = 3600.0
 # How long nothing is asked after a limit answer that says no time: the app does
@@ -74,7 +80,7 @@ class Api:
         paging: "Numbered | Following | None", timeout: float,
         codes: Mapping[int, str] | None, retry_after: RetryAfter, retry_after_is: str,
         requests_per_second: float | None, max_wait_seconds: float,
-        headers: Mapping[str, str] | None,
+        headers: Mapping[str, str] | None, check: Callable[[Any], None] | None,
     ) -> None:
         self._connector = connector
         self._auth = auth
@@ -86,8 +92,10 @@ class Api:
         self._interval = 1 / requests_per_second if requests_per_second else 0.0
         self._max_wait = max_wait_seconds
         self._headers = dict(headers or {})
+        self._refusal = check
         self._not_before = 0.0
         self._next_request = 0.0
+        self._wait_said = False
         self._client: tuple[bool, httpx.Client] | None = None
         self._client_lock = threading.Lock()
         self._check_options()
@@ -100,6 +108,8 @@ class Api:
             )
         if type(self._timeout) not in (int, float) or not self._timeout > 0:
             raise SetupError("connector.api: timeout must be a number above 0.")
+        if self._refusal is not None and not callable(self._refusal):
+            raise SetupError("connector.api: check must be a function.")
         if not set(self._codes.values()) <= set(CODES):
             raise SetupError(f"connector.api: codes must be out of {', '.join(CODES)}.")
         for key in self._auth.keys if self._auth else ():
@@ -144,43 +154,62 @@ class Api:
 
     def _reset(self) -> None:
         self._not_before = self._next_request = 0.0
+        self._wait_said = False
 
     # -- what the author calls ---------------------------------------------
 
-    def get(self, path: str, /, **params: Any) -> Any:
-        """Read: ``api.get("/servers/1")``. Gives the decoded JSON."""
-        return self._read(path, params)[0]
+    def get(
+        self, path: str, /, *, timeout: float | None = None,
+        headers: Mapping[str, str] | None = None, **params: Any,
+    ) -> Any:
+        """Read: ``api.get("/servers/1")``. Gives the decoded JSON.
+
+        ``timeout`` and ``headers`` count for this call, and every method takes
+        them. Other names go into the query; a query value of one of these two
+        names is written into the path.
+        """
+        return self._read(path, params, timeout=timeout, headers=headers)[0]
 
     def post(
         self, path: str, body: Any = None, /, *,
-        form: Mapping[str, Any] | None = None, **params: Any,
+        form: Mapping[str, Any] | None = None, timeout: float | None = None,
+        headers: Mapping[str, str] | None = None, **params: Any,
     ) -> Any:
         """Change something, sent once: ``api.post("/servers/1/start")``.
 
         ``body`` is sent as JSON. ``form={"grant_type": "client_credentials"}``
-        sends a form-encoded body instead, as token requests want it.
+        sends a form-encoded body instead: many APIs want that. Send the kind
+        the documentation shows.
         """
-        return self._change("POST", path, body, form, params)
+        return self._change("POST", path, body, form, params, timeout, headers)
 
     def put(
         self, path: str, body: Any = None, /, *,
-        form: Mapping[str, Any] | None = None, **params: Any,
+        form: Mapping[str, Any] | None = None, timeout: float | None = None,
+        headers: Mapping[str, str] | None = None, **params: Any,
     ) -> Any:
         """Like :meth:`post`: ``api.put("/servers/1", {"name": "web-1"})``."""
-        return self._change("PUT", path, body, form, params)
+        return self._change("PUT", path, body, form, params, timeout, headers)
 
     def patch(
         self, path: str, body: Any = None, /, *,
-        form: Mapping[str, Any] | None = None, **params: Any,
+        form: Mapping[str, Any] | None = None, timeout: float | None = None,
+        headers: Mapping[str, str] | None = None, **params: Any,
     ) -> Any:
         """Like :meth:`post`: ``api.patch("/servers/1", {"name": "web-1"})``."""
-        return self._change("PATCH", path, body, form, params)
+        return self._change("PATCH", path, body, form, params, timeout, headers)
 
-    def delete(self, path: str, /, **params: Any) -> Any:
+    def delete(
+        self, path: str, /, *, timeout: float | None = None,
+        headers: Mapping[str, str] | None = None, **params: Any,
+    ) -> Any:
         """Like :meth:`post`: ``api.delete("/servers/1/lock")``."""
-        return self._change("DELETE", path, None, None, params)
+        return self._change("DELETE", path, None, None, params, timeout, headers)
 
-    def items(self, path: str, field: str | None = None, /, **params: Any) -> Iterator[Any]:
+    def items(
+        self, path: str, field: str | None = None, /, *, timeout: float | None = None,
+        headers: Mapping[str, str] | None = None, **params: Any,
+    ) -> Iterator[Any]:
         """Every item of a list: ``for item in api.items("/servers", "servers")``.
 
         With ``paging`` given to ``connector.api`` this reads every page. When
@@ -190,9 +219,11 @@ class Api:
         from servonaut_connector._paging import items_of
 
         if self._paging is None:
-            yield from items_of(self.get(path, **params), field)
+            found = self.get(path, timeout=timeout, headers=headers, **params)
+            yield from items_of(found, field)
             return
-        pages = self._paging.pages(self._read, path, params, field)
+        read = functools.partial(self._read, timeout=timeout, headers=headers)
+        pages = self._paging.pages(read, path, params, field)
         number = 0
         while True:
             try:
@@ -208,43 +239,71 @@ class Api:
 
     # -- the requests ------------------------------------------------------
 
-    def _read(self, path: str, params: dict) -> tuple[Any, str, httpx.URL]:
+    def _read(
+        self, path: str, params: dict, *, timeout: float | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> tuple[Any, str, httpx.URL]:
         url = self._url(path, params)
-        deadline = time.monotonic() + self._timeout
+        deadline = time.monotonic() + self._seconds_for(timeout)
         waited = False
         redirects = 0
         while True:
             deadline += self._wait_for_turn()
-            answer = self._send("GET", url, None, None, deadline)
+            answer = self._send("GET", url, None, None, self._capped(deadline), headers)
             if answer.status in _REDIRECTS and redirects < _MAX_REDIRECTS:
                 url = self._redirect(url, answer)
                 redirects += 1
                 continue
             if self._codes.get(answer.status) == "rate_limited" and not waited:
                 seconds = self._seconds(answer, limit_reached=True)
-                in_time = seconds is not None and time.monotonic() + seconds < deadline
+                in_time = (
+                    seconds is not None
+                    and time.monotonic() + seconds < self._capped(deadline)
+                )
                 if in_time and seconds <= self._max_wait:
                     time.sleep(seconds)
                     waited = True
                     continue
             self._check(answer)
-            return _decoded(answer.body), answer.headers.get("Link", ""), url
+            data = _decoded(answer.body)
+            self._look_at(data)
+            return data, answer.headers.get("Link", ""), url
 
     def _change(
         self, method: str, path: str, body: Any,
-        form: Mapping[str, Any] | None, params: dict,
+        form: Mapping[str, Any] | None, params: dict, timeout: float | None,
+        headers: Mapping[str, str] | None,
     ) -> Any:
         """One request, never a second one, whatever the answer is."""
         content, kind = _content(body, form)
         url = self._url(path, params)
-        deadline = time.monotonic() + self._timeout
+        deadline = time.monotonic() + self._seconds_for(timeout)
         deadline += self._wait_for_turn()
-        answer = self._send(method, url, content, kind, deadline)
+        answer = self._send(method, url, content, kind, self._capped(deadline), headers)
         self._check(answer)
         try:
-            return _decoded(answer.body)
+            data = _decoded(answer.body)
         except ProviderError:  # it was accepted; the answer is only unreadable
             return None
+        self._look_at(data)
+        return data
+
+    def _look_at(self, data: Any) -> None:
+        """Let the author raise for a refusal that came with a good status."""
+        if self._refusal is not None:
+            self._refusal(data)
+
+    def _seconds_for(self, timeout: float | None) -> float:
+        if timeout is None:
+            return self._timeout
+        if type(timeout) not in (int, float) or not timeout > 0:
+            raise SetupError("A request's timeout must be a number above 0.")
+        return timeout
+
+    def _capped(self, deadline: float) -> float:
+        """*deadline*, or earlier when the running call must be done before."""
+        ends = self._connector._ends
+        return deadline if ends is None else min(deadline, ends)
 
     def _url(self, path: str, params: dict) -> httpx.URL:
         if self._unusable is not None:
@@ -283,6 +342,7 @@ class Api:
         if code == "rate_limited":
             pause = _UNSAID_PAUSE_SECONDS if seconds is None else seconds
             self._not_before = time.monotonic() + pause
+            self._wait_said = seconds is not None
             raise ProviderError(
                 code, "The provider's request limit is reached.", seconds, status=status,
             )
@@ -323,7 +383,7 @@ class Api:
         except Exception as error:  # the author's code: anything can be raised
             self._connector.log(f"retry_after raised {type(error).__name__}.")
             return None
-        if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
+        if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
             return None
         return float(seconds)
 
@@ -331,7 +391,11 @@ class Api:
         """Wait as ``requests_per_second`` asks; gives the seconds waited."""
         wait = self._not_before - time.monotonic()
         if wait > 0:  # the provider said when to come back: don't ask before
-            raise ProviderError("rate_limited", "The provider's request limit is reached.", wait)
+            # Only a time the provider named is told: the user reads it.
+            raise ProviderError(
+                "rate_limited", "The provider's request limit is reached.",
+                wait if self._wait_said else None,
+            )
         pause = max(self._next_request - time.monotonic(), 0.0)
         if pause:
             time.sleep(pause)
@@ -340,30 +404,40 @@ class Api:
 
     def _send(
         self, method: str, url: httpx.URL, content: bytes | None, kind: str | None,
-        deadline: float,
+        deadline: float, headers: Mapping[str, str] | None,
     ) -> _Answer:
+        left = deadline - time.monotonic()
+        if left <= 0:  # nothing is sent that could not be waited for
+            raise ProviderError(_UNAVAILABLE, _LATE)
         try:
-            request, client = self._request(method, url, content, kind)
-            return within(
-                deadline - time.monotonic(), lambda: _exchange(client, request, deadline),
-            )
-        except (httpx.TimeoutException, TimeoutError):
-            raise ProviderError(_UNAVAILABLE, "The API did not answer in time.") from None
+            request, client = self._request(method, url, content, kind, headers, left)
         except httpx.InvalidURL:
             raise ProviderError("internal", "The request's address is not valid.") from None
         except httpx.HTTPError:
-            raise ProviderError(_UNAVAILABLE, "The API could not be reached.") from None
+            raise ProviderError(_UNAVAILABLE, _UNREACHED) from None
+        if deadline <= time.monotonic():
+            raise ProviderError(_UNAVAILABLE, _LATE)
+        return _deliver(client, request, deadline)
 
     def _request(
         self, method: str, url: httpx.URL, content: bytes | None, kind: str | None,
+        extra: Mapping[str, str] | None = None, seconds: float | None = None,
     ) -> tuple[httpx.Request, httpx.Client]:
         test = os.environ.get(TEST_API)
         target = _test_target(test, url) if test else url
         headers = httpx.Headers({"Accept": "application/json", **self._headers})
+        headers.update(extra or {})
         if kind is not None:
             headers.setdefault("Content-Type", kind)
+        if content is None and method == "DELETE":
+            # Some APIs answer 411 without it. It only says "no body"; the
+            # other changes carry it already.
+            headers.setdefault("Content-Length", "0")
         client = self._http(test is not None and test != "")
-        request = client.build_request(method, target, content=content, headers=headers)
+        request = client.build_request(
+            method, target, content=content, headers=headers,
+            timeout=self._timeout if seconds is None else seconds,
+        )
         if test:
             request.headers[TEST_HOST_HEADER] = url.host
         if self._auth is not None:
@@ -404,6 +478,33 @@ def _content(body: Any, form: Mapping[str, Any] | None) -> tuple[bytes | None, s
     return urlencode(given, doseq=True).encode("ascii"), _FORM
 
 
+def _deliver(client: httpx.Client, request: httpx.Request, deadline: float) -> _Answer:
+    """Send, and say what a failure means for a request that changes something."""
+    change = request.method != "GET"
+    try:
+        return within(
+            deadline - time.monotonic(), lambda: _exchange(client, request, deadline),
+        )
+    except (httpx.ConnectTimeout, httpx.PoolTimeout):  # it never left
+        raise ProviderError(_UNAVAILABLE, _LATE) from None
+    except (httpx.ConnectError, httpx.ProxyError, httpx.UnsupportedProtocol):
+        raise ProviderError(_UNAVAILABLE, _UNREACHED) from None
+    except (httpx.TimeoutException, TimeoutError):
+        raise _lost(change, _LATE) from None
+    except httpx.InvalidURL:
+        raise ProviderError("internal", "The request's address is not valid.") from None
+    except httpx.HTTPError:
+        raise _lost(change, _BROKEN if change else _UNREACHED) from None
+    except ProviderError as error:
+        if error.code != _UNAVAILABLE:
+            raise
+        raise _lost(change, error.message) from None
+
+
+def _lost(change: bool, what: str) -> ProviderError:
+    return ProviderError(_UNAVAILABLE, f"{what} {_UNSURE}" if change else what)
+
+
 def _exchange(client: httpx.Client, request: httpx.Request, deadline: float) -> _Answer:
     response = client.send(request, stream=True)
     try:
@@ -439,7 +540,7 @@ def _body(response: httpx.Response, deadline: float) -> bytes:
         if size > _MAX_ANSWER_BYTES:
             raise ProviderError("internal", "The API's answer is too large.")
         if time.monotonic() > deadline:
-            raise ProviderError(_UNAVAILABLE, "The API did not answer in time.")
+            raise ProviderError(_UNAVAILABLE, _LATE)
         parts.append(part)
     return b"".join(parts)
 

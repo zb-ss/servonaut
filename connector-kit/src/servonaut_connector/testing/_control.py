@@ -85,9 +85,10 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         request = FakeRequest(
             self.command, url.path,
-            {key: values[0] for key, values in parse_qs(url.query).items()},
+            {key: values[0] for key, values in
+             parse_qs(url.query, keep_blank_values=True).items()},
             {key.lower(): value for key, value in self.headers.items()},
-            self.rfile.read(length),
+            self.rfile.read(length), url.query,
         )
         if url.path.startswith(_PREFIX):
             reply = self.server.control.command(request)

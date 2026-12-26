@@ -43,7 +43,10 @@ def within(seconds: float, work: Callable[[], T]) -> T:
 
 
 def wait_seconds(value: str | None, form: str) -> float | None:
-    """Seconds from a header that holds seconds, a date or a Unix time."""
+    """Seconds from a header that holds seconds, a date or a Unix time.
+
+    ``None`` when it says none: also for a moment that is not in the future.
+    """
     if not value:
         return None
     value = value.strip()
@@ -51,14 +54,20 @@ def wait_seconds(value: str | None, form: str) -> float | None:
         number = float(value)
     except ValueError:
         moment = _moment(value)
-        return None if moment is None else max(moment - time.time(), 0.0)
+        return None if moment is None else _until(moment)
     if not math.isfinite(number) or number < 0:
         return None
     if form == "seconds":
         return number
     if number > 1e11:  # milliseconds
         number /= 1000
-    return max(number - time.time(), 0.0)
+    return _until(number)
+
+
+def _until(moment: float) -> float | None:
+    # A past moment says nothing: a clock that runs fast would ask at once.
+    wait = moment - time.time()
+    return wait if wait > 0 else None
 
 
 def _moment(value: str) -> float | None:

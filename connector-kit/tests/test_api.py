@@ -12,7 +12,7 @@ import time
 import pytest
 from conftest import Reply
 
-from servonaut_connector import ProviderError, Server, basic, bearer, header, signed
+from servonaut_connector import ProviderError, _calls, Server, basic, bearer, header, signed
 from servonaut_connector._api import TEST_API, TEST_HOST_HEADER
 from servonaut_connector._errors import SetupError
 
@@ -28,6 +28,9 @@ def connector(make_connector, monkeypatch):
 @pytest.fixture
 def api(connector):
     return connector.api(BASE, auth=bearer("token"))
+
+
+UNSURE = "It is not known whether the change was carried out. Check that before you try again."
 
 
 def fails(call) -> ProviderError:
@@ -331,7 +334,10 @@ def test_a_server_that_trickles_is_given_up_in_time(connector, monkeypatch, meth
         started = time.monotonic()
         error = fails(lambda: getattr(api, method)("/x"))
     assert time.monotonic() - started < 3
-    assert error.message == "The API did not answer in time."
+    assert error.message == {
+        "get": "The API did not answer in time.",
+        "post": f"The API did not answer in time. {UNSURE}",
+    }[method]
 
 
 def test_the_time_limit_covers_the_wait_and_the_second_try(server, connector):
@@ -445,7 +451,133 @@ def test_after_a_limit_without_a_time_the_provider_is_left_alone(server, api, mo
     assert fails(lambda: api.get("/x")).retry_after_seconds is None
     held = fails(lambda: api.get("/x"))
     assert held.code == "rate_limited" and len(server.seen) == 1
+    assert held.retry_after_seconds is None
     later = time.monotonic() + 6
     monkeypatch.setattr(time, "monotonic", lambda: later)
     server.handle = lambda request: Reply(data={})
     assert api.get("/x") == {}
+
+
+@pytest.mark.parametrize("header, form", [
+    ("X-Reset", "timestamp"), ("Retry-After", "seconds"),
+])
+def test_a_moment_that_has_passed_says_no_time(server, connector, header, form):
+    value = str(int(time.time()) - 30)
+    if header == "Retry-After":
+        value = email.utils.formatdate(time.time() - 30, usegmt=True)
+    server.handle = lambda request: Reply(429, headers={header: value})
+    api = connector.api(BASE, retry_after=header, retry_after_is=form)
+    assert fails(lambda: api.get("/x")).retry_after_seconds is None
+    assert fails(lambda: api.get("/x")).code == "rate_limited"
+    assert len(server.seen) == 1
+
+
+def test_a_named_time_is_still_told_while_nothing_is_asked(server, api):
+    server.handle = lambda request: Reply(429, headers={"Retry-After": "60"})
+    fails(lambda: api.get("/x"))
+    assert fails(lambda: api.get("/x")).retry_after_seconds == pytest.approx(60, abs=3)
+
+
+@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+def test_a_change_without_a_body_says_that_it_has_none(server, api, method):
+    server.handle = lambda request: Reply(data={})
+    getattr(api, method)("/x")
+    sent = server.seen[-1]
+    headers = {name.lower(): value for name, value in sent.headers.items()}
+    assert headers["content-length"] == "0" and "content-type" not in headers
+
+
+def test_one_call_can_have_its_own_headers_and_time(server, connector):
+    server.handle = lambda request: Reply(data={"items": []})
+    api = connector.api(BASE, headers={"X-A": "1"}, timeout=0.2)
+    api.get("/x", headers={"X-B": "2"}, page=1)
+    list(api.items("/x", "items", headers={"X-B": "3"}))
+    api.post("/x", {}, headers={"X-B": "4"}, timeout=5)
+    sent = [{k.lower(): v for k, v in seen.headers.items()} for seen in server.seen]
+    assert [(headers["x-a"], headers["x-b"]) for headers in sent] == [
+        ("1", "2"), ("1", "3"), ("1", "4"),
+    ]
+    assert server.seen[0].query == {"page": "1"}
+
+    def slow(request):
+        time.sleep(0.5)
+        return Reply(data={})
+
+    server.handle = slow
+    assert fails(lambda: api.get("/x")).code == "provider_unavailable"
+    assert api.get("/x", timeout=5) == {}
+
+
+def test_a_power_action_ends_before_the_app_stops_waiting(server, connector, monkeypatch):
+    monkeypatch.setattr(_calls, "_POWER_SECONDS", 0.3)
+    api = connector.api(BASE)
+    asked = []
+
+    @connector.power
+    def power(id, action):
+        time.sleep(0.4)
+        asked.append(action)
+        api.post("/x", timeout=60)
+
+    answer = connector._call("servonaut_power", {"id": "1", "action": "stop"})[0]
+    assert answer["error"]["code"] == "provider_unavailable"
+    assert asked == ["stop"] and server.seen == []
+    assert connector._ends is None
+
+
+def test_a_refusal_with_a_good_status_is_seen_in_reads_and_changes(server, connector):
+    def check(answer):
+        if isinstance(answer, dict) and answer.get("errors"):
+            raise ProviderError("auth_failed", "The provider refused the token.")
+
+    server.handle = lambda request: Reply(data={"errors": ["bad key"], "items": []})
+    api = connector.api(BASE, check=check)
+    for call in (
+        lambda: api.get("/x"), lambda: list(api.items("/x", "items")),
+        lambda: api.post("/x"),
+    ):
+        assert fails(call).code == "auth_failed"
+    server.handle = lambda request: Reply(data={"items": [1]})
+    assert list(api.items("/x", "items")) == [1]
+
+
+@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+def test_a_change_without_an_answer_says_that_it_may_have_happened(server, connector, method):
+    def slow(request):
+        time.sleep(0.6)
+        return Reply(data={})
+
+    server.handle = slow
+    error = fails(lambda: getattr(connector.api(BASE, timeout=0.2), method)("/x"))
+    assert (error.code, error.message) == (
+        "provider_unavailable", f"The API did not answer in time. {UNSURE}",
+    )
+    assert len(server.seen) == 1
+
+
+def test_a_connection_that_breaks_after_sending(connector, monkeypatch):
+    def hang_up(listener):
+        for _ in range(2):
+            peer, _ = listener.accept()
+            peer.recv(4096)
+            peer.close()
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(2)
+        threading.Thread(target=hang_up, args=(listener,), daemon=True).start()
+        monkeypatch.setenv(TEST_API, f"http://127.0.0.1:{listener.getsockname()[1]}")
+        api = connector.api(BASE)
+        change = fails(lambda: api.post("/x", {}))
+        read = fails(lambda: api.get("/x"))
+    assert (change.code, change.message) == (
+        "provider_unavailable", f"The connection to the API broke. {UNSURE}",
+    )
+    assert read.message == "The API could not be reached."
+
+
+def test_a_change_that_never_left_keeps_the_plain_text(api, monkeypatch):
+    monkeypatch.setenv(TEST_API, "http://127.0.0.1:1")
+    assert fails(lambda: api.post("/x")).message == "The API could not be reached."
+    api._connector._ends = time.monotonic() - 1  # no time left before sending
+    assert fails(lambda: api.post("/x")).message == "The API did not answer in time."

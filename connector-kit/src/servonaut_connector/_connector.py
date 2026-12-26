@@ -56,6 +56,7 @@ class Connector(Calls):
         self._apis: list[Api] = []
         self._lock = threading.Lock()  # one author call at a time
         self._testing = False
+        self._ends: float | None = None  # when the running call must be done
         self._logged: list[float] = []
         self._unknown_words: set[str] = set()
         self._reported_fields: set[str] = set()
@@ -203,6 +204,7 @@ class Connector(Calls):
         codes: Mapping[int, str] | None = None, retry_after: RetryAfter = "Retry-After",
         retry_after_is: str = "seconds", requests_per_second: float | None = None,
         max_wait_seconds: float = 3.0, headers: Mapping[str, str] | None = None,
+        check: Callable[[Any], None] | None = None,
     ) -> Api:
         """An HTTP client for one provider address.
 
@@ -222,12 +224,17 @@ class Connector(Calls):
         ``requests_per_second``: the helper spaces requests out.
         ``max_wait_seconds``: the longest wait before one retry of a read.
         ``headers``: sent with every request.
+        ``check``: a function that gets every decoded answer of a good status
+        and raises ``ProviderError`` when the answer is a refusal.
+
+        A change sends JSON, ``api.post(path, {...})``, or a form,
+        ``api.post(path, form={...})``: send what the documentation shows.
         """
         client = Api(
             self, base_url, auth=auth, paging=paging, timeout=timeout, codes=codes,
             retry_after=retry_after, retry_after_is=retry_after_is,
             requests_per_second=requests_per_second,
-            max_wait_seconds=max_wait_seconds, headers=headers,
+            max_wait_seconds=max_wait_seconds, headers=headers, check=check,
         )
         self._apis.append(client)
         return client

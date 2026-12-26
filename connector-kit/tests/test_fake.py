@@ -298,3 +298,51 @@ def test_a_stand_in_can_refuse_an_unknown_credential_with_403():
     refusing = Refusing()
     refusing.scenario = Scenario("unauthorized")
     assert refusing.answer(request)[0].status == 403
+
+
+def test_ids_can_have_another_shape_and_a_provider_no_parts():
+    class Flat(FakeProvider):
+        parts = ()
+
+        def new_id(self, number):
+            return f"srv-{number}"
+
+    provider = Flat()
+    assert [server.id for server in provider.servers()][:2] == ["srv-1000", "srv-1001"]
+    assert {server.part for server in provider.servers()} == {""}
+    assert provider.describe()["parts"] == []
+    assert provider.part_of(FakeRequest("GET", "/servers", {}, {}, b"")) is None
+
+
+def test_a_query_without_a_name_reaches_the_stand_in():
+    seen = []
+
+    class Odd(FakeProvider):
+        accounts = ({"TOKEN": "made-up-token"},)
+        credential_names = ("TOKEN",)
+
+        def routes(self, request, account):
+            seen.append(request)
+            return FakeReply(200, {})
+
+    with running(Odd()) as fake:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        asked = urllib.request.Request(
+            fake.url + "/x?%7B%22From%22:0%7D&empty=", headers={"X-Key": "made-up-token"},
+        )
+        opener.open(asked, timeout=10).close()
+    assert seen[0].raw_query == "%7B%22From%22:0%7D&empty="
+    assert seen[0].query == {'{"From":0}': "", "empty": ""}
+
+
+def test_a_stand_in_can_refuse_with_status_200():
+    class Polite(FakeProvider):
+        refused_status = 200
+
+        def error(self, status, text):
+            return FakeReply(status, {"errors": [text]})
+
+    polite = Polite()
+    polite.scenario = Scenario("unauthorized")
+    reply = polite.answer(FakeRequest("GET", "/x", {}, {}, b""))[0]
+    assert (reply.status, reply.data) == (200, {"errors": ["invalid credentials"]})
