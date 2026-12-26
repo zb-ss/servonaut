@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urlsplit
 
@@ -37,6 +39,19 @@ _WAIT_MAX_SECONDS = 3600.0
 _FORM = "application/x-www-form-urlencoded"
 
 
+@dataclass(frozen=True)
+class LimitAnswer:
+    """The answer that says the request limit is reached, for ``retry_after``."""
+
+    status: int
+    headers: Mapping[str, str]  # found whatever the case of the name
+    data: Any  # the decoded JSON; None when there is none
+
+
+#: Gives the seconds to wait, or None when the answer does not say.
+RetryAfter = str | Callable[[LimitAnswer], float | None]
+
+
 class _Answer:
     def __init__(self, status: int, headers: httpx.Headers, body: bytes) -> None:
         self.status = status
@@ -54,7 +69,7 @@ class Api:
     def __init__(
         self, connector: "Connector", base_url: str, *, auth: Auth | None,
         paging: "Numbered | Following | None", timeout: float,
-        codes: Mapping[int, str] | None, retry_after: str, retry_after_is: str,
+        codes: Mapping[int, str] | None, retry_after: RetryAfter, retry_after_is: str,
         requests_per_second: float | None, max_wait_seconds: float,
         headers: Mapping[str, str] | None,
     ) -> None:
@@ -63,7 +78,7 @@ class Api:
         self._paging = paging
         self._timeout = timeout
         self._codes = {**_STATUS_CODES, **(codes or {})}
-        self._retry_header = retry_after
+        self._retry_after = retry_after
         self._retry_form = retry_after_is
         self._interval = 1 / requests_per_second if requests_per_second else 0.0
         self._max_wait = max_wait_seconds
@@ -203,7 +218,7 @@ class Api:
                 redirects += 1
                 continue
             if self._codes.get(answer.status) == "rate_limited" and not waited:
-                seconds = self._seconds(answer.headers, limit_reached=True)
+                seconds = self._seconds(answer, limit_reached=True)
                 in_time = seconds is not None and time.monotonic() + seconds < deadline
                 if in_time and seconds <= self._max_wait:
                     time.sleep(seconds)
@@ -259,7 +274,7 @@ class Api:
                 "internal", f"The API answered {status}: a redirect.", status=status,
             )
         code = self._codes.get(status) or (_UNAVAILABLE if status >= 500 else "internal")
-        seconds = self._seconds(answer.headers, limit_reached=code == "rate_limited")
+        seconds = self._seconds(answer, limit_reached=code == "rate_limited")
         if seconds is not None:
             seconds = min(seconds, _WAIT_MAX_SECONDS)
         if code == "rate_limited":
@@ -274,18 +289,40 @@ class Api:
             seconds if code == _UNAVAILABLE else None, status=status,
         )
 
-    def _seconds(self, headers: httpx.Headers, limit_reached: bool) -> float | None:
+    def _seconds(self, answer: _Answer, limit_reached: bool) -> float | None:
         """How long the provider says to wait.
 
-        The header named by ``retry_after`` tells about the request limit, so
-        it is read only when that limit is the reason.
+        ``Retry-After`` is read first. What ``retry_after`` names or does
+        tells about the request limit, so it is used only when that limit is
+        the reason.
         """
-        value = headers.get(self._retry_header) if limit_reached else None
-        if value is not None:
-            found = wait_seconds(value, self._retry_form)
-            if found is not None:
-                return found
-        return wait_seconds(headers.get("Retry-After"), "seconds")
+        named = self._retry_after
+        standard = isinstance(named, str) and named.lower() == "retry-after"
+        found = wait_seconds(
+            answer.headers.get("Retry-After"), self._retry_form if standard else "seconds",
+        )
+        if found is not None or standard or not limit_reached:
+            return found
+        if callable(named):
+            return self._asked(named, answer)
+        return wait_seconds(answer.headers.get(named), self._retry_form)
+
+    def _asked(
+        self, function: Callable[[LimitAnswer], float | None], answer: _Answer,
+    ) -> float | None:
+        """What the author's function reads; its mistake must not hide the limit."""
+        try:
+            data = _decoded(answer.body)
+        except ProviderError:
+            data = None
+        try:
+            seconds = function(LimitAnswer(answer.status, answer.headers, data))
+        except Exception as error:  # the author's code: anything can be raised
+            self._connector.log(f"retry_after raised {type(error).__name__}.")
+            return None
+        if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
+            return None
+        return float(seconds)
 
     def _wait_for_turn(self) -> float:
         """Wait as ``requests_per_second`` asks; gives the seconds waited."""

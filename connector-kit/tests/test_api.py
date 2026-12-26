@@ -393,3 +393,48 @@ def test_a_proxy_that_cannot_be_used_is_named(connector, monkeypatch, proxy):
 def test_a_local_address_says_how_to_test(connector):
     with pytest.raises(SetupError, match="servonaut_connector.testing"):
         connector.api("http://127.0.0.1:8765/v1")
+
+
+def limited(server, connector, headers, body=b"", **options):
+    server.handle = lambda request: Reply(429, data=body, headers=headers)
+    api = connector.api(BASE, max_wait_seconds=0, **options)
+    return fails(lambda: api.get("/servers"))
+
+
+@pytest.mark.parametrize("options", [
+    {"retry_after": "X-Reset", "retry_after_is": "timestamp"},
+    {"retry_after": lambda answer: 3000},
+])
+def test_retry_after_is_read_before_what_the_author_names(server, connector, options):
+    headers = {"Retry-After": "29", "X-Reset": clock("timestamp")}
+    error = limited(server, connector, headers, **options)
+    assert error.retry_after_seconds == pytest.approx(29, abs=1)
+
+
+def test_a_function_reads_the_answer(server, connector):
+    seen = []
+
+    def wait(answer):
+        seen.append((answer.status, answer.headers["x-note"], answer.data))
+        return answer.data["retry_after"]
+
+    error = limited(
+        server, connector, {"X-Note": "made up"}, b'{"retry_after": 7}', retry_after=wait,
+    )
+    assert error.retry_after_seconds == 7
+    assert seen[0] == (429, "made up", {"retry_after": 7})
+
+
+@pytest.mark.parametrize("function", [
+    lambda answer: None, lambda answer: "7", lambda answer: -1, lambda answer: True,
+    lambda answer: float("nan"), lambda answer: answer.data["missing"],
+])
+def test_a_function_that_says_nothing_leaves_the_limit(server, connector, function):
+    error = limited(server, connector, {}, b"not json", retry_after=function)
+    assert (error.code, error.retry_after_seconds) == ("rate_limited", None)
+
+
+def test_the_function_is_asked_about_the_limit_only(server, connector):
+    server.handle = lambda request: Reply(503)
+    api = connector.api(BASE, retry_after=lambda answer: 1 / 0)
+    assert fails(lambda: api.get("/servers")).code == "provider_unavailable"

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from servonaut_connector import _manifest, _stdio, _tools
-from servonaut_connector._api import Api
+from servonaut_connector._api import Api, RetryAfter
 from servonaut_connector._auth import Auth
 from servonaut_connector._calls import Calls
 from servonaut_connector._errors import ProviderError, SetupError
@@ -200,7 +200,7 @@ class Connector(Calls):
     def api(
         self, base_url: str, *, auth: Auth | None = None,
         paging: Numbered | Following | None = None, timeout: float = 10.0,
-        codes: Mapping[int, str] | None = None, retry_after: str = "Retry-After",
+        codes: Mapping[int, str] | None = None, retry_after: RetryAfter = "Retry-After",
         retry_after_is: str = "seconds", requests_per_second: float | None = None,
         max_wait_seconds: float = 3.0, headers: Mapping[str, str] | None = None,
     ) -> Api:
@@ -212,9 +212,13 @@ class Connector(Calls):
         ``paging``: ``by_page``, ``by_offset``, ``by_cursor`` or ``by_link``,
         used by ``api.items``. ``timeout``: seconds one call may take.
         ``codes``: the error code for a status, ``{422: "conflict"}``.
-        ``retry_after``: the header that says when the request limit ends, and
-        ``retry_after_is`` what a number in it means: ``"seconds"`` to wait,
-        or ``"timestamp"``, a Unix time (an HTTP date is read in both).
+        ``retry_after``: where the answer says when the request limit ends.
+        ``Retry-After`` is always read first. After it, a header named here,
+        and ``retry_after_is`` what a number in it means: ``"seconds"`` to
+        wait, or ``"timestamp"``, a Unix time (an HTTP date is read in both).
+        Or a function that gets the answer (``.status``, ``.headers``,
+        ``.data``) and returns the seconds to wait, or None:
+        ``retry_after=lambda answer: answer.data.get("retry_after")``.
         ``requests_per_second``: the helper spaces requests out.
         ``max_wait_seconds``: the longest wait before one retry of a read.
         ``headers``: sent with every request.

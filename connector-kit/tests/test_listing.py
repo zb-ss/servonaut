@@ -240,3 +240,18 @@ def test_a_slow_listing_answers_with_what_it_has(make_connector, monkeypatch, de
         str(n) for n in range(30) if n % 7
     ]
     assert read == list(range(30))
+
+
+def test_an_id_that_comes_twice_is_said_and_listed_once(make_connector):
+    connector = make_connector()
+
+    @connector.list_servers
+    def list_servers():
+        yield from servers(3)
+        yield from servers(1)
+
+    answer = listing(connector)
+    assert [item["id"] for item in answer["servers"]] == ["0", "1", "2"]
+    assert answer["complete"] is False
+    (problem,) = answer["problems"]
+    assert problem["message"] == "1 server is not listed: its id is listed already."

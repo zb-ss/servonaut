@@ -5,7 +5,7 @@ The control protocol, for a test runner (JSON in and out, on the same port):
 ``GET /__kit__/world``
     ``{"accounts": [{"settings": {ENV: value}, "servers": [{"id", "name",
     "state", "part", "public_ip", "private_ip"}]}], "states": {state: word},
-    "parts": [...], "credential_names": [...]}``
+    "parts": [...], "credential_names": [...], "limit_says_wait": bool}``
 ``GET /__kit__/requests``
     ``{"requests": [...], "actions": [{"account", "id", "action"}]}``. A request
     is ``{"listener": "api" or "other", "method", "path", "query", "host",
