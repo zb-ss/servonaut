@@ -225,10 +225,16 @@ class Confirmation(enum.Enum):
     TRY_LATER = "try_later"
 
 
-def confirmation_outcome(status: int, code: str | None) -> Confirmation:
-    """What an answer to the confirming request means."""
+def confirmation_outcome(status: int, code: str | None, *, sent_as: int, noted_for: int) -> Confirmation:
+    """What an answer to the confirming request means.
+
+    *sent_as* is the account the request was sent with and *noted_for* the one
+    the note belongs to: another account is told the computer is not its own.
+    """
     if 200 <= status < 300:
         return Confirmation.CONFIRMED
+    if type(sent_as) is not int or sent_as != noted_for:
+        return Confirmation.TRY_LATER
     # Keys are deleted on this answer, so it takes the service's own word for it.
     if (status == 403 and code in ("device_not_active", "device_not_owned")) or (
         status in (404, 410) and code in ("device_not_active", "not_found")

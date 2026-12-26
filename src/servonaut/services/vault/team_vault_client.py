@@ -117,7 +117,15 @@ class VaultIdentityApprovalNeeded(VaultStateError, VaultUserError):
 class VaultItemSignerNotApproved(VaultItemNotTrustedError, VaultUserError):
     """An item was saved with a vault identity this computer has not approved; the text is safe to show."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, registered_again: bool = False) -> None:
+        if registered_again:
+            # The keys are the approved ones: no safety number would answer this.
+            super().__init__(
+                "this item was saved with a vault identity that was registered again, with the same keys, and "
+                "this computer has not approved that; once the member confirms that they did this, approve it "
+                "with Process grants on the Vault screen or `servonaut vault grants process`"
+            )
+            return
         super().__init__(
             "this item was saved with a vault identity that is not approved on this computer; "
             "compare its safety number and approve it with Process grants on the Vault screen "

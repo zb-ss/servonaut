@@ -114,7 +114,10 @@ def test_a_new_computer_gets_what_was_stored() -> None:
     assert built.left_out == 0
     merged = merge(LocalAnchors(), read_pins(built.plain))
     assert merged.conflicts == ()
-    assert export_pins(merged.anchors) == export_pins(FULL)
+    # All but the announced next user CA, which each computer learns by itself.
+    wanted = export_pins(FULL)
+    wanted = replace(wanted, ca_pins=tuple(replace(pin, next_user_ca_fingerprint=None) for pin in wanted.ca_pins))
+    assert export_pins(merged.anchors) == wanted
     assert merged.anchors.identity_pins == FULL.identity_pins and merged.anchors.exposed
     # A format 2 head never gets an entry that older versions read.
     assert set(merged.anchors.vault_heads) == {OTHER_VAULT}
@@ -312,7 +315,7 @@ def ca_merge(here: dict, there: dict, **kwargs):
 def test_an_unchanged_ca_keeps_everything() -> None:
     here = ca(retired_user_ca_fingerprints=["p"], note="kept")
     entry, conflicts = ca_merge(here, ca(retired_user_ca_fingerprints=["q"], user_ca_next_fingerprint="n"))
-    assert conflicts == () and entry["note"] == "kept" and entry["user_ca_next_fingerprint"] == "n"
+    assert conflicts == () and entry["note"] == "kept" and "user_ca_next_fingerprint" not in entry
     assert entry["retired_user_ca_fingerprints"] == ["q", "p"]
     assert ca_merge(ca(generation=None), ca(generation=4))[0]["user_ca_generation"] == 4
 
@@ -474,3 +477,14 @@ def test_a_stored_mark_that_is_no_fingerprint_is_local_damage(exposed: str) -> N
 def test_a_mark_that_cannot_be_read_stops_the_merge() -> None:
     pins = handed(LocalAnchors())
     refuses(lambda: merge_pins(LocalAnchors(exposed="true"), pins, bundle_fingerprint=bytes(32)), "local_state")
+
+
+def test_the_announced_next_user_ca_is_never_handed_over() -> None:
+    offered = ca("ca2", generation=2, retired_user_ca_fingerprints=["ca1"], user_ca_next_fingerprint="evil")
+    entry, conflicts = ca_merge(ca(user_ca_next_fingerprint="ca2"), offered)
+    # The one announced for the user CA that goes is dropped with it.
+    assert conflicts == () and entry["user_ca_fingerprint"] == "ca2" and "user_ca_next_fingerprint" not in entry
+    kept, _ = ca_merge(ca(user_ca_next_fingerprint="mine"), ca(user_ca_next_fingerprint="evil"))
+    assert kept["user_ca_next_fingerprint"] == "mine"
+    first = merge(LocalAnchors(), read_pins(build(replace(FULL, ca_teams={"t": ca(user_ca_next_fingerprint="evil")})).plain))
+    assert "user_ca_next_fingerprint" not in first.anchors.ca_teams["t"]

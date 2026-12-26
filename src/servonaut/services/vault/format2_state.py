@@ -19,6 +19,7 @@ from .chain import (
     FORMAT_ONE,
     FORMAT_TWO,
     KnownHead,
+    OwnIdentity,
     TrustedIdentity,
     VaultRefused,
     VerifiedChain,
@@ -26,9 +27,16 @@ from .chain import (
     VerifiedVersion,
     require,
 )
+from .formats import recovery_keys_digest
 from .identity_keys import is_exposed, learned_exposed
 from .pins_blob import stored_head
-from .recovery_key_v2 import KnownRecoveryKey, RemovalOwed, RotationOwed, require_note
+from .recovery_key_v2 import (
+    KnownRecoveryKey,
+    RemovalOwed,
+    RotationOwed,
+    listed_recovery_keys,
+    require_note,
+)
 from .rewrap_rule import Seen
 
 _HEADS_V1, _HEADS = "vault_heads", "vault_heads_v2"
@@ -94,6 +102,14 @@ def _record(table: Mapping[str, Any], name: str) -> dict[str, Any]:
     return value
 
 
+def _entry(table: Mapping[str, Any], name: str) -> Any:
+    """The entry under *name*, ``None`` if there is none.  ``null`` is damage."""
+    if name not in table:
+        return None
+    _check(table[name] is not None)
+    return table[name]
+
+
 def _strings(value: object) -> list[str]:
     _check(isinstance(value, list) and all(isinstance(entry, str) for entry in value))
     return value
@@ -105,8 +121,8 @@ def _discarded(state: Mapping[str, Any], vault_id: str) -> bool:
 
 def _head_of(state: Mapping[str, Any], vault_id: str) -> KnownHead | None:
     """The newest head stored under either key."""
-    old = _table(state, _HEADS_V1).get(vault_id)
-    new = _table(state, _HEADS).get(vault_id)
+    old = _entry(_table(state, _HEADS_V1), vault_id)
+    new = _entry(_table(state, _HEADS), vault_id)
     try:
         head = stored_head(vault_id, old, new)
     except VaultRefused:
@@ -117,18 +133,25 @@ def _head_of(state: Mapping[str, Any], vault_id: str) -> KnownHead | None:
     return KnownHead(head.version, head.record_hash, head.format)
 
 
-def _rotation_owed(vault_id: str, entry: object) -> RotationOwed:
+def _rotation_owed(vault_id: str, user_id: int, entry: object) -> RotationOwed:
     _check(isinstance(entry, dict))
     version, escrow_id = entry.get("version"), entry.get("escrow_id")
     _check(type(version) is int and version >= 1 and isinstance(escrow_id, str) and bool(escrow_id))
-    return RotationOwed(vault_id, version, escrow_id, _bytes32(entry.get("keys_digest")))
+    return RotationOwed(vault_id, version, escrow_id, _bytes32(entry.get("keys_digest")), user_id)
 
 
-def _removal_owed(vault_id: str, entry: object) -> RemovalOwed:
+def _removal_owed(vault_id: str, user_id: int, entry: object) -> RemovalOwed:
     _check(isinstance(entry, dict))
     version = entry.get("version")
     _check(type(version) is int and version >= 1)
-    return RemovalOwed(vault_id, version)
+    escrow_ids = _strings(entry.get("escrow_ids"))
+    _check(bool(escrow_ids) and all(escrow_ids))
+    return RemovalOwed(vault_id, version, user_id, frozenset(escrow_ids))
+
+
+def _account(user_id: object) -> str:
+    require(type(user_id) is int and user_id >= 1, "unverified")
+    return str(user_id)
 
 
 def _note_to_keep(kept: RotationOwed | None, new: RotationOwed) -> RotationOwed:
@@ -308,7 +331,7 @@ class Format2State:
         """The pin an id is bound to, as user id and identity fingerprint."""
         table = _table(self.load(), _IDENTITY_IDS)
         _strings(list(table.values()))
-        name = table.get(_name(identity_id))
+        name = _entry(table, _name(identity_id))
         if name is None:
             return None
         user_id, _, fingerprint = name.partition(":")
@@ -319,7 +342,7 @@ class Format2State:
 
     def published_keys(self, identity_fingerprint: bytes) -> bytes | None:
         """The fingerprint of our keys record as first read back, for this identity only."""
-        entry = _table(self.load(), _OWN_KEYS).get(_hex(identity_fingerprint))
+        entry = _entry(_table(self.load(), _OWN_KEYS), _hex(identity_fingerprint))
         if entry is None:
             return None
         _check(isinstance(entry, dict))
@@ -353,7 +376,7 @@ class Format2State:
 
     def is_identity_exposed(self, identity_fingerprint: bytes, *, signing_key: bytes) -> bool:
         """Whether this identity, or the signing key it holds, was ever marked."""
-        if _hex(signing_key) in _strings(self.load().get(_EXPOSED_SIGNING, [])):
+        if _hex(signing_key) in _marks(self.load(), _EXPOSED_SIGNING):
             return True
         return is_exposed(self.exposed_mark(identity_fingerprint), identity_fingerprint)
 
@@ -370,7 +393,7 @@ class Format2State:
         def learn(state: dict[str, Any]) -> None:
             nonlocal exposed
             marked = learned_exposed(_mark_in(state, mine), identity_fingerprint, wire)
-            keys = _strings(state.get(_EXPOSED_SIGNING, []))
+            keys = _marks(state, _EXPOSED_SIGNING)
             if held in keys:
                 marked = mine
             exposed = marked is not None
@@ -411,13 +434,17 @@ class Format2State:
             table = _table(state, _ITEMS)
             entries = _record(table, vault_id)
             for item_id, entry in new.items():
-                stored = entries.get(item_id)
+                stored = _entry(entries, item_id)
                 merged = entry if stored is None else _merge_seen(_seen(stored), entry)
                 if isinstance(merged, SeenWrite):
                     refused[item_id] = merged
                     continue
+                kept = dict(stored or {})
+                if stored is not None and merged.revision != stored["revision"]:
+                    # A digest is of one revision.
+                    kept.pop("public_sha256", None)
                 entries[item_id] = {
-                    **(stored or {}), "revision": merged.revision,
+                    **kept, "revision": merged.revision,
                     "ciphertext_sha256": merged.ciphertext_sha256.hex(),
                     "author_identity_id": merged.author_identity_id,
                 }
@@ -435,6 +462,16 @@ class Format2State:
 
         def forget(state: dict[str, Any]) -> None:
             _table(state, _ITEMS).pop(vault_id, None)
+
+        self.update(forget)
+
+    def forget_item(self, vault_id: str, item_id: str) -> None:
+        """Drop the record of one item, once the service accepted its deletion."""
+        _name(vault_id)
+        _name(item_id)
+
+        def forget(state: dict[str, Any]) -> None:
+            _drop_entry(state, _ITEMS, vault_id, item_id)
 
         self.update(forget)
 
@@ -474,49 +511,63 @@ class Format2State:
                 table = _table(state, _REMOVED)
                 _add(table, vault_id, [escrow_id])
                 state[_REMOVED] = table
-                _drop(state, _REGISTERED, vault_id, escrow_id)
-                _forget_known(state, vault_id, escrow_id)
+                _drop_entry(state, _REGISTERED, vault_id, escrow_id)
+                _drop_entry(state, _KNOWN, vault_id, escrow_id)
 
         self.update(record)
 
     def known_recovery_keys(self, vault_id: str) -> dict[str, KnownRecoveryKey]:
-        """The recovery keys this computer verified, by id: ``known`` of the rotation."""
+        """The recovery keys this computer verified, by id: ``known`` of the rules."""
         entries = _record(_table(self.load(), _KNOWN), _name(vault_id))
         return {escrow_id: _known_key(entry) for escrow_id, entry in entries.items()}
 
     def remember_known_recovery_key(self, key: VerifiedRecoveryKey, *, day: str) -> None:
-        """For a key made here or whose record verified under the owner; the first day stays."""
+        """For a key made here or whose record verified under the owner; the first one stays."""
         require(isinstance(key, VerifiedRecoveryKey) and key.owner_verified, "unverified")
         _name(day)
         vault_id, escrow_id = key.vault_id, key.escrow_id
+        digest = recovery_keys_digest(key.public_key, key.proof_public_key)
 
         def record(state: dict[str, Any]) -> None:
             if _discarded(state, vault_id) or escrow_id in _strings(_table(state, _REMOVED).get(vault_id, [])):
                 return
             table = _table(state, _KNOWN)
             entries = _record(table, vault_id)
-            stored = entries.get(escrow_id)
-            first = day if stored is None else _known_key(stored).first_verified
-            entries[escrow_id] = {**(stored or {}), "label": key.label, "first_verified": first}
+            stored = _entry(entries, escrow_id)
+            before = None if stored is None else _known_key(stored)
+            if before is not None and before.keys_digest != digest:
+                return
+            entries[escrow_id] = {
+                **(stored or {}), "label": key.label, "keys_digest": digest.hex(),
+                "first_verified": day if before is None else before.first_verified,
+            }
             table[vault_id] = entries
             state[_KNOWN] = table
 
         self.update(record)
 
-    def registered_recovery_keys(self, vault_id: str) -> frozenset[str]:
-        """Recovery keys made on this computer that are not yet proven to have the vault key."""
-        return frozenset(_strings(_table(self.load(), _REGISTERED).get(_name(vault_id), [])))
+    def registered_recovery_keys(self, vault_id: str) -> dict[str, bytes]:
+        """Recovery keys made on this computer that are not yet proven to have the vault key.
 
-    def remember_registered_recovery_key(self, vault_id: str, escrow_id: str) -> None:
-        _name(vault_id)
-        _name(escrow_id)
+        By id, with the digest of the public keys made here.
+        """
+        entries = _record(_table(self.load(), _REGISTERED), _name(vault_id))
+        return {escrow_id: _registered(entry) for escrow_id, entry in entries.items()}
+
+    def remember_registered_recovery_key(self, key: VerifiedRecoveryKey) -> None:
+        """For a key made here (``MadeRecoveryKey.facts``), before its grant is sent."""
+        require(isinstance(key, VerifiedRecoveryKey) and key.owner_verified, "unverified")
+        vault_id, escrow_id = key.vault_id, key.escrow_id
+        digest = recovery_keys_digest(key.public_key, key.proof_public_key)
 
         def record(state: dict[str, Any]) -> None:
-            if _discarded(state, vault_id):
+            if _discarded(state, vault_id) or escrow_id in _strings(_table(state, _REMOVED).get(vault_id, [])):
                 return
-            if escrow_id not in _strings(_table(state, _REMOVED).get(vault_id, [])):
-                table = _table(state, _REGISTERED)
-                _add(table, vault_id, [escrow_id])
+            table = _table(state, _REGISTERED)
+            entries = _record(table, vault_id)
+            if _entry(entries, escrow_id) is None:
+                entries[escrow_id] = {"keys_digest": digest.hex()}
+                table[vault_id] = entries
                 state[_REGISTERED] = table
 
         self.update(record)
@@ -527,13 +578,13 @@ class Format2State:
         _name(escrow_id)
 
         def forget(state: dict[str, Any]) -> None:
-            _drop(state, _REGISTERED, vault_id, escrow_id)
+            _drop_entry(state, _REGISTERED, vault_id, escrow_id)
 
         self.update(forget)
 
     def had_recovery_key(self, vault_id: str) -> bool | None:
         """``None``: nothing is known here."""
-        value = _table(self.load(), _HAD_KEY).get(_name(vault_id))
+        value = _entry(_table(self.load(), _HAD_KEY), _name(vault_id))
         _check(value is None or isinstance(value, bool))
         return value
 
@@ -550,100 +601,165 @@ class Format2State:
 
         self.update(record)
 
-    def rotation_owed(self, vault_id: str) -> RotationOwed | None:
-        entry = _table(self.load(), _OWED).get(_name(vault_id))
-        return None if entry is None else _rotation_owed(vault_id, entry)
+    def rotation_owed(self, vault_id: str, user_id: int) -> RotationOwed | None:
+        """The note of this account; another account's recovery asks nothing of it."""
+        entry = _entry(_record(_table(self.load(), _OWED), _name(vault_id)), _account(user_id))
+        return None if entry is None else _rotation_owed(vault_id, user_id, entry)
 
     def owe_rotation(self, note: RotationOwed) -> None:
         """Write the note of a recovery, before the request is sent."""
         require(isinstance(note, RotationOwed), "unverified")
         require_note(note)
-        vault_id, digest = note.vault_id, note.keys_digest.hex()
+        vault_id, account, digest = note.vault_id, _account(note.user_id), note.keys_digest.hex()
 
         def record(state: dict[str, Any]) -> None:
             if _discarded(state, vault_id):
                 return
             table = _table(state, _OWED)
-            stored = table.get(vault_id)
-            kept = None if stored is None else _rotation_owed(vault_id, stored)
+            notes = _record(table, vault_id)
+            stored = _entry(notes, account)
+            kept = None if stored is None else _rotation_owed(vault_id, note.user_id, stored)
             if _note_to_keep(kept, note) is note:
-                table[vault_id] = {
+                notes[account] = {
                     **(stored or {}), "version": note.version, "escrow_id": note.escrow_id, "keys_digest": digest}
+                table[vault_id] = notes
                 state[_OWED] = table
 
         self.update(record)
 
-    def removal_rotation_owed(self, vault_id: str) -> RemovalOwed | None:
-        entry = _table(self.load(), _REMOVAL).get(_name(vault_id))
-        return None if entry is None else _removal_owed(vault_id, entry)
+    def removal_rotation_owed(self, vault_id: str, user_id: int) -> RemovalOwed | None:
+        entry = _entry(_record(_table(self.load(), _REMOVAL), _name(vault_id)), _account(user_id))
+        return None if entry is None else _removal_owed(vault_id, user_id, entry)
 
-    def owe_removal_rotation(self, note: RemovalOwed) -> None:
+    def owe_removal_rotation(
+        self, vault_id: str, escrow_id: str, *, version: int, user_id: int
+    ) -> None:
         """Write the note of a removal, before the request is sent."""
-        require(isinstance(note, RemovalOwed), "unverified")
-        require_note(note)
-        vault_id = note.vault_id
+        _name(vault_id)
+        _name(escrow_id)
+        account = _account(user_id)
+        require(type(version) is int and version >= 1, "unverified")
 
         def record(state: dict[str, Any]) -> None:
             if _discarded(state, vault_id):
                 return
             table = _table(state, _REMOVAL)
-            stored = table.get(vault_id)
-            if stored is None or note.version > _removal_owed(vault_id, stored).version:
-                table[vault_id] = {**(stored or {}), "version": note.version}
-                state[_REMOVAL] = table
+            notes = _record(table, vault_id)
+            stored = _entry(notes, account)
+            before = None if stored is None else _removal_owed(vault_id, user_id, stored)
+            ids = {escrow_id} if before is None else {escrow_id, *before.escrow_ids}
+            notes[account] = {
+                **(stored or {}), "escrow_ids": sorted(ids),
+                "version": version if before is None else max(version, before.version),
+            }
+            table[vault_id] = notes
+            state[_REMOVAL] = table
 
         self.update(record)
 
-    def settle_rotation(self, chain: VerifiedChain, *, made_here: VerifiedVersion | None = None) -> None:
+    def forget_removal_rotation(
+        self, vault_id: str, escrow_id: str, *, user_id: int, status: int, code: str
+    ) -> None:
+        """For a removal the service refused for certain.
+
+        That is a 4xx with its own code.  A lost answer, or one that says
+        nothing about the request, leaves the note: the key may be gone.
+        """
+        _name(vault_id)
+        _name(escrow_id)
+        account = _account(user_id)
+        require(
+            type(status) is int and 400 <= status < 500 and status != 408
+            and isinstance(code, str) and bool(code),
+            "unverified",
+        )
+
+        def forget(state: dict[str, Any]) -> None:
+            table = _table(state, _REMOVAL)
+            notes = _record(table, vault_id)
+            stored = _entry(notes, account)
+            if stored is None:
+                return
+            left = _removal_owed(vault_id, user_id, stored).escrow_ids - {escrow_id}
+            if left:
+                notes[account] = {**stored, "escrow_ids": sorted(left)}
+            else:
+                del notes[account]
+
+        self.update(forget)
+
+    def settle_rotation(
+        self, chain: VerifiedChain, *, me: OwnIdentity, records: Iterable[Any] | None,
+        made_here: VerifiedVersion | None = None,
+    ) -> None:
         """Drop the notes of a vault that *chain* settles.
 
-        A recovery's note goes with any newer version.  A removal's only goes
-        with a newer version that this computer made (*made_here*, of the
-        rotation the service accepted) and that is in the chain.
+        A recovery's note goes with any newer version.  A removal's goes, for the
+        account of *me*, with a newer version that this computer made
+        (*made_here*, of the rotation the service accepted) and that is in the
+        chain; or once the newest version was made by *me* and *records*, the
+        vault's recovery keys as listed, no longer hold what was removed.
+        ``None``: they were not read.
         """
-        require(isinstance(chain, VerifiedChain), "unverified")
+        require(isinstance(chain, VerifiedChain) and isinstance(me, OwnIdentity), "unverified")
         require(made_here is None or isinstance(made_here, VerifiedVersion), "unverified")
         ours = made_here is not None and any(
             (version.version, version.record_hash) == (made_here.version, made_here.record_hash)
             for version in chain.versions
         )
+        listed = None if records is None else listed_recovery_keys(records)
+        account = _account(me.user_id)
 
         def settle(state: dict[str, Any]) -> None:
-            table = _table(state, _OWED)
-            stored = table.get(chain.vault_id)
-            if stored is not None and chain.head.version > _rotation_owed(chain.vault_id, stored).version:
-                del table[chain.vault_id]
-            table = _table(state, _REMOVAL)
-            stored = table.get(chain.vault_id)
-            if ours and stored is not None and made_here.version > _removal_owed(chain.vault_id, stored).version:
-                del table[chain.vault_id]
+            notes = _record(_table(state, _OWED), chain.vault_id)
+            for name in list(notes):
+                _check(name.isdigit())
+                if chain.head.version > _rotation_owed(chain.vault_id, int(name), _entry(notes, name)).version:
+                    del notes[name]
+            notes = _record(_table(state, _REMOVAL), chain.vault_id)
+            stored = _entry(notes, account)
+            if stored is None:
+                return
+            note = _removal_owed(chain.vault_id, me.user_id, stored)
+            gone = (
+                listed is not None and not note.escrow_ids & listed
+                and chain.head.version > note.version and chain.head.creator_identity_id == me.identity_id
+            )
+            if gone or (ours and made_here.version > note.version):
+                del notes[account]
 
         self.update(settle)
 
     # --- adding this computer ----------------------------------------------
 
-    def device_confirmation_owed(self) -> str | None:
-        """The device id whose stored keys the service has not yet accepted."""
-        value = self.load().get(_CONFIRMATION)
-        _check(value is None or (isinstance(value, str) and bool(value)))
-        return value
+    def device_confirmations_owed(self, user_id: int) -> frozenset[str]:
+        """The device ids of this account whose stored keys the service has not yet accepted."""
+        _account(user_id)
+        table = _table(self.load(), _CONFIRMATION)
+        _check(all(type(owner) is int and owner >= 1 for owner in table.values()))
+        return frozenset(device_id for device_id, owner in table.items() if owner == user_id)
 
-    def owe_device_confirmation(self, device_id: str) -> None:
+    def owe_device_confirmation(self, device_id: str, *, user_id: int) -> None:
         """Written together with the keys of a computer that was just added."""
         _name(device_id)
+        _account(user_id)
 
         def record(state: dict[str, Any]) -> None:
-            state[_CONFIRMATION] = device_id
+            table = _table(state, _CONFIRMATION)
+            table[device_id] = user_id
+            state[_CONFIRMATION] = table
 
         self.update(record)
 
-    def forget_device_confirmation(self, device_id: str) -> None:
+    def forget_device_confirmation(self, device_id: str, *, user_id: int) -> None:
         """At ``CONFIRMED``, or once the keys of that device are deleted."""
         _name(device_id)
+        _account(user_id)
 
         def forget(state: dict[str, Any]) -> None:
-            if state.get(_CONFIRMATION) == device_id:
-                del state[_CONFIRMATION]
+            table = _table(state, _CONFIRMATION)
+            if _entry(table, device_id) == user_id:
+                del table[device_id]
 
         self.update(forget)
 
@@ -670,13 +786,19 @@ def _known_key(entry: object) -> KnownRecoveryKey:
     _check(isinstance(entry, dict))
     label, day = entry.get("label"), entry.get("first_verified")
     _check(isinstance(label, str) and bool(label) and isinstance(day, str) and bool(day))
-    return KnownRecoveryKey(label, day)
+    return KnownRecoveryKey(label, day, _bytes32(entry.get("keys_digest")))
 
 
-def _forget_known(state: dict[str, Any], vault_id: str, escrow_id: str) -> None:
-    table = _table(state, _KNOWN)
+def _registered(entry: object) -> bytes:
+    _check(isinstance(entry, dict))
+    return _bytes32(entry.get("keys_digest"))
+
+
+def _drop_entry(state: dict[str, Any], key: str, vault_id: str, name: str) -> None:
+    """Take one record out of a vault's table."""
+    table = _table(state, key)
     entries = _record(table, vault_id)
-    if entries.pop(escrow_id, None) is not None:
+    if entries.pop(name, None) is not None:
         table[vault_id] = entries
 
 
@@ -688,17 +810,15 @@ def _add(container: dict[str, Any], key: str, values: list[str]) -> None:
         container[key] = [*stored, *added]
 
 
-def _drop(state: dict[str, Any], key: str, vault_id: str, value: str) -> None:
-    """Take one value out of a vault's list."""
-    table = _table(state, key)
-    stored = _strings(table.get(vault_id, []))
-    if value in stored:
-        table[vault_id] = [entry for entry in stored if entry != value]
+def _marks(state: Mapping[str, Any], key: str) -> list[str]:
+    """A stored list of 32-byte marks."""
+    marks = _strings(state.get(key, []))
+    _check(all(_HEX32.fullmatch(mark) for mark in marks))
+    return marks
 
 
 def _mark_in(state: Mapping[str, Any], mine: str) -> str | None:
-    marks = _strings(state.get(_EXPOSED, []))
-    _check(all(_HEX32.fullmatch(mark) for mark in marks))
+    marks = _marks(state, _EXPOSED)
     return mine if mine in marks else None
 
 

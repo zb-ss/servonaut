@@ -520,7 +520,8 @@ def test_a_record_covers_the_public_parts_the_author_signed(version: VerifiedVer
     assert judge(entry, version, signers, seen={ITEM: record}).rule is Rule.SEEN
     # Signed by the same author for the same revision and content.
     other = listed(version, fingerprint="SHA256:other")
-    assert judge(other, version, signers, seen={ITEM: record}).outcome is Outcome.ASK
+    changed = judge(other, version, signers, seen={ITEM: record})
+    assert (changed.outcome, changed.reason) == (Outcome.ALARM, "other_public")
     # A record written without them vouches as before.
     before = replace(record, public_sha256=None)
     assert judge(other, version, signers, seen={ITEM: before}).rule is Rule.SEEN
@@ -563,3 +564,12 @@ def test_a_remembered_mark_reaches_an_identity_that_is_only_offered(marks: dict)
 def test_the_remembered_marks_cannot_be_forgotten(marks: dict) -> None:
     with pytest.raises((TypeError, VaultRefused)):
         rewrap_rule.Signers(**marks)
+
+
+def test_changed_public_parts_stop_an_item_of_a_current_manager_too(version: VerifiedVersion) -> None:
+    signers = team(ADMIN_MEMBER, former=(Former(AUTHOR.public),))
+    entry = listed(version, fingerprint="SHA256:first")
+    record = seen_record(entry, version, signers, passed_reading_rule=True)
+    other = listed(version, fingerprint="SHA256:other")
+    verdict = judge(other, version, team(ADMIN_MEMBER, AUTHOR_MEMBER), seen={ITEM: record})
+    assert (verdict.outcome, verdict.reason) == (Outcome.ALARM, "other_public")

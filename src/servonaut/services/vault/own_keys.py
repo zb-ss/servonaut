@@ -84,12 +84,26 @@ class OwnKeys:
         self._identity_client = identity_client
         self._store = store
         self._state = state
-        self._result: OwnKeysResult | None = None
+        # Where one identity stands, by id and fingerprint: a reset or a start over
+        # in the same process makes another one, which is checked anew.
+        self._result: tuple[tuple[str, bytes], OwnKeysResult] | None = None
+        self._checking = asyncio.Lock()
 
     @property
     def allows_format2(self) -> bool:
-        """Whether this run saw our own keys published and right."""
-        return self._result is not None and self._result.state is OwnKeysState.PUBLISHED
+        """Whether this run saw the unlocked identity's keys published and right."""
+        known = self._kept()
+        return known is not None and known.state is OwnKeysState.PUBLISHED
+
+    def _unlocked(self) -> tuple[str, bytes] | None:
+        local = getattr(self._store, "identity", None)
+        return None if local is None else (local.identity_id, local.fingerprint_raw)
+
+    def _kept(self) -> OwnKeysResult | None:
+        """The kept result, if it is about the identity unlocked now."""
+        if self._result is None or self._result[0] != self._unlocked():
+            return None
+        return self._result[1]
 
     def observe(self, response: Any) -> None:
         """Take note of one read of ``identity/me``."""
@@ -99,20 +113,24 @@ class OwnKeys:
     async def check(self, *, timeout: float = CHECK_SECONDS) -> OwnKeysResult:
         """Compare our published keys and publish them if that is due.  Never raises.
 
-        Once an answer says where we stand it is kept for this process.
+        Once an answer says where an identity stands it is kept for this process.
+        A second caller waits for the one that is at it.
         """
-        if self._result is not None:
-            return self._result
-        try:
-            result = await asyncio.wait_for(self._check(), timeout)
-        except VaultRefused as exc:
-            result = self._refused(exc)
-        except Exception as exc:  # an optional step: whatever fails, nothing changes
-            logger.debug("Own vault keys were not checked: %s", type(exc).__name__)
-            return OwnKeysResult(OwnKeysState.UNAVAILABLE)
-        if result.state not in (OwnKeysState.SKIPPED, OwnKeysState.UNAVAILABLE):
-            self._result = result
-        return result
+        async with self._checking:
+            known = self._kept()
+            if known is not None:
+                return known
+            about = self._unlocked()
+            try:
+                result = await asyncio.wait_for(self._check(), timeout)
+            except VaultRefused as exc:
+                result = self._refused(exc)
+            except Exception as exc:  # an optional step: whatever fails, nothing changes
+                logger.debug("Own vault keys were not checked: %s", type(exc).__name__)
+                return OwnKeysResult(OwnKeysState.UNAVAILABLE)
+            if about is not None and result.state not in (OwnKeysState.SKIPPED, OwnKeysState.UNAVAILABLE):
+                self._result = (about, result)
+            return result
 
     @staticmethod
     def _refused(exc: VaultRefused) -> OwnKeysResult:

@@ -661,7 +661,13 @@ def test_the_refusals_are_vault_refusals() -> None:
     (401, "device_signature_invalid", Confirmation.TRY_LATER), (500, None, Confirmation.TRY_LATER),
 ])
 def test_what_an_answer_to_the_confirming_request_means(status, code, outcome) -> None:
-    assert confirmation_outcome(status, code) is outcome
+    assert confirmation_outcome(status, code, sent_as=7, noted_for=7) is outcome
+
+
+@pytest.mark.parametrize("status, code", [(403, "device_not_owned"), (403, "device_not_active"), (404, "not_found")])
+def test_another_account_never_has_the_keys_deleted(status: int, code: str) -> None:
+    for sent_as in (8, None):
+        assert confirmation_outcome(status, code, sent_as=sent_as, noted_for=7) is Confirmation.TRY_LATER
 
 
 @pytest.mark.parametrize("changes", [
@@ -847,7 +853,7 @@ def test_what_cancelling_asks_for_depends_on_how_far_it_got(made, action: Action
     (503, "not_found", Confirmation.TRY_LATER),
 ])
 def test_keys_are_deleted_only_when_the_service_says_the_device_is_gone(status, code, outcome) -> None:
-    assert confirmation_outcome(status, code) is outcome
+    assert confirmation_outcome(status, code, sent_as=7, noted_for=7) is outcome
 
 
 def test_the_recovery_key_path_drops_the_key_of_the_bundle() -> None:

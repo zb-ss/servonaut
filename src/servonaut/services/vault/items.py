@@ -382,7 +382,7 @@ class VaultItemService:
         if not content_ok or not wrap_ok:
             raise VaultItemNotTrustedError("item content or wrap signature does not match its signer")
         if not (author.approved or (wrapper.approved and wrapper.manages)):
-            raise VaultItemSignerNotApproved()
+            raise self._signer_not_approved(vault, author_id, wrapper_id)
 
     def _rewrap_signer(self, vault: Mapping[str, Any], identity_id: str) -> _RewrapSigner:
         """The listed identity behind a signature; for a personal vault only the unlocked local one."""
@@ -411,6 +411,9 @@ class VaultItemService:
             if int(version.get("version", 0)) == number:
                 return version
         raise VaultStateError("item references a missing vault version")
+
+    def _signer_not_approved(self, vault: Mapping[str, Any], *identity_ids: str) -> VaultItemSignerNotApproved:
+        return VaultItemSignerNotApproved(registered_again=self._vaults.roster.waits_under(vault, identity_ids))
 
     def _verify_item_trust(
         self, vault: Mapping[str, Any], item: Mapping[str, Any], ciphertext: bytes,
@@ -458,7 +461,7 @@ class VaultItemService:
             )
         if not author_ok and not wrapper_ok:
             if author_untrusted or wrapper_untrusted:
-                raise VaultItemSignerNotApproved()
+                raise self._signer_not_approved(vault, author_id, wrapper_id)
             raise VaultItemNotTrustedError("item has no trusted content or current admin wrap signature")
 
     def _own_personal_identity(self, vault: Mapping[str, Any]) -> Any:

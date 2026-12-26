@@ -1226,6 +1226,19 @@ async def _after_command(services: Any) -> None:
         print(vault_failure_reason(alarm), file=sys.stderr)
 
 
+async def _close(services: Any) -> None:
+    close = getattr(services, "close", None)
+    if callable(close):
+        try:
+            result = close()
+            if hasattr(result, "__await__"):
+                await result
+        except Exception:
+            # Runtime cleanup is best effort and must not replace the
+            # command's safe, user-facing outcome with local details.
+            pass
+
+
 async def _handle(args: argparse.Namespace) -> int:
     command = args.vault_command
     output = bool(getattr(args, "json", False))
@@ -1565,17 +1578,12 @@ async def _handle(args: argparse.Namespace) -> int:
         print(f"Vault operation failed ({vault_failure_reason(exc)}).", file=sys.stderr)
         return _EXIT_ERROR
     finally:
-        await _after_command(services)
-        close = getattr(services, "close", None)
-        if callable(close):
-            try:
-                result = close()
-                if hasattr(result, "__await__"):
-                    await result
-            except Exception:
-                # Runtime cleanup is best effort and must not replace the
-                # command's safe, user-facing outcome with local details.
-                pass
+        try:
+            # Somebody who cancelled is not made to wait for anything more.
+            if not isinstance(sys.exc_info()[1], (KeyboardInterrupt, asyncio.CancelledError)):
+                await _after_command(services)
+        finally:
+            await _close(services)
     return _EXIT_OK
 
 

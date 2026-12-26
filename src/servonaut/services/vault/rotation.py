@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
 from . import crypto
-from .display import UNKNOWN_STATUS_REASON, terminal_safe
+from .display import UNKNOWN_STATUS_REASON, UNLISTED_IDENTITY_REASON, terminal_safe
 from .grant_processor import ACCESS_STATUSES, NO_ACCESS_STATUSES, Approval
 from .items import APP_KEY_TYPES
 from .recovery_keys import recovery_key_grant, signature_valid
@@ -119,6 +119,12 @@ def signer_advice(
     if signer is None:
         return None
     name = listed_member_name(vault, signer) or "a member"
+    if vaults.roster.waits(signer):
+        return (
+            f"vault item {item_id} was written by {name}, whose vault identity was registered again and is not "
+            f"approved on this computer. Once {name} confirms that they did this, approve it with Process grants "
+            "or `servonaut vault grants process`, then rotate again."
+        )
     if str(signer.get("identity_id")) not in vaults._candidates(vault):
         return (
             f"vault item {item_id} was written by {name}, whose new identity cannot be approved yet because "
@@ -413,6 +419,10 @@ class RotationService:
             if not isinstance(recipient, Mapping) or recipient.get("grantable") is not True:
                 continue
             if str(recipient.get("identity_id")) == own_id or self._vaults.roster.waits(recipient):
+                continue
+            if self._vaults.roster.unlisted(vault, recipient):
+                if left_out is not None:
+                    left_out.append({"user_id": entry.get("user_id"), "reason": UNLISTED_IDENTITY_REASON})
                 continue
             status = str(entry.get("status", ""))
             if status not in ACCESS_STATUSES:

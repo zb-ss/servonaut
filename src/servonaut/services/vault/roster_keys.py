@@ -7,7 +7,7 @@ format.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from ..format2_switch import Format2Switch
@@ -24,8 +24,9 @@ class RosterKeys:
         self._store = store
         self._pins = pins
         self._state = state
-        # (identity id, fingerprint) of identities a person has to approve first.
-        self._waiting: set[tuple[str, str]] = set()
+        # (identity id, user id, fingerprint) of identities a person has to approve
+        # first.  The set is one for all vaults, and a pin is user AND keys.
+        self._waiting: set[tuple[str, str, str]] = set()
 
     def waits(self, identity: Mapping[str, Any]) -> bool:
         """Whether a pinned identity came under another id and is not approved."""
@@ -37,6 +38,26 @@ class RosterKeys:
         if self._state.bind_identity_ids([trusted], approved=[trusted]):
             return
         self._waiting.discard(self._name(identity))
+
+    def waits_under(self, vault: Mapping[str, Any], identity_ids: Iterable[str]) -> bool:
+        """Whether the identity the vault lists under one of these ids waits."""
+        identities = vault.get("identities")
+        if not isinstance(identities, Mapping):
+            return False
+        listed = (identities.get(identity_id) for identity_id in identity_ids)
+        return any(isinstance(identity, Mapping) and self.waits(identity) for identity in listed)
+
+    def unlisted(self, vault: Mapping[str, Any], identity: Mapping[str, Any]) -> bool:
+        """Whether a team roster shows an identity the vault's identities do not hold.
+
+        Only that map is checked and pinned at a read, and it names every current
+        member; nothing is sealed to an identity that is not in it.
+        """
+        if not self._switch.ready or str(vault.get("scope", "")).startswith("user:"):
+            return False
+        identities = vault.get("identities")
+        held = identities.get(str(identity.get("identity_id"))) if isinstance(identities, Mapping) else None
+        return not isinstance(held, Mapping) or self._name(held) != self._name(identity)
 
     def other_holder(self, identity: Mapping[str, Any]) -> int | None:
         """The other user for whom this computer had seen the identity's id, if there is one."""
@@ -103,5 +124,5 @@ class RosterKeys:
         )
 
     @staticmethod
-    def _name(identity: Mapping[str, Any]) -> tuple[str, str]:
-        return str(identity.get("identity_id")), str(identity.get("fingerprint"))
+    def _name(identity: Mapping[str, Any]) -> tuple[str, str, str]:
+        return str(identity.get("identity_id")), str(identity.get("user_id")), str(identity.get("fingerprint"))

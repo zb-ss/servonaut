@@ -1,6 +1,7 @@
 """The app's use of identity keys: our own, teammates', identity ids and the exposed mark."""
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 import copy
@@ -20,9 +21,16 @@ from servonaut.services.api_client import APIError, VaultFormatRequiredError
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault import background, crypto
 from servonaut.services.vault.chain import OwnIdentity, VaultRefused
-from servonaut.services.vault.display import IdentityApprovalRequest, approval_title, member_approval_lines
+from servonaut.services.vault.display import (
+    UNLISTED_IDENTITY_REASON,
+    IdentityApprovalRequest,
+    approval_title,
+    grant_summary,
+    member_approval_lines,
+)
 from servonaut.services.vault.identity_keys import own_keys
 from servonaut.services.vault.identity_review import IdentityReview, RunAnswers
+from servonaut.services.vault.items import VaultItemService
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.own_keys import OwnKeys, OwnKeysResult, OwnKeysState
 from servonaut.services.vault.roster_pins import RosterPins
@@ -425,6 +433,88 @@ async def test_an_id_seen_for_somebody_else_is_a_question_that_says_so(tmp_path:
 
     await IdentityReview(client).review(vault, [pending], answer, RunAnswers())
 
-    assert asked[0].startswith("Kim's vault identity") and asked[0].endswith("had seen for Sam.")
+    assert asked[0].startswith("Kim's vault identity") and asked[0].endswith("knows as Sam's.")
     client.verify_vault(vault)
     assert not client.pending_identities(vault) and client._state.identity_id_holder(OTHER_ID)[0] == 3
+
+
+def test_the_same_keys_and_id_of_another_user_clear_nothing(tmp_path: Path) -> None:
+    client = _client(tmp_path, ON)
+    client.verify_vault(_vault(_wire(OTHER_ID, 7, MATE)))
+    moved = _wire(NEW_ID, 7, MATE)
+    client.verify_vault(_vault(moved))
+    assert client.roster.waits(moved)
+    client._state.update(lambda data: data.update(vault_heads={}))
+    client.verify_vault(_vault(_wire(NEW_ID, 8, MATE)))  # another user, in another vault
+    assert client.roster.waits(moved)
+
+
+def test_a_new_identity_in_the_same_process_is_checked_anew(tmp_path: Path, service: _Service) -> None:
+    own = _own(tmp_path, service)
+    assert _check(own).state is OwnKeysState.PUBLISHED and own.allows_format2
+    fresh = OwnIdentity(NEW_ID, ME.user_id, *MATE)
+    local = own._store.identity
+    local.identity_id, local.fingerprint_raw = NEW_ID, fresh.fingerprint
+    local.signing_seed, local.encryption_secret_key = bytearray(MATE[0]), bytearray(MATE[1])
+    local.signing_public_key = fresh.sig_public_key
+    assert not own.allows_format2
+    service.identity.update(
+        identity_id=NEW_ID, fingerprint=fresh.fingerprint.hex(), keys_v2=None, trust_status="pending_confirmation",
+        sig_public_key=base64.b64encode(fresh.sig_public_key).decode(),
+        enc_public_key=base64.b64encode(fresh.enc_public_key).decode(),
+    )
+    assert _check(own).state is OwnKeysState.NOT_PUBLISHED and not own.allows_format2
+
+
+@pytest.mark.asyncio
+async def test_two_checks_at_once_publish_once(tmp_path: Path, service: _Service) -> None:
+    status = service.status
+
+    async def slow() -> dict:
+        await asyncio.sleep(0.02)
+        return await status()
+
+    service.status = slow
+    own = _own(tmp_path, service)
+    first, second = await asyncio.gather(own.check(), own.check())
+    assert first.state is second.state is OwnKeysState.PUBLISHED
+    assert len(service.puts) == 1 and service.reads == 2
+
+
+@pytest.mark.parametrize("cancelled", [KeyboardInterrupt, asyncio.CancelledError])
+def test_a_cancelled_command_is_not_kept_waiting(monkeypatch: pytest.MonkeyPatch, cancelled: type) -> None:
+    services = _services(_ALARM)
+    services.status = AsyncMock(side_effect=cancelled)
+    services.close = Mock()
+    monkeypatch.setattr(vault_cli, "_services", lambda: services)
+    with pytest.raises(cancelled):
+        asyncio.run(vault_cli._handle(argparse.Namespace(vault_command="status", json=True, vault=None)))
+    services.check_own_keys.assert_not_awaited()
+    services.close.assert_called_once()
+
+
+def test_an_unlisted_roster_identity_is_left_out_while_switched_on(tmp_path: Path) -> None:
+    mate = _wire(OTHER_ID, 2, MATE)
+    vault = _vault()
+    vault["roster"].append({"user_id": 2, "identity": mate})
+    on, off = _client(tmp_path, ON), _client(tmp_path, OFF)
+    assert on.roster.unlisted(vault, mate) and not off.roster.unlisted(vault, mate)
+    assert not on.roster.unlisted(_vault(mate), mate)
+    assert on.roster.unlisted(_vault(_wire(OTHER_ID, 2, OWNER)), mate)  # other keys under that id
+
+
+def test_members_left_out_as_unlisted_are_said() -> None:
+    row = {"user_id": 2, "reason": UNLISTED_IDENTITY_REASON}
+    text = grant_summary([{"accepted": [], "skipped": [row], "pending_confirmation": []}])
+    assert "did not list their vault identity" in text and "not applied" not in text
+
+
+@pytest.mark.parametrize("waits, expected", [(True, "registered again"), (False, "safety number")])
+def test_the_item_refusal_fits_the_question(tmp_path: Path, waits: bool, expected: str) -> None:
+    client = _client(tmp_path, ON)
+    client.verify_vault(_vault(_wire(OTHER_ID, 2, MATE)))
+    vault = _vault(_wire(NEW_ID if waits else OTHER_ID, 2, MATE))
+    client.verify_vault(vault)
+    items = VaultItemService(SimpleNamespace(), client)
+    error = items._signer_not_approved(vault, OWNER_ID, NEW_ID if waits else OTHER_ID)
+    assert expected in str(error) and ("safety number" in str(error)) is not waits

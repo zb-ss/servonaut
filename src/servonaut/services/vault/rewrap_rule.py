@@ -291,6 +291,9 @@ def _against_seen(item: _Item, seen: Seen | None) -> str | None:
         return "older_revision"
     if not hmac.compare_digest(seen.ciphertext_sha256, item.ciphertext_sha256):
         return "other_content"
+    # Type, nonce and public fingerprint never change without a new revision either.
+    if seen.public_sha256 is not None and not hmac.compare_digest(seen.public_sha256, _public_digest(item)):
+        return "other_public"
     return None if seen.author_identity_id in (None, item.author_id) else "other_author"
 
 

@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from . import crypto
-from .display import UNKNOWN_STATUS_REASON
+from .display import UNKNOWN_STATUS_REASON, UNLISTED_IDENTITY_REASON
 from .roster_pins import IdentityPinChangedError
 from .team_vault_client import (
     TeamVaultClient,
@@ -124,6 +124,9 @@ class GrantProcessor:
             if not isinstance(recipient, Mapping) or recipient.get("grantable") is not True:
                 continue
             if self._vaults.roster.waits(recipient):
+                continue
+            if self._vaults.roster.unlisted(vault, recipient):
+                unsupported.append({"user_id": entry.get("user_id"), "reason": UNLISTED_IDENTITY_REASON})
                 continue
             is_changed = status == "identity_changed"
             needs_approval = status in {"awaiting_approval", "identity_changed"}

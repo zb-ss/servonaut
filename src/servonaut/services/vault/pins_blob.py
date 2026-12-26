@@ -408,11 +408,14 @@ def _merge_ca(teams: dict, ca: crypto_v2.CaPin, refused) -> None:
     """Continue an SSH CA pin the way a rollover does; never go back.
 
     The user CA and the host CA are judged on their own.  The team's entry
-    changes only if neither is refused.
+    changes only if neither is refused.  The announced next user CA is never
+    taken over: it lets a later change through unasked, so each computer learns
+    it by itself.
     """
     here = teams.get(ca.team_slug)
     if here is None:
-        teams[ca.team_slug] = _ca_entry({}, ca, list(ca.retired_user_ca_fingerprints))
+        teams[ca.team_slug] = _ca_entry(
+            {}, replace(ca, next_user_ca_fingerprint=None), list(ca.retired_user_ca_fingerprints))
         return
     mine = _ca_pin(ca.team_slug, here)
     my_retired = here.get("retired_user_ca_fingerprints", [])
@@ -449,16 +452,14 @@ def _merge_ca(teams: dict, ca: crypto_v2.CaPin, refused) -> None:
     if not kept:
         return
     if take_user:
-        merged = replace(ca, user_ca_generation=ours if theirs is None else theirs)
+        # The one announced here was announced for the user CA that goes.
+        merged = replace(
+            ca, user_ca_generation=ours if theirs is None else theirs, next_user_ca_fingerprint=None)
         retired.append(mine.user_ca_fingerprint)
     else:
         merged = replace(mine, host_ca_fingerprint=ca.host_ca_fingerprint)
         if same_user:
-            merged = replace(
-                merged,
-                user_ca_generation=theirs if ours is None else ours,
-                next_user_ca_fingerprint=mine.next_user_ca_fingerprint or ca.next_user_ca_fingerprint,
-            )
+            merged = replace(merged, user_ca_generation=theirs if ours is None else ours)
     teams[ca.team_slug] = _ca_entry(here, merged, retired)
 
 
