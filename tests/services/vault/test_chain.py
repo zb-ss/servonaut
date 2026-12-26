@@ -72,6 +72,7 @@ def check(value: Any, **kwargs: Any) -> chain.VerifiedChain:
     kwargs.setdefault("vault_id", VAULT_ID)
     kwargs.setdefault("known", chain.FIRST_SIGHT)
     kwargs.setdefault("sent_header", True)
+    kwargs.setdefault("held", None)
     return verify_chain(value, **kwargs)
 
 
@@ -461,7 +462,7 @@ def test_a_damaged_stored_head_blames_this_computer(args: tuple) -> None:
 
 def test_no_stored_head_has_to_be_said() -> None:
     with pytest.raises(TypeError):
-        verify_chain(vault((1,)), vault_id=VAULT_ID, creators=PINNED, sent_header=True)
+        verify_chain(vault((1,)), vault_id=VAULT_ID, creators=PINNED, sent_header=True, held=None)
     refused("unverified", vault((1,)), known=None)
 
 
@@ -533,3 +534,31 @@ def test_only_an_older_part_reads_as_update_needed(changes: dict[str, Any], code
 def test_every_version_of_a_reduced_chain_says_that_nothing_is_written_under_it() -> None:
     assert all(version.update_needed for version in check(reduced(), sent_header=False).versions)
     assert not any(version.update_needed for version in check(vault((1, 2))).versions)
+
+
+def test_a_later_version_that_commits_to_the_held_key_is_refused() -> None:
+    held = b"h" * 32
+    value = vault((2,))
+    previous = base64.b64decode(value["versions"][0]["record_hash"])
+    value["versions"].append(record(2, 2, previous, OTHER, key=held))
+    value["current_version"] = 2
+    refused_code = None
+    try:
+        check(value, held=(1, held))
+    except VaultRefused as exc:
+        refused_code = exc.code
+    assert refused_code == "key_reused"
+    check(value, held=(1, b"o" * 32))
+    check(value, held=(2, held))  # the key of that version itself
+    check(value, held=None)
+
+
+@pytest.mark.parametrize("held", [(1,), [1, b"h" * 32], (1, "h" * 32), (True, b"h" * 32)])
+def test_a_held_key_of_another_shape_is_refused(held: Any) -> None:
+    with pytest.raises(VaultRefused):
+        check(vault((2,)), held=held)
+
+
+def test_the_held_key_cannot_be_forgotten() -> None:
+    with pytest.raises(TypeError):
+        verify_chain(vault((2,)), vault_id=VAULT_ID, creators=PINNED, known=chain.FIRST_SIGHT, sent_header=True)

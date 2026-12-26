@@ -412,7 +412,7 @@ class RotationService:
             recipient = entry.get("identity")
             if not isinstance(recipient, Mapping) or recipient.get("grantable") is not True:
                 continue
-            if str(recipient.get("identity_id")) == own_id:
+            if str(recipient.get("identity_id")) == own_id or self._vaults.roster.waits(recipient):
                 continue
             status = str(entry.get("status", ""))
             if status not in ACCESS_STATUSES:

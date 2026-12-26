@@ -123,6 +123,8 @@ class GrantProcessor:
                 continue
             if not isinstance(recipient, Mapping) or recipient.get("grantable") is not True:
                 continue
+            if self._vaults.roster.waits(recipient):
+                continue
             is_changed = status == "identity_changed"
             needs_approval = status in {"awaiting_approval", "identity_changed"}
             web_approval = isinstance(entry.get("approval"), Mapping) and entry["approval"].get("via") == "web"

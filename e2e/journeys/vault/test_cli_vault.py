@@ -125,6 +125,13 @@ def _approve_device_with_sas(journey, home, servonaut_cmd, device_id: str) -> ob
     return type("PtyResult", (), {"returncode": returncode, "text": screen.text})()
 
 
+# What a request carries while the vault format switch is off, as released.
+_HEADERS_AS_RELEASED = {
+    "x-servonaut-client", "x-servonaut-device", "x-servonaut-nonce",
+    "x-servonaut-signature", "x-servonaut-timestamp",
+}
+
+
 def test_vault_cli_default_factory_setup_device_add_items_binding_and_ca(
     journey, fake_cloud, cli, account_home, servonaut_cmd
 ):
@@ -223,3 +230,6 @@ def test_vault_cli_default_factory_setup_device_add_items_binding_and_ca(
     assert "policy.role_logins.member.1: deploy" in updated.stdout
     assert "policy.interactive_ttl_seconds: 3600" in updated.stdout
     fake_cloud.assert_no_unexpected_errors(("PUT", r"/api/v1/teams/example-team/ssh-ca/policy", 422))
+    # The whole journey, with the switch of vault format 2 off.
+    seen = {name for entry in fake_cloud.requests() for name in entry["servonaut_headers"]}
+    assert seen == _HEADERS_AS_RELEASED

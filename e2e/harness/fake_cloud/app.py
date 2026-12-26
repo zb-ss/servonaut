@@ -493,6 +493,8 @@ class FakeCloud(LoopbackServer):
                 "bearer_ok": bearer_ok,
                 "user_agent": request.headers.get("User-Agent"),
                 "client_header": request.headers.get("X-Servonaut-Client"),
+                "servonaut_headers": sorted(
+                    name.lower() for name in request.headers if name.lower().startswith("x-servonaut-")),
                 "status": response.status,
             }
             if request.get(routes_version_policy.BELOW_MINIMUM):

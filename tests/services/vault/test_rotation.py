@@ -45,7 +45,8 @@ async def test_awaiting_approval_recipient_is_never_sealed_without_approval() ->
         def differs_from_current(self, _identity):
             return False
 
-    service = RotationService(SimpleNamespace(_pins=Pins()), None, strict_verification=False)
+    vaults = SimpleNamespace(_pins=Pins(), roster=SimpleNamespace(waits=lambda _identity: False))
+    service = RotationService(vaults, None, strict_verification=False)
     grants = await service._recipient_grants(
         {"vault_id": "v", "scope": "team:t", "roster": [{"role": "member", "status": "awaiting_approval", "identity": recipient}]},
         1, crypto.x25519_public(b"e" * 32), b"f" * 32, local, approval=None,

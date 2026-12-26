@@ -123,20 +123,28 @@ class IdentityApprovalRequest(dict):
     retired: bool = False
     blocks_vault: bool = False
     is_own_account: bool = False
+    #: The approved keys under a new identity id: there is no number to compare.
+    registered_again: bool = False
+    #: With that: who else this computer had seen the id for, by name.
+    seen_for: str = ""
 
     def __init__(
         self, *args: Any, retired: bool = False, blocks_vault: bool = False, is_own_account: bool = False,
-        **kwargs: Any,
+        registered_again: bool = False, seen_for: str = "", **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.retired = retired
         self.blocks_vault = blocks_vault
         # Set by the client from this computer's own identity, never from service data.
         self.is_own_account = is_own_account
+        self.registered_again = registered_again
+        self.seen_for = seen_for
 
 
 def approval_title(entry: Mapping[str, Any], changed: bool) -> str:
     """The heading of an approval dialog."""
+    if isinstance(entry, IdentityApprovalRequest) and entry.registered_again:
+        return "Approve a vault identity that was registered again?"
     if isinstance(entry, IdentityApprovalRequest):
         return "Approve an earlier vault identity?" if entry.retired else "Approve a changed vault identity?"
     return "Changed identity: approve vault access?" if changed else "Approve vault access?"
@@ -154,6 +162,19 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
     label = member_label(entry) if named else f"a former member (user {entry.get('user_id')})"
     if entry.is_own_account:
         label = "your own account"
+    if entry.registered_again:
+        who = label if named or entry.is_own_account else f"user {entry.get('user_id')}"
+        if entry.seen_for:
+            return [
+                f"{who[:1].upper()}{who[1:]}'s vault identity was registered again, under a record this computer "
+                f"had seen for {entry.seen_for}.",
+                f"Sort that out with both of them first. Approve it only if {who} confirms that they did this.",
+            ]
+        return [
+            f"{who[:1].upper()}{who[1:]}'s vault identity was registered again, with the same keys you approved "
+            "before.",
+            f"Approve it only if {who} confirms that they did this.",
+        ]
     if entry.retired:
         lines = [f"An earlier vault identity of {label} was never approved on this computer."]
     else:

@@ -12,7 +12,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from servonaut.services.api_client import APIError, ClientUpdateRequiredError
+from servonaut.services.api_client import APIError, ClientUpdateRequiredError, VaultFormatRequiredError
 from servonaut.services.client_identity import format_update_required_message
 
 from .crypto import IntegrityError
@@ -287,6 +287,42 @@ _DISABLED_FEATURES = {
     "ssh_ca": SSH_CA_SWITCHED_OFF.rstrip("."),
 }
 
+# A 426 about the vault format, by ``details.reason``: the sentence where an update
+# helps, and the one for an installation that lacks the post-quantum algorithms.
+_NO_POST_QUANTUM = (
+    "this installation of Servonaut can't use the encryption the new vault format needs, because its "
+    "encryption library is too old or was built without it"
+)
+_FORMAT_REASONS = {
+    "vault_format_2": (
+        "this vault uses the new vault format, which this version of Servonaut cannot open; update Servonaut",
+        f"this vault uses the new vault format, and {_NO_POST_QUANTUM}",
+    ),
+    "header_required": (
+        "this needs the new vault format, which this version of Servonaut cannot do; update Servonaut",
+        f"this needs the new vault format, and {_NO_POST_QUANTUM}",
+    ),
+    "approver_outdated": (
+        "the computer that approves cannot use the new vault format; update Servonaut there, "
+        "or add the new computer with your recovery key",
+        f"this computer cannot approve: {_NO_POST_QUANTUM}; approve on another computer, "
+        "or add the new computer with your recovery key",
+    ),
+    "new_device_outdated": (
+        "the new computer cannot use the new vault format; update Servonaut on it",
+        f"the new computer cannot use the new vault format, and {_NO_POST_QUANTUM}",
+    ),
+}
+
+
+def vault_format_message(reason: str, *, missing_library: bool, minimum_version: str = "") -> str:
+    """The sentence for a 426 about the vault format; an unknown reason reads as ``vault_format_2``."""
+    update, missing = _FORMAT_REASONS.get(reason, _FORMAT_REASONS["vault_format_2"])
+    if missing_library:
+        return missing
+    return f"{update} (version {minimum_version} or newer)" if minimum_version else update
+
+
 # ``entitlement_required`` names the missing plan feature in ``details.feature``.
 _PLAN_FEATURES = {
     "personal_vault": "a personal vault",
@@ -377,6 +413,8 @@ def _failure_reason(exc: BaseException) -> str:
     if getattr(exc, "user_message_safe", False) is True:
         # A wrapper whose own message is written for users (no cause to look through).
         return str(exc)
+    if isinstance(exc, VaultFormatRequiredError):
+        return exc.message
     if isinstance(exc, ClientUpdateRequiredError):
         return format_update_required_message(exc)
     if isinstance(exc, APIError) and exc.code == "device_not_active":

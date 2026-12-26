@@ -11,7 +11,7 @@ from __future__ import annotations
 import enum
 import hmac
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import InitVar, dataclass
+from dataclasses import InitVar, dataclass, field
 from typing import Any
 
 from . import crypto
@@ -69,6 +69,8 @@ class Signers:
     showing a person who wrote something, never for trusting it.
     ``awaiting_approval`` are users whose new identity waits to be approved.
     ``me`` is the local identity, the only member of a personal vault.
+    ``compromised_fingerprints`` and ``compromised_signing_keys`` are what this
+    computer remembers of identities ever marked compromised.
     """
 
     members: tuple[Member, ...] = ()
@@ -76,6 +78,8 @@ class Signers:
     offered: tuple[OfferedIdentity, ...] = ()
     awaiting_approval: frozenset[int] = frozenset()
     me: TrustedIdentity | None = None
+    compromised_fingerprints: frozenset[bytes] = field(kw_only=True)
+    compromised_signing_keys: frozenset[bytes] = field(kw_only=True)
 
     def __post_init__(self) -> None:
         for group, kind in ((self.members, Member), (self.former, Former)):
@@ -85,6 +89,8 @@ class Signers:
             )
         require(all(isinstance(entry, OfferedIdentity) for entry in self.offered), "unverified")
         require(self.me is None or isinstance(self.me, TrustedIdentity), "unverified")
+        for marks in (self.compromised_fingerprints, self.compromised_signing_keys):
+            require(isinstance(marks, frozenset) and all(isinstance(mark, bytes) for mark in marks), "local_state")
         # With two entries for one identity one of them would silently win.
         known = [entry.identity.identity_id for entry in (*self.members, *self.former)]
         offered = [identity.identity_id for identity in self.offered]
@@ -112,9 +118,15 @@ class Signers:
     def compromised(self) -> frozenset[str]:
         """The ids of every identity here that holds a signing key marked compromised."""
         entries = (*self.members, *self.former)
-        marked = {entry.identity.sig_public_key for entry in entries if entry.compromised}
         identities = [entry.identity for entry in entries] + list(self.offered)
         identities += [] if self.me is None else [self.me]
+        marked = {entry.identity.sig_public_key for entry in entries if entry.compromised}
+        marked |= self.compromised_signing_keys
+        # By fingerprint too: a mark may have been kept without the signing key.
+        marked |= {
+            identity.sig_public_key for identity in identities
+            if identity.fingerprint in self.compromised_fingerprints
+        }
         return frozenset(
             identity.identity_id for identity in identities if identity.sig_public_key in marked
         )

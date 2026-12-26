@@ -5,7 +5,7 @@ import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
-from .display import IdentityApprovalRequest
+from .display import IdentityApprovalRequest, member_label
 from .roster_pins import IdentityPinChangedError
 from .team_vault_client import PendingIdentity, TeamVaultClient
 
@@ -64,11 +64,24 @@ class IdentityReview:
         value = getattr(identity, "user_id", None)
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
+    @staticmethod
+    def _name_of(vault: Mapping[str, Any], user_id: int | None) -> str:
+        """How to name another user of the question; empty when there is none."""
+        if user_id is None:
+            return ""
+        for row in vault.get("roster", []):
+            if isinstance(row, Mapping) and row.get("user_id") == user_id:
+                if any(str(row.get(key) or "").strip() for key in ("display_name", "name", "email")):
+                    return member_label(row)
+        return f"user {user_id}"
+
     def request_for(self, vault: Mapping[str, Any], pending: PendingIdentity) -> IdentityApprovalRequest:
         """The prompt subject: the roster's name for the same user id, else only the user id."""
         request = IdentityApprovalRequest(
             user_id=pending.user_id, retired=pending.retired, blocks_vault=pending.blocks_vault,
             is_own_account=self._own_user_id() == pending.user_id,
+            registered_again=pending.registered_again,
+            seen_for=self._name_of(vault, pending.seen_for),
         )
         entry = next(
             (

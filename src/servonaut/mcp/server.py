@@ -724,6 +724,12 @@ async def run_server() -> None:
     server = create_mcp_server()
 
     from servonaut.services.team_policy_refresh import kept_fresh
+    from servonaut.services.vault.background import check_own_keys
+
+    # Beside the server, never before it: it only does anything once unlocked.
+    checking = asyncio.create_task(
+        check_own_keys(getattr(server.servonaut_tools, "_vault_runtime", None))
+    )
 
     try:
         # The entry point already configures UTF-8. Share those text streams:
@@ -736,6 +742,8 @@ async def run_server() -> None:
         ):
             await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
+        checking.cancel()
+        await asyncio.gather(checking, return_exceptions=True)
         reconnect = getattr(server, "reconnect_hint", None)
         if reconnect is not None:
             await reconnect.close()

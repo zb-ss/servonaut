@@ -201,7 +201,7 @@ def test_a_pin_takes_the_first_id_it_is_seen_with(state) -> None:
     assert state.bind_identity_ids([again]) == {"second id"}
     assert state.bind_identity_ids([again, mine]) == {"second id"}
     assert state.bound_identity_ids(7, mine.fingerprint) == {"first id"}
-    assert state.bind_identity_ids([again, mine], approved=["second id"]) == frozenset()
+    assert state.bind_identity_ids([again, mine], approved=[again]) == frozenset()
     assert state.bound_identity_ids(7, mine.fingerprint) == {"first id", "second id"}
 
 
@@ -220,25 +220,52 @@ def test_an_approval_binds_only_the_id_it_names(state, approved: str, waiting: s
     both = [person("one"), person("two")][::order]
     pin_of(state, both[0])
     assert state.bind_identity_ids(both) == {"one", "two"}
-    assert state.bind_identity_ids(both, approved=[approved]) == {waiting}
+    assert state.bind_identity_ids(both, approved=[person(approved)]) == {waiting}
     for _ in range(2):
         assert state.bind_identity_ids(both) == {waiting}
     assert state.bind_identity_ids([person(waiting)]) == {waiting}
     assert state.bound_identity_ids(7, both[0].fingerprint) == {approved}
-    assert state.bind_identity_ids(both, approved=[waiting]) == frozenset()
+    assert state.bind_identity_ids(both, approved=[person(waiting)]) == frozenset()
     assert state.bound_identity_ids(7, both[0].fingerprint) == {"one", "two"}
 
 
 @pytest.mark.parametrize("claim", [person("first id", 8, "their key"), person("first id", 8)],
                          ids=["other keys", "other user"])
-def test_an_id_of_another_pin_is_refused_and_nothing_is_stored(state, claim) -> None:
+def test_an_id_of_another_pin_is_a_question_and_a_yes_moves_it(state, claim) -> None:
     mine, new = person("first id"), person("new", 9, "a third key")
     for one in (mine, claim, new):
         pin_of(state, one)
     state.bind_identity_ids([mine])
     for read in ([new, claim], [claim, new]):
-        refused("identity_mismatch", state.bind_identity_ids, read)
-        assert state.bound_identity_ids(9, new.fingerprint) == frozenset()
+        assert state.bind_identity_ids(read) == {"first id"}
+    assert state.bound_identity_ids(9, new.fingerprint) == {"new"}
+    assert state.identity_id_holder("first id") == (7, mine.fingerprint)
+
+    assert state.bind_identity_ids([claim], approved=[claim]) == frozenset()
+
+    assert state.identity_id_holder("first id") == (8, claim.fingerprint)
+    assert state.bound_identity_ids(7, mine.fingerprint) == frozenset()
+    assert state.bind_identity_ids([mine]) == {"first id"}
+
+
+def test_two_pins_claiming_one_id_in_one_read_both_wait(state) -> None:
+    mine, theirs = person("one id"), person("one id", 8, "their key")
+    for one in (mine, theirs):
+        pin_of(state, one)
+    assert state.bind_identity_ids([mine, theirs]) == {"one id"}
+    assert state.identity_id_holder("one id") is None
+
+
+def test_a_yes_is_for_the_pin_it_was_shown_for(state) -> None:
+    mine, theirs = person("first id"), person("first id", 8, "their key")
+    pin_of(state, mine)
+    pin_of(state, theirs)
+    state.bind_identity_ids([mine])
+    moved = person("new id", 8, "their key")
+    # Approved under another pin than the one that shows it now.
+    assert state.bind_identity_ids([moved], approved=[person("first id", 7)]) == frozenset()
+    assert state.bind_identity_ids([theirs], approved=[person("first id", 9, "a third key")]) == {"first id"}
+    assert state.identity_id_holder("first id") == (7, mine.fingerprint)
 
 
 def test_an_id_is_bound_only_beside_a_pin(state) -> None:

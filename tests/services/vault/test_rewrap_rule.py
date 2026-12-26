@@ -7,6 +7,7 @@ import hashlib
 import random
 from dataclasses import replace
 from test_formats import forge
+from functools import partial
 from typing import Any
 
 import pytest
@@ -33,6 +34,9 @@ OTHER_ITEM = "11111111-1111-4111-8111-111111111111"
 ADMIN = OwnIdentity("1c7c2f4f-3d5e-4f60-9bac-1d2e3f4a5b6c", 43, b"\x21" * 32, b"\x22" * 32)
 AUTHOR = OwnIdentity("0b6b1f3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b", 42, b"\x11" * 32, b"\x12" * 32)
 STRANGER = OwnIdentity(OTHER_ITEM, 44, b"\x31" * 32, b"\x32" * 32)
+#: ``Signers`` for tests that are not about the remembered marks, which it requires.
+Signers = partial(Signers, compromised_fingerprints=frozenset(), compromised_signing_keys=frozenset())
+
 CIPHERTEXT = b"ciphertext" * 30
 DIGEST = hashlib.sha256(CIPHERTEXT).digest()
 
@@ -542,3 +546,20 @@ def test_a_compromised_signing_key_stays_compromised_under_another_id(version: V
     assert seen_record(listed(version, author=again), version, signers, passed_reading_rule=True) is None
     shown = team(ADMIN_MEMBER, former=former, offered=(offered(again),))
     assert shown.known_compromised(again.identity_id) is True
+
+
+@pytest.mark.parametrize("marks", [
+    {"compromised_signing_keys": frozenset({AUTHOR.public.sig_public_key})},
+    {"compromised_fingerprints": frozenset({AUTHOR.public.fingerprint})},
+], ids=["signing key", "fingerprint"])
+def test_a_remembered_mark_reaches_an_identity_that_is_only_offered(marks: dict) -> None:
+    signers = team(ADMIN_MEMBER, offered=(offered(AUTHOR),), **marks)
+    assert signers.known_compromised(AUTHOR.public.identity_id) is True
+
+
+@pytest.mark.parametrize("marks", [{}, {"compromised_fingerprints": frozenset()},
+                                   {"compromised_signing_keys": frozenset()},
+                                   {"compromised_fingerprints": None, "compromised_signing_keys": frozenset()}])
+def test_the_remembered_marks_cannot_be_forgotten(marks: dict) -> None:
+    with pytest.raises((TypeError, VaultRefused)):
+        rewrap_rule.Signers(**marks)

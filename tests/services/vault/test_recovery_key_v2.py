@@ -6,6 +6,7 @@ import base64
 import dataclasses
 import json
 import pickle
+from functools import partial
 from typing import Any
 
 import pytest
@@ -20,6 +21,9 @@ from test_formats import (
     ALICE, BOB, ONE, SCOPE, TWO, V2, VAULT_ID, b64, chain_of, raw, forge, random_identity, upgraded_chain,
 )
 from test_format_upgrade import format1_chain
+
+#: ``Signers`` for tests that are not about the remembered marks, which it requires.
+Signers = partial(Signers, compromised_fingerprints=frozenset(), compromised_signing_keys=frozenset())
 
 CHAIN = upgraded_chain()
 KEY = raw(V2["vault"]["upgraded_record"]["vault_key_hex"])
@@ -435,7 +439,7 @@ def test_a_proof_of_another_shape_is_refused(proof) -> None:
 def rotation(records: list, **changes: Any) -> rk.RecoveryRotation:
     given: dict[str, Any] = {
         "records": records, "owners": [BOB.with_keys], "signers": SIGNERS, "is_owner": True, "removed_ids": [],
-        "known": {}}
+        "known": {}, "note": None}
     given.update(changes)
     return rk.recovery_keys_at_rotation(CHAIN, **given)
 
@@ -618,7 +622,7 @@ def test_asking_for_proven_keys_still_refuses_a_bad_record() -> None:
 
 def test_a_vault_that_cannot_be_rotated_here_is_named() -> None:
     refused("update_needed", rk.recovery_keys_at_rotation, forge(CHAIN, update_needed=True), records=[], known={},
-            owners=[], signers=SIGNERS, is_owner=True, removed_ids=[])
+            owners=[], signers=SIGNERS, is_owner=True, removed_ids=[], note=None)
 
 
 # --- Whose proof counts -----------------------------------------------------
@@ -759,7 +763,8 @@ def key(name: str, **changes: Any):
 def owed(*names: str, chain=CHAIN, **changes: Any) -> rk.OwedRecovery:
     given: dict[str, Any] = {
         "me": BOB, "is_owner": True, "had_recovery_key": True,
-        "verified_recovery_keys": [key(name) for name in names]}
+        "verified_recovery_keys": [key(name) for name in names], "removed_ids": (), "registered_here": (),
+        "note": None, "removal": None}
     given.update(changes)
     return rk.owed_recovery_key(chain, **given)
 
@@ -862,7 +867,7 @@ def test_a_proven_key_of_another_vault_is_not_counted() -> None:
 
 def test_the_rotation_rule_is_for_the_second_format_only() -> None:
     refused("older_format", rk.recovery_keys_at_rotation, format1_chain(), records=[], known={}, owners=[],
-            signers=SIGNERS, is_owner=True, removed_ids=[])
+            signers=SIGNERS, is_owner=True, removed_ids=[], note=None)
 
 
 @pytest.mark.parametrize("made_at", [5, None, ["2027"]])
@@ -911,3 +916,19 @@ def test_a_record_id_is_taken_in_its_plain_spelling_only(spell) -> None:
     made = make()
     records = [listed(made, escrow_id=spell(made.facts.escrow_id))]
     refused("recovery_record_invalid", rotation, records)
+
+
+@pytest.mark.parametrize("name", ["removed_ids", "registered_here", "note", "removal"])
+def test_what_the_state_knows_cannot_be_forgotten_when_asking_what_is_owed(name: str) -> None:
+    given: dict[str, Any] = {
+        "me": BOB, "is_owner": True, "had_recovery_key": True, "verified_recovery_keys": [], "removed_ids": (),
+        "registered_here": (), "note": None, "removal": None}
+    del given[name]
+    with pytest.raises(TypeError):
+        rk.owed_recovery_key(CHAIN, **given)
+
+
+def test_the_note_cannot_be_forgotten_at_a_change_of_the_key() -> None:
+    with pytest.raises(TypeError):
+        rk.recovery_keys_at_rotation(
+            CHAIN, records=[], known={}, owners=[], signers=SIGNERS, is_owner=True, removed_ids=[])

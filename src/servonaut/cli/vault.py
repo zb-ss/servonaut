@@ -1211,6 +1211,21 @@ async def _delete_with(
     return _EXIT_OK
 
 
+async def _after_command(services: Any) -> None:
+    """Compare our published keys after a command that unlocked the identity.
+
+    Best effort: the command's output and exit code are already decided. Only
+    an alarm is said, on standard error.
+    """
+    from servonaut.services.vault.background import check_own_keys
+
+    if getattr(getattr(services, "store", None), "identity", None) is None:
+        return
+    alarm = getattr(await check_own_keys(services), "alarm", None)
+    if isinstance(alarm, Exception):
+        print(vault_failure_reason(alarm), file=sys.stderr)
+
+
 async def _handle(args: argparse.Namespace) -> int:
     command = args.vault_command
     output = bool(getattr(args, "json", False))
@@ -1550,6 +1565,7 @@ async def _handle(args: argparse.Namespace) -> int:
         print(f"Vault operation failed ({vault_failure_reason(exc)}).", file=sys.stderr)
         return _EXIT_ERROR
     finally:
+        await _after_command(services)
         close = getattr(services, "close", None)
         if callable(close):
             try:

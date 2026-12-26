@@ -86,7 +86,9 @@ from servonaut.services.shared_servers import own_twin, team_id_text
 from servonaut.services.ssh_host_keys import trusted_host_keys
 from .roster_pins import RosterPins
 from .state_lock import StateLockError
+from .own_keys import OwnKeys, OwnKeysResult
 from .rotation import RotationService, listed_member_name, signer_advice
+from ..format2_switch import switch_of
 from .provider import ServonautVaultProvider
 from .ssh_agent import PrivateSshAgent
 from .team_vault_client import (
@@ -552,6 +554,8 @@ class VaultCommandService:
         self.app_keys = AppKeyItems(self.vaults, self.items, self.can_create_personal_vault)
         self.grants = GrantProcessor(self.vaults, strict_verification=settings.strict_verification)
         self.identity_review = IdentityReview(self.vaults)
+        self.own_keys = OwnKeys(switch_of(api), api, self.identity, self.store, self.state)
+        self.identity.observer = self.own_keys.observe
         self.rotation = RotationService(self.vaults, self.items, strict_verification=settings.strict_verification)
         self.bindings = VaultBindingService(api, self.vaults)
         # The user's own servers' bindings, reused briefly and paused after a refusal.
@@ -834,6 +838,10 @@ class VaultCommandService:
         if any(row.get("device_id") == device_id for row in self._device_pending_events):
             return
         self._device_pending_events.append(dict(device))
+
+    async def check_own_keys(self) -> OwnKeysResult:
+        """Compare and, if due, publish our newer keys; only for an unlocked identity.  Never raises."""
+        return await self.own_keys.check()
 
     async def discover(self) -> bool:
         """Feature-detect vault support without masking authentication failures."""

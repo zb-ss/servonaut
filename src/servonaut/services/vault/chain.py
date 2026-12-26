@@ -284,21 +284,22 @@ def offered_identity(wire: Any) -> OfferedIdentity:
 
 
 def trust_identity(
-    wire: Any, *, user_id: int, pinned: bytes, bound_ids: Collection[str]
+    wire: Any, *, user_id: int, pinned: bytes, bound_ids: frozenset[str], approved_id: str | None = None
 ) -> TrustedIdentity:
     """An identity of the service that is the one pinned for *user_id* as *pinned* (its fingerprint).
 
     The fingerprint covers the two keys only, so who the object says it is must
     be compared too: anyone can sign an object with another person's user id.
     The identity id is not in the fingerprint either.  *bound_ids* are the ids
-    stored beside the pin, none before the first sight.  Another id is for a
-    person to approve.
+    stored beside the pin, empty before the first sight.  Another id is for a
+    person to approve; *approved_id* is the one they said yes to.
     """
     shown = offered_identity(wire)
     require(type(user_id) is int and isinstance(pinned, bytes), "local_state")
+    require(isinstance(bound_ids, frozenset), "local_state")
     require(shown.user_id == user_id, "identity_mismatch")
     require(hmac.compare_digest(shown.fingerprint, pinned), "identity_mismatch")
-    if bound_ids and shown.identity_id not in bound_ids:
+    if bound_ids and shown.identity_id not in bound_ids and shown.identity_id != approved_id:
         raise VaultRefused("identity_id_changed", identity_id=shown.identity_id)
     return checked(
         TrustedIdentity, shown.identity_id, shown.user_id, shown.sig_public_key, shown.enc_public_key
@@ -477,6 +478,7 @@ def verify_chain(
     creators: Iterable[TrustedIdentity],
     known: KnownHead | _Unknown,
     sent_header: bool,
+    held: tuple[int, bytes] | None,
     me: OwnIdentity | None = None,
 ) -> VerifiedChain:
     """Verify every version record of a vault object and return what they prove.
@@ -484,11 +486,27 @@ def verify_chain(
     *vault_id* is the vault that was asked for.  *creators* are the identities
     this computer has pinned that may have made a version; for a personal vault
     only *me* counts.  *known* is the stored head or :data:`FIRST_SIGHT`, and *sent_header*
-    whether this app told the service that it knows the newer format.  Every
-    refusal is a :class:`VaultRefused`.
+    whether this app told the service that it knows the newer format.  *held*
+    is the version and key this computer holds from before, ``None`` if it
+    holds none: no later version may commit to that key again.  Every refusal
+    is a :class:`VaultRefused`.
     """
     keys = _creator_keys(creators, TrustedIdentity)
-    return _checked_chain(vault, vault_id, keys, known, sent_header, me)
+    chain = _checked_chain(vault, vault_id, keys, known, sent_header, me)
+    if held is not None:
+        _refuse_held_key(chain, held)
+    return chain
+
+
+def _refuse_held_key(chain: VerifiedChain, held: tuple[int, bytes]) -> None:
+    from .formats import format_for  # the formats are built on this module
+
+    require(isinstance(held, tuple) and len(held) == 2, "local_state")
+    version_held, key = held
+    require(type(version_held) is int and isinstance(key, bytes), "local_state")
+    for version in chain.versions:
+        if version.version > version_held:
+            format_for(version).refuse_reused_key(key, version)
 
 
 def _creator_keys(identities: Iterable[Any], kind: type) -> dict[str, bytes]:

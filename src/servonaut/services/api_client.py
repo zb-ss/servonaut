@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from servonaut.services.auth_service import AuthService
     from servonaut.services.vault.identity_store import DeviceSigner
 
+from servonaut.services.format2_switch import Format2Switch, release_switch
 from servonaut.services.client_identity import (
     _header_case_insensitive,
     _sanitize_update_hints,
@@ -190,6 +191,51 @@ class SignInEndedError(APIError):
     """401 after the API refused the stored sign-in for good: sign in again."""
 
 
+#: Why a route refuses an app without the new vault format.
+VAULT_FORMAT_REASONS = ("vault_format_2", "header_required", "approver_outdated", "new_device_outdated")
+
+
+class VaultFormatRequiredError(APIError):
+    """426 about the vault format: one vault or one step, not a client below the minimum version.
+
+    Deliberately no :class:`ClientUpdateRequiredError`, which stops whole services.
+    """
+
+    def __init__(
+        self,
+        *,
+        code: str = "client_update_required",
+        message: str = "",
+        status: int = 426,
+        details: Optional[Dict[str, Any]] = None,
+        response_headers: Optional[Mapping[str, str]] = None,
+        missing_library: bool = False,
+    ) -> None:
+        super().__init__(
+            code=code, message=message, status=status, details=details, response_headers=response_headers,
+        )
+        reason = (details or {}).get("reason")
+        #: A reason this version does not know means what ``vault_format_2`` means.
+        self.reason = reason if reason in VAULT_FORMAT_REASONS else VAULT_FORMAT_REASONS[0]
+        self.missing_library = missing_library
+        from servonaut.services.vault.errors import vault_format_message
+
+        self.message = vault_format_message(
+            self.reason, missing_library=missing_library,
+            minimum_version=normalize_public_version((details or {}).get("minimum_version")),
+        )
+        self.args = (self.message,)
+
+    @property
+    def is_retryable(self) -> bool:
+        return False
+
+
+def _is_vault_format_refusal(status: int, details: Any) -> bool:
+    # The one mark of such a refusal; ``reason`` only chooses the wording.
+    return status == 426 and isinstance(details, Mapping) and type(details.get("required_vault_format")) is int
+
+
 class ClientUpdateRequiredError(APIError):
     """426 client_update_required — running client is below the minimum version."""
 
@@ -325,18 +371,21 @@ def _json_or_success(response: Any) -> Any:
 class APIClient(APIClientInterface):
     """Authenticated HTTP client for the Servonaut API."""
 
-    def __init__(self, auth_service: 'AuthService') -> None:
+    def __init__(self, auth_service: 'AuthService', *, format2: Optional[Format2Switch] = None) -> None:
         self._auth = auth_service
+        #: The switch of vault format 2; tests pass one that is on.
+        self.format2 = release_switch() if format2 is None else format2
         # Optional httpx transport used by every request this client makes.
         # None (the default) means real HTTP. Demo-mode chat replay installs
         # a scripted transport here so the panel can be recorded without a
         # gateway; tests can inject a MockTransport the same way.
         self.transport: Optional[Any] = None
 
-    def _get_headers(self) -> Dict[str, str]:
+    def _get_headers(self, path: str = "") -> Dict[str, str]:
         headers: Dict[str, str] = {
             "Content-Type": "application/json",
             **client_request_headers(),
+            **self.format2.headers(path),
         }
         token = self._auth.access_token
         if token:
@@ -417,6 +466,12 @@ class APIClient(APIClientInterface):
                 message = text[:200] or f"HTTP {status}"
             code, details = "unknown", None
 
+        if _is_vault_format_refusal(status, details):
+            return VaultFormatRequiredError(
+                code="client_update_required", message=message, status=status, details=details,
+                response_headers=headers_dict,
+                missing_library=self.format2.ready and not self.format2.usable(),
+            )
         if (status == 426 or code == "client_update_required") and response_is_update_required(response):
             exc_class = ClientUpdateRequiredError
             code = "client_update_required"
@@ -449,7 +504,7 @@ class APIClient(APIClientInterface):
             )
 
         url = f"{_api_base()}{path}"
-        headers = self._get_headers()
+        headers = self._get_headers(path)
         if accept != "application/json":
             headers["Accept"] = accept
 
@@ -465,7 +520,7 @@ class APIClient(APIClientInterface):
             # retry to avoid resending those secrets on a token refresh round-trip.
             if response.status_code == 401 and retry_on_401:
                 if await self._auth.refresh_token():
-                    headers = self._get_headers()
+                    headers = self._get_headers(path)
                     if accept != "application/json":
                         headers["Accept"] = accept
                     response = await client.request(
@@ -536,7 +591,7 @@ class APIClient(APIClientInterface):
             while True:
                 timestamp = int(time.time() + clock_offset)
                 nonce = os.urandom(16)
-                headers = self._get_headers()
+                headers = self._get_headers(path)
                 headers.update(
                     {
                         "X-Servonaut-Device": device.device_id,
@@ -686,14 +741,14 @@ class APIClient(APIClientInterface):
             )
 
         url = f"{_api_base()}{path}"
-        headers = self._get_headers()
+        headers = self._get_headers(path)
 
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.get(url, headers=headers, params=params)
 
             if response.status_code == 401:
                 if await self._auth.refresh_token():
-                    headers = self._get_headers()
+                    headers = self._get_headers(path)
                     response = await client.get(url, headers=headers, params=params)
 
             if response.status_code >= 400:

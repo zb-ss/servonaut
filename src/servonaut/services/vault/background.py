@@ -138,12 +138,27 @@ async def poll_vault(
         await asyncio.sleep(service.poll_interval_seconds)
 
 
+async def check_own_keys(service: Any) -> Any:
+    """The optional comparison of our published keys at a start; ``None`` if it could not run."""
+    check = getattr(service, "check_own_keys", None)
+    if check is None:
+        return None
+    try:
+        return await check()
+    except Exception as exc:  # never a reason for a start or a command to fail
+        logger.debug("Own vault keys were not checked: %s", type(exc).__name__)
+        return None
+
+
 async def run_relay_with_vault(listener, service=None) -> None:
     """Own polling cancellation and all agent leases for a relay lifetime."""
     polling = asyncio.create_task(poll_vault(service)) if service is not None else None
+    checking = asyncio.create_task(check_own_keys(service))
     try:
         await listener.run()
     finally:
+        checking.cancel()
+        await asyncio.gather(checking, return_exceptions=True)
         if polling is not None:
             polling.cancel()
             await asyncio.gather(polling, return_exceptions=True)

@@ -1546,6 +1546,19 @@ class ServonautApp(NoticeStartApp):
                 title=tr("Vault"), severity="warning", timeout=10, markup=False,
             )
 
+    async def _check_own_vault_keys(self, service) -> None:
+        """Say so when the service shows other keys for us than this computer makes."""
+        from servonaut.services.vault.background import check_own_keys
+        from servonaut.services.vault.errors import vault_failure_reason
+
+        result = await check_own_keys(service)
+        alarm = getattr(result, "alarm", None)
+        if isinstance(alarm, Exception):
+            self.notify(
+                vault_failure_reason(alarm), title=tr("Vault"),
+                severity="error", timeout=30, markup=False,
+            )
+
     async def _run_vault_background(self) -> None:
         """Discover native Vault support and process verified grant hints."""
         from httpx import TransportError
@@ -1569,6 +1582,8 @@ class ServonautApp(NoticeStartApp):
             # signed-in startup.
             if not service.unlock_existing_identity():
                 return
+            # Beside the poll, so a slow answer about our keys delays nothing.
+            self.run_worker(self._check_own_vault_keys(service), group="vault_own_keys", exit_on_error=False)
             await poll_vault(service, discovered=True, on_results=self._announce_vault_grants)
         except ClientUpdateRequiredError as exc:
             self.vault_update_required = True

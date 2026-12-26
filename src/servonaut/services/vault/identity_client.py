@@ -5,6 +5,7 @@ import base64
 import os
 import uuid
 from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Any, Mapping
 
 from servonaut.services.api_client import APIError, APIClient
@@ -80,10 +81,15 @@ class IdentityClient:
         self._revealed_to_approver_nonce: bytes | None = None
         self._pending_state: str | None = None
         self._approved_content: tuple[Any, Any] | None = None
+        #: Told of every read of our own identity.
+        self.observer: Callable[[Any], None] | None = None
 
     async def status(self) -> dict[str, Any]:
         """Fetch untrusted identity status; callers verify before acting on it."""
-        return await self._api.get("/api/v1/vault/identity/me", timeout=self._timeout)
+        response = await self._api.get("/api/v1/vault/identity/me", timeout=self._timeout)
+        if self.observer is not None:
+            self.observer(response)
+        return response
 
     async def enroll(
         self,

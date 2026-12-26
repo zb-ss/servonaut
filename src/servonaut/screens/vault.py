@@ -420,13 +420,19 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
         yield DialogFrame(
             heading=Static(f"[bold]{title}[/bold]"),
             body=DialogBody(*named, *body[:-1]),
-            status=Vertical(Static(Text(strip_terminal_controls(self._safety_number)), id="vault_member_sas"), body[-1]),
+            status=Vertical(*self._number_to_compare(), body[-1]),
             actions=DialogActions(
                 Button(action_label(tr("Skip"), "esc"), id="vault_member_skip"),
                 Button(tr("Approve"), id="vault_member_approve", variant="warning" if self._changed else "primary"),
             ),
             size="large", id="vault_member_modal",
         )
+
+    def _number_to_compare(self) -> list[Static]:
+        """The safety number, unless the question is not one a number answers."""
+        if getattr(self._entry, "registered_again", False) is True:
+            return []
+        return [Static(Text(strip_terminal_controls(self._safety_number)), id="vault_member_sas")]
 
     def on_mount(self) -> None:
         self.query_one("#vault_member_skip", Button).focus()

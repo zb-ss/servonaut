@@ -564,7 +564,7 @@ def recovery_keys_at_rotation(
     removed_ids: Collection[str],
     known: Mapping[str, KnownRecoveryKey],
     answers: Mapping[str, bool] | None = None,
-    note: RotationOwed | None = None,
+    note: RotationOwed | None,
 ) -> RecoveryRotation:
     """Which recovery keys a new version of the vault key is sealed to.
 
@@ -677,11 +677,11 @@ def owed_recovery_key(
     verified_recovery_keys: Iterable[VerifiedRecoveryKey],
     granted: Collection[str] = (),
     my_identity_ids: Collection[str] = (),
-    removed_ids: Collection[str] = (),
-    registered_here: Collection[str] = (),
+    removed_ids: Collection[str],
+    registered_here: Collection[str],
     answers: Mapping[str, bool] | None = None,
-    note: RotationOwed | None = None,
-    removal: RemovalOwed | None = None,
+    note: RotationOwed | None,
+    removal: RemovalOwed | None,
 ) -> OwedRecovery:
     """What an upgraded vault still owes its owner; asked at every opening.
 

@@ -254,14 +254,16 @@ class Format2State:
         return frozenset(identity_id for identity_id, bound in table.items() if bound == name)
 
     def bind_identity_ids(
-        self, identities: Iterable[TrustedIdentity], *, approved: Collection[str] = ()
+        self, identities: Iterable[TrustedIdentity], *, approved: Iterable[TrustedIdentity] = ()
     ) -> frozenset[str]:
         """Store the ids of the pinned identities of one read; return those a person must approve.
 
         A pin takes the id it is first seen with.  Another one joins it only if
-        its id is in *approved*; two new ones for one pin are both returned.  A
-        returned identity must not be used.  An id of another pin is refused,
-        and nothing of the read is stored.
+        it is *approved*; two new ones for one pin are both returned.  An id that
+        another pin holds, or that two pins claim at once, is returned too: an id
+        is chosen by the service, so this is a question and never a refusal.  An
+        approval is of one id under one pin, and moves the id there.  A returned
+        identity must not be used.
         """
         entries = list(identities)
         require(all(isinstance(identity, TrustedIdentity) for identity in entries), "unverified")
@@ -270,7 +272,11 @@ class Format2State:
              identity.fingerprint.hex())
             for identity in entries
         }
-        yes = frozenset(approved)
+        granted = list(approved)
+        require(all(isinstance(identity, TrustedIdentity) for identity in granted), "unverified")
+        yes = frozenset(
+            (identity.identity_id, _pin_name(identity.user_id, identity.fingerprint)) for identity in granted
+        )
         waiting: set[str] = set()
 
         def bind(state: dict[str, Any]) -> None:
@@ -282,20 +288,32 @@ class Format2State:
             new: dict[str, str] = {}
             for identity_id, name, user_id, fingerprint in sorted(pairs):
                 require(name in pins or pins.get(str(user_id)) == fingerprint, "unverified")
-                bound = table.get(identity_id, new.get(identity_id))
-                if bound is not None:
-                    require(bound == name, "identity_mismatch")
+                bound = table.get(identity_id)
+                if bound == name:
                     continue
-                rivals = {other for other, pin, _, _ in pairs if pin == name}
-                if identity_id not in yes and (name in taken or len(rivals) > 1):
-                    waiting.add(identity_id)
-                    continue
+                if (identity_id, name) not in yes:
+                    rivals = {other for other, pin, _, _ in pairs if pin == name}
+                    claims = {pin for other, pin, _, _ in pairs if other == identity_id}
+                    if bound is not None or len(claims) > 1 or name in taken or len(rivals) > 1:
+                        waiting.add(identity_id)
+                        continue
                 new[identity_id] = name
             if new:
                 state[_IDENTITY_IDS] = {**table, **new}
 
         self.update(bind)
         return frozenset(waiting)
+
+    def identity_id_holder(self, identity_id: str) -> tuple[int, bytes] | None:
+        """The pin an id is bound to, as user id and identity fingerprint."""
+        table = _table(self.load(), _IDENTITY_IDS)
+        _strings(list(table.values()))
+        name = table.get(_name(identity_id))
+        if name is None:
+            return None
+        user_id, _, fingerprint = name.partition(":")
+        _check(user_id.isdigit())
+        return int(user_id), _bytes32(fingerprint)
 
     # --- our own keys ------------------------------------------------------
 

@@ -14,9 +14,11 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
 
+from ..format2_switch import switch_of
 from . import crypto
 from .errors import NO_LOCAL_IDENTITY, VaultUserError
 from .local_state import VaultHeadMovedError
+from .roster_keys import RosterKeys
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
 
 
@@ -66,6 +68,10 @@ class PendingIdentity:
     blocks_vault: bool
     # The pin that was current when this identity was listed: what approving it replaces.
     replaces: str | None = field(default=None, compare=False)
+    # The keys are the pinned ones, under an identity id not seen with them.
+    registered_again: bool = field(default=False, compare=False)
+    # With that: the other user this computer had seen this identity id for.
+    seen_for: int | None = field(default=None, compare=False)
 
     @property
     def safety_number(self) -> str:
@@ -79,6 +85,11 @@ _APPROVAL_HINT = (
 _APPROVAL_NEEDED_CURRENT = (
     "this vault cannot be opened on this computer yet: a member's changed vault identity rotated "
     "the vault key or granted your access, and it is not approved here. " + _APPROVAL_HINT
+)
+_APPROVAL_NEEDED_REGISTERED_AGAIN = (
+    "this vault cannot be opened on this computer yet: a member's vault identity was registered again, with the "
+    "same keys, and this computer has not approved that. Once the member confirms that they did this, approve it "
+    "with Process grants on the Vault screen or `servonaut vault grants process`"
 )
 _APPROVAL_NEEDED_EARLIER = (
     "this vault cannot be opened on this computer yet: an earlier vault identity of a member rotated "
@@ -95,7 +106,9 @@ class VaultIdentityApprovalNeeded(VaultStateError, VaultUserError):
     def __init__(self, vault_id: str, identities: Any) -> None:
         self.vault_id = vault_id
         self.identities: tuple[PendingIdentity, ...] = tuple(identities)
-        if any(not identity.retired for identity in self.identities):
+        if self.identities and all(identity.registered_again for identity in self.identities):
+            super().__init__(_APPROVAL_NEEDED_REGISTERED_AGAIN)
+        elif any(not identity.retired for identity in self.identities):
             super().__init__(_APPROVAL_NEEDED_CURRENT)
         else:
             super().__init__(_APPROVAL_NEEDED_EARLIER)
@@ -186,6 +199,7 @@ class TeamVaultClient:
     """Fetch, create and verify native vaults without making UI decisions."""
 
     def __init__(self, api: Any, identity_store: Any, pins: RosterPins, state: Any) -> None:
+        self.roster = RosterKeys(switch_of(api), identity_store, pins, state)
         self._api = api
         self._identity_store = identity_store
         self._pins = pins
@@ -273,7 +287,10 @@ class TeamVaultClient:
             fingerprint = self._pins.verify_identity(identity)
             if str(identity.get("identity_id")) != str(key) or str(key) == local_id:
                 continue
-            if str(key) in active:
+            registered_again = self.roster.waits(identity)
+            if registered_again:
+                retired = str(key) not in active
+            elif str(key) in active:
                 if not self._is_offered_current(vault, str(key), identity):
                     continue
                 if not self._pins.differs_from_current(identity):
@@ -290,6 +307,8 @@ class TeamVaultClient:
                     fingerprint=fingerprint.hex(),
                     retired=retired,
                     blocks_vault=str(key) in creators or str(key) == granter,
+                    registered_again=registered_again,
+                    seen_for=self.roster.other_holder(identity),
                     replaces=None if retired else self._pins.current(identity),
                 ),
                 identity,
@@ -325,7 +344,7 @@ class TeamVaultClient:
         self, vault: Mapping[str, Any], identity: Mapping[str, Any], active_ids: set[str] | None = None
     ) -> bool:
         """Whether what *identity* signed is not trusted here: a changed current identity or an unapproved earlier one."""
-        if self._pins.is_unapproved_change(identity):
+        if self._pins.is_unapproved_change(identity) or self.roster.waits(identity):
             return True
         active = self._active_identity_ids(vault) if active_ids is None else active_ids
         return str(identity.get("identity_id")) not in active and not self._pins.is_pinned(identity)
@@ -340,7 +359,9 @@ class TeamVaultClient:
         if found is None or found[0].fingerprint != pending.fingerprint:
             raise VaultStateError("identity is not waiting for approval")
         current, identity = found
-        if current.retired:
+        if current.registered_again:
+            self.roster.approve(identity)
+        elif current.retired:
             self._pins.approve_retired(identity)
         else:
             self._pins.observe(identity, confirm_changed=True, shown=pending.replaces)
@@ -434,6 +455,8 @@ class TeamVaultClient:
                 # for everyone else.
                 continue
             signing_keys[str(identity_id)] = decode_b64(identity["sig_public_key"], "sig_public_key")
+        for held_back in self.roster.see(vault, personal=personal):
+            signing_keys.pop(held_back, None)
         if local_identity is not None and (personal or local_id in identities):
             # The unlocked identity's key comes from this computer. For a
             # personal vault it is the only trust anchor; a reset whose
