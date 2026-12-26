@@ -1,8 +1,8 @@
 """Journey: one project of a Google Cloud account has the Compute Engine API off.
 
-The servers of the other projects are listed, the notice names the project
-that could not be read, and what was read is cached: a restarted app shows it
-without asking Google again.
+The servers of the other projects are listed, the line above the list says it
+is incomplete and names the project that could not be read, and what was read is
+cached: a restarted app shows both without asking Google again.
 """
 
 from __future__ import annotations
@@ -33,20 +33,30 @@ def _names(t: Any) -> list[str]:
     return sorted(row[1] for row in t.table_rows("InstanceTable"))
 
 
-async def test_the_other_projects_are_listed_and_the_notice_names_the_one_off(
+def _note(t: Any) -> str:
+    """The full sentence behind the line's Details, or nothing."""
+    return " ".join(note.full for note in t.app.lasting_notes.all())
+
+
+async def test_the_other_projects_are_listed_and_the_line_names_the_one_off(
     tui, seed, moto, providers
 ):
     _seed(seed, moto, providers)
 
     async with tui() as t:
         await t.wait_until(lambda: _names(t) == ROWS, desc="the servers of the readable projects")
-        message = await t.wait_for_toast(
-            r"^Google Cloud refresh incomplete\.", severity="warning"
-        )
-        assert (
-            f"{gcp_fleet.PRIMARY}: {gcp.LAB_PROJECT}: The Compute Engine API is not enabled "
+        await t.wait_for_text("Google Cloud · incomplete (")
+        reason = (
+            f"{gcp.LAB_PROJECT}). The Compute Engine API is not enabled "
             f"in project {gcp.LAB_PROJECT}."
-        ) in message, message
+        )
+        assert reason in _note(t)
+        await t.focus_instance_table()
+        await t.press("i")
+        await t.wait_for_screen("FleetNotesModal")
+        await t.wait_for_text("server list is incomplete", screen_only=True)
+        await t.press("escape")
+        await t.wait_for_screen("InstanceListScreen")
         await t.settle()
         assert _names(t) == ROWS
 
@@ -54,5 +64,7 @@ async def test_the_other_projects_are_listed_and_the_notice_names_the_one_off(
 
     async with tui() as t:
         await t.wait_until(lambda: _names(t) == ROWS, desc="the cached servers")
+        await t.wait_for_text("Google Cloud · incomplete (")
+        assert reason in _note(t)
         await t.settle()
         assert len(providers.requests("gcp", method="GET")) == asked

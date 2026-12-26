@@ -157,6 +157,11 @@ async def test_list_filter_connect_and_reboot_then_the_provider_stops_answering(
         await t.wait_for_text(MAIN, LAB)
 
 
+def _note(t):
+    """The full sentence behind the line's Details, or nothing."""
+    return " ".join(note.full for note in t.app.lasting_notes.all())
+
+
 async def test_repeated_ids_are_reported_and_an_incomplete_listing_is_not_cached(
     tui, seed, moto, providers, sshd, contract_provider
 ):
@@ -170,11 +175,13 @@ async def test_repeated_ids_are_reported_and_an_incomplete_listing_is_not_cached
         lab.repeats_others = True
         await t.focus_instance_table()
         await t.press("r")
-        message = await t.wait_for_toast(r"have the same id|has the same id", severity="warning")
-        assert (
-            f"{contract.SECOND_ACCOUNT}: 1 server has the same id as a server of "
+        # A state that lasts: the line above the list says it, no notice does.
+        await t.wait_for_text("ExampleCloud · incomplete (")
+        repeated = (
+            f"({contract.SECOND_ACCOUNT}). 1 server has the same id as a server of "
             f"{contract.PRIMARY_ACCOUNT} and is not listed"
-        ) in message, message
+        )
+        await t.wait_until(lambda: repeated in _note(t), desc="the repeated id on the line")
         await t.settle()
         assert _names(t) == ROWS
 
@@ -182,11 +189,8 @@ async def test_repeated_ids_are_reported_and_an_incomplete_listing_is_not_cached
         lab.incomplete = True
         saved = lab_cache.read_bytes()
         await t.press("r")
-        await t.wait_for_toast(
-            rf"^ExampleCloud refresh incomplete\. {contract.SECOND_ACCOUNT}: "
-            rf"{contract.INCOMPLETE_REASON}",
-            severity="warning",
-        )
+        unread = f"({contract.SECOND_ACCOUNT}). {contract.INCOMPLETE_REASON}"
+        await t.wait_until(lambda: unread in _note(t), desc="the unread part on the line")
         await t.settle()
         assert _names(t) == ROWS
         assert lab_cache.read_bytes() == saved

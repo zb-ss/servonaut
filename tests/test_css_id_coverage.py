@@ -63,6 +63,9 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "connectors_try_again",
         "connectors_update",
         "connectors_working",
+        # The lasting notes above the server list are styled by their own
+        # class (FleetNotes.DEFAULT_CSS); the id is a stable name for them.
+        "fleet_notes",
         # files_dialogs.py ConflictDialog: the four action buttons sit in the
         # dialog's button row and take the shared Button/dialog defaults; the
         # ids exist only for the dialog's handlers and for tests.
@@ -321,6 +324,8 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "fleet_db_workspace",
         # db_vault.tcss: DbFleetScanScreen .db-review-tools
         "fleet_db_review",
+        # db_fleet_scan.py: one plain line below the table, Static's own look
+        "fleet_db_reason",
         # provider_account_resources.tcss: .provider-account-workspace .provider-account-selection
         "ip_selected_context",
         # memory_key_change.tcss: MemberKeyChangeScreen #keychange-btn-row Button
