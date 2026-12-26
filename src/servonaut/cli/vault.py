@@ -21,6 +21,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from servonaut.cli import vault_start_over
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.items import APP_KEY_LABELS
@@ -44,6 +45,10 @@ _EXIT_OK = 0
 _EXIT_ERROR = 1
 _EXIT_USAGE = 2
 _EXIT_ABORTED = 5
+_RECOVERY_KEY_LIMIT = (
+    "This version of Servonaut cannot yet open a personal vault with this key after an identity reset; "
+    "a later version will."
+)
 _VAULT_HELP = "Vault id, or the vault's name as `servonaut vault list` shows it."
 # Wrong passphrases accepted before an import gives up.
 _PASSPHRASE_ATTEMPTS = 3
@@ -284,6 +289,14 @@ def add_vault_parser(subparsers: Any) -> None:
         "--yes", action="store_true",
         help="Do not ask: members and vault identities that need your approval (safety number) stay pending.",
     )
+    start_over = commands.add_parser(
+        "start-over",
+        help="Remove your personal vault when nothing can open it any more, and start with an empty one.",
+    )
+    start_over.add_argument("--vault", default=None, help=_VAULT_HELP)
+    start_over.add_argument("--dry-run", action="store_true", help="Only show what would be removed.")
+    start_over.add_argument("--no-create", action="store_true", help="Do not create a new vault afterwards.")
+
     verify = commands.add_parser(
         "verify-member",
         help="Display a member's safety number, and any earlier identities of theirs, for out-of-band comparison.",
@@ -500,6 +513,17 @@ def _confirm(args: argparse.Namespace, prompt: str) -> bool:
         print(f"Refusing in a non-interactive shell without --yes: {prompt}", file=sys.stderr)
         return False
     print(f"{prompt} [y/N] ", end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip().lower() in {"y", "yes"}
+
+
+async def _accepts_recovery_key_limit(services: Any, vault_id: str) -> bool:
+    """Say what a personal vault's recovery key cannot do yet, before it is made."""
+    if await _invoke(services, "others_can_read", vault_id=vault_id):
+        return True
+    print(_RECOVERY_KEY_LIMIT, file=sys.stderr)
+    if not sys.stdin.isatty():
+        return True
+    print("Set up the recovery key anyway? [y/N] ", end="", file=sys.stderr, flush=True)
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
 
@@ -1187,6 +1211,9 @@ async def _delete_with(
 
 async def _handle(args: argparse.Namespace) -> int:
     command = args.vault_command
+    if command == "start-over":
+        # It reports every outcome itself, in text or as one JSON object.
+        return await vault_start_over.run(args, _services)
     output = bool(getattr(args, "json", False))
     services: Any = None
     try:
@@ -1457,6 +1484,8 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_member(_plain(member))
         elif command == "escrow":
             if args.vault_escrow_command == "setup":
+                if not await _accepts_recovery_key_limit(services, args.vault):
+                    return _EXIT_ABORTED
                 _print(
                     await _invoke(
                         services,
@@ -1468,6 +1497,10 @@ async def _handle(args: argparse.Namespace) -> int:
                     json_output=output,
                 )
             else:
+                refusal = await _invoke(services, "escrow_recovery_refusal", vault_id=args.vault)
+                if refusal:
+                    print(refusal, file=sys.stderr)
+                    return _EXIT_ERROR
                 if not _confirm(args, "Recover this vault with the offline escrow key"):
                     return _EXIT_ABORTED
                 escrow_key = _read_secret("Escrow recovery key: ")

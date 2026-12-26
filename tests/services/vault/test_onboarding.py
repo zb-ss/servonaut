@@ -123,8 +123,9 @@ def test_a_personal_vault_without_a_key_is_not_ready(vault: dict[str, Any], code
     step = onboarding.next_step(_ready_status(), [vault])
 
     assert step.code == code
-    assert (step.command, step.action) == (None, None)
-    assert "start over" not in step.message.lower()
+    offered = code in {"start_over", "keep_vault_recovery_key"}
+    assert (step.command, step.action) == ("servonaut vault start-over" if offered else None, None)
+    assert ("start over" in step.message.lower()) is offered
 
 
 @pytest.mark.parametrize(("state", "code"), [
@@ -136,7 +137,8 @@ def test_a_grant_does_not_open_a_personal_vault_the_service_calls_closed(state: 
     step = onboarding.next_step(_ready_status(), [_personal(state, my_grant={"version": 1})])
 
     assert step.code == code
-    assert (step.command, step.action) == (None, None)
+    offered = code in {"start_over", "keep_vault_recovery_key"}
+    assert (step.command, step.action) == ("servonaut vault start-over" if offered else None, None)
 
 
 @pytest.mark.parametrize("grant", [{"version": 1}, None])
@@ -146,9 +148,10 @@ def test_a_personal_vault_is_only_offered_its_recovery_key_in_words(grant: dict[
     assert step.message == (
         "Your personal vault can only be opened with its own recovery key (it starts with SVTR1-). "
         "The key still works, but Servonaut cannot yet open a personal vault with it after an identity "
-        "reset. Keep the key and the vault if you want to wait until it can."
+        "reset. Keep the key and the vault if you want to wait until it can. "
+        "If you no longer have the key, you can start over with an empty vault."
     )
-    assert step.command is None
+    assert step.command == "servonaut vault start-over"
 
 
 def test_a_personal_vault_with_a_grant_and_nothing_more_stays_open() -> None:

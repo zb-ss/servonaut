@@ -43,7 +43,7 @@ SIG_BYTES = 64
 # How recent the second factor of a sign-in has to be, as the service says it.
 SECOND_FACTOR_MAX_AGE = 900
 # The requests :meth:`VaultRecovery.refuse_once` can refuse.
-REFUSABLE = ("preview", "discard", "bindings")
+REFUSABLE = ("preview", "discard", "bindings", "read")
 
 
 def access_state(state: str, *, escrow_ids: list[str] = (), member_user_ids: list[int] = ()) -> dict[str, Any]:
@@ -104,6 +104,7 @@ class VaultRecovery:
         self._announce_access_recovery = True
         self._refusals: dict[str, tuple[int, str]] = {}
         self._lose_discard_answer = False
+        self._unreadable_after_lost_answer = False
         self._second_factor_stale = False
 
     # -- controls ----------------------------------------------------------
@@ -132,10 +133,20 @@ class VaultRecovery:
         with self._lock:
             self._refusals[route] = (status, code)
 
-    def lose_discard_answer_once(self) -> None:
-        """Control: the next successful discard happens, but its answer never arrives."""
+    def lose_discard_answer_once(self, *, then_unreadable: bool = False) -> None:
+        """Control: the next successful discard happens, but its answer never arrives.
+
+        With *then_unreadable*, the next read of a single vault fails too, so a
+        client cannot find out what happened.
+        """
         with self._lock:
             self._lose_discard_answer = True
+            self._unreadable_after_lost_answer = then_unreadable
+
+    def _refuse_reads_if_asked(self) -> None:
+        with self._lock:
+            if self._unreadable_after_lost_answer:
+                self._refusals["read"] = (503, "unavailable")
 
     def set_second_factor_stale(self, stale: bool = True) -> None:
         """Control: the account has two-factor sign-in and its last one is (not) too long ago."""
@@ -419,6 +430,7 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: Any,
     async def discard(request: web.Request, device: Any) -> web.StreamResponse:
         status, body = vault.discard(request.match_info["vault_id"], await json_body(request), device.user_id)
         if status == 200 and vault._take_lost_answer():
+            vault._refuse_reads_if_asked()
             # The connection ends before anything is sent, as after a network failure.
             request.transport.close()
         return web.json_response(body, status=status)

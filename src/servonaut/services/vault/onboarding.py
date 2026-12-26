@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
 from .display import terminal_safe
@@ -17,6 +17,7 @@ from .start_over import (
     HELD_BY_MEMBER,
     LOCKED_OUT,
     OWNER_ESCROW,
+    can_discard,
     holder_names,
     holders_need_support,
     is_closed,
@@ -91,14 +92,17 @@ NO_VAULT = NextStep(
 )
 READY = NextStep("ready", "Your vault is ready.")
 
-# Personal vaults without a key. None of these has an action or a command yet:
-# nothing in this version can remove or reopen such a vault.
+_START_OVER_COMMAND = "servonaut vault start-over"
+
+# Personal vaults without a key. A command is named only where it can act: the
+# service can remove a vault and nothing else is in the way. No screen does it yet.
 _PERSONAL_STEPS = {
     "start_over": NextStep(
         "start_over",
         "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device "
         "and no recovery key holds its key. "
-        "This version of Servonaut cannot remove it or create a new one.",
+        "You can start over with an empty vault; the items in the old one are lost.",
+        _START_OVER_COMMAND,
     ),
     "keep_vault_recovery_key": NextStep(
         "keep_vault_recovery_key",
@@ -229,6 +233,12 @@ def blocking_vault(
 
 def problem_step(code: str, vault: Mapping[str, Any]) -> NextStep:
     """The step for a :func:`vault_problem` code, with service names made inert."""
+    if code == "keep_vault_recovery_key" and can_discard(vault):
+        step = _PERSONAL_STEPS[code]
+        return replace(
+            step, command=_START_OVER_COMMAND,
+            message=f"{step.message} If you no longer have the key, you can start over with an empty vault.",
+        )
     if code in _PERSONAL_STEPS:
         return _PERSONAL_STEPS[code]
     name = terminal_safe(vault.get("name") or "Unnamed vault")

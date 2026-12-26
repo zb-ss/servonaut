@@ -235,6 +235,9 @@ def test_escrow_setup_requires_one_time_recovery_confirmation_and_redacts_json(m
     class Service:
         close = MagicMock()
 
+        async def others_can_read(self, **_kwargs):
+            return True
+
         async def setup_escrow(self, *, recovery_confirmation, **_kwargs):
             recovery_key = "SVTR1-ABCDE-FGHIJ"
             assert recovery_confirmation(recovery_key) is True
@@ -1880,11 +1883,14 @@ def test_vault_list_says_which_vaults_cannot_be_opened(capsys) -> None:
     assert "held by a member" in lines[2]
 
 
-def test_vault_status_explains_an_unopenable_vault_without_naming_a_missing_command(capsys) -> None:
+@pytest.mark.parametrize("capabilities, named", [(["discard_vault"], True), ([], False)])
+def test_vault_status_names_start_over_only_when_the_service_can_remove_a_vault(
+    capsys, capabilities, named,
+) -> None:
     status = {"remote": {"identity": {"trust_status": "confirmed"}, "pending_reset": None},
               "local_identity": "local-fingerprint"}
     vaults = [{"vault_id": VAULT_ID, "kind": "personal", "my_grant": None,
-               "access_recovery": {"state": "locked_out"}, "capabilities": ["discard_vault"]}]
+               "access_recovery": {"state": "locked_out"}, "capabilities": capabilities}]
     facade = SimpleNamespace(
         list_vaults=AsyncMock(return_value=vaults), can_create_personal_vault=lambda: True,
         add_holder_names=AsyncMock(return_value=vaults),
@@ -1899,8 +1905,8 @@ def test_vault_status_explains_an_unopenable_vault_without_naming_a_missing_comm
 
     out = capsys.readouterr().out
     assert "Next step: Your personal vault cannot be opened any more" in out
-    assert "Run:" not in out
-    assert "start-over" not in out
+    assert ("Run: servonaut vault start-over" in out) is named
+    assert ("start-over" in out) is named
 
 
 def test_vault_list_without_vaults_says_how_to_create_one(capsys) -> None:

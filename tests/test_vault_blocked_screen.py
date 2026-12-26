@@ -47,7 +47,8 @@ async def test_the_status_line_and_inspector_explain_an_unopenable_personal_vaul
         facts = _text(screen, "#vault_inspector_facts")
         assert "State: cannot be opened" in facts
         assert "no device and no recovery key holds its key" in facts
-        assert "start over" not in (_text(screen, "#vault_status") + facts).lower()
+        # The screen cannot remove a vault itself: it names the command that can.
+        assert "servonaut vault start-over" in facts
 
 
 @pytest.mark.asyncio

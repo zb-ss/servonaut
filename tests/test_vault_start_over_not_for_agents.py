@@ -1,0 +1,122 @@
+"""No agent may remove a vault: no tool, chat call, relay command or relay event reaches it.
+
+The check reads the source. It follows names, so a new tool or caller is
+covered without listing it here.
+"""
+
+from __future__ import annotations
+
+import ast
+from functools import lru_cache
+from pathlib import Path
+
+from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
+from servonaut.mcp.tools import ServonautTools
+from servonaut.services.ai_tool_bridge import _TOOL_GUARDS
+
+SOURCE = Path(__file__).parents[1] / "src" / "servonaut"
+SERVICE = "services/vault/command_service.py"
+# Everything that leads to a removal, by the name code would use.
+ENTRY_POINTS = frozenset({
+    "start_over", "start_over_review", "finish_pending_start_over", "create_vault_after_start_over", "add_new_vault", "StartOverFlow",
+    "StartOverConfirmation", "discard_message", "vault_start_over", "forget_removed_vault",
+})
+# The removal itself and the one command a person runs at a terminal.
+MAY_REACH = frozenset({
+    SERVICE,
+    "services/vault/removal.py",
+    "services/vault/start_over.py",
+    "services/vault/crypto.py",
+    "services/vault/team_vault_client.py",
+    "cli/vault.py",
+    "cli/vault_start_over.py",
+})
+BUILDS_CONFIRMATION = frozenset({"cli/vault_start_over.py"})
+REMOVAL_WORDS = ("start_over", "start-over", "startover", "discard")
+# Where agents come in. Only here does a plain string count: elsewhere
+# "start_over" is also the name of a vault status.
+AGENT_SIDE = ("mcp/", "services/relay", "services/ai_", "services/chat", "widgets/chat")
+
+
+@lru_cache(maxsize=None)
+def _modules() -> dict[str, ast.Module]:
+    return {
+        path.relative_to(SOURCE).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
+        for path in sorted(SOURCE.rglob("*.py"))
+    }
+
+
+def _used_names(tree: ast.AST, *, strings: bool = False) -> set[str]:
+    """Every identifier and imported name in *tree*; with *strings*, one-word strings too (``getattr``)."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(part for alias in node.names for part in alias.name.split("."))
+            # The module of records shares its name with the method; importing it offers nothing.
+            names.update(set((getattr(node, "module", None) or "").split(".")) - {"start_over"})
+        elif strings and isinstance(node, ast.Constant) and isinstance(node.value, str):
+            names.add(node.value)
+    return names
+
+
+def test_only_the_removal_and_its_command_name_a_way_in():
+    reaching = {
+        path for path, tree in _modules().items()
+        if _used_names(tree, strings=path.startswith(AGENT_SIDE)) & ENTRY_POINTS
+    }
+    assert reaching - MAY_REACH == set()
+    assert "cli/vault_start_over.py" in reaching  # the walk sees what it has to see
+
+
+def test_only_the_command_builds_a_confirmation():
+    builders = {
+        path for path, tree in _modules().items()
+        if any(
+            isinstance(node, ast.Call)
+            and getattr(node.func, "id", getattr(node.func, "attr", None)) == "StartOverConfirmation"
+            for node in ast.walk(tree)
+        )
+    }
+    assert builders == BUILDS_CONFIRMATION
+
+
+def test_no_agent_surface_offers_a_removal_by_name():
+    offered = {*TOOL_SCHEMAS, *_TOOL_GUARDS, *(name for name in dir(ServonautTools) if not name.startswith("__"))}
+    assert [name for name in offered if any(word in name.lower() for word in REMOVAL_WORDS)] == []
+
+
+def test_relay_events_and_other_service_calls_never_reach_it():
+    """Follow ``self.x`` calls from every other method of the command service."""
+    [service] = [
+        node for node in _modules()[SERVICE].body
+        if isinstance(node, ast.ClassDef) and node.name == "VaultCommandService"
+    ]
+    methods = {
+        node.name: node for node in service.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+    def reached(start: str) -> set[str]:
+        seen: set[str] = set()
+        waiting = [start]
+        while waiting:
+            name = waiting.pop()
+            if name in seen or name not in methods:
+                continue
+            seen.add(name)
+            waiting.extend(
+                node.attr for node in ast.walk(methods[name])
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id == "self"
+            )
+        return seen | {used for name in seen for used in _used_names(methods[name])}
+
+    assert "handle_event" in methods
+    entries = ENTRY_POINTS & set(methods)
+    assert "start_over" in entries
+    leaking = {name for name in methods if name not in entries and reached(name) & ENTRY_POINTS}
+    assert leaking == set()

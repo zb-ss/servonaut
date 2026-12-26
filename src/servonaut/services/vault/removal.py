@@ -253,7 +253,7 @@ class StartOverFlow:
         recovered = self._holds_recovered_key(vault, identity)
         preview = await service.vaults.discard_preview(vault_id)
         if preview.blocked_by == STILL_OPENABLE:
-            raise StartOverRefused(STILL_OPENABLE)
+            raise StartOverRefused(STILL_OPENABLE, from_service=True)
         if (preview.version, base64.b64decode(preview.record_hash)) != (vault["current_version"], head):
             raise StartOverRefused("version_conflict")
         labels = recovery_key_labels(vault)
@@ -325,13 +325,13 @@ class StartOverFlow:
     async def start(self, confirmation: StartOverConfirmation) -> StartOverResult:
         finished = await self.finish_pending()
         if finished is not None and finished.vault_id == confirmation.vault_id:
-            return await self._with_new_vault(finished, confirmation)
+            return await self._confirmed_new_vault(finished, confirmation)
         with _minding_earlier_request(await self._unanswered_since()):
             checked = await self._check(confirmation.vault_id)
             self._require_answers(confirmation, checked)
             result = await self._send(confirmation, checked)
         self._clean_up(result.vault_id, checked.user_id, result.removed)
-        return await self._with_new_vault(result, confirmation)
+        return await self._confirmed_new_vault(result, confirmation)
 
     @staticmethod
     def _require_answers(confirmation: StartOverConfirmation, checked: _Checked) -> None:
@@ -379,7 +379,7 @@ class StartOverFlow:
             if refused and exc.status != 404:
                 self._take_back_note(user_id, earlier)
                 raise StartOverRefused(
-                    _SERVICE_CODES.get(exc.code, "refused"), vault_failure_reason(exc),
+                    _SERVICE_CODES.get(exc.code, "refused"), vault_failure_reason(exc), from_service=True,
                 ) from exc
             outcome = "already_removed" if exc.status == 404 else "removed"
             return await self._settle(vault_id, outcome, exc)
@@ -487,11 +487,15 @@ class StartOverFlow:
         except Exception as exc:  # noqa: BLE001 - the vault is gone: that is what gets reported
             logger.warning("Could not drop local records of a removed vault (%s)", loggable_failure(exc))
 
-    async def _with_new_vault(
+    async def _confirmed_new_vault(
         self, result: StartOverResult, confirmation: StartOverConfirmation,
     ) -> StartOverResult:
         if confirmation.create_new_vault is not True:
             return result
+        return await self.add_new_vault(result)
+
+    async def add_new_vault(self, result: StartOverResult) -> StartOverResult:
+        """Create the empty vault that takes the removed one's place, when the plan allows."""
         if not self._service.can_create_personal_vault():
             return replace(result, new_vault="not_in_plan")
         try:

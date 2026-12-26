@@ -43,6 +43,7 @@ from .ca_pins import CaPins
 from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, enrollment_error_code
 from .display import IdentityApprovalRequest, terminal_safe
 from .errors import (
+    PERSONAL_RECOVERY_KEY_NOT_YET,
     APP_KEY_NOT_SHOWN,
     NO_LOCAL_IDENTITY,
     RECOVERY_KEY_NOT_A_KEY,
@@ -753,6 +754,33 @@ class VaultCommandService:
     async def finish_pending_start_over(self) -> StartOverResult | None:
         """Finish on this computer a removal whose answer never arrived; None when there is nothing to do."""
         return await StartOverFlow(self).finish_pending()
+
+    async def create_vault_after_start_over(self, result: StartOverResult) -> StartOverResult:
+        """Create the new vault for a removal an earlier run sent; see :class:`StartOverResult`."""
+        return await StartOverFlow(self).add_new_vault(result)
+
+    async def personal_vault_row(self) -> dict[str, Any] | None:
+        """The list row of the user's own personal vault, open or not; None when there is none."""
+        for row in await self.list_vaults():
+            if row.get("kind") == "personal" and self.items.is_own_personal_vault(row):
+                return dict(row)
+        return None
+
+    async def escrow_recovery_refusal(self, vault_id: str) -> str | None:
+        """Why the vault recovery key cannot open this personal vault yet; None when it can be tried.
+
+        A personal vault signed by another identity than the one on this computer
+        cannot be verified here. The vault is only read, never trusted: the
+        recovery itself verifies it.
+        """
+        vault = await self.vaults.fetch_vault(vault_id)
+        if vault.get("kind") != "personal" or not self.items.is_own_personal_vault(vault):
+            return None
+        versions = vault.get("versions")
+        current = versions[-1] if isinstance(versions, list) and versions else None
+        creator = current.get("creator_identity_id") if isinstance(current, Mapping) else None
+        identity = current_identity(self.store)
+        return None if creator == identity.identity_id else PERSONAL_RECOVERY_KEY_NOT_YET
 
     def device_signer(self) -> Any:
         """This device's request signer, for features that sign their own service calls."""
@@ -3079,6 +3107,9 @@ class VaultCommandService:
 
     async def recover_escrow(self, *, vault_id: str, escrow_key: str) -> dict[str, Any]:
         """Use an offline escrow key for the two-step, server-bound recovery."""
+        refusal = await self.escrow_recovery_refusal(vault_id)
+        if refusal is not None:
+            raise VaultUserError(refusal)
         vault = await self.vaults.get_vault(vault_id)
         identity = current_identity(self.store)
         raw_key = bytearray(crypto.parse_recovery_key(escrow_key, prefix="SVTR1"))

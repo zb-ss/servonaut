@@ -41,7 +41,10 @@ class StartOverRefused(VaultUserError):
     request has had no answer.
     """
 
-    def __init__(self, code: str, reason: str = "", *, earlier_request_unanswered: bool = False) -> None:
+    def __init__(
+        self, code: str, reason: str = "", *, from_service: bool = False,
+        earlier_request_unanswered: bool = False,
+    ) -> None:
         text = (_START_OVER_REFUSALS.get(code) or _START_OVER_REFUSALS["refused"]).format(reason=reason)
         if earlier_request_unanswered:
             # Nothing about this attempt says what became of the earlier one.
@@ -49,12 +52,17 @@ class StartOverRefused(VaultUserError):
         super().__init__(text)
         self.code = code
         self._reason = reason
+        # True when the service said no, rather than a check on this computer.
+        self.from_service = from_service
+        self.earlier_request_unanswered = earlier_request_unanswered
 
     def while_earlier_unanswered(self) -> StartOverRefused:
         """The same refusal, said while an earlier request without an answer is open."""
         if self.code in ("outcome_pending", "outcome_unknown"):
             return self
-        return StartOverRefused(self.code, self._reason, earlier_request_unanswered=True)
+        return StartOverRefused(
+            self.code, self._reason, from_service=self.from_service, earlier_request_unanswered=True,
+        )
 
 
 class EarlierRemovalFinished(VaultUserError):
@@ -301,16 +309,19 @@ _EARLIER_REQUEST_OPEN = (
     "An earlier request to remove the vault got no answer and may still be carried out: look again in a few "
     "minutes before you decide anything"
 )
+_RECOVERY_KEY_STAYS = (
+    "a vault recovery key can still open this vault. Servonaut cannot yet open a personal vault with it "
+    "after an identity reset. Keep the vault if you want to wait until it can. To delete it for good, "
+    "review it again and confirm that you give up the recovery key"
+)
+# The same, where no removal was asked for.
+PERSONAL_RECOVERY_KEY_NOT_YET = f"{_RECOVERY_KEY_STAYS[0].upper()}{_RECOVERY_KEY_STAYS[1:]}."
 _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     "vault_still_openable": (
-        "your current vault identity can still open this vault; refresh and open it, and if it still does "
-        f"not open, contact support at {_CONTACT_URL}"
+        "the Servonaut service says your vault identity can still open this vault; refresh and open it, "
+        f"and if it still does not open, contact support at {_CONTACT_URL}"
     ),
-    "recovery_key_exists": (
-        "a vault recovery key can still open this vault. Servonaut cannot yet open a personal vault with it "
-        "after an identity reset. Keep the vault if you want to wait until it can. To delete it for good, "
-        "review it again and confirm that you give up the recovery key"
-    ),
+    "recovery_key_exists": _RECOVERY_KEY_STAYS,
     "version_conflict": "the vault changed while you were reading; review it again",
     "invalid_signature": (
         "the Servonaut service did not accept the signature; review the vault again, and if this stays so, "

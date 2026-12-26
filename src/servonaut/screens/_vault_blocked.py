@@ -23,7 +23,8 @@ _PERSONAL_SENTENCES = {
     "start_over": tr(
         "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device "
         "and no recovery key holds its key. "
-        "This version of Servonaut cannot remove it or create a new one."
+        "To start over with an empty vault, run `servonaut vault start-over` in a terminal; the items "
+        "in the old one are lost."
     ),
     "keep_vault_recovery_key": tr(
         "Your personal vault can only be opened with its own recovery key (it starts with SVTR1-). "

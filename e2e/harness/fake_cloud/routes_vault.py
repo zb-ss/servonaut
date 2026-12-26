@@ -2072,6 +2072,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
 
     async def vault_read(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
+        refusal = vault._taken_refusal("read")
+        if refusal is not None:
+            return web.json_response(refusal[1], status=refusal[0])
         item = vault._vaults.get(request.match_info["vault_id"])
         if item is None or not vault._role(item, device.user_id):
             return _not_found()
