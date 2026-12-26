@@ -5,7 +5,9 @@ from __future__ import annotations
 import errno
 import hashlib
 import io
+import json
 import os
+import shutil
 import stat
 import sys
 import tarfile
@@ -16,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from servonaut.connectors.install import releases, tools
 from servonaut.connectors.install.pins import PythonPin, UvPin
 from servonaut.connectors.install.tools import (
     StepFailed,
@@ -236,7 +239,7 @@ class _Uv:
     def __call__(self, command, env):
         if command[1:3] != ["python", "install"]:
             return Path(command[0]).read_text() + "\n"
-        self.environment = dict(env)
+        self.environment, self.command = dict(env), list(command)
         address = urllib.parse.urlsplit(env["UV_PYTHON_INSTALL_MIRROR"])
         mirrored = Path(urllib.request.url2pathname(address.path))
         self.installed.append(sorted(
@@ -272,6 +275,15 @@ def test_uv_installs_from_the_folder_it_is_given(tmp_path, work):
     assert path == _interpreter(folder)
     assert run.installed == [["20270101/cpython-3.12.14+20270101-made-up.tar.gz"]]
     assert not (work / "mirror").exists()
+
+
+def test_the_byte_code_is_made_with_the_install(tmp_path, work):
+    """Nothing may write into the shared Python later, so it has to be there."""
+    run = _Uv()
+
+    _python(tmp_path, work, run)
+
+    assert run.command[1:] == ["python", "install", _VERSION, "--compile-bytecode"]
 
 
 def test_uv_writes_nothing_outside_and_reads_no_configuration(tmp_path, work):
@@ -438,3 +450,171 @@ def test_a_folder_set_aside_by_a_killed_install_comes_back(tmp_path, work):
 
     assert found == interpreter and not fetch.asked and not run.installed
     assert [p.name for p in folder.parent.iterdir()] == [folder.name]
+
+
+# -- the note of what a Python held -----------------------------------------
+
+
+class _Killed(BaseException):
+    """The app is gone: nothing after it runs, no clean-up either."""
+
+
+def _folder(tmp_path) -> Path:
+    return tmp_path / "root" / "python" / f"cpython-{_VERSION}-made-up"
+
+
+def _again(tmp_path, run, **kwargs):
+    """Another install, in a staging folder of its own."""
+    work = tmp_path / f"work-{len(list(tmp_path.glob('work-*')))}"
+    work.mkdir()
+    return _python(tmp_path, work, run, **kwargs)
+
+
+def _notes(tmp_path) -> list:
+    return sorted(p.name for p in (tmp_path / "root" / "python").glob(".tree-*"))
+
+
+def test_a_new_python_is_noted_beside_its_folder(tmp_path, work):
+    _python(tmp_path, work, _Uv())
+
+    assert releases.python_state(_folder(tmp_path)) == releases.UNCHANGED
+    assert _notes(tmp_path) == [f".tree-cpython-{_VERSION}-made-up.json"]
+    assert sorted(p.name for p in _folder(tmp_path).rglob("*") if p.is_file()) == [
+        _interpreter(_folder(tmp_path)).name,
+    ]
+
+
+def test_a_python_found_without_a_note_gets_none(tmp_path, work):
+    interpreter = _interpreter(_folder(tmp_path))
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text(_VERSION)
+
+    _, fetch = _python(tmp_path, work, _Uv())
+
+    assert not fetch.asked and _notes(tmp_path) == []
+    assert releases.python_state(_folder(tmp_path)) == releases.UNKNOWN
+
+
+def test_a_changed_python_is_replaced_and_not_run_before(tmp_path, work):
+    _python(tmp_path, work, _Uv())
+    (_folder(tmp_path) / "added").write_text("x")
+    run = _NoAnswer(0, OSError())
+
+    path, fetch = _again(tmp_path, run)
+
+    assert fetch.asked and run.installed and run.checks == 1  # of the new one only
+    assert path.read_text() == _VERSION and not (path.parents[1] / "added").exists()
+    assert releases.python_state(_folder(tmp_path)) == releases.UNCHANGED
+    assert [p.name for p in (tmp_path / "root" / "python").glob(".aside-*")] == []
+    assert len(_notes(tmp_path)) == 1
+
+
+def test_a_changed_python_stays_as_it_was_when_no_new_one_comes(tmp_path, work):
+    _python(tmp_path, work, _Uv())
+    (_folder(tmp_path) / "added").write_text("x")
+
+    with pytest.raises(ToolError):
+        _again(tmp_path, _Uv(fails=True))
+
+    assert (_folder(tmp_path) / "added").exists()
+    assert releases.python_state(_folder(tmp_path)) == releases.CHANGED
+
+
+def test_the_note_comes_back_with_its_folder(tmp_path, work):
+    """One that does not answer as it should is set aside, then put back."""
+    _python(tmp_path, work, _Uv())
+
+    class _Silent(_Uv):
+        def __call__(self, command, env):
+            if command[1:3] != ["python", "install"]:
+                return "nothing"
+            return super().__call__(command, env)
+
+    with pytest.raises(ToolError):
+        _again(tmp_path, _Silent(fails=True))
+
+    assert releases.python_state(_folder(tmp_path)) == releases.UNCHANGED
+
+
+def test_a_note_of_a_folder_that_is_gone_is_not_taken_over(tmp_path, work, monkeypatch):
+    """A kill after uv made the folder: the old note says nothing about it."""
+    _python(tmp_path, work, _Uv())
+    shutil.rmtree(_folder(tmp_path))
+    monkeypatch.setattr(tools, "_put_back", lambda *args: None)
+
+    class _KilledAfter(_Uv):
+        def __call__(self, command, env):
+            found = super().__call__(command, env)
+            if command[1:3] == ["python", "install"]:
+                raise _Killed
+            return found
+
+    with pytest.raises(_Killed):
+        _again(tmp_path, _KilledAfter())
+
+    assert _folder(tmp_path).is_dir() and _notes(tmp_path) == []
+
+
+@pytest.mark.parametrize("step", [
+    "note moved", "folder moved", "installed", "noted", "folder put back",
+])
+def test_a_kill_between_two_steps_leaves_no_note_of_another_folder(
+    tmp_path, work, monkeypatch, step,
+):
+    _python(tmp_path, work, _Uv())
+    folder = _folder(tmp_path)
+    original = releases.tree_digest(folder)  # what the first note holds
+    (folder / "added").write_text("x")  # changed, so it is replaced
+    old = releases.tree_digest(folder)
+    real_rename = os.rename
+
+    def kill(*_args, **_kwargs):
+        raise _Killed
+
+    def rename(source, target):
+        aside = ".aside-"
+        if step == "note moved" and aside in str(target):
+            raise _Killed
+        real_rename(source, target)
+        if step == "folder moved" and aside in str(target):
+            raise _Killed
+        if step == "folder put back" and aside in str(source):
+            raise _Killed
+
+    # A killed process runs no handler.
+    if step != "folder put back":
+        monkeypatch.setattr(tools, "_put_back", lambda *args: None)
+    if step in ("note moved", "folder moved"):
+        real_move = releases.move_python_note
+        moves: list = []
+
+        def move(source, target):
+            if moves:
+                return  # the way back is a handler's
+            moves.append(1)
+            real_move(source, target)
+
+        monkeypatch.setattr(releases, "move_python_note", move)
+    monkeypatch.setattr(os, "rename", rename)
+    if step == "installed":
+        monkeypatch.setattr(releases, "note_python", kill)
+    if step == "noted":
+        monkeypatch.setattr(releases, "forget_python", kill)  # of the one aside
+
+    with pytest.raises(_Killed):
+        _again(tmp_path, _Uv(fails=step == "folder put back"))
+    monkeypatch.undo()
+    tools.put_back_asides(folder.parent)
+
+    state = releases.python_state(folder)
+    if step == "noted":
+        assert state == releases.UNCHANGED  # the new one, with its own note
+        assert releases.tree_digest(folder) != old
+    elif step == "folder moved":
+        assert state == releases.CHANGED and releases.tree_digest(folder) == old
+    else:
+        assert state == releases.UNKNOWN
+    for note in folder.parent.glob(".tree-*"):
+        beside = folder.parent / note.name[len(".tree-") : -len(".json")]
+        if beside.exists():
+            assert json.loads(note.read_text())["sha256"] in (original, releases.tree_digest(beside))

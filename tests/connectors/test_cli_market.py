@@ -19,6 +19,7 @@ from servonaut.cli import connector_text as text
 from servonaut.config.manager import ConfigManager
 from servonaut.config.schema import ConnectorAccount, ConnectorProviderConfig
 from servonaut.connectors import download
+from servonaut.connectors.install import releases
 from servonaut.connectors.manifest import ToolDecl
 from servonaut.connectors.market import gate, plan, refresh, service
 from servonaut.connectors.market.index_store import STATE_DAMAGED, STATE_UNREADABLE
@@ -255,8 +256,9 @@ def test_verify_list_and_remove(cli):
     cli("install", _ID, answers=["y", "y"])
 
     assert cli("verify", _FAMILY)[:2] == (
-        0, "The connector's own files of Made Cloud 1.0.0 are as they were installed. "
-        "The Python it shares with other connectors is not part of this check.\n",
+        0, "The connector's own files of Made Cloud 1.0.0 are as they were installed.\n"
+        "The Python it shares with other connectors could not be checked: there is no "
+        "usable record of what it held when it was installed.\n",
     )
     (Path(_record().path) / "__main__.py").write_text("changed")
     code, out, _ = cli("verify", _ID)
@@ -267,6 +269,29 @@ def test_verify_list_and_remove(cli):
     assert cli("remove", _FAMILY, "--yes")[:2] == (0, "Removed madecloud.\n")
     code, _, err = cli("verify", _FAMILY)
     assert code == 1 and 'No connector named "madecloud" is installed' in err
+
+
+def test_verify_says_when_the_shared_python_has_changed(cli):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    python = default_root() / "python" / "cpython-3.12.14-made-up"
+    python.mkdir(parents=True)
+    (python / "library.py").write_text("made up")
+    releases.note_python(python)
+
+    code, out, _ = cli("verify", _FAMILY)
+    assert code == 0 and out.endswith(
+        "The Python it shares with other connectors is as it was installed.\n"
+    )
+    (python / "library.py").write_text("made uP")
+    code, out, _ = cli("verify", _FAMILY)
+
+    assert code == 1 and "are as they were installed" in out
+    assert (
+        "has changed since it was installed. Close Servonaut and the AI tools that use it, "
+        "then install the connector again, which replaces that Python too: "
+        f"servonaut connector install {_ID} --reinstall\n"
+    ) in out
 
 
 @pytest.mark.parametrize("state, lines", [

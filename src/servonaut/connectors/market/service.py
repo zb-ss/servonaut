@@ -115,6 +115,20 @@ class MarketError(Exception):
 
 
 @dataclass(frozen=True)
+class Verified:
+    """What :meth:`ConnectorMarket.verify` found.
+
+    Attributes:
+        files_unchanged: Whether the connector's own files are as they were built.
+        python: Of the Python it shares with others: ``releases.UNCHANGED``,
+            ``releases.CHANGED`` or ``releases.UNKNOWN``.
+    """
+
+    files_unchanged: bool
+    python: str
+
+
+@dataclass(frozen=True)
 class Offer:
     """What would be installed, for the question before it.
 
@@ -568,8 +582,8 @@ class ConnectorMarket:
                 accounts.forget_family(family)
             self._follow()
 
-    def verify(self, family: str) -> bool:
-        """Whether the files of an installed release are as they were built.
+    def verify(self, family: str) -> Verified:
+        """Whether an installed release and its Python are as they were.
 
         Raises:
             MarketError: ``not_installed``, ``not_from_list`` or ``store_failed``.
@@ -585,9 +599,12 @@ class ConnectorMarket:
             try:
                 with releases.hold(self._root, family, name):
                     found = releases.tree_digest(release / "venv")
+                    python = releases.shared_python_state(
+                        self._root, releases.venv_python(release / "venv"),
+                    )
             except FileNotFoundError:
-                return False
-        return found == record.install.tree_sha256
+                return Verified(False, releases.UNKNOWN)
+        return Verified(found == record.install.tree_sha256, python)
 
 
 def _signed_bytes(path: Path, sha256: str) -> bytes:

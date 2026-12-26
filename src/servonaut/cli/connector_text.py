@@ -10,6 +10,7 @@ import urllib.parse
 from datetime import datetime
 from typing import Iterable, List, Optional, Sequence
 
+from servonaut.connectors.install import releases
 from servonaut.connectors.market import gate
 from servonaut.connectors.market.model import Connector, IndexView, Version
 from servonaut.connectors.market.plan import Difference, Plan
@@ -573,15 +574,31 @@ def verdict_block(
     return []
 
 
-def verified(name: str, connector_id: str, unchanged: bool) -> str:
-    shared = "The Python it shares with other connectors is not part of this check."
-    if unchanged:
-        return f"The connector's own files of {clean(name)} are as they were installed. {shared}"
-    return (
-        f"The connector's own files of {clean(name)} have changed since they were "
-        f"installed. Install it again: servonaut connector install {clean(connector_id)} "
-        f"--reinstall\n{shared}"
-    )
+def verified(name: str, connector_id: str, files_unchanged: bool, python: str) -> str:
+    """What ``connector verify`` says; *python* is one of the ``releases`` states."""
+    again = f"servonaut connector install {clean(connector_id)} --reinstall"
+    if files_unchanged:
+        lines = [f"The connector's own files of {clean(name)} are as they were installed."]
+    else:
+        lines = [
+            f"The connector's own files of {clean(name)} have changed since they were "
+            f"installed. Install it again: {again}"
+        ]
+    shared = "The Python it shares with other connectors"
+    if python == releases.UNCHANGED:
+        lines.append(f"{shared} is as it was installed.")
+    elif python == releases.CHANGED:
+        lines.append(
+            f"{shared} has changed since it was installed. Close Servonaut and the AI "
+            f"tools that use it, then install the connector again, which replaces that "
+            f"Python too: {again}"
+        )
+    else:
+        lines.append(
+            f"{shared} could not be checked: there is no usable record of what it "
+            "held when it was installed."
+        )
+    return "\n".join(lines)
 
 
 # -- the list could not be refreshed ---------------------------------------------

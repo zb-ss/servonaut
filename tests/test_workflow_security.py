@@ -393,6 +393,16 @@ def test_ci_runs_the_connector_tests_on_every_native_runner() -> None:
     assert 'name: Run native runtime tests' in names[position - 1]
 
 
+def test_ci_runs_the_real_connector_installer_on_each_system() -> None:
+    job = _jobs((WORKFLOWS / 'ci.yml').read_text(encoding='utf-8'))['real-installer']
+    assert 'os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]' in job
+    assert 'timeout-minutes: 20' in job
+    step = next(step for step in _steps(job) if 'name: Run the real installer' in step)
+    assert 'SERVONAUT_REAL_INSTALLER: "1"' in step  # without it every test skips
+    assert 'python -m pytest --tb=short -q tests/connectors/native' in step
+    assert 'if:' not in job and 'continue-on-error' not in job
+
+
 def test_ci_runs_the_browser_journeys_in_their_own_job() -> None:
     jobs = _jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
     # Together the two end-to-end jobs run every pull-request journey once.
