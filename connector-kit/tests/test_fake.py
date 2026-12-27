@@ -221,7 +221,8 @@ def test_the_control_address():
 
 
 def test_every_scenario_has_a_test():
-    source = Path(__file__).read_text() + (Path(__file__).parent / "test_kit.py").read_text()
+    files = ("test_fake.py", "test_kit.py", "test_stand_in.py")
+    source = "".join((Path(__file__).parent / name).read_text() for name in files)
     assert [name for name in SCENARIOS if f'"{name}"' not in source] == []
 
 

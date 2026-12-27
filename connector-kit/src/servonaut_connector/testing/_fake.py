@@ -63,7 +63,7 @@ class Scenario:
 SCENARIOS = (
     "ok", "limit", "unauthorized", "forbidden", "down", "hang", "html", "broken_json",
     "empty_body", "page2_fails", "part_down", "echo", "redirect", "power_refused",
-    "power_slow", "power_error",
+    "power_slow", "power_error", "refusal", "power_refusal",
 )
 # Scenarios that answer before anything of the provider's own runs.
 _ALWAYS = {
@@ -89,7 +89,8 @@ class FakeProvider:
 
     Set as class attributes: ``accounts``, ``credential_names``,
     ``credential_in``, ``authorization``, ``states``, ``parts``, ``count``,
-    ``seed``, ``limit_says_wait``, ``refused_status``.
+    ``seed``, ``limit_says_wait``, ``refused_status``,
+    ``good_status_refusal``.
 
     Override where the provider differs: ``routes``, ``account_of``,
     ``part_of``, ``page_of``, ``error``, ``rate_limited``, ``new_id``. By
@@ -131,6 +132,11 @@ class FakeProvider:
     #: of ``accounts``, and any in the scenario ``unauthorized``. 403 for a
     #: provider that says so.
     refused_status = 401
+    #: The body a provider sends with status 200 when it refuses, for example
+    #: ``{"success": False}``; None when it refuses with an error status only.
+    #: The scenarios ``refusal`` and ``power_refusal`` answer with it, and
+    #: ``connector test`` then asks the connector to see the refusal.
+    good_status_refusal: Any = None
 
     def __init__(self) -> None:
         _refuse_taken_names(type(self))
@@ -266,13 +272,14 @@ class FakeProvider:
 
         The ``power_...`` scenarios touch only requests that call it. In
         ``power_refused`` the route ends here and the answer is
-        ``error(409, "the server is locked")``.
+        ``error(409, "the server is locked")``; in ``power_refusal`` it is
+        status 200 with ``good_status_refusal``.
         """
         with self._lock:
             server = self.find(account, server_id)
             if server is None:
                 return False
-            if getattr(self._request, "scenario", None) == "power_refused":
+            if getattr(self._request, "scenario", None) in ("power_refused", "power_refusal"):
                 raise _Refused
             self._request.acted = True
             self._actions.append({"account": account, "id": server_id, "action": action})
@@ -306,6 +313,7 @@ class FakeProvider:
                 "credential_names": list(self.credential_names),
                 "limit_says_wait": self.limit_says_wait,
                 "refused_status": self.refused_status,
+                "good_status_refusal": self.good_status_refusal is not None,
             }
 
     def _credentials(self, account: int) -> list[str]:
@@ -334,6 +342,8 @@ class FakeProvider:
         try:
             reply = self.routes(request, account) or self.error(404, "not found")
         except _Refused:
+            if scenario.name == "power_refusal":
+                return FakeReply(200, self.good_status_refusal)
             return self.error(409, "the server is locked")
         finally:
             self._request.scenario = None
@@ -376,6 +386,8 @@ class FakeProvider:
             return self.error(403, "not allowed")
         if name == "down":
             return self.error(503, "unavailable")
+        if name == "refusal":
+            return FakeReply(200, self.good_status_refusal)
         if name == "hang":
             self._stopped.wait(scenario.seconds)
             return self.error(503, "too late")

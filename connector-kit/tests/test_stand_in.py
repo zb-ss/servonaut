@@ -14,8 +14,9 @@ from servonaut_connector.testing import FakeProvider, FakeReply, running
 
 PUBLIC = {
     "accounts", "authorization", "credential_names", "credential_in", "states", "parts", "count",
-    "seed", "limit_says_wait", "refused_status", "url", "routes", "account_of", "part_of",
-    "page_of", "error", "rate_limited", "new_id", "servers", "find", "word", "apply_power", "reset",
+    "seed", "limit_says_wait", "refused_status", "good_status_refusal", "url", "routes",
+    "account_of", "part_of", "page_of", "error", "rate_limited", "new_id", "servers", "find",
+    "word", "apply_power", "reset",
 }
 
 
@@ -183,6 +184,39 @@ def test_a_refused_route_that_catches_every_exception_is_still_refused():
         fake.scenario("power_refused")
         assert ask(fake, "/x", "POST", body=b"{}")[0] == 409
         assert fake.actions == []
+
+
+class Polite(Tokens):
+    """It refuses with status 200."""
+
+    good_status_refusal = {"success": False}
+
+
+@pytest.mark.parametrize("path, method", [("/token", "POST"), ("/anything", "GET")])
+def test_the_scenario_refusal_answers_every_request(path, method):
+    with running(Polite()) as fake:
+        assert json.loads(ask(fake, "/__kit__/world")[2])["good_status_refusal"] is True
+        fake.scenario("refusal")
+        status, _headers, body = ask(fake, path, method, body=b"{}")
+        assert (status, json.loads(body)) == (200, {"success": False})
+
+
+@pytest.mark.parametrize("method", ["POST", "GET"])
+def test_the_scenario_power_refusal_answers_only_the_action(method):
+    with running(Polite()) as fake:
+        fake.scenario("power_refusal")
+        assert json.loads(ask(fake, "/token", method, body=b"{}")[2]) == {"token": "short-lived"}
+        status, _headers, body = ask(fake, "/reboot", method, body=b"{}")
+        assert (status, json.loads(body)) == (200, {"success": False})
+        assert fake.actions == []
+
+
+@pytest.mark.parametrize("name", ["refusal", "power_refusal"])
+def test_a_refusal_scenario_needs_the_body_of_a_refusal(name):
+    with running(FakeExampleCloud()) as fake:
+        assert json.loads(ask(fake, "/__kit__/world")[2])["good_status_refusal"] is False
+        with pytest.raises(ValueError, match="good_status_refusal"):
+            fake.scenario(name)
 
 
 def test_a_sign_in_is_not_delayed_by_a_slow_action():

@@ -13,4 +13,5 @@ First version.
   A list call and a state read end after 15 seconds, a power action after 25.
 - Secrets are kept out of answers and logs.
 - The test module `servonaut_connector.testing`: a stand-in of the provider
-  with faults, the exact sign-in header, and pytest fixtures.
+  with faults, the exact sign-in header, and pytest fixtures. It also plays a
+  provider that refuses with status 200 (`good_status_refusal`).

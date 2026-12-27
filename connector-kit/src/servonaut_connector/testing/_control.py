@@ -6,7 +6,7 @@ The control protocol, for a test runner (JSON in and out, on the same port):
     ``{"accounts": [{"settings": {ENV: value}, "servers": [{"id", "name",
     "state", "part", "public_ip", "private_ip"}]}], "states": {state: word},
     "parts": [...], "credential_names": [...], "limit_says_wait": bool,
-    "refused_status": 401 or 403}``
+    "refused_status": 401 or 403, "good_status_refusal": bool}``
 ``GET /__kit__/requests``
     ``{"requests": [...], "actions": [{"account", "id", "action"}]}``. A request
     is ``{"listener": "api" or "other", "method", "path", "query", "host",
@@ -18,7 +18,11 @@ The control protocol, for a test runner (JSON in and out, on the same port):
     ``{"name": ..., "seconds": 60, "part": "", "status": 500}`` switches one
     fault on and empties the record. Names: ok, limit, unauthorized, forbidden,
     down, hang, html, broken_json, empty_body, page2_fails, part_down, echo,
-    redirect, power_refused, power_slow, power_error.
+    redirect, power_refused, power_slow, power_error, refusal,
+    power_refusal. ``refusal`` answers every request with status 200 and the
+    body a provider sends when it refuses; ``power_refusal`` answers so
+    instead of carrying an action out. Both need ``good_status_refusal`` in
+    ``world``.
     The ``power_...`` names touch only requests that call ``apply_power``; a
     sign-in request goes through as usual. ``power_refused`` carries nothing
     out and answers 409. ``power_error`` carries the action out and answers
@@ -176,6 +180,8 @@ class _Control:
     def switch(self, name: str = "ok", **options: Any) -> None:
         if name not in SCENARIOS or set(options) - {item.name for item in fields(Scenario)}:
             raise ValueError(f"unknown scenario; use one of {', '.join(SCENARIOS)}")
+        if name in ("refusal", "power_refusal") and self.provider.good_status_refusal is None:
+            raise ValueError(f"{name} needs good_status_refusal on the stand-in")
         with self.provider._lock:
             self.provider._scenario = Scenario(name, **options)
             self.provider._actions.clear()
