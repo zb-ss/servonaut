@@ -27,7 +27,7 @@ pytestmark = [pytest.mark.e2e_pr]
 _OTHER_USER = 4243
 _ITEM_ID = str(uuid.uuid4())
 _THEIR_ITEM_ID = str(uuid.uuid4())
-_PLANTED_ITEM_ID = str(uuid.uuid4())
+_UNCONFIRMED_ITEM_ID = str(uuid.uuid4())
 _THIRD_USER = 4244
 
 
@@ -140,12 +140,12 @@ def _recover_on(journey, home, servonaut_cmd, recovery_key):
         os.close(master)
 
 
-def test_nothing_the_reported_member_left_behind_gets_through_the_key_change(
+def test_the_owner_changes_the_key_and_confirms_items_and_members_again(
     journey, fake_cloud, cli, account_home, servonaut_cmd,
 ):
-    """A planted item, a member they approved, and the owner's second computer."""
+    """An item and a member to confirm again, and the owner's second computer."""
     _configure_test_custody(journey)
-    home = account_home("reported-leftovers")
+    home = account_home("reported-member")
     vault = fake_cloud.vault
     me = vault._user_id()
     first = vault.seed_identity(me)
@@ -154,9 +154,9 @@ def test_nothing_the_reported_member_left_behind_gets_through_the_key_change(
     vault_id = vault.seed_team(me, _OTHER_USER)["vault_id"]
     vault.set_member_role(vault_id, _OTHER_USER, "admin")
     _write_item(vault, vault_id, first)
-    _write_item(vault, vault_id, theirs, _PLANTED_ITEM_ID, "planted")
-    planted = vault._items[vault_id][_PLANTED_ITEM_ID]
-    planted["content_signature"] = planted["wrap_signature"] = _b64(b"0" * 64)
+    _write_item(vault, vault_id, theirs, _UNCONFIRMED_ITEM_ID, "unconfirmed")
+    unconfirmed = vault._items[vault_id][_UNCONFIRMED_ITEM_ID]
+    unconfirmed["content_signature"] = unconfirmed["wrap_signature"] = _b64(b"0" * 64)
     vault.add_waiting_member(vault_id, _THIRD_USER, approved_by=_OTHER_USER)
     vault.lose_identity(me)
     vault.report_identity_compromised(_OTHER_USER)
@@ -165,7 +165,7 @@ def test_nothing_the_reported_member_left_behind_gets_through_the_key_change(
     vault.grant_from(vault_id, _OTHER_USER, me)
 
     # The second computer accepts the same grant while the key is not due for a change.
-    second = account_home("reported-leftovers-second")
+    second = account_home("reported-member-second")
     _recover_on(journey, second, servonaut_cmd, recovery_key)
     _assert_only_getpass_tty_access(journey)
     due = dict(vault._vaults[vault_id]["rotation"])
@@ -177,12 +177,12 @@ def test_nothing_the_reported_member_left_behind_gets_through_the_key_change(
     waiting = cli(second, "vault", "show", "--vault", vault_id, _ITEM_ID, "--reveal", "--yes")
     assert waiting.returncode == 0 and "Change the vault key now" in waiting.stderr, waiting.describe()
 
-    # The first computer: approve both identities, then the key change meets the planted item.
+    # The first computer: approve both identities, then the key change meets the item that is not confirmed.
     returncode, text = _answer_yes_at_terminal(
         journey, home, servonaut_cmd, "vault", "grants", "process", "--vault", vault_id, questions=2)
     assert "--unverified" in text and vault._vaults[vault_id]["current_version"] == 1, text
 
-    removed = cli(home, "vault", "delete", _PLANTED_ITEM_ID, "--vault", vault_id, "--unverified", "--yes")
+    removed = cli(home, "vault", "delete", _UNCONFIRMED_ITEM_ID, "--vault", vault_id, "--unverified", "--yes")
     assert removed.returncode == 0, removed.describe()
     changed = cli(home, "vault", "rotate", "--vault", vault_id, "--yes")
     assert changed.returncode == 0, changed.describe()

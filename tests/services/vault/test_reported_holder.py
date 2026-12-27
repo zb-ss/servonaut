@@ -210,7 +210,7 @@ def test_an_approval_does_not_survive_a_change_that_ends_the_exception(tmp_path)
         computer.client.open_my_grant(vault)
 
 
-def test_another_holder_who_was_reported_too_does_not_end_the_exception(tmp_path):
+def test_two_reported_holders_are_handled_like_one(tmp_path):
     computer, vault = _Computer(tmp_path), _vault()
     _another_holds(vault)
     vault["roster"][-1]["status"] = "identity_compromised"
