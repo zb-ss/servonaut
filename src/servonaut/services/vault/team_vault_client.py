@@ -18,7 +18,9 @@ from ..format2_switch import switch_of
 from . import crypto
 from .errors import NO_LOCAL_IDENTITY, VaultUserError
 from .local_state import VaultHeadMovedError
-from .newer_vault import read_newer, refusal, takes_newer_path
+from . import newer_grants
+from .chain import FORMAT_TWO, VerifiedChain
+from .newer_vault import own_identity, read_newer, refusal, takes_newer_path
 from .roster_keys import RosterKeys
 from .reported_holder import ReportedGrant, reported_grant, reported_identity_ids, signed_key_refusal
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
@@ -272,8 +274,9 @@ class TeamVaultClient:
         self._switch = switch_of(api)
         self.roster = RosterKeys(self._switch, identity_store, pins, state)
         self._reader = VaultReader(state, pins)
-        # Vaults whose last verified read was of the newer format.
-        self._newer: set[str] = set()
+        # Vaults whose last read was of the newer format: the verified chain,
+        # None while that read has not passed.
+        self._newer: dict[str, VerifiedChain | None] = {}
         self._api = api
         self._identity_store = identity_store
         self._pins = pins
@@ -283,11 +286,48 @@ class TeamVaultClient:
         return self._identity_store.signer()
 
     def refuse_change(self, method: str, path: str) -> None:
-        """No request changes a vault that was read the newer way."""
+        """Of a vault read the newer way only access is changed."""
         if method == "GET" or not path.startswith("/api/v1/vaults/"):
             return
-        if path.split("/")[4] in self._newer:
+        parts = path.split("/")
+        if parts[4] not in self._newer:
+            return
+        chain = self._newer[parts[4]]
+        gives_access = method == "POST" and (
+            parts[5:] == ["grants"] or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve"))
+        if not (gives_access and chain is not None and not chain.update_needed and self._switch.usable()):
             raise refusal(self._switch)
+
+    def newer_chain(self, vault_id: str) -> VerifiedChain | None:
+        """The verified chain, if the last read of this vault was of the newer format."""
+        return self._newer.get(vault_id)
+
+    def require_may_write(self, vault: Mapping[str, Any]) -> None:
+        """Call after the vault was verified, before anything is sealed to its key.
+
+        Refuses while the key was last changed by someone who may no longer do
+        that, while a change of the key is owed, and for an exposed identity.
+        """
+        if not self._switch.ready:
+            return
+        vault_id = str(vault["vault_id"])
+        chain = self._newer.get(vault_id)
+        if vault_id not in self._newer:
+            chain = self._verified_chain(vault, vault_id)
+        if chain is None:
+            raise refusal(self._switch)
+        newer_grants.require_write(self, vault, chain)
+
+    def _verified_chain(self, vault: Mapping[str, Any], vault_id: str) -> VerifiedChain:
+        """The chain of a vault of the first format, for the check before a write."""
+        identities = {} if is_personal_scope(vault) else vault.get("identities", {})
+        creators = {
+            str(identity_id) for identity_id, identity in identities.items()
+            if isinstance(identity, Mapping) and self._pins.is_pinned(identity) and not self.roster.waits(identity)
+        }
+        return self._reader.read(
+            vault, vault_id=vault_id, identities=identities, trusted_ids=creators,
+            me=own_identity(self), sent_header=self._switch.usable())
 
     async def _signed(self, method: str, path: str, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self.refuse_change(method, path)
@@ -574,7 +614,7 @@ class TeamVaultClient:
             return list(exc.identities)
         if isinstance(vault.get("my_grant"), Mapping):
             try:
-                self.open_my_grant(vault)
+                self.open_my_grant(vault, to_give_access=True)
             except VaultIdentityApprovalNeeded as exc:
                 return list(exc.identities)
             except Exception as exc:  # the operation that needs the key reports it
@@ -667,11 +707,12 @@ class TeamVaultClient:
                 continue
             signing_keys[str(identity_id)] = decode_b64(identity["sig_public_key"], "sig_public_key")
         if takes_newer_path(vault, switch=self._switch, state=self._state):
-            self._newer.add(vault_id)
-            return read_newer(
+            self._newer[vault_id] = None
+            chain = self._newer[vault_id] = read_newer(
                 self, vault, vault_id=vault_id, identities=identities, pinned_before=pinned_before,
                 trusted=signing_keys)
-        self._newer.discard(vault_id)
+            return chain.head.version, chain.head.record_hash
+        self._newer.pop(vault_id, None)
         records: list[dict[str, Any]] = []
         for wire in versions:
             if not isinstance(wire, Mapping):
@@ -820,15 +861,26 @@ class TeamVaultClient:
         except (AttributeError, KeyError, TypeError):
             return False
 
-    def open_my_grant(self, vault: Mapping[str, Any], identity: Any | None = None) -> bytes:
-        """Verify and decrypt this client's grant for the current vault version."""
+    def open_my_grant(
+        self, vault: Mapping[str, Any], identity: Any | None = None, *, to_give_access: bool = False,
+    ) -> bytes:
+        """Verify and decrypt this client's grant for the current vault version.
+
+        The key of a vault of the newer format is only handed out to a caller
+        that says it can use it there (*to_give_access*).
+        """
         identity = current_identity(self._identity_store) if identity is None else identity
         # Bind the grant to the same complete, verified vault state used by
         # item reads.  In particular, personal-vault responses omit identity
         # maps, so their local signer anchor is established only here from
         # custody, never from a server-supplied public key.
         self.verify_vault(vault)
-        if str(vault.get("vault_id")) in self._newer:
+        newer = str(vault.get("vault_id")) in self._newer
+        chain = self._newer.get(str(vault.get("vault_id")))
+        if newer and not (
+            to_give_access and chain is not None and chain.format == FORMAT_TWO
+            and not chain.update_needed and self._switch.usable()
+        ):
             raise refusal(self._switch)
         grant = vault.get("my_grant")
         versions = vault.get("versions")
@@ -864,6 +916,9 @@ class TeamVaultClient:
                     and note.get("fingerprint") == self._pins.verify_identity(granter).hex():
                 # Its grant was accepted as a reported one; the answer no longer says so.
                 raise VaultChangedMeanwhileError()
+            if newer and verdict is not None:
+                # Accepting it asks for a change of the key, which is not built.
+                raise VaultHolderReportedError(verdict.refusal) if verdict.refusal else refusal(self._switch)
             if verdict is not None and verdict.refusal is None:
                 # A pin from before is not enough: only the approval noted for this grant is.
                 needs_approval = not verdict.approved
@@ -876,19 +931,24 @@ class TeamVaultClient:
                 # key; only a valid one is reported as waiting for approval.
                 needs_approval = True
             granter_key = decode_b64(granter["sig_public_key"], "granter.sig_public_key")
-        sealed = decode_b64(grant["sealed_private_key"], "grant.sealed_private_key")
-        version_key = decode_b64(version["public_key"], "version.public_key")
-        message = crypto.grant_message(
-            str(vault["vault_id"]), str(vault["scope"]), version_number, version_key,
-            int(_value(identity, "user_id")), str(_value(identity, "identity_id")),
-            identity_fingerprint(identity), sealed, granter_id,
-        )
-        if not crypto.verify(
-            granter_key,
-            message,
-            decode_b64(grant["signature"], "grant.signature"),
-        ):
-            raise VaultStateError("vault grant signature is invalid")
+        opened: bytes | None = None
+        if newer:
+            # Opened and compared before the signer is taken for anything.
+            opened = newer_grants.open_key(self, vault, chain, None if is_personal_scope(vault) else granter)
+        else:
+            sealed = decode_b64(grant["sealed_private_key"], "grant.sealed_private_key")
+            version_key = decode_b64(version["public_key"], "version.public_key")
+            message = crypto.grant_message(
+                str(vault["vault_id"]), str(vault["scope"]), version_number, version_key,
+                int(_value(identity, "user_id")), str(_value(identity, "identity_id")),
+                identity_fingerprint(identity), sealed, granter_id,
+            )
+            if not crypto.verify(
+                granter_key,
+                message,
+                decode_b64(grant["signature"], "grant.signature"),
+            ):
+                raise VaultStateError("vault grant signature is invalid")
         if needs_approval and verdict is not None and verdict.refusal is None:
             raise VaultReportedHolderApprovalNeeded(str(vault["vault_id"]), [PendingIdentity(
                 user_id=verdict.user_id, identity_id=granter_id, fingerprint=verdict.fingerprint,
@@ -898,6 +958,8 @@ class TeamVaultClient:
             self.roster.prove(granter)
         if needs_approval:
             raise VaultIdentityApprovalNeeded(str(vault["vault_id"]), self._blocking(vault, {granter_id}))
+        if opened is not None:
+            return opened
         return crypto.open_grant(
             sealed, identity_encryption_public(identity), identity_encryption_secret(identity), version_key
         )
@@ -932,6 +994,14 @@ class TeamVaultClient:
         *,
         scope: str | None = None,
     ) -> dict[str, Any]:
+        if await newer_grants.creates_newer(self, identity):
+            scope = scope or f"user:{int(_value(identity, 'user_id'))}"
+            vault_id, record, own_grant = newer_grants.new_vault(None, scope, identity)
+            newer_payload: dict[str, Any] = {
+                "vault_id": vault_id, "name": name, "version": record, "grants": [own_grant]}
+            if grant_policy is not None:
+                newer_payload["grant_policy"] = grant_policy
+            return await self._signed("POST", path, newer_payload)
         vault_id = str(uuid.uuid4())
         vault_secret = secrets.token_bytes(32)
         vault_public = crypto.x25519_public(vault_secret)

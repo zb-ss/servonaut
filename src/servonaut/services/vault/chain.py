@@ -49,7 +49,10 @@ _MESSAGES = {
     "server_fault": "the Servonaut service sent an answer that does not fit this app; nothing was changed",
     "unverified": "vault data was used before it was verified",
     "wrong_format": "that does not belong to the format of this vault version",
-    "key_mismatch": "the vault key does not match its version record",
+    "key_mismatch": (
+        "the vault key does not match its version record: nothing was opened; "
+        "ask an owner or admin of the vault to give you access again"
+    ),
     "key_reused": "a new vault version kept the previous vault key",
     "no_keys": "this person has not published the keys that this vault needs",
     "not_sole_owner": "a personal vault can only be shared with yourself",

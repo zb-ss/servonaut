@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from . import crypto
+from . import newer_grants
 from .display import UNKNOWN_STATUS_REASON, UNLISTED_IDENTITY_REASON, roster_status
 from .reported_holder import approval_stands
 from .roster_pins import IdentityPinChangedError
@@ -90,7 +91,12 @@ class GrantProcessor:
         approval: Approval | None = None,
     ) -> dict[str, Any]:
         self._vaults.verify_vault(vault)
-        vault_key = self._vaults.open_my_grant(vault)
+        newer_chain = getattr(self._vaults, "newer_chain", None)
+        chain = None if newer_chain is None else newer_chain(str(vault.get("vault_id")))
+        vault_key = (
+            self._vaults.open_my_grant(vault) if chain is None
+            else self._vaults.open_my_grant(vault, to_give_access=True)
+        )
         if is_personal_scope(vault):
             # A personal vault is only ever shared with its owner.
             return describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
@@ -98,10 +104,15 @@ class GrantProcessor:
         if self._vaults.key_change_due(str(vault["vault_id"])):
             # Nobody is given a key that was taken from a reported identity.
             return describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
+        may_write = getattr(self._vaults, "require_may_write", None)
+        if may_write is not None:
+            may_write(vault)
         identity = current_identity(self._vaults._identity_store)
         version = int(vault["current_version"])
-        version_record = next(item for item in vault["versions"] if int(item["version"]) == version)
-        version_key = base64.b64decode(version_record["public_key"], validate=True)
+        version_key = b""
+        if chain is None:
+            version_record = next(item for item in vault["versions"] if int(item["version"]) == version)
+            version_key = base64.b64decode(version_record["public_key"], validate=True)
         grants: list[dict[str, Any]] = []
         pending: list[dict[str, Any]] = []
         confirmed = self._vaults.confirmed_access(str(vault["vault_id"]))
@@ -122,7 +133,7 @@ class GrantProcessor:
                 ):
                     await self._confirm_changed_pin(entry, recipient, approval, pending)
                 continue
-            if status not in ACCESS_STATUSES:
+            if status not in ACCESS_STATUSES and not (chain is not None and status == "awaiting_update"):
                 if status not in NO_ACCESS_STATUSES:
                     unsupported.append({"user_id": entry.get("user_id"), "reason": UNKNOWN_STATUS_REASON})
                 continue
@@ -132,6 +143,9 @@ class GrantProcessor:
                 continue
             if self._vaults.roster.unlisted(vault, recipient):
                 unsupported.append({"user_id": entry.get("user_id"), "reason": UNLISTED_IDENTITY_REASON})
+                continue
+            if chain is not None and newer_grants.awaits_update(vault, entry):
+                unsupported.append(newer_grants.left_out(entry))
                 continue
             is_changed = status == "identity_changed"
             needs_approval = status in {"awaiting_approval", "identity_changed"}
@@ -152,6 +166,12 @@ class GrantProcessor:
                     and not self._vaults.approved_by_me(str(vault["vault_id"]), entry, fingerprint))
             )
             needs_local_check = is_changed or doubtful or (needs_approval and (self._strict or not web_approval))
+            if chain is not None and str(recipient.get("identity_id")) in self._vaults.roster.reported(
+                vault, vault.get("identities") or {}
+            ):
+                unsupported.append({"user_id": entry.get("user_id"), "reason": "identity_compromised"})
+                continue
+            keyed = None
             if needs_local_check:
                 if approval is None:
                     pending.append(self._pending(entry, fingerprint, is_changed))
@@ -160,16 +180,38 @@ class GrantProcessor:
                     pending.append(self._pending(entry, fingerprint, is_changed))
                     continue
                 if needs_approval or doubtful:
-                    await self._approve(vault, entry, fingerprint, identity)
+                    if chain is None:
+                        await self._approve(vault, entry, fingerprint, identity)
+                    elif (keyed := newer_grants.recipient(self._vaults, vault, entry)) is not None:
+                        await self._vaults._signed(
+                            "POST", f"/api/v1/vaults/{vault['vault_id']}/recipients/{entry['user_id']}/approve",
+                            newer_grants.approval(self._vaults, chain, keyed),
+                        )
                 self._vaults.confirm_access(str(vault["vault_id"]), fingerprint)
-            grants.append(
-                self._grant(vault, version, version_key, vault_key, recipient, fingerprint, identity)
-            )
+            if chain is None:
+                grants.append(
+                    self._grant(vault, version, version_key, vault_key, recipient, fingerprint, identity)
+                )
+                continue
+            keyed = keyed or newer_grants.recipient(self._vaults, vault, entry)
+            if keyed is None:
+                unsupported.append({"user_id": entry.get("user_id"), "reason": "not_eligible"})
+                continue
+            grants.append(newer_grants.grant(self._vaults, chain, vault_key, keyed))
         if not grants:
             return describe_run({"accepted": [], "skipped": unsupported, "pending_confirmation": pending}, vault)
-        result = await self._vaults._signed(
-            "POST", f"/api/v1/vaults/{vault['vault_id']}/grants", {"version": version, "grants": grants}
-        )
+        body = {"version": version, "grants": grants}
+        if chain is not None:
+            body["format"] = chain.format
+        result = await self._vaults._signed("POST", f"/api/v1/vaults/{vault['vault_id']}/grants", body)
+        if chain is not None:
+            entries = {row.get("user_id"): row for row in vault.get("roster", []) if isinstance(row, Mapping)}
+            result["skipped"] = [
+                newer_grants.left_out(
+                    entries.get(row.get("recipient_user_id")) or {"user_id": row.get("recipient_user_id")})
+                if row.get("reason") == "identity_keys_missing" else row
+                for row in result.get("skipped") or []
+            ]
         result["pending_confirmation"] = pending
         result["skipped"] = [*(result.get("skipped") or []), *unsupported]
         return describe_run(result, vault)

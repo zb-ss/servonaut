@@ -3,8 +3,8 @@
 :func:`takes_newer_path` is the one place that says which of the two reads an
 answer gets; without the switch, and for a vault that never showed anything of
 the newer format, the read stays the one of the first format.  A vault read the
-newer way can be verified here, but its key is not used and nothing is changed
-in it yet: :func:`refusal` says so.
+newer way can be verified here and members can be given access to it; for the
+rest :func:`refusal` says that it is not built yet.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..format2_switch import Format2Switch
 from . import crypto
-from .chain import FORMAT_ONE, OwnIdentity, VaultRefused
+from .chain import FORMAT_ONE, OwnIdentity, VaultRefused, VerifiedChain
 from .errors import VaultUserError, vault_format_message
 from .reported_holder import signed_key_refusal
 
@@ -22,8 +22,8 @@ if TYPE_CHECKING:
     from .team_vault_client import TeamVaultClient
 
 _NOT_YET = (
-    "this vault uses the new vault format: this version of Servonaut can check it, "
-    "but cannot open or change what is in it yet"
+    "this vault uses the new vault format: this version of Servonaut can check it and give members access, "
+    "but cannot show, add or change items in it or change its vault key yet"
 )
 
 
@@ -51,7 +51,7 @@ def takes_newer_path(vault: Mapping[str, Any], *, switch: Format2Switch, state: 
 
 
 def refusal(switch: Format2Switch) -> VaultUserError:
-    """Why the key of a vault read the newer way is not used."""
+    """Why something cannot be done with a vault read the newer way."""
     if not switch.usable():
         return VaultUserError(vault_format_message("vault_format_2", missing_library=True))
     return VaultUserError(_NOT_YET)
@@ -60,7 +60,7 @@ def refusal(switch: Format2Switch) -> VaultUserError:
 def read_newer(
     client: TeamVaultClient, vault: Mapping[str, Any], *, vault_id: str,
     identities: Mapping[str, Any], pinned_before: Mapping[str, Any], trusted: Mapping[str, bytes],
-) -> tuple[int, bytes]:
+) -> VerifiedChain:
     """The verified head, stored; raises what the first read raises for the same cause.
 
     *identities* are the listed ones that count (none for a personal vault),
@@ -68,7 +68,7 @@ def read_newer(
     may have signed a version.
     """
     personal = str(vault.get("scope", "")).startswith("user:")
-    me = _own_identity(client)
+    me = own_identity(client)
     if personal and me is None:
         # What a locked app says of the first format too.
         raise crypto.UnknownSignerError("vault version creator is not pinned")
@@ -102,7 +102,7 @@ def read_newer(
         client._settle_key_change(vault, [
             {"version": row.version, "creator_identity_id": row.creator_identity_id} for row in chain.versions
         ])
-    return chain.head.version, chain.head.record_hash
+    return chain
 
 
 def _say_who_signed(
@@ -124,7 +124,7 @@ def _say_who_signed(
         raise crypto.UnknownSignerError("vault version creator is not pinned")
 
 
-def _own_identity(client: TeamVaultClient) -> OwnIdentity | None:
+def own_identity(client: TeamVaultClient) -> OwnIdentity | None:
     """The unlocked identity of this computer; None while it is locked."""
     from .team_vault_client import identity_encryption_secret, identity_signing_seed
 

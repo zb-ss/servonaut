@@ -131,7 +131,7 @@ class RosterKeys:
         if not self._switch.ready or personal:
             return frozenset()
         # A reported identity's signature may come from whoever has the lost device.
-        doubted = self._reported(vault, identities)
+        doubted = self.reported(vault, identities)
         for key, wire in identities.items():
             if isinstance(wire, Mapping):
                 self._known.discard(self._name(wire))
@@ -160,7 +160,7 @@ class RosterKeys:
                     self._pin_keys(wire, trusted, listed)
         return waiting
 
-    def _reported(self, vault: Mapping[str, Any], identities: Mapping[str, Any]) -> set[str]:
+    def reported(self, vault: Mapping[str, Any], identities: Mapping[str, Any]) -> set[str]:
         """The listed ids whose signatures prove nothing: reported now, or ever seen so."""
         marked = {mark.hex() for mark in self._state.compromised_identities()}
         note = self._state.reported_grant_note(str(vault.get("vault_id")))

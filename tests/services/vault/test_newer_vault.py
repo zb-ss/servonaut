@@ -120,10 +120,10 @@ def test_its_key_is_not_used_and_nothing_in_it_is_changed(tmp_path: Path) -> Non
     reading = client(tmp_path)
     answer = newer(my_grant={"version": 3})
 
-    with pytest.raises(Exception, match="cannot open or change"):
+    with pytest.raises(Exception, match="cannot show, add or change"):
         reading.open_my_grant(answer)
-    with pytest.raises(Exception, match="cannot open or change"):
-        reading.refuse_change("POST", f"/api/v1/vaults/{VAULT_ID}/grants")
+    with pytest.raises(Exception, match="cannot show, add or change"):
+        reading.refuse_change("POST", f"/api/v1/vaults/{VAULT_ID}/rotate")
     reading.refuse_change("GET", f"/api/v1/vaults/{VAULT_ID}/items")
     reading.refuse_change("POST", "/api/v1/vaults/another/grants")
 
@@ -140,7 +140,7 @@ async def test_no_request_to_change_it_is_sent(tmp_path: Path) -> None:
 
     reading._api.request_signed = send
     for service in (reading, VaultItemService(reading._api, reading)):
-        with pytest.raises(Exception, match="cannot open or change"):
+        with pytest.raises(Exception, match="cannot show, add or change"):
             await service._signed("DELETE", f"/api/v1/vaults/{VAULT_ID}/items/x")
 
     assert sent == []

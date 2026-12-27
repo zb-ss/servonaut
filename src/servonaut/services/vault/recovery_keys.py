@@ -122,6 +122,9 @@ async def _send(
     require_current_grant(vault)
     # Nothing is sealed with a vault key that still has to be changed.
     vaults.require_no_key_change_due(str(vault["vault_id"]))
+    may_write = getattr(vaults, "require_may_write", None)
+    if may_write is not None:
+        may_write(vault)
     version = int(vault["current_version"])
     record = next(item for item in vault["versions"] if int(item["version"]) == version)
     public_key = decode_b64(record["public_key"], "version.public_key")

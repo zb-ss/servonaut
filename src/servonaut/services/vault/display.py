@@ -42,6 +42,8 @@ def markup_literal(value: object) -> str:
 UNKNOWN_STATUS_REASON = "unsupported_member_status"
 # Why a member was left out whose identity the vault did not list among its identities.
 UNLISTED_IDENTITY_REASON = "identity_not_listed"
+# Why a member was left out of a vault of the newer format; set by the client.
+APP_UPDATE_REASON = "app_update_needed"
 
 _ROLE_LABELS = {"owner": "Owner", "admin": "Admin", "member": "Member", "viewer": "Viewer"}
 
@@ -331,7 +333,8 @@ def grant_summary(results: Any) -> str:
     skipped_rows = [row for run in runs for row in (run.get("skipped") or [])]
     unsupported = _unsupported(skipped_rows)
     unlisted = _unsupported(skipped_rows, UNLISTED_IDENTITY_REASON)
-    skipped = len(skipped_rows) - unsupported - unlisted
+    outdated = _update_sentence(skipped_rows)
+    skipped = len(skipped_rows) - unsupported - unlisted - _unsupported(skipped_rows, APP_UPDATE_REASON)
     pending = [
         entry for run in runs for entry in (run.get("pending_confirmation") or [])
         if isinstance(entry, Mapping)
@@ -347,7 +350,7 @@ def grant_summary(results: Any) -> str:
     ]
     identity_sentences = _identity_sentences(runs)
     failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
-    if not (granted or skipped or unsupported or unlisted or pending or identity_sentences):
+    if not (granted or skipped or unsupported or unlisted or outdated or pending or identity_sentences):
         if failures and len(_failure_sentences(runs)) == len(runs):
             return " ".join(failures)
         return " ".join(["No one is waiting for access.", *standing, *failures])
@@ -372,6 +375,8 @@ def grant_summary(results: Any) -> str:
         sentences.append(_unsupported_sentence(unsupported))
     if unlisted:
         sentences.append(_unlisted_sentence(unlisted))
+    if outdated:
+        sentences.append(outdated)
     return " ".join([*sentences, *identity_sentences, *standing, *failures])
 
 
@@ -406,6 +411,20 @@ def _unlisted_sentence(number: int) -> str:
     return (
         f"{_count(number, 'member was', 'members were')} skipped: the service did not list their vault identity "
         "with the vault, so it could not be checked."
+    )
+
+
+def _update_sentence(rows: Any) -> str:
+    """Who got no access because their app is too old, by name; empty if nobody."""
+    names = [
+        terminal_safe(row.get("name") or f"user {row.get('user_id')}")
+        for row in rows or () if isinstance(row, Mapping) and row.get("reason") == APP_UPDATE_REASON
+    ]
+    if not names:
+        return ""
+    return (
+        f"No access yet for {', '.join(names)}: their Servonaut is too old for this vault. "
+        "Ask them to update Servonaut, then run this again."
     )
 
 
@@ -456,6 +475,8 @@ def rotation_summary(result: Any) -> str:
         sentences.append(_unsupported_sentence(unsupported))
     if unlisted := _unsupported(answer.get("skipped"), UNLISTED_IDENTITY_REASON):
         sentences.append(_unlisted_sentence(unlisted))
+    if outdated := _update_sentence(answer.get("skipped")):
+        sentences.append(outdated)
     return " ".join(sentences)
 
 
@@ -561,6 +582,8 @@ def vault_key_rotated_first(outcome: Mapping[str, Any]) -> str:
         said.append(_unsupported_sentence(unsupported))
     if unlisted := _unsupported(rows, UNLISTED_IDENTITY_REASON):
         said.append(_unlisted_sentence(unlisted))
+    if outdated := _update_sentence(rows):
+        said.append(outdated)
     return " ".join(said)
 
 
