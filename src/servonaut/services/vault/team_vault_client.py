@@ -72,6 +72,8 @@ class PendingIdentity:
     registered_again: bool = field(default=False, compare=False)
     # With that: the other user this computer had seen this identity id for.
     seen_for: int | None = field(default=None, compare=False)
+    #: With that: the safety number of the keys the ID was first seen with.
+    seen_number: str = field(default="", compare=False)
 
     @property
     def safety_number(self) -> str:
@@ -91,6 +93,10 @@ _APPROVAL_NEEDED_REGISTERED_AGAIN = (
     "same keys, and this computer has not approved that. Once the member confirms that they did this, approve it "
     "with Process grants on the Vault screen or `servonaut vault grants process`"
 )
+_APPROVAL_NEEDED_DISPUTED_ID = (
+    "this vault cannot be opened on this computer yet: a member's vault identity came under an ID that this "
+    "computer first saw for another identity, and it is not approved here. " + _APPROVAL_HINT
+)
 _APPROVAL_NEEDED_EARLIER = (
     "this vault cannot be opened on this computer yet: an earlier vault identity of a member rotated "
     "the vault key or granted your access, and this computer never approved it. " + _APPROVAL_HINT
@@ -106,7 +112,9 @@ class VaultIdentityApprovalNeeded(VaultStateError, VaultUserError):
     def __init__(self, vault_id: str, identities: Any) -> None:
         self.vault_id = vault_id
         self.identities: tuple[PendingIdentity, ...] = tuple(identities)
-        if self.identities and all(identity.registered_again for identity in self.identities):
+        if any(identity.seen_for is not None for identity in self.identities):
+            super().__init__(_APPROVAL_NEEDED_DISPUTED_ID)
+        elif self.identities and all(identity.registered_again for identity in self.identities):
             super().__init__(_APPROVAL_NEEDED_REGISTERED_AGAIN)
         elif any(not identity.retired for identity in self.identities):
             super().__init__(_APPROVAL_NEEDED_CURRENT)
@@ -117,9 +125,15 @@ class VaultIdentityApprovalNeeded(VaultStateError, VaultUserError):
 class VaultItemSignerNotApproved(VaultItemNotTrustedError, VaultUserError):
     """An item was saved with a vault identity this computer has not approved; the text is safe to show."""
 
-    def __init__(self, *, registered_again: bool = False) -> None:
+    def __init__(self, *, registered_again: bool = False, disputed_id: bool = False) -> None:
+        if disputed_id:
+            super().__init__(
+                "this item was saved with a vault identity under an ID that this computer first saw for another "
+                "identity; compare its safety number and approve it with Process grants on the Vault screen "
+                "or `servonaut vault grants process`"
+            )
+            return
         if registered_again:
-            # The keys are the approved ones: no safety number would answer this.
             super().__init__(
                 "this item was saved with a vault identity that was registered again, with the same keys, and "
                 "this computer has not approved that; once the member confirms that they did this, approve it "
@@ -317,6 +331,7 @@ class TeamVaultClient:
                     blocks_vault=str(key) in creators or str(key) == granter,
                     registered_again=registered_again,
                     seen_for=self.roster.other_holder(identity),
+                    seen_number=self.roster.holder_number(identity),
                     replaces=None if retired else self._pins.current(identity),
                 ),
                 identity,
@@ -420,6 +435,11 @@ class TeamVaultClient:
         self._check_local_entry(identities, local_identity, local_id)
         if personal:
             identities = {}  # The unlocked identity is its only signer: nothing listed is used or pinned.
+        # Asked before this read pins anything.
+        pinned_before = {
+            str(identity_id): identity for identity_id, identity in identities.items()
+            if isinstance(identity, Mapping) and str(identity_id) != local_id and self._pins.is_pinned(identity)
+        }
         signing_keys: dict[str, bytes] = {}
         for identity_id, identity in identities.items():
             if not isinstance(identity, Mapping):
@@ -463,13 +483,6 @@ class TeamVaultClient:
                 # for everyone else.
                 continue
             signing_keys[str(identity_id)] = decode_b64(identity["sig_public_key"], "sig_public_key")
-        for held_back in self.roster.see(vault, personal=personal):
-            signing_keys.pop(held_back, None)
-        if local_identity is not None and (personal or local_id in identities):
-            # The unlocked identity's key comes from this computer. For a
-            # personal vault it is the only trust anchor; a reset whose
-            # historical signing key is unavailable fails closed.
-            signing_keys[local_id] = crypto.public_from_seed(identity_signing_seed(local_identity))
         records: list[dict[str, Any]] = []
         for wire in versions:
             if not isinstance(wire, Mapping):
@@ -486,6 +499,19 @@ class TeamVaultClient:
                     "signature": decode_b64(wire["signature"], "version.signature"),
                 }
             )
+        signed = {
+            identity_id for identity_id, identity in pinned_before.items()
+            if any(self._signed_version(record, identity_id, identity) for record in records)
+        }
+        for held_back in self.roster.see(
+            vault, personal=personal, pinned_before=frozenset(pinned_before), signed=signed,
+        ):
+            signing_keys.pop(held_back, None)
+        if local_identity is not None and (personal or local_id in identities):
+            # The unlocked identity's key comes from this computer. For a
+            # personal vault it is the only trust anchor; a reset whose
+            # historical signing key is unavailable fails closed.
+            signing_keys[local_id] = crypto.public_from_seed(identity_signing_seed(local_identity))
         # Twice: another process may record a head while this one checks.
         for last_try in (False, True):
             previous = self._state.load().get("vault_heads", {}).get(vault_id)
@@ -509,6 +535,21 @@ class TeamVaultClient:
                 continue
             break
         return head
+
+    @staticmethod
+    def _signed_version(record: Mapping[str, Any], identity_id: str, identity: Mapping[str, Any]) -> bool:
+        """Whether *identity*'s key signed this version record over its listed id."""
+        if record["creator_identity_id"] != identity_id or str(identity.get("identity_id")) != identity_id:
+            return False
+        try:
+            message = crypto.version_message(
+                record["vault_id"], record["scope"], record["version"], record["public_key"],
+                record["prev_hash"], identity_id,
+            )
+            return crypto.verify(
+                decode_b64(identity["sig_public_key"], "sig_public_key"), message, record["signature"])
+        except (crypto.VaultCryptoError, KeyError, TypeError, ValueError):
+            return False  # the chain check says what is wrong with it
 
     def _check_local_entry(
         self, identities: Mapping[str, Any], local_identity: Any, local_id: str | None
@@ -626,6 +667,8 @@ class TeamVaultClient:
             decode_b64(grant["signature"], "grant.signature"),
         ):
             raise VaultStateError("vault grant signature is invalid")
+        if not is_personal_scope(vault) and not needs_approval:
+            self.roster.prove(granter)
         if needs_approval:
             raise VaultIdentityApprovalNeeded(str(vault["vault_id"]), self._blocking(vault, {granter_id}))
         return crypto.open_grant(

@@ -52,11 +52,13 @@ class OwnKeysResult:
     alarm: VaultRefused | None = None
 
 
-def learn_own_mark(state: Any, local: Any, wire: Any) -> None:
+def learn_own_mark(state: Any, local: Any, wire: Any, *, held: bytes | None = None) -> None:
     """Record that our identity is exposed, if *wire* (our identity object) says so.
 
-    Without an unlocked identity the object's own keys say which identity it
-    is about.  Best effort: a read never fails because of this.
+    While locked (*local* is ``None``) only for keys whose fingerprint is *held*,
+    the one of the identity stored on this computer: a mark is for good, and the
+    service must not choose whom it is put on.  Best effort: a read never fails
+    because of this.
     """
     if not isinstance(wire, Mapping):
         return
@@ -68,9 +70,15 @@ def learn_own_mark(state: Any, local: Any, wire: Any) -> None:
             fingerprint = crypto.identity_fingerprint(
                 signing_key, decode_b64(wire.get("enc_public_key"), "enc_public_key")
             )
+            if held is None or fingerprint != held:
+                return
         state.learn_exposed(fingerprint, wire, signing_key=signing_key)
     except Exception as exc:  # recording only; the next read learns it again
         logger.debug("Could not record the identity's state: %s", type(exc).__name__)
+
+
+#: What one look settles for the rest of the process.
+_FINAL = frozenset({OwnKeysState.PUBLISHED, OwnKeysState.ALARM, OwnKeysState.NOT_THIS_IDENTITY})
 
 
 class OwnKeys:
@@ -108,13 +116,19 @@ class OwnKeys:
     def observe(self, response: Any) -> None:
         """Take note of one read of ``identity/me``."""
         if isinstance(response, Mapping):
-            learn_own_mark(self._state, getattr(self._store, "identity", None), response.get("identity"))
+            local = getattr(self._store, "identity", None)
+            held = None
+            if local is None:
+                stored = getattr(self._store, "stored_fingerprint", None)
+                held = None if stored is None else stored()
+            learn_own_mark(self._state, local, response.get("identity"), held=held)
 
     async def check(self, *, timeout: float = CHECK_SECONDS) -> OwnKeysResult:
         """Compare our published keys and publish them if that is due.  Never raises.
 
-        Once an answer says where an identity stands it is kept for this process.
-        A second caller waits for the one that is at it.
+        Keys that are published, and an alarm, are kept for this process; anything
+        else is tried again by the next call.  A second caller waits for the one
+        that is at it.
         """
         async with self._checking:
             known = self._kept()
@@ -128,7 +142,7 @@ class OwnKeys:
             except Exception as exc:  # an optional step: whatever fails, nothing changes
                 logger.debug("Own vault keys were not checked: %s", type(exc).__name__)
                 return OwnKeysResult(OwnKeysState.UNAVAILABLE)
-            if about is not None and result.state not in (OwnKeysState.SKIPPED, OwnKeysState.UNAVAILABLE):
+            if about is not None and result.state in _FINAL:
                 self._result = (about, result)
             return result
 

@@ -67,8 +67,9 @@ class RecoveryRefused(StepRefused):
         "rotate_first": "rotate the vault key before anything else is written",
         "owner_unknown": "this computer can't check who made this recovery key; it may have been made under an "
                          "earlier identity of the owner that this computer has not seen",
-        "owner_compromised": "This recovery key was registered with a vault identity that was reported as "
-                             "compromised.",
+        "owner_compromised": "This recovery key was registered with a vault identity that was reported as lost "
+                             "or stolen. Keep it only if its owner made it and still has the printed key; "
+                             "otherwise it has to be removed.",
         "record_changed": "the service lists other keys under this recovery key's ID than the ones this computer "
                           "knows",
     }
@@ -267,7 +268,7 @@ def find_recovery_key(
     for record in matching:
         owner, signed_as = _owner_of(record, chain, pinned)
         if owner is not None and _is_compromised(owner, signers):
-            compromised.add(signed_as["owner_identity_id"])
+            compromised.add(record.get("escrow_id"))
             owner, signed_as = None, record
         try:
             proven.append((record, TWO.proved_recovery_key(
@@ -283,9 +284,7 @@ def find_recovery_key(
     recovery = max(live, key=lambda found: found.owner_verified)
     _require(usable_ids is None or recovery.escrow_id in usable_ids, "recovery_not_current")
     problem = None
-    if not recovery.owner_verified and any(
-        str(record.get("owner_identity_id")) in compromised for record, _ in proven
-    ):
+    if not recovery.owner_verified and recovery.escrow_id in compromised:
         problem = "owner_compromised"
     return FoundRecoveryKey(recovery, chain, me, secret, problem, _CHECKED)
 
@@ -319,6 +318,9 @@ class RemovalOwed:
     user_id: int
     #: The keys removed since the vault key was last changed here.
     escrow_ids: frozenset[str]
+    #: The newest version seen once they were gone from the list; only a later one
+    #: was made without them.  ``None``: not seen yet.
+    removed_at: int | None = None
 
 
 def require_note(note: Any) -> None:
@@ -333,6 +335,7 @@ def require_note(note: Any) -> None:
             and all(isinstance(escrow_id, str) and escrow_id for escrow_id in note.escrow_ids),
             "local_state",
         )
+        require(note.removed_at is None or (type(note.removed_at) is int and note.removed_at >= 1), "local_state")
     if isinstance(note, RotationOwed):
         require(isinstance(note.escrow_id, str) and bool(note.escrow_id), "local_state")
         require(
@@ -476,7 +479,9 @@ class RecoveryKeyQuestion:
 
     Without *problem* nothing shows that it was given the current vault key, and
     a yes seals the new one to it; so too with ``grant_proof_invalid``, where the
-    key is the owner's and only the note of who gave it access is wrong.  With
+    key is the owner's and only the note of who gave it access is wrong, and with
+    ``owner_compromised``, where the record verifies but the identity behind it
+    was reported as lost or stolen (see :func:`compromised_key_question`).  With
     any other problem it cannot be checked: it is never sealed to, a yes changes
     nothing, and only removing it goes on.
     """
@@ -484,8 +489,8 @@ class RecoveryKeyQuestion:
     escrow_id: str
     #: ``None`` if the owner's signature on the record does not verify.
     label: str | None
-    #: As the service says it; not signed.
-    created_at: str | None
+    #: As the service says it; not signed, so no part of what an answer is for.
+    created_at: str | None = field(compare=False)
     #: ``None``: nothing is wrong with it that this computer could tell; or
     #: ``grant_proof_invalid``, ``recovery_record_invalid``, ``record_changed``,
     #: ``owner_compromised`` or ``owner_unknown``.
@@ -494,6 +499,20 @@ class RecoveryKeyQuestion:
     known_label: str | None = None
     #: Of the public keys listed now; ``None``: they can't be read.
     keys_digest: bytes | None = None
+    #: The key a recovery of this version was just made with.
+    just_used: bool = field(default=False, compare=False)
+
+
+def compromised_key_question(question: RecoveryKeyQuestion, owner_name: str | None = None) -> str:
+    """What to ask about an ``owner_compromised`` key; no *owner_name*: the owner is asked."""
+    said = "This recovery key was registered with a vault identity that was reported as lost or stolen."
+    if question.just_used:
+        said = f"This is the recovery key that was just used. {said}"
+    holds = "you made it and still have" if owner_name is None else f"{owner_name} made it and still has"
+    return (
+        f"{said} Say yes only if {holds} the printed key; otherwise it has to be removed. You are asked "
+        "every time until a new recovery key is made and this one is removed."
+    )
 
 
 @dataclass(frozen=True)
@@ -504,7 +523,8 @@ class RecoveryRotation:
     declined: tuple[str, ...] = ()
     #: Keys this computer removed that are still listed; removed again before a rotation.
     left_out: tuple[str, ...] = ()
-    #: Keys whose record verified under a pinned owner just now; the state remembers them.
+    #: Keys the state remembers: verified under a pinned owner just now and either
+    #: sealed to or known already.
     verified: tuple[VerifiedRecoveryKey, ...] = ()
 
 
@@ -635,12 +655,12 @@ def _verified(
 
 def _question(
     record: Mapping[str, Any], label: str | None, problem: str | None,
-    known: KnownRecoveryKey | None, keys_digest: bytes | None,
+    known: KnownRecoveryKey | None, keys_digest: bytes | None, *, just_used: bool = False,
 ) -> RecoveryKeyQuestion:
     made = record.get("created_at")
     return RecoveryKeyQuestion(
         record["escrow_id"], label, made if isinstance(made, str) else None, problem,
-        None if known is None else known.label, keys_digest)
+        None if known is None else known.label, keys_digest, just_used)
 
 
 def _said_no(answers: Mapping[RecoveryKeyQuestion, bool], escrow_id: str, keys_digest: bytes | None) -> bool:
@@ -678,10 +698,11 @@ def recovery_keys_at_rotation(
     remembers as removed; they are never sealed to.  *answers* holds the person's
     yes or no to the questions returned before; a no counts whatever else holds.
     *known* is what this computer verified before.  A key that cannot be checked,
-    that an identity not among *owners* or one marked compromised registered, or
-    that is listed with other keys than the known ones, is never sealed to: it is
-    asked about, and only a no moves past it, so that one bad record does not keep
-    the vault key from ever being changed.
+    that an identity not among *owners* registered, or that is listed with other
+    keys than the known ones, is never sealed to: it is asked about, and only a no
+    moves past it, so that one bad record does not keep the vault key from ever
+    being changed.  A verified key of an identity marked compromised is sealed to
+    after a yes only: neither a grant proof nor its use just now is enough.
     """
     _require(isinstance(chain, VerifiedChain) and isinstance(signers, Signers), "not_checked")
     _require(not chain.update_needed, "update_needed")
@@ -696,7 +717,7 @@ def recovery_keys_at_rotation(
         note = note if note.version == chain.head.version else None
     pinned = {owner.identity_id: owner for owner in owners}
     answers = _require_answers(answers)
-    seal, questions, declined, left_out, verified = [], [], [], [], []
+    seal, questions, declined, left_out, signed_keys = [], [], [], [], []
     for escrow_id, record, differing in _live(records):
         used = note is not None and escrow_id == note.escrow_id
         if escrow_id in removed_ids:
@@ -708,10 +729,14 @@ def recovery_keys_at_rotation(
         key, label, problem, unasked = None, None, None, False
         if differing:
             problem = "recovery_record_invalid"
-        elif owner is not None and _is_compromised(owner, signers):
-            label, problem = None if signed is None else signed.label, "owner_compromised"
+        elif owner is not None and _is_compromised(owner, signers) and signed is None:
+            problem = "recovery_record_invalid"
         elif before is not None and digest is not None and digest != before.keys_digest:
             label, problem = None if signed is None else signed.label, "record_changed"
+        elif owner is not None and _is_compromised(owner, signers):
+            # A proof only shows that somebody's app sealed to it, perhaps before
+            # the report: always a person's decision.
+            key, label, problem = signed, signed.label, "owner_compromised"
         elif used:
             label = None if signed is None else signed.label
             try:
@@ -732,15 +757,16 @@ def recovery_keys_at_rotation(
                 problem = "grant_proof_invalid"
         # With no owner to check against, no label and no date is anybody's word.
         shown = {"escrow_id": escrow_id} if problem == "owner_unknown" else record
-        question = _question(shown, label, problem, before, digest)
+        question = _question(shown, label, problem, before, digest, just_used=used)
         if _said_no(answers, escrow_id, digest):
             declined.append(escrow_id)
         elif key is not None and (unasked or answers.get(question) is True):
             seal.append(key)
         else:
             questions.append(question)
-        if signed is not None and problem in (None, "grant_proof_invalid") and escrow_id not in declined:
-            verified.append(signed)
+        sound = problem in (None, "grant_proof_invalid", "owner_compromised")
+        if signed is not None and sound and escrow_id not in declined:
+            signed_keys.append(signed)
     if questions:
         step = RotationStep.ASK
     elif may_remove is True:
@@ -749,10 +775,11 @@ def recovery_keys_at_rotation(
         step = RotationStep.ASK_OWNER
     else:
         step = RotationStep.OWNER_MUST_REMOVE if left_out else RotationStep.ROTATE
-    return RecoveryRotation(
-        step, tuple(seal) if step is RotationStep.ROTATE else (), tuple(questions), tuple(declined),
-        tuple(left_out), tuple(verified),
-    )
+    sealed = tuple(seal) if step is RotationStep.ROTATE else ()
+    # A key that was only shown is never one this computer "verified before".
+    kept = {key.escrow_id for key in sealed}
+    verified = tuple(key for key in signed_keys if key.escrow_id in kept or key.escrow_id in known)
+    return RecoveryRotation(step, sealed, tuple(questions), tuple(declined), tuple(left_out), verified)
 
 
 def require_rotated_since(recovery: Recovery, chain: VerifiedChain) -> None:
@@ -790,8 +817,7 @@ def owed_recovery_key(
     me: OwnIdentity,
     is_owner: bool,
     had_recovery_key: bool | None,
-    verified_recovery_keys: Iterable[VerifiedRecoveryKey],
-    granted: Collection[str] = (),
+    records: Iterable[Any],
     my_identity_ids: Collection[str] = (),
     owners: Iterable[TrustedIdentity],
     signers: Signers,
@@ -805,11 +831,10 @@ def owed_recovery_key(
     """What an upgraded vault still owes its owner; asked at every opening.
 
     *had_recovery_key* is what this computer noted at the upgrade, ``None`` on a
-    computer that did not see it, which asks too.  *verified_recovery_keys* are
-    the live ones of the vault and *granted* those with a proof of a grant of the
-    current version (:func:`proven_recovery_keys`); what the service only says
-    does not count.  *my_identity_ids* are the earlier identities of the owner:
+    computer that did not see it, which asks too.  *records* is the vault
+    object's list.  *my_identity_ids* are the earlier identities of the owner:
     their keys are still the owner's; *owners* are those identities as pinned.
+    A key that none of the pinned identities signed is asked about.
     *removed_ids* were removed here: they get nothing and are no way back.  Only
     a key in *registered_here*, made on this computer and not yet proven, with
     the digest noted then, gets the vault key unasked; such a key is finished
@@ -823,40 +848,51 @@ def owed_recovery_key(
         require_no_rotation_owed(owed_note, chain)
     if is_owner is not True:
         return OwedRecovery(Owed.NOTHING)
+    signers.current(chain.head)
     owner_ids = {me.identity_id, *my_identity_ids}
-    mine = {key.escrow_id: key for key in verified_recovery_keys
-            if key.vault_id == chain.vault_id and key.format == FORMAT_TWO
-            and key.owner_identity_id in owner_ids and key.escrow_id not in removed_ids}
+    pinned = {owner.identity_id: owner for owner in (*owners, me.with_keys)}
+    mine = {}
+    for escrow_id, record, differing in _live(records):
+        if differing or escrow_id in removed_ids:
+            continue
+        owner, signed_as = _owner_of(record, chain, pinned)
+        key = _verified(signed_as, chain, owner)
+        if owner is None or (key is not None and owner.identity_id in owner_ids):
+            mine[escrow_id] = (record, signed_as, owner, key)
     upgraded = chain.format >= FORMAT_TWO and any(version.format == FORMAT_ONE for version in chain.versions)
     if not upgraded or had_recovery_key is False:
         # Nothing is owed for the upgrade; a registration begun here still is.
-        mine = {escrow_id: key for escrow_id, key in mine.items() if escrow_id in registered_here}
+        mine = {escrow_id: found for escrow_id, found in mine.items() if escrow_id in registered_here}
         if not mine:
             return OwedRecovery(Owed.NOTHING)
     elif not mine:
         return OwedRecovery(Owed.REGISTER)
     answers = _require_answers(answers)
-    pinned = {owner.identity_id: owner for owner in owners}
-    compromised = signers.compromised()
     grant, questions, declined = [], [], []
-    for escrow_id, key in sorted(mine.items()):
-        digest = recovery_keys_digest(key.public_key, key.proof_public_key)
+    for escrow_id, (record, signed_as, owner, key) in sorted(mine.items()):
+        digest = _listed_digest(record)
         before = known.get(escrow_id)
         noted = registered_here.get(escrow_id)
-        owner = pinned.get(key.owner_identity_id)
-        problem = None
-        if key.owner_identity_id in compromised or (owner is not None and _is_compromised(owner, signers)):
-            problem = "owner_compromised"
+        problem, granted = None, False
+        if owner is None:
+            problem = "owner_unknown"
         elif any(other is not None and other != digest
                  for other in (noted, None if before is None else before.keys_digest)):
             problem = "record_changed"
-        question = RecoveryKeyQuestion(
-            escrow_id, key.label, None, problem, None if before is None else before.label, digest)
+        else:
+            problem = "owner_compromised" if _is_compromised(owner, signers) else None
+            try:
+                granted = _proven(signed_as, chain, key, signers)
+            except (VaultRefused, crypto.VaultCryptoError):
+                pass
+        question = _question(
+            {"escrow_id": escrow_id}, None if key is None else key.label, problem, before, digest)
         if _said_no(answers, escrow_id, digest):
             declined.append(escrow_id)
-        elif problem is None and escrow_id in granted:
+        elif problem in (None, "owner_compromised") and granted:
             continue
-        elif problem is None and (noted == digest or answers.get(question) is True):
+        elif (problem is None and noted == digest) or (
+                problem in (None, "owner_compromised") and answers.get(question) is True):
             grant.append(escrow_id)
         else:
             questions.append(question)

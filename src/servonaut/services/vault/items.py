@@ -345,6 +345,39 @@ class VaultItemService:
         except (crypto.VaultCryptoError, KeyError, TypeError, ValueError):
             return False  # An answer this incomplete shows no Servonaut key.
 
+    def _take_proofs(self, vault: Mapping[str, Any], item: Mapping[str, Any], ciphertext_hash: bytes) -> None:
+        """A signature by pinned keys over a signer id shows that their holder claims it."""
+        identities = vault.get("identities")
+        if is_personal_scope(vault) or not isinstance(identities, Mapping):
+            return
+        for signature_field, signer_field in (
+            ("content_signature", "author_identity_id"), ("wrap_signature", "wrapper_identity_id"),
+        ):
+            signer_id = str(item.get(signer_field))
+            signer = identities.get(signer_id)
+            try:
+                if not isinstance(signer, Mapping) or str(signer.get("identity_id")) != signer_id:
+                    continue
+                if not self._vaults.roster.wants_proof(signer):
+                    continue
+                vault_id, item_id = str(vault["vault_id"]), str(item["item_id"])
+                if signer_field == "author_identity_id":
+                    message = crypto.item_content_message_from_hash(
+                        vault_id, item_id, str(item["type"]), int(item["revision"]),
+                        decode_b64(item["nonce"], "item.nonce"), ciphertext_hash, item.get("public_fingerprint"),
+                        signer_id,
+                    )
+                else:
+                    message = crypto.item_wrap_message_from_hash(
+                        vault_id, item_id, int(item["revision"]), int(item["key_version"]),
+                        decode_b64(item["wrapped_item_key"], "item.wrapped_item_key"), ciphertext_hash, signer_id,
+                    )
+                key = decode_b64(signer["sig_public_key"], "signer.sig_public_key")
+                if crypto.verify(key, message, decode_b64(item[signature_field], signature_field)):
+                    self._vaults.roster.prove(signer)
+            except (crypto.VaultCryptoError, KeyError, TypeError, ValueError):
+                continue  # the checks of the item say what is wrong with it
+
     def _check_rewrap_signatures(self, vault: Mapping[str, Any], item: Mapping[str, Any]) -> None:
         ciphertext_hash = decode_b64(item["ciphertext_sha256"], "item.ciphertext_sha256")
         if "ciphertext" in item and crypto.sha256(decode_b64(item["ciphertext"], "item.ciphertext")) != ciphertext_hash:
@@ -362,6 +395,7 @@ class VaultItemService:
         if key_version < current_version:
             raise VaultItemNotTrustedError("item is left at an older vault key version")
         author_id, wrapper_id = str(item["author_identity_id"]), str(item["wrapper_identity_id"])
+        self._take_proofs(vault, item, ciphertext_hash)
         author, wrapper = self._rewrap_signer(vault, author_id), self._rewrap_signer(vault, wrapper_id)
         content_ok = crypto.verify(
             author.signing_key,
@@ -413,7 +447,11 @@ class VaultItemService:
         raise VaultStateError("item references a missing vault version")
 
     def _signer_not_approved(self, vault: Mapping[str, Any], *identity_ids: str) -> VaultItemSignerNotApproved:
-        return VaultItemSignerNotApproved(registered_again=self._vaults.roster.waits_under(vault, identity_ids))
+        roster = self._vaults.roster
+        return VaultItemSignerNotApproved(
+            registered_again=roster.waits_under(vault, identity_ids),
+            disputed_id=roster.disputed_under(vault, identity_ids),
+        )
 
     def _verify_item_trust(
         self, vault: Mapping[str, Any], item: Mapping[str, Any], ciphertext: bytes,
@@ -422,6 +460,7 @@ class VaultItemService:
         if is_personal_scope(vault):
             self._verify_personal_item_trust(vault, item, ciphertext, wrapped_key)
             return
+        self._take_proofs(vault, item, crypto.sha256(ciphertext))
         identities = vault.get("identities", {})
         roster = vault.get("roster", [])
         roles = {int(entry["user_id"]): str(entry.get("role", "viewer")) for entry in roster if isinstance(entry, Mapping)}

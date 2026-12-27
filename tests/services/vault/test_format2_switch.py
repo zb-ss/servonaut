@@ -11,6 +11,7 @@ import pytest
 from servonaut.services import format2_switch
 from servonaut.services.api_client import (
     APIClient,
+    APIError,
     ClientUpdateRequiredError,
     VaultFormatRequiredError,
     find_client_update_required,
@@ -138,6 +139,18 @@ async def test_an_unknown_reason_reads_like_a_format_2_vault(reason: Any) -> Non
     error = await _refused(OFF, {"reason": reason, "required_vault_format": 2})
     assert isinstance(error, VaultFormatRequiredError)
     assert (error.reason, str(error)) == ("vault_format_2", str(known))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 403, 409, 422, 503])
+async def test_only_the_upgrade_status_makes_it_a_format_refusal(status: int) -> None:
+    details = {"reason": "vault_format_2", "required_vault_format": 2}
+    answer = httpx.Response(status, json={"error": {
+        "code": "client_update_required", "message": "no", "details": details}})
+    seen: list[httpx.Request] = []
+    with pytest.raises(APIError) as error:
+        await _ask(_client(OFF, seen, answer), "/api/v1/vaults")
+    assert not isinstance(error.value, VaultFormatRequiredError)
 
 
 @pytest.mark.asyncio

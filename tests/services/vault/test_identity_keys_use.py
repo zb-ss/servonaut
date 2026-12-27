@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from textual.app import App
 from test_team_vault_client import _identity, _team_vault
 
 from servonaut.app import ServonautApp
@@ -20,6 +22,7 @@ from servonaut.screens.vault import VaultMemberApprovalModal
 from servonaut.services.api_client import APIError, VaultFormatRequiredError
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault import background, crypto
+from servonaut.services.vault import crypto
 from servonaut.services.vault.chain import OwnIdentity, VaultRefused
 from servonaut.services.vault.display import (
     UNLISTED_IDENTITY_REASON,
@@ -154,9 +157,11 @@ def test_two_new_ids_of_one_read_both_wait(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_question_names_the_person_and_asks_for_no_number(tmp_path: Path) -> None:
+async def test_the_question_names_the_person_and_shows_the_number(tmp_path: Path) -> None:
     client = _client(tmp_path, ON)
-    client.verify_vault(_vault(_wire(OTHER_ID, 2, MATE)))
+    first = _vault(_wire(OTHER_ID, 2, MATE))
+    first["roster"][1].update(display_name="Sam")
+    client.verify_vault(first)
     vault = _vault(_wire(NEW_ID, 2, MATE))
     vault["roster"][1].update(user_id=2, display_name="Sam")
     client.verify_vault(vault)
@@ -166,25 +171,59 @@ async def test_the_question_names_the_person_and_asks_for_no_number(tmp_path: Pa
         asked.append((approval_title(entry, True), member_approval_lines(entry, safety_number, True)))
         return False
 
-    await IdentityReview(client).review(vault, client.pending_identities(vault), answer, RunAnswers())
+    [pending] = client.pending_identities(vault)
+    await IdentityReview(client).review(vault, [pending], answer, RunAnswers())
 
     [(title, lines)] = asked
     assert title == "Approve a vault identity that was registered again?"
     assert lines == [
-        "Sam's vault identity was registered again, with the same keys you approved before.",
-        "Approve it only if Sam confirms that they did this.",
+        "Sam (user 2)'s vault identity was registered again, with the same keys you approved before.",
+        f"Safety number: {pending.safety_number}",
+        "Approve it only if Sam (user 2) confirms that they did this.",
     ]
 
 
-def test_a_vault_closed_by_a_new_id_says_so_without_a_safety_number(tmp_path: Path) -> None:
+def _chain_by(creator_id: str, seeds: tuple[bytes, bytes], *people: dict) -> dict:
+    """A vault whose one version *creator_id* signed, with *people* beside the owner."""
+    identities = {entry["identity_id"]: entry for entry in (_wire(OWNER_ID, 1, OWNER), *people)}
+    return _team_vault(
+        creator_seed=seeds[0], creator_id=creator_id, identities=identities, roster_ids=list(identities))
+
+
+def _another_chain(client: TeamVaultClient) -> None:
+    client._state.update(lambda data: data.update(vault_heads={}))
+
+
+def test_a_signature_over_a_new_id_by_pinned_keys_needs_no_question(tmp_path: Path) -> None:
     client = _client(tmp_path, ON)
     client.verify_vault(_vault(_wire(OTHER_ID, 2, MATE)))
-    identities = {OWNER_ID: _wire(OWNER_ID, 1, OWNER), NEW_ID: _wire(NEW_ID, 2, MATE)}
-    vault = _team_vault(creator_seed=MATE[0], creator_id=NEW_ID, identities=identities, roster_ids=list(identities))
-    client._state.update(lambda data: data.update(vault_heads={}))  # another chain than the first read's
+    moved = _wire(NEW_ID, 2, MATE)
+    _another_chain(client)
+    client.verify_vault(_chain_by(NEW_ID, MATE, moved))
+    assert not client.roster.waits(moved) and client._state.identity_id_holder(NEW_ID)[0] == 2
+
+
+def test_keys_pinned_by_the_same_read_prove_nothing(tmp_path: Path) -> None:
+    client = _client(tmp_path, ON)
+    client.verify_vault(_chain_by(OTHER_ID, MATE, _wire(OTHER_ID, 2, MATE)))
+    assert not client._state.load().get("identity_id_proofs")
+
+
+def test_two_pins_that_signed_one_id_are_asked_about_with_both_numbers(tmp_path: Path) -> None:
+    other = (b"e" * 32, b"f" * 32)
+    client = _client(tmp_path, ON)
+    client.verify_vault(_vault(_wire(OTHER_ID, 2, MATE)))
+    client.verify_vault(_vault(_wire(NEW_ID, 3, other)))
+    for user_id, seeds in ((2, MATE), (3, other)):
+        _another_chain(client)
+        with contextlib.suppress(VaultIdentityApprovalNeeded):
+            client.verify_vault(_chain_by(OTHER_ID, seeds, _wire(OTHER_ID, user_id, seeds)))
+    taken = _wire(OTHER_ID, 3, other)
+    assert client.roster.other_holder(taken) == 2 and client.roster.holder_number(taken)
+    _another_chain(client)
     with pytest.raises(VaultIdentityApprovalNeeded) as caught:
-        client.verify_vault(vault)
-    assert "registered again" in str(caught.value) and "safety number" not in str(caught.value)
+        client.verify_vault(_chain_by(OTHER_ID, other, taken))
+    assert "came under an ID that this computer first saw" in str(caught.value)
 
 
 @pytest.mark.parametrize("switch", [OFF, ON])
@@ -344,12 +383,21 @@ def test_a_refused_publication_is_not_repeated_blindly(
 
 
 def test_a_read_records_the_exposed_mark_while_off_and_locked(tmp_path: Path, service: _Service) -> None:
-    own = OwnKeys(OFF, service, service, SimpleNamespace(identity=None), _state(tmp_path))
+    store = SimpleNamespace(identity=None, stored_fingerprint=lambda: ME.fingerprint)
+    own = OwnKeys(OFF, service, service, store, _state(tmp_path))
     own.observe(asyncio.run(service.status()))
     assert not (tmp_path / "vault" / "state.json").exists()
     service.identity["bundle_sent_v1"] = True
     own.observe(asyncio.run(service.status()))
     assert own._state.is_identity_exposed(ME.fingerprint, signing_key=ME.sig_public_key)
+
+
+@pytest.mark.parametrize("held", [None, b"x" * 32])
+def test_while_locked_the_service_does_not_choose_who_is_marked(tmp_path: Path, service: _Service, held) -> None:
+    store = SimpleNamespace(identity=None, stored_fingerprint=lambda: held)
+    service.identity["bundle_sent_v1"] = True
+    OwnKeys(OFF, service, service, store, _state(tmp_path)).observe(asyncio.run(service.status()))
+    assert not (tmp_path / "vault" / "state.json").exists()
 
 
 # --- where it is called from ------------------------------------------------
@@ -408,34 +456,84 @@ async def test_a_format_refusal_offers_no_update_in_the_app() -> None:
 
 
 
-def test_the_dialog_shows_no_number_for_a_registration() -> None:
-    registered = IdentityApprovalRequest(user_id=2, registered_again=True)
-    changed = IdentityApprovalRequest(user_id=2)
-    assert VaultMemberApprovalModal(registered, "12345", True)._number_to_compare() == []
-    assert len(VaultMemberApprovalModal(changed, "12345", True)._number_to_compare()) == 1
-
-
 @pytest.mark.asyncio
 async def test_an_id_seen_for_somebody_else_is_a_question_that_says_so(tmp_path: Path) -> None:
     client = _client(tmp_path, ON)
-    client.verify_vault(_vault(_wire(OTHER_ID, 2, MATE)))
+    first = _vault(_wire(OTHER_ID, 2, MATE))
+    first["roster"][1].update(display_name="Sam")
+    client.verify_vault(first)
     taken = _wire(OTHER_ID, 3, (b"e" * 32, b"f" * 32))
     vault = _vault(taken)
     vault["roster"] = vault["roster"] + [{"user_id": 2, "display_name": "Sam"}]
     vault["roster"][1].update(user_id=3, display_name="Kim")
     client.verify_vault(vault)  # a question, not a refusal
     [pending] = client.pending_identities(vault)
+    assert "came under an ID that this computer first saw" in str(VaultIdentityApprovalNeeded("v", [pending]))
     asked: list = []
 
     def answer(entry, safety_number, _changed):
-        asked.extend(member_approval_lines(entry, safety_number, True))
+        asked.append((approval_title(entry, True), member_approval_lines(entry, safety_number, True)))
         return True
 
     await IdentityReview(client).review(vault, [pending], answer, RunAnswers())
 
-    assert asked[0].startswith("Kim's vault identity") and asked[0].endswith("knows as Sam's.")
+    [(title, lines)] = asked
+    assert title == "Approve a vault identity under an ID seen before?"
+    assert lines == [
+        "This computer first saw this ID for Sam (user 2).",
+        "One of the two was shown wrongly.",
+        f"Safety number of Sam (user 2): {crypto.safety_number(bytes.fromhex(_wire(OTHER_ID, 2, MATE)['fingerprint']))}",
+        f"Safety number: {pending.safety_number}",
+        "Compare this safety number with Kim (user 3) before approving.",
+    ]
+    before = dict(client._state.load()["identity_pins"])
     client.verify_vault(vault)
     assert not client.pending_identities(vault) and client._state.identity_id_holder(OTHER_ID)[0] == 3
+    assert client._state.load()["identity_pins"] == before  # a yes never changes a pin's keys
+
+
+def test_the_name_this_computer_knew_is_said_beside_a_new_one() -> None:
+    entry = IdentityApprovalRequest(user_id=4, registered_again=True, known_as="Mallory", display_name="Bob")
+    said = member_approval_lines(entry, "1", True)[0]
+    assert said.startswith("Mallory (user 4, the service now calls them Bob)'s vault identity")
+
+
+@pytest.mark.parametrize("entry", [
+    IdentityApprovalRequest(user_id=4, registered_again=True, display_name="Bob"),
+    IdentityApprovalRequest(user_id=4, registered_again=True, seen_for="Kim (user 3)", display_name="Bob"),
+    IdentityApprovalRequest(user_id=4, registered_again=True, seen_for="Kim (user 3)", seen_number="54321",
+                            display_name="Bob"),
+    IdentityApprovalRequest(user_id=4, registered_again=True, seen_for="Bob (user 4)", seen_for_self=True,
+                            display_name="Bob"),
+], ids=["same keys", "other holder", "other holder, both numbers", "other keys"])
+def test_the_dialog_says_what_the_command_line_says(entry: IdentityApprovalRequest) -> None:
+    lines = member_approval_lines(entry, "12345", True)
+    title, shown = VaultMemberApprovalModal(entry, "12345", True)._title_and_lines()
+    assert title == approval_title(entry, True)
+    assert shown == [line for line in lines if not line.startswith("Safety number:")]
+    assert "Safety number: 12345" in lines and "(user 4)" in " ".join(shown)
+
+
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)], ids=["wide", "narrow"])
+@pytest.mark.asyncio
+async def test_the_dialog_shows_the_number_and_its_buttons(size: tuple) -> None:
+    from servonaut.app import ServonautApp
+
+    entry = IdentityApprovalRequest(
+        user_id=4, registered_again=True, seen_for="Kim Alexandra <kim@example.com> (user 3)", display_name="Bob")
+
+    class _Host(App):
+        CSS_PATH = ServonautApp.CSS_PATH
+
+    app = _Host()
+    async with app.run_test(size=size) as pilot:
+        modal = VaultMemberApprovalModal(entry, " ".join(["12345"] * 8), True, "Team vault")
+        app.push_screen(modal)
+        await pilot.pause()
+        await pilot.pause()
+        for selector in ("#vault_member_sas", "#vault_member_skip", "#vault_member_approve"):
+            region = modal.query_one(selector).region
+            assert region.height > 0 and region.bottom <= size[1] and region.right <= size[0], selector
 
 
 def test_the_same_keys_and_id_of_another_user_clear_nothing(tmp_path: Path) -> None:
@@ -518,3 +616,184 @@ def test_the_item_refusal_fits_the_question(tmp_path: Path, waits: bool, expecte
     items = VaultItemService(SimpleNamespace(), client)
     error = items._signer_not_approved(vault, OWNER_ID, NEW_ID if waits else OTHER_ID)
     assert expected in str(error) and ("safety number" in str(error)) is not waits
+
+
+@pytest.mark.parametrize("passing", ["no answer", "not published"])
+def test_what_may_pass_is_tried_again_at_the_next_call(tmp_path: Path, service: _Service, passing: str) -> None:
+    if passing == "no answer":
+        service.fails = APIError(status=503, message="Unavailable", code="service_unavailable")
+    else:
+        service.publishing = False
+    own = _own(tmp_path, service)
+    assert _check(own).state is not OwnKeysState.PUBLISHED
+    service.fails, service.publishing = None, True
+    assert _check(own).state is OwnKeysState.PUBLISHED and len(service.puts) == 1
+
+
+def test_the_keys_of_a_waiting_identity_are_not_pinned(tmp_path: Path) -> None:
+    client = _client(tmp_path, ON)
+    client.verify_vault(_vault(_wire(OTHER_ID, 2, MATE)))
+    moved = _wire(NEW_ID, 2, MATE, keys=True)
+    client.verify_vault(_vault(moved))
+    assert client.roster.waits(moved)
+    assert client._state.pinned_keys(2, bytes.fromhex(moved["fingerprint"])) is None
+
+
+def test_the_pin_that_lost_an_id_is_asked_about_next_time(tmp_path: Path) -> None:
+    client = _client(tmp_path, ON)
+    client.verify_vault(_vault(_wire(OTHER_ID, 2, MATE)))
+    taken = _wire(OTHER_ID, 3, (b"e" * 32, b"f" * 32))
+    client.verify_vault(_vault(taken))
+    client.roster.approve(taken)
+    again = _wire(OTHER_ID, 2, MATE)
+    client.verify_vault(_vault(again))
+    assert client.roster.waits(again) and client.roster.other_holder(again) == 3
+
+
+MALLORY = (b"g" * 32, b"h" * 32)
+BOB_ID, MALLORY_ID, OLD_ID = OTHER_ID, NEW_ID, "77777777-7777-4777-8777-777777777777"  # leak-guard:allow, invented ids
+
+
+def _before_ids(tmp_path: Path) -> TeamVaultClient:
+    """A computer that pinned Bob and Mallory before ids were stored."""
+    client = _client(tmp_path, ON)
+    client.verify_vault(_vault(_wire(BOB_ID, 2, MATE), _wire(MALLORY_ID, 4, MALLORY)))
+    client._state.update(lambda data: [data.pop(key, None) for key in ("identity_id_pins", "identity_ids")])
+    return client
+
+
+def _ids(client: TeamVaultClient) -> None:
+    from servonaut.services.vault import format2_state
+
+    client._state.update(lambda data: [data.pop(format2_state._IDENTITY_IDS, None)])
+
+
+def test_a_read_that_drops_a_pinned_member_gives_no_id_away(tmp_path: Path) -> None:
+    client = _before_ids(tmp_path)
+    _ids(client)
+    owner_only = _wire(BOB_ID, 4, MALLORY)
+    vault = _vault(owner_only)
+    vault["roster"].append({"user_id": 2, "identity": _wire(MALLORY_ID, 2, MATE)})  # named, not listed
+    client.verify_vault(vault)
+    assert client.roster.waits(owner_only) and client._state.identity_id_holder(BOB_ID) is None
+
+
+def test_a_member_left_out_entirely_keeps_the_id_once_they_signed_with_it(tmp_path: Path) -> None:
+    client = _before_ids(tmp_path)
+    _ids(client)
+    client.verify_vault(_vault(_wire(BOB_ID, 4, MALLORY)))  # taken silently: nothing to compare with
+    assert client._state.identity_id_holder(BOB_ID)[0] == 4
+    bob, mallory = _wire(BOB_ID, 2, MATE), _wire(MALLORY_ID, 4, MALLORY)
+    _another_chain(client)
+    client.verify_vault(_chain_by(BOB_ID, MATE, bob, mallory))
+    assert not client.roster.waits(bob) and not client.roster.waits(mallory)
+    assert client._state.identity_id_holder(BOB_ID)[0] == 2
+    assert client._state.identity_id_holder(MALLORY_ID)[0] == 4
+
+
+@pytest.mark.parametrize("seeds", [(b"e" * 32, b"f" * 32), MATE], ids=["other keys", "the same keys"])
+def test_an_earlier_identity_holds_nobody_back(tmp_path: Path, seeds) -> None:
+    client = _client(tmp_path, ON)
+    client.verify_vault(_vault(_wire(OLD_ID, 2, seeds)))
+    old, now = _wire(OLD_ID, 2, seeds), _wire(BOB_ID, 2, MATE)
+    client._pins.observe(now, confirm_changed=True)  # approved when the member reset
+    _ids(client)
+    old["status"] = "retired"
+    vault = _vault(old, now)
+    vault["roster"] = [entry for entry in vault["roster"] if entry["identity"]["identity_id"] != OLD_ID]
+    client.verify_vault(vault)
+    assert not client.roster.waits(now) and client._state.identity_id_holder(BOB_ID)[0] == 2
+    assert client._state.identity_id_holder(OLD_ID) is None  # no id without a signature
+    _ids(client)
+    _another_chain(client)
+    signed = _chain_by(OLD_ID, seeds, old, now)
+    signed["roster"] = [entry for entry in signed["roster"] if entry["identity"]["identity_id"] != OLD_ID]
+    client.verify_vault(signed)
+    assert not client.roster.waits(now) and client._state.identity_id_holder(BOB_ID)[0] == 2
+    assert client._state.identity_id_holder(OLD_ID)[0] == 2
+
+
+def test_a_member_between_two_identities_is_no_gap_in_the_read(tmp_path: Path) -> None:
+    client = _before_ids(tmp_path)
+    _ids(client)
+    mallory = _wire(MALLORY_ID, 4, MALLORY)
+    vault = _vault(mallory)
+    vault["roster"].append({"user_id": 2, "identity": None})
+    client.verify_vault(vault)
+    assert not client.roster.waits(mallory) and client._state.identity_id_holder(MALLORY_ID)[0] == 4
+
+
+@pytest.mark.parametrize("twin", [(3, MATE), (2, (b"e" * 32, b"f" * 32))], ids=["same keys", "same user"])
+def test_a_second_identity_in_use_makes_a_first_id_a_question(tmp_path: Path, twin) -> None:
+    user_id, seeds = twin
+    client = _client(tmp_path, ON)
+    mate = _wire(BOB_ID, 2, MATE)
+    client.verify_vault(_vault(mate))
+    _ids(client)
+    vault = _vault(mate, _wire(OLD_ID, user_id, seeds))
+    vault["roster"] = [entry for entry in vault["roster"] if entry["identity"]["identity_id"] != OLD_ID]
+    client.verify_vault(vault)
+    assert client.roster.waits(mate)
+
+
+@pytest.mark.parametrize("record", ["content", "wrap"])
+def test_an_item_signature_is_proof_of_the_signer_id(tmp_path: Path, record: str) -> None:
+    client = _client(tmp_path, ON)
+    mate = _wire(OTHER_ID, 2, MATE)
+    client.verify_vault(_vault(mate))
+    moved = _wire(NEW_ID, 2, MATE)
+    vault = _vault(moved)
+    client.verify_vault(vault)
+    assert client.roster.waits(moved)
+    signer = "author_identity_id" if record == "content" else "wrapper_identity_id"
+    item = {
+        "item_id": "88888888-8888-4888-8888-888888888888", "type": "password", "revision": 1,  # leak-guard:allow, an invented id
+        "key_version": 1, "nonce": base64.b64encode(b"n" * 24).decode(),
+        "wrapped_item_key": base64.b64encode(b"w" * 40).decode(), signer: NEW_ID,
+    }
+    digest = crypto.sha256(b"sealed")
+    message = (
+        crypto.item_content_message_from_hash(vault["vault_id"], item["item_id"], "password", 1, b"n" * 24,
+                                              digest, None, NEW_ID)
+        if record == "content" else
+        crypto.item_wrap_message_from_hash(vault["vault_id"], item["item_id"], 1, 1, b"w" * 40, digest, NEW_ID)
+    )
+    field = "content_signature" if record == "content" else "wrap_signature"
+    items = VaultItemService(SimpleNamespace(), client)
+    for key, waits in ((b"e" * 32, True), (MATE[0], False)):
+        item[field] = base64.b64encode(crypto.sign(key, message)).decode()
+        items._take_proofs(vault, item, digest)
+        assert client.roster.waits(moved) is waits
+
+
+def test_the_item_refusal_says_that_the_id_is_known_for_someone_else(tmp_path: Path) -> None:
+    client = _client(tmp_path, ON)
+    client.verify_vault(_vault(_wire(OTHER_ID, 2, MATE)))
+    vault = _vault(_wire(OTHER_ID, 3, (b"e" * 32, b"f" * 32)))
+    client.verify_vault(vault)
+    error = VaultItemService(SimpleNamespace(), client)._signer_not_approved(vault, OTHER_ID)
+    assert "first saw for another identity" in str(error)
+
+
+def test_keys_first_seen_in_this_read_are_asked_for_no_proof(tmp_path: Path) -> None:
+    client = _client(tmp_path, ON)
+    mate = _wire(OTHER_ID, 2, MATE)
+    client.verify_vault(_vault(mate))
+    assert not client.roster.wants_proof(mate)
+    client.verify_vault(_vault(mate))
+    assert client.roster.wants_proof(mate)
+
+
+def test_one_key_set_under_two_users_takes_no_first_id(tmp_path: Path) -> None:
+    client = _client(tmp_path, ON)
+    mate = _wire(OTHER_ID, 2, MATE)
+    client.verify_vault(_vault(mate))
+    _ids(client)
+    twins = [_wire(OLD_ID, 5, (b"e" * 32, b"f" * 32)), _wire(NEW_ID, 6, (b"e" * 32, b"f" * 32))]
+    for twin in twins:
+        twin["status"] = "retired"
+    vault = _vault(mate, *twins)
+    vault["roster"] = [entry for entry in vault["roster"]
+                       if entry["identity"]["identity_id"] not in (OLD_ID, NEW_ID)]
+    client.verify_vault(vault)
+    assert client.roster.waits(mate)

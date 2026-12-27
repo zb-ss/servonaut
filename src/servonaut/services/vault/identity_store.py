@@ -210,6 +210,14 @@ class IdentityStore:
         """Whether durable custody is present without unlocking or modifying it."""
         return self._path.exists()
 
+    def stored_fingerprint(self) -> bytes | None:
+        """The fingerprint of the identity stored here, read without unlocking; ``None`` if unknown."""
+        try:
+            fingerprint = bytes.fromhex(str(_read_private_json(self._path)["fingerprint"]))
+        except (IdentityStoreError, OSError, KeyError, TypeError, ValueError):
+            return None
+        return fingerprint if len(fingerprint) == 32 else None
+
     def signer(self) -> DeviceSigner:
         identity = self.identity
         if identity is None:

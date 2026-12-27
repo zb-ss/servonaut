@@ -474,52 +474,95 @@ def test_a_recovery_key_made_here_is_noted_until_proven_or_removed(state) -> Non
     assert state.registered_recovery_keys(VAULT) == {}
 
 
+def gone_at(state, version: int) -> None:
+    settle(state, chain_at(version), records=[])
+
+
 def test_the_note_of_a_removal_stays_for_a_version_made_elsewhere(state) -> None:
     removal(state)
-    settle(state, chain_at(4))  # somebody else's
-    assert state.removal_rotation_owed(VAULT, 7) == removal_note()
-    ours, theirs = chain_at(4, name="ours"), chain_at(4, name="theirs")
-    elsewhere = chain_at(4, OTHER_VAULT, "ours")
+    gone_at(state, 4)
+    settle(state, chain_at(5))  # somebody else's
+    wanted = replace(removal_note(), removed_at=4)
+    assert state.removal_rotation_owed(VAULT, 7) == wanted
+    ours, theirs = chain_at(5, name="ours"), chain_at(5, name="theirs")
+    elsewhere = chain_at(5, OTHER_VAULT, "ours")
     for chain, made in ((theirs, ours.head), (ours, None), (ours, chain_at(3).head), (elsewhere, elsewhere.head)):
-        settle(state, chain, made_here=made)
-        assert state.removal_rotation_owed(VAULT, 7) == removal_note()
-    refused("unverified", settle, state, ours, made_here=5)
-    settle(state, ours, made_here=ours.head)
+        settle(state, chain, made_here=made, sealed_ids=[])
+        assert state.removal_rotation_owed(VAULT, 7) == wanted
+    refused("unverified", settle, state, ours, made_here=5, sealed_ids=[])
+    refused("unverified", settle, state, ours, made_here=ours.head)  # what it was sealed to is not said
+    settle(state, ours, made_here=ours.head, sealed_ids=[GONE_ID])
     assert state.removal_rotation_owed(VAULT, 7) is None
 
 
 def test_our_own_version_must_be_newer_than_the_removal(state) -> None:
     removal(state)
-    settle(state, chain_at(3), made_here=chain_at(3).head)
-    assert state.removal_rotation_owed(VAULT, 7) == removal_note()
+    gone_at(state, 4)
+    for version in (3, 4):
+        settle(state, chain_at(version), made_here=chain_at(version).head, sealed_ids=[])
+        assert state.removal_rotation_owed(VAULT, 7) == replace(removal_note(), removed_at=4)
+
+
+def test_a_version_sealed_to_the_removed_key_settles_nothing(state) -> None:
+    removal(state)
+    gone_at(state, 4)
+    mine = replace(ME_HERE, identity_id=chain_at(5).head.creator_identity_id)
+    for changes in ({}, {"me": mine, "records": []}):
+        settle(state, chain_at(5), made_here=chain_at(5).head, sealed_ids=[ESCROW], **changes)
+        assert state.removal_rotation_owed(VAULT, 7) is not None
+
+
+def test_another_computers_version_from_before_the_removal_settles_nothing(state) -> None:
+    removal(state, 5)
+    mine = replace(ME_HERE, identity_id=chain_at(6).head.creator_identity_id)
+    # The first read after the removal: version 6 is there already.
+    settle(state, chain_at(6), me=mine, records=[])
+    assert state.removal_rotation_owed(VAULT, 7) == replace(removal_note(5), removed_at=6)
+    settle(state, chain_at(6), me=mine, records=[])
+    assert state.removal_rotation_owed(VAULT, 7) is not None
+    settle(state, chain_at(7), me=mine, records=[])
+    assert state.removal_rotation_owed(VAULT, 7) is None
 
 
 def test_our_newer_version_settles_a_removal_once_the_key_is_gone(state) -> None:
     removal(state)
-    chain = chain_at(4)
+    chain = chain_at(5)
     mine = replace(ME_HERE, identity_id=chain.head.creator_identity_id)
     live = {"escrow_id": ESCROW, "revoked_at": None}
-    for changes in ({"me": mine}, {"me": mine, "records": [live]}, {"records": []}):
+    for changes in ({"me": mine}, {"me": mine, "records": [live]}):
         settle(state, chain, **changes)
         assert state.removal_rotation_owed(VAULT, 7) == removal_note()
-    settle(state, chain_at(3), me=mine, records=[])  # not newer
-    assert state.removal_rotation_owed(VAULT, 7) == removal_note()
+    gone_at(state, 4)
+    settle(state, chain_at(4), me=mine, records=[])  # not newer
+    for changes in ({"records": []}, {"me": mine}, {"me": mine, "records": [live]}):
+        settle(state, chain, **changes)
+        assert state.removal_rotation_owed(VAULT, 7) is not None
     settle(state, chain, me=mine, records=[{**live, "revoked_at": "2027-01-01T00:00:00Z"}])
     assert state.removal_rotation_owed(VAULT, 7) is None
+
+
+def test_one_more_removal_is_not_covered_by_what_was_seen_before(state) -> None:
+    removal(state)
+    gone_at(state, 4)
+    removal(state, 4, GONE_ID)
+    assert state.removal_rotation_owed(VAULT, 7).removed_at is None
 
 
 def test_a_removal_the_service_refused_leaves_no_note(state) -> None:
     removal(state)
     removal(state, 3, GONE_ID)
     forget = state.forget_removal_rotation
-    for status, code in ((200, "ok"), (500, "error"), (408, "timeout"), (403, ""), (403, None), (None, "lost")):
+    for status, code in (
+        (200, "ok"), (500, "error"), (401, "unauthorized"), (403, "device_not_active"), (403, "unknown"),
+        (404, "not_found"), (409, "version_conflict"), (410, "gone"), (429, "rate_limited"), (None, "lost"),
+    ):
         with pytest.raises(VaultRefused) as error:
             forget(VAULT, ESCROW, user_id=7, status=status, code=code)
         assert error.value.code == "unverified"
-    forget(VAULT, GONE_ID, user_id=8, status=403, code="not_vault_owner")
-    forget(VAULT, GONE_ID, user_id=7, status=403, code="not_vault_owner")
+    forget(VAULT, GONE_ID, user_id=8, status=403, code="forbidden")
+    forget(VAULT, GONE_ID, user_id=7, status=403, code="forbidden")
     assert state.removal_rotation_owed(VAULT, 7) == removal_note()  # the accepted one stays
-    forget(VAULT, ESCROW, user_id=7, status=409, code="version_conflict")
+    forget(VAULT, ESCROW, user_id=7, status=403, code="forbidden")
     assert state.removal_rotation_owed(VAULT, 7) is None
 
 
@@ -537,14 +580,23 @@ def test_the_confirmation_of_this_computer_is_owed_until_it_is_dropped(state, pa
     assert owed(7) == owed(8) == frozenset()
 
 
+def test_one_account_takes_no_confirmation_from_another(state) -> None:
+    state.owe_device_confirmation("same", user_id=7)
+    state.owe_device_confirmation("same", user_id=8)
+    assert state.device_confirmations_owed(7) == state.device_confirmations_owed(8) == {"same"}
+    for number in range(40):
+        state.owe_device_confirmation(f"more-{number}", user_id=8)
+    assert len(state.device_confirmations_owed(8)) == 16 and state.device_confirmations_owed(7) == {"same"}
+
+
 def test_the_note_of_a_removal_is_settled_by_a_newer_version(state) -> None:
     assert state.removal_rotation_owed(VAULT, 7) is None
     removal(state, 3)
     removal(state, 2)
     state.owe_rotation(note(4))
-    settle(state, chain_at(3))
-    assert state.removal_rotation_owed(VAULT, 7) == removal_note()
-    settle(state, chain_at(4), made_here=chain_at(4).head)
+    gone_at(state, 3)
+    assert state.removal_rotation_owed(VAULT, 7) == replace(removal_note(), removed_at=3)
+    settle(state, chain_at(4), made_here=chain_at(4).head, sealed_ids=[])
     assert state.removal_rotation_owed(VAULT, 7) is None and state.rotation_owed(VAULT, 7) == note(4)
 
 
@@ -652,7 +704,7 @@ DAMAGE = [
     )
 ] + [
     ("device_confirmation_owed", value, ("device_confirmations_owed", 7)) for value in (
-        [], "", 1, {"d": None}, {"d": "7"})
+        [], "", 1, {"7": None}, {"7": "d"}, {"7": [1]})
 ] + [("registered_recovery_keys", value, ("registered_recovery_keys", VAULT)) for value in (
     [], {VAULT: "a"}, {VAULT: None}, {VAULT: {ESCROW: None}}, {VAULT: {ESCROW: {}}})
 ] + [("removal_owed", value, ("removal_rotation_owed", VAULT, 7)) for value in (
@@ -662,6 +714,11 @@ DAMAGE = [
     ("known_recovery_keys", value, ("known_recovery_keys", VAULT)) for value in (
         [], {VAULT: []}, {VAULT: {ESCROW: None}}, {VAULT: {ESCROW: without(GOOD_KNOWN, "keys_digest")}},
         {VAULT: {ESCROW: {**GOOD_KNOWN, "label": 1}}})
+] + [
+    ("pin_names", value, ("known_name", 7)) for value in ([], {"7": None}, {"7": ""}, {"7": 1})
+] + [
+    ("removal_owed", {VAULT: {"7": {**GOOD_REMOVAL, "removed_at": value}}}, ("removal_rotation_owed", VAULT, 7))
+    for value in (None, 0, "3")
 ] + [
     ("vault_heads_v2", {VAULT: None}, ("known_head", VAULT)),
     ("vault_heads", {VAULT: None}, ("known_head", VAULT)),
@@ -895,3 +952,33 @@ def test_another_record_under_a_known_id_leaves_what_was_verified(state) -> None
     before = state.known_recovery_keys(VAULT)
     state.remember_known_recovery_key(recovery_key(label="other", public_key=b"other"), day="2027-02-02")
     assert state.known_recovery_keys(VAULT) == before
+
+
+def test_the_first_name_of_a_teammate_stays(state) -> None:
+    state.remember_names({7: "Bob"})
+    state.remember_names({7: "Alice", 8: "Kim"})
+    assert (state.known_name(7), state.known_name(8), state.known_name(9)) == ("Bob", "Kim", None)
+
+
+def test_the_note_of_one_account_is_not_settled_for_another(state) -> None:
+    removal(state)
+    other = replace(ME_HERE, user_id=8, identity_id=chain_at(5).head.creator_identity_id)
+    settle(state, chain_at(4), me=other, records=[])
+    settle(state, chain_at(5), me=other, records=[], made_here=chain_at(5).head, sealed_ids=[])
+    assert state.removal_rotation_owed(VAULT, 7) == removal_note()
+
+
+def test_a_signature_wins_over_a_read_and_two_signatures_are_a_question(state) -> None:
+    bob, mallory = person("shown"), person("shown", 8, "their key")
+    pin_of(state, bob)
+    pin_of(state, mallory)
+    assert state.bind_identity_ids([mallory]) == frozenset()
+    assert not state.identity_id_proven(mallory)
+    assert state.bind_identity_ids([], proven=[bob]) == frozenset()
+    assert state.identity_id_holder("shown")[0] == 7 and state.identity_id_proven(bob)
+    assert state.bind_identity_ids([mallory]) == {"shown"}
+    assert state.bind_identity_ids([mallory], proven=[mallory]) == {"shown"}
+    assert state.identity_id_holder("shown")[0] == 7
+    # A yes moves it; the other pin, which signed too, is asked about in turn.
+    assert state.bind_identity_ids([mallory], approved=[mallory]) == frozenset()
+    assert state.bind_identity_ids([bob], proven=[bob]) == {"shown"}

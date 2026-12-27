@@ -47,7 +47,8 @@ from servonaut.screens._vault_blocked import blocked_sentence, state_word
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
-    approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
+    IdentityApprovalRequest, approval_title, device_status_label, grant_summary, markup_literal,
+    member_approval_lines, member_status_label, registered_question_who, role_label,
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
     strip_terminal_controls, terminal_safe,
 )
@@ -411,16 +412,13 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield DialogNotificationSpace()
-        title = approval_title(self._entry, self._changed)
-        body = [
-            Static(Text(scrub_for_demo(self.app, line)))
-            for line in self._lines if not line.startswith("Safety number:")  # not-ui: matches a service line
-        ]
+        title, lines = self._title_and_lines()
+        body = [Static(Text(scrub_for_demo(self.app, line))) for line in lines]
         named = [Static(literal(tr("Vault: {name}", name=self._vault_name)))] if self._vault_name else []
         yield DialogFrame(
             heading=Static(f"[bold]{title}[/bold]"),
             body=DialogBody(*named, *body[:-1]),
-            status=Vertical(*self._number_to_compare(), body[-1]),
+            status=Vertical(Static(Text(strip_terminal_controls(self._safety_number)), id="vault_member_sas"), body[-1]),
             actions=DialogActions(
                 Button(action_label(tr("Skip"), "esc"), id="vault_member_skip"),
                 Button(tr("Approve"), id="vault_member_approve", variant="warning" if self._changed else "primary"),
@@ -428,11 +426,32 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
             size="large", id="vault_member_modal",
         )
 
-    def _number_to_compare(self) -> list[Static]:
-        """The safety number, unless the question is not one a number answers."""
-        if getattr(self._entry, "registered_again", False) is True:
-            return []
-        return [Static(Text(strip_terminal_controls(self._safety_number)), id="vault_member_sas")]
+    def _title_and_lines(self) -> tuple[str, list[str]]:
+        """The heading and the sentences above and below the safety number."""
+        entry = self._entry
+        if not (isinstance(entry, IdentityApprovalRequest) and entry.registered_again):
+            said = [line for line in self._lines if not line.startswith("Safety number:")]  # not-ui: matches a service line
+            return approval_title(entry, self._changed), said
+        who = registered_question_who(entry)
+        first = who[:1].upper() + who[1:]
+        if not entry.seen_for:
+            return tr("Approve a vault identity that was registered again?"), [
+                tr("{who}'s vault identity was registered again, with the same keys you approved before.", who=first),
+                tr("Approve it only if {who} confirms that they did this.", who=who),
+            ]
+        if entry.seen_for_self:
+            said = [tr("This computer first saw this ID for {who} with other keys.", who=who)]
+        else:
+            said = [
+                tr("This computer first saw this ID for {other}.", other=entry.seen_for),
+                tr("One of the two was shown wrongly."),
+            ]
+        if entry.seen_number:
+            said.append(
+                tr("Safety number of the other keys: {number}", number=entry.seen_number) if entry.seen_for_self
+                else tr("Safety number of {other}: {number}", other=entry.seen_for, number=entry.seen_number))
+        return tr("Approve a vault identity under an ID seen before?"), [
+            *said, tr("Compare this safety number with {who} before approving.", who=who)]
 
     def on_mount(self) -> None:
         self.query_one("#vault_member_skip", Button).focus()

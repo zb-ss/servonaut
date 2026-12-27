@@ -125,14 +125,22 @@ class IdentityApprovalRequest(dict):
     retired: bool = False
     blocks_vault: bool = False
     is_own_account: bool = False
-    #: The approved keys under a new identity id: there is no number to compare.
+    #: The approved keys under an identity id not approved for them.
     registered_again: bool = False
-    #: With that: who else this computer had seen the id for, by name.
+    #: With that: whom this computer first saw the id for, by name, and whether
+    #: that is the same user with other keys.
     seen_for: str = ""
+    seen_for_self: bool = False
+    #: With that: the safety number of the keys it was first seen with.
+    seen_number: str = ""
+    #: The name this computer knew the person by before.
+    known_as: str = ""
 
     def __init__(
         self, *args: Any, retired: bool = False, blocks_vault: bool = False, is_own_account: bool = False,
-        registered_again: bool = False, seen_for: str = "", **kwargs: Any,
+        registered_again: bool = False, seen_for: str = "", seen_for_self: bool = False, known_as: str = "",
+        seen_number: str = "",
+        **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.retired = retired
@@ -141,11 +149,34 @@ class IdentityApprovalRequest(dict):
         self.is_own_account = is_own_account
         self.registered_again = registered_again
         self.seen_for = seen_for
+        self.seen_for_self = seen_for_self
+        self.seen_number = seen_number
+        self.known_as = known_as
+
+
+def named_user(known: str, listed: str, user_id: Any) -> str:
+    """A user by the name known here and the user ID, with what the service calls them now."""
+    name = known or listed
+    if not name:
+        return f"user {user_id}"
+    if known and listed and listed != known:
+        return f"{name} (user {user_id}, the service now calls them {listed})"
+    return f"{name} (user {user_id})"
+
+
+def registered_question_who(entry: IdentityApprovalRequest) -> str:
+    """How the questions about an ID name the person."""
+    listed = any(str(entry.get(key) or "").strip() for key in ("display_name", "name", "email"))
+    if entry.is_own_account:
+        return f"your own account (user {entry.get('user_id')})"
+    return named_user(entry.known_as, member_label(entry) if listed else "", entry.get("user_id"))
 
 
 def approval_title(entry: Mapping[str, Any], changed: bool) -> str:
     """The heading of an approval dialog."""
     if isinstance(entry, IdentityApprovalRequest) and entry.registered_again:
+        if entry.seen_for:
+            return "Approve a vault identity under an ID seen before?"
         return "Approve a vault identity that was registered again?"
     if isinstance(entry, IdentityApprovalRequest):
         return "Approve an earlier vault identity?" if entry.retired else "Approve a changed vault identity?"
@@ -165,18 +196,23 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
     if entry.is_own_account:
         label = "your own account"
     if entry.registered_again:
-        who = label if named or entry.is_own_account else f"user {entry.get('user_id')}"
-        if entry.seen_for:
+        who = registered_question_who(entry)
+        first = who[:1].upper() + who[1:]
+        number = f"Safety number: {safety_number}"
+        if not entry.seen_for:
             return [
-                f"{who[:1].upper()}{who[1:]}'s vault identity was registered again, and the service gave it an ID "
-                f"that this computer knows as {entry.seen_for}'s.",
-                f"Check with both of them first. Approve it only if {who} confirms that they did this.",
+                f"{first}'s vault identity was registered again, with the same keys you approved before.",
+                number,
+                f"Approve it only if {who} confirms that they did this.",
             ]
-        return [
-            f"{who[:1].upper()}{who[1:]}'s vault identity was registered again, with the same keys you approved "
-            "before.",
-            f"Approve it only if {who} confirms that they did this.",
-        ]
+        said = (
+            [f"This computer first saw this ID for {who} with other keys."] if entry.seen_for_self else
+            [f"This computer first saw this ID for {entry.seen_for}.", "One of the two was shown wrongly."]
+        )
+        if entry.seen_number:
+            other = "the other keys" if entry.seen_for_self else entry.seen_for
+            said.append(f"Safety number of {other}: {entry.seen_number}")
+        return [*said, number, f"Compare this safety number with {who} before approving."]
     if entry.retired:
         lines = [f"An earlier vault identity of {label} was never approved on this computer."]
     else:

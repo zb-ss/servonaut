@@ -601,16 +601,23 @@ def test_a_question_says_what_this_computer_verified_before(kind: str) -> None:
     assert before.label is None
 
 
-def test_the_keys_that_verified_are_handed_back_to_be_remembered() -> None:
+def test_only_keys_sealed_to_or_known_already_are_handed_back_to_be_remembered() -> None:
     good, drawer, forged = make(), make(label="drawer"), make(label="forged")
     records = [
         listed(good, grant_proof=proof_of(good)), listed(drawer), listed(forged, signature=b64(b"s" * 64))]
-    both = {(good.facts.escrow_id, "office safe"), (drawer.facts.escrow_id, "drawer")}
-    assert {(key.escrow_id, key.label) for key in rotation(records).verified} == both
-    # A key the person just said no to is not one to remember as verified.
-    declined = rotation(records, answers={drawer.facts.escrow_id: False})
-    assert {(key.escrow_id, key.label) for key in declined.verified} == {(good.facts.escrow_id, "office safe")}
-    assert rotation(records, owners=[]).verified == ()
+    assert rotation(records).verified == ()  # asked: nothing was sealed
+    known = {drawer.facts.escrow_id: known_key(drawer, "drawer")}
+    assert [k.escrow_id for k in rotation(records, known=known).verified] == [drawer.facts.escrow_id]
+    assert rotation(records, known=known, answers={drawer.facts.escrow_id: False}).verified == ()
+    two = records[:2]
+    sealed = rotation(two, answers={drawer.facts.escrow_id: True})
+    assert {k.escrow_id for k in sealed.verified} == {good.facts.escrow_id, drawer.facts.escrow_id}
+
+
+def test_a_key_that_was_only_shown_is_asked_about_as_new_again() -> None:
+    drawer = make(label="drawer")
+    first = rotation([listed(drawer)])
+    assert first.verified == () and first.questions[0].known_label is None
 
 
 def test_a_new_key_is_shown_with_the_start_of_its_id() -> None:
@@ -796,62 +803,104 @@ def removal_note(version: int) -> rk.RemovalOwed:
     return rk.RemovalOwed(VAULT_ID, version, BOB.user_id, frozenset({"gone"}))
 
 
+def removal_note(version: int) -> rk.RemovalOwed:
+    return rk.RemovalOwed(VAULT_ID, version, BOB.user_id, frozenset({"gone"}))
+
+
 # --- What an opening owes ---------------------------------------------------
 
-
-def key(name: str, **changes: Any):
-    """A verified live recovery key of the owner."""
-    return forge(FACTS, escrow_id=name, **changes)
+_MADE: dict[str, rk.MadeRecoveryKey] = {}
 
 
-def owed(*names: str, chain=CHAIN, **changes: Any) -> rk.OwedRecovery:
+def made_key(name: str) -> rk.MadeRecoveryKey:
+    """One key of the owner under *name*, the same at every use."""
+    return _MADE.setdefault(name, make(label=name))
+
+
+def ident(name: str) -> str:
+    return made_key(name).facts.escrow_id
+
+
+def digest_of(name: str) -> bytes:
+    facts = made_key(name).facts
+    return recovery_keys_digest(facts.public_key, facts.proof_public_key)
+
+
+def owed(
+    *names: str, chain=CHAIN, granted: tuple = (), registered_here=(), removed_ids=(), answers=None, known=None,
+    records=None, **changes: Any,
+) -> rk.OwedRecovery:
+    listing = [
+        listed(made_key(name), **({"grant_proof": proof_of(made_key(name))} if name in granted else {}))
+        for name in names
+    ] if records is None else records
     given: dict[str, Any] = {
-        "me": BOB, "is_owner": True, "had_recovery_key": True,
-        "verified_recovery_keys": [key(name) for name in names], "removed_ids": (), "registered_here": (),
-        "owners": [BOB.with_keys], "signers": SIGNERS, "known": {}, "note": None, "removal": None}
+        "me": BOB, "is_owner": True, "had_recovery_key": True, "records": listing,
+        "registered_here": {ident(name): digest_of(name) for name in registered_here},
+        "removed_ids": [ident(name) for name in removed_ids],
+        "known": {ident(name): value for name, value in (known or {}).items()},
+        "owners": [BOB.with_keys], "signers": SIGNERS, "note": None, "removal": None}
     given.update(changes)
-    digest = recovery_keys_digest(FACTS.public_key, FACTS.proof_public_key)
-    given["registered_here"] = dict.fromkeys(given["registered_here"], digest)
-    answers = given.pop("answers", None)
     if answers:
-        shown = rk.owed_recovery_key(chain, **given).questions
-        given["answers"] = answered(answers, shown, []) or {
-            rk.RecoveryKeyQuestion(identifier, None, None, keys_digest=digest): answer
-            for identifier, answer in answers.items()}
+        by_id = {ident(name): answer for name, answer in answers.items()}
+        given["answers"] = answered(by_id, rk.owed_recovery_key(chain, **given).questions, listing)
     return rk.owed_recovery_key(chain, **given)
+
+
+def grants(*names: str) -> rk.OwedRecovery:
+    return rk.OwedRecovery(rk.Owed.GRANT, grant=tuple(sorted(ident(name) for name in names)))
 
 
 def test_the_new_recovery_key_is_owed_until_it_is_there() -> None:
     assert owed().step is rk.Owed.REGISTER
     assert owed(had_recovery_key=None).step is rk.Owed.REGISTER
-    for other in (key("n", format=1), key("n", owner_identity_id=ALICE.identity_id), key("n", vault_id="x")):
-        assert owed(verified_recovery_keys=[other]).step is rk.Owed.REGISTER
-    assert owed("n", granted=["n"]) == rk.OwedRecovery(rk.Owed.NOTHING)
+    # Another's key, by an identity pinned here but not mine, and a record nobody signed.
+    other = listed(made_key("o"), owner_identity_id=ALICE.identity_id, signature=b64(b"s" * 64))
+    others = {"owners": [BOB.with_keys, ALICE.with_keys]}
+    assert owed(records=[other], **others).step is rk.Owed.REGISTER
+    assert owed(records=[listed(made_key("o"), signature=b64(b"s" * 64))]).step is rk.Owed.REGISTER
+    assert owed("n", granted=("n",)) == rk.OwedRecovery(rk.Owed.NOTHING)
 
 
 def test_only_a_key_made_here_gets_the_vault_key_unasked() -> None:
-    assert owed("n", registered_here=["n"]) == rk.OwedRecovery(rk.Owed.GRANT, grant=("n",))
+    assert owed("n", registered_here=["n"]) == grants("n")
     asked = owed("m", "n", registered_here=["n"])
     assert asked.step is rk.Owed.ASK and asked.grant == ()
-    assert [(q.escrow_id, q.label, q.problem) for q in asked.questions] == [("m", FACTS.label, None)]
-    yes = owed("m", "n", registered_here=["n"], answers={"m": True})
-    assert (yes.step, yes.grant) == (rk.Owed.GRANT, ("m", "n"))
-    no = owed("m", granted=["m"], answers={"m": False})
-    assert no == rk.OwedRecovery(rk.Owed.REMOVE, declined=("m",))
+    assert [(q.escrow_id, q.label, q.problem) for q in asked.questions] == [(ident("m"), "m", None)]
+    assert owed("m", "n", registered_here=["n"], answers={"m": True}) == grants("m", "n")
+    no = owed("m", granted=("m",), answers={"m": False})
+    assert no == rk.OwedRecovery(rk.Owed.REMOVE, declined=(ident("m"),))
     assert owed("m", answers={"m": 1}).step is rk.Owed.ASK
 
 
 def test_a_key_removed_here_gets_nothing_and_is_no_way_back() -> None:
     assert owed("n", removed_ids=["n"], registered_here=["n"], answers={"n": True}).step is rk.Owed.REGISTER
-    assert owed("n", granted=["n"], removed_ids=["n"]).step is rk.Owed.REGISTER
-    assert owed("m", "n", granted=["m"], removed_ids=["n"]) == rk.OwedRecovery(rk.Owed.NOTHING)
+    assert owed("n", granted=("n",), removed_ids=["n"]).step is rk.Owed.REGISTER
+    assert owed("m", "n", granted=("m",), removed_ids=["n"]) == rk.OwedRecovery(rk.Owed.NOTHING)
+
+
+def signed_by_alice(name: str) -> dict[str, Any]:
+    """A record of an identity that is my earlier one in the tests below."""
+    facts = forge(made_key(name).facts, owner_identity_id=ALICE.identity_id)
+    signature = crypto.sign(ALICE.signing_seed, TWO._registration_message(facts))
+    return listed(made_key(name), owner_identity_id=ALICE.identity_id, signature=b64(signature))
 
 
 def test_an_earlier_identity_of_the_owner_is_the_owner() -> None:
-    earlier = key("e", owner_identity_id=ALICE.identity_id)
-    mine = {"verified_recovery_keys": [earlier], "my_identity_ids": [ALICE.identity_id]}
-    assert owed(granted=["e"], **mine).step is rk.Owed.NOTHING
-    assert owed(**mine).step is rk.Owed.ASK
+    mine = {"records": [signed_by_alice("e")], "my_identity_ids": [ALICE.identity_id]}
+    assert owed(owners=[BOB.with_keys, ALICE.with_keys], **mine).step is rk.Owed.ASK
+    for changes in ({}, {"answers": {"e": True}}, {"registered_here": ["e"]}):
+        unpinned = owed(owners=[BOB.with_keys], **mine, **changes)
+        assert (unpinned.step, unpinned.grant) == (rk.Owed.ASK, ())
+        assert [q.problem for q in unpinned.questions] == ["owner_unknown"]
+    no = owed(owners=[BOB.with_keys], answers={"e": False}, **mine)
+    assert no.step is rk.Owed.REMOVE
+
+
+def test_a_good_key_listed_under_another_owner_id_is_found_at_the_opening() -> None:
+    record = listed(made_key("g"), owner_identity_id=MALLORY.identity_id)
+    plan = owed(records=[record])
+    assert plan.step is rk.Owed.ASK and [q.problem for q in plan.questions] == [None]
 
 
 def test_who_owes_nothing() -> None:
@@ -971,10 +1020,10 @@ def test_a_record_id_is_taken_in_its_plain_spelling_only(spell) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["removed_ids", "registered_here", "note", "removal", "known", "owners", "signers"])
+    "name", ["removed_ids", "registered_here", "note", "removal", "known", "owners", "signers", "records"])
 def test_what_the_state_knows_cannot_be_forgotten_when_asking_what_is_owed(name: str) -> None:
     given: dict[str, Any] = {
-        "me": BOB, "is_owner": True, "had_recovery_key": True, "verified_recovery_keys": [], "removed_ids": (),
+        "me": BOB, "is_owner": True, "had_recovery_key": True, "records": [], "removed_ids": (),
         "registered_here": {}, "owners": [], "signers": SIGNERS, "known": {}, "note": None, "removal": None}
     del given[name]
     with pytest.raises(TypeError):
@@ -1025,7 +1074,8 @@ def test_a_yes_to_one_record_is_not_a_yes_to_another() -> None:
 
 
 def test_a_key_made_here_is_granted_only_as_it_was_made() -> None:
-    plan = owed("n", registered_here=["n"], verified_recovery_keys=[key("n", public_key=b"k" * 1216)])
+    _other, record = swapped(made_key("n"))
+    plan = owed(records=[record], registered_here=["n"])
     assert (plan.step, plan.grant) == (rk.Owed.ASK, ())
     assert [q.problem for q in plan.questions] == ["record_changed"]
 
@@ -1035,33 +1085,100 @@ def compromised_bob() -> Signers:
         members=(Member(ALICE.with_keys, "owner"),), former=(Former(BOB.with_keys, compromised=True),))
 
 
-def test_a_key_registered_with_a_compromised_identity_is_never_sealed_to() -> None:
+def marked_bob() -> Signers:
+    return Signers(
+        members=(Member(BOB.with_keys, "owner"), Member(ALICE.with_keys, "admin")),
+        compromised_fingerprints=frozenset({BOB.with_keys.fingerprint}))
+
+
+@pytest.mark.parametrize("may_remove, after_no", [
+    (True, rk.RotationStep.REMOVE_FIRST), (False, rk.RotationStep.ASK_OWNER),
+], ids=["owner", "admin"])
+def test_a_key_of_a_compromised_owner_identity_is_sealed_to_after_a_yes(may_remove, after_no) -> None:
     made = make(label="drawer")
     identifier = made.facts.escrow_id
-    by_mark = Signers(
-        members=(Member(ALICE.with_keys, "owner"),),
-        compromised_fingerprints=frozenset({BOB.with_keys.fingerprint}))
+    record = listed(made)
+    for signers in (compromised_bob(), marked_bob()):
+        given = {"signers": signers, "may_remove": may_remove}
+        asked = rotation([record], **given)
+        assert (asked.step, asked.seal, asked.verified) == (rk.RotationStep.ASK, (), ())
+        assert [(q.problem, q.label, q.just_used) for q in asked.questions] == [
+            ("owner_compromised", "drawer", False)]
+        yes = rotation([record], answers={identifier: True}, **given)
+        assert yes.step is rk.RotationStep.ROTATE
+        assert [key.escrow_id for key in yes.seal] == [key.escrow_id for key in yes.verified] == [identifier]
+        no = rotation([record], answers={identifier: False}, **given)
+        assert (no.step, no.seal, no.declined) == (after_no, (), (identifier,))
+
+
+def test_a_key_sealed_to_before_the_report_is_asked_about_at_every_rotation() -> None:
+    made = make(label="drawer")
+    identifier = made.facts.escrow_id
+    # Registered with an identity not yet reported; an admin's app sealed to it then.
+    before = Signers(members=(Member(BOB.with_keys, "owner"), Member(ALICE.with_keys, "admin")))
+    asked = rotation([listed(made)], signers=before)
+    assert asked.step is rk.RotationStep.ASK
     record = listed(made, grant_proof=proof_of(made, by=ALICE))
-    for signers in (compromised_bob(), by_mark):
+    assert rotation([record], signers=before).step is rk.RotationStep.ROTATE
+    # After the report that admin's proof is as sound as before and decides nothing.
+    given = {"signers": marked_bob(), "known": {identifier: known_key(made, "drawer")}}
+    for _ in range(2):
+        after = rotation([record], **given)
+        assert (after.step, after.seal) == (rk.RotationStep.ASK, ())
+        assert [q.problem for q in after.questions] == ["owner_compromised"]
+        yes = rotation([record], answers={identifier: True}, **given)
+        assert yes.step is rk.RotationStep.ROTATE and len(yes.seal) == 1
+
+
+def test_the_key_just_used_is_asked_about_when_its_owner_identity_is_compromised() -> None:
+    made = make(label="drawer")
+    identifier = made.facts.escrow_id
+    note = rk.RotationOwed(
+        VAULT_ID, CHAIN.head.version, identifier, known_key(made).keys_digest, BOB.user_id)
+    record = listed(made, grant_proof=proof_of(made, by=ALICE))
+    given = {"signers": marked_bob(), "note": note}
+    asked = rotation([record], **given)
+    assert asked.step is rk.RotationStep.ASK
+    [question] = asked.questions
+    assert (question.problem, question.just_used) == ("owner_compromised", True)
+    assert rk.compromised_key_question(question).startswith("This is the recovery key that was just used.")
+    assert rotation([record], answers={identifier: True}, **given).step is rk.RotationStep.ROTATE
+
+
+def test_a_compromised_owners_record_that_does_not_verify_takes_only_a_no() -> None:
+    made = make(label="drawer")
+    identifier = made.facts.escrow_id
+    for record in (listed(made, signature=b64(b"s" * 64)), listed(made, label="other")):
         for answers in ({}, {identifier: True}):
-            plan = rotation([record], signers=signers, answers=answers)
-            assert (plan.step, plan.seal, plan.verified) == (rk.RotationStep.ASK, (), ())
-            assert [q.problem for q in plan.questions] == ["owner_compromised"]
-        no = rotation([record], signers=signers, answers={identifier: False})
-        assert (no.step, no.declined) == (rk.RotationStep.REMOVE_FIRST, (identifier,))
-    assert rk.RecoveryRefused.texts["owner_compromised"] == (
-        "This recovery key was registered with a vault identity that was reported as compromised.")
+            plan = rotation([record], signers=marked_bob(), answers=answers)
+            assert (plan.step, plan.seal) == (rk.RotationStep.ASK, ())
+            assert [q.problem for q in plan.questions] == ["recovery_record_invalid"]
+    changed = {identifier: known_key(make(label="another"))}
+    plan = rotation([listed(made)], signers=marked_bob(), known=changed, answers={identifier: True})
+    assert (plan.seal, [q.problem for q in plan.questions]) == ((), ["record_changed"])
 
 
-def test_an_opening_asks_about_a_compromised_key_even_once_granted() -> None:
-    mine = key("e", owner_identity_id=BOB.identity_id)
+def test_the_question_about_a_compromised_key_says_who_has_to_know() -> None:
+    question = rk.RecoveryKeyQuestion("id", "drawer", None, "owner_compromised")
+    assert rk.compromised_key_question(question) == (
+        "This recovery key was registered with a vault identity that was reported as lost or stolen. "
+        "Say yes only if you made it and still have the printed key; otherwise it has to be removed. "
+        "You are asked every time until a new recovery key is made and this one is removed.")
+    assert "only if Bob (user 2) made it and still has" in rk.compromised_key_question(question, "Bob (user 2)")
+
+
+def test_an_opening_asks_about_a_compromised_key_until_it_has_the_vault_key() -> None:
     signers = Signers(
         members=(Member(BOB.with_keys, "owner"),),
         compromised_fingerprints=frozenset({BOB.with_keys.fingerprint}))
-    for changes in ({}, {"granted": ["e"]}, {"registered_here": ["e"]}, {"answers": {"e": True}}):
-        plan = owed(verified_recovery_keys=[mine], signers=signers, **changes)
+    for changes in ({}, {"registered_here": ["e"]}):
+        plan = owed("e", signers=signers, **changes)
         assert (plan.step, plan.grant) == (rk.Owed.ASK, ())
         assert [q.problem for q in plan.questions] == ["owner_compromised"]
+    assert owed("e", signers=signers, answers={"e": True}) == grants("e")
+    assert owed("e", signers=signers, answers={"e": False}).step is rk.Owed.REMOVE
+    changed = owed("e", signers=signers, known={"e": known_key(make(label="another"))}, answers={"e": True})
+    assert (changed.grant, [q.problem for q in changed.questions]) == ((), ["record_changed"])
 
 
 def test_a_recovery_says_that_the_owner_identity_was_compromised() -> None:
@@ -1071,21 +1188,21 @@ def test_a_recovery_says_that_the_owner_identity_was_compromised() -> None:
         compromised_fingerprints=frozenset({BOB.with_keys.fingerprint}))
     found = find(made.printed, [listed(made)], signers=signers)
     assert (found.problem, found.recovery.owner_verified) == ("owner_compromised", False)
+    renamed = listed(made, owner_identity_id=MALLORY.identity_id)
+    assert find(made.printed, [renamed], signers=signers).problem == "owner_compromised"
     assert find(made.printed, [listed(made)]).problem is None
 
 
 def test_a_registration_begun_here_is_finished_in_any_vault() -> None:
     born = TWO.new_version(vault_id=VAULT_ID, scope=SCOPE, creator=BOB)
     chain = chain_of([born.record], vault_id=VAULT_ID, scope=SCOPE, creator=BOB)
-    wanted = rk.OwedRecovery(rk.Owed.GRANT, grant=("n",))
-    assert owed("n", "m", chain=chain, registered_here=["n"]) == wanted
-    assert owed("n", had_recovery_key=False, registered_here=["n"]) == wanted
+    assert owed("n", "m", chain=chain, registered_here=["n"]) == grants("n")
+    assert owed("n", had_recovery_key=False, registered_here=["n"]) == grants("n")
     assert owed("n", had_recovery_key=False) == rk.OwedRecovery(rk.Owed.NOTHING)
 
 
 def test_a_question_at_an_opening_says_what_was_verified_before() -> None:
-    before = rk.KnownRecoveryKey("office safe", "2027-01-01", recovery_keys_digest(
-        FACTS.public_key, FACTS.proof_public_key))
+    before = rk.KnownRecoveryKey("office safe", "2027-01-01", digest_of("n"))
     (question,) = owed("n", known={"n": before}).questions
     assert (question.known_label, question.problem) == ("office safe", None)
 
@@ -1129,3 +1246,16 @@ def test_a_delete_or_removal_is_no_write_with_the_vault_key() -> None:
         may_write(writes_with_key=False, exposed=True)
     refused("not_checked", may_write, writes_with_key=False, value_format=2)
     refused("not_checked", may_write, writes_with_key=1)
+
+
+def test_an_answer_outlives_an_unsigned_date_but_not_another_label() -> None:
+    made = make(label="drawer")
+    asked = rotation([listed(made, created_at="2027-01-01T00:00:00Z")]).questions[0]
+    given: dict[str, Any] = {
+        "owners": [BOB.with_keys], "signers": SIGNERS, "may_remove": True, "removed_ids": [], "known": {},
+        "note": None, "answers": {asked: True}}
+    later = rk.recovery_keys_at_rotation(CHAIN, records=[listed(made, created_at="2027-02-02T00:00:00Z")], **given)
+    assert later.step is rk.RotationStep.ROTATE
+    for changed in (dataclasses.replace(asked, label="x"), dataclasses.replace(asked, known_label="x"),
+                    dataclasses.replace(asked, problem="grant_proof_invalid")):
+        assert changed != asked

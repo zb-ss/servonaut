@@ -119,6 +119,12 @@ def signer_advice(
     if signer is None:
         return None
     name = listed_member_name(vault, signer) or "a member"
+    if vaults.roster.other_holder(signer) is not None:
+        return (
+            f"vault item {item_id} was written by {name}, whose vault identity is under an ID that this computer "
+            "first saw for another identity. Compare its safety number, approve it with Process grants or "
+            "`servonaut vault grants process`, then rotate again."
+        )
     if vaults.roster.waits(signer):
         return (
             f"vault item {item_id} was written by {name}, whose vault identity was registered again and is not "

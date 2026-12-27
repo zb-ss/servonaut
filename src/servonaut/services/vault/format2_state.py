@@ -48,9 +48,18 @@ _COMPROMISED_SIGNING, _EXPOSED_SIGNING = "compromised_signing_keys", "exposed_si
 _REMOVED, _HAD_KEY, _OWED = "removed_recovery_keys", "had_recovery_key", "recovery_owed"
 _REGISTERED, _REMOVAL = "registered_recovery_keys", "removal_owed"
 _CONFIRMATION = "device_confirmation_owed"
+# The name a teammate had when their identity was first seen here.
+_PIN_NAMES = "pin_names"
+# The pins that signed something over an identity id: proof that they claim it.
+_ID_PROOFS = "identity_id_proofs"
 _KNOWN = "known_recovery_keys"
 #: Everything kept about one vault, which goes when it is discarded.
 _PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN)
+
+#: Answers to the removal of a recovery key that leave it in place: not the owner.
+_REMOVAL_REFUSED = frozenset({(403, "forbidden")})
+#: Confirmations owed by one account; the oldest goes first.
+_MAX_DEVICE_NOTES = 16
 
 _HEX32 = re.compile(r"[0-9a-f]{64}")
 
@@ -146,7 +155,9 @@ def _removal_owed(vault_id: str, user_id: int, entry: object) -> RemovalOwed:
     _check(type(version) is int and version >= 1)
     escrow_ids = _strings(entry.get("escrow_ids"))
     _check(bool(escrow_ids) and all(escrow_ids))
-    return RemovalOwed(vault_id, version, user_id, frozenset(escrow_ids))
+    removed_at = _entry(entry, "removed_at")
+    _check(removed_at is None or (type(removed_at) is int and removed_at >= 1))
+    return RemovalOwed(vault_id, version, user_id, frozenset(escrow_ids), removed_at)
 
 
 def _account(user_id: object) -> str:
@@ -277,55 +288,84 @@ class Format2State:
         return frozenset(identity_id for identity_id, bound in table.items() if bound == name)
 
     def bind_identity_ids(
-        self, identities: Iterable[TrustedIdentity], *, approved: Iterable[TrustedIdentity] = ()
+        self, identities: Iterable[TrustedIdentity], *, approved: Iterable[TrustedIdentity] = (),
+        proven: Iterable[TrustedIdentity] = (), held_back: Collection[str] = (),
     ) -> frozenset[str]:
         """Store the ids of the pinned identities of one read; return those a person must approve.
 
-        A pin takes the id it is first seen with.  Another one joins it only if
-        it is *approved*; two new ones for one pin are both returned.  An id that
-        another pin holds, or that two pins claim at once, is returned too: an id
-        is chosen by the service, so this is a question and never a refusal.  An
-        approval is of one id under one pin, and moves the id there.  A returned
-        identity must not be used.
+        A pin takes the id it is first seen with, unless the id is *held_back*.
+        Another one joins it only if it is *approved*; two new ones for one pin
+        are both returned.  An id that another pin holds, or that two pins claim
+        at once, is returned too: an id is chosen by the service, so this is a
+        question and never a refusal.  An approval is of one id under one pin,
+        and moves the id there.  A returned identity must not be used.
+
+        *proven* are the pins that signed something over the id, verified with
+        keys pinned before.  Such a pin takes the id without a question from one
+        that never did; between two that did, it is a question.
         """
-        entries = list(identities)
-        require(all(isinstance(identity, TrustedIdentity) for identity in entries), "unverified")
-        pairs = {
-            (_name(identity.identity_id), _pin_name(identity.user_id, identity.fingerprint), identity.user_id,
-             identity.fingerprint.hex())
-            for identity in entries
-        }
-        granted = list(approved)
-        require(all(isinstance(identity, TrustedIdentity) for identity in granted), "unverified")
-        yes = frozenset(
-            (identity.identity_id, _pin_name(identity.user_id, identity.fingerprint)) for identity in granted
-        )
+        entries, granted, signed = list(identities), list(approved), list(proven)
+        require(all(isinstance(identity, TrustedIdentity) for identity in (*entries, *granted, *signed)),
+                "unverified")
+
+        def pair(identity: TrustedIdentity) -> tuple[str, str, int, str]:
+            return (_name(identity.identity_id), _pin_name(identity.user_id, identity.fingerprint),
+                    identity.user_id, identity.fingerprint.hex())
+
+        pairs = {pair(identity) for identity in (*entries, *signed)}
+        proofs_now = {pair(identity)[:2] for identity in signed}
+        yes = frozenset(pair(identity)[:2] for identity in granted)
+        later = frozenset(held_back)
         waiting: set[str] = set()
 
         def bind(state: dict[str, Any]) -> None:
             waiting.clear()
             table = _table(state, _IDENTITY_IDS)
             _strings(list(table.values()))
+            proofs = _table(state, _ID_PROOFS)
             pins = _table(state, "identity_pins")
-            taken = set(table.values())
-            new: dict[str, str] = {}
-            for identity_id, name, user_id, fingerprint in sorted(pairs):
+            for _, name, user_id, fingerprint in pairs:
                 require(name in pins or pins.get(str(user_id)) == fingerprint, "unverified")
+            before = dict(table)
+            for identity_id, name in sorted(proofs_now):
+                stored = _entry(proofs, identity_id)
+                claimers = [] if stored is None else _strings(stored)
+                if name not in claimers:
+                    claimers = [*claimers, name]
+                    proofs[identity_id] = claimers
+                    state[_ID_PROOFS] = proofs
+                if table.get(identity_id) not in claimers:
+                    table[identity_id] = name
+            # What a pin held before this read and still holds; a proof of an
+            # earlier identity in the same read does not count against its own.
+            taken = {pin for identity_id, pin in before.items() if table.get(identity_id) == pin}
+            new: dict[str, str] = {}
+            for identity_id, name, _, _ in sorted(pairs):
                 bound = table.get(identity_id)
                 if bound == name:
                     continue
                 if (identity_id, name) not in yes:
-                    rivals = {other for other, pin, _, _ in pairs if pin == name}
+                    rivals = {other for other, pin, _, _ in pairs
+                              if pin == name and (other, pin) not in proofs_now}
                     claims = {pin for other, pin, _, _ in pairs if other == identity_id}
-                    if bound is not None or len(claims) > 1 or name in taken or len(rivals) > 1:
+                    if (bound is not None or identity_id in later or len(claims) > 1
+                            or name in taken or len(rivals) > 1):
                         waiting.add(identity_id)
                         continue
                 new[identity_id] = name
-            if new:
+            if new or table != before:
                 state[_IDENTITY_IDS] = {**table, **new}
 
         self.update(bind)
         return frozenset(waiting)
+
+    def identity_id_proven(self, identity: TrustedIdentity) -> bool:
+        """Whether this pin holds the id and has signed something over it."""
+        name = _pin_name(identity.user_id, identity.fingerprint)
+        state = self.load()
+        claimers = _entry(_table(state, _ID_PROOFS), _name(identity.identity_id))
+        holder = _entry(_table(state, _IDENTITY_IDS), identity.identity_id)
+        return holder == name and claimers is not None and name in _strings(claimers)
 
     def identity_id_holder(self, identity_id: str) -> tuple[int, bytes] | None:
         """The pin an id is bound to, as user id and identity fingerprint."""
@@ -337,6 +377,25 @@ class Format2State:
         user_id, _, fingerprint = name.partition(":")
         _check(user_id.isdigit())
         return int(user_id), _bytes32(fingerprint)
+
+    def known_name(self, user_id: int) -> str | None:
+        """What this computer first called a teammate; ``None``: it never noted a name."""
+        name = _entry(_table(self.load(), _PIN_NAMES), _account(user_id))
+        _check(name is None or (isinstance(name, str) and bool(name)))
+        return name
+
+    def remember_names(self, names: Mapping[int, str]) -> None:
+        """Note the names of pinned teammates.  The first one stays."""
+        new = {_account(user_id): _name(name) for user_id, name in names.items()}
+
+        def record(state: dict[str, Any]) -> None:
+            table = _table(state, _PIN_NAMES)
+            added = {account: name for account, name in new.items() if account not in table}
+            if added:
+                state[_PIN_NAMES] = {**table, **added}
+
+        if new:
+            self.update(record)
 
     # --- our own keys ------------------------------------------------------
 
@@ -648,8 +707,10 @@ class Format2State:
             stored = _entry(notes, account)
             before = None if stored is None else _removal_owed(vault_id, user_id, stored)
             ids = {escrow_id} if before is None else {escrow_id, *before.escrow_ids}
+            # What was seen gone before says nothing about this removal.
+            later = {name: value for name, value in (stored or {}).items() if name != "removed_at"}
             notes[account] = {
-                **(stored or {}), "escrow_ids": sorted(ids),
+                **later, "escrow_ids": sorted(ids),
                 "version": version if before is None else max(version, before.version),
             }
             table[vault_id] = notes
@@ -660,19 +721,16 @@ class Format2State:
     def forget_removal_rotation(
         self, vault_id: str, escrow_id: str, *, user_id: int, status: int, code: str
     ) -> None:
-        """For a removal the service refused for certain.
+        """For a removal the service refused while the key still stands.
 
-        That is a 4xx with its own code.  A lost answer, or one that says
-        nothing about the request, leaves the note: the key may be gone.
+        Only the refusals in ``_REMOVAL_REFUSED`` say that.  "Not found" means
+        the key is gone, as after a success; a lost answer or any other one
+        leaves the note.
         """
         _name(vault_id)
         _name(escrow_id)
         account = _account(user_id)
-        require(
-            type(status) is int and 400 <= status < 500 and status != 408
-            and isinstance(code, str) and bool(code),
-            "unverified",
-        )
+        require((status, code) in _REMOVAL_REFUSED, "unverified")
 
         def forget(state: dict[str, Any]) -> None:
             table = _table(state, _REMOVAL)
@@ -690,19 +748,21 @@ class Format2State:
 
     def settle_rotation(
         self, chain: VerifiedChain, *, me: OwnIdentity, records: Iterable[Any] | None,
-        made_here: VerifiedVersion | None = None,
+        made_here: VerifiedVersion | None = None, sealed_ids: Collection[str] | None = None,
     ) -> None:
         """Drop the notes of a vault that *chain* settles.
 
-        A recovery's note goes with any newer version.  A removal's goes, for the
-        account of *me*, with a newer version that this computer made
-        (*made_here*, of the rotation the service accepted) and that is in the
-        chain; or once the newest version was made by *me* and *records*, the
-        vault's recovery keys as listed, no longer hold what was removed.
-        ``None``: they were not read.
+        A recovery's note goes with any newer version.  For a removal, first the
+        head is noted at which *records*, the vault's recovery keys as listed,
+        no longer hold what was removed (``None``: they were not read).  The note
+        of the account of *me* then goes with a version above that one: one this
+        computer made (*made_here*, of the rotation the service accepted, with
+        *sealed_ids*, the recovery keys it was sealed to), or the newest version
+        if *me* made it.
         """
         require(isinstance(chain, VerifiedChain) and isinstance(me, OwnIdentity), "unverified")
         require(made_here is None or isinstance(made_here, VerifiedVersion), "unverified")
+        require(made_here is None or sealed_ids is not None, "unverified")
         ours = made_here is not None and any(
             (version.version, version.record_hash) == (made_here.version, made_here.record_hash)
             for version in chain.versions
@@ -721,11 +781,16 @@ class Format2State:
             if stored is None:
                 return
             note = _removal_owed(chain.vault_id, me.user_id, stored)
-            gone = (
-                listed is not None and not note.escrow_ids & listed
-                and chain.head.version > note.version and chain.head.creator_identity_id == me.identity_id
-            )
-            if gone or (ours and made_here.version > note.version):
+            gone = listed is not None and not note.escrow_ids & listed
+            if note.removed_at is None:
+                if gone:
+                    stored["removed_at"] = chain.head.version
+                return
+            if sealed_ids is not None and note.escrow_ids.intersection(sealed_ids):
+                return
+            after = max(note.version, note.removed_at)
+            mine = gone and chain.head.version > after and chain.head.creator_identity_id == me.identity_id
+            if mine or (ours and made_here.version > after):
                 del notes[account]
 
         self.update(settle)
@@ -734,32 +799,42 @@ class Format2State:
 
     def device_confirmations_owed(self, user_id: int) -> frozenset[str]:
         """The device ids of this account whose stored keys the service has not yet accepted."""
-        _account(user_id)
-        table = _table(self.load(), _CONFIRMATION)
-        _check(all(type(owner) is int and owner >= 1 for owner in table.values()))
-        return frozenset(device_id for device_id, owner in table.items() if owner == user_id)
+        entry = _entry(_table(self.load(), _CONFIRMATION), _account(user_id))
+        return frozenset(() if entry is None else _strings(entry))
 
     def owe_device_confirmation(self, device_id: str, *, user_id: int) -> None:
-        """Written together with the keys of a computer that was just added."""
+        """Written together with the keys of a computer that was just added.
+
+        Kept by account and device id: the service chooses the ids.
+        """
         _name(device_id)
-        _account(user_id)
+        account = _account(user_id)
 
         def record(state: dict[str, Any]) -> None:
             table = _table(state, _CONFIRMATION)
-            table[device_id] = user_id
-            state[_CONFIRMATION] = table
+            stored = _entry(table, account)
+            owed = [] if stored is None else _strings(stored)
+            if device_id not in owed:
+                table[account] = [*owed, device_id][-_MAX_DEVICE_NOTES:]
+                state[_CONFIRMATION] = table
 
         self.update(record)
 
     def forget_device_confirmation(self, device_id: str, *, user_id: int) -> None:
         """At ``CONFIRMED``, or once the keys of that device are deleted."""
         _name(device_id)
-        _account(user_id)
+        account = _account(user_id)
 
         def forget(state: dict[str, Any]) -> None:
             table = _table(state, _CONFIRMATION)
-            if _entry(table, device_id) == user_id:
-                del table[device_id]
+            stored = _entry(table, account)
+            if stored is None:
+                return
+            left = [owed for owed in _strings(stored) if owed != device_id]
+            if left:
+                table[account] = left
+            else:
+                del table[account]
 
         self.update(forget)
 

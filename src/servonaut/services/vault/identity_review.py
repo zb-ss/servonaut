@@ -5,7 +5,7 @@ import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
-from .display import IdentityApprovalRequest, member_label
+from .display import IdentityApprovalRequest, member_label, named_user
 from .roster_pins import IdentityPinChangedError
 from .team_vault_client import PendingIdentity, TeamVaultClient
 
@@ -65,15 +65,20 @@ class IdentityReview:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     @staticmethod
-    def _name_of(vault: Mapping[str, Any], user_id: int | None) -> str:
-        """How to name another user of the question; empty when there is none."""
-        if user_id is None:
-            return ""
+    def _roster_name(vault: Mapping[str, Any], user_id: int | None) -> str:
+        """The roster's name of a user; empty when it gives none."""
         for row in vault.get("roster", []):
             if isinstance(row, Mapping) and row.get("user_id") == user_id:
                 if any(str(row.get(key) or "").strip() for key in ("display_name", "name", "email")):
                     return member_label(row)
-        return f"user {user_id}"
+        return ""
+
+    def _holder_name(self, vault: Mapping[str, Any], user_id: int | None) -> str:
+        """The other holder of a disputed ID, by the name this computer knew first."""
+        if user_id is None:
+            return ""
+        return named_user(
+            self._vaults.roster.known_name(user_id) or "", self._roster_name(vault, user_id), user_id)
 
     def request_for(self, vault: Mapping[str, Any], pending: PendingIdentity) -> IdentityApprovalRequest:
         """The prompt subject: the roster's name for the same user id, else only the user id."""
@@ -81,7 +86,10 @@ class IdentityReview:
             user_id=pending.user_id, retired=pending.retired, blocks_vault=pending.blocks_vault,
             is_own_account=self._own_user_id() == pending.user_id,
             registered_again=pending.registered_again,
-            seen_for=self._name_of(vault, pending.seen_for),
+            seen_for=self._holder_name(vault, pending.seen_for),
+            seen_for_self=pending.seen_for == pending.user_id,
+            seen_number=pending.seen_number,
+            known_as=(self._vaults.roster.known_name(pending.user_id) or "") if pending.registered_again else "",
         )
         entry = next(
             (

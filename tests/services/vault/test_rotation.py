@@ -87,3 +87,18 @@ async def test_a_roster_identity_the_vault_does_not_list_is_not_granted_to(monke
         "roster": [{"user_id": 2, "status": "awaiting_approval", "identity": {"user_id": 2, "grantable": True}}],
     })
     assert [row["reason"] for row in result["skipped"]] == ["identity_not_listed"] and not result["accepted"]
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_member_is_not_sealed_to_at_a_rotation() -> None:
+    local = SimpleNamespace(
+        identity_id="local", user_id=1, fingerprint="aa" * 32, signing_seed=b"a" * 32, encryption_secret_key=b"b" * 32)
+    vaults = SimpleNamespace(
+        _pins=None, roster=SimpleNamespace(waits=lambda _identity: True, unlisted=lambda _vault, _identity: False))
+    left_out: list = []
+    grants = await RotationService(vaults, None, strict_verification=False)._recipient_grants(
+        {"vault_id": "v", "scope": "team:t", "roster": [{"user_id": 2, "role": "member", "status": "granted",
+         "identity": {"identity_id": "waiting", "user_id": 2, "grantable": True}}]},
+        1, crypto.x25519_public(b"e" * 32), b"f" * 32, local, approval=None, left_out=left_out,
+    )
+    assert [grant["recipient_identity_id"] for grant in grants] == ["local"] and left_out == []
