@@ -9,8 +9,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tests.services.vault.fake_state import FakeState, pins_of
+from tests.format2_position import only_off, only_on
 from servonaut.services.vault.reported_holder import reported_grant
 from servonaut.services.vault import crypto
+from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.items import VaultItemService
@@ -149,10 +151,21 @@ def test_the_grant_opens_only_after_that_identity_was_approved(tmp_path):
     assert computer.note()["fingerprint"] == SAM["fingerprint"]
 
 
-def test_a_pin_from_before_is_not_enough(tmp_path):
+@only_off("with format 2 on that pin opens the vault, for reading and for a key change")
+def test_with_format_2_off_a_pin_from_before_is_not_enough(tmp_path):
     computer = _Computer(tmp_path, pinned=(FORMER, SAM))
     with pytest.raises(VaultReportedHolderApprovalNeeded):
         computer.client.open_my_grant(_vault())
+
+
+@only_on("a pin from before the report opens the vault and allows nothing to be written")
+def test_with_format_2_on_a_pin_from_before_opens_and_writes_nothing(tmp_path):
+    computer, vault = _Computer(tmp_path, pinned=(FORMER, SAM)), _vault()
+
+    assert computer.client.open_my_grant(vault) == SECRET
+
+    with pytest.raises(VaultRefused, match="rotate it first"):
+        computer.client.require_may_write(vault)
 
 
 def _as_admin(vault):

@@ -12,9 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.format2_position import SWITCHED_ON, only_off, only_on
 from servonaut.cli import vault as cli_vault
 from servonaut.services.api_client import ClientUpdateRequiredError, APIError, RateLimitedError
 from servonaut.services.vault import crypto
+from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.errors import VaultUserError, vault_failure_reason
 from servonaut.services.vault.grant_processor import GrantProcessor
@@ -258,6 +260,7 @@ async def test_rotation_needs_no_item_fetch_when_the_list_carries_both_signature
     assert plain.fetched == [ITEM_ID]
 
 
+@only_off("with format 2 on a person is asked about such an item first")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("leaver", [ADMIN, MEMBER], ids=["admin", "member"])
 async def test_rotation_after_the_author_left_keeps_their_items(leaver) -> None:
@@ -267,6 +270,22 @@ async def test_rotation_after_the_author_left_keeps_their_items(leaver) -> None:
 
     await service.rotation.rotate(VAULT_ID)
 
+    assert await service.read() == "opaque"
+
+
+@only_on("an item of someone who left, never read here, is kept only on a person's yes")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("leaver", [ADMIN, MEMBER], ids=["admin", "member"])
+async def test_an_unread_item_of_someone_who_left_is_asked_about(leaver) -> None:
+    service = _Service([_item(leaver)])
+    await service.client.get_vault(VAULT_ID)
+    service.leaves(leaver)
+
+    with pytest.raises(VaultRotationBlockedError, match="whether to keep"):
+        await service.rotation.rotate(VAULT_ID)
+    assert service.rotations == []
+
+    await service.rotation.rotate(VAULT_ID, ask=lambda _question: True)
     assert await service.read() == "opaque"
 
 
@@ -280,6 +299,7 @@ async def test_rotation_accepts_an_earlier_author_whose_item_a_current_admin_wra
     assert await service.read() == "opaque"
 
 
+@only_off("with format 2 on the question is whether to keep the item")
 @pytest.mark.asyncio
 async def test_rotation_asks_to_approve_an_earlier_author_this_computer_never_saw() -> None:
     service = _Service([_item(MEMBER)])
@@ -291,6 +311,20 @@ async def test_rotation_asks_to_approve_an_earlier_author_this_computer_never_sa
     service.client._pins.approve_retired(MEMBER.wire)
     await service.rotation.rotate(VAULT_ID)
     assert await service.read() == "opaque"
+
+
+@only_on("a yes keeps the item without approving its author")
+@pytest.mark.asyncio
+async def test_an_earlier_author_this_computer_never_saw_is_asked_about() -> None:
+    service = _Service([_item(MEMBER)])
+    service.leaves(MEMBER)
+
+    with pytest.raises(VaultRotationBlockedError, match="whether to keep"):
+        await service.rotation.rotate(VAULT_ID)
+    await service.rotation.rotate(VAULT_ID, ask=lambda _question: True)
+
+    assert await service.read() == "opaque"
+    assert not service.client._pins.is_pinned(MEMBER.wire)
 
 
 @pytest.mark.asyncio
@@ -1265,7 +1299,12 @@ async def test_an_owner_with_a_new_identity_keeps_using_the_team_vault(seen_befo
             service.client.approve_identity(answer, identity)
 
     assert await service.read() == "opaque"
-    await _write(service)
+    if SWITCHED_ON:
+        # The earlier identity last changed the key: nothing is written before it was changed again.
+        with pytest.raises(VaultRefused, match="rotate it first"):
+            await _write(service)
+    else:
+        await _write(service)
 
 
 def _answers(service: _Service, *answers: dict) -> list[str]:
@@ -1338,6 +1377,7 @@ def _placeholder_grant(service: _Service) -> None:
     service.vault["my_grant"] = {"version": 1, "update_required": True}
 
 
+@only_off("an app that says it knows format 2 treats such a grant as a fault of the service")
 @pytest.mark.asyncio
 async def test_a_placeholder_grant_still_leads_to_the_item_list() -> None:
     service = _Service([])
@@ -1359,12 +1399,26 @@ async def test_a_placeholder_grant_still_leads_to_the_item_list() -> None:
     assert asked == [VAULT_ID]
 
 
+@only_off("an app that says it knows format 2 treats such a grant as a fault of the service")
 @pytest.mark.asyncio
 async def test_nothing_is_written_under_a_placeholder_grant() -> None:
     service = _Service([])
     _placeholder_grant(service)
 
     with pytest.raises(VaultUserError, match="update Servonaut"):
+        await service.item_service.write_item(VAULT_ID, ITEM_ID, "secret", SECRET, expected_revision=0)
+    assert service.posts == []
+
+
+@only_on("such a grant is a fault of the service: nothing is read or written")
+@pytest.mark.asyncio
+async def test_a_placeholder_grant_is_refused_as_a_fault_of_the_service() -> None:
+    service = _Service([])
+    _placeholder_grant(service)
+
+    with pytest.raises(VaultRefused, match="does not fit this app"):
+        await service.client.get_vault(VAULT_ID)
+    with pytest.raises(VaultRefused, match="does not fit this app"):
         await service.item_service.write_item(VAULT_ID, ITEM_ID, "secret", SECRET, expected_revision=0)
     assert service.posts == []
 

@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.format2_position import only_off, only_on
 from servonaut.services.vault import crypto
+from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.items import VaultItemService
 from servonaut.services.vault.local_state import VaultLocalState
@@ -202,6 +204,7 @@ def _no_longer_reported(vault, *, usable):
             "roster": [vault["roster"][0], {**vault["roster"][1], "status": "granted", "identity": sam}]}
 
 
+@only_off("with format 2 on a report once seen is remembered")
 @pytest.mark.asyncio
 async def test_the_accepted_report_counts_until_the_key_was_changed(tmp_path):
     computer, vault = base._Computer(tmp_path), base._vault()
@@ -213,6 +216,20 @@ async def test_the_accepted_report_counts_until_the_key_was_changed(tmp_path):
         computer.client.open_my_grant(later)
 
     assert computer.note() is not None and computer.pins == pins
+
+
+@only_on("a report once seen is remembered, so a later answer without it changes nothing")
+@pytest.mark.asyncio
+async def test_a_report_the_service_takes_back_is_still_counted(tmp_path):
+    computer, vault = base._Computer(tmp_path), base._vault()
+    base._approve(computer, vault)
+    later = _no_longer_reported(vault, usable=True)
+
+    assert computer.client.open_my_grant(later) == base.SECRET
+
+    assert computer.note() is not None
+    with pytest.raises(VaultRefused, match="rotate it first"):
+        computer.client.require_may_write(later)
 
 
 @pytest.mark.asyncio
@@ -336,6 +353,7 @@ def _approved_by_the_reported(tmp_path):
     return computer, vault
 
 
+@only_off("with format 2 on the key has to be changed first")
 @pytest.mark.asyncio
 async def test_members_are_confirmed_again_after_a_report(tmp_path):
     computer, vault = _approved_by_the_reported(tmp_path)
@@ -343,6 +361,17 @@ async def test_members_are_confirmed_again_after_a_report(tmp_path):
     run, _asked = await _grant_run(computer, vault)
 
     assert [entry["user_id"] for entry in run["pending_confirmation"]] == [3]
+    computer.client._signed.assert_not_awaited()
+
+
+@only_on("nobody gets access under a key last changed by a reported identity")
+@pytest.mark.asyncio
+async def test_no_member_is_asked_about_before_the_key_was_changed(tmp_path):
+    computer, vault = _approved_by_the_reported(tmp_path)
+
+    with pytest.raises(VaultRefused, match="rotate it first"):
+        await _grant_run(computer, vault)
+
     computer.client._signed.assert_not_awaited()
 
 

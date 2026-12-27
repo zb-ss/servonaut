@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
+from tests.format2_position import only_off
 from servonaut.services import format2_switch
 from servonaut.services.api_client import (
     APIClient,
@@ -42,6 +43,7 @@ _OTHER_ROUTES = [
 ]
 
 
+@only_off("it is about the released switch being off")
 def test_the_released_switch_is_off_and_tries_nothing() -> None:
     def tried() -> bool:
         raise AssertionError("the algorithms were tried")
@@ -98,7 +100,8 @@ async def _ask(client: APIClient, path: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("switch, value", [(ON, "2"), (CANNOT, "1"), (OFF, None), (None, None)])
+@pytest.mark.parametrize("switch, value", [(ON, "2"), (CANNOT, "1"), (OFF, None),
+    pytest.param(None, None, marks=only_off("the client's own switch is the released one"))])
 async def test_every_request_of_the_client_follows_its_switch(switch, value: str | None) -> None:
     seen: list[httpx.Request] = []
     client = _client(switch, seen)

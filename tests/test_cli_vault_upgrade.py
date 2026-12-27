@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from tests.format2_position import only_off
 from servonaut.cli import vault as cli_vault
 from servonaut.services import format2_switch
 
@@ -26,6 +27,7 @@ def switched_on(monkeypatch):
     monkeypatch.setattr(format2_switch, "FORMAT2_READY", True)
 
 
+@only_off("with it on the command exists")
 def test_there_is_no_such_command_while_the_switch_is_off():
     with pytest.raises(SystemExit):
         parser().parse_args(["vault", "upgrade", "--vault", VAULT])

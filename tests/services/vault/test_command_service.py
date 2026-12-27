@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tests.format2_position import only_off, only_on
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import crypto
 from servonaut.services.vault.command_service import VaultCommandService, VaultSshLease
@@ -132,6 +133,7 @@ async def test_async_confirmation_is_supported() -> None:
     assert await VaultCommandService._confirmed(confirmation, "safety") is True
 
 
+@only_off("this fake service offers no format 2, so no computer can be added")
 @pytest.mark.asyncio
 async def test_add_device_returns_server_deadline_and_discards_on_bad_registration() -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
@@ -157,6 +159,20 @@ async def test_add_device_returns_server_deadline_and_discards_on_bad_registrati
         await service.add_device(device_name="new device", platform="linux")
     # The registration reached the service: withdraw it there, which also destroys the keys.
     identity.withdraw_pending_device.assert_awaited_once_with()
+
+
+@only_on("a service without format 2 cannot add a computer")
+@pytest.mark.asyncio
+async def test_a_service_without_format_2_gets_no_new_computer() -> None:
+    service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    identity = MagicMock()
+    identity.register_pending_device = AsyncMock()
+    service.identity = identity
+
+    with pytest.raises(RuntimeError, match="use the recovery key"):
+        await service.add_device(device_name="new device", platform="linux")
+
+    identity.register_pending_device.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1425,6 +1441,7 @@ def _approval_pair(tmp_path):
     return service, server, pending_side_sas
 
 
+@only_off("the app takes no part in a format 1 approval any more")
 @pytest.mark.asyncio
 async def test_approve_device_matches_pending_sas_without_server_echo_of_approver_nonce(tmp_path) -> None:
     service, server, pending_side_sas = _approval_pair(tmp_path)
@@ -1443,6 +1460,7 @@ async def test_approve_device_matches_pending_sas_without_server_echo_of_approve
     assert not any(path.endswith("/reject") for path in paths)
 
 
+@only_off("the app takes no part in a format 1 approval any more")
 @pytest.mark.asyncio
 async def test_approve_device_declined_safety_number_rejects_as_mismatch(tmp_path) -> None:
     service, server, _pending_side_sas = _approval_pair(tmp_path)
@@ -1454,6 +1472,21 @@ async def test_approve_device_declined_safety_number_rejects_as_mismatch(tmp_pat
     assert (method, path.rsplit("/", 1)[-1]) == ("POST", "reject")
     assert body == {"reason": "sas_mismatch"} or (isinstance(body, dict) and body.get("reason") == "sas_mismatch")
     assert not any(call_path.endswith("/approve") for _m, call_path, _b in server.calls)
+
+
+@only_on("a service without format 2 takes no approval from this app")
+@pytest.mark.asyncio
+async def test_no_approval_is_given_on_a_service_without_format_2(tmp_path, monkeypatch) -> None:
+    async def settings(_server, _path, **_kwargs):
+        return {}
+
+    monkeypatch.setattr(_ApprovalServer, "get", settings, raising=False)
+    service, server, _pending_side_sas = _approval_pair(tmp_path)
+
+    with pytest.raises(RuntimeError, match="use the recovery key"):
+        await service.approve_device(device_id=server.device_id, confirmation=lambda _value: True)
+
+    assert not any(path.endswith(("/approve", "/reject")) for _method, path, _body in server.calls)
 
 
 def _bind_service(monkeypatch, trusted: list[str]) -> VaultCommandService:
@@ -2981,6 +3014,7 @@ def test_an_unwritable_state_file_never_blocks_unlocking(tmp_path) -> None:
     assert service.unlock_existing_identity() is True
 
 
+@only_off("this fake service offers no format 2, so no computer can be added")
 @pytest.mark.asyncio
 async def test_add_device_names_this_computer_and_cancel_withdraws_the_request(monkeypatch) -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
@@ -3683,6 +3717,7 @@ async def test_setup_on_a_mac_enrols_the_device_as_macos(tmp_path, on_a_mac) -> 
     assert store.identity is not None
 
 
+@only_off("this fake service offers no format 2, so no computer can be added")
 @pytest.mark.asyncio
 async def test_add_device_on_a_mac_registers_the_device_as_macos(tmp_path, on_a_mac) -> None:
     expiry = (datetime_module.datetime.now(datetime_module.timezone.utc) + datetime_module.timedelta(minutes=5)).isoformat()
