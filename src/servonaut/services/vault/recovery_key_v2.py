@@ -99,6 +99,22 @@ def _require_able(
     _require(own_record is OwnRecord.PUBLISHED, "own_keys_missing")
 
 
+def require_able(
+    chain: VerifiedChain, me: OwnIdentity, is_owner: bool, own_record: OwnRecord, exposed: bool
+) -> None:
+    """Whether this person can use a recovery key here: said before one is typed."""
+    _require_able(chain, me, is_owner, own_record, exposed)
+
+
+def uncheckable_keys(
+    chain: VerifiedChain, records: Iterable[Any], owners: Iterable[TrustedIdentity]
+) -> list[Mapping[str, Any]]:
+    """The live records that no identity of the owner known here signed."""
+    pinned = {owner.identity_id: owner for owner in owners}
+    return [record for _escrow_id, record, differing in _live(records)
+            if not differing and _owner_of(record, chain, pinned)[0] is None]
+
+
 # --- Before writing ---------------------------------------------------------
 
 
@@ -710,6 +726,7 @@ def recovery_keys_at_rotation(
     note: RotationOwed | None,
     registered_here: Mapping[str, bytes] | None = None,
     own_identity_id: str | None = None,
+    typed: Mapping[str, bytes] | None = None,
 ) -> RecoveryRotation:
     """Which recovery keys a new version of the vault key is sealed to.
 
@@ -754,6 +771,15 @@ def recovery_keys_at_rotation(
         key, label, problem, unasked = None, None, None, False
         if differing:
             problem = "recovery_record_invalid"
+        elif escrow_id in (typed or {}):
+            # Its printed key was typed in this run: that proves these public keys, and
+            # keeping it was the person's decision.
+            label = None if signed is None else signed.label
+            try:
+                key = TWO.noted_recovery_key(record, vault_id=chain.vault_id, keys_digest=typed[escrow_id])
+                key, unasked = signed or key, True
+            except (VaultRefused, crypto.VaultCryptoError):
+                problem = "record_changed"
         elif owner is not None and _is_compromised(owner, signers) and signed is None:
             problem = "recovery_record_invalid"
         elif before is not None and digest is not None and digest != before.keys_digest:
@@ -766,7 +792,7 @@ def recovery_keys_at_rotation(
             label = None if signed is None else signed.label
             try:
                 key = recovery_key_for_rotation(record, note=note)
-                unasked = True
+                key, unasked = signed or key, True
             except RecoveryRefused:
                 problem = "recovery_record_invalid"
         elif owner is None:

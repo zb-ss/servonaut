@@ -57,6 +57,7 @@ from .display import (
     vault_owner_label,
 )
 from .errors import (
+    NEWER_KEY_OLDER_VAULT,
     PERSONAL_HAS_NO_RECOVERY_KEY,
     PERSONAL_RECOVERY_KEY_NOT_YET,
     StartOverRefused,
@@ -102,6 +103,7 @@ from .key_change_questions import KeyChangeAnswer
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
 from .app_keys import PersonalVaultUnopenable
+from . import recovery_use
 from .removal import StartOverFlow, recovery_key_labels
 from .start_over import (
     StartOverConfirmation,
@@ -485,7 +487,8 @@ async def _process_vault_grants(
     if (
         is_administrator and may_change_vault_key(vault)
         and ((isinstance(rotation, Mapping) and rotation.get("required") is True)
-             or await _owes_removal_change(service, vault))
+             or await _owes_removal_change(service, vault)
+             or recovery_use.key_change_owed(service.vaults, vault))
     ):
         try:
             taken = service.vaults.key_change_due(str(vault["vault_id"])) is True
@@ -992,6 +995,13 @@ class VaultCommandService:
             if row.get("kind") == "personal" and self.items.is_own_personal_vault(row):
                 return dict(row)
         return None
+
+    async def recovery_notice(self, vault_id: str) -> list[str]:
+        """What to say before a recovery key of the newer format is typed; raises where it cannot help."""
+        await self.vaults.get_vault(vault_id)
+        if not _verified_newer(self.vaults, vault_id):
+            return []
+        return await recovery_use.notice(self.vaults, vault_id)
 
     async def escrow_recovery_refusal(self, vault_id: str) -> str | None:
         """Why the vault recovery key cannot open this personal vault yet; None when it can be tried.
@@ -3638,12 +3648,25 @@ class VaultCommandService:
             return {"can_open_vault": False, "grant_error": vault_failure_reason(exc)}
         return {"can_open_vault": escrow_id in outcome.ready}
 
-    async def recover_escrow(self, *, vault_id: str, escrow_key: str) -> dict[str, Any]:
-        """Use an offline escrow key for the two-step, server-bound recovery."""
+    async def recover_escrow(
+        self, *, vault_id: str, escrow_key: str, ask: KeyChangeAnswer | None = None,
+    ) -> dict[str, Any]:
+        """Use an offline escrow key for the two-step, server-bound recovery.
+
+        For a vault of the newer format see ``recovery_use.recover``: it changes
+        the vault key at once and may *ask* about that.
+        """
         refusal = await self.escrow_recovery_refusal(vault_id)
         if refusal is not None:
             raise VaultUserError(refusal)
         vault = await self.vaults.get_vault(vault_id)
+        if _verified_newer(self.vaults, vault_id):
+            return await recovery_use.recover(
+                self.rotation, vault_id, escrow_key, ask=ask,
+                key_change=lambda answer, typed: self.rotation.rotate(vault_id, ask=answer, typed=typed))
+        switch = getattr(self.vaults, "_switch", None)
+        if switch is not None and switch.ready and escrow_key.strip().upper().startswith("SVTR2"):  # a step back
+            raise VaultUserError(NEWER_KEY_OLDER_VAULT)
         getattr(self.vaults, "require_openable", lambda _vault: None)(vault)
         identity = current_identity(self.store)
         self.vaults.require_own_not_reported(vault, identity)

@@ -351,6 +351,10 @@ _RECOVERY_KEY_STAYS = (
     "review it again and confirm that you give up the recovery key"
 )
 # For a recovery that cannot work yet: nothing about removing anything.
+NEWER_KEY_OLDER_VAULT = (
+    "this is a recovery key of the newer format, and the vault is shown as one of the older format. A vault never "
+    "goes back to the older format, so nothing was done with it"
+)
 PERSONAL_RECOVERY_KEY_NOT_YET = (
     "Servonaut cannot yet open a personal vault with its recovery key after an identity reset. "
     "Keep the vault if you want to wait until it can."

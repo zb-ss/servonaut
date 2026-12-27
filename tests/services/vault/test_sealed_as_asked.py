@@ -16,6 +16,7 @@ from servonaut.services.vault.chain import VerifiedRecoveryKey, checked
 from servonaut.services.vault.command_service import VaultCommandService, _catch_up_recovery_keys
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.grant_processor import GrantProcessor
+from servonaut.services.vault.newer_items import VaultItemRefused
 from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.formats import TWO
 
@@ -417,12 +418,16 @@ async def test_nothing_is_called_registered_when_the_last_read_fails(
 @pytest.mark.asyncio
 async def test_a_report_about_the_own_identity_holds_only_while_it_is_listed(tmp_path: Path) -> None:
     maker = Maker(tmp_path)
+    await maker.here.save()  # signed with the identity the report is about
     own = maker.service.answer["identities"][ALICE.identity_id]
     before = own.get("trust_status")
     own["trust_status"] = "compromised"
     with pytest.raises(VaultUserError, match="reported compromised"):
         await maker.make()
+    with pytest.raises(VaultItemRefused):  # not read while the report is listed
+        await maker.here.read()
 
     own["trust_status"] = before
 
+    assert (await maker.here.read())["name"] == "db"
     assert (await maker.make())["can_open_vault"] is True

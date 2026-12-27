@@ -45,6 +45,7 @@ from .state_note import disk_failed, not_noted
 from .removed_keys import excluded_ids, live_keys, may_remove, remove_command, returned_keys, short_id
 from .reported_holder import reported_identity_ids
 from .roster_pins import IdentityPinChangedError, decode_b64
+from .typed_recovery_key import digest_if_typed
 from .team_vault_client import (
     VaultChangedMeanwhileError,
     VaultRotationBlockedError,
@@ -81,6 +82,8 @@ class _Run:
     named: set[Any] = field(default_factory=set)
     #: The users with access who were named as getting no new key.
     named_held: set[Any] = field(default_factory=set)
+    #: Recovery keys whose printed key was typed: the digests of their public keys.
+    typed: dict[str, bytes] = field(default_factory=dict)
     #: What to say about a removal this computer could not note.
     unnoted: list[str] = field(default_factory=list)
 
@@ -108,7 +111,7 @@ class _Run:
 
 async def rotate_once(
     service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
-    approved: list[Any],
+    approved: list[Any], typed: dict[str, bytes],
 ) -> dict[str, Any]:
     """Give a vault of the newer format a new key version.
 
@@ -122,7 +125,7 @@ async def rotate_once(
     if me is None:
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}unlock your vault identity first.")
     identity = current_identity(client._identity_store)
-    run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask)
+    run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed)
     run.settle()
     await _returned(run)
     metadata = await service._all_item_metadata(run.vault_id, waits)
@@ -319,7 +322,8 @@ def _plan(run: _Run, answers: Mapping[RecoveryKeyQuestion, bool]) -> RecoveryRot
         signers=key_change_items.signers_for_change(run.client, run.vault), may_remove=may_remove(run.vault),
         removed_ids=removed, known=state.known_recovery_keys(vault_id), answers=answers,
         note=state.rotation_owed(vault_id, run.me.user_id),
-        registered_here=kept_unasked(run.client, run.vault, run.me), own_identity_id=run.me.identity_id)
+        registered_here=kept_unasked(run.client, run.vault, run.me), own_identity_id=run.me.identity_id,
+        typed=run.typed)
 
 
 def kept_unasked(client: Any, vault: Mapping[str, Any], me: OwnIdentity) -> dict[str, bytes]:
@@ -375,8 +379,26 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
             raise VaultChangedMeanwhileError()
 
 
+async def _keep_by_typing(run: _Run, question: RecoveryKeyQuestion) -> bool:
+    """A key this computer cannot check stays only for the person who types it."""
+    record = next(row for row in run.vault.get("escrow") or ()
+                  if str(row.get("escrow_id")) == question.escrow_id and not row.get("revoked_at"))
+    shown = about_recovery_key(
+        question, type_to_keep=True,
+        thrown_away=question.escrow_id in run.client._state.thrown_away_recovery_keys(run.vault_id))
+    answer = await digest_if_typed(run.ask, run.chain, record, shown)
+    if answer is None:
+        raise VaultRotationBlockedError(f"{_NOT_CHANGED}{shown.lines[0]} Nothing was decided about it.")
+    if answer is False:
+        return False
+    run.typed[question.escrow_id] = answer
+    return True
+
+
 async def _decide(run: _Run, question: RecoveryKeyQuestion) -> bool:
     """The person's yes (keep) or no (remove); raises without one."""
+    if question.problem == "owner_unknown" and run.ask is not None and may_remove(run.vault):
+        return await _keep_by_typing(run, question)
     said = None
     if question.problem == "owner_compromised":
         said = compromised_key_question(question, _owner_name(run))

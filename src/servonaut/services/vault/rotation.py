@@ -291,9 +291,12 @@ class RotationService:
 
     async def rotate(
         self, vault_id: str, *, approval: Approval | None = None, recovery_key: RecoveryKeyAnswer | None = None,
-        ask: KeyChangeAnswer | None = None,
+        ask: KeyChangeAnswer | None = None, typed: Mapping[str, bytes] | None = None,
     ) -> dict[str, Any]:
         """Give the vault a new key version; tried once more when the vault changed meanwhile.
+
+        *typed* are the recovery keys of the newer format whose printed key was
+        just typed, by the digest of their public keys.
 
         Raises:
             VaultChangedMeanwhileError: It changed on the second attempt too.
@@ -301,16 +304,19 @@ class RotationService:
         waits = _ReadWaits()
         # Approvals given in either attempt: a no afterwards does not take them back.
         approved: list[Mapping[str, Any]] = []
+        kept = dict(typed or {})  # and what either attempt is shown
         try:
             return self._with_earlier(vault_id, await self._rotate_once(
-                vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved))
+                vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved,
+                typed=kept))
         except Exception as exc:
             if not _changed_meanwhile(exc):
                 raise
             first = exc
         try:
             return self._with_earlier(vault_id, await self._rotate_once(
-                vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved))
+                vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved,
+                typed=kept))
         except Exception as exc:
             if _changed_meanwhile(exc):
                 raise VaultChangedMeanwhileError(_twice_ahead(first, exc) or _twice_differed(exc)) from exc
@@ -325,6 +331,7 @@ class RotationService:
     async def _rotate_once(
         self, vault_id: str, *, approval: Approval | None, recovery_key: RecoveryKeyAnswer | None,
         ask: KeyChangeAnswer | None, waits: _ReadWaits, approved: list[Mapping[str, Any]],
+        typed: dict[str, bytes],
     ) -> dict[str, Any]:
         vault = await self._vaults.get_vault(vault_id)
         if not may_change_vault_key(vault):
@@ -335,7 +342,7 @@ class RotationService:
             raise VaultRotationBlockedError(key_change_not_allowed(vault, reported=reported))
         if rotation2.takes(self._vaults, vault_id):
             return await rotation2.rotate_once(
-                self, vault, approval=approval, ask=ask, waits=waits, approved=approved)
+                self, vault, approval=approval, ask=ask, waits=waits, approved=approved, typed=typed)
         old_key = self._vaults.open_my_grant(vault)
         require_current_grant(vault)
         # Before any recovery key is sealed to; a yes counts from here on.

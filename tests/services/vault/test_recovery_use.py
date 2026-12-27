@@ -1,0 +1,393 @@
+"""Getting back into a vault of the newer format with its printed recovery key."""
+from __future__ import annotations
+
+import secrets
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from servonaut.services.api_client import APIError
+from servonaut.services.vault import key_change_items, recovery_use
+from servonaut.services.vault.command_service import VaultCommandService
+from servonaut.services.vault.formats import TWO
+from servonaut.services.vault.team_vault_client import VaultUserError
+
+from test_formats import ALICE, BOB
+from test_newer_grants import VAULT, keyed
+from test_newer_items import BASE
+from test_newer_rotation import b64
+from test_recovery_setup import Maker, Registrar
+
+OLD_PAPER = "older format"
+NOT_OPEN = "not one item of the vault opens"
+
+
+class Recovery(Registrar):
+    """A service that also answers the challenge and takes the recovery."""
+
+    async def request_signed(self, method: str, path: str, *, json: dict, device: Any) -> dict:
+        tail = path.partition("?")[0].removeprefix(BASE).strip("/").split("/")
+        if method == "POST" and tail == ["grants"] and "escrow_grants" in (json or {}):
+            for grant in json["escrow_grants"]:
+                self.sealed[grant["escrow_id"]] = {**grant, "version": json["version"]}
+        if method == "POST" and tail == ["rotate"]:
+            for grant in json["escrow_grants"]:
+                self.sealed[grant["escrow_id"]] = {**grant, "version": json["version"]["version"]}
+        if method != "POST" or tail[-1] not in ("recovery-challenge", "recover"):
+            return await super().request_signed(method, path, json=json, device=device)
+        planned = self.fail.pop((method, tail[-1]), None)
+        self.sent.append((method, path, json))
+        if planned is not None and not planned[1]:
+            raise planned[0]
+        answer: dict[str, Any] = {}
+        if tail[-1] == "recovery-challenge":
+            if self.answer.get("my_grant"):
+                raise APIError(status=409, code="already_granted", message="held")
+            grant = self.sealed[tail[1]]
+            answer = {
+                "escrow_id": tail[1], "version": self.answer["current_version"],
+                "escrow_grant": {**grant, "granter_identity_id": ALICE.identity_id},
+                "challenge": {"value": b64(secrets.token_bytes(40))},
+            }
+        else:
+            self.answer["my_grant"] = {
+                **json["grant"], "version": self.answer["current_version"],
+                "granter_identity_id": ALICE.identity_id}
+            self.answer["access_recovery"] = None
+        if planned is not None:
+            raise planned[0]
+        return answer
+
+
+class Loser(Maker):
+    """An owner with a recovery key who can no longer open the vault."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.service.__class__ = Recovery
+        self.service.sealed = {}
+
+    async def lose(self) -> str:
+        await self.here.save()
+        await self.make()
+        self.paper = self.shown[-1]
+        self.key = self.keys()[-1]["escrow_id"]
+        self.service.answer["my_grant"] = None
+        self.service.answer["access_recovery"] = {"state": "escrow", "escrow_ids": [self.key]}
+        self.service.sent.clear()
+        return self.paper
+
+    async def recover(self, printed: str | None = None, ask: Any = None) -> dict[str, Any]:
+        async def key_change(answer: Any, typed: dict[str, bytes]) -> Any:
+            return await self.rotation.rotate(VAULT, ask=answer, typed=typed)
+
+        return await recovery_use.recover(
+            self.rotation, VAULT, printed or self.paper, ask=ask, key_change=key_change)
+
+    def asked_for(self) -> list[str]:
+        return [path.removeprefix(BASE).rsplit("/", 1)[-1] for method, path, _ in self.service.sent
+                if method != "GET"]
+
+    def other_key(self, label: str = "the other one") -> tuple[str, str]:
+        """A listed key of an identity this computer does not know; its paper and id."""
+        made = TWO.new_recovery_key(vault_id=VAULT, label=label, owner=BOB)
+        self.keys().append({
+            **made.body, "owner_identity_id": BOB.identity_id, "revoked_at": None, "grant_proof": None,
+            "granted_version": None})
+        self.service.answer["identities"][BOB.identity_id] = keyed(BOB)
+        return made.display, made.facts.escrow_id
+
+
+def says_yes(asked: list[Any], paper: str | bool = True) -> Any:
+    def ask(question: Any) -> Any:
+        asked.append(question)
+        return paper if question.type_to_keep else True
+
+    return ask
+
+
+@pytest.mark.asyncio
+async def test_the_typed_key_opens_the_vault_and_the_vault_key_is_changed_at_once(tmp_path: Path) -> None:
+    owner = Loser(tmp_path)
+    paper = await owner.lose()
+
+    done = await owner.recover(ask=says_yes([]))
+
+    assert done["recovered"] is True and done["vault_key_changed"] is True, done
+    assert owner.asked_for() == ["recovery-challenge", "recover", "rotate"]
+    assert owner.service.answer["current_version"] == 2
+    (row,) = owner.keys()
+    assert row["grant_proof"]["version"] == 2
+    assert paper not in owner.state_text() and paper.replace("-", "") not in owner.state_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("typed", "said"), [
+    ("SVTR1-AAAA-BBBB", "older format"), ("SVRK1-AAAA-BBBB", "identity"), ("SVTR2-AAAA", "not a complete"),
+], ids=["older", "identity", "short"])
+async def test_a_key_of_another_kind_is_named_and_nothing_is_sent(tmp_path: Path, typed: str, said: str) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+
+    with pytest.raises(VaultUserError, match=said):
+        await owner.recover(typed)
+
+    assert owner.asked_for() == []
+
+
+@pytest.mark.asyncio
+async def test_the_paper_of_a_replaced_key_is_called_that(tmp_path: Path) -> None:
+    owner = Loser(tmp_path)
+    paper = await owner.lose()
+    owner.state.remember_removed_recovery_key(VAULT, owner.key, confirmed_on="2030-01-02")
+    owner.keys().clear()
+
+    with pytest.raises(VaultUserError, match="replaced on 2030-01-02; it opens nothing any more"):
+        await owner.recover(paper)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after", [False, True], ids=["refused", "answer lost"])
+async def test_a_key_change_that_fails_leaves_the_recovery_and_the_next_run_finishes(
+    tmp_path: Path, after: bool,
+) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    owner.service.fail[("POST", "rotate")] = (APIError(status=500, code="server_error", message="oops"), after)
+
+    first = await owner.recover(ask=says_yes([]))
+
+    # A change that went through with a lost answer is found again.
+    assert first["recovered"] is True and first["vault_key_changed"] is after, first
+    if not after:  # the note stays until a newer version is seen
+        assert first["next"] == f"servonaut vault rotate --vault {VAULT}"
+        assert owner.state.rotation_owed(VAULT, ALICE.user_id) is not None
+        owner.service.sent.clear()
+        done = await owner.recover(ask=says_yes([]))
+        assert done["vault_key_changed"] is True
+        assert owner.asked_for() == ["rotate"]
+
+
+@pytest.mark.asyncio
+async def test_a_lost_answer_of_the_recovery_counts_when_it_went_through(tmp_path: Path) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    owner.service.fail[("POST", "recover")] = (ConnectionError("gone"), True)
+    with pytest.raises(ConnectionError):
+        await owner.recover(ask=says_yes([]))
+
+    done = await owner.recover(ask=says_yes([]))
+
+    assert done["vault_key_changed"] is True and owner.service.answer["current_version"] == 2
+
+
+@pytest.mark.asyncio
+async def test_the_next_grant_run_makes_the_key_change_that_is_left(tmp_path: Path) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    owner.service.fail[("POST", "rotate")] = (APIError(status=500, code="server_error", message="oops"), False)
+    await owner.recover(ask=says_yes([]))
+
+    client = owner.client
+    assert recovery_use.key_change_owed(client, await client.get_vault(VAULT)) is True
+
+    await owner.rotate()
+
+    assert recovery_use.key_change_owed(client, await client.get_vault(VAULT)) is False
+
+
+@pytest.mark.asyncio
+async def test_a_vault_that_opens_here_is_not_recovered(tmp_path: Path) -> None:
+    owner = Loser(tmp_path)
+    await owner.make()
+
+    with pytest.raises(VaultUserError, match="can be opened here already"):
+        await owner.recover(owner.shown[-1])
+
+
+@pytest.mark.asyncio
+async def test_a_key_that_opens_no_item_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+
+    def unreadable(*_args: Any) -> bytes:
+        raise recovery_use.VaultCryptoError("no")
+
+    monkeypatch.setattr(recovery_use, "newer_items", SimpleNamespace(unwrap=unreadable))
+
+    done = await owner.recover(ask=says_yes([]))
+
+    assert done["vault_key_changed"] is False and NOT_OPEN in done["reason"]
+    assert owner.asked_for() == ["recovery-challenge", "recover"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [None, True], ids=["nobody to ask", "yes"])
+async def test_an_empty_vault_proves_nothing_and_is_asked_about(
+    tmp_path: Path, answer: bool | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+
+    async def nothing(*_args: Any) -> list:
+        return []
+
+    monkeypatch.setattr(owner.rotation, "_all_item_metadata", nothing)
+    asked: list[Any] = []
+
+    done = await owner.recover(ask=None if answer is None else says_yes(asked))
+
+    assert done["vault_key_changed"] is (answer is True)
+    assert answer is None or "no items" in asked[0].lines[0]
+
+
+@pytest.mark.asyncio
+async def test_without_anybody_to_ask_about_another_key_nothing_is_sent(tmp_path: Path) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    _paper, other = owner.other_key()
+
+    with pytest.raises(VaultUserError, match=other[:8]) as said:
+        await owner.recover()
+
+    assert "vault escrow recover" in str(said.value) and owner.asked_for() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keeps", [True, False], ids=["typed", "enter"])
+async def test_another_key_stays_only_when_its_paper_is_typed(tmp_path: Path, keeps: bool) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    paper, other = owner.other_key()
+    asked: list[Any] = []
+
+    done = await owner.recover(ask=says_yes(asked, paper if keeps else False))
+
+    assert done["vault_key_changed"] is True, done
+    assert [question.type_to_keep for question in asked] == [True]
+    listed = {row["escrow_id"]: row["grant_proof"]["version"] for row in owner.keys() if not row["revoked_at"]}
+    assert listed == ({owner.key: 2, other: 2} if keeps else {owner.key: 2})
+    assert done.get("recovery_keys_removed") == (None if keeps else [other])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("answers", "kept"), [
+    (["SVTR2-AAAA", "paper"], True), ([False], False),
+], ids=["a slip, then the key", "enter"])
+async def test_a_key_change_asks_for_the_paper_of_a_key_it_cannot_check(
+    tmp_path: Path, answers: list[Any], kept: bool,
+) -> None:
+    owner = Loser(tmp_path)
+    await owner.make()
+    paper, other = owner.other_key()
+    asked: list[Any] = []
+    given = [paper if answer == "paper" else answer for answer in answers]
+
+    def ask(question: Any) -> Any:
+        asked.append(question)
+        return given.pop(0)
+
+    await owner.rotation.rotate(VAULT, ask=ask)
+
+    assert (other in [row["escrow_id"] for row in owner.keys() if not row["revoked_at"]]) is kept
+    assert not kept or "not a complete recovery key" in asked[-1].lines[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_plain_yes_does_not_keep_a_key_that_cannot_be_checked(tmp_path: Path) -> None:
+    owner = Loser(tmp_path)
+    await owner.make()
+    owner.other_key()
+
+    with pytest.raises(VaultUserError, match="Nothing was decided"):
+        await owner.rotation.rotate(VAULT, ask=lambda _question: True)
+
+
+@pytest.mark.parametrize(("granter", "creator", "listed", "owed"), [
+    ("me", "gone", [], True),
+    ("me", "me", [], False),
+    ("other", "gone", [], False),
+    ("me", "teammate", ["teammate"], False),
+], ids=["recovered", "changed", "approved", "a teammate made it"])
+def test_a_key_change_is_owed_after_a_recovery_also_without_its_note(
+    monkeypatch: pytest.MonkeyPatch, granter: str, creator: str, listed: list[str], owed: bool,
+) -> None:
+    monkeypatch.setattr(recovery_use, "own_identity", lambda _client: SimpleNamespace(identity_id="me", user_id=7))
+    chain = SimpleNamespace(head=SimpleNamespace(creator_identity_id=creator, version=2))
+    state = SimpleNamespace(rotation_owed=lambda *_args: None)
+    client = SimpleNamespace(newer_chain=lambda _vault_id: chain, _state=state)
+    vault = {
+        "vault_id": VAULT, "current_version": 2, "my_grant": {"version": 2, "granter_identity_id": granter},
+        "roster": [{"role": "admin", "identity": {"identity_id": who}} for who in listed],
+    }
+
+    assert recovery_use.key_change_owed(client, vault) is owed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reported", "said"), [
+    (True, "reported as lost or stolen"), (False, "grants process"),
+], ids=["reported", "unknown"])
+async def test_a_grant_to_the_recovery_key_by_somebody_not_accepted_stops_with_a_way_on(
+    tmp_path: Path, reported: bool, said: str,
+) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    answer = owner.service.request_signed
+
+    async def granted_by_another(method: str, path: str, **kwargs: Any) -> dict:
+        got = await answer(method, path, **kwargs)
+        if path.endswith("recovery-challenge"):
+            got["escrow_grant"]["granter_identity_id"] = BOB.identity_id
+        return got
+
+    owner.service.request_signed = granted_by_another
+    owner.service.answer["identities"][BOB.identity_id] = {
+        **keyed(BOB), **({"trust_status": "compromised"} if reported else {})}
+
+    with pytest.raises(VaultUserError, match=said):
+        await owner.recover(ask=says_yes([]))
+
+    assert owner.asked_for() == ["recovery-challenge"] and owner.state.rotation_owed(VAULT, ALICE.user_id) is None
+
+
+@pytest.mark.parametrize(("pinned", "which"), [
+    (True, "an earlier vault identity of yours"), (False, "a vault identity this computer does not know"),
+], ids=["pinned", "unknown"])
+def test_an_item_of_an_earlier_identity_of_ones_own_is_not_called_somebody_elses(
+    monkeypatch: pytest.MonkeyPatch, pinned: bool, which: str,
+) -> None:
+    monkeypatch.setattr(key_change_items.listed_identity, "about", lambda *_args, **_kwargs: None)
+    change = object.__new__(key_change_items._Change)
+    change.client = SimpleNamespace(_switch=SimpleNamespace(ready=True))
+    change.vault = {}
+    former = [SimpleNamespace(identity=SimpleNamespace(identity_id="earlier"))] if pinned else []
+    change.signers = SimpleNamespace(me=SimpleNamespace(identity_id="now", user_id=7), former=former)
+    question = SimpleNamespace(author_identity_id="earlier", author_user_id=7, wrapper_compromised=False)
+
+    (said,) = change.reasons(question)
+
+    assert said == f"It was saved earlier under your account, with {which}."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("switch", "said"), [
+    (True, "never goes back to the older format"), (False, None),
+], ids=["on", "off"])
+async def test_a_newer_key_for_an_older_vault_is_a_step_back(switch: bool, said: str | None) -> None:
+    async def nothing(_vault_id: str) -> None:
+        return None
+
+    async def vault(_vault_id: str) -> dict:
+        return {"vault_id": VAULT}
+
+    service = SimpleNamespace(
+        escrow_recovery_refusal=nothing, store=None,
+        vaults=SimpleNamespace(get_vault=vault, _switch=SimpleNamespace(ready=switch),
+                               require_own_not_reported=lambda *_args: None))
+    with pytest.raises(Exception) as caught:
+        await VaultCommandService.recover_escrow(service, vault_id=VAULT, escrow_key="SVTR2-AAAA")
+
+    assert (said in str(caught.value)) if said else "never goes back" not in str(caught.value)

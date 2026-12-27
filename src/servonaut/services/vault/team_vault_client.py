@@ -345,7 +345,8 @@ class TeamVaultClient:
         if method == "DELETE" and len(parts) == 7 and parts[5] in ("items", "escrow") and chain is not None:
             return
         uses_key = (method == "PUT" and len(parts) == 7 and parts[5] == "items") or method == "POST" and (
-            parts[5:] in (["grants"], ["escrow"]) or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve"))
+            parts[5:] in (["grants"], ["escrow"]) or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve")
+            or (len(parts) == 8 and parts[5] == "escrow" and parts[7] in ("recovery-challenge", "recover")))
         changes_key = (
             method == "POST" and parts[5:] == ["rotate"] and chain is not None and chain.format == FORMAT_TWO)
         if not ((uses_key or changes_key) and chain is not None and not chain.update_needed and self._switch.usable()):

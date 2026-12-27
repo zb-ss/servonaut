@@ -619,10 +619,15 @@ def _ask_about_returned_key(lines: tuple[str, ...], prompt: str) -> bool:
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
 
-def _ask_about_key_change(question: Any) -> bool | None:
-    """What a change of the vault key asks; an empty answer changes nothing."""
+def _ask_about_key_change(question: Any) -> bool | str | None:
+    """What a change of the vault key asks; an empty answer changes nothing.
+
+    A recovery key that has to be typed is the one question where Enter removes.
+    """
     for line in question.lines:
         print(line, file=sys.stderr)
+    if question.type_to_keep:
+        return getpass.getpass(f"{question.prompt} ", stream=sys.stderr).strip() or False
     if not question.removes_on_no:
         print(f"{question.prompt} [y/N] ", end="", file=sys.stderr, flush=True)
         return sys.stdin.readline().strip().lower() in {"y", "yes"}
@@ -669,6 +674,44 @@ def _say_made_recovery_key(made: Any, output: bool) -> None:
         print(f"It did not get the vault key: {terminal_safe(made['grant_error'])}", file=sys.stderr)
     if made.get("recovery_keys_line"):
         print(made["recovery_keys_line"])
+
+
+async def _recover(services: Any, args: argparse.Namespace, output: bool) -> int:
+    newer = release_switch().ready
+    for line in (await _invoke(services, "recovery_notice", vault_id=args.vault)) if newer else ():
+        print(line, file=sys.stderr)
+    if not _confirm(args, "Recover this vault with the offline escrow key"):
+        return _EXIT_ABORTED
+    escrow_key = _read_secret("Escrow recovery key: ")
+    asking = {"ask": _setup_questions()["ask"]} if newer else {}
+    done = await _invoke(services, "recover_escrow", vault_id=args.vault, escrow_key=escrow_key, **asking)
+    if not isinstance(done, Mapping) or done.get("recovered") is not True:
+        _print(done, json_output=output)
+        return _EXIT_OK
+    changed = done.get("vault_key_changed") is True
+    if output:
+        _print(done, json_output=True)
+    else:
+        _say_recovered(done)
+    lost_key = changed and done.get("recovery_keys_removed") and not output
+    if lost_key and sys.stdin.isatty():
+        return await _offer_recovery_key(services, str(done["vault_id"]), ask=True)
+    return _EXIT_OK if changed else _EXIT_ERROR
+
+
+def _say_recovered(done: Mapping[str, Any]) -> None:
+    for note in done.get("notes") or ():
+        print(note, file=sys.stderr)
+    if done.get("vault_key_changed") is not True:
+        print("Recovered, but the vault key could not be changed yet.")
+        print(f"{terminal_safe(done.get('reason'))}", file=sys.stderr)
+        print(f"Change it with `{done.get('next')}`.", file=sys.stderr)
+        return
+    print("Recovered, and the vault key was changed.")
+    rotated = done.get("rotation")
+    if isinstance(rotated, Mapping) and rotated.get("earlier_change"):
+        print(terminal_safe(rotated["earlier_change"]))
+    print(rotation_summary(_plain(rotated)))
 
 
 async def _offer_recovery_key(services: Any, vault_id: str, *, ask: bool) -> int:
@@ -2097,10 +2140,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 if refusal:
                     print(refusal, file=sys.stderr)
                     return _EXIT_ERROR
-                if not _confirm(args, "Recover this vault with the offline escrow key"):
-                    return _EXIT_ABORTED
-                escrow_key = _read_secret("Escrow recovery key: ")
-                _print(await _invoke(services, "recover_escrow", vault_id=args.vault, escrow_key=escrow_key), json_output=output)
+                return await _recover(services, args, output)
         else:
             raise ValueError(f"Unknown vault command: {command}")
         # Reached only by a command that went through: the failures return or raise above.

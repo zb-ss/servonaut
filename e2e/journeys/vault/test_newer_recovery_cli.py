@@ -36,17 +36,22 @@ def servonaut_cmd() -> list[str]:
     return [sys.executable, "-c", _NEWER_APP]
 
 
-def _at_terminal(journey, home, servonaut_cmd, *args, yes: bool = True):
-    """Run one command on a pty: yes to each question, the asked groups of a shown recovery key."""
+def _at_terminal(journey, home, servonaut_cmd, *args, yes: bool = True, paper: str = ""):
+    """Run one command on a pty: yes to each question, the asked groups of a shown recovery key.
+
+    *paper* is typed where the printed recovery key is asked for.
+    """
     process, master = _start_on_pty(
         [*servonaut_cmd, *args], env=journey.child_env(home), cwd=home.base, size=(250, 50))
     screen = _PlainText()
     asked = groups = 0
     printed: list[str] = []
+    typed: list[str] = []
 
     def waiting(text: str) -> bool:
         return (text.count("[y/N]") > asked or text.count("Re-enter recovery group") > groups
-                or text.count("[Recovery key]:") > len(printed))
+                or text.count("[Recovery key]:") > len(printed)
+                or text.count("Escrow recovery key:") > len(typed))
 
     try:
         while _read_until(master, screen, waiting, time.monotonic() + 40, "the next question"):
@@ -56,6 +61,9 @@ def _at_terminal(journey, home, servonaut_cmd, *args, yes: bool = True):
                 words = next(word for word in reversed(text.split()) if word.startswith("SVTR")).split("-")
                 os.write(master, (words[number - 1] + "\n").encode("ascii"))
                 groups += 1
+            elif text.count("Escrow recovery key:") > len(typed):
+                os.write(master, (paper + "\n").encode("ascii"))
+                typed.append("typed")
             elif text.count("[Recovery key]:") > len(printed):
                 os.write(master, b"\n")
                 printed.append("named")
@@ -129,3 +137,41 @@ def test_a_recovery_key_is_offered_after_an_upgrade_and_finished_by_a_grant_run(
     # The key from before the upgrade is gone; the two made since both have the vault key.
     assert sorted(record["label"] for record in records) == ["Recovery key", "safe"]
     assert all(record["_grant"] is not None for record in records)
+
+
+def test_the_printed_key_brings_a_lost_vault_back_and_changes_its_key(
+    journey, fake_cloud, cli, account_home, servonaut_cmd,
+):
+    _configure_test_custody(journey)
+    home = account_home("newer-recovery-use")
+    vault = fake_cloud.vault
+    vault.set_format2(publish_keys=True, upgrades=True)
+    setup, _key = _setup_with_recovery_confirmation(journey, home, servonaut_cmd)
+    assert setup.returncode == 0, setup.text
+    _assert_only_getpass_tty_access(journey)
+    released = [sys.executable, "-m", "servonaut.main"]
+    created = run_cli(
+        released, "vault", "create", "--name", "mine", "--json",
+        env=journey.child_env(home), cwd=home.base, armed_log=journey.armed_log, log=journey.children)
+    assert created.returncode == 0, created.describe()
+    (vault_id,) = vault._vaults
+    code, upgraded = _at_terminal(journey, home, servonaut_cmd, "vault", "upgrade", "--vault", vault_id)
+    assert code == 0, upgraded
+    code, made = _at_terminal(
+        journey, home, servonaut_cmd, "vault", "escrow", "setup", "--vault", vault_id, "--label", "safe")
+    assert code == 0, made
+    paper = next(word for word in made.split() if word.startswith("SVTR2-"))
+    # The access to the vault is lost; the printed key is what is left.
+    vault._vaults[vault_id]["grants"].clear()
+
+    code, recovered = _at_terminal(
+        journey, home, servonaut_cmd, "vault", "escrow", "recover", "--vault", vault_id, paper=paper)
+
+    assert code == 0, recovered
+    assert "The vault key is changed right after the recovery." in recovered, recovered
+    assert "Recovered, and the vault key was changed." in recovered, recovered
+    assert 'Recovery keys that open this vault now: "safe".' in recovered, recovered
+    assert paper not in recovered
+    assert vault._vaults[vault_id]["current_version"] == 3
+    shown = cli(home, "vault", "status")
+    assert paper not in shown.stdout + shown.stderr

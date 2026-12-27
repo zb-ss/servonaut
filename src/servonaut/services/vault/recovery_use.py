@@ -1,0 +1,314 @@
+"""Get back into a vault of the newer format with its printed recovery key.
+
+The key change follows the recovery in the same run.  Until it went through,
+nothing else is written and nothing is called done.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import date
+from typing import Any
+
+from servonaut.services.api_client import APIError
+
+from . import newer_items, recovery_setup, upgrade
+from .chain import VaultRefused
+from .crypto import IntegrityError, VaultCryptoError
+from .display import terminal_safe
+from .errors import CONTACT_URL, VaultUserError, vault_failure_reason
+from .formats import FORMAT_TWO, TWO, recovery_keys_digest
+from .identity_map import identities_of
+from .key_change_questions import KeyChangeAnswer, KeyChangeQuestion, about_recovery_key, answer_of
+from .newer_grants import own_identity
+from .recovery_key_v2 import (
+    FoundRecoveryKey,
+    RecoveryKeyQuestion,
+    RecoveryRefused,
+    answer_challenge,
+    find_recovery_key,
+    require_able,
+    typed_key,
+    uncheckable_keys,
+)
+from .removed_keys import excluded_ids, short_id
+from .roster_pins import decode_b64
+from .rotation import _live_rows, _ReadWaits
+from .team_vault_client import require_current_grant
+from .typed_recovery_key import digest_if_typed
+
+logger = logging.getLogger(__name__)
+
+#: Changes the vault key: what is asked, and the keys whose paper was typed.
+KeyChange = Callable[["KeyChangeAnswer | None", "dict[str, bytes]"], Awaitable[Mapping[str, Any]]]
+
+_OPEN_ALREADY = "This vault can be opened here already; nothing was done."
+_REPLACED = 'This is the paper of the recovery key "{label}", {what}; it opens nothing any more.'
+_APPROVE_FIRST = (
+    "{reason}. If it was an earlier vault identity of yours, run `servonaut vault grants process --vault {vault}` "
+    "first: it asks you to confirm it."
+)
+_REPORTED_GRANTER = (
+    "The vault key was given to this recovery key with a vault identity that was reported as lost or stolen, so "
+    "this computer does not accept it, and nothing was recovered. Ask somebody else who holds the vault to let "
+    "you in; without anybody, ask support: {url}"
+)
+_ASK_SOMEBODY = (
+    "Nothing was sent: somebody has to say what happens to the other recovery keys this computer cannot check "
+    "({keys}). Run `servonaut vault escrow recover --vault {vault}` in a terminal."
+)
+_NOT_DECIDED = "Nothing was sent: nothing was decided about the recovery key {key}."
+_NO_ITEM_OPENS = (
+    "not one item of the vault opens with what the recovery key gave, so it may not be the key your items were "
+    "saved with. Try another recovery key, ask somebody else who holds the vault to let you in, or ask support"
+)
+_EMPTY = (
+    "This vault has no items, so nothing shows that what the recovery key opened is the vault key that was used "
+    "before."
+)
+_EMPTY_NOT_CONFIRMED = "the vault has no items and going on was not confirmed"
+_UNKNOWN_OWNER = (
+    "The recovery key {label} was registered by an identity this computer does not know, so its name is only the "
+    "service's word."
+)
+_OTHERS_FIRST = {
+    "another_admin": (
+        "Another owner or admin can let you back in: ask them to approve your vault identity. That keeps what "
+        "this computer knows about the members."
+    ),
+    "held_by_member": (
+        "A member of the team holds the vault key: made an admin, they can approve your vault identity and let "
+        "you back in."
+    ),
+}
+
+
+async def notice(client: Any, vault_id: str) -> list[str]:
+    """What to say before the key is typed; raises where typing it could not help."""
+    case = await recovery_setup.read_case(client, vault_id)
+    client.require_own_not_reported(case.vault, case.identity)
+    own_record, exposed = await upgrade._own_record(client, case.me)
+    require_able(case.chain, case.me, case.is_owner, own_record, exposed)
+    access = case.vault.get("access_recovery")
+    said = []
+    first = _OTHERS_FIRST.get(str(access.get("state"))) if isinstance(access, Mapping) else None
+    if first:
+        said.append(first)
+    known = {member.identity.user_id for member in case.signers().members}
+    unknown = [
+        entry for entry in case.vault.get("roster") or ()
+        if isinstance(entry, Mapping) and entry.get("user_id") not in (*known, case.me.user_id)
+    ]
+    if unknown and not case.chain.head.personal:
+        said.append(
+            f"This computer has not confirmed {len(unknown)} of the members: each of them has to be approved "
+            "again after the recovery.")
+    said.append("The vault key is changed right after the recovery.")
+    return said
+
+
+def key_change_owed(client: Any, vault: Mapping[str, Any]) -> bool:
+    """Whether a recovery still waits for its key change.
+
+    The note of the recovery says so here.  The vault says it too, to the
+    owner's other computers: our own grant of the current version is one we gave
+    ourselves, and whoever made that version is nobody's current identity.
+    """
+    read = getattr(client, "newer_chain", None)  # None with the newer format switched off
+    chain = None if read is None else read(str(vault.get("vault_id")))
+    grant = vault.get("my_grant")
+    me = None if chain is None else own_identity(client)
+    if me is None or not isinstance(grant, Mapping):
+        return False
+    note = client._state.rotation_owed(str(vault.get("vault_id")), me.user_id)
+    if note is not None and note.version == chain.head.version:
+        return True
+    if grant.get("version") != vault.get("current_version") or grant.get("granter_identity_id") != me.identity_id:
+        return False
+    creator = chain.head.creator_identity_id
+    listed = {
+        str(entry["identity"].get("identity_id")) for entry in vault.get("roster") or ()
+        if isinstance(entry, Mapping) and isinstance(entry.get("identity"), Mapping) and entry.get("role") != "viewer"
+    }
+    return creator != me.identity_id and creator not in listed
+
+
+async def recover(
+    service: Any, vault_id: str, printed: str, *, ask: KeyChangeAnswer | None, key_change: KeyChange,
+) -> dict[str, Any]:
+    """Recover with the typed key, then change the vault key; *service* is the rotation service."""
+    client = service._vaults
+    case = await recovery_setup.read_case(client, vault_id)
+    client.require_own_not_reported(case.vault, case.identity)
+    _require_not_replaced(client, vault_id, typed_key(printed, vault_format=FORMAT_TWO))
+    found = await _find(client, case, printed)
+    typed = {found.escrow_id: recovery_keys_digest(found.recovery.public_key, found.recovery.proof_public_key)}
+    declined: set[str] = set()
+    if _holds_the_key(client, case):
+        # An earlier recovery went through and its key change did not.
+        if not key_change_owed(client, case.vault):
+            raise VaultUserError(_OPEN_ALREADY)
+    else:
+        kept, declined = await _decide_others(client, case, found, ask)
+        typed.update(kept)
+        await _send(client, case, found)
+    return await _change_key(service, vault_id, found, typed, declined, ask=ask, key_change=key_change)
+
+
+def _require_not_replaced(client: Any, vault_id: str, secret: bytes) -> None:
+    """Say of an old paper that it is one, rather than that the key is wrong."""
+    state = client._state
+    thrown_away = state.thrown_away_recovery_keys(vault_id)
+    for escrow_id, (label, digest, day) in state.replaced_recovery_keys(vault_id).items():
+        if escrow_id in thrown_away or TWO.recovery_keys_digest_of(secret, escrow_id) != digest:
+            continue
+        what = f"replaced on {day}" if day else "which was removed"
+        raise VaultUserError(_REPLACED.format(label=terminal_safe(label), what=what))
+
+
+async def _find(client: Any, case: recovery_setup.Case, printed: str) -> FoundRecoveryKey:
+    own_record, exposed = await upgrade._own_record(client, case.me)
+    access = case.vault.get("access_recovery")
+    usable = access.get("escrow_ids") if isinstance(access, Mapping) else None
+    found = find_recovery_key(
+        printed, chain=case.chain, records=case.records(), me=case.me, is_owner=case.is_owner,
+        own_record=own_record, exposed=exposed, signers=case.signers(), owners=case.owners(),
+        usable_ids=usable or None)
+    if found.escrow_id in excluded_ids(client, case.vault_id):
+        raise RecoveryRefused("recovery_key_removed")
+    return found
+
+
+def _holds_the_key(client: Any, case: recovery_setup.Case) -> bool:
+    grant = case.vault.get("my_grant")
+    if not isinstance(grant, Mapping) or grant.get("version") != case.vault.get("current_version"):
+        return False
+    client.open_my_grant(case.vault, for_newer=True)
+    return True
+
+
+async def _decide_others(
+    client: Any, case: recovery_setup.Case, found: FoundRecoveryKey, ask: KeyChangeAnswer | None,
+) -> tuple[dict[str, bytes], set[str]]:
+    """Before anything is sent: each other key this computer cannot check is typed or removed."""
+    others = [
+        record for record in uncheckable_keys(case.chain, case.records(), case.owners())
+        if record["escrow_id"] not in {found.escrow_id, *excluded_ids(client, case.vault_id)}
+    ]
+    kept: dict[str, bytes] = {}
+    declined: set[str] = set()
+    if others and ask is None:
+        keys = ", ".join(short_id(str(record["escrow_id"])) for record in others)
+        raise VaultUserError(_ASK_SOMEBODY.format(keys=keys, vault=terminal_safe(case.vault_id)))
+    for record in others:
+        escrow_id = str(record["escrow_id"])
+        shown = about_recovery_key(RecoveryKeyQuestion(escrow_id, None, "owner_unknown"), type_to_keep=True)
+        answer = await digest_if_typed(ask, case.chain, record, shown)
+        if answer is None:
+            raise VaultUserError(_NOT_DECIDED.format(key=short_id(escrow_id)))
+        if answer is False:
+            declined.add(escrow_id)
+        else:
+            kept[escrow_id] = answer
+    return kept, declined
+
+
+async def _send(client: Any, case: recovery_setup.Case, found: FoundRecoveryKey) -> None:
+    """The challenge and the recover request; the note of the key change is written between them."""
+    vault_id = case.vault_id
+    path = f"/api/v1/vaults/{vault_id}/escrow/{found.escrow_id}"
+    client.refuse_change("POST", f"{path}/recover")
+    try:
+        response = await client._signed("POST", f"{path}/recovery-challenge", {})
+    except APIError as exc:
+        if exc.code != "already_granted":  # else an earlier try went through
+            raise
+        return
+    signers = case.signers()
+    pinned = {member.identity.identity_id: member.identity
+              for member in signers.members if member.role in ("owner", "admin")}
+    pinned.update({identity.identity_id: identity for identity in case.owners()})
+    try:
+        recovery = answer_challenge(found, response, pinned=pinned)
+    except RecoveryRefused as exc:
+        if exc.code != "recovery_granter_unknown":
+            raise
+        if _reported_granter(client, case, response):  # confirming it would not make it count
+            raise VaultUserError(_REPORTED_GRANTER.format(url=CONTACT_URL)) from exc
+        raise VaultUserError(
+            _APPROVE_FIRST.format(reason=str(exc).capitalize(), vault=terminal_safe(vault_id))) from exc
+    client._state.owe_rotation(recovery.owed)
+    try:
+        await client._signed("POST", f"{path}/recover", recovery.body)
+    except APIError as exc:
+        if exc.code != "already_granted":
+            raise
+    if found.recovery.owner_verified:
+        client._state.remember_known_recovery_key(found.recovery, day=date.today().isoformat())
+
+
+def _reported_granter(client: Any, case: recovery_setup.Case, response: Mapping[str, Any]) -> bool:
+    granter = str((response.get("escrow_grant") or {}).get("granter_identity_id"))
+    listed = identities_of(case.vault) or {}
+    return granter in case.signers().compromised() | client.roster.reported(case.vault, listed)
+
+
+async def _change_key(
+    service: Any, vault_id: str, found: FoundRecoveryKey, typed: dict[str, bytes], declined: set[str], *,
+    ask: KeyChangeAnswer | None, key_change: KeyChange,
+) -> dict[str, Any]:
+    label = found.recovery.label
+    result: dict[str, Any] = {
+        "vault_id": vault_id, "escrow_id": found.escrow_id, "label": label, "recovered": True,
+        "vault_key_changed": False,
+    }
+    notes = []
+    if not found.recovery.owner_verified and found.problem is None:
+        notes.append(_UNKNOWN_OWNER.format(label=f'"{terminal_safe(label)}"'))
+    try:
+        await _require_an_item_opens(service, vault_id, ask)
+
+        def answering(question: KeyChangeQuestion) -> Any:
+            key = question.recovery
+            # Decided before anything was sent: not asked a second time.
+            return False if key is not None and key.escrow_id in declined else ask(question)
+
+        changed = await key_change(None if ask is None else answering, typed)
+    except Exception as exc:  # the recovery stands; say what is left to do
+        logger.warning("The vault key was not changed after a recovery: %s", type(exc).__name__)
+        result["reason"] = vault_failure_reason(exc)
+        result["next"] = f"servonaut vault rotate --vault {terminal_safe(vault_id)}"
+    else:
+        result["vault_key_changed"] = True
+        result["rotation"] = changed
+        if declined:
+            result["recovery_keys_removed"] = sorted(declined)
+    if notes:
+        result["notes"] = notes
+    return result
+
+
+async def _require_an_item_opens(service: Any, vault_id: str, ask: KeyChangeAnswer | None) -> None:
+    """A key of the service's own making opens none of the items saved before."""
+    client = service._vaults
+    case = await recovery_setup.read_case(client, vault_id)
+    vault_key = client.open_my_grant(case.vault, for_newer=True)
+    require_current_grant(case.vault)
+    waits = _ReadWaits()
+    rows = _live_rows(await service._all_item_metadata(vault_id, waits))
+    for row in rows:
+        try:
+            if "wrapped_item_key" not in row:
+                row = await waits.read(lambda item=row["item_id"]: service._items.get_item(vault_id, item))
+            newer_items.unwrap(
+                case.chain, vault_key, decode_b64(row["wrapped_item_key"], "item.wrapped_item_key"),
+                str(row["item_id"]), int(row["revision"]))
+        except (VaultRefused, VaultCryptoError, IntegrityError, KeyError, ValueError):
+            continue
+        return
+    if rows:
+        raise VaultUserError(_NO_ITEM_OPENS)
+    question = KeyChangeQuestion((_EMPTY,), "Change the vault key and go on?")
+    if ask is None or await answer_of(ask, question) is not True:
+        raise VaultUserError(_EMPTY_NOT_CONFIRMED)
