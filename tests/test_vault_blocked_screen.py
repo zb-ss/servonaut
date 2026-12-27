@@ -5,9 +5,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from textual.widgets import Static
+from textual.widgets import Button, Input, Static
 
 from servonaut.screens._vault_blocked import unopenable_sentence
+from servonaut.screens.confirm_action import ConfirmActionScreen
+from servonaut.screens.vault_start_over import VaultStartOverScreen
+from servonaut.services.redaction_service import RedactionService
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.reported_holder import saved_under
 
@@ -48,8 +51,72 @@ async def test_the_status_line_and_inspector_explain_an_unopenable_personal_vaul
         facts = _text(screen, "#vault_inspector_facts")
         assert "State: cannot be opened" in facts
         assert "no device and no recovery key holds its key" in facts
-        # The screen cannot remove a vault itself: it names the command that can.
-        assert "servonaut vault start-over" in facts
+        assert "choose Start over on the Vault screen" in facts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_start_over_is_offered_only_for_a_vault_that_can_be_replaced(size) -> None:
+    app = _StyledVaultHost(_OnboardingService(vaults=[_personal()]))
+    async with app.run_test(size=size) as pilot:
+        screen = await _loaded(app, pilot)
+        button = screen.query_one("#vault_start_over", Button)
+
+        assert button.display and not button.disabled
+        assert "Next: Start over (N)" in _text(screen, "#vault_next_step")
+        await pilot.press("N")
+        await wait_until(lambda: isinstance(app.screen, VaultStartOverScreen))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vault", [_personal(None), _team()], ids=["state-unknown", "team"])
+async def test_start_over_is_not_there_otherwise(vault) -> None:
+    app = _StyledVaultHost(_OnboardingService(vaults=[vault]))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app, pilot)
+
+        assert not screen.query_one("#vault_start_over", Button).display
+        assert not screen.query_one("#vault_lost_devices", Button).display
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size, demo", [((160, 50), False), ((100, 30), False), ((160, 50), True)])
+async def test_losing_every_device_asks_with_the_devices_first_and_gives_that_reason(size, demo) -> None:
+    class _Away(_OnboardingService):
+        reasons: list[str] = []
+
+        async def status(self):
+            devices = [{"name": "laptop [old]", "platform": "linux", "status": "active",
+                        "last_seen_at": "2026-01-02T10:00:00Z"},
+                       {"name": "gone", "platform": "linux", "status": "revoked"}]
+            return {"remote": {"identity": {"identity_id": "i", "trust_status": "confirmed"}, "devices": devices},
+                    "local_identity": None, "fingerprint": None}
+
+        async def reset_identity(self, *, reason, recovery_confirmation):
+            self.reasons.append(reason)
+            return {}
+
+    service = _Away()
+    app = _StyledVaultHost(service)
+    app.demo_mode = demo
+    app.redaction_service = RedactionService()
+    async with app.run_test(size=size) as pilot:
+        await wait_until(lambda: getattr(app.screen, "_identity_state", "") == "remote_identity"
+                         and not app.screen._busy_work)
+        screen = app.screen
+        button = screen.query_one("#vault_lost_devices", Button)
+        assert button.display and not button.disabled
+
+        screen.action_lost_devices()
+        await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen))
+        await pilot.pause()
+        said = " ".join(str(part.render()) for part in app.screen.query(Static))
+        assert " · linux · last used 2026-01-02" in said and "gone" not in said
+        assert ("laptop [old]" in said) is not demo
+        app.screen.query_one("#confirm_input", Input).value = "RESET"
+        await pilot.pause()
+        await pilot.click("#btn_confirm")
+        await wait_until(lambda: service.reasons == ["lost_all_devices"])
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 """What the Vault screen says before an identity reset, and after one that was not taken."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Callable
 
 from servonaut.i18n import tr
@@ -83,6 +84,30 @@ def _general_lines(impact: ResetImpact, scrub: Scrub) -> list[str]:
     return lines
 
 
+def device_lines(devices: object, scrub: Scrub) -> list[str]:
+    """Which devices still hold the identity; asked for by someone who says all are lost.
+
+    ``()`` when the question does not arise; anything that is not a list means
+    they could not be read.
+    """
+    if devices == ():
+        return []
+    if not isinstance(devices, list):
+        return [tr("Could not read which devices still hold your vault identity.")]
+    holding = [device for device in devices if isinstance(device, Mapping) and device.get("status") == "active"]
+    if not holding:
+        return [tr("No device holds your vault identity any more.")]
+    lines = [tr("These devices still hold your vault identity:")]
+    for device in holding:
+        used = str(device.get("last_seen_at") or "")[:10]
+        lines.append("  " + " · ".join(filter(None, (
+            scrub(device.get("name") or tr("Unnamed")), scrub(device.get("platform") or ""),
+            tr("last used {date}", date=scrub(used)) if used else "",
+        ))))
+    lines.append(tr("If you can still use one of them, cancel and use Add device: nothing is lost."))
+    return lines
+
+
 def description_lines(impact: ResetImpact, vault: VaultAtStake | None, scrub: Scrub) -> list[str]:
     """The dialog's text. A short terminal shows only the first lines, so the vault asked about leads."""
     if vault is None:
@@ -95,20 +120,23 @@ def description_lines(impact: ResetImpact, vault: VaultAtStake | None, scrub: Sc
     return [*lines, *_general_lines(impact, scrub)]
 
 
-def _dialog(impact: ResetImpact, vault: VaultAtStake | None, scrub: Scrub) -> ConfirmActionScreen:
+def _dialog(
+    impact: ResetImpact, vault: VaultAtStake | None, scrub: Scrub, devices: object,
+) -> ConfirmActionScreen:
+    lines = [*device_lines(devices, scrub), *description_lines(impact, vault, scrub)]
     return ConfirmActionScreen(
-        tr("Reset vault identity"), literal("\n".join(description_lines(impact, vault, scrub))),
+        tr("Reset vault identity"), literal("\n".join(lines)),
         [tr("Existing team grants require approval again.")],
         vault.confirm_word if vault else "RESET", tr("Reset"), severity="danger",
     )
 
 
-async def confirm_reset(app: Any, impact: ResetImpact, scrub: Scrub) -> bool:
+async def confirm_reset(app: Any, impact: ResetImpact, scrub: Scrub, *, devices: object = ()) -> bool:
     """Ask; a vault that would be lost for its team is confirmed by typing its name, one by one."""
     # A team vault that could not be checked is asked about like one that would be lost.
     blind = impact.team_vaults and (impact.unchecked or not impact.complete)
     for vault in (*impact.team_vaults, None) if blind else impact.team_vaults or (None,):
-        if not await app.push_screen_wait(_dialog(impact, vault, scrub)):
+        if not await app.push_screen_wait(_dialog(impact, vault, scrub, devices)):
             return False
     return True
 
