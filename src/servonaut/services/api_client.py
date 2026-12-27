@@ -382,6 +382,8 @@ class APIClient(APIClientInterface):
         self.transport: Optional[Any] = None
         #: Awaited before a signed request; only set while a computer may owe its confirmation.
         self.before_signed: Optional[Callable[[str, str, str], Awaitable[None]]] = None
+        #: Told of each accepted (2xx) signed request, with the same arguments.
+        self.after_signed: Optional[Callable[[str, str, str], None]] = None
 
     def _get_headers(self, path: str = "") -> Dict[str, str]:
         headers: Dict[str, str] = {
@@ -632,6 +634,8 @@ class APIClient(APIClientInterface):
                         clock_offset = int((error.details or {})["server_time"]) - int(time.time())
                         continue
                     raise error
+                if self.after_signed is not None and 200 <= response.status_code < 300:
+                    self.after_signed(method, path, device.device_id)
                 return _json_or_success(response)
 
     async def get(self, path: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS, params: Optional[Dict[str, Any]] = None, retry_on_401: bool = True, **kwargs: Any) -> Dict[str, Any]:

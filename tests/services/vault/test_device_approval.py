@@ -844,8 +844,8 @@ def test_what_cancelling_asks_for_depends_on_how_far_it_got(made, action: Action
 
 
 @pytest.mark.parametrize("status, code, outcome", [
-    (404, "not_found", Confirmation.DEVICE_GONE),
-    (410, "device_not_active", Confirmation.DEVICE_GONE),
+    (404, "not_found", Confirmation.TRY_LATER),
+    (410, "device_not_active", Confirmation.TRY_LATER),
     (404, None, Confirmation.TRY_LATER),
     (410, "gone", Confirmation.TRY_LATER),
     (401, "device_not_active", Confirmation.TRY_LATER),

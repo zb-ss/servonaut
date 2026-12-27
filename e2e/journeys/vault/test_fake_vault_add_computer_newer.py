@@ -6,15 +6,17 @@ from typing import Any
 
 import pytest
 
-from e2e.journeys.vault.test_fake_vault_format2 import OWNER, b64
+from e2e.journeys.vault.test_fake_vault_format2 import OWNER, b64, unb64
 from e2e.journeys.vault.test_fake_vault_recovery_app import Owner
 from servonaut.services.api_client import APIError
 from servonaut.services.format2_switch import Format2Switch
-from servonaut.services.vault import pins_blob
+from servonaut.services.vault import crypto, pins_blob
 from servonaut.services.vault.ca_pins import CaPinStore
 from servonaut.services.vault.device_approval import pin_registration
+from servonaut.services.vault.device_approver import Approver
 from servonaut.services.vault.device_flow2 import NewComputer
-from servonaut.services.vault.identity_store import IdentityStore
+from servonaut.services.vault.identity_client import IdentityClient
+from servonaut.services.vault.identity_store import IdentityStore, LocalDevice, LocalIdentity
 from servonaut.services.vault.local_state import VaultLocalState
 
 pytestmark = [pytest.mark.e2e_pr]
@@ -28,6 +30,12 @@ class Api:
 
     async def status(self) -> dict:
         return self.owner.world.call("GET", "/api/v1/vault/identity/me").json()
+
+    async def reject_device(self, device_id: str, *, reason: str) -> None:
+        self.owner.world.call("POST", f"/api/v1/vault/devices/{device_id}/reject", {"reason": reason})
+
+    def open_recovery_wrap(self, **kwargs: Any) -> Any:
+        return IdentityClient.open_recovery_wrap(None, **kwargs)
 
     async def request_signed(
         self, method: str, path: str, *, device: Any, json: Any = None, timeout: Any = None,
@@ -103,3 +111,63 @@ async def test_a_withdrawn_request_is_gone_at_the_service(fake_cloud):
 
     assert not store.has_persisted_identity()
     assert owner.world.cloud._devices[started["device_id"]].status == "rejected"
+
+
+def approving_computer(owner: Owner, api: Api) -> Approver:
+    """The owner's first computer, with the files the app keeps."""
+    persona = owner.world.owner
+    home = Path.home() / "approving-computer"
+    store = IdentityStore(home / "vault_keys.json", environment_key=b64(b"a" * 32))
+    store.save(LocalIdentity(
+        owner.me.identity_id, OWNER, owner.me.signing_seed, owner.me.encryption_secret_key,
+        LocalDevice(persona["device"]["device_id"], bytearray(unb64(persona["device_signing_key"])),
+                    bytearray(32))))
+    return Approver(
+        Format2Switch(True, usable=lambda: True), api, api, store, VaultLocalState(home / "state.json"),
+        timeout=10, ca_pins=CaPinStore(home / "ca_pins.json"))
+
+
+@pytest.mark.asyncio
+async def test_the_apps_approver_adds_the_apps_new_computer(fake_cloud):
+    owner = Owner(fake_cloud)
+    api = Api(owner)
+    flow, store, state = computer(api, [0.0])
+    approver = approving_computer(owner, api)
+    started = await flow.add(name="laptop", platform="linux", client="cli")
+    shown: list[str] = []
+
+    async def revealed(device_id: str) -> dict:
+        shown.append((await flow.poll(identity=started["identity"]))["safety_number"])
+        return owner.world.call("GET", f"/api/v1/vault/devices/{device_id}/approval").json()
+
+    async def confirm(code: str) -> bool:
+        return code == shown[-1]
+
+    await approver.approve(started["device_id"], revealed=revealed, confirm=confirm)
+    approval = (await flow.poll(identity=started["identity"]))["approval"]
+
+    finished = await flow.finish(approval=approval)
+
+    assert finished["confirmed"] is True and "conflicts" not in finished
+    assert store.stored_device_id() == started["device_id"]
+    assert state.device_confirmations_owed(OWNER) == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_the_recovery_key_adds_a_computer_to_an_identity_with_keys(fake_cloud):
+    owner = Owner(fake_cloud)
+    key = b"r" * 32
+    blob = crypto.seal_wrap(
+        crypto.recovery_kek(key, owner.me.identity_id),
+        crypto.encode_bundle(owner.me.signing_seed, owner.me.encryption_secret_key),
+        crypto.wrap_aad("recovery", owner.me.identity_id, OWNER, owner.me.fingerprint))
+    stored = owner.world.call("PUT", "/api/v1/vault/identity/me/recovery-wrap", {"blob": b64(blob)})
+    assert stored.status_code == 200, stored.text
+    flow, store, _state = computer(Api(owner), [0.0])
+
+    answer = await flow.recover(
+        recovery_key=crypto.format_recovery_key(key), name="laptop", platform="linux", client="cli")
+
+    assert answer["fingerprint"] == owner.me.fingerprint.hex()
+    assert store.has_persisted_identity()
+    assert owner.world.cloud._devices[store.stored_device_id()].status == "active"

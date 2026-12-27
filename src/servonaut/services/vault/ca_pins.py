@@ -124,6 +124,10 @@ class CaPinStore:
         retired = stored.get("retired_user_ca_fingerprints")
         return [item for item in retired if isinstance(item, str)] if isinstance(retired, list) else []
 
+    def teams(self) -> dict[str, object]:
+        """The team map, to hand to a computer being added."""
+        return dict(self._read()["teams"])
+
     def merge_teams(
         self, merge: Callable[[dict[str, object]], Mapping[str, object]],
     ) -> None:

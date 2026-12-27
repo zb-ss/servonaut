@@ -7,8 +7,12 @@ from typing import Any, Optional
 import pytest
 from textual.app import App
 from textual.widgets import Button, Static
+from textual.widgets._toast import Toast
 
 from servonaut.services.api_client import APIError
+from servonaut.services.format2_switch import Format2Switch
+from servonaut.services.vault.device_flow2 import NewComputer
+from servonaut.services.vault.pins_blob import Conflict
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.vault import (
     VaultAddDeviceModal,
@@ -535,3 +539,133 @@ async def test_only_a_removed_device_is_offered_to_be_added_again(code, offered)
         for button_id in ("vault_add_device", "vault_recover"):
             assert screen.query_one(f"#{button_id}", Button).disabled is not offered
         assert screen.query_one("#vault_refresh", Button).disabled is False
+
+
+async def _start_adding(app: _Host, pilot) -> VaultScreen:
+    screen = await _settled(app, "Your vault identity is not on this computer")
+    _press(screen, "vault_add_device")
+    await wait_until(lambda: isinstance(app.screen, VaultAddDeviceModal) and bool(app.screen.query("#vault_add_device_start")))
+    _press(app.screen, "vault_add_device_start")
+    return screen
+
+
+def _toasts(app: App) -> list[str]:
+    return [str(toast.render()) for toast in app.screen.query(Toast)]
+
+
+@pytest.mark.asyncio
+async def test_a_computer_the_service_has_not_confirmed_is_not_announced_as_added() -> None:
+    class Unconfirmed(_Service):
+        def finish_pending_device(self, **kwargs):
+            super().finish_pending_device(**kwargs)
+            return {"device_id": "dev-2", "confirmed": False, "next_step": "keys are saved; restart Servonaut"}
+
+    service = Unconfirmed(local=None)
+    service.poll_states = [{"state": "approved", "approval": {"bundle": "sealed"}}]
+    app = _Host(service)
+    async with app.run_test(size=(160, 50), notifications=True) as pilot:
+        await _start_adding(app, pilot)
+
+        await wait_until(lambda: any("restart Servonaut" in toast for toast in _toasts(app)))
+        assert not any("now a vault device" in note for note in app.notes)
+
+
+class _Saving(_Service):
+    """The keys are stored and the confirmation is still being asked for."""
+
+    computer_keys_saved = None
+
+    def __init__(self) -> None:
+        super().__init__(local=None)
+        self.poll_states = [{"state": "approved", "approval": {"bundle": "sealed"}}]
+        self.removals: list[bool] = []
+
+    async def finish_pending_device(self, **kwargs):
+        self.computer_keys_saved = "owed"
+        self.finished.append(kwargs)
+        await self.release.wait()
+        return {}
+
+    def cancel_pending_device(self, *, remove_saved: bool = False) -> None:
+        self.removals.append(remove_saved)
+
+
+@pytest.mark.parametrize("way", ["stop_waiting", "leaving", "quitting"])
+@pytest.mark.asyncio
+async def test_only_the_persons_stop_removes_a_computer_whose_keys_are_saved(way: str) -> None:
+    service = _Saving()
+    app = _Host(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _start_adding(app, pilot)
+        await wait_until(lambda: service.finished != [])
+
+        if way == "stop_waiting":
+            screen._stop_add_device()
+            await wait_until(lambda: service.removals != [])
+        elif way == "leaving":
+            app.pop_screen()
+            await wait_until(lambda: service.removals != [])
+        else:
+            app.exit()
+
+    assert service.removals == [True] if way == "stop_waiting" else True not in service.removals
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_key_file_does_not_end_the_app_when_the_waiting_stops() -> None:
+    class Unreadable:
+        def stored_device_id(self) -> str:
+            raise OSError(13, "Permission denied")
+
+    flow = NewComputer(
+        Format2Switch(True), None, None, Unreadable(), None, user_id=None, account=None, timeout=1,
+        first_pause=1, longest_pause=1, stored=None, removed=None)
+    flow._saved = "dev-2"
+
+    class Service(_Saving):
+        @property
+        def computer_keys_saved(self) -> Optional[str]:
+            return flow.saved_state if self.finished else None
+
+        @computer_keys_saved.setter
+        def computer_keys_saved(self, _value: str) -> None:
+            pass
+
+    service = Service()
+    app = _Host(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _start_adding(app, pilot)
+        await wait_until(lambda: service.finished != [])
+
+        app.pop_screen()
+
+        await wait_until(lambda: service.removals != [])
+        assert service.removals == [False] and app.is_running
+
+
+@pytest.mark.parametrize("answer", [True, False], ids=["replace", "keep"])
+@pytest.mark.asyncio
+async def test_a_contradicting_entry_is_replaced_only_on_a_yes(answer: bool) -> None:
+    askable = Conflict("identity", "9", "aa" * 32, "bb" * 32)
+    fixed = Conflict("vault", "v-1", "3:aa", "2:bb", askable=False)
+
+    class Contradicting(_Service):
+        asks_about_pins = True
+        accepted: Any = None
+
+        async def finish_pending_device(self, *, resolve, **kwargs):
+            self.accepted = await resolve((askable, fixed))
+            self.local = "fp-2"
+            return {"device_id": "dev-2", "confirmed": True, "conflicts": ["the state of vault v-1"]}
+
+    service = Contradicting(local=None)
+    service.poll_states = [{"state": "approved", "approval": {"bundle": "sealed"}}]
+    app = _Host(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await _start_adding(app, pilot)
+        await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen) and bool(app.screen.query(Button)))
+
+        app.screen.dismiss(answer)
+
+        await wait_until(lambda: any("Not taken over, the state of vault v-1" in note for note in app.notes))
+        assert service.accepted == ([askable] if answer else [])

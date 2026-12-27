@@ -11,7 +11,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -21,7 +21,7 @@ from ..memory.crypto import secure_zero
 from ..retry_after import retry_after_seconds
 from . import pins_blob
 from .ca_pins import CaPinStore
-from .chain import VaultRefused
+from .chain import OwnIdentity, VaultRefused
 from .device_approval import Action, Confirmation, DeviceRefused, Joining, Received, Withdrawal
 from .device_approval import confirmation_outcome, withdrawal_outcome
 from .errors import (
@@ -32,15 +32,35 @@ from .errors import (
     VaultUserError,
     is_transport_failure,
 )
+from .display import terminal_safe
 from .identity_store import IdentityStore, LocalDevice, LocalIdentity
-from .state_lock import state_lock
+from .state_lock import StateLockError, state_lock
 
 logger = logging.getLogger(__name__)
 
 _DEVICES = "/api/v1/vault/devices"
 _MINE = _DEVICES + "/me/approval"
+#: Tries at storing what was handed over, while another copy of the app holds a lock.
+_STORE_ATTEMPTS = 3
 #: Answers after which asking again in this run is of no use, and what to do then.
 _STOP_ASKING = {401: NOT_CONFIRMED_SIGN_IN, 426: NOT_CONFIRMED_UPDATE}
+
+
+_CONFLICT_SUBJECTS = {
+    "identity": "the trusted identity of member {name}",
+    "keys": "the newer keys of member {name}",
+    "vault": "the state of vault {name}",
+    "ca": "the SSH certificate authority of team {name}",
+}
+
+
+def conflict_words(conflict: pins_blob.Conflict) -> str:
+    """One contradicting entry, with both values, for a person."""
+    subject = _CONFLICT_SUBJECTS.get(conflict.kind, "an entry of {name}").format(name=conflict.name)
+    words = f"{subject}: here {conflict.here}, handed over {conflict.handed_over}"
+    if conflict.host_here is not None:
+        words += f"; host CA here {conflict.host_here}, handed over {conflict.host_handed_over}"
+    return terminal_safe(words)
 
 
 class NewComputer:
@@ -73,6 +93,25 @@ class NewComputer:
         #: Device ids this run has sent the confirming request for.
         self._asked: set[str] = set()
         self._owner = 0
+        #: The computer whose keys this registration stored, if it did.
+        self._saved: str | None = None
+        #: Stored computers that still owe their confirmation, with their account.
+        self._owed: dict[str, int] = {}
+        #: Those the service has accepted a signed request of: their keys are good.
+        self._accepted: set[str] = set()
+
+    @property
+    def saved_state(self) -> str | None:
+        """"added" or "owed" once the keys of the last registration are stored here."""
+        if self._saved is None:
+            return None
+        try:
+            if self._store.stored_device_id() != self._saved:
+                return None
+            return "owed" if self._saved in self._state.device_confirmations_owed(self._owner) else "added"
+        except Exception as exc:  # the keys may be there: the careful answer
+            logger.debug("Could not read what is stored: %s", type(exc).__name__)
+            return "owed"
 
     @property
     def active(self) -> bool:
@@ -92,13 +131,12 @@ class NewComputer:
         if not (self._switch.ready and self._switch.usable()):
             return None
         user_id = await self._user_id()
-        status = await self._identity_client.status()
-        settings = status.get("settings") if isinstance(status, Mapping) else None
+        settings = await self._format2_settings()
         ttl = settings.get("device_approval_ttl_seconds") if isinstance(settings, Mapping) else None
-        if (not isinstance(settings, Mapping) or not isinstance(settings.get("format2"), Mapping)
-                or type(ttl) not in (int, float) or ttl <= 0):
+        if settings is None or type(ttl) not in (int, float) or ttl <= 0:
             raise DeviceRefused("approval_unavailable")
         self._drop()
+        self._saved = None
         self._stop_asking = None  # the person may have signed in again meanwhile
         self._owner = user_id
         joining = Joining(user_id)
@@ -119,6 +157,70 @@ class NewComputer:
             "device_id": joining.keys.device_id, "expires_at": approval.get("expires_at"),
             "identity": identity, "state": approval.get("state"),
         }
+
+    async def _format2_settings(self) -> Mapping[str, Any] | None:
+        """The service's vault settings, if it knows the newer format."""
+        status = await self._identity_client.status()
+        settings = status.get("settings") if isinstance(status, Mapping) else None
+        if isinstance(settings, Mapping) and isinstance(settings.get("format2"), Mapping):
+            return settings
+        return None
+
+    # --- the recovery key --------------------------------------------------
+
+    async def can_recover(self) -> bool:
+        """Whether recovery registers in the newer format; else today's way applies."""
+        if not (self._switch.ready and self._switch.usable()):
+            return False
+        return await self._format2_settings() is not None
+
+    async def recover(self, *, recovery_key: str, name: str, platform: str, client: str) -> dict[str, Any]:
+        """Add this computer with the identity recovery key: nothing to compare or confirm."""
+        user_id = await self._user_id()
+        self._drop()
+        self._saved, self._owner = None, user_id
+        joining = Joining(user_id)
+        self._joining = joining
+        self._device = LocalDevice(
+            joining.keys.device_id, joining.keys.signing_seed, joining.keys.encryption_secret_key)
+        activated = False
+        try:
+            registered = await self._signed(
+                "POST", _DEVICES, json=joining.registration(name=name, platform=platform, client=client))
+            wire = registered.get("identity") if isinstance(registered, Mapping) else None
+            if not isinstance(wire, dict):
+                raise VaultUserError("pending-device registration response is malformed")
+            wrap = await self._signed("GET", "/api/v1/vault/identity/me/recovery-wrap")
+            checked, seeds = self._identity_client.open_recovery_wrap(
+                recovery_key=recovery_key, recovery_wrap=wrap, identity=wire)
+            own = OwnIdentity(checked[0], checked[1], bytes(seeds[0]), bytes(seeds[1]))
+            body = joining.activation(own, wire)
+            device = LocalDevice(
+                joining.keys.device_id, bytearray(joining.keys.signing_seed),
+                bytearray(joining.keys.encryption_secret_key))
+            identity = LocalIdentity(own.identity_id, own.user_id, seeds[0], seeds[1], device)
+            result = await self._signed("POST", _DEVICES + "/me/activate", json=body)
+            activated = True
+            self._state.learn_exposed(identity.fingerprint_raw, wire, signing_key=identity.signing_public_key)
+            self._store.save(identity)
+        except BaseException as exc:
+            if activated:  # active at the service and not stored here: nothing can use it
+                with contextlib.suppress(Exception):
+                    self._store.wipe_device(joining.keys.device_id)
+                await self._retire()
+                self._drop()
+                if isinstance(exc, OSError):
+                    raise VaultUserError(
+                        f"this computer's vault keys could not be saved: {exc.strerror or type(exc).__name__}"
+                    ) from exc
+            else:
+                await self.cancel()
+            raise
+        joining.stored()
+        self._saved = identity.device.device_id
+        self._drop()
+        self._stored()
+        return {"device": result.get("device", result), "fingerprint": identity.fingerprint}
 
     # --- waiting -----------------------------------------------------------
 
@@ -162,10 +264,16 @@ class NewComputer:
 
     # --- storing -----------------------------------------------------------
 
-    async def finish(self, *, approval: Mapping[str, Any]) -> dict[str, Any]:
+    async def finish(
+        self, *, approval: Mapping[str, Any],
+        resolve: Callable[[tuple[pins_blob.Conflict, ...]], Awaitable[Collection[pins_blob.Conflict]]] | None = None,
+    ) -> dict[str, Any]:
         """Check what was handed over, store it, and have the service confirm the computer.
 
         The answer says ``confirmed``; only then was the computer added.
+
+        *resolve* shows the person the entries that contradict what is stored
+        here and returns those taken over; without it they stay as they are.
         """
         joining = self._require()
         try:
@@ -183,7 +291,7 @@ class NewComputer:
                         received.device.encryption_secret_key),
         )
         try:
-            conflicts = self._store_all(identity, received)
+            conflicts = await self._store_patiently(identity, received)
         except Exception as exc:
             await self._give_up(identity, joining, exc)
             if isinstance(exc, OSError):
@@ -192,7 +300,13 @@ class NewComputer:
                 ) from exc
             raise
         joining.stored()
+        self._saved = identity.device.device_id
         device_id, fingerprint = identity.device.device_id, identity.fingerprint
+        self._owed[device_id] = user_id
+        # Where files cannot be locked, another start may have dropped the note while
+        # the keys were not written yet.
+        with contextlib.suppress(Exception):
+            self._state.owe_device_confirmation(device_id, user_id=user_id)
         try:
             outcome = await self._settle(identity.device, user_id, retry=True)
         except Exception as exc:  # the keys are stored: nothing here may undo that
@@ -207,37 +321,68 @@ class NewComputer:
         }
         if outcome is not Confirmation.CONFIRMED:
             answer["next_step"] = self._stop_asking or NOT_CONFIRMED_YET
+        if conflicts and resolve is not None:
+            conflicts = await self._ask_person(identity, received, conflicts, resolve)
         if conflicts:
-            answer["entries_left_out"] = conflicts
+            answer["entries_left_out"] = len(conflicts)
+            answer["conflicts"] = [conflict_words(conflict) for conflict in conflicts]
         return answer
 
-    def _store_all(self, identity: LocalIdentity, received: Received) -> int:
-        """Pins and note, SSH CA pins, keys; returns how many entries contradicted ours."""
-        pins = received.pins
+    async def _ask_person(
+        self, identity: LocalIdentity, received: Received, conflicts: list[pins_blob.Conflict],
+        resolve: Callable[[tuple[pins_blob.Conflict, ...]], Awaitable[Collection[pins_blob.Conflict]]],
+    ) -> list[pins_blob.Conflict]:
+        """Take over what the person accepts; the computer is added whatever happens here."""
+        try:
+            accepted = [conflict for conflict in await resolve(tuple(conflicts)) if conflict.askable]
+            if accepted:
+                return self._merge_pins(identity, received, accepted=accepted)
+        except Exception as exc:
+            logger.debug("Contradicting entries stay as they are: %s", type(exc).__name__)
+        return conflicts
+
+    async def _store_patiently(self, identity: LocalIdentity, received: Received) -> list[pins_blob.Conflict]:
+        """:meth:`_store_all`, tried again while another copy is writing; repeating it does no harm."""
+        for _attempt in range(_STORE_ATTEMPTS - 1):
+            try:
+                return self._store_all(identity, received)
+            except StateLockError:
+                await self._sleep(self._first_pause)
+        return self._store_all(identity, received)
+
+    def _store_all(self, identity: LocalIdentity, received: Received) -> list[pins_blob.Conflict]:
+        """Pins and note, SSH CA pins, keys; returns the entries that contradicted ours."""
         with self._storing():
             if received.exposed:
                 self._state.mark_exposed(identity.fingerprint_raw, signing_key=identity.signing_public_key)
-            merged = self._state.store_handover(
-                lambda here: pins_blob.merge_pins(
-                    here, replace(pins, ca_pins=()), bundle_fingerprint=identity.fingerprint_raw),
-                identity_fingerprint=identity.fingerprint_raw, user_id=identity.user_id,
-                device_id=identity.device.device_id,
-            )
-            conflicts = len(merged.conflicts)
-            if pins.ca_pins:
-                only_ca = replace(pins, identities=(), vault_heads=())
-                refused: list[Any] = []
-
-                def merge(teams: dict[str, Any]) -> Mapping[str, Any]:
-                    result = pins_blob.merge_pins(
-                        pins_blob.LocalAnchors(ca_teams=teams), only_ca,
-                        bundle_fingerprint=identity.fingerprint_raw)
-                    refused.extend(result.conflicts)
-                    return result.anchors.ca_teams
-
-                (self._ca_pins or CaPinStore()).merge_teams(merge)
-                conflicts += len(refused)
+            conflicts = self._merge_pins(identity, received, note=identity.device.device_id)
             self._store.save(identity)
+        return conflicts
+
+    def _merge_pins(
+        self, identity: LocalIdentity, received: Received, *,
+        note: str | None = None, accepted: Collection[pins_blob.Conflict] = (),
+    ) -> list[pins_blob.Conflict]:
+        pins, mine = received.pins, identity.fingerprint_raw
+        merged = self._state.store_handover(
+            lambda here: pins_blob.merge_pins(
+                here, replace(pins, ca_pins=()), bundle_fingerprint=mine, accepted=accepted),
+            identity_fingerprint=mine, user_id=identity.user_id, device_id=note,
+        )
+        conflicts = list(merged.conflicts)
+        if pins.ca_pins:
+            only_ca = replace(pins, identities=(), vault_heads=())
+            refused: list[pins_blob.Conflict] = []
+
+            def merge(teams: dict[str, Any]) -> Mapping[str, Any]:
+                result = pins_blob.merge_pins(
+                    pins_blob.LocalAnchors(ca_teams=teams), only_ca, bundle_fingerprint=mine,
+                    accepted=accepted)
+                refused.extend(result.conflicts)
+                return result.anchors.ca_teams
+
+            (self._ca_pins or CaPinStore()).merge_teams(merge)
+            conflicts += refused
         return conflicts
 
     async def _give_up(self, identity: LocalIdentity, joining: Joining, exc: Exception) -> None:
@@ -281,6 +426,7 @@ class NewComputer:
             return
         if local is None or local.device.device_id != device_id:
             return
+        self._owed[device_id] = user_id
         try:
             outcome = await self._settle(local.device, user_id, retry=False)
         except Exception as exc:  # the note stays; the request reports its own trouble
@@ -288,6 +434,24 @@ class NewComputer:
             return
         if outcome is Confirmation.DEVICE_GONE:
             raise VaultUserError(COMPUTER_NOT_ADDED)
+
+    def after_signed(self, method: str, path: str, device_id: str) -> None:
+        """An accepted request ends the note: the service counts any of them.
+
+        The confirming request itself is judged by its answer, see :meth:`_ask`.
+        """
+        if device_id not in self._owed or (method, path) == ("GET", _DEVICES):
+            return
+        self._accepted.add(device_id)
+        try:
+            self._confirmed(device_id, self._owed[device_id])
+        except Exception as exc:  # remembered for this run; written at the next request
+            logger.debug("Could not clear a computer's note: %s", type(exc).__name__)
+
+    def _confirmed(self, device_id: str, user_id: int) -> None:
+        self._state.forget_device_confirmation(device_id, user_id=user_id)
+        self._owed.pop(device_id, None)
+        self._stored()
 
     async def confirm_owed(self, *, retry: bool = True) -> None:
         """Ask for what could not get confirmed earlier.  Never raises.
@@ -308,6 +472,7 @@ class NewComputer:
                 local = self._store.identity
                 if (local is not None and local.device.device_id == device_id
                         and (retry or device_id not in self._asked)):
+                    self._owed[device_id] = user_id
                     await self._settle(local.device, user_id, retry=retry)
         except Exception as exc:  # the note stays for the next start
             logger.debug("A computer's confirmation is still owed: %s", type(exc).__name__)
@@ -319,58 +484,80 @@ class NewComputer:
         waits out the pauses.
         """
         pause = self._first_pause
+        disowned = False
         while True:
-            outcome = await self._attempt(device, user_id)
+            outcome, disowned = await self._attempt(device, user_id, disowned_before=disowned)
             if not (retry and outcome is Confirmation.TRY_LATER and self._stop_asking is None
                     and 0 < pause <= self._longest_pause):
                 return outcome
             await self._sleep(pause)
             pause *= 2
 
-    async def _attempt(self, device: LocalDevice, user_id: int) -> Confirmation:
+    async def _attempt(
+        self, device: LocalDevice, user_id: int, *, disowned_before: bool,
+    ) -> tuple[Confirmation, bool]:
+        """One request and what follows from it; also whether the computer was "not owned".
+
+        That answer deletes nothing until a second one, after a pause, says the same.
+        """
         device_id = device.device_id
         async with self._asking:
             if device_id not in self._state.device_confirmations_owed(user_id):
                 # Settled meanwhile by another request.
                 kept = self._store.stored_device_id() == device_id
-                return Confirmation.CONFIRMED if kept else Confirmation.DEVICE_GONE
+                return (Confirmation.CONFIRMED if kept else Confirmation.DEVICE_GONE), False
             self._asked.add(device_id)
-            outcome = await self._ask(device, user_id)
+            outcome, code = await self._ask(device, user_id)
+            if device_id in self._accepted:  # another request of this computer got through
+                outcome = Confirmation.CONFIRMED
+            disowned = outcome is Confirmation.DEVICE_GONE and code == "device_not_owned"
+            if disowned and not disowned_before:
+                outcome = Confirmation.TRY_LATER
             if outcome is Confirmation.CONFIRMED:
-                self._state.forget_device_confirmation(device_id, user_id=user_id)
-                self._stored()
+                self._confirmed(device_id, user_id)
             elif outcome is Confirmation.DEVICE_GONE:
                 self._delete_keys(device_id, user_id)
-            return outcome
+            return outcome, disowned
 
-    async def _ask(self, device: LocalDevice, user_id: int) -> Confirmation:
+    async def _ask(self, device: LocalDevice, user_id: int) -> tuple[Confirmation, str | None]:
         status, code = 200, None
         # The account the request goes out with: a sign-out in between proves nothing.
         before = self._account()
         try:
-            await self._api.request_signed("GET", _DEVICES, device=device, timeout=self._timeout)
+            answer = await self._api.request_signed("GET", _DEVICES, device=device, timeout=self._timeout)
         except APIError as exc:
             status, code = exc.status, exc.code
             self._stop_asking = _STOP_ASKING.get(status, self._stop_asking)
         except Exception as exc:  # offline or anything else: the keys stay
             logger.debug("The new computer was not confirmed: %s", type(exc).__name__)
-            return Confirmation.TRY_LATER
+            return Confirmation.TRY_LATER, None
         else:
+            # Only the device list proves that the signature was accepted.
+            if not (isinstance(answer, Mapping) and isinstance(answer.get("devices"), list)):
+                return Confirmation.TRY_LATER, None
             self._stop_asking = None
         sent_as = before if before == self._account() else None
-        return confirmation_outcome(status, code, sent_as=sent_as, noted_for=user_id)
+        return confirmation_outcome(status, code, sent_as=sent_as, noted_for=user_id), code
 
     def _delete_keys(self, device_id: str, user_id: int) -> None:
+        self._owed.pop(device_id, None)
         self._store.wipe_device(device_id)
         self._state.forget_device_confirmation(device_id, user_id=user_id)
         self._removed(device_id)
 
     # --- giving up ---------------------------------------------------------
 
-    async def cancel(self) -> None:
-        """Do what the stage of this registration asks for, then forget it."""
+    async def cancel(self, *, remove_saved: bool = False) -> None:
+        """Do what the stage of this registration asks for, then forget it.
+
+        Once the keys are stored, only *remove_saved* (the person's own stop)
+        removes them: leaving a screen or quitting keeps keys and note.
+        """
         joining = self._joining
         if joining is None:
+            return
+        if self._saved is not None and not remove_saved:
+            self._drop()
             return
         action = joining.cancel()
         try:
@@ -379,12 +566,13 @@ class NewComputer:
             elif action is Action.REVOKE_RETIRED:
                 await self._retire()
             elif action is Action.REMOVE_AND_DELETE:
-                # The person's own stop: the keys go whether or not the service
-                # can be told.  It drops an unconfirmed computer by itself.
+                # The person's own stop: the keys go first, whether or not the service
+                # can be told, and so that nothing confirms the computer on the way.
+                # The removal is signed with the copy in memory.
                 try:
-                    await self._retire()
-                finally:
                     self._delete_keys(joining.keys.device_id, self._owner)
+                finally:
+                    await self._retire()
         finally:
             if self._joining is joining:
                 self._drop()

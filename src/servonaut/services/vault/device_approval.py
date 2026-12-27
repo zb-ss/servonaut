@@ -242,9 +242,8 @@ def confirmation_outcome(status: int, code: str | None, *, sent_as: int, noted_f
     if type(sent_as) is not int or sent_as != noted_for:
         return Confirmation.TRY_LATER
     # Keys are deleted on this answer, so it takes the service's own word for it.
-    if (status == 403 and code in ("device_not_active", "device_not_owned")) or (
-        status in (404, 410) and code in ("device_not_active", "not_found")
-    ):
+    # Only the signature check says this, and it answers 403.
+    if status == 403 and code in ("device_not_active", "device_not_owned"):
         return Confirmation.DEVICE_GONE
     return Confirmation.TRY_LATER
 

@@ -23,6 +23,7 @@ from servonaut.services.vault.device_flow2 import NewComputer
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.identity_store import IdentityStore
 from servonaut.services.vault.local_state import VaultLocalState
+from servonaut.services.vault.state_lock import StateLockError
 
 from test_device_approval import APPROVER_DEVICE, OWN, USER, as_step0, identity_wire, pin
 
@@ -239,14 +240,13 @@ async def test_a_stop_at_each_write_is_finished_or_undone_at_the_next_start(
     assert ("9" in computer.state.load()["identity_pins"]) is (stop != "before_state")
 
 
-@pytest.mark.parametrize("answer", [
-    refusal(403, "device_not_active"), refusal(403, "device_not_owned"), refusal(404, "not_found"),
-    refusal(410, "device_not_active"),
-], ids=["not_active", "not_owned", "not_found", "gone"])
+@pytest.mark.parametrize("answers", [
+    [refusal(403, "device_not_active")], [refusal(403, "device_not_owned")] * 2,
+], ids=["not_active", "not_owned_twice"])
 @pytest.mark.asyncio
-async def test_a_computer_the_service_no_longer_has_loses_its_keys(answer: APIError, computer: Computer) -> None:
+async def test_a_computer_the_service_no_longer_has_loses_its_keys(answers: list, computer: Computer) -> None:
     approval = await computer.approved()
-    computer.service.answers[("GET", "")] = [answer]
+    computer.service.answers[("GET", "")] = list(answers)
 
     with pytest.raises(VaultUserError, match="was not added"):
         await computer.flow.finish(approval=approval)
@@ -258,10 +258,12 @@ async def test_a_computer_the_service_no_longer_has_loses_its_keys(answer: APIEr
 @pytest.mark.parametrize("answers, pauses, next_step", [
     ([httpx.ConnectError("offline")] * 4, [2, 4, 8], "asks again at its next start"),
     ([refusal(500, "server_error")] * 4, [2, 4, 8], "asks again at its next start"),
-    ([refusal(404, "unknown")] * 4, [2, 4, 8], "asks again at its next start"),
+    ([refusal(404, "not_found")] * 4, [2, 4, 8], "asks again at its next start"),
+    ([refusal(410, "device_not_active")] * 4, [2, 4, 8], "asks again at its next start"),
+    ([{"success": True}] * 4, [2, 4, 8], "asks again at its next start"),
     ([refusal(401, "unauthorized")], [], "sign in again"),
     ([refusal(426, "client_update_required")], [], "update the app"),
-], ids=["offline", "server", "bare_404", "signed_out", "old_app"])
+], ids=["offline", "server", "not_found", "gone", "no_device_list", "signed_out", "old_app"])
 @pytest.mark.asyncio
 async def test_any_other_answer_keeps_the_keys_and_the_note(
     answers: list, pauses: list, next_step: str, computer: Computer,
@@ -307,7 +309,7 @@ async def test_the_confirmation_goes_before_any_other_signed_request(computer: C
 
     async def carry(request: httpx.Request) -> httpx.Response:
         sent.append(request.url.path)
-        return httpx.Response(200, json={})
+        return httpx.Response(200, json={"devices": []})
 
     api = APIClient(SimpleNamespace(access_token="t", user_id=USER, sign_in_ended=False), format2=ON)
     api.transport = httpx.MockTransport(carry)
@@ -414,7 +416,7 @@ async def test_a_person_who_stops_during_the_confirmation_keeps_no_keys(answer: 
     computer.service.answers[("DELETE", "/own")] = [answer]
     computer.service.sent.clear()
 
-    await computer.flow.cancel()
+    await computer.flow.cancel(remove_saved=True)
 
     assert computer.service.sent == [("DELETE", "/own")]
     assert not computer.store.has_persisted_identity() and computer.owed() == frozenset()
@@ -596,3 +598,184 @@ async def test_switched_off_the_registration_is_todays(tmp_path: Path) -> None:
 
     assert sent == [("POST", "devices")] and answer["state"] == "pending"
     assert not service.new_computer.active and not isinstance(service.api.before_signed, type(service.new_computer.before_signed))
+
+
+@pytest.mark.asyncio
+async def test_leaving_after_the_keys_are_saved_keeps_them(computer: Computer) -> None:
+    approval = await computer.approved()
+    computer.service.answers[("GET", "")] = [Stop()]  # as a cancelled task does
+    with pytest.raises(Stop):
+        await computer.flow.finish(approval=approval)
+    assert computer.flow.saved_state == "owed"
+    computer.service.sent.clear()
+
+    await computer.flow.cancel()
+
+    assert computer.service.sent == [] and not computer.flow.active
+    assert computer.store.stored_device_id() == computer.device_id and computer.owed() == {computer.device_id}
+    await computer.restart().confirm_owed()
+    assert computer.owed() == frozenset()
+
+
+def real_client(computer: Computer, flow: NewComputer, answers: dict[str, list], sent: list) -> APIClient:
+    """The app's client with both hooks, over a transport that answers from *answers*."""
+
+    async def carry(request: httpx.Request) -> httpx.Response:
+        sent.append((request.method, request.url.path.replace(computer.device_id, "own")))
+        queued = answers.get(sent[-1][0] + " " + sent[-1][1])
+        status, body = queued.pop(0) if queued else (200, {"devices": []})
+        return httpx.Response(status, json=body)
+
+    api = APIClient(SimpleNamespace(access_token="t", user_id=USER, sign_in_ended=False), format2=ON)
+    api.transport = httpx.MockTransport(carry)
+    api.before_signed, api.after_signed = flow.before_signed, flow.after_signed
+    flow._api = api
+    return api
+
+
+@pytest.mark.asyncio
+async def test_a_person_who_stops_sends_nothing_that_confirms_the_computer(computer: Computer) -> None:
+    approval = await computer.approved()
+    computer.service.answers[("GET", "")] = [Stop()]
+    with pytest.raises(Stop):
+        await computer.flow.finish(approval=approval)
+    sent: list = []
+    real_client(computer, computer.flow, {}, sent)
+
+    await computer.flow.cancel(remove_saved=True)
+
+    assert sent == [("DELETE", "/api/v1/vault/devices/own")]
+    assert not computer.store.has_persisted_identity() and computer.owed() == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_any_accepted_request_ends_the_note_for_good(computer: Computer) -> None:
+    approval = await computer.approved()
+    computer.service.answers[("GET", "")] = [httpx.ConnectError("offline")] * 4
+    await computer.flow.finish(approval=approval)
+    flow, sent = computer.restart(), []
+    unavailable = (503, {"error": {"code": "server_error", "message": "x"}})
+    gone = (403, {"error": {"code": "device_not_active", "message": "x"}})
+    api = real_client(computer, flow, {"GET /api/v1/vault/devices": [unavailable]}, sent)
+
+    await api.request_signed("GET", "/api/v1/vaults", device=computer.store.signer())
+
+    assert computer.owed() == frozenset() and computer.unlocked == 1
+    sent.clear()
+    api = real_client(computer, flow, {"GET /api/v1/vaults": [gone]}, sent)
+    with pytest.raises(APIError):
+        await api.request_signed("GET", "/api/v1/vaults", device=computer.store.signer())
+    assert sent == [("GET", "/api/v1/vaults")] and computer.store.has_persisted_identity()
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_overtaken_by_an_accepted_request_deletes_nothing(computer: Computer) -> None:
+    approval = await computer.approved()
+    computer.service.answers[("GET", "")] = [refusal(403, "device_not_active")]
+
+    def accepted_meanwhile() -> None:
+        computer.flow.after_signed("GET", "/api/v1/vaults", computer.device_id)
+
+    original = computer.service.request_signed
+
+    async def overtaken(method: str, path: str, **kwargs: Any) -> Any:
+        if (method, path) == ("GET", DEVICES):
+            accepted_meanwhile()
+        return await original(method, path, **kwargs)
+
+    computer.service.request_signed = overtaken
+
+    answer = await computer.flow.finish(approval=approval)
+
+    assert answer["confirmed"] is True and computer.store.has_persisted_identity()
+
+
+@pytest.mark.parametrize("second", [{"devices": []}, httpx.ConnectError("offline")], ids=["accepted", "offline"])
+@pytest.mark.asyncio
+async def test_one_not_owned_answer_deletes_nothing(second: Any, computer: Computer) -> None:
+    approval = await computer.approved()
+    computer.service.answers[("GET", "")] = (
+        [refusal(403, "device_not_owned"), second] + [httpx.ConnectError("offline")] * 2)
+
+    await computer.flow.finish(approval=approval)
+
+    assert computer.store.has_persisted_identity()
+
+
+@pytest.mark.asyncio
+async def test_a_single_attempt_never_deletes_on_not_owned(computer: Computer) -> None:
+    approval = await computer.approved()
+    computer.service.answers[("GET", "")] = [httpx.ConnectError("offline")] * 4
+    await computer.flow.finish(approval=approval)
+    flow = computer.restart()
+    computer.service.answers[("GET", "")] = [refusal(403, "device_not_owned")] * 3
+
+    for _request in range(3):
+        await flow.before_signed("GET", "/api/v1/vaults", computer.device_id)
+
+    assert computer.store.has_persisted_identity() and computer.owed() == {computer.device_id}
+
+
+@pytest.mark.asyncio
+async def test_the_note_is_written_again_if_it_went_missing_while_storing(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    approval = await computer.approved()
+    save = computer.store.save
+
+    def dropped_by_another_start(identity: Any) -> None:
+        computer.state.forget_device_confirmation(identity.device.device_id, user_id=USER)
+        save(identity)
+
+    monkeypatch.setattr(computer.store, "save", dropped_by_another_start)
+    computer.service.sent.clear()
+
+    answer = await computer.flow.finish(approval=approval)
+
+    assert computer.service.sent == [("GET", "")] and answer["confirmed"] is True
+
+
+@pytest.mark.parametrize("busy, stored", [(2, True), (3, False)], ids=["freed", "stays_busy"])
+@pytest.mark.asyncio
+async def test_a_busy_lock_is_tried_again(
+    busy: int, stored: bool, computer: Computer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    approval = await computer.approved()
+    save, tries = computer.store.save, []
+
+    def locked(identity: Any) -> None:
+        tries.append(True)
+        if len(tries) <= busy:
+            raise StateLockError("busy")
+        save(identity)
+
+    monkeypatch.setattr(computer.store, "save", locked)
+
+    if stored:
+        assert (await computer.flow.finish(approval=approval))["confirmed"] is True
+    else:
+        with pytest.raises(StateLockError):
+            await computer.flow.finish(approval=approval)
+    assert computer.store.has_persisted_identity() is stored and len(tries) == 3
+
+
+@pytest.mark.parametrize("registered", [{}, {"approval_possible": None}, {"approval_possible": "false"},
+                                        {"approval_possible": 0}], ids=["missing", "null", "text", "zero"])
+@pytest.mark.asyncio
+async def test_the_older_registration_goes_on_only_on_a_clear_yes(registered: dict, tmp_path: Path) -> None:
+    service, sent = command_service(tmp_path, Format2Switch(True, usable=lambda: False))
+    service.api.request_signed = _answering(sent, registered)
+
+    with pytest.raises(DeviceRefused, match="use the recovery key"):
+        await service.add_device(device_name="laptop", platform="linux")
+
+    assert sent == [("POST", "devices"), ("POST", "reject")]
+
+
+def _answering(sent: list, registered: dict) -> Any:
+    async def request_signed(method: str, path: str, **_kwargs: Any) -> Any:
+        sent.append((method, path.rsplit("/", 1)[1]))
+        return {"identity": identity_wire(), **registered,
+                "approval": {"state": "pending", "expires_at": "2999-01-01T00:00:00Z"}}
+
+    return request_signed

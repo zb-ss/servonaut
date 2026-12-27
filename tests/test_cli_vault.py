@@ -16,6 +16,7 @@ from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.api_client import APIError
+from servonaut.services.vault.pins_blob import Conflict
 
 VAULT_ID = "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 
@@ -2838,3 +2839,64 @@ def test_device_add_that_was_not_confirmed_is_not_a_success(capsys) -> None:
 
     captured = capsys.readouterr()
     assert json.loads(captured.out)["confirmed"] is False and "start the app again" in captured.err
+
+
+class _Adding:
+    """A facade that stops at the last step of adding a computer."""
+
+    close = MagicMock()
+    computer_keys_saved = "owed"
+    result: object = None
+
+    def approval_poll_delay(self, _attempt):
+        return 0.1
+
+    async def add_device(self, **_kwargs):
+        return {"identity": {"identity_id": "identity-1"}, "expires_at": "2030-01-01T00:00:00Z"}
+
+    async def poll_pending_device(self, **_kwargs):
+        return {"state": "approved", "approval": {"approval_id": "approved-1"}}
+
+    async def finish_pending_device(self, **_kwargs):
+        if isinstance(self.result, BaseException):
+            raise self.result
+        return self.result
+
+
+def test_an_interrupted_adding_says_that_the_keys_are_saved(capsys) -> None:
+    class Service(_Adding):
+        result = KeyboardInterrupt()
+
+    vault.set_vault_service_factory(Service)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            vault.handle_vault_command(_parser().parse_args(["vault", "devices", "add"]))
+    finally:
+        vault.set_vault_service_factory(None)
+
+    assert "keys are saved" in capsys.readouterr().err
+
+
+def test_entries_not_taken_over_are_said_in_words(capsys) -> None:
+    class Service(_Adding):
+        result = {"device_id": "device-1", "confirmed": True, "entries_left_out": 1,
+                  "conflicts": ["the state of vault v-1: here 3:aa, handed over 2:bb"]}
+
+    vault.set_vault_service_factory(Service)
+    try:
+        assert vault.handle_vault_command(_parser().parse_args(["vault", "devices", "add"])) == 0
+    finally:
+        vault.set_vault_service_factory(None)
+
+    captured = capsys.readouterr()
+    assert "1 handed-over entry contradicts" in captured.err and "the state of vault v-1" in captured.err
+    assert "entries_left_out" not in captured.out and "conflicts" not in captured.out
+
+
+@pytest.mark.parametrize("reply, accepted", [("y\n", 1), ("n\n", 0), ("\n", 0)], ids=["yes", "no", "enter"])
+def test_a_contradicting_entry_needs_an_explicit_yes(monkeypatch, capsys, reply, accepted) -> None:
+    conflicts = [Conflict("identity", "9", "aa", "bb"), Conflict("vault", "v-1", "3:aa", "2:bb", askable=False)]
+    monkeypatch.setattr(vault.sys, "stdin", io.StringIO(reply))
+
+    assert vault._ask_about_conflicts(conflicts) == conflicts[:accepted]
+    assert "stays as it is here" in capsys.readouterr().err

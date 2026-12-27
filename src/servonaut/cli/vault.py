@@ -26,6 +26,7 @@ from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.reported_holder import saved_under_sentence
 from servonaut.services.vault.team_vault_client import key_change_note
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
+from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
@@ -42,6 +43,7 @@ from servonaut.services.vault.display import (
 from servonaut.services.vault.errors import (
     UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultDuplicateKey, VaultKeyInUse, VaultUserError,
     vault_failure_reason,
+    NOT_CONFIRMED_YET,
 )
 from servonaut.services.vault.reset_impact import spent_recovery_key_note
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
@@ -766,6 +768,49 @@ def _ask_recovery_group(number: int, expected: str) -> bool:
         if attempt + 1 < _RECOVERY_GROUP_TRIES:
             print(f"Group {number} does not match. Check what you wrote down and try again.", file=sys.stderr)
     return False
+
+
+def _ask_about_conflicts(conflicts: Sequence[Any]) -> list[Any]:
+    """Show each contradicting entry; only an explicit yes replaces what is stored here."""
+    accepted = []
+    for conflict in conflicts:
+        print(_plain(conflict_words(conflict)), file=sys.stderr)
+        if not conflict.askable:
+            print("This stays as it is here.", file=sys.stderr)
+            continue
+        print("Replace what is stored here with the handed-over value? [y/N] ", end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip().lower() in {"y", "yes"}:
+            accepted.append(conflict)
+    return accepted
+
+
+async def _finish_adding(services: Any, approval: Any, identity: Any, output: bool) -> Any:
+    """Store what was handed over; an interruption after that says that the keys stay."""
+    extra: dict[str, Any] = {}
+    if not output and sys.stdin.isatty() and getattr(services, "asks_about_pins", False) is True:
+        async def resolve(conflicts: Sequence[Any]) -> list[Any]:
+            return _ask_about_conflicts(conflicts)
+
+        extra["resolve"] = resolve
+    try:
+        return await _invoke(services, "finish_pending_device", approval=approval, identity=identity, **extra)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        if getattr(services, "computer_keys_saved", None) == "owed":
+            print(NOT_CONFIRMED_YET, file=sys.stderr)
+        raise
+
+
+def _say_left_out(added: Any) -> Any:
+    """Say the entries that were not taken over, in words, and drop them from the fields."""
+    if not isinstance(added, Mapping) or not added.get("conflicts"):
+        return added
+    count = added.get("entries_left_out")
+    what = "entry contradicts what is stored here and was" if count == 1 else (
+        "entries contradict what is stored here and were")
+    print(f"{count} handed-over {what} not taken over:", file=sys.stderr)
+    for entry in added["conflicts"]:
+        print(f"  {_plain(entry)}", file=sys.stderr)
+    return {key: value for key, value in added.items() if key not in ("conflicts", "entries_left_out")}
 
 
 def _confirm_sas(sas: str) -> bool:
@@ -1503,10 +1548,8 @@ async def _handle(args: argparse.Namespace) -> int:
                         approved_payload = approval.get("approval") if isinstance(approval, Mapping) else None
                         if not isinstance(approved_payload, Mapping):
                             raise RuntimeError("pending-device approval payload is malformed")
-                        added = await _invoke(
-                            services, "finish_pending_device", approval=approved_payload, identity=identity,
-                        )
-                        _print(added, json_output=output)
+                        added = await _finish_adding(services, approved_payload, identity, output)
+                        _print(added if output else _say_left_out(added), json_output=output)
                         if isinstance(added, Mapping) and added.get("confirmed") is False:
                             # Saved, but not yet a vault device: not a success.
                             print(_plain(added.get("next_step")), file=sys.stderr)
@@ -1516,7 +1559,14 @@ async def _handle(args: argparse.Namespace) -> int:
                     await asyncio.sleep(max(_approval_poll_delay(services, attempt), retry_after or 0))
                     attempt += 1
             elif args.vault_devices_command == "approve":
-                _print(await _invoke(services, "approve_device", device_id=args.device_id, confirmation=_confirm_sas), json_output=output)
+                approved = await _invoke(
+                    services, "approve_device", device_id=args.device_id, confirmation=_confirm_sas)
+                if not output and isinstance(approved, Mapping) and approved.get("pins_left_out"):
+                    approved = dict(approved)
+                    count = approved.pop("pins_left_out")
+                    what = "identity did not fit and was" if count == 1 else "identities did not fit and were"
+                    print(f"{count} earlier trusted {what} not handed over.", file=sys.stderr)
+                _print(approved, json_output=output)
             else:
                 if not _confirm(args, f"Revoke device {args.device_id} as {args.reason}"):
                     return _EXIT_ABORTED

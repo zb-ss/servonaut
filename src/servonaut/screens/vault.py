@@ -41,6 +41,7 @@ from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
 from servonaut.screens._batch_status import failure_details
 from servonaut.screens._vault_bind import apply_vault_binding, format_vault_bind_error
+from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.screens.bulk_action import BulkActionModal, BulkPreset
 from servonaut.screens.vault_rename_key_modal import VaultRenameKeyModal
 from servonaut.screens.vault_start_over import (
@@ -1281,7 +1282,12 @@ def _device_name(service: Any) -> str:
     return name if isinstance(name, str) and name else "this computer"  # not-ui: registered device name
 
 
-async def _cancel_pending_device(service: Any) -> None:
+def _computer_keys_saved(service: Any) -> str | None:
+    state = getattr(service, "computer_keys_saved", None)
+    return state if state in ("added", "owed") else None
+
+
+async def _cancel_pending_device(service: Any, *, remove_saved: bool = False) -> None:
     """Withdraw this computer's unapproved device and destroy its keys.
 
     Shielded, so leaving the screen (which cancels its worker) cannot cut the
@@ -1291,7 +1297,7 @@ async def _cancel_pending_device(service: Any) -> None:
     if not callable(cancel):
         return
     with contextlib.suppress(Exception):
-        result = cancel()
+        result = cancel(remove_saved=True) if remove_saved else cancel()
         if hasattr(result, "__await__"):
             await asyncio.shield(result)
 
@@ -1388,6 +1394,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         # Set while a wait can be stopped from the screen (Add device).
         self._stop_waiting: Optional[Callable[[], None]] = None
         self._add_device_worker: Optional[Worker[None]] = None
+        self._stopped_adding = False
         self._approve_worker: Optional[Worker[None]] = None
         # This computer's name once a device is shown or added (hidden in demo mode).
         self._device_name: Optional[str] = None
@@ -3743,6 +3750,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         )
 
     def _stop_add_device(self) -> None:
+        self._stopped_adding = True
         worker, self._add_device_worker = self._add_device_worker, None
         if worker is not None:
             worker.cancel()
@@ -3751,6 +3759,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         service = self._service()
         if service is None:
             return
+        self._stopped_adding = False
         try:
             async with self._busy(tr("Asking to add this computer…"), stop=self._stop_add_device) as work:
                 pending = await _invoke(service, "add_device", device_name=name, platform=None)
@@ -3766,9 +3775,20 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 ))
                 added = await self._wait_for_approval(service, work, identity, expires_at)
         except asyncio.CancelledError:
+            saved = _computer_keys_saved(service)
+            # Once the keys are stored only the person's own stop removes them.
+            keep = saved is not None and not self._stopped_adding
             with contextlib.suppress(NoMatches):
-                self._status(tr("Stopped waiting: this computer was not added. Choose Add device to try again, or Recover."))
-            await _cancel_pending_device(service)
+                if not keep:
+                    self._status(tr("Stopped waiting: this computer was not added. Choose Add device to try again, or Recover."))
+                elif saved == "added":
+                    self._status(tr("This computer is now a vault device."))
+                else:
+                    self._status(tr(
+                        "This computer's keys are saved, but the service has not confirmed the computer yet. "
+                        "Restart Servonaut soon.",
+                    ))
+            await _cancel_pending_device(service, remove_saved=saved is not None and not keep)
             raise
         except Exception as exc:
             _log_identity_failure("device registration", exc)  # not-ui: log field
@@ -3781,7 +3801,29 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self.app.notify(str(added.get("next_step")), severity="warning", markup=False)
         else:
             self.app.notify(tr("This computer is now a vault device."), markup=False)
+        for entry in added.get("conflicts") or []:
+            self.app.notify(
+                tr("Not taken over, {entry}", entry=self.scrub_for_display(str(entry))),
+                severity="warning", markup=False)
         await self._load()
+
+    async def _resolve_conflicts(self, conflicts: Sequence[Any]) -> list[Any]:
+        """Ask about each handed-over entry that contradicts what is stored here."""
+        accepted = []
+        for conflict in conflicts:
+            if not conflict.askable:
+                continue
+            words = conflict_words(conflict)
+            if await self.app.push_screen_wait(ConfirmActionScreen(
+                tr("Replace a trusted entry?"),
+                literal(self.scrub_for_display(words)),
+                [tr("Only replace it if you know why the two computers differ.")],
+                "replace",  # not-ui: the word to type
+                tr("Replace"),
+                severity="warning",
+            )):
+                accepted.append(conflict)
+        return accepted
 
     async def _wait_for_approval(
         self, service: Any, work: _RunningWork, identity: Mapping[str, Any], expires_at: str,
@@ -3811,7 +3853,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 if not isinstance(approved_payload, Mapping):
                     raise RuntimeError("pending-device approval payload is malformed")  # not-ui: developer error
                 work.say(tr("Saving this computer's vault keys…"))
-                added = await _invoke(service, "finish_pending_device", approval=approved_payload, identity=identity)
+                extra: dict[str, Any] = {}
+                if getattr(service, "asks_about_pins", False) is True:
+                    extra["resolve"] = self._resolve_conflicts
+                added = await _invoke(
+                    service, "finish_pending_device", approval=approved_payload, identity=identity, **extra)
                 return added if isinstance(added, Mapping) else {}
             await asyncio.sleep(max(_approval_poll_delay(service, attempt), approval.get("retry_after") or 0))
             attempt += 1
@@ -3880,6 +3926,15 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self.app.notify(tr("Device approval failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
             return
         self._status(tr("Device approved: it can open your vaults now."))
+        left_out = result.get("pins_left_out") if isinstance(result, Mapping) else None
+        if left_out:
+            self.app.notify(
+                trn(
+                    "{count} earlier trusted identity did not fit and was not handed over.",
+                    "{count} earlier trusted identities did not fit and were not handed over.",
+                    count=int(left_out),
+                ),
+                severity="warning", markup=False)
 
     def action_recover(self) -> None:
         if not self._allows_identity_action(*_NEEDS_THIS_DEVICE):

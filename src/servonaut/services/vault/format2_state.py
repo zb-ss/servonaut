@@ -811,16 +811,28 @@ class Format2State:
         account = _account(user_id)
         self.update(lambda state: _note_confirmation(state, account, device_id))
 
+    def local_anchors(self, identity_fingerprint: bytes) -> LocalAnchors:
+        """What this computer trusts, as handed to a computer being added (SSH CA pins apart)."""
+        state = self.load()
+        return LocalAnchors(
+            identity_pins=_table(state, "identity_pins"), keys_pins=_table(state, _KEYS_PINS),
+            vault_heads=_table(state, _HEADS_V1), vault_heads_v2=_table(state, _HEADS),
+            exposed=_mark_in(state, _hex(identity_fingerprint)),
+        )
+
     def store_handover(
         self, merge: Callable[[LocalAnchors], Merged], *, identity_fingerprint: bytes, user_id: int,
-        device_id: str,
+        device_id: str | None,
     ) -> Merged:
         """Take over what an approving computer handed over, and owe the confirmation, in one write.
+
+        Without *device_id* nothing is owed: a person accepted further entries.
 
         *merge* gets what is stored, read inside the lock.  SSH CA pins have their
         own file and are not part of this.
         """
-        _name(device_id)
+        if device_id is not None:
+            _name(device_id)
         account, mine = _account(user_id), _hex(identity_fingerprint)
         done: list[Merged] = []
 
@@ -838,7 +850,8 @@ class Format2State:
                 kept = {name: head for name, head in heads.items() if not _discarded(state, name)}
                 if kept:
                     state[key] = kept
-            _note_confirmation(state, account, device_id)
+            if device_id is not None:
+                _note_confirmation(state, account, device_id)
             done.append(merged)
 
         self.update(record)

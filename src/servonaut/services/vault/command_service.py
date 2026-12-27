@@ -37,6 +37,7 @@ from . import crypto
 from .identity_map import identities_of
 from .app_keys import AppKeyItems
 from .device_approval import DeviceRefused
+from .device_approver import NOT_CONFIRMED_CODE, Approver
 from .device_flow2 import NewComputer
 from .auto_bind import is_personal_server
 from .binding_reads import BindingReadsPaused, PersonalBindingReads
@@ -629,8 +630,12 @@ class VaultCommandService:
             longest_pause=settings.approval_poll_max_seconds,
             stored=self._remember_local_custody, removed=self._forget_local_custody,
         )
+        self.approver = Approver(
+            switch_of(api), api, self.identity, self.store, self.state,
+            timeout=settings.request_timeout_seconds)
         if switch_of(api).ready:
             api.before_signed = self.new_computer.before_signed
+            api.after_signed = self.new_computer.after_signed
         self.rotation = RotationService(self.vaults, self.items, strict_verification=settings.strict_verification)
         self.bindings = VaultBindingService(api, self.vaults)
         # The user's own servers' bindings, reused briefly and paused after a refusal.
@@ -1269,6 +1274,14 @@ class VaultCommandService:
         self._apply_key_store_setting()
         # A mistyped key is refused here, before a device is registered for it.
         _check_recovery_key(recovery_key)
+        if self.new_computer is not None and await self.new_computer.can_recover():
+            try:
+                return await self.new_computer.recover(
+                    recovery_key=recovery_key, name=device_name or self.default_device_name(),
+                    platform=platform_value(platform or device_platform()), client="cli")
+            except (RecoveryKeyMismatchError, APIError) as exc:
+                self._explain_recovery(exc)
+                raise
         user_id = await self._user_id()
         self.identity.begin_pending_device()
         try:
@@ -1291,15 +1304,22 @@ class VaultCommandService:
             # A wrong key or a failed request must not leave a device waiting at the
             # service, nor its keys in memory, for every attempt.
             await self.cancel_pending_device()
-            if isinstance(exc, RecoveryKeyMismatchError):
-                raise VaultUserError(RECOVERY_KEY_NOT_THIS_IDENTITY) from exc
-            if isinstance(exc, APIError) and exc.code == "mfa_required":
-                raise VaultUserError(recovery_needs_second_factor(exc.details)) from exc
+            self._explain_recovery(exc)
             raise
         self._remember_local_custody()
         local = self.store.identity
         return {"device": result.get("device", result), "fingerprint": local.fingerprint if local else None}
 
+    @staticmethod
+    def _explain_recovery(exc: BaseException) -> None:
+        """Say what a person can do about a refused recovery; else leave *exc*."""
+        if isinstance(exc, RecoveryKeyMismatchError):
+            raise VaultUserError(RECOVERY_KEY_NOT_THIS_IDENTITY) from exc
+        if isinstance(exc, APIError) and exc.code == "mfa_required":
+            raise VaultUserError(recovery_needs_second_factor(exc.details)) from exc
+
+    #: The approver's side of the newer format; see :class:`.device_approver.Approver`.
+    approver: Approver | None = None
     _shown_safety_number: str | None = None
     #: A registration of the newer format; see :class:`.device_flow2.NewComputer`.
     new_computer: NewComputer | None = None
@@ -1338,7 +1358,7 @@ class VaultCommandService:
             expires_at = approval.get("expires_at")
             self._approval_deadline(expires_at)
             # An install without the newer library may only be addable with the recovery key.
-            if switch_of(self.api).ready and registered.get("approval_possible") is False:
+            if switch_of(self.api).ready and registered.get("approval_possible") is not True:
                 raise DeviceRefused("approval_unavailable")
             return {
                 "device_id": pending.device.device_id,
@@ -1394,12 +1414,22 @@ class VaultCommandService:
             answer["safety_number"] = self._shown_safety_number
         return answer
 
+    @property
+    def asks_about_pins(self) -> bool:
+        """Whether finishing may hand entries to the person to decide."""
+        return self.new_computer is not None and self.new_computer.active
+
+    @property
+    def computer_keys_saved(self) -> str | None:
+        """"added" or "owed" once the keys of the computer being added are stored."""
+        return None if self.new_computer is None else self.new_computer.saved_state
+
     async def finish_pending_device(
-        self, *, approval: Mapping[str, Any], identity: Mapping[str, Any],
+        self, *, approval: Mapping[str, Any], identity: Mapping[str, Any], resolve: Any = None,
     ) -> dict[str, Any]:
         """Verify and persist the approved bundle returned by polling."""
         if self.new_computer is not None and self.new_computer.active:
-            return await self.new_computer.finish(approval=approval)
+            return await self.new_computer.finish(approval=approval, resolve=resolve)
         try:
             local = self.identity.finish_pending_approval(approval=dict(approval), identity=dict(identity))
         except Exception as exc:
@@ -1413,16 +1443,17 @@ class VaultCommandService:
         self._remember_local_custody()
         return {"device_id": local.device.device_id, "fingerprint": local.fingerprint}
 
-    async def cancel_pending_device(self) -> None:
+    async def cancel_pending_device(self, *, remove_saved: bool = False) -> None:
         """Stop waiting for approval: withdraw this computer's request and destroy its keys.
 
         Withdrawing keeps approvers from seeing a device that will never come;
         when the service cannot be reached the keys are destroyed anyway and the
-        request expires on its own.
+        request expires on its own.  Keys already stored stay unless the person
+        stopped (*remove_saved*).
         """
         try:
             if self.new_computer is not None:
-                await self.new_computer.cancel()
+                await self.new_computer.cancel(remove_saved=remove_saved)
             await self.identity.withdraw_pending_device()
         except Exception:  # noqa: BLE001 — the keys are gone either way
             logger.debug("Could not withdraw the pending vault device", exc_info=True)
@@ -1435,6 +1466,10 @@ class VaultCommandService:
         The approver nonce stays local: the server never echoes it back to the
         approving device, so the SAS is computed from the value this call sent.
         """
+        if self.approver is not None and self.approver.active:
+            return await self.approver.approve(
+                device_id, revealed=self._approval_after_reveal,
+                confirm=lambda code: self._confirmed(confirmation, code))
         pin = await self.identity.pin_approval(device_id)
         approver_nonce = secrets.token_bytes(32)
         await self.identity.challenge_approval(pin, approver_nonce=approver_nonce)
@@ -1446,7 +1481,7 @@ class VaultCommandService:
             raise
         if not await self._confirmed(confirmation, safety_number):
             await self.identity.reject_device(device_id, reason="sas_mismatch")
-            raise VaultUserError("device safety number was not confirmed; registration was rejected")
+            raise VaultUserError(NOT_CONFIRMED_CODE)
         return await self.identity.approve_pinned_device(
             pin, approval, approver_nonce=approver_nonce, confirmed_sas=safety_number,
         )
