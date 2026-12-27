@@ -33,7 +33,7 @@ from servonaut.services.retry_after import retry_after_seconds
 from servonaut.services.team_service import TeamService
 from servonaut.utils.validation import ValidationError
 
-from . import crypto
+from . import crypto, upgrade
 from .identity_map import identities_of
 from .app_keys import AppKeyItems
 from .device_approval import DeviceRefused
@@ -2620,6 +2620,17 @@ class VaultCommandService:
         ask: KeyChangeAnswer | None = None,
     ) -> dict[str, Any]:
         return await self.rotation.rotate(vault_id, recovery_key=recovery_key, ask=ask)
+
+    async def review_upgrade(self, *, vault_id: str) -> upgrade.Overview:
+        """What upgrading the vault to the newer format would do; nothing is changed."""
+        return await upgrade.review(self.rotation, vault_id, devices=self.identity.list_devices)
+
+    async def upgrade_vault(
+        self, *, vault_id: str, confirm: upgrade.Confirm, ask: KeyChangeAnswer | None = None,
+    ) -> dict[str, Any] | None:
+        """Upgrade the vault if *confirm* says yes to what it is shown; ``None`` if it does not."""
+        return await upgrade.upgrade(
+            self.rotation, vault_id, devices=self.identity.list_devices, confirm=confirm, ask=ask)
 
     async def list_recovery_keys(self, *, vault_id: str) -> dict[str, Any]:
         return await recovery_key_admin.list_keys(self.vaults, vault_id)

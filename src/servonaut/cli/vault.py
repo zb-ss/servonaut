@@ -47,7 +47,9 @@ from servonaut.services.vault.errors import (
 )
 from servonaut.services.vault.reset_impact import spent_recovery_key_note
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
+from servonaut.services.format2_switch import release_switch
 from servonaut.services.vault import onboarding, platform_support
+from servonaut.services.vault import upgrade as upgrade_rules
 
 _EXIT_OK = 0
 _EXIT_ERROR = 1
@@ -131,6 +133,20 @@ def _host_keys_are_well_formed(host_keys: list[str] | None) -> bool:
 
 def is_vault_command(args: argparse.Namespace) -> bool:
     return getattr(args, "subcommand", None) == "vault"
+
+
+def _add_upgrade_parser(commands: Any) -> None:
+    upgrade = commands.add_parser("upgrade", help="Upgrade a vault to the newer format; this cannot be undone.")
+    upgrade.add_argument("--vault", required=True, help=_VAULT_HELP)
+    mode = upgrade.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Show what the upgrade would do and change nothing.")
+    mode.add_argument("--yes", action="store_true", help="Upgrade without asking, after showing the same review.")
+    upgrade.add_argument(
+        "--accept-only-holder", action="store_true",
+        help="Upgrade even though you would be the only person who can open the vault.")
+    upgrade.add_argument(
+        "--accept-lost-access", action="store_true",
+        help="Upgrade even though somebody who can open the vault today cannot afterwards.")
 
 
 def add_vault_parser(subparsers: Any) -> None:
@@ -282,6 +298,8 @@ def add_vault_parser(subparsers: Any) -> None:
     rotate = commands.add_parser("rotate", help="Rotate a vault encryption version.")
     rotate.add_argument("--vault", required=True, help=_VAULT_HELP)
     rotate.add_argument("--yes", action="store_true")
+    if release_switch().ready:
+        _add_upgrade_parser(commands)
     exposures = commands.add_parser("exposures", help="List, remediate, or resolve key exposure warnings.")
     exposures.add_argument("--vault", required=True, help=_VAULT_HELP)
     exposure_action = exposures.add_mutually_exclusive_group()
@@ -616,6 +634,65 @@ def _rotation_questions(output: bool) -> dict[str, Any]:
     if output or not sys.stdin.isatty():
         return {}
     return {"recovery_key": _ask_about_returned_key, "ask": _ask_about_key_change}
+
+
+#: The flag for each warning of an upgrade that one yes does not cover.
+_OWN_YES = {
+    "sole_holder": ("--accept-only-holder", "accept_only_holder"),
+    "members_lose_access": ("--accept-lost-access", "accept_lost_access"),
+}
+
+
+def _flag_lines(overview: Any) -> list[str]:
+    """What an upgrade of this vault needs from somebody without a terminal."""
+    grave = upgrade_rules.grave(overview)
+    lines = [f"Without a terminal this upgrade needs: {' '.join(['--yes', *(_OWN_YES[code][0] for code, _ in grave)])}"]
+    lines.extend(f"  {_OWN_YES[code][0]}: {accepted}" for code, accepted in grave)
+    return lines
+
+
+def _confirm_upgrade(args: argparse.Namespace, overview: Any) -> bool:
+    """Show the review on standard error and ask; each grave warning needs its own yes."""
+    print("\n".join(upgrade_rules.describe(overview)), file=sys.stderr)
+    missing = [
+        (*_OWN_YES[code], accepted) for code, accepted in upgrade_rules.grave(overview)
+        if not getattr(args, _OWN_YES[code][1])
+    ]
+    if missing and (args.yes or not sys.stdin.isatty()):
+        for flag, _given, accepted in missing:
+            print(f"Not upgraded: {accepted} Add {flag} if that is right.", file=sys.stderr)
+        return False
+    for _flag, _given, accepted in missing:
+        if not _confirm(args, f"{accepted} Go on anyway?"):
+            return False
+    return _confirm(args, "Upgrade this vault")
+
+
+async def _upgrade(services: Any, args: argparse.Namespace, output: bool) -> int:
+    if args.dry_run:
+        overview = await _invoke(services, "review_upgrade", vault_id=args.vault)
+        lines = upgrade_rules.describe(overview)
+        blocked = bool(overview.review.blockers or overview.items_problem)
+        flags = [] if blocked else _flag_lines(overview)
+        if output:
+            _print({"vault_id": overview.review.vault_id, "dry_run": True, "can_upgrade": not blocked,
+                    "warnings": list(overview.review.warnings), "review": lines,
+                    "needs_without_terminal": flags}, json_output=True)
+        else:
+            print("\n".join([*lines, *flags, "Nothing was changed."]))
+        return _EXIT_ERROR if blocked else _EXIT_OK
+    asking = {} if output or not sys.stdin.isatty() else {"ask": _ask_about_key_change}
+    result = await _invoke(
+        services, "upgrade_vault", vault_id=args.vault,
+        confirm=lambda overview: _confirm_upgrade(args, overview), **asking)
+    if result is None:
+        print("The vault was not upgraded.", file=sys.stderr)
+        return _EXIT_ABORTED
+    if output:
+        _print(result, json_output=True)
+    else:
+        print("\n".join(upgrade_rules.describe_done(result)))
+    return _EXIT_OK
 
 
 def _say_owed_key_changes(services: Any, vaults: Any) -> None:
@@ -1013,7 +1090,7 @@ def _print_imported(result: Any) -> None:
 
 
 # Commands whose "not found" answer is about the vault or item they name.
-_VAULT_COMMANDS = frozenset({"items", "import", "grants", "rotate", "exposures"})
+_VAULT_COMMANDS = frozenset({"items", "import", "grants", "rotate", "exposures", "upgrade"})
 _ITEM_COMMANDS = frozenset({"show", "rename", "delete"})
 
 
@@ -1797,6 +1874,8 @@ async def _handle(args: argparse.Namespace) -> int:
             )
         elif command == "auto-bind":
             return await _auto_bind(services, args, output)
+        elif command == "upgrade":
+            return await _upgrade(services, args, output)
         elif command == "rotate":
             if not _confirm(args, "Rotate the vault key version"):
                 return _EXIT_ABORTED

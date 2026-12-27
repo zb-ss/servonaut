@@ -7,6 +7,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
+from .chain import FORMAT_ONE
 from .display import terminal_safe
 
 logger = logging.getLogger(__name__)
@@ -85,7 +86,11 @@ def note_listed(state: Any, vault: Mapping[str, Any], *, vault_format: int) -> N
                and revocation(row) is not Revocation.UNREADABLE for row in listed):
         return
     try:
-        note(str(vault["vault_id"]), [row["escrow_id"] for row in live_keys(vault)], vault_format=vault_format)
+        vault_id, live = str(vault["vault_id"]), [row["escrow_id"] for row in live_keys(vault)]
+        note(vault_id, live, vault_format=vault_format)
+        # A key added since an upgrade was last tried here: "it had none" no longer holds.
+        if vault_format == FORMAT_ONE and live and state.had_recovery_key(vault_id) is False:
+            state.record_had_recovery_key(vault_id, True)
     except Exception as exc:  # the next read notes it again
         logger.warning("The vault's recovery keys were not remembered: %s", type(exc).__name__)
 
