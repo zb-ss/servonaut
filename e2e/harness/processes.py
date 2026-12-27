@@ -8,6 +8,7 @@ failure, because it ran unguarded. Output is kept for the failure artifacts.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
@@ -17,7 +18,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, AsyncIterator, Mapping, Optional, Sequence
+from contextvars import ContextVar
+from typing import Any, AsyncIterator, Iterator, Mapping, Optional, Sequence
 
 from e2e.harness.bootstrap import load_guard
 
@@ -26,6 +28,30 @@ DEFAULT_TIMEOUT_SECONDS = 60.0
 
 class UnguardedChildError(AssertionError):
     """A Python child finished without arming the e2e guard."""
+
+
+_released_on_purpose: ContextVar[bool] = ContextVar("released_on_purpose", default=False)
+
+
+@contextlib.contextmanager
+def released_app_on_purpose() -> Iterator[None]:
+    """For a journey that needs the app as released in a run that has the newer format on."""
+    token = _released_on_purpose.set(True)
+    try:
+        yield
+    finally:
+        _released_on_purpose.reset(token)
+
+
+def check_child_switch(argv: Sequence[str]) -> None:
+    """In a run with the newer format on, a child started without it would prove nothing."""
+    from tests.format2_position import SWITCHED_ON
+
+    if SWITCHED_ON and not _released_on_purpose.get() and list(argv[1:3]) == ["-m", "servonaut.main"]:
+        raise AssertionError(
+            "this child would run with the newer vault format off: start it with servonaut_cmd, "
+            "or inside released_app_on_purpose() where the released app is meant"
+        )
 
 
 @dataclass(frozen=True)
@@ -88,6 +114,7 @@ def run_cli(
 ) -> CliResult:
     """Run ``servonaut <args>`` to completion and capture its output."""
     argv = [*command, *args]
+    check_child_switch(argv)
     started = time.monotonic()
     with subprocess.Popen(
         argv,
@@ -170,6 +197,7 @@ async def mcp_session(
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
+    check_child_switch(command)
     params = StdioServerParameters(
         command=command[0],
         args=[*command[1:], "--mcp"],

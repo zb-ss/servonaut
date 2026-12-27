@@ -21,6 +21,7 @@ from e2e.journeys.vault.test_cli_vault import (
     _setup_with_recovery_confirmation,
 )
 from servonaut.services.vault import crypto
+from tests.format2_position import SWITCHED_ON
 
 pytestmark = [pytest.mark.e2e_pr]
 
@@ -35,7 +36,7 @@ def _b64(value: bytes) -> str:
     return base64.b64encode(value).decode()
 
 
-def _write_item(vault, vault_id, keys, item_id=_ITEM_ID, value="kept-value"):
+def _write_item(vault, vault_id, keys, item_id=_ITEM_ID, value="kept-value", name="Deploy token"):
     """One secret, saved with the identity of *keys*."""
     seeded = vault._vaults[vault_id]
     identity_id = keys["identity"]["identity_id"]
@@ -44,7 +45,7 @@ def _write_item(vault, vault_id, keys, item_id=_ITEM_ID, value="kept-value"):
     vault_key = SealedBox(PrivateKey(base64.b64decode(keys["identity_encryption_key"]))).decrypt(
         base64.b64decode(grant["sealed_private_key"]))
     item_key = os.urandom(32)
-    plaintext = json.dumps({"name": "Deploy token", "notes": "", "value": value}).encode()
+    plaintext = json.dumps({"name": name, "notes": "", "value": value}).encode()
     nonce, ciphertext = crypto.encrypt_item(item_key, plaintext, crypto.item_aad(vault_id, item_id, "secret", 1))
     wrapped = crypto.seal(item_key, bytes(PrivateKey(vault_key).public_key))
     content = crypto.item_content_message(vault_id, item_id, "secret", 1, nonce, ciphertext, None, identity_id)
@@ -93,7 +94,7 @@ def test_the_owner_takes_access_back_and_changes_the_key(
     vault_id = vault.seed_team(me, _OTHER_USER)["vault_id"]
     vault.set_member_role(vault_id, _OTHER_USER, "admin")
     _write_item(vault, vault_id, first)
-    _write_item(vault, vault_id, theirs, _THEIR_ITEM_ID, "their-value")
+    _write_item(vault, vault_id, theirs, _THEIR_ITEM_ID, "their-value", "Their token")
     vault.lose_identity(me)
     vault.report_identity_compromised(_OTHER_USER)
     setup, _key = _setup_with_recovery_confirmation(journey, home, servonaut_cmd)
@@ -104,13 +105,22 @@ def test_the_owner_takes_access_back_and_changes_the_key(
     scripted = cli(home, "vault", "grants", "process", "--vault", vault_id, "--yes")
     assert vault._vaults[vault_id]["current_version"] == 1, scripted.describe()
 
+    # With the newer format on, the run also asks whether to keep what the report touches, and whether
+    # to change the key although the reported member gets none.
     returncode, text = _answer_yes_at_terminal(
-        journey, home, servonaut_cmd, "vault", "grants", "process", "--vault", vault_id, questions=2)
+        journey, home, servonaut_cmd, "vault", "grants", "process", "--vault", vault_id,
+        questions=4 if SWITCHED_ON else 2)
 
     assert returncode == 0, text
+    for question in ("Keep them in the vault?", "Change the vault key?"):
+        assert (question in text) == SWITCHED_ON, text
     assert "was reported as lost or compromised" in text and "Safety number" in text, text
     assert "can't tell whether" in text, text
-    assert f"1 item was last saved under the reported vault identity: secret {_THEIR_ITEM_ID}" in text, text
+    # Switched on, the item is called by its name; before that, by its id.
+    theirs_said = ('1 item was last saved with a vault identity reported as lost or compromised: "Their token".'
+                   if SWITCHED_ON else
+                   f"1 item was last saved under the reported vault identity: secret {_THEIR_ITEM_ID}")
+    assert theirs_said in text, text
     changed = vault._vaults[vault_id]
     assert changed["current_version"] == 2, text
     # The reported member is left out of the new key.

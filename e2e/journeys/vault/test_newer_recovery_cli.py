@@ -15,7 +15,7 @@ import time
 import pytest
 from aiohttp import web
 
-from e2e.harness.processes import require_armed, run_cli
+from e2e.harness.processes import released_app_on_purpose, require_armed, run_cli
 from e2e.harness.terminal import _PlainText, _read_until, _start_on_pty
 from e2e.journeys.vault.test_cli_vault import (
     _assert_only_getpass_tty_access,
@@ -84,15 +84,16 @@ def test_a_recovery_key_is_offered_after_an_upgrade_and_finished_by_a_grant_run(
     setup, _key = _setup_with_recovery_confirmation(journey, home, servonaut_cmd)
     assert setup.returncode == 0, setup.text
     _assert_only_getpass_tty_access(journey)
-    # A vault from before the newer format: made by the app as released.
-    created = run_cli(
-        [sys.executable, "-m", "servonaut.main"], "vault", "create", "--name", "mine", "--json",
-        env=journey.child_env(home), cwd=home.base, armed_log=journey.armed_log, log=journey.children)
-    assert created.returncode == 0, created.describe()
-    (vault_id,) = vault._vaults
-    released = [sys.executable, "-m", "servonaut.main"]
-    code, old = _at_terminal(journey, home, released, "vault", "escrow", "setup", "--vault", vault_id, "--label", "old")
-    assert code == 0, old
+    with released_app_on_purpose():
+        # A vault from before the newer format: made by the app as released.
+        created = run_cli(
+            [sys.executable, "-m", "servonaut.main"], "vault", "create", "--name", "mine", "--json",
+            env=journey.child_env(home), cwd=home.base, armed_log=journey.armed_log, log=journey.children)
+        assert created.returncode == 0, created.describe()
+        (vault_id,) = vault._vaults
+        released = [sys.executable, "-m", "servonaut.main"]
+        code, old = _at_terminal(journey, home, released, "vault", "escrow", "setup", "--vault", vault_id, "--label", "old")
+        assert code == 0, old
 
     code, upgraded = _at_terminal(journey, home, servonaut_cmd, "vault", "upgrade", "--vault", vault_id)
 
