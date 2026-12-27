@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from . import crypto
+from .identity_map import identities_of
 from .chain import OwnIdentity, TrustedIdentity, VaultRefused, VerifiedChain, trust_identity
 from .display import APP_UPDATE_REASON, member_label
 from .formats import TWO, format_for
@@ -39,7 +40,7 @@ def awaits_update(vault: Mapping[str, Any], entry: Mapping[str, Any]) -> bool:
     identity = entry.get("identity")
     if not isinstance(identity, Mapping):
         return False
-    listed = (vault.get("identities") or {}).get(str(identity.get("identity_id")))
+    listed = (identities_of(vault) or {}).get(str(identity.get("identity_id")))
     return isinstance(listed, Mapping) and listed.get("keys_v2") is None
 
 
@@ -102,7 +103,7 @@ def recipient(client: TeamVaultClient, vault: Mapping[str, Any], entry: Mapping[
     shown = entry.get("identity")
     if not isinstance(shown, Mapping) or entry.get("role") not in _MEMBER_ROLES:
         return None
-    listed = (vault.get("identities") or {}).get(str(shown.get("identity_id")))
+    listed = (identities_of(vault) or {}).get(str(shown.get("identity_id")))
     if not isinstance(listed, Mapping) or client.roster.waits(listed):
         return None
     try:
@@ -151,6 +152,11 @@ async def creates_newer(client: TeamVaultClient, identity: Any) -> bool:
     return check_own_record(me, wire, published=published) is OwnRecord.PUBLISHED and not _exposed(client, me)
 
 
+def is_exposed(client: TeamVaultClient, identity: Any) -> bool:
+    """Whether this computer knows *identity* was handed over without the newer protection."""
+    return _exposed(client, _from(identity))
+
+
 def new_vault(vault_id: str | None, scope: str, identity: Any) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """A new id, the first version record and the creator's own grant."""
     me = _from(identity)
@@ -188,7 +194,7 @@ def _exposed(client: TeamVaultClient, me: OwnIdentity) -> bool:
 
 def _check_own_keys(client: TeamVaultClient, vault: Mapping[str, Any], me: OwnIdentity) -> None:
     """Raise if the answer shows other keys for us than this computer makes, or none any more."""
-    listed = (vault.get("identities") or {}).get(me.identity_id)
+    listed = (identities_of(vault) or {}).get(me.identity_id)
     if isinstance(listed, Mapping):
         check_own_record(me, listed, published=client._state.published_keys(me.fingerprint))
 
@@ -196,7 +202,7 @@ def _check_own_keys(client: TeamVaultClient, vault: Mapping[str, Any], me: OwnId
 def signers(client: TeamVaultClient, vault: Mapping[str, Any], me: OwnIdentity) -> Signers:
     """The current members this computer trusts, from the roster of a verified read."""
     members: dict[str, Member] = {}
-    identities = vault.get("identities") or {}
+    identities = identities_of(vault) or {}
     reported = client.roster.reported(vault, identities)
     personal = str(vault.get("scope", "")).startswith("user:")
     for entry in () if personal else vault.get("roster") or ():

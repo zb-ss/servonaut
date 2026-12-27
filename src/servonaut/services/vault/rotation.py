@@ -17,6 +17,7 @@ from servonaut.services.api_client import APIError
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
 from . import crypto
+from .identity_map import identities_of
 from .display import (
     UNKNOWN_STATUS_REASON,
     UNLISTED_IDENTITY_REASON,
@@ -130,7 +131,7 @@ def signer_advice(
     vaults: TeamVaultClient, vault: Mapping[str, Any], item_id: str, item: Mapping[str, Any]
 ) -> str | None:
     """How to approve the identity *item* waits for, safe to show; None when it waits for none."""
-    identities = vault.get("identities", {})
+    identities = identities_of(vault, {})
     signers = (identities.get(str(item.get(field))) for field in ("author_identity_id", "wrapper_identity_id"))
     signer = next(
         (entry for entry in signers if isinstance(entry, Mapping) and vaults.is_untrusted_signer(vault, entry)), None,
@@ -621,7 +622,7 @@ class RotationService:
         owners = [entry for entry in vault.get("roster", []) if isinstance(entry, Mapping) and entry.get("role") == "owner"]
         owner_id = str(escrow.get("owner_identity_id"))
         is_current = any(str((entry.get("identity") or {}).get("identity_id")) == owner_id for entry in owners)
-        identities = vault.get("identities")
+        identities = identities_of(vault)
         owner = identities.get(owner_id) if isinstance(identities, Mapping) else None
         if not isinstance(owner, Mapping) or str(owner.get("identity_id")) != owner_id:
             if is_current:

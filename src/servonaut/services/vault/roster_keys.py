@@ -13,6 +13,7 @@ from typing import Any
 from ..format2_switch import Format2Switch
 from . import crypto_v2
 from . import crypto
+from .identity_map import identities_of
 from .chain import TrustedIdentity, trust_identity
 from .display import member_label
 from .identity_keys import PeerState, peer_keys
@@ -48,7 +49,7 @@ class RosterKeys:
 
     def waits_under(self, vault: Mapping[str, Any], identity_ids: Iterable[str]) -> bool:
         """Whether the identity the vault lists under one of these ids waits."""
-        identities = vault.get("identities")
+        identities = identities_of(vault)
         if not isinstance(identities, Mapping):
             return False
         listed = (identities.get(identity_id) for identity_id in identity_ids)
@@ -56,7 +57,7 @@ class RosterKeys:
 
     def disputed_under(self, vault: Mapping[str, Any], identity_ids: Iterable[str]) -> bool:
         """Whether one of these identities waits under an ID seen with another pin."""
-        identities = vault.get("identities")
+        identities = identities_of(vault)
         if not isinstance(identities, Mapping):
             return False
         listed = (identities.get(identity_id) for identity_id in identity_ids)
@@ -70,7 +71,7 @@ class RosterKeys:
         """
         if not self._switch.ready or str(vault.get("scope", "")).startswith("user:"):
             return False
-        identities = vault.get("identities")
+        identities = identities_of(vault)
         held = identities.get(str(identity.get("identity_id"))) if isinstance(identities, Mapping) else None
         return not isinstance(held, Mapping) or self._name(held) != self._name(identity)
 
@@ -121,7 +122,7 @@ class RosterKeys:
         with.  Raises when what the service shows of a pinned person's keys or
         ids contradicts what is stored: that stops the vault being read.
         """
-        identities = vault.get("identities")
+        identities = identities_of(vault)
         if not isinstance(identities, Mapping):
             return frozenset()
         local = getattr(self._store, "identity", None)

@@ -9,6 +9,7 @@ from typing import Any
 
 from . import crypto
 from . import newer_grants
+from .identity_map import identities_of
 from .display import UNKNOWN_STATUS_REASON, UNLISTED_IDENTITY_REASON, roster_status
 from .reported_holder import approval_stands
 from .roster_pins import IdentityPinChangedError
@@ -167,7 +168,7 @@ class GrantProcessor:
             )
             needs_local_check = is_changed or doubtful or (needs_approval and (self._strict or not web_approval))
             if chain is not None and str(recipient.get("identity_id")) in self._vaults.roster.reported(
-                vault, vault.get("identities") or {}
+                vault, identities_of(vault) or {}
             ):
                 unsupported.append({"user_id": entry.get("user_id"), "reason": "identity_compromised"})
                 continue

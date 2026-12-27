@@ -18,6 +18,7 @@ from typing import Any
 
 from ..api_client import APIError
 from . import crypto, newer_items
+from .identity_map import identities_of
 from .display import terminal_safe
 from .errors import VaultUserError, item_refusal
 from .roster_pins import decode_b64
@@ -427,7 +428,7 @@ class VaultItemService:
         """Whether the content signature is that of a Servonaut key, also when the answer names another type."""
         identity = current_identity(self._vaults._identity_store)
         signers = [(str(identity.identity_id), crypto.public_from_seed(identity_signing_seed(identity)))]
-        identities = vault.get("identities", {})
+        identities = identities_of(vault, {})
         author_id = str(item.get("author_identity_id"))
         author = identities.get(author_id) if isinstance(identities, Mapping) else None
         try:
@@ -452,7 +453,7 @@ class VaultItemService:
 
     def _take_proofs(self, vault: Mapping[str, Any], item: Mapping[str, Any], ciphertext_hash: bytes) -> None:
         """A signature by pinned keys over a signer id shows that their holder claims it."""
-        identities = vault.get("identities")
+        identities = identities_of(vault)
         if is_personal_scope(vault) or not isinstance(identities, Mapping):
             return
         chain = newer_items.chain_of(self._vaults, str(vault.get("vault_id")))
@@ -532,7 +533,7 @@ class VaultItemService:
             if identity_id != str(identity.identity_id):
                 raise VaultItemNotTrustedError("personal vault item was not signed by the local identity")
             return _RewrapSigner(crypto.public_from_seed(identity_signing_seed(identity)), approved=True, manages=True)
-        identities = vault.get("identities", {})
+        identities = identities_of(vault, {})
         signer = identities.get(identity_id) if isinstance(identities, Mapping) else None
         if not isinstance(signer, Mapping) or str(signer.get("identity_id")) != identity_id:
             raise VaultItemNotTrustedError("item signer is not listed in the vault")
@@ -569,7 +570,7 @@ class VaultItemService:
             return
         self._take_proofs(vault, item, ciphertext_hash)
         reported = newer_items.reported(self._vaults, chain, vault)
-        identities = vault.get("identities", {})
+        identities = identities_of(vault, {})
         roster = vault.get("roster", [])
         roles = {int(entry["user_id"]): str(entry.get("role", "viewer")) for entry in roster if isinstance(entry, Mapping)}
         by_identity = {str(identity_id): identity for identity_id, identity in identities.items() if isinstance(identity, Mapping)}

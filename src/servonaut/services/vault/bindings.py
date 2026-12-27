@@ -8,6 +8,7 @@ from typing import Any
 from cryptography.hazmat.primitives.serialization import load_ssh_public_key
 
 from . import crypto
+from .identity_map import identities_of
 from .roster_pins import decode_b64
 from .team_vault_client import (
     TeamVaultClient,
@@ -106,7 +107,7 @@ class VaultBindingService:
             raise VaultStateError("credential binding host pins are malformed")
         self._validate_host_keys(host_keys)
         binder_id = str(binding.get("binder_identity_id", ""))
-        identities = vault.get("identities", {})
+        identities = identities_of(vault, {})
         binder = identities.get(binder_id) if isinstance(identities, Mapping) else None
         local_identity = current_identity(self._vaults._identity_store)
         if is_personal_scope(vault):

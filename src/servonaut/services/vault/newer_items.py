@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from . import crypto, newer_grants
+from .identity_map import identities_of
 from .chain import FORMAT_ONE, VerifiedChain
 from .errors import VaultUserError, item_refusal
 from .formats import format_for
@@ -128,7 +129,7 @@ def wrap(chain: VerifiedChain, vault_key: bytes, item_key: bytes, item_id: str, 
 
 def reported(client: Any, chain: VerifiedChain | None, vault: Mapping[str, Any]) -> set[str]:
     """Signers whose signatures do not count in a newer vault: reported now, or ever seen so."""
-    identities = vault.get("identities")
+    identities = identities_of(vault)
     if chain is None or not isinstance(identities, Mapping):
         return set()
     return client.roster.reported(vault, identities)
@@ -207,7 +208,7 @@ def _signers(client: TeamVaultClient, vault: Mapping[str, Any], me: Any) -> Sign
     """The current members, and the earlier identities that are pinned."""
     current = newer_grants.signers(client, vault, me)
     held = {member.identity.identity_id for member in current.members} | {me.identity_id}
-    identities = vault.get("identities") or {}
+    identities = identities_of(vault) or {}
     former = []
     for identity_id, wire in identities.items():
         if str(identity_id) in held or not client._pins.is_pinned(wire) or client.roster.waits(wire):

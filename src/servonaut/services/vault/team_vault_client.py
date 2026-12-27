@@ -11,11 +11,12 @@ import secrets
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 from ..format2_switch import switch_of
-from . import crypto
+from . import before_create, crypto
+from .identity_map import identities_of
 from .errors import NO_LOCAL_IDENTITY, VaultUserError
 from .local_state import VaultHeadMovedError
 from . import newer_grants
@@ -27,6 +28,9 @@ from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
 from .start_over import DiscardPreview, RemovalCounts, parse_preview, parse_removed
 from .vault_reader import VaultReader
 
+
+if TYPE_CHECKING:
+    from .own_keys import OwnKeys
 
 logger = logging.getLogger(__name__)
 
@@ -277,6 +281,8 @@ class TeamVaultClient:
         # Vaults whose last read was of the newer format: the verified chain,
         # None while that read has not passed.
         self._newer: dict[str, VerifiedChain | None] = {}
+        # Publishes and checks our keys before a new vault; set by who owns both.
+        self.own_keys: OwnKeys | None = None
         # The last answer that verified, kept only while the newer format is on.
         self._verified: dict[str, Mapping[str, Any]] = {}
         self._api = api
@@ -335,7 +341,7 @@ class TeamVaultClient:
 
     def _verified_chain(self, vault: Mapping[str, Any], vault_id: str) -> VerifiedChain:
         """The chain of a vault of the first format, for the check before a write."""
-        identities = {} if is_personal_scope(vault) else vault.get("identities", {})
+        identities = {} if is_personal_scope(vault) else identities_of(vault, {})
         creators = {
             str(identity_id) for identity_id, identity in identities.items()
             if isinstance(identity, Mapping) and self._pins.is_pinned(identity) and not self.roster.waits(identity)
@@ -420,7 +426,7 @@ class TeamVaultClient:
 
     def _candidates(self, vault: Mapping[str, Any]) -> dict[str, tuple[PendingIdentity, Mapping[str, Any]]]:
         """Identities that may be offered for approval.  Pure: writes no pin, records nothing."""
-        identities = vault.get("identities", {})
+        identities = identities_of(vault, {})
         # A personal vault never offers an identity for approval.
         if is_personal_scope(vault) or not isinstance(identities, Mapping):
             return {}
@@ -653,7 +659,7 @@ class TeamVaultClient:
         vault_id = str(vault.get("vault_id", ""))
         scope = str(vault.get("scope", ""))
         versions = vault.get("versions")
-        identities = vault.get("identities", {})
+        identities = identities_of(vault, {})
         if not vault_id or not scope or not isinstance(versions, list) or not isinstance(identities, Mapping):
             raise VaultStateError("vault is missing its verifiable state")
         personal = is_personal_scope(vault)
@@ -901,7 +907,7 @@ class TeamVaultClient:
             raise refusal(self._switch)
         grant = vault.get("my_grant")
         versions = vault.get("versions")
-        identities = vault.get("identities", {})
+        identities = identities_of(vault, {})
         if not isinstance(grant, Mapping) or not isinstance(versions, list) or not isinstance(identities, Mapping):
             raise VaultStateError("vault does not contain a usable local grant")
         version_number = _positive_int(grant.get("version"), "grant.version")
@@ -1012,7 +1018,7 @@ class TeamVaultClient:
         *,
         scope: str | None = None,
     ) -> dict[str, Any]:
-        if await newer_grants.creates_newer(self, identity):
+        if await before_create.keys_first(self, identity) and await newer_grants.creates_newer(self, identity):
             scope = scope or f"user:{int(_value(identity, 'user_id'))}"
             vault_id, record, own_grant = newer_grants.new_vault(None, scope, identity)
             newer_payload: dict[str, Any] = {

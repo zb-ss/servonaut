@@ -34,6 +34,7 @@ from servonaut.services.team_service import TeamService
 from servonaut.utils.validation import ValidationError
 
 from . import crypto
+from .identity_map import identities_of
 from .app_keys import AppKeyItems
 from .auto_bind import is_personal_server
 from .binding_reads import BindingReadsPaused, PersonalBindingReads
@@ -618,6 +619,7 @@ class VaultCommandService:
         self.identity_review = IdentityReview(self.vaults)
         self.own_keys = OwnKeys(switch_of(api), api, self.identity, self.store, self.state)
         self.identity.observer = self.own_keys.observe
+        self.vaults.own_keys = self.own_keys
         self.rotation = RotationService(self.vaults, self.items, strict_verification=settings.strict_verification)
         self.bindings = VaultBindingService(api, self.vaults)
         # The user's own servers' bindings, reused briefly and paused after a refusal.
@@ -3495,7 +3497,7 @@ class VaultCommandService:
 
     def _earlier_identities(self, vault: Mapping[str, Any]) -> dict[Any, list[dict[str, Any]]]:
         """Verified identities in the vault that are no longer a member's current one, by user id."""
-        identities = vault.get("identities", {})
+        identities = identities_of(vault, {})
         if not isinstance(identities, Mapping):
             return {}
         active = self.vaults._active_identity_ids(vault)
@@ -3553,7 +3555,7 @@ class VaultCommandService:
 
     @staticmethod
     def _identity_in_vault(vault: Mapping[str, Any], identity_id: str) -> Mapping[str, Any] | None:
-        identities = vault.get("identities")
+        identities = identities_of(vault)
         if isinstance(identities, Mapping):
             identity = identities.get(identity_id)
             return identity if isinstance(identity, Mapping) else None
@@ -3589,7 +3591,7 @@ class VaultCommandService:
         escrow_public: bytes, escrow_secret: bytes, version: Mapping[str, Any],
     ) -> bytes:
         granter_id = grant.get("granter_identity_id")
-        identities = vault.get("identities")
+        identities = identities_of(vault)
         granter = identities.get(granter_id) if isinstance(identities, Mapping) else None
         if not isinstance(granter, Mapping) or not self.pins.is_pinned(granter):
             raise VaultStateError("escrow grant signer is not a pinned vault identity")

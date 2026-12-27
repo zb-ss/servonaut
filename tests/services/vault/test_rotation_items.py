@@ -1456,20 +1456,29 @@ async def test_a_recovery_key_of_an_earlier_owner_identity_waits_for_its_approva
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["another_member", "not_listed", "listed_under_another_id"])
+@pytest.mark.parametrize("change", ["another_member", "not_listed"])
 async def test_a_recovery_key_nobody_shows_to_be_the_owners_gets_nothing(change) -> None:
     signer = MEMBER if change == "another_member" else _OWNER_BEFORE
     service = _team_with_escrow(_escrow(signer, "other"), listed=(_OWNER_BEFORE,))
     service.client._pins.approve_retired(_OWNER_BEFORE.wire)
     if change == "not_listed":
         del service.vault["identities"][_OWNER_BEFORE.identity_id]
-    elif change == "listed_under_another_id":
-        service.vault["escrow"][0]["owner_identity_id"] = NEWCOMER.identity_id
-        service.vault["identities"][NEWCOMER.identity_id] = _OWNER_BEFORE.wire
 
     await service.rotation.rotate(VAULT_ID)
 
     assert service.rotations[0]["escrow_grants"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_key_whose_owner_is_listed_under_another_id_stops_the_rotation() -> None:
+    service = _team_with_escrow(_escrow(_OWNER_BEFORE, "other"), listed=(_OWNER_BEFORE,))
+    service.client._pins.approve_retired(_OWNER_BEFORE.wire)
+    service.vault["escrow"][0]["owner_identity_id"] = NEWCOMER.identity_id
+    service.vault["identities"][NEWCOMER.identity_id] = _OWNER_BEFORE.wire
+
+    with pytest.raises(VaultStateError, match="invalid shape"):
+        await service.rotation.rotate(VAULT_ID)
+    assert service.rotations == []
 
 
 @pytest.mark.asyncio

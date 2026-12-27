@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Optional
 
+from .identity_map import identities_of
 from .display import terminal_safe
 from .errors import CONTACT_URL
 
@@ -66,7 +67,7 @@ def reported_grant(
     approved exactly this identity for this version.
     """
     grant = vault.get("my_grant")
-    identities = vault.get("identities")
+    identities = identities_of(vault)
     if not isinstance(grant, Mapping) or not isinstance(identities, Mapping):
         return None
     granter_id = str(grant.get("granter_identity_id"))
@@ -122,7 +123,7 @@ def approval_stands(vault: Mapping[str, Any], approval: Any) -> bool:
         return False
     if approval.get("via") == "web":
         return True
-    identities = vault.get("identities")
+    identities = identities_of(vault)
     approver = identities.get(str(approval.get("approver_identity_id"))) if isinstance(identities, Mapping) else None
     return isinstance(approver, Mapping) and approver.get("trust_status") != "compromised"
 
