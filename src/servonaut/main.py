@@ -697,6 +697,31 @@ def _relay_url_preflight(relay_cfg) -> str:
     return api_base
 
 
+def _relay_vault_runtime(api_client, auth_service, config, ssh_service, connection_service):
+    """The relay's vault runtime, or None where the vault can't work."""
+    from servonaut.services.vault import platform_support
+
+    if platform_support.vault_unsupported():
+        logging.getLogger(__name__).info(platform_support.VAULT_UNSUPPORTED_MESSAGE)
+        return None
+    from servonaut.services.bw_ssh_config_service import BwSshConfigService
+    from servonaut.services.ssh_ref_resolver import SshRefResolver
+    from servonaut.services.vault.background import unlock_vault_for_startup
+    from servonaut.services.vault.command_service import VaultCommandService
+
+    runtime = VaultCommandService(
+        api_client, auth_service, config,
+        ssh_service=ssh_service, connection_service=connection_service,
+    )
+    runtime.ssh_ref_resolver = SshRefResolver(
+        BwSshConfigService(api_client), runtime.teams, ssh_service,
+        vault_runtime=runtime,
+    )
+    unlock_vault_for_startup(runtime)
+    runtime.set_enrollment_requested_callback(_print_waiting_ca_job)
+    return runtime
+
+
 async def _run_relay(listener, vault_runtime, team_policy) -> None:
     """Run *listener* with its vault runtime, keeping the teams' agent rules fresh."""
     from servonaut.services.team_policy_refresh import kept_fresh
@@ -893,20 +918,9 @@ def _relay_run_foreground() -> None:
             from servonaut.mcp.server import build_headless_tools
 
             api_client = APIClient(auth_service)
-            from servonaut.services.vault.command_service import VaultCommandService
-            vault_runtime = VaultCommandService(
-                api_client, auth_service, config,
-                ssh_service=ssh_service, connection_service=connection_service,
+            vault_runtime = _relay_vault_runtime(
+                api_client, auth_service, config, ssh_service, connection_service,
             )
-            from servonaut.services.bw_ssh_config_service import BwSshConfigService
-            from servonaut.services.ssh_ref_resolver import SshRefResolver
-            vault_runtime.ssh_ref_resolver = SshRefResolver(
-                BwSshConfigService(api_client), vault_runtime.teams, ssh_service,
-                vault_runtime=vault_runtime,
-            )
-            from servonaut.services.vault.background import unlock_vault_for_startup
-            unlock_vault_for_startup(vault_runtime)
-            vault_runtime.set_enrollment_requested_callback(_print_waiting_ca_job)
             executors.set_vault_runtime(vault_runtime)
             mcp_audit = AuditTrail(config.mcp.audit_path)
             headless_tools = build_headless_tools(

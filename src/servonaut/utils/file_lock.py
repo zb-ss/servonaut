@@ -65,8 +65,30 @@ class FileLockTimeout(OSError):
     """The lock stayed busy for the whole wait."""
 
 
+class LockUnsupportedError(FileLockTimeout):
+    """This file system cannot lock files, so waiting would not help.
+
+    A :class:`FileLockTimeout`, so callers that only handle that one keep
+    treating it as a lock they did not get.
+    """
+
+
 class UnsafeLockError(OSError):
     """A lock folder or file that is not ours or not a plain folder or file."""
+
+
+def _locking_unsupported(fd: int) -> bool:
+    """After a refused lock: whether the file system, not another holder, refused it."""
+    if os.name != "posix":
+        return False
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        return exc.errno in _UNSUPPORTED_RECORD_LOCK_ERRORS
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    return False
 
 
 class FileLock:
@@ -102,6 +124,7 @@ class FileLock:
         self._record_mutex = _record_mutex(self._path) if posix_record_lock and os.name == "posix" else None
         self._allow_process_only = allow_process_only
         self._process_only = False
+        self._unsupported = False
 
     @property
     def held(self) -> bool:
@@ -137,7 +160,10 @@ class FileLock:
 
     def _acquire_file_lock(self, fd: int) -> bool:
         if self._record_mutex is None:
-            return try_lock_exclusive(fd)
+            if try_lock_exclusive(fd):
+                return True
+            self._unsupported = _locking_unsupported(fd)
+            return False
         try:
             return try_posix_record_lock(fd)
         except OSError as exc:
@@ -152,6 +178,7 @@ class FileLock:
 
         Raises:
             FileLockTimeout: still busy after *timeout*.
+            LockUnsupportedError: at once, where files cannot be locked at all.
             OSError: the lock file cannot be created or opened.
         """
         self.acquire_until(time.monotonic() + max(timeout, 0.0), poll_seconds)
@@ -163,6 +190,8 @@ class FileLock:
         hand over only what is left. Never sleeps past the deadline.
         """
         while not self.try_acquire():
+            if self._unsupported:
+                raise LockUnsupportedError(f"{self._path.name} cannot be locked on this file system")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise FileLockTimeout(f"{self._path.name} is held by another process")
@@ -225,8 +254,10 @@ class FileLock:
         uid = _owner_uid()
         if uid is not None and info.st_uid != uid:
             self._refuse("the lock folder belongs to another user")
-        if uid is not None and stat.S_IMODE(info.st_mode) != _DIR_MODE:
-            os.chmod(directory, _DIR_MODE)
+        # Only take rights away: a folder made read-only on purpose stays so.
+        mode = stat.S_IMODE(info.st_mode)
+        if uid is not None and mode & _DIR_MODE != mode:
+            os.chmod(directory, mode & _DIR_MODE)
 
     def _check_file(self, fd: int) -> None:
         info = os.fstat(fd)

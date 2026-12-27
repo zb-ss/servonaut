@@ -36,17 +36,18 @@ from servonaut.utils.markup import cell, literal
 from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
+from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
 from servonaut.screens._batch_status import failure_details
 from servonaut.screens._vault_bind import apply_vault_binding, format_vault_bind_error
 from servonaut.screens.bulk_action import BulkActionModal, BulkPreset
 from servonaut.screens.vault_rename_key_modal import VaultRenameKeyModal
-from servonaut.services.api_client import ClientUpdateRequiredError
+from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
-from servonaut.services.vault import onboarding
+from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.display import (
-    VAULT_KEY_ROTATED_FIRST, approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
-    rotation_summary, ssh_rotation_failure,
+    approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
+    rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
     strip_terminal_controls, terminal_safe,
 )
 from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
@@ -1258,8 +1259,14 @@ async def _cancel_pending_device(service: Any) -> None:
             await asyncio.shield(result)
 
 
+def _names_local_identity(status: Mapping[str, Any]) -> bool:
+    """Whether *status* was read while the vault was unlocked on this computer."""
+    fingerprint = status.get("local_identity") or status.get("fingerprint")
+    return isinstance(fingerprint, str) and bool(fingerprint)
+
+
 # The identity states in which this computer has no usable identity of an existing account.
-_NEEDS_THIS_DEVICE = ("remote_identity", "custody_missing")
+_NEEDS_THIS_DEVICE = ("remote_identity", "custody_missing", "device_removed")
 
 
 class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
@@ -1364,10 +1371,15 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._link_timer: Optional[Timer] = None
         self._link_checking = False
         self._link_fingerprint = ""
+        # Where the vault can't work the screen only says so: no dead controls.
+        self._unsupported = platform_support.vault_unsupported()
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield WorkspaceControls(tr("Vault"))
+        if self._unsupported:
+            yield from self._compose_unsupported()
+            return
         with Horizontal(id="vault_layout"):
             with Horizontal(id="main-layout", classes="workspace-chat-layout"):
                 yield self.workspace_sidebar()
@@ -1447,8 +1459,19 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                                         yield ActionButton(tr("Delete multiple"), "D", short=tr("Delete keys"), id="vault_delete_keys", role="error")
         yield Footer()
 
+    def _compose_unsupported(self) -> ComposeResult:
+        with Horizontal(id="vault_layout"):
+            with Horizontal(id="main-layout", classes="workspace-chat-layout"):
+                yield self.workspace_sidebar()
+                with Vertical(id="vault_content", classes="workspace-content"):
+                    yield Static(tr("Vault"), id="vault_title", classes="screen-title")
+                    yield Static(vault_unsupported_text(), id="vault_unsupported", markup=False)
+        yield Footer()
+
     def on_mount(self) -> None:
         self._sync_compact_layout()
+        if self._unsupported:
+            return
         self._restore_view = getattr(self.app, _LAST_VIEW_ATTR, None)
         self._restore_vault = getattr(self.app, _LAST_VAULT_ATTR, None)
         table = self.query_one("#vault_table", DataTable)
@@ -1504,6 +1527,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _reveal_focused_action(self) -> None:
         """Keep the same action visible after its responsive grid has reflowed."""
         focused = self.focused
+        if self._unsupported:
+            return
         if (
             self.app.screen is self and isinstance(focused, Button)
             and focused.is_attached and focused.focusable
@@ -1540,6 +1565,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def refresh_after_demo_toggle(self) -> None:
         """Repaint cached metadata after demo mode changes without re-fetching."""
+        if self._unsupported:
+            return
         render = getattr(self, f"_render_{self._table_mode}", None)
         if callable(render):
             render()
@@ -2018,6 +2045,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             "remote_identity": (tr("Add this device"), "vault_add_device"),
             "custody_missing": (tr("Recovery needed"), "vault_recover"),
             "custody_unavailable": (tr("Identity locked"), None),
+            "device_removed": (tr("Add this device"), "vault_add_device"),
             "unverified": (tr("Identity not verified"), None),
             "update_required": (tr("Update required"), None),
             "confirming": (tr("Waiting for e-mail"), "vault_check_link"),
@@ -2053,6 +2081,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
         Needing an update is the exception: those keys stay and say so.
         """
+        if self._unsupported and action != "back":
+            if any(binding.action.partition("(")[0] == action for binding in VaultScreen.BINDINGS):
+                return False
         if action in self._READY_KEYS and self._identity_state not in ("ready", "update_required"):
             return False
         return super().check_action(action, parameters)
@@ -2095,8 +2126,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         remote_identity = remote.get("identity")
         if remote_identity is not None and not isinstance(remote_identity, Mapping):
             return "unverified"
-        local_identity = status.get("local_identity") or status.get("fingerprint")
-        if isinstance(local_identity, str) and local_identity:
+        if _names_local_identity(status):
             return "ready"
         unlock = getattr(service, "unlock_existing_identity", None)
         if callable(unlock):
@@ -2258,6 +2288,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             status = await _invoke(service, "status")
+            readiness = await self._identity_readiness(service, status)
+            if readiness == "ready" and not _names_local_identity(status):
+                # The vault was unlocked after this status was read, so it still describes a locked one.
+                status = await _invoke(service, "status")
         except ClientUpdateRequiredError as exc:
             self._show_update_required(exc)
             return
@@ -2265,7 +2299,6 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._set_identity_state("unverified")
             self._status(tr("Could not check vault identity state ({reason}).", reason=vault_failure_reason(exc)))
             return
-        readiness = await self._identity_readiness(service, status)
         if readiness not in {"unverified", "ready"}:
             self._resume_after_update_refusal()
         if readiness == "first_user":
@@ -2306,6 +2339,15 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._show_update_required(exc)
             return
         except Exception as exc:
+            if isinstance(exc, APIError) and exc.code == "device_not_active":
+                # The keys here stay until new ones are stored: Recover and Add device replace them.
+                self._set_identity_state("device_removed")
+                self._next_action = "vault_add_device"
+                self._status(tr(
+                    "This computer is no longer one of your vault devices. Choose Recover and enter your "
+                    "recovery key, or Add device to have a device where your vault is unlocked approve it again."
+                ))
+                return
             self._set_identity_state("unverified")
             self._status(tr("Could not load vault metadata ({reason}).", reason=vault_failure_reason(exc)))
             return
@@ -3406,7 +3448,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._rotation_hosts = [dict(host) for host in outcome.get("hosts") or [] if isinstance(host, Mapping)]
         self._table_mode = "rotation"
         self._render_rotation()
-        first = f"{VAULT_KEY_ROTATED_FIRST} " if outcome.get("vault_key_rotated") is True else ""
+        first = vault_key_rotated_first(outcome)
+        first = f"{first} " if first else ""
         if outcome.get("rotated"):
             self._status(first + _rotation_summary(outcome.get("exposures")))
             return
@@ -3481,16 +3524,24 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         """Poll until another device approves this one, then save its keys here."""
         attempt = 0
+        unreachable = False
+        waiting = work.message
         while True:
             approval = await _invoke(service, "poll_pending_device", identity=identity, expires_at=expires_at)
             state = approval.get("state") if isinstance(approval, Mapping) else None
-            if state == "revealed" and approval.get("safety_number"):
+            if unreachable and state != "unreachable":
+                work.say(waiting)
+            unreachable = state == "unreachable"
+            if state in ("revealed", "unreachable") and approval.get("safety_number"):
                 self._status(tr(
                     "Safety number: {number}. Check that the other device shows "
                     "exactly this number, then approve it there.",
                     number=approval.get("safety_number"),
                 ))
-                work.say(tr("Waiting for the other device to approve…"))
+                waiting = tr("Waiting for the other device to approve…")
+                work.say(waiting)
+            if unreachable:
+                work.say(tr("The service can't be reached at the moment. Still trying until the request expires…"))
             if state == "approved":
                 approved_payload = approval.get("approval") if isinstance(approval, Mapping) else None
                 if not isinstance(approved_payload, Mapping):
@@ -3498,7 +3549,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 work.say(tr("Saving this computer's vault keys…"))
                 await _invoke(service, "finish_pending_device", approval=approved_payload, identity=identity)
                 return
-            await asyncio.sleep(_approval_poll_delay(service, attempt))
+            await asyncio.sleep(max(_approval_poll_delay(service, attempt), approval.get("retry_after") or 0))
             attempt += 1
 
     async def _load_devices(self) -> None:

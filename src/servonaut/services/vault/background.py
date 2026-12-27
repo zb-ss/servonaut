@@ -64,6 +64,30 @@ def log_blocked_vaults(results: Any) -> None:
             log_blocked_vault(None if vault_id is None else str(vault_id))
 
 
+# (vault id, kind) already reported, so a poll loop reports one failure once.
+_LOGGED_FAILED_VAULTS: set[tuple[str, str]] = set()
+
+
+def log_failed_vaults(results: Any) -> None:
+    """Log the vaults a run could not process; a vault that succeeds again is reported anew."""
+    if not isinstance(results, list):
+        return
+    for run in results:
+        if not isinstance(run, dict):
+            continue
+        vault = run.get("vault")
+        vault_id = vault.get("vault_id") if isinstance(vault, dict) else None
+        label = str(vault_id) if _is_canonical_uuid(vault_id) else "a vault"
+        failure = run.get("vault_failed")
+        if not isinstance(failure, dict):
+            _LOGGED_FAILED_VAULTS.difference_update({seen for seen in _LOGGED_FAILED_VAULTS if seen[0] == label})
+            continue
+        key = (label, str(failure.get("kind")))
+        if key not in _LOGGED_FAILED_VAULTS:
+            _LOGGED_FAILED_VAULTS.add(key)
+            logger.warning("Vault %s was not processed (%s); the next run tries it again.", *key)
+
+
 def log_blocked_rotations(results: Any) -> None:
     """Log the blocked rotations a ``process_grants`` result list reports."""
     if not isinstance(results, list):
@@ -100,6 +124,7 @@ async def poll_vault(
                 results = await service.process_grants(interactive=False)
                 log_blocked_rotations(results)
                 log_blocked_vaults(results)
+                log_failed_vaults(results)
                 if on_results is not None:
                     reported = on_results(results)
                     if inspect.isawaitable(reported):

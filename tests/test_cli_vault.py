@@ -2524,3 +2524,57 @@ def test_the_sentence_about_a_rotation_says_only_what_the_answer_holds(answer, s
     from servonaut.services.vault.display import rotation_summary
 
     assert rotation_summary(answer) == said
+
+
+@pytest.mark.parametrize("can_open,code", [(True, 0), (False, 1)])
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_escrow_setup_says_when_the_new_key_cannot_open_the_vault_yet(capsys, can_open, code, as_json) -> None:
+    result = {"escrow_id": "key-1", "recovery_key": "SVTR1-EXAMPLE", "can_open_vault": can_open}
+    service = SimpleNamespace(setup_escrow=AsyncMock(return_value=result))
+    argv = ["vault", "escrow", "setup", "--vault", VAULT_ID, "--label", "Office safe"]
+
+    assert _run_with(service, [*argv, *(["--json"] if as_json else [])]) == code
+
+    captured = capsys.readouterr()
+    assert ("servonaut vault grants process" in captured.err) is not can_open
+    if as_json:
+        assert json.loads(captured.out)["can_open_vault"] is can_open
+
+
+@pytest.mark.parametrize("field", ["recovery_keys_failed", "recovery_keys_error"])
+def test_vault_grants_process_fails_when_a_recovery_key_is_left_without_access(capsys, field) -> None:
+    results = [{"accepted": [], "skipped": [], "pending_confirmation": [], field: 1}]
+    service = SimpleNamespace(process_grants=AsyncMock(return_value=results))
+
+    assert _run_with(service, ["vault", "grants", "process", "--yes"]) == 1
+    assert "cannot open the vault" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_a_refused_device_report_exits_with_an_error(capsys, as_json) -> None:
+    from servonaut.services.vault.errors import DeviceReportError
+
+    refused = DeviceReportError(
+        "device-1", "lost", APIError(code="concurrent_change", message="no", status=409), outcome="refused")
+    service = SimpleNamespace(revoke_device=AsyncMock(side_effect=refused))
+    argv = ["vault", "devices", "revoke", "device-1", "--reason", "lost", "--yes"]
+
+    assert _run_with(service, [*argv, *(["--json"] if as_json else [])]) == 1
+
+    captured = capsys.readouterr()
+    assert "still trusted" in captured.err
+    if as_json:
+        assert json.loads(captured.out)["device_still_trusted"] is True
+
+
+@pytest.mark.parametrize("argv", [
+    ["approve", "device-1"], ["revoke", "device-1", "--reason", "lost", "--yes"],
+], ids=["approve", "revoke"])
+def test_an_unknown_device_id_names_the_command_that_lists_devices(capsys, argv) -> None:
+    missing = AsyncMock(side_effect=APIError(code="not_found", message="no", status=404))
+    service = SimpleNamespace(approve_device=missing, revoke_device=missing)
+
+    assert _run_with(service, ["vault", "devices", *argv]) == 1
+
+    error = capsys.readouterr().err
+    assert "no device with this ID" in error and "servonaut vault devices list" in error

@@ -821,6 +821,27 @@ class TestVaultMode:
         svc = ConfigSyncService(mock_api, mock_config_manager, key_items_provider=lambda: None)
         assert _run(svc.key_mode()) == "passphrase"
 
+    @pytest.mark.parametrize("probe", [False, True])
+    @pytest.mark.parametrize("others", [[], [{"id": "a", "key_custody": "passphrase"}]], ids=["alone", "mixed"])
+    def test_a_vault_snapshot_keeps_vault_mode_while_the_vault_is_locked(
+        self, mock_api, mock_config_manager, probe, others,
+    ):
+        mock_api.get.return_value = {"snapshots": [*others, {"id": "b", "key_custody": "vault"}]}
+        svc = ConfigSyncService(mock_api, mock_config_manager, key_items_provider=lambda: None)
+        with patch.object(svc, "has_probe", return_value=probe):
+            assert _run(svc.key_mode()) == "vault"
+            with pytest.raises(ConfigKeyError) as refused:
+                _run(svc.push(passphrase="old passphrase"))
+        assert refused.value.code == "config_key_custody_vault"
+        assert "unlock your vault" in str(refused.value)
+        mock_api.post.assert_not_called()
+
+    @pytest.mark.parametrize("probe", [False, True])
+    def test_a_vault_snapshot_counts_over_the_local_probe(self, vault_service, mock_api, probe):
+        mock_api.get.return_value = {"snapshots": [{"id": "b", "key_custody": "vault"}]}
+        with patch.object(vault_service, "has_probe", return_value=probe):
+            assert _run(vault_service.key_mode()) == "vault"
+
     def test_first_push_creates_key_and_posts_vault_shape(self, vault_service, items, mock_api):
         mock_api.get.return_value = {"snapshots": []}
         _run(vault_service.push(label="web-1"))
@@ -878,8 +899,8 @@ class TestVaultMode:
         mock_api.get.return_value = _vault_snapshot(bytes(range(32)), "{}")
         with pytest.raises(ConfigKeyError) as info:
             _run(svc.restore_by_id("s1"))
-        assert "not in your vault yet" in str(info.value)
-        assert info.value.code == "config_key_not_ready"
+        assert "unlock your vault" in str(info.value)
+        assert info.value.code == "config_key_custody_vault"
 
     def test_passphrase_snapshot_path_unchanged_in_vault_service(self, vault_service, mock_api):
         mock_api.get.return_value = {"snapshots": [{"id": "a", "key_custody": "passphrase"}]}

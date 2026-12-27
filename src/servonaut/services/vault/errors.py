@@ -15,7 +15,10 @@ from typing import Any
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 
+from .crypto import IntegrityError
 from .display import strip_terminal_controls, terminal_safe
+
+NO_ANSWER = "the Servonaut service did not answer"
 
 _SAFE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _SAFE_FIELD = re.compile(r"[a-z][a-z0-9_.-]{0,127}")
@@ -202,10 +205,14 @@ _INACTIVE_DEVICE_REASONS = {
 
 # Where people reach Servonaut support.
 _CONTACT_URL = "https://servonaut.dev/contact"
+NOT_VERIFIED = (
+    f"the data could not be verified on this computer; if this stays so, contact support at {_CONTACT_URL}"
+)
 
 # Refusals the user can act on; keyed by the server's machine-readable code.
 _ACTIONABLE_CODES = {
     "revision_conflict": "this item changed since it was read; reload and try again",
+    "concurrent_change": "another change got in the way, so nothing was changed; try again",
     "identity_unconfirmed": (
         "your vault identity is not confirmed yet; open the confirmation e-mail, "
         "or sign in with MFA (`servonaut login`) and run `servonaut vault identity confirm`"
@@ -299,9 +306,54 @@ def is_feature_disabled(exc: BaseException, feature: str) -> bool:
     return details.get("feature") == feature
 
 
+class DeviceReportError(VaultUserError):
+    """A device could not be reported; the text says whether it is still trusted.
+
+    ``outcome`` is ``refused`` (nothing was stored), ``unknown`` (no usable answer
+    came back) or ``removed`` (this computer is no device any more and cannot report itself).
+    """
+
+    def __init__(self, device_id: str, report_reason: str, cause: BaseException, *, outcome: str) -> None:
+        self.device_id = strip_terminal_controls(device_id)
+        self.outcome = outcome
+        again = f"`servonaut vault devices revoke {self.device_id} --reason {report_reason}`"
+        why = vault_failure_reason(cause)
+        if outcome == "refused":
+            text = f"The report was refused ({why}). This device is still trusted. Repeat it with {again}."
+        elif outcome == "removed":
+            text = (
+                "This computer is already removed from your devices, so it can't send this report itself. "
+                f"Run {again} on another of your devices."
+            )
+        else:
+            text = (
+                f"It isn't known whether the report arrived ({why}). Look at `servonaut vault devices list`, "
+                f"then run {again} again."
+            )
+        super().__init__(text)
+
+
 def vault_failure_reason(exc: BaseException) -> str:
     """Return the short reason shown after "... failed" for *exc*, without control characters."""
     return strip_terminal_controls(_failure_reason(exc))
+
+
+def is_transport_failure(exc: BaseException) -> bool:
+    """Whether a request to the Servonaut service got no answer (or could not be sent)."""
+    # Named rather than imported: httpx is an optional install.
+    return any(
+        cls.__name__ == "TransportError" and cls.__module__.partition(".")[0] == "httpx"
+        for cls in type(exc).__mro__
+    )
+
+
+def is_unverified_data(exc: BaseException) -> bool:
+    """Whether signed vault data did not verify, which another try does not change.
+
+    The subclasses mean something else: a vault that changed meanwhile, or a
+    changed identity that waits for approval.
+    """
+    return type(exc) is IntegrityError
 
 
 def loggable_failure(exc: BaseException) -> str:
@@ -351,4 +403,8 @@ def _failure_reason(exc: BaseException) -> str:
         if isinstance(field, str) and _SAFE_FIELD.fullmatch(field):
             reason += f", field {field}"
         return reason
+    if is_transport_failure(exc):
+        return NO_ANSWER
+    if is_unverified_data(exc):
+        return NOT_VERIFIED
     return type(exc).__name__

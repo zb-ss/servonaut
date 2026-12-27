@@ -9,6 +9,8 @@ can also reveal and copy an SSH private key (see
 key and your own key work together on a server you own, where the login of a
 binding comes from, and how to bind many servers at once.
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+
 ## Your key and the team's key on the same server
 
 A server you share with a team is listed twice in Servonaut: as your own
