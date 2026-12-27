@@ -123,7 +123,7 @@ def test_its_key_is_not_used_and_nothing_in_it_is_changed(tmp_path: Path) -> Non
     with pytest.raises(Exception, match="cannot change its vault key"):
         reading.open_my_grant(answer)
     with pytest.raises(Exception, match="cannot change its vault key"):
-        reading.refuse_change("POST", f"/api/v1/vaults/{VAULT_ID}/escrow/x/recover")
+        reading.refuse_change("POST", f"/api/v1/vaults/{VAULT_ID}/discard")
     reading.refuse_change("GET", f"/api/v1/vaults/{VAULT_ID}/items")
     reading.refuse_change("POST", "/api/v1/vaults/another/grants")
 
@@ -141,7 +141,7 @@ async def test_no_request_to_change_it_is_sent(tmp_path: Path) -> None:
     reading._api.request_signed = send
     for service in (reading, VaultItemService(reading._api, reading)):
         with pytest.raises(Exception, match="cannot change its vault key"):
-            await service._signed("POST", f"/api/v1/vaults/{VAULT_ID}/escrow/x/recover")
+            await service._signed("POST", f"/api/v1/vaults/{VAULT_ID}/discard")
 
     assert sent == []
 

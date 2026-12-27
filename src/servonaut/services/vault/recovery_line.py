@@ -18,23 +18,30 @@ NONE_OPENS = "No recovery key opens this vault."
 
 def line_for(named: Iterable[VerifiedRecoveryKey], unchecked: int = 0) -> str:
     """The sentence for the keys *named* and *unchecked* more that cannot be checked here."""
-    names = []
+    names, sealed = [], 0
     for key in named:
         if key.owner_verified and key.label:
             names.append(f'"{unquoted(shown_text(key.label))}"')
-        else:
-            unchecked += 1
+        else:  # it got the key here; only its name is nobody's word
+            sealed += 1
+    more = ""
+    if sealed:
+        keys = "one recovery key" if sealed == 1 else f"{sealed} recovery keys"
+        more = f" {keys[0].upper()}{keys[1:]} whose name this computer cannot check got it here too."
     # Only the service says that the others open it: said as its word.
     number = "one" if unchecked == 1 else str(unchecked)
     if not names:
         if not unchecked:
-            return NONE_OPENS
+            if not sealed:
+                return NONE_OPENS
+            keys = "One recovery key opens" if sealed == 1 else f"{sealed} recovery keys open"
+            return f"{keys} this vault; this computer cannot check the name."
         keys = "recovery key opens" if unchecked == 1 else "recovery keys open"
-        return f"The service says {number} {keys} this vault; this computer cannot check that."
+        return f"The service says {number} {keys} this vault; this computer cannot check that.{more}"
     listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
     if unchecked:
         listed += f", and, the service says, {number} more that this computer cannot check"
-    return f"Recovery keys that open this vault now: {listed}."
+    return f"Recovery keys that open this vault now: {listed}.{more}"
 
 
 def current_line(

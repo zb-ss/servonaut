@@ -215,6 +215,12 @@ class _Change:
         user_id = wire.get("user_id") if isinstance(wire, Mapping) else None
         return listed_identity.about(self.client, self.vault, identity_id, user_id, what=what)
 
+    def _earlier_own(self, question: Question) -> bool:
+        """Saved under this account with another identity than the one here: normal after a reset."""
+        me = self.signers.me
+        return (self.client._switch.ready and me is not None and question.author_user_id == me.user_id
+                and question.author_identity_id != me.identity_id)
+
     def reasons(self, question: Question) -> tuple[str, ...]:
         """Why a person is asked about an item, one sentence each."""
         said = []
@@ -227,6 +233,12 @@ class _Change:
             said.append(
                 f"It was saved with your own vault identity{found}. Look at your identity first "
                 "(`servonaut vault status`).")
+        elif self._earlier_own(question):
+            found = f", and {author.words}" if author else ""
+            former = {entry.identity.identity_id for entry in self.signers.former}
+            which = "an earlier vault identity of yours" if question.author_identity_id in former else (
+                "a vault identity this computer does not know")
+            said.append(f"It was saved earlier under your account, with {which}{found}.")
         elif author is not None:
             said.append(f"{author.words[0].upper()}{author.words[1:]}.")
         if question.wrapper_compromised and (author is None or author.code != "reported"):

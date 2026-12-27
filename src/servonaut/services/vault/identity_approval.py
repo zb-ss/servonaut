@@ -7,6 +7,33 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 
+def keeping_a_no(answer: Callable[..., Any]) -> Callable[..., Awaitable[Any]]:
+    """*answer*, except that a safety number that got a no is not shown again."""
+    refused: set[tuple[Any, str, str]] = set()
+
+    async def asked(entry: Mapping[str, Any], number: str, changed: bool) -> Any:
+        key = (entry.get("user_id"), str((entry.get("identity") or {}).get("identity_id")), number)
+        if key in refused:
+            return False
+        accepted = answer(entry, number, changed)
+        if inspect.isawaitable(accepted):
+            accepted = await accepted
+        if accepted is not True:
+            refused.add(key)
+        return accepted
+
+    return asked
+
+
+def given_already(approved: list[Mapping[str, Any]], entry: Mapping[str, Any]) -> bool:
+    """Whether the yes for this very identity was given and sent among *approved* rows."""
+    def named(row: Mapping[str, Any]) -> tuple[Any, ...]:
+        identity = row.get("identity") or {}
+        return row.get("user_id"), identity.get("identity_id"), identity.get("fingerprint")
+
+    return any(named(row) == named(entry) for row in approved)
+
+
 async def approve_if_accepted(
     client: Any, identity: Mapping[str, Any], answer: Callable[[bool], Any], *, changed: bool,
     send: Callable[[], Awaitable[None]] | None = None,

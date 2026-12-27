@@ -43,9 +43,11 @@ class KeyChangeQuestion:
     #: Exactly what an answer is for, so that it can stand for the same thing
     #: asked again in the same vault; empty: it is asked again every time.
     about: tuple[object, ...] = ()
+    #: A yes is the printed recovery key, typed: the answer is that text.
+    type_to_keep: bool = False
 
 
-KeyChangeAnswer = Callable[[KeyChangeQuestion], "bool | None | Awaitable[bool | None]"]
+KeyChangeAnswer = Callable[[KeyChangeQuestion], "bool | str | None | Awaitable[bool | str | None]"]
 
 
 def about_items(entries: tuple[ItemQuestion, ...], *, reported: bool) -> KeyChangeQuestion:
@@ -87,7 +89,7 @@ _SOUND = frozenset({None, "grant_proof_invalid", "owner_compromised"})
 
 def about_recovery_key(
     question: RecoveryKeyQuestion, said: str | None = None, *, may_remove: bool = True,
-    opens_now: bool = False, thrown_away: bool = False,
+    opens_now: bool = False, thrown_away: bool = False, type_to_keep: bool = False,
 ) -> KeyChangeQuestion:
     """A live recovery key somebody has to decide about; *said* replaces the usual reason.
 
@@ -103,6 +105,11 @@ def about_recovery_key(
     )
     if thrown_away:  # the registration was refused here: nobody has the paper
         lines += ("You were told to throw its paper away.",)
+    if type_to_keep:
+        return KeyChangeQuestion(
+            (*lines, "Type its printed key to keep it."),
+            "Printed recovery key to keep it, r to remove it, Enter = not now:", removes_on_no=True, recovery=question,
+            type_to_keep=True)
     if opens_now:
         prompt = "Keep it and let it open the vault, or remove it?" if keep else "Remove it?"
     elif not may_remove:

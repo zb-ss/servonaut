@@ -10,7 +10,7 @@ from typing import Any
 from . import listed_identity
 from .display import (
     NOT_ELIGIBLE_REASON, REPORTED_REASON, UNCONFIRMED_REASON, UNKNOWN_STATUS_REASON, UNLISTED_IDENTITY_REASON,
-    KeyWithheld, member_label, terminal_safe,
+    KeyWithheld, ServiceSaid, member_label, terminal_safe,
 )
 from .grant_processor import ACCESS_STATUSES, NO_ACCESS_STATUSES
 from .held_back import holds_key
@@ -33,6 +33,8 @@ _ANSWERED = {
 }
 NOT_CONFIRMED = "The vault key was not changed: it was not confirmed."
 _APPROVALS_KEPT = "The approvals you gave are kept."
+# How much of a reason of the service's is kept in a result.
+_REASON_LENGTH = 200
 
 
 @dataclass(frozen=True)
@@ -137,6 +139,47 @@ def unkeyed(
     return [row for row in found if once[row.entry.get("user_id")] is row]
 
 
+def unnamed_holders(
+    vault: Mapping[str, Any], grants: Sequence[Mapping[str, Any]], found: list[Unkeyed], *,
+    named_apart: Sequence[Mapping[str, Any]] = (),
+) -> int:
+    """How many identities hold the current key, get none and are named by no line.
+
+    They are listed under an account that another line or a grant already stands for.
+    """
+    if str(vault.get("scope", "")).startswith("user:"):
+        return 0
+    # The first grant is the reader's own, so their identity counts as seen to.
+    said = {str(grant.get("recipient_identity_id")) for grant in grants}
+    said |= {_listed_id(row) for row in [*(one.entry for one in found), *named_apart]}
+    holders = {
+        _listed_id(entry) for entry in vault.get("roster") or ()
+        if isinstance(entry, Mapping) and _holds_current(entry, vault.get("current_version"))
+    }
+    return len(holders - said - {""})
+
+
+def _listed_id(entry: Mapping[str, Any]) -> str:
+    identity = entry.get("identity")
+    return str(identity.get("identity_id") or "") if isinstance(identity, Mapping) else ""
+
+
+def _holds_current(entry: Mapping[str, Any], version: Any) -> bool:
+    grant = entry.get("grant")
+    of_another = isinstance(grant, Mapping) and grant.get("version") not in (None, version)
+    return holds_key(entry) and not of_another
+
+
+def unnamed_line(count: int) -> str | None:
+    if count < 1:
+        return None
+    if count == 1:
+        return ("1 more vault identity with access is listed under an account that is already named. "
+                "It gets no key.")
+    return (f"{count} more vault identities with access are listed under an account that is already named. "
+            "They get no key.")
+
+
 def replace_rows(left_out: list[dict[str, Any]], found: list[Unkeyed]) -> list[dict[str, Any]]:
     """The result rows, with these people once each and for the reason the question gives."""
     users = {row.entry.get("user_id") for row in found}
@@ -160,22 +203,20 @@ def answered_rows(rows: Any, vault: Mapping[str, Any], ours: list[dict[str, Any]
         if type(user_id) is not int or user_id in seen:
             continue
         seen.add(user_id)
-        reason = str(row.get("reason", ""))
-        words = "the service says it made no grant for them"
-        if reason in _ANSWERED:
-            words = f"{words}, because {_ANSWERED[reason]}"
-        said.append(KeyWithheld(
+        reason = str(row.get("reason", ""))[:_REASON_LENGTH]
+        words = _ANSWERED.get(reason, "it gives no reason this version knows" if reason else "it gives no reason")
+        said.append(ServiceSaid(
             words, user_id=user_id, reason=reason, name=member_label(listed.get(user_id, {"user_id": user_id}))))
     return said
 
 
 def question(
     vault_id: str, without: list[str], found: list[Unkeyed], names: Callable[[Mapping[str, Any]], str], *,
-    nobody_else: bool,
+    nobody_else: bool, unnamed: str | None = None,
 ) -> KeyChangeQuestion:
     """One question for all of them; *without* are the lines of those with no published keys yet."""
     lines: list[str] = []
-    alone = nobody_else and any(row.holds for row in found)
+    alone = nobody_else and (unnamed is not None or any(row.holds for row in found))
     if alone:
         lines.append("Nobody but your own vault identity gets the new key, although others have access now.")
     for holds, heading in (
@@ -184,13 +225,16 @@ def question(
     ):
         if rows := [row for row in found if row.holds is holds]:
             lines += [heading, *(f"  {names(row.entry)}: {row.words}." for row in rows)]
+    if unnamed:
+        lines.append(unnamed)
     if any(row.reason == _WAITS for row in found):
         lines.append(
             f"Process grants, or `servonaut vault grants process --vault {terminal_safe(vault_id)}`, asks about them.")
     if without:
         lines += ["These people get no access to the new vault key until they update Servonaut:", *without]
     about = sorted(f"{terminal_safe(row.entry.get('user_id'))} {row.reason} {row.holds}" for row in found)
-    return KeyChangeQuestion(tuple(lines), "Change the vault key?", about=("no access", alone, *about, *sorted(without)))
+    return KeyChangeQuestion(
+        tuple(lines), "Change the vault key?", about=("no access", alone, unnamed, *about, *sorted(without)))
 
 
 def refusal(approvals: Sequence[object]) -> str:

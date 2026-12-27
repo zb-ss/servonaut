@@ -1108,8 +1108,8 @@ class Format2State:
         entry = _entry(_record(_table(self.load(), _OWED), _name(vault_id)), _account(user_id))
         return None if entry is None else _rotation_owed(vault_id, user_id, entry)
 
-    def owe_rotation(self, note: RotationOwed) -> None:
-        """Write the note of a recovery, before the request is sent."""
+    def owe_rotation(self, note: RotationOwed, *, also: Callable[[dict[str, Any]], None] | None = None) -> None:
+        """Write the note of a recovery, before the request is sent; *also* goes into the same write."""
         require(isinstance(note, RotationOwed), "unverified")
         require_note(note)
         vault_id, account, digest = note.vault_id, _account(note.user_id), note.keys_digest.hex()
@@ -1126,6 +1126,8 @@ class Format2State:
                     **(stored or {}), "version": note.version, "escrow_id": note.escrow_id, "keys_digest": digest}
                 table[vault_id] = notes
                 state[_OWED] = table
+            if also is not None:
+                also(state)
 
         self.update(record)
 

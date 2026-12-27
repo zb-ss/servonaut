@@ -45,6 +45,7 @@ from .state_note import disk_failed, not_noted
 from .removed_keys import excluded_ids, live_keys, may_remove, remove_command, returned_keys, short_id
 from .reported_holder import reported_identity_ids
 from .roster_pins import IdentityPinChangedError, decode_b64
+from .typed_recovery_key import digest_if_typed
 from .team_vault_client import (
     VaultChangedMeanwhileError,
     VaultRotationBlockedError,
@@ -81,6 +82,8 @@ class _Run:
     named: set[Any] = field(default_factory=set)
     #: The users with access who were named as getting no new key.
     named_held: set[Any] = field(default_factory=set)
+    #: Recovery keys whose printed key was typed: the digests of their public keys.
+    typed: dict[str, bytes] = field(default_factory=dict)
     #: What to say about a removal this computer could not note.
     unnoted: list[str] = field(default_factory=list)
 
@@ -108,7 +111,7 @@ class _Run:
 
 async def rotate_once(
     service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
-    approved: list[Any],
+    approved: list[Any], typed: dict[str, bytes],
 ) -> dict[str, Any]:
     """Give a vault of the newer format a new key version.
 
@@ -122,13 +125,14 @@ async def rotate_once(
     if me is None:
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}unlock your vault identity first.")
     identity = current_identity(client._identity_store)
-    run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask)
+    run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed)
     run.settle()
     await _returned(run)
     metadata = await service._all_item_metadata(run.vault_id, waits)
     digest = service._refusal_digest(run.vault, metadata, identity)
     if ask is None:  # somebody who can answer is not told what was refused before
         await service._repeat_refusal(run.vault, run.vault_id, digest, waits)
+    await _require_what_was_saved_opens(run, metadata, old_key, waits)
     said: list[str] = []
     try:
         items = await key_change_items.items_for_change(
@@ -154,7 +158,9 @@ async def rotate_once(
         rewraps.append(_rewrap(run, item, old_key, made.vault_key, made.facts))
     found = left_out_holders.unkeyed(
         client, run.vault, grants, held_for_approval=held_for_approval, named_apart=without)
-    await _confirm_left_out(run, without, found, grants, approved)
+    unnamed = left_out_holders.unnamed_line(
+        left_out_holders.unnamed_holders(run.vault, grants, found, named_apart=without))
+    await _confirm_left_out(run, without, found, grants, approved, unnamed)
     left_out = left_out_holders.replace_rows(left_out, found)
     await _send(run, {
         "expected_version": run.chain.head.version, "version": made.record, "grants": grants,
@@ -177,6 +183,8 @@ async def rotate_once(
         result["pending"] = waiting
     if left_out:
         result["skipped"] = left_out
+    if unnamed:
+        result["unnamed_holders_note"] = unnamed
     if said:
         result["reported_items_note"] = said[0]
     return result
@@ -251,15 +259,15 @@ def _never_had_keys(run: _Run) -> list[Mapping[str, Any]]:
 
 async def _confirm_left_out(
     run: _Run, without: list[Mapping[str, Any]], found: list[left_out_holders.Unkeyed],
-    grants: list[dict[str, Any]], approved: list[Any],
+    grants: list[dict[str, Any]], approved: list[Any], unnamed: str | None,
 ) -> None:
     """The last question before the request: who gets no new key, from what is about to be sent."""
-    if run.ask is None or not (without or found):
+    if run.ask is None or not (without or found or unnamed):
         return
     names = [f"  {key_change_items.named_person(entry)}" for entry in without]
     nobody_else = all(grant.get("recipient_identity_id") == run.me.identity_id for grant in grants)
     question = left_out_holders.question(
-        run.vault_id, names, found, key_change_items.named_person, nobody_else=nobody_else)
+        run.vault_id, names, found, key_change_items.named_person, nobody_else=nobody_else, unnamed=unnamed)
     if await answer_of(run.ask, question) is not True:
         raise VaultRotationBlockedError(left_out_holders.refusal(approved))
 
@@ -299,6 +307,32 @@ def _owners(run: _Run) -> list[TrustedIdentity]:
     return owners
 
 
+def owners_without_a_record(
+    client: Any, vault: Mapping[str, Any], me: OwnIdentity, *, recovering: bool = False,
+) -> set[str] | None:
+    """Whose word is taken about a recovery key this computer has no record of.
+
+    ``None``: every pinned identity of the owner.  In a vault where everybody is
+    asked about again, only one's current identity and owners let in since; an
+    earlier identity of one's own does not count, however it was approved.
+    """
+    confirmed = client.confirmed_access(str(vault["vault_id"]))
+    if confirmed is None:
+        if not recovering:
+            return None
+        confirmed = set()
+    believed = {me.identity_id}
+    for identity_id, wire in (identities_of(vault) or {}).items():
+        if not isinstance(wire, Mapping) or wire.get("user_id") == me.user_id:
+            continue
+        try:
+            if client._pins.verify_identity(wire).hex() in confirmed:
+                believed.add(str(identity_id))
+        except (VaultRefused, VaultCryptoError, ValueError):
+            continue
+    return believed
+
+
 def _owner_name(run: _Run) -> str | None:
     """The owner as people know them; None where the reader is the owner."""
     if may_remove(run.vault):
@@ -319,7 +353,8 @@ def _plan(run: _Run, answers: Mapping[RecoveryKeyQuestion, bool]) -> RecoveryRot
         signers=key_change_items.signers_for_change(run.client, run.vault), may_remove=may_remove(run.vault),
         removed_ids=removed, known=state.known_recovery_keys(vault_id), answers=answers,
         note=state.rotation_owed(vault_id, run.me.user_id),
-        registered_here=kept_unasked(run.client, run.vault, run.me), own_identity_id=run.me.identity_id)
+        registered_here=kept_unasked(run.client, run.vault, run.me), own_identity_id=run.me.identity_id,
+        typed=run.typed, unrecorded_owners=owners_without_a_record(run.client, run.vault, run.me))
 
 
 def kept_unasked(client: Any, vault: Mapping[str, Any], me: OwnIdentity) -> dict[str, bytes]:
@@ -375,8 +410,26 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
             raise VaultChangedMeanwhileError()
 
 
+async def _keep_by_typing(run: _Run, question: RecoveryKeyQuestion) -> bool:
+    """A key this computer cannot check stays only for the person who types it."""
+    record = next(row for row in run.vault.get("escrow") or ()
+                  if str(row.get("escrow_id")) == question.escrow_id and not row.get("revoked_at"))
+    shown = about_recovery_key(
+        question, type_to_keep=True,
+        thrown_away=question.escrow_id in run.client._state.thrown_away_recovery_keys(run.vault_id))
+    answer = await digest_if_typed(run.ask, run.chain, record, shown)
+    if answer is None:
+        raise VaultRotationBlockedError(f"{_NOT_CHANGED}{shown.lines[0]} Nothing was decided about it.")
+    if answer is False:
+        return False
+    run.typed[question.escrow_id] = answer
+    return True
+
+
 async def _decide(run: _Run, question: RecoveryKeyQuestion) -> bool:
     """The person's yes (keep) or no (remove); raises without one."""
+    if question.problem == "owner_unknown" and run.ask is not None and may_remove(run.vault):
+        return await _keep_by_typing(run, question)
     said = None
     if question.problem == "owner_compromised":
         said = compromised_key_question(question, _owner_name(run))
@@ -412,6 +465,17 @@ async def _remove(run: _Run, escrow_id: str) -> None:
 
 
 # --- The new version ------------------------------------------------------------
+
+
+async def _require_what_was_saved_opens(
+    run: _Run, metadata: list[dict[str, Any]], old_key: bytes, waits: Any,
+) -> None:
+    """After a recovery: the key it gave must open something before it is carried into a new one."""
+    from . import recovery_use  # it reaches back into the key change
+
+    if recovery_use.key_change_owed(run.client, run.vault):
+        await recovery_use.require_one_opens(
+            run.service, run.chain, old_key, _live(metadata), waits, lead=_NOT_CHANGED)
 
 
 async def _grants(

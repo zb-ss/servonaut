@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 import secrets
 import time
 import uuid
@@ -46,6 +47,8 @@ logger = logging.getLogger(__name__)
 
 # Fingerprints already reported as differing from their pin, so a vault read in a loop logs once.
 _REPORTED_CHANGED: set[str] = set()
+
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 class VaultStateError(crypto.IntegrityError):
@@ -104,6 +107,8 @@ class PendingIdentity:
     reported: bool = False
     #: An earlier identity that was reported: approving it lets this computer read what it signed.
     was_reported: bool = False
+    #: An earlier identity that was replaced and never reported: the day, ``""`` if unknown.
+    replaced: str | None = None
 
     @property
     def safety_number(self) -> str:
@@ -268,6 +273,16 @@ def require_current_grant(vault: Mapping[str, Any]) -> None:
         raise VaultStateError("your access is for an earlier vault key; try again")
 
 
+def _usable_user_id(value: Any) -> bool:
+    return type(value) is int and value > 0
+
+
+def _stands_for_nobody(row: Mapping[str, Any]) -> bool:
+    """A row with no usable user id and nothing anybody could be given access by."""
+    return not _usable_user_id(row.get("user_id")) and row.get("status") == NOT_ELIGIBLE_REASON \
+        and row.get("identity") is None and row.get("grant") is None
+
+
 def _value(identity: Any, name: str) -> Any:
     if isinstance(identity, Mapping):
         return identity[name]
@@ -344,7 +359,8 @@ class TeamVaultClient:
         if method == "DELETE" and len(parts) == 7 and parts[5] in ("items", "escrow") and chain is not None:
             return
         uses_key = (method == "PUT" and len(parts) == 7 and parts[5] == "items") or method == "POST" and (
-            parts[5:] in (["grants"], ["escrow"]) or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve"))
+            parts[5:] in (["grants"], ["escrow"]) or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve")
+            or (len(parts) == 8 and parts[5] == "escrow" and parts[7] in ("recovery-challenge", "recover")))
         changes_key = (
             method == "POST" and parts[5:] == ["rotate"] and chain is not None and chain.format == FORMAT_TWO)
         if not ((uses_key or changes_key) and chain is not None and not chain.update_needed and self._switch.usable()):
@@ -535,7 +551,16 @@ class TeamVaultClient:
         vault = await self._signed("GET", f"/api/v1/vaults/{vault_id}")
         if str(vault.get("vault_id")) != vault_id:
             raise VaultStateError("vault response names another vault")
+        self._leave_out_rows_for_nobody(vault)
         return vault
+
+    def _leave_out_rows_for_nobody(self, vault: dict[str, Any]) -> None:
+        """Take out of the member list what stands for nobody with access, so that nothing reads it."""
+        roster = vault.get("roster")
+        if self._switch.ready and isinstance(roster, list):
+            kept = [row for row in roster if not (isinstance(row, Mapping) and _stands_for_nobody(row))]
+            if len(kept) != len(roster):
+                vault["roster"] = kept
 
     async def discard_preview(self, vault_id: str) -> DiscardPreview:
         """What removing the personal vault would take; nothing changes."""
@@ -615,6 +640,7 @@ class TeamVaultClient:
             reported = not self.roster.may_be_given_a_key(vault, identity)
             if reported and not retired:
                 continue  # approving it would pin it and let it be given a key
+            replaced = self._replaced_on(vault, identity) if retired else None
             found[str(key)] = (
                 PendingIdentity(
                     user_id=int(identity["user_id"]),
@@ -623,7 +649,8 @@ class TeamVaultClient:
                     retired=retired,
                     blocks_vault=str(key) in creators or str(key) == granter,
                     registered_again=registered_again,
-                    was_reported=reported,
+                    was_reported=reported and replaced is None,
+                    replaced=replaced,
                     seen_for=self.roster.other_holder(identity),
                     seen_number=self.roster.holder_number(identity),
                     replaces=None if retired else self._pins.current(identity),
@@ -631,6 +658,21 @@ class TeamVaultClient:
                 identity,
             )
         return found
+
+    def _replaced_on(self, vault: Mapping[str, Any], identity: Mapping[str, Any]) -> str | None:
+        """For an earlier identity that was replaced without any report; ``None`` for any other.
+
+        Somebody else's counts only when the service says it was replaced; an
+        earlier one of our own always was.  Only said with the newer format on.
+        """
+        if not self._switch.ready:
+            return None
+        state = self.roster.gone(vault).get(str(identity.get("identity_id")))
+        own = identity.get("user_id") == self._signed_in_user()
+        if state == "compromised" or not (state or own):
+            return None
+        day = str(identity.get("retired_at") or "")[:10]
+        return day if _DAY.fullmatch(day) else ""
 
     @staticmethod
     def _is_offered_current(vault: Mapping[str, Any], identity_id: str, identity: Mapping[str, Any]) -> bool:
@@ -670,21 +712,20 @@ class TeamVaultClient:
         """Pin an identity after the person approved it, re-derived from the vault response.
 
         Only the identity the response itself lists as waiting is pinned, and only
-        when its fingerprint is the one that was shown.
+        when its account and its fingerprint are the ones that were shown.
         """
         if pending.reported:
             self._approve_reported_grant(vault, pending)
             return
         found = self._candidates(vault).get(str(pending.identity_id))
-        if found is None or found[0].fingerprint != pending.fingerprint:
+        if found is None or (found[0].user_id, found[0].fingerprint) != (pending.user_id, pending.fingerprint):
             raise VaultStateError("identity is not waiting for approval")
         current, identity = found
-        if current.registered_again:
-            self.roster.approve(identity)
-        elif current.retired:
+        if current.retired and not current.registered_again:
             self._pins.approve_retired(identity)
-        else:
+        elif not current.registered_again:
             self._pins.observe(identity, confirm_changed=True, shown=pending.replaces)
+        self.roster.approve(identity)  # one yes: the pin and the id it came under
 
     def _judge_reported_grant(self, vault: Mapping[str, Any], user_id: int) -> ReportedGrant | None:
         note = self.reported_grant_note(str(vault.get("vault_id")))
@@ -700,7 +741,8 @@ class TeamVaultClient:
         self.verify_vault(vault)
         user_id = int(_value(current_identity(self._identity_store), "user_id"))
         verdict = self._judge_reported_grant(vault, user_id)
-        if verdict is None or verdict.refusal is not None or verdict.fingerprint != pending.fingerprint:
+        if verdict is None or verdict.refusal is not None or (
+                verdict.user_id, verdict.fingerprint) != (pending.user_id, pending.fingerprint):
             raise VaultChangedMeanwhileError()
         self._note_reported_grant(vault, verdict)
 
@@ -847,16 +889,11 @@ class TeamVaultClient:
         identities = identities_of(vault, {})
         if not vault_id or not scope or not isinstance(versions, list) or not isinstance(identities, Mapping):
             raise VaultStateError("vault is missing its verifiable state")
+        self._leave_out_rows_for_nobody(vault)
         if self._switch.ready:  # every later rule compares user ids in this one form
             for entry in vault.get("roster") or ():
-                if isinstance(entry, Mapping):
-                    user_id = entry.get("user_id")
-                    if type(user_id) is not int or user_id < 1:
-                        # A row that stands for nobody with access is left unread, as if not listed.
-                        if entry.get("status") == NOT_ELIGIBLE_REASON and entry.get("identity") is None \
-                                and entry.get("grant") is None:
-                            continue
-                        raise VaultRefused("server_fault")
+                if isinstance(entry, Mapping) and not _usable_user_id(entry.get("user_id")):
+                    raise VaultRefused("server_fault")
         personal = is_personal_scope(vault)
         # A team answer may leave the label out; a personal one may not.
         if personal != (vault.get("kind") == "personal"):

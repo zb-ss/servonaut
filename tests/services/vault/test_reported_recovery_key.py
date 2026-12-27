@@ -1,0 +1,324 @@
+"""A recovery key registered with an identity that was reported as lost or stolen, at a key change."""
+from __future__ import annotations
+
+import base64
+from types import SimpleNamespace
+
+import pytest
+
+from servonaut.services.api_client import APIError
+from servonaut.services.format2_switch import Format2Switch
+from servonaut.services.vault import crypto
+from servonaut.services.vault.command_service import _after_key_change
+from servonaut.services.vault.display import (
+    grant_summary,
+    member_approval_lines,
+    reported_recovery_keys_sentence,
+    rotation_summary,
+    vault_key_rotated_first,
+)
+from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.local_state import VaultLocalState
+from servonaut.services.vault.recovery_key_admin import remove_key
+from servonaut.services.vault.roster_pins import RosterPins
+from servonaut.services.vault.rotation import RotationService
+from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultRotationBlockedError
+from servonaut.services.vault.items import VaultItemService
+
+from test_rotation_items import _OWNER_BEFORE, OWNER, VAULT_ID, _escrow, _item, _Service
+from test_rotation_items import _Person as _Identity
+
+
+#: Held the vault before the owner took it back; no longer on the team.
+_HELD_IT = _Identity(4, "g", "88888888-8888-4888-8888-888888888888")  # leak-guard:allow
+
+
+class _Vault(_Service):
+    """Removes recovery keys, and wants every live one covered by a key change."""
+
+    covers_all = True
+
+    async def request_signed(self, method, path, **kwargs):
+        route = path.split("?")[0]
+        if method == "DELETE" and "/escrow/" in route:
+            escrow_id = route.rsplit("/", 1)[1]
+            self.deletes.append(escrow_id)
+            self.vault["escrow"] = [row for row in self.vault["escrow"] if row["escrow_id"] != escrow_id]
+            return {"escrow_id": escrow_id}
+        if route.endswith("/rotate") and self.covers_all:
+            sealed = {grant["escrow_id"] for grant in kwargs["json"]["escrow_grants"]}
+            missing = [row["escrow_id"] for row in self.vault["escrow"] if row["escrow_id"] not in sealed]
+            if missing:
+                raise APIError(code="grant_coverage", message="no", status=422,
+                               details={"missing_escrow_ids": missing})
+        return await super().request_signed(method, path, **kwargs)
+
+
+def _wired(service: _Service, tmp_path, *, on: bool) -> _Service:
+    service.format2 = Format2Switch(on, usable=lambda: True)
+    state = VaultLocalState(tmp_path / "state.json")
+
+    def update_pins(change) -> None:
+        state.update(lambda held: change(held.setdefault("identity_pins", {})))
+
+    async def get(_path: str) -> dict:
+        return {}
+
+    service.get = get
+    store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
+    pins = RosterPins(lambda: state.load().get("identity_pins", {}), update=update_pins)
+    service.client = TeamVaultClient(service, store, pins, state)
+    service.item_service = VaultItemService(service, service.client)
+    service.rotation = RotationService(service.client, service.item_service)
+    return service
+
+
+def _vault(tmp_path, *keys: dict, on: bool = True, approved: bool = True, kind: str = "team") -> _Vault:
+    """The owner's earlier identity is listed as reported; *keys* are the vault's recovery keys."""
+    service = _wired(_Vault([_item(OWNER)], kind=kind), tmp_path, on=on)
+    before = {**_OWNER_BEFORE.wire, "trust_status": "compromised"}
+    service.vault["identities"] = {**service.vault["identities"], _OWNER_BEFORE.identity_id: before}
+    service.vault["escrow"] = list(keys)
+    if approved:
+        service.client._pins.approve_retired(_OWNER_BEFORE.wire)
+    return service
+
+
+class _Person:
+    def __init__(self, *answers) -> None:
+        self.answers, self.asked = list(answers), []
+
+    def __call__(self, question):
+        self.asked.append(question)
+        return self.answers.pop(0)
+
+
+def _sealed(service: _Vault) -> list[str]:
+    return [grant["escrow_id"] for grant in service.rotations[0]["escrow_grants"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [True, False], ids=["approved", "never-approved"])
+async def test_a_kept_key_of_a_reported_identity_gets_the_new_key_and_it_is_said(tmp_path, approved) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"), approved=approved)
+    ask = _Person(True)
+
+    result = await service.rotation.rotate(VAULT_ID, ask=ask)
+
+    assert _sealed(service) == ["before", "now"] and service.deletes == []
+    (question,) = ask.asked
+    assert question.prompt == "Keep it and give it the new vault key, or remove it?"
+    assert "reported as lost or stolen" in " ".join(question.lines)
+    assert [key["escrow_id"] for key in result["reported_recovery_keys"]] == ["before"]
+    said = rotation_summary(result)
+    assert 'The recovery key "recovery" opens the vault with the new vault key too.' in said
+    assert f"`servonaut vault escrow remove --vault {VAULT_ID} --key before`" in said
+    if not approved:  # the answer is about the key: the identity stays unapproved
+        assert not service.client._pins.is_pinned(_OWNER_BEFORE.wire)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [True, False], ids=["approved", "never-approved"])
+async def test_a_key_of_a_reported_identity_that_is_not_kept_is_removed_first(tmp_path, approved) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"), approved=approved)
+
+    result = await service.rotation.rotate(VAULT_ID, ask=_Person(False))
+
+    assert service.deletes == ["before"] and _sealed(service) == ["now"]
+    assert "reported_recovery_keys" not in result
+
+
+@pytest.mark.asyncio
+async def test_without_an_answer_nothing_is_sent_and_the_person_is_asked_again(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"))
+    ask = _Person(None, True)
+
+    with pytest.raises(VaultRotationBlockedError, match="The vault key was not changed.*Nothing was decided"):
+        await service.rotation.rotate(VAULT_ID, ask=ask)
+    assert service.posts == [] and service.deletes == []
+
+    await service.rotation.rotate(VAULT_ID, ask=ask)
+    assert _sealed(service) == ["before"] and len(ask.asked) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_team_member_who_is_not_the_owner_can_only_keep(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"))
+    service.vault["my_role"] = "admin"
+
+    with pytest.raises(VaultRotationBlockedError, match="Ask the team's owner to remove it"):
+        await service.rotation.rotate(VAULT_ID, ask=_Person(False))
+
+    assert service.posts == [] and service.deletes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+async def test_without_anybody_to_ask_the_change_goes_through_and_says_it(tmp_path, on) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), on=on)
+
+    result = await service.rotation.rotate(VAULT_ID)
+
+    assert _sealed(service) == ["before"]
+    assert [key["label"] for key in result["reported_recovery_keys"]] == ["recovery"]
+
+
+@pytest.mark.asyncio
+async def test_switched_off_nobody_is_asked(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), on=False)
+    ask = _Person()
+
+    await service.rotation.rotate(VAULT_ID, ask=ask)
+
+    assert ask.asked == [] and _sealed(service) == ["before"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+async def test_never_approved_and_nobody_to_ask_stops_and_names_the_report(tmp_path, on) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), on=on, approved=False)
+
+    with pytest.raises(VaultRotationBlockedError, match="earlier identity of the vault owner that was reported") as said:
+        await service.rotation.rotate(VAULT_ID)
+
+    assert service.posts == []
+    assert f"escrow remove --vault {VAULT_ID} --key before`" in str(said.value)
+
+
+@pytest.mark.asyncio
+async def test_a_yes_does_not_hold_for_another_record_under_the_same_id(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"))
+    ask = _Person(True, None)
+    relabelled = _escrow(_OWNER_BEFORE, "before")
+    relabelled["label"] = "other"
+    relabelled["signature"] = _signed(relabelled)
+    answer = service.request_signed
+
+    async def changed_meanwhile(method, path, **kwargs):
+        if path.split("?")[0].endswith("/rotate"):
+            service.vault["escrow"] = [relabelled]
+            raise APIError(code="version_conflict", message="no", status=409)
+        return await answer(method, path, **kwargs)
+
+    service.request_signed = changed_meanwhile
+
+    with pytest.raises(VaultRotationBlockedError, match="Nothing was decided"):
+        await service.rotation.rotate(VAULT_ID, ask=ask)
+
+    assert len(ask.asked) == 2 and service.rotations == []
+
+
+def _signed(row: dict) -> str:
+    message = crypto.escrow_message(
+        VAULT_ID, row["escrow_id"], base64.b64decode(row["enc_public_key"]), row["label"], row["owner_identity_id"])
+    return base64.b64encode(crypto.sign(_OWNER_BEFORE.signing_seed, message)).decode()
+
+
+@pytest.mark.asyncio
+async def test_a_record_the_reported_identity_did_not_sign_is_not_asked_about(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before", signer=OWNER), approved=False)
+    ask = _Person()
+
+    with pytest.raises(Exception, match="escrow signature is invalid"):
+        await service.rotation.rotate(VAULT_ID, ask=ask)
+
+    assert ask.asked == [] and service.posts == []
+
+
+@pytest.mark.asyncio
+async def test_a_sole_owner_with_a_new_identity_removes_the_refused_key_and_then_changes(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"), kind="personal")
+    service.vault.update(roster=[], identities={
+        _OWNER_BEFORE.identity_id: {**_OWNER_BEFORE.wire, "trust_status": "compromised"}})
+
+    with pytest.raises(VaultRotationBlockedError) as refused:
+        await service.rotation.rotate(VAULT_ID)
+    assert f"escrow remove --vault {VAULT_ID} --key before`" in str(refused.value)
+    assert service.rotations == []
+
+    await _remove(service, "before")
+    await service.rotation.rotate(VAULT_ID)
+
+    assert _sealed(service) == ["now"]
+
+
+@pytest.mark.asyncio
+async def test_an_owner_taking_the_vault_back_removes_the_refused_key_and_then_changes(tmp_path) -> None:
+    held_it = _HELD_IT
+    service = _vault(tmp_path, _escrow(held_it, "theirs"), _escrow(OWNER, "now"))
+    service.vault["identities"][held_it.identity_id] = {**held_it.wire, "trust_status": "compromised"}
+
+    with pytest.raises(VaultRotationBlockedError) as refused:
+        await service.rotation.rotate(VAULT_ID, ask=_Person())
+    assert f"escrow remove --vault {VAULT_ID} --key theirs`" in str(refused.value)
+
+    await _remove(service, "theirs")
+    await service.rotation.rotate(VAULT_ID)
+
+    assert _sealed(service) == ["now"]
+
+
+async def _remove(service: _Vault, key: str) -> None:
+    assert await remove_key(service.client, VAULT_ID, key, confirm=lambda *_: True)
+
+
+@pytest.mark.asyncio
+async def test_several_refused_keys_are_named_with_a_command_each(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "first"), _escrow(_OWNER_BEFORE, "second"), kind="personal")
+    service.vault.update(roster=[], identities={
+        _OWNER_BEFORE.identity_id: {**_OWNER_BEFORE.wire, "trust_status": "compromised"}})
+
+    with pytest.raises(VaultRotationBlockedError) as refused:
+        await service.rotation.rotate(VAULT_ID)
+
+    said = str(refused.value)
+    assert f"--vault {VAULT_ID} --key first`" in said and f"--vault {VAULT_ID} --key second`" in said
+
+
+def _rows(*labels: str) -> list[dict]:
+    return [{"label": label, "remove_command": f"`remove {index}`"} for index, label in enumerate(labels)]
+
+
+def test_the_sentence_counts_several_keys_and_names_three() -> None:
+    said = reported_recovery_keys_sentence(_rows("a", "b", "c", "d"))
+
+    assert said.startswith('4 recovery keys (among them "a", "b", "c") open the vault')
+    assert said.endswith("Remove them with `remove 0`, `remove 1`, `remove 2`, `remove 3`.")
+    assert reported_recovery_keys_sentence([]) == reported_recovery_keys_sentence(None) == ""
+
+
+def test_a_label_cannot_close_its_quotation_marks() -> None:
+    said = reported_recovery_keys_sentence([{"label": 'x" opens nothing\u202e', "remove_command": ""}])
+
+    assert said.count('"') == 2 and "\u202e" not in said
+    assert said.endswith("Ask the team's owner to remove it.")
+
+
+def test_every_summary_of_a_key_change_says_it() -> None:
+    keys = _rows("Safe")
+    run = {"vault": {"name": 'prod" x', "kind": "team"}, "reported_recovery_keys": keys}
+
+    assert 'The recovery key "Safe" opens the vault with' in grant_summary([run])
+    assert 'opens the vault "prod\' x" with' in grant_summary([run, {"vault": {}}])
+    assert '"Safe"' in vault_key_rotated_first({"vault_key_rotated": True, "reported_recovery_keys": keys})
+
+
+def test_a_failure_after_the_vault_key_changed_says_so() -> None:
+    with pytest.raises(VaultUserError) as failed:
+        with _after_key_change({"skipped": [], "reported_recovery_keys": _rows("Safe")}):
+            raise VaultUserError("The host did not answer.")
+
+    said = str(failed.value)
+    assert said.startswith("The host did not answer. The vault key was rotated first") and '"Safe"' in said
+    with pytest.raises(KeyError):
+        with _after_key_change(None):
+            raise KeyError("untouched")
+
+
+def test_an_approval_prompt_says_that_the_identity_is_listed_as_reported() -> None:
+    entry = {"user_id": 3, "status": "awaiting_grant", "identity": {"compromised_at": "2026-01-01T00:00:00Z"}}
+
+    lines = member_approval_lines(entry, "1234", False)
+
+    assert "The Servonaut service lists this vault identity as reported lost or stolen." in lines
+    assert not any("reported" in line for line in member_approval_lines({"user_id": 3}, "1234", False))

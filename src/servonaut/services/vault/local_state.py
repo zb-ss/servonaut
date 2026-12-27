@@ -225,6 +225,22 @@ class VaultLocalState(Format2State):
 
         self.update(settle)
 
+    def owe_recovery_key_change(self, note: Any) -> None:
+        """The note of a recovery and, with it, the mark that everybody is asked about again.
+
+        Both are written before the request goes out, and no answer takes the
+        mark back: a refusal or an older grant listed again shows nothing about
+        whether the request was carried out. A mark this account already has
+        stays as it is, with its confirmations.
+        """
+        def mark(state: dict[str, Any]) -> None:
+            found = _access_mark(state, note.vault_id)
+            if found is None or found.get("user_id") not in (None, note.user_id):
+                _put(state, "ask_before_access", note.vault_id,
+                     {"user_id": note.user_id, "confirmed": []})
+
+        self.owe_rotation(note, also=mark)
+
     def confirm_access(self, vault_id: str, user_id: int, fingerprint: str) -> None:
         """Remember that the person let this identity in; only a marked vault keeps track."""
         def confirm(state: dict[str, Any]) -> None:

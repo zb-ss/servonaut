@@ -322,6 +322,11 @@ class VaultFormat(ABC):
     @abstractmethod
     def _proof_public_key(self, recovery_key: bytes, escrow_id: str) -> bytes | None: ...
 
+    def recovery_keys_digest_of(self, recovery_key: bytes, escrow_id: str) -> bytes:
+        """What a printed key is recognised by, without a listed record."""
+        return recovery_keys_digest(
+            self.recovery_public_key(recovery_key, escrow_id), self._proof_public_key(recovery_key, escrow_id))
+
     @abstractmethod
     def _registration_message(self, recovery: VerifiedRecoveryKey) -> bytes: ...
 
