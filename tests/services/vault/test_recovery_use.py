@@ -331,7 +331,7 @@ def test_a_key_change_is_owed_after_a_recovery_also_without_its_note(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("reported", "said"), [
-    (True, "reported as lost or stolen"), (False, "grants process"),
+    (True, "reported as lost or stolen"), (False, "somebody this computer does not know"),
 ], ids=["reported", "unknown"])
 async def test_a_grant_to_the_recovery_key_by_somebody_not_accepted_stops_with_a_way_on(
     tmp_path: Path, reported: bool, said: str,

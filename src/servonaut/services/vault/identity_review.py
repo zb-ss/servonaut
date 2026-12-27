@@ -86,6 +86,7 @@ class IdentityReview:
             user_id=pending.user_id, retired=pending.retired, blocks_vault=pending.blocks_vault,
             is_own_account=self._own_user_id() == pending.user_id, reported=pending.reported,
             was_reported=pending.was_reported,
+            replaced=pending.replaced,
             registered_again=pending.registered_again,
             seen_for=self._holder_name(vault, pending.seen_for),
             seen_for_self=pending.seen_for == pending.user_id,

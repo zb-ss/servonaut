@@ -48,6 +48,7 @@ from servonaut.services.vault.errors import (
     vault_failure_reason,
     NOT_CONFIRMED_YET,
 )
+from servonaut.services.vault.recovery_line import NONE_OPENS
 from servonaut.services.vault.recovery_use import Recovered
 from servonaut.services.vault.reset_impact import spent_recovery_key_note
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
@@ -621,14 +622,12 @@ def _ask_about_returned_key(lines: tuple[str, ...], prompt: str) -> bool:
 
 
 def _ask_about_key_change(question: Any) -> bool | str | None:
-    """What a change of the vault key asks; an empty answer changes nothing.
-
-    A recovery key that has to be typed is the one question where Enter removes.
-    """
+    """What a change of the vault key asks; an empty answer changes nothing."""
     for line in question.lines:
         print(line, file=sys.stderr)
     if question.type_to_keep:
-        return getpass.getpass(f"{question.prompt} ", stream=sys.stderr).strip() or False
+        typed = getpass.getpass(f"{question.prompt} ", stream=sys.stderr).strip()
+        return False if typed.lower() in {"r", "remove"} else typed or None
     if not question.removes_on_no:
         print(f"{question.prompt} [y/N] ", end="", file=sys.stderr, flush=True)
         return sys.stdin.readline().strip().lower() in {"y", "yes"}
@@ -696,7 +695,9 @@ async def _recover(services: Any, args: argparse.Namespace, output: bool) -> int
         _say_recovered(done)
     lost_key = changed and done.get("recovery_keys_removed") and not output
     if lost_key and sys.stdin.isatty():
-        return await _offer_recovery_key(services, str(done["vault_id"]), ask=True)
+        line = (done.get("rotation") or {}).get("recovery_keys_line")
+        return await _offer_recovery_key(
+            services, str(done["vault_id"]), ask=True, opens=line not in (None, NONE_OPENS))
     return _EXIT_OK if changed else _EXIT_ERROR
 
 
@@ -716,13 +717,14 @@ def _say_recovered(done: Mapping[str, Any]) -> None:
     print(rotation_summary(_plain(rotated)))
 
 
-async def _offer_recovery_key(services: Any, vault_id: str, *, ask: bool) -> int:
-    """After an upgrade that took the recovery keys away."""
+async def _offer_recovery_key(services: Any, vault_id: str, *, ask: bool, opens: bool = False) -> int:
+    """After an upgrade or a recovery that took recovery keys away; *opens*: one still opens the vault."""
     command = f'`servonaut vault escrow setup --vault {terminal_safe(vault_id)} --label "Recovery key"`'
     if ask:
         print("Make a new vault recovery key now? [y/N] ", end="", file=sys.stderr, flush=True)
     if not ask or sys.stdin.readline().strip().lower() not in {"y", "yes"}:
-        print(f"No recovery key opens this vault until one is made: {command}.", file=sys.stderr)
+        left = "Make a new one with" if opens else "No recovery key opens this vault until one is made:"
+        print(f"{left} {command}.", file=sys.stderr)
         return _EXIT_OK
     print('Name for the new recovery key [Recovery key]: ', end="", file=sys.stderr, flush=True)
     label = sys.stdin.readline().strip() or "Recovery key"

@@ -244,12 +244,14 @@ class IdentityApprovalRequest(dict):
     reported: bool = False
     #: An earlier identity that was reported as lost or stolen.
     was_reported: bool = False
+    #: An earlier identity that was replaced without a report: the day, ``""`` if unknown.
+    replaced: str | None = None
 
     def __init__(
         self, *args: Any, retired: bool = False, blocks_vault: bool = False, is_own_account: bool = False,
         registered_again: bool = False, seen_for: str = "", seen_for_self: bool = False, known_as: str = "",
         seen_number: str = "", reported: bool = False, was_reported: bool = False,
-        **kwargs: Any,
+        replaced: str | None = None, **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.retired = retired
@@ -264,6 +266,7 @@ class IdentityApprovalRequest(dict):
         # This client's finding: the identity was reported and only its grant is asked about.
         self.reported = reported
         self.was_reported = was_reported
+        self.replaced = replaced
 
 
 def named_user(known: str, listed: str, user_id: Any) -> str:
@@ -345,6 +348,14 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
             "Whoever has what was lost can show the same number today.",
             f"Safety number: {safety_number}",
             "Compare the safety number with one written down before the report. Without one, leave it unapproved.",
+        ]
+    if entry.retired and entry.replaced is not None:
+        whose = "your account" if entry.is_own_account else label
+        when = f" on {entry.replaced}" if entry.replaced else ""
+        return [
+            f"This is an earlier vault identity of {whose}, which was replaced{when}.",
+            f"Safety number: {safety_number}",
+            "Compare the safety number with a computer or a note that still shows it.",
         ]
     if entry.retired:
         lines = [f"An earlier vault identity of {label} was never approved on this computer."]

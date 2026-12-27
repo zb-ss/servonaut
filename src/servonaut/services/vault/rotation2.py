@@ -307,6 +307,32 @@ def _owners(run: _Run) -> list[TrustedIdentity]:
     return owners
 
 
+def owners_without_a_record(
+    client: Any, vault: Mapping[str, Any], me: OwnIdentity, *, recovering: bool = False,
+) -> set[str] | None:
+    """Whose word is taken about a recovery key this computer has no record of.
+
+    ``None``: every pinned identity of the owner.  In a vault where everybody is
+    asked about again, only one's current identity and owners let in since; an
+    earlier identity of one's own does not count, however it was approved.
+    """
+    confirmed = client.confirmed_access(str(vault["vault_id"]))
+    if confirmed is None:
+        if not recovering:
+            return None
+        confirmed = set()
+    believed = {me.identity_id}
+    for identity_id, wire in (identities_of(vault) or {}).items():
+        if not isinstance(wire, Mapping) or wire.get("user_id") == me.user_id:
+            continue
+        try:
+            if client._pins.verify_identity(wire).hex() in confirmed:
+                believed.add(str(identity_id))
+        except (VaultRefused, VaultCryptoError, ValueError):
+            continue
+    return believed
+
+
 def _owner_name(run: _Run) -> str | None:
     """The owner as people know them; None where the reader is the owner."""
     if may_remove(run.vault):
@@ -328,7 +354,7 @@ def _plan(run: _Run, answers: Mapping[RecoveryKeyQuestion, bool]) -> RecoveryRot
         removed_ids=removed, known=state.known_recovery_keys(vault_id), answers=answers,
         note=state.rotation_owed(vault_id, run.me.user_id),
         registered_here=kept_unasked(run.client, run.vault, run.me), own_identity_id=run.me.identity_id,
-        typed=run.typed)
+        typed=run.typed, unrecorded_owners=owners_without_a_record(run.client, run.vault, run.me))
 
 
 def kept_unasked(client: Any, vault: Mapping[str, Any], me: OwnIdentity) -> dict[str, bytes]:

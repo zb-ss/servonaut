@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,7 +13,7 @@ from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_approval import approve_if_accepted
 from servonaut.services.vault.identity_review import IdentityReview
-from servonaut.services.vault.team_vault_client import VaultRotationBlockedError
+from servonaut.services.vault.team_vault_client import VaultRotationBlockedError, VaultStateError
 
 from test_key_change_refusals import switched_on
 from test_rotation_items import ADMIN, MEMBER, OTHER_ITEM_ID, OWNER, VAULT_ID, _item, _Person, _Service
@@ -254,3 +255,17 @@ async def test_only_true_is_a_yes(tmp_path, said: Any) -> None:
         made.service.client, NEW.wire, lambda _changed: said, changed=True, send=send)
 
     assert not accepted and not sent
+
+
+@pytest.mark.asyncio
+async def test_a_yes_is_not_taken_for_an_identity_now_shown_under_another_account(tmp_path: Any) -> None:
+    made = team(tmp_path)
+    await made.changes()
+    client = made.service.client
+    vault = await client.get_vault(VAULT_ID)
+    (pending,) = client.pending_identities(vault)
+
+    with pytest.raises(VaultStateError, match="not waiting for approval"):
+        client.approve_identity(vault, replace(pending, user_id=ADMIN.user_id))
+
+    assert [item.identity_id for item in client.pending_identities(vault)] == [NEW.identity_id]

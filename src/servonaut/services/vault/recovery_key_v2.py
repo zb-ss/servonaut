@@ -107,12 +107,27 @@ def require_able(
 
 
 def uncheckable_keys(
-    chain: VerifiedChain, records: Iterable[Any], owners: Iterable[TrustedIdentity]
+    chain: VerifiedChain, records: Iterable[Any], owners: Iterable[TrustedIdentity], *,
+    recorded: Collection[str] = (), unrecorded_owners: Collection[str] | None = None,
 ) -> list[Mapping[str, Any]]:
-    """The live records that no identity of the owner known here signed."""
+    """The live records that no identity of the owner known here signed.
+
+    *unrecorded_owners*, if given, are the only owners believed about a key
+    that is not in *recorded*, the keys this computer has a record of.
+    """
     pinned = {owner.identity_id: owner for owner in owners}
-    return [record for _escrow_id, record, differing in _live(records)
-            if not differing and _owner_of(record, chain, pinned)[0] is None]
+    found = []
+    for escrow_id, record, differing in _live(records):
+        if differing:
+            continue
+        owner = _owner_of(record, chain, pinned)[0]
+        if owner is None or _not_believed(owner, escrow_id in recorded, unrecorded_owners):
+            found.append(record)
+    return found
+
+
+def _not_believed(owner: TrustedIdentity, recorded: bool, unrecorded_owners: Collection[str] | None) -> bool:
+    return not recorded and unrecorded_owners is not None and owner.identity_id not in unrecorded_owners
 
 
 # --- Before writing ---------------------------------------------------------
@@ -727,6 +742,7 @@ def recovery_keys_at_rotation(
     registered_here: Mapping[str, bytes] | None = None,
     own_identity_id: str | None = None,
     typed: Mapping[str, bytes] | None = None,
+    unrecorded_owners: Collection[str] | None = None,
 ) -> RecoveryRotation:
     """Which recovery keys a new version of the vault key is sealed to.
 
@@ -745,6 +761,9 @@ def recovery_keys_at_rotation(
     moves past it, so that one bad record does not keep the vault key from ever
     being changed.  A verified key of an identity marked compromised is sealed to
     after a yes only: neither a grant proof nor its use just now is enough.
+
+    *unrecorded_owners*, if given, are the only owners believed about a key this
+    computer has no record of (``None``: everybody among *owners* counts).
     """
     _require(isinstance(chain, VerifiedChain) and isinstance(signers, Signers), "not_checked")
     _require(not chain.update_needed, "update_needed")
@@ -767,6 +786,9 @@ def recovery_keys_at_rotation(
             continue
         digest, before = _listed_digest(record), known.get(escrow_id)
         owner, signed_as = _owner_of(record, chain, pinned)
+        recorded = used or before is not None or escrow_id in (registered_here or {})
+        if owner is not None and _not_believed(owner, recorded, unrecorded_owners):
+            owner = None
         signed = None if differing else _verified(signed_as, chain, owner)
         key, label, problem, unasked = None, None, None, False
         if differing:
@@ -887,6 +909,7 @@ def owed_recovery_key(
     note: RotationOwed | None,
     removal: RemovalOwed | None,
     every_unfinished: bool = False,
+    unrecorded_owners: Collection[str] | None = None,
 ) -> OwedRecovery:
     """What an upgraded vault still owes its owner; asked at every opening.
 
@@ -894,7 +917,9 @@ def owed_recovery_key(
     computer that did not see it, which asks too.  *records* is the vault
     object's list.  *my_identity_ids* are the earlier identities of the owner:
     their keys are still the owner's; *owners* are those identities as pinned.
-    A key that none of the pinned identities signed is asked about.
+    A key that none of the pinned identities signed is asked about, and so is one
+    this computer has no record of unless its owner is in *unrecorded_owners*
+    (``None``: everybody pinned counts).
     *removed_ids* were removed here: they get nothing and are no way back.  Only
     a key in *registered_here*, made on this computer and not yet proven, with
     the digest noted then, gets the vault key unasked; such a key is finished
@@ -917,6 +942,9 @@ def owed_recovery_key(
         if differing or escrow_id in removed_ids:
             continue
         owner, signed_as = _owner_of(record, chain, pinned)
+        recorded = escrow_id in known or escrow_id in registered_here
+        if owner is not None and _not_believed(owner, recorded, unrecorded_owners):
+            owner = None
         key = _verified(signed_as, chain, owner)
         if owner is None or (key is not None and owner.identity_id in owner_ids):
             mine[escrow_id] = (record, signed_as, owner, key)

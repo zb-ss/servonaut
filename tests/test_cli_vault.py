@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import argparse
+import asyncio
 import base64
 import json
 import sys
@@ -16,6 +17,8 @@ from servonaut.cli import vault
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.key_change_questions import about_recovery_key
+from servonaut.services.vault.recovery_key_v2 import RecoveryKeyQuestion
 from servonaut.services.api_client import APIError
 from servonaut.services.vault.pins_blob import Conflict
 
@@ -3042,3 +3045,26 @@ def test_recovery_of_an_older_answer_is_printed_as_it_came(monkeypatch, capsys) 
 
     out = capsys.readouterr().out
     assert "as sent too" in out and "Recovered, " not in out
+
+
+@pytest.mark.parametrize(("typed", "answer"), [
+    ("", None), ("  ", None), ("r", False), ("Remove", False), ("SVTR2-AAAA", "SVTR2-AAAA"),
+], ids=["enter", "blank", "r", "remove", "a key"])
+def test_enter_decides_nothing_where_a_recovery_key_has_to_be_typed(monkeypatch, typed, answer) -> None:
+    question = about_recovery_key(RecoveryKeyQuestion("9f3c2a17", None, "owner_unknown"), type_to_keep=True)
+    asked: list[str] = []
+    monkeypatch.setattr(vault.getpass, "getpass", lambda prompt, **_kwargs: asked.append(prompt) or typed)
+
+    assert vault._ask_about_key_change(question) == answer
+    assert asked == ["Printed recovery key to keep it, r to remove it, Enter = not now: "]
+
+
+@pytest.mark.parametrize("opens", [True, False], ids=["one opens", "none opens"])
+def test_the_offer_of_a_new_recovery_key_says_whether_one_still_opens(monkeypatch, capsys, opens) -> None:
+    monkeypatch.setattr(vault.sys, "stdin", io.StringIO("n\n"))
+
+    assert asyncio.run(vault._offer_recovery_key(None, "v-1", ask=True, opens=opens)) == 0
+
+    said = capsys.readouterr().err
+    assert ("No recovery key opens this vault" in said) is not opens
+    assert ("Make a new one with" in said) is opens

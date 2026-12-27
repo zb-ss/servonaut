@@ -277,6 +277,7 @@ def _owed(case: Case, answers: dict[RecoveryKeyQuestion, bool]) -> OwedRecovery:
         case.chain, me=case.me, is_owner=case.is_owner,
         had_recovery_key=state.had_recovery_key(vault_id), records=case.records(),
         my_identity_ids=[owner.identity_id for owner in case.owners()], owners=case.owners(),
+        unrecorded_owners=rotation2.owners_without_a_record(case.client, case.vault, case.me),
         signers=case.signers(), removed_ids=excluded_ids(case.client, vault_id),
         registered_here=rotation2.kept_unasked(case.client, case.vault, case.me),
         known=state.known_recovery_keys(vault_id), answers=answers,

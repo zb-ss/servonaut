@@ -107,8 +107,8 @@ def about_recovery_key(
         lines += ("You were told to throw its paper away.",)
     if type_to_keep:
         return KeyChangeQuestion(
-            (*lines, "Type its printed key to keep it. Without it, it is removed."),
-            "Printed recovery key, or Enter to remove it:", removes_on_no=True, recovery=question,
+            (*lines, "Type its printed key to keep it."),
+            "Printed recovery key to keep it, r to remove it, Enter = not now:", removes_on_no=True, recovery=question,
             type_to_keep=True)
     if opens_now:
         prompt = "Keep it and let it open the vault, or remove it?" if keep else "Remove it?"

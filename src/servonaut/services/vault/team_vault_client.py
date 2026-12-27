@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 import secrets
 import time
 import uuid
@@ -44,6 +45,8 @@ logger = logging.getLogger(__name__)
 
 # Fingerprints already reported as differing from their pin, so a vault read in a loop logs once.
 _REPORTED_CHANGED: set[str] = set()
+
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 class VaultStateError(crypto.IntegrityError):
@@ -102,6 +105,8 @@ class PendingIdentity:
     reported: bool = False
     #: An earlier identity that was reported: approving it lets this computer read what it signed.
     was_reported: bool = False
+    #: An earlier identity that was replaced and never reported: the day, ``""`` if unknown.
+    replaced: str | None = None
 
     @property
     def safety_number(self) -> str:
@@ -584,6 +589,8 @@ class TeamVaultClient:
             # A read that overlaps a rotation looks like this; the next one is settled.
             vault = await self.fetch_vault(vault_id)
             self.verify_vault(vault, confirm_changed_identities=confirm_changed_identities)
+        if vault_id in self._newer:  # only a vault of the newer format is recovered this way
+            self._drop_unmet_recovery_mark(vault)
         return vault
 
     def _active_identity_ids(self, vault: Mapping[str, Any]) -> set[str]:
@@ -636,6 +643,7 @@ class TeamVaultClient:
             reported = not self.roster.may_be_given_a_key(vault, identity)
             if reported and not retired:
                 continue  # approving it would pin it and let it be given a key
+            replaced = self._replaced_on(vault, identity) if retired else None
             found[str(key)] = (
                 PendingIdentity(
                     user_id=int(identity["user_id"]),
@@ -644,7 +652,8 @@ class TeamVaultClient:
                     retired=retired,
                     blocks_vault=str(key) in creators or str(key) == granter,
                     registered_again=registered_again,
-                    was_reported=reported,
+                    was_reported=reported and replaced is None,
+                    replaced=replaced,
                     seen_for=self.roster.other_holder(identity),
                     seen_number=self.roster.holder_number(identity),
                     replaces=None if retired else self._pins.current(identity),
@@ -652,6 +661,21 @@ class TeamVaultClient:
                 identity,
             )
         return found
+
+    def _replaced_on(self, vault: Mapping[str, Any], identity: Mapping[str, Any]) -> str | None:
+        """For an earlier identity that was replaced without any report; ``None`` for any other.
+
+        Somebody else's counts only when the service says it was replaced; an
+        earlier one of our own always was.  Only said with the newer format on.
+        """
+        if not self._switch.ready:
+            return None
+        state = self.roster.gone(vault).get(str(identity.get("identity_id")))
+        own = identity.get("user_id") == self._signed_in_user()
+        if state == "compromised" or not (state or own):
+            return None
+        day = str(identity.get("retired_at") or "")[:10]
+        return day if _DAY.fullmatch(day) else ""
 
     @staticmethod
     def _is_offered_current(vault: Mapping[str, Any], identity_id: str, identity: Mapping[str, Any]) -> bool:
@@ -691,13 +715,13 @@ class TeamVaultClient:
         """Pin an identity after the person approved it, re-derived from the vault response.
 
         Only the identity the response itself lists as waiting is pinned, and only
-        when its fingerprint is the one that was shown.
+        when its account and its fingerprint are the ones that were shown.
         """
         if pending.reported:
             self._approve_reported_grant(vault, pending)
             return
         found = self._candidates(vault).get(str(pending.identity_id))
-        if found is None or found[0].fingerprint != pending.fingerprint:
+        if found is None or (found[0].user_id, found[0].fingerprint) != (pending.user_id, pending.fingerprint):
             raise VaultStateError("identity is not waiting for approval")
         current, identity = found
         if current.retired and not current.registered_again:
@@ -720,7 +744,8 @@ class TeamVaultClient:
         self.verify_vault(vault)
         user_id = int(_value(current_identity(self._identity_store), "user_id"))
         verdict = self._judge_reported_grant(vault, user_id)
-        if verdict is None or verdict.refusal is not None or verdict.fingerprint != pending.fingerprint:
+        if verdict is None or verdict.refusal is not None or (
+                verdict.user_id, verdict.fingerprint) != (pending.user_id, pending.fingerprint):
             raise VaultChangedMeanwhileError()
         self._note_reported_grant(vault, verdict)
 
@@ -781,6 +806,26 @@ class TeamVaultClient:
         if mark is None or not self._is_for_this_account(mark):
             return None
         return set(mark["confirmed"])
+
+    def _drop_unmet_recovery_mark(self, vault: Mapping[str, Any]) -> None:
+        """Take back the mark of an unanswered recovery once somebody else is seen to have let us in.
+
+        Our grant of that very key version would be the one we made ourselves,
+        had the recovery gone through.
+        """
+        vault_id, user_id = str(vault.get("vault_id")), self._signed_in_user()
+        version = None if user_id is None else self._state.unanswered_recovery(vault_id, user_id)
+        grant = vault.get("my_grant")
+        if version is None or vault.get("current_version") != version or not isinstance(grant, Mapping):
+            return
+        own_id = str(_value(getattr(self._identity_store, "identity", None), "identity_id"))
+        if grant.get("version") != version or str(grant.get("granter_identity_id")) == own_id:
+            return
+        try:
+            self.open_my_grant(vault, for_newer=True)
+        except (VaultRefused, VaultStateError, VaultUserError, crypto.VaultCryptoError):
+            return
+        self._state.settle_recovery_mark(vault_id, user_id, went_through=False)
 
     def confirm_access(self, vault_id: str, fingerprint: bytes) -> None:
         user_id = self._signed_in_user()
