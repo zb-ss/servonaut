@@ -186,7 +186,9 @@ class SshRefResolver:
             return None  # The companion does not accept Robot personal binding targets.
         if self._vault_runtime is None:
             if binding_present:
-                raise VaultResolutionError("native Vault runtime is unavailable")
+                from servonaut.services.vault.platform_support import vault_missing_reason
+
+                raise VaultResolutionError(vault_missing_reason("native Vault runtime is unavailable"))
             return None
         resolver = getattr(self._vault_runtime, "resolve_ssh", None)
         if not callable(resolver):
@@ -500,6 +502,10 @@ def _identity_needed_message(team: Optional[Mapping[str, Any]], surface: str) ->
     """
     label = str((team or {}).get("team_name") or (team or {}).get("team_slug") or "").strip()
     who = f"Team {label}" if label else "A team"
+    from servonaut.services.vault import platform_support
+
+    if platform_support.vault_unsupported():
+        return f"{who} shares this server with its own key. {platform_support.VAULT_UNSUPPORTED_MESSAGE}"
     lead = f"{who} shares this server with its own key, which needs this computer's Servonaut Vault identity"
     if surface == "cli":
         return f"{lead}: set it up with `servonaut vault setup` (or unlock it), then connect again."

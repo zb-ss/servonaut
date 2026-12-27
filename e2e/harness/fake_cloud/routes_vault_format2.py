@@ -2305,8 +2305,9 @@ class VaultFormat2:
             self._public_recovery_key(self._recovery_records[i])
             for i in self._live_recovery_keys(vault["vault_id"]) if i in self._recovery_records
         ]
-        answer["escrow"] = listed
+        answer["escrow"] = [*answer.get("escrow", []), *listed]
         if not self.format2_known:
+            self._narrow_for_reported(answer, vault, user_id)
             return answer
         current = self._vault_format(vault)
         answer["format"] = current
@@ -2316,6 +2317,8 @@ class VaultFormat2:
         answer["capabilities"] = [*(self._capabilities or []), CAPABILITY]
         if vault["kind"] == "team":
             self._add_people(answer, vault, current)
+        # After the people are in, and before the reduced object takes everything away.
+        self._narrow_for_reported(answer, vault, user_id)
         role = self._role(vault, user_id)
         answer["format_upgrade"] = (
             self._format_upgrade(vault, user_id) if current == 1 and role in MANAGER_ROLES else None)
@@ -2389,7 +2392,8 @@ class VaultFormat2:
         answer.update({
             "versions": versions, "current_version": head, "access_recovery": None, "escrow": [],
             "format_upgrade": None, "permissions": {name: False for name in answer["permissions"]},
-            "rotation": {**answer["rotation"], "required": False, "required_since": None, "reasons": []},
+            "rotation": {**answer["rotation"], "required": False, "required_since": None, "reasons": [],
+                         "vault_required": False},
             "my_grant": {"version": head, "update_required": True} if secrets else None,
         })
 

@@ -206,6 +206,8 @@ class VaultCloud(VaultFormat2, VaultRecovery):
 
     def reset(self) -> None:
         with self._lock:
+            self._names_last_holders = True
+            self._refuses_identity_reset = False
             self._identities: dict[int, dict[str, Any]] = {}
             # Identities a user left behind with an identity reset (see ``retire_identity``).
             self._retired_identities: list[dict[str, Any]] = []
@@ -521,6 +523,73 @@ class VaultCloud(VaultFormat2, VaultRecovery):
             self._exposures[vault_id] = []
             return {"team_slug": TEAM_SLUG, "team_id": TEAM_ID, "vault_id": vault_id}
 
+    def add_waiting_member(self, vault_id: str, user_id: int, *, approved_by: int) -> None:
+        """Control: a member who was approved by *approved_by* and has no grant yet."""
+        with self._lock:
+            vault, identity = self._vaults[vault_id], self._identities[user_id]
+            vault["roster"].append({
+                "user_id": user_id, "email": f"user-{user_id}@example.test", "name": f"User {user_id}",
+                "display_name": f"User {user_id}", "role": "member", "status": "awaiting_grant",
+                "identity_id": identity["identity_id"], "fingerprint": identity["fingerprint"],
+                "identity": self._public_identity(identity), "grant_status": "awaiting_grant", "joined_at": _now(),
+            })
+            vault.setdefault("approval_records", {})[user_id] = {
+                "approved_by_user_id": approved_by, "approved_at": _now(), "via": "cli",
+                "approver_identity_id": self._identities[approved_by]["identity_id"], "approval_signature": None,
+            }
+
+    def report_identity_compromised(self, user_id: int) -> None:
+        """Control: the user's identity was reported; the team's vaults become due for a key change.
+
+        The user keeps their grant and may still approve and grant access, as on
+        the service.
+        """
+        with self._lock:
+            identity = self._identities[user_id]
+            identity.update({"trust_status": "compromised", "grantable": False})
+            for vault in self._vaults.values():
+                for entry in vault["roster"]:
+                    if entry["user_id"] == user_id:
+                        entry.update(status="identity_compromised", grant_status="identity_compromised",
+                                     identity=self._public_identity(identity))
+                if user_id in vault["grants"]:
+                    self._mark_rotation_due(vault)
+
+    def lose_identity(self, user_id: int) -> None:
+        """Control: the user's identity is gone with its devices and grants; vaults stay."""
+        with self._lock:
+            identity = self._identities.pop(user_id)
+            self._retired_identities.append({**identity, "status": "retired", "grantable": False})
+            self._fixture_keys.pop(user_id, None)
+            self._recovery_wraps.pop(user_id, None)
+            for device_id in [key for key, device in self._devices.items() if device.user_id == user_id]:
+                del self._devices[device_id]
+            for vault in self._vaults.values():
+                vault["grants"].pop(user_id, None)
+
+    def grant_from(self, vault_id: str, granter_user_id: int, recipient_user_id: int) -> None:
+        """Control: a seeded member gives another member the current vault key."""
+        with self._lock:
+            vault = self._vaults[vault_id]
+            seed, encryption = self._fixture_keys[granter_user_id]
+            held = vault["grants"][granter_user_id]
+            vault_key = SealedBox(PrivateKey(encryption)).decrypt(base64.b64decode(held["sealed_private_key"]))
+            granter, recipient = self._identities[granter_user_id], self._identities[recipient_user_id]
+            recipient_key = _decode(recipient["enc_public_key"], KEY_BYTES)
+            assert recipient_key is not None
+            sealed = SealedBox(PublicKey(recipient_key)).encrypt(vault_key)
+            message = _lp("svn-tv-grant-v1", vault_id, vault["scope"], vault["current_version"],
+                          bytes(PrivateKey(vault_key).public_key), recipient_user_id, recipient["identity_id"],
+                          _fingerprint(recipient["fingerprint"]) or b"", hashlib.sha256(sealed).digest(),
+                          granter["identity_id"])
+            vault["grants"][recipient_user_id] = {
+                "grant_id": str(uuid.uuid4()), "version": vault["current_version"], "sealed_private_key": _b64(sealed),
+                "granter_identity_id": granter["identity_id"],
+                "signature": _b64(SigningKey(seed).sign(message).signature), "created_at": _now()}
+            for entry in vault["roster"]:
+                if entry["user_id"] == recipient_user_id:
+                    entry.update(status="granted", grant_status="granted", identity=self._public_identity(recipient),
+                                 identity_id=recipient["identity_id"], fingerprint=recipient["fingerprint"])
     def lose_approval_answers(self, count: int = 1) -> None:
         """Control: drop the connection instead of answering the next approvals read."""
         with self._lock:
@@ -730,7 +799,26 @@ class VaultCloud(VaultFormat2, VaultRecovery):
                 "settings": {"request_signature_skew_seconds": MAX_SKEW_SECONDS,
                              "device_approval_ttl_seconds": 900, "poll_after_seconds": 300},
                 "mfa": None,
+                **({"last_holder_vaults": self._last_holder_vaults(user_id)} if self._names_last_holders else {}),
             }, user_id)
+
+    def name_last_holders(self, named: bool) -> None:
+        """Control: whether the identity status names the team vaults only this person can open."""
+        with self._lock:
+            self._names_last_holders = named
+
+    def refuse_identity_reset(self, refuse: bool) -> None:
+        """Control: refuse reset requests as rate limited."""
+        with self._lock:
+            self._refuses_identity_reset = refuse
+
+    def _last_holder_vaults(self, user_id: int) -> list[dict[str, Any]]:
+        return [
+            {"vault_id": vault_id, "name": vault["name"], "team_slug": vault["team"]["slug"],
+             "others_reported": False}
+            for vault_id, vault in self._vaults.items()
+            if vault["kind"] == "team" and set(vault["grants"]) == {user_id} and not self._escrow_ids(vault_id)
+        ]
 
     def _parsed_enrollment(
         self, user_id: int, body: dict[str, Any],
@@ -923,6 +1011,7 @@ class VaultCloud(VaultFormat2, VaultRecovery):
         wanted = {entry.get("identity_id") for entry in roster}
         wanted |= {version.get("creator_identity_id") for version in vault["versions"]}
         wanted |= {grant.get("granter_identity_id") for grant in vault["grants"].values()}
+        wanted |= {record.get("approver_identity_id") for record in vault.get("approval_records", {}).values()}
         authored = set()
         for item in self._items.get(vault["vault_id"], {}).values():
             authored |= {item.get("author_identity_id"), item.get("wrapper_identity_id")}
@@ -949,10 +1038,23 @@ class VaultCloud(VaultFormat2, VaultRecovery):
                                   "pending_recipients": sum(entry["status"] == "awaiting_grant" for entry in roster)},
                        "poll_after_seconds": 300})
         self._add_access_recovery(answer, vault, user_id)
+        placeholders = [
+            {"escrow_id": escrow_id, "label": "Office safe", "enc_public_key": base64.b64encode(bytes(32)).decode(),
+             "owner_identity_id": vault["versions"][0]["creator_identity_id"],
+             "signature": base64.b64encode(bytes(64)).decode(), "created_at": vault["created_at"], "revoked_at": None}
+            for escrow_id in self._escrows.get(vault["vault_id"], [])
+            if escrow_id not in self._recovery_records
+        ]
         if self._capabilities is not None:
             answer["capabilities"] = list(self._capabilities)
+        answer["escrow"] = placeholders
         if vault["kind"] == "team":
-            answer["roster"] = copy.deepcopy(roster)
+            answer["roster"] = [
+                {**copy.deepcopy(entry), "grant": copy.deepcopy(vault["grants"].get(entry["user_id"])),
+                 **({"approval": copy.deepcopy(record)}
+                    if (record := vault.get("approval_records", {}).get(entry["user_id"])) else {})}
+                for entry in roster
+            ]
             answer["identities"] = self._referenced_identities(vault, roster)
         return self.f2_vault(answer, vault, user_id)
 
@@ -1166,6 +1268,10 @@ class VaultCloud(VaultFormat2, VaultRecovery):
             if not _verify(_decode(approver["sig_public_key"], KEY_BYTES), message, signature):
                 return _refusal(422, "invalid_signature", "Approval signature did not verify")
             vault.setdefault("approvals", {})[int(recipient)] = target["identity_id"]
+            vault.setdefault("approval_records", {})[int(recipient)] = {
+                "approved_by_user_id": user_id, "approved_at": _now(), "via": "cli",
+                "approver_identity_id": approver["identity_id"], "approval_signature": _b64(signature),
+            }
             return 200, {"approved": True, "recipient_user_id": int(recipient), "recipient_identity_id": target["identity_id"]}
 
     def rotate(self, vault_id: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:
@@ -1944,6 +2050,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
         identity = vault._identity(device.user_id)
         if not wrap or not identity:
             return _not_found()
+        refusal = vault.recovery_data_refusal(device.user_id) if device.status != "active" else None
+        if refusal is not None:
+            return web.json_response(refusal[1], status=refusal[0])
         wrap["last_fetched_at"] = _now()
         return web.json_response({"identity_id": identity["identity_id"], "fingerprint": identity["fingerprint"],
                                   "blob": _b64(wrap["blob"]), "created_at": wrap["created_at"]})
@@ -2075,6 +2184,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     async def device_activate(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
         identity = vault._identity(device.user_id)
+        refusal = vault.recovery_data_refusal(device.user_id)
+        if refusal is not None:
+            return web.json_response(refusal[1], status=refusal[0])
         endorsement = _decode((await json_body(request)).get("endorsement_signature"), SIG_BYTES)
         if identity is None or endorsement is None:
             return _error("invalid_signature", "Activation endorsement is required", 422)
@@ -2115,6 +2227,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
 
     async def vault_read(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
+        refusal = vault._taken_refusal("read")
+        if refusal is not None:
+            return web.json_response(refusal[1], status=refusal[0])
         item = vault._vaults.get(request.match_info["vault_id"])
         if item is None or not vault._role(item, device.user_id):
             return _not_found()

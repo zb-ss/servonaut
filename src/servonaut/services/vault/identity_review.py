@@ -84,7 +84,7 @@ class IdentityReview:
         """The prompt subject: the roster's name for the same user id, else only the user id."""
         request = IdentityApprovalRequest(
             user_id=pending.user_id, retired=pending.retired, blocks_vault=pending.blocks_vault,
-            is_own_account=self._own_user_id() == pending.user_id,
+            is_own_account=self._own_user_id() == pending.user_id, reported=pending.reported,
             registered_again=pending.registered_again,
             seen_for=self._holder_name(vault, pending.seen_for),
             seen_for_self=pending.seen_for == pending.user_id,
@@ -142,6 +142,9 @@ class IdentityReview:
             )
             if answer is not True:
                 break
+            if item.reported:
+                # The person may have taken a while: judged on what the vault says now.
+                vault = await self._vaults.fetch_vault(str(vault.get("vault_id")))
             try:
                 self._vaults.approve_identity(vault, item)
             except IdentityPinChangedError:

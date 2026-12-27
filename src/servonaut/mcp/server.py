@@ -195,11 +195,15 @@ def build_headless_tools(config_manager=None, accounts=None, *, vault_runtime=No
     auth_service = AuthService()
     if vault_runtime is None and auth_service.is_authenticated:
         from servonaut.services.api_client import APIClient
+        from servonaut.services.vault import platform_support
         from servonaut.services.vault.command_service import VaultCommandService
-        vault_runtime = VaultCommandService(
-            APIClient(auth_service), auth_service, config,
-            ssh_service=ssh_service, connection_service=connection_service,
-        )
+        if platform_support.vault_unsupported():
+            logger.info(platform_support.VAULT_UNSUPPORTED_MESSAGE)
+        else:
+            vault_runtime = VaultCommandService(
+                APIClient(auth_service), auth_service, config,
+                ssh_service=ssh_service, connection_service=connection_service,
+            )
 
     # Bitwarden SSH-ref service — lets SSH-backed tools resolve a stored
     # vault ref when no local key is configured. Optional: any construction

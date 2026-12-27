@@ -108,3 +108,11 @@ async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
     assert revealed.returncode == 0, revealed.describe()
     assert _json(cast.names(new_home))["data"][0]["item_id"] == item_id
     assert cast.version() == 2  # only the change made before everything was lost
+
+    # The vault key can be changed again, and the printed recovery key gets the new one too.
+    rotated = cli(new_home, "vault", "rotate", "--vault", vault_id, "--yes")
+    assert rotated.returncode == 0, rotated.describe()
+    assert cast.version() == 3
+    kept = [cast.cloud._recovery_records[escrow_id] for escrow_id in cast.cloud._escrows[vault_id]]
+    assert [key["_grant"]["version"] for key in kept] == [3]
+    assert cast.reveal(new_home, item_id).returncode == 0

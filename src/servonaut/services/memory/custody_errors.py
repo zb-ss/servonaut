@@ -13,6 +13,7 @@ from servonaut.services.memory.interfaces import (
     VaultCustodyLocked,
     VaultCustodyUnavailable,
 )
+from servonaut.services.vault.platform_support import vault_missing_reason
 
 CONTEXT_DEFAULT = "default"
 CONTEXT_ROTATION = "rotation"
@@ -154,7 +155,7 @@ def custody_error_message(exc: BaseException, context: str = CONTEXT_DEFAULT) ->
         the existing upgrade prompt and returns ``None`` as well.
     """
     if isinstance(exc, VaultCustodyLocked):
-        return _locked_message(exc.reason)
+        return vault_missing_reason(_locked_message(exc.reason))
     if isinstance(exc, VaultCustodyUnavailable):
         return _UNAVAILABLE_MESSAGES.get(str(exc))
     code = getattr(exc, "code", None)
@@ -166,8 +167,24 @@ def custody_error_message(exc: BaseException, context: str = CONTEXT_DEFAULT) ->
         return _validation_message(exc)
     if context == CONTEXT_ROTATION and code in _ROTATION_MESSAGES:
         return _ROTATION_MESSAGES[code]
-    return _CODE_MESSAGES.get(code)
+    return _code_message(code)
 
+
+def _code_message(code: str) -> Optional[str]:
+    """The text for *code*; advice to use the vault is replaced where it can't work."""
+    message = _CODE_MESSAGES.get(code)
+    if message is not None and code in _ADVICE_TO_USE_THE_VAULT:
+        return vault_missing_reason(message)
+    return message
+
+
+_ADVICE_TO_USE_THE_VAULT = frozenset({
+    "vault_not_ready",
+    "memory_key_custody_vault",
+    "config_key_not_ready",
+    "config_key_custody_vault",
+    "device_signature_required",
+})
 
 _LOCKED_REASON_CODES = frozenset(
     {
@@ -212,4 +229,4 @@ def custody_code_message(code: str, context: str = CONTEXT_DEFAULT) -> Optional[
     """
     if context == CONTEXT_ROTATION and code in _ROTATION_MESSAGES:
         return _ROTATION_MESSAGES[code]
-    return _CODE_MESSAGES.get(code)
+    return _code_message(code)

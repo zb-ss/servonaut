@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from servonaut.services.vault import onboarding
+from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.command_service import VaultCommandService
 
 
@@ -122,8 +123,9 @@ def test_a_personal_vault_without_a_key_is_not_ready(vault: dict[str, Any], code
     step = onboarding.next_step(_ready_status(), [vault])
 
     assert step.code == code
-    assert (step.command, step.action) == (None, None)
-    assert "start over" not in step.message.lower()
+    offered = code in {"start_over", "keep_vault_recovery_key"}
+    assert (step.command, step.action) == ("servonaut vault start-over" if offered else None, None)
+    assert ("start over" in step.message.lower()) is offered
 
 
 @pytest.mark.parametrize(("state", "code"), [
@@ -135,7 +137,8 @@ def test_a_grant_does_not_open_a_personal_vault_the_service_calls_closed(state: 
     step = onboarding.next_step(_ready_status(), [_personal(state, my_grant={"version": 1})])
 
     assert step.code == code
-    assert (step.command, step.action) == (None, None)
+    offered = code in {"start_over", "keep_vault_recovery_key"}
+    assert (step.command, step.action) == ("servonaut vault start-over" if offered else None, None)
 
 
 @pytest.mark.parametrize("grant", [{"version": 1}, None])
@@ -145,9 +148,10 @@ def test_a_personal_vault_is_only_offered_its_recovery_key_in_words(grant: dict[
     assert step.message == (
         "Your personal vault can only be opened with its own recovery key (it starts with SVTR1-). "
         "The key still works, but Servonaut cannot yet open a personal vault with it after an identity "
-        "reset. Keep the key and the vault if you want to wait until it can."
+        "reset. Keep the key and the vault if you want to wait until it can. "
+        "If you no longer have the key, you can start over with an empty vault."
     )
-    assert step.command is None
+    assert step.command == "servonaut vault start-over"
 
 
 def test_a_personal_vault_with_a_grant_and_nothing_more_stays_open() -> None:
@@ -181,11 +185,27 @@ def test_a_team_owner_is_told_who_can_still_open_the_vault() -> None:
 @pytest.mark.parametrize(("members", "who"), [
     ([1, 2], "Dana Example and Lee Example still can. Make one of them"),
     ([1, 2, 3], "Dana Example, Lee Example and 1 more still can. Make one of them"),
-    ([99], "a member still can. Make a member an admin"),
-    ([], "a member still can."),
+    ([99, 1], "Dana Example still can. Make Dana Example an admin"),
 ])
-def test_several_or_unnamed_key_holders(members: list[int], who: str) -> None:
+def test_several_key_holders(members: list[int], who: str) -> None:
     assert who in onboarding.next_step(_ready_status(), [_team("held_by_member", members=members)]).message
+
+
+@pytest.mark.parametrize("role", ["owner", "admin"])
+@pytest.mark.parametrize(("members", "roster"), [([99], None), ([], None), ([1], []), ([1], "unreadable")])
+def test_a_key_holder_who_cannot_be_named_is_not_to_be_made_admin(
+    role: str, members: list[int], roster: object
+) -> None:
+    changes = {} if roster is None else {"roster": roster}
+    vault = _team("held_by_member", members=members, my_role=role, **changes)
+
+    step = onboarding.next_step(_ready_status(), [vault])
+
+    assert step.code == "held_by_member"
+    assert step.message == (
+        'You cannot open the team vault "Platform team" with your new vault identity, but a member still can. '
+        "Servonaut could not read who that is. Refresh before you change anything in the team. Nothing is lost."
+    )
 
 
 def test_names_from_the_service_cannot_steer_the_terminal() -> None:
@@ -212,19 +232,21 @@ def _support_roster(*statuses: str) -> list[dict[str, Any]]:
             for number, status in enumerate(statuses, start=1)]
 
 
-@pytest.mark.parametrize("role", ["owner", "admin"])
-def test_a_key_holder_who_needs_support_is_not_sent_any_other_way(role: str) -> None:
+@pytest.mark.parametrize("role, way", [
+    ("owner", "make Dana Example an admin of the team"),
+    ("admin", "ask the team's owner to make Dana Example an admin"),
+])
+def test_a_reported_key_holder_is_the_way_back_and_must_not_reset(role: str, way: str) -> None:
     vault = _team("held_by_member", members=[1], my_role=role, roster=_support_roster("identity_compromised"))
 
     step = onboarding.next_step(_ready_status(), [vault])
 
     assert step.code == onboarding.HOLDER_NEEDS_SUPPORT
     assert (step.command, step.action) == (None, None)
-    assert step.message == (
-        'You cannot open the team vault "Platform team" with your new vault identity. Dana Example still '
-        "holds its key. Ask Dana Example not to reset their vault identity: that would lose the vault's "
-        "items. Contact support before anybody changes anything."
-    )
+    for said in ("Dana Example still can", "reported as compromised", "Nobody there may reset it yet", way,
+                 f"vault rotate --vault {vault['vault_id']}", "Nothing is lost so far."):
+        assert said in step.message
+    assert "support" not in step.message
 
 
 def test_one_other_key_holder_keeps_the_normal_way() -> None:
@@ -327,4 +349,63 @@ async def test_a_vault_that_cannot_be_read_leaves_the_member_unnamed() -> None:
 
     rows = await VaultCommandService.add_holder_names(facade, [row])
 
-    assert "a member still can" in onboarding.problem_step("held_by_member", rows[0]).message
+    assert "could not read who that is" in onboarding.problem_step("held_by_member", rows[0]).message
+
+
+def _own_row(**changes: Any) -> dict[str, Any]:
+    return {**_personal("locked_out", my_grant={"version": 1}), "vault_id": "11111111-1111-4111-8111-111111111111",
+            **changes}
+
+
+def _picking_facade(rows: list[dict[str, Any]]) -> SimpleNamespace:
+    """A command service whose own personal vault rows are the caller's; no vault may be read."""
+    facade = SimpleNamespace(
+        list_vaults=AsyncMock(return_value=rows),
+        items=SimpleNamespace(is_own_personal_vault=lambda vault: True),
+        vaults=SimpleNamespace(get_vault=AsyncMock(side_effect=AssertionError("a closed vault was read"))),
+    )
+    for name in ("_closed_personal", "_check_personal_row", "vault_choices", "own_personal_vault_id"):
+        setattr(facade, name, partial(getattr(VaultCommandService, name), facade))
+    return facade
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", [{"version": 1}, None])
+async def test_a_closed_personal_vault_is_neither_picked_nor_offered(grant: dict[str, Any] | None) -> None:
+    facade = _picking_facade([_own_row(my_grant=grant)])
+
+    for ask in (lambda: facade.own_personal_vault_id([_own_row(my_grant=grant)]), facade.vault_choices):
+        with pytest.raises(PersonalVaultUnopenable) as refused:
+            await ask()
+        assert refused.value.problem == "start_over"
+        assert str(refused.value) == onboarding.problem_step("start_over", _own_row()).message
+    facade.vaults.get_vault.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_picker_for_one_team_does_not_speak_of_the_personal_vault() -> None:
+    assert await _picking_facade([_own_row()]).vault_choices(team="example-team") == []
+
+
+@pytest.mark.asyncio
+async def test_a_secret_is_not_looked_up_in_a_closed_personal_vault() -> None:
+    facade = SimpleNamespace(
+        _secret_references={},
+        vaults=SimpleNamespace(
+            list_vaults=AsyncMock(return_value=[_own_row()]),
+            get_vault=AsyncMock(side_effect=AssertionError("a closed vault was read")),
+        ),
+    )
+
+    assert await VaultCommandService._secret_reference(facade, "db_password") is None
+
+
+@pytest.mark.asyncio
+async def test_member_checks_skip_a_closed_personal_vault() -> None:
+    facade = SimpleNamespace(vaults=SimpleNamespace(
+        list_vaults=AsyncMock(return_value=[_own_row()]),
+        fetch_vault=AsyncMock(side_effect=AssertionError("a closed vault was read")),
+    ))
+
+    with pytest.raises(ValueError, match="no verified vault member"):
+        await VaultCommandService.verify_member(facade, member="someone@example.com")

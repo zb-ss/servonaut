@@ -10,7 +10,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
+import re
+import stat
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -45,6 +49,34 @@ _held = threading.local()
 
 class StateLockError(VaultUserError):
     """The lock was not taken, so this write was not made. The message is fixed client text."""
+
+
+# Older than any write that could still be running, also one of a version that
+# writes without the lock.
+STALE_TEMPORARY_SECONDS = 24 * 60 * 60
+# The characters ``tempfile.mkstemp`` draws its random part from.
+_TEMPORARY_RANDOM_PART = "[a-z0-9_]{8}"
+
+
+def remove_stale_temporaries(directory: Path, prefix: str) -> None:
+    """Remove what killed writers left in *directory*: ``<prefix><random>.tmp``.
+
+    Call it while holding the written file's lock. Only regular files older
+    than a day go, symlinks never; a removal that fails is left for next time.
+    """
+    name = re.compile(re.escape(prefix) + _TEMPORARY_RANDOM_PART + re.escape(".tmp"))
+    oldest_kept = time.time() - STALE_TEMPORARY_SECONDS
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return
+    for entry in entries:
+        if not name.fullmatch(entry.name):
+            continue
+        with contextlib.suppress(OSError):
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and info.st_mtime < oldest_kept:
+                os.unlink(entry.path)
 
 
 @contextlib.contextmanager

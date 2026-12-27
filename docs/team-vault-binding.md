@@ -9,6 +9,8 @@ can also reveal and copy an SSH private key (see
 key and your own key work together on a server you own, where the login of a
 binding comes from, and how to bind many servers at once.
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+
 ## Your key and the team's key on the same server
 
 A server you share with a team is listed twice in Servonaut: as your own
@@ -180,6 +182,35 @@ teammate whose computer already trusts it to run
 `servonaut vault verify-member MEMBER`. It shows the safety number of each
 earlier identity that their computer trusts; for one it does not trust, it says
 that the number cannot be confirmed from there.
+
+## When only a reported member can still give you access
+
+This is for a team owner who reset their own vault identity, when the only
+members who can still open the team vault had their vault identity reported as
+lost or compromised. `servonaut vault status` says so and names them. Nobody
+there should reset that identity yet: it holds the last copy of the vault key.
+
+1. Make that member an admin of the team.
+2. Ask them to approve your new vault identity and give you access. They need
+   a device that still works, or their own recovery key.
+3. On your computer, run `servonaut vault grants process --vault VAULT_ID` in a
+   terminal. You may first be asked to approve your own earlier identity. Then
+   compare the reported member's safety number with them over a channel you
+   trust, and accept only if it matches. Only the owner can accept it, and
+   `--yes` does not.
+4. The vault key is changed right after, and only you get the new one. If
+   Servonaut still says to change the key, run
+   `servonaut vault rotate --vault VAULT_ID --yes`. If it names an item that
+   cannot be verified, remove it as it says, then change the key.
+5. The other members wait until you let them in again. Run
+   `servonaut vault grants process --vault VAULT_ID`: it asks you about each
+   of them, with their safety number, also members you had let in before.
+   What you confirm on one computer counts on your others.
+
+Items last saved under the reported identity are listed by id. Your computer
+cannot tell whether that member saved them, so check them before you use them.
+Afterwards the member resets their vault identity, and you give the new one
+access.
 
 ## Emergency break-glass keys (team SSH CA)
 

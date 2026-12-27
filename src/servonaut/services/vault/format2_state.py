@@ -847,14 +847,16 @@ class Format2State:
         """Remember the id for good and drop everything else kept about the vault."""
         _name(vault_id)
 
-        def discard(state: dict[str, Any]) -> None:
-            _add(state, _DISCARDED, [vault_id])
-            for key in _PER_VAULT:
-                # Damage elsewhere must not keep a vault from being discarded.
-                if isinstance(state.get(key), dict):
-                    state[key].pop(vault_id, None)
+        self.update(lambda state: discard_in(state, vault_id))
 
-        self.update(discard)
+
+def discard_in(state: dict[str, Any], vault_id: str) -> None:
+    """Apply a discard to *state*, for a change that drops other records of the vault too."""
+    _add(state, _DISCARDED, [vault_id])
+    for key in _PER_VAULT:
+        # Damage elsewhere must not keep a vault from being discarded.
+        if isinstance(state.get(key), dict):
+            state[key].pop(vault_id, None)
 
 
 def _known_key(entry: object) -> KnownRecoveryKey:

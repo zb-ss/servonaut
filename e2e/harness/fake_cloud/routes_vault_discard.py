@@ -43,7 +43,7 @@ SIG_BYTES = 64
 # How recent the second factor of a sign-in has to be, as the service says it.
 SECOND_FACTOR_MAX_AGE = 900
 # The requests :meth:`VaultRecovery.refuse_once` can refuse.
-REFUSABLE = ("preview", "discard", "bindings")
+REFUSABLE = ("preview", "discard", "bindings", "read")
 
 
 def access_state(state: str, *, escrow_ids: list[str] = (), member_user_ids: list[int] = ()) -> dict[str, Any]:
@@ -110,8 +110,10 @@ class VaultRecovery:
         # vault_id -> the value a journey forces for ``access_recovery``.
         self._access_overrides: dict[str, Any] = {}
         self._announce_access_recovery = True
+        self._narrows_reported = True
         self._refusals: dict[str, tuple[int, str]] = {}
         self._lose_discard_answer = False
+        self._unreadable_after_lost_answer = False
         self._second_factor_stale = False
 
     # -- controls ----------------------------------------------------------
@@ -133,6 +135,44 @@ class VaultRecovery:
         with self._lock:
             self._announce_access_recovery = False
 
+    def omit_reported_identity_fields(self) -> None:
+        """Control: behave like a service that does not narrow answers for a reported identity."""
+        with self._lock:
+            self._narrows_reported = False
+
+    def _narrow_for_reported(self, answer: dict[str, Any], vault: dict[str, Any], user_id: int) -> None:
+        """What a team vault's answer says to a member whose own identity is reported."""
+        if not self._narrows_reported or vault["kind"] != "team":
+            return
+        rotation = answer["rotation"]
+        rotation["vault_required"] = bool(rotation.get("required"))
+        if not self._is_compromised(user_id):
+            return
+        rotation.update({"required": False, "required_since": None, "reasons": []})
+        admissible = self._admissible_by(vault, user_id)
+        answer["permissions"].update({"rotate": False, "grant": bool(admissible)})
+        for entry in answer.get("roster", []):
+            if entry["user_id"] not in admissible and entry.get("identity"):
+                entry["identity"]["grantable"] = False
+
+    def _admissible_by(self, vault: dict[str, Any], user_id: int) -> set[int]:
+        """Whom a reported identity may still let in, so that the vault is not lost."""
+        sound = {holder for holder in vault["grants"] if not self._is_compromised(holder)}
+        roles = {entry["user_id"]: self._role(vault, entry["user_id"]) for entry in vault.get("roster", [])}
+        if self._role(vault, user_id) == "owner":
+            return set() if sound else {member for member, role in roles.items() if role == "admin"}
+        if {"owner", "admin"} & {roles.get(holder) for holder in sound}:
+            return set()
+        return {member for member, role in roles.items() if role == "owner"}
+
+    def recovery_data_refusal(self, user_id: int) -> Optional[tuple[int, dict[str, Any]]]:
+        """A pending device of a reported identity needs a recent second factor."""
+        with self._lock:
+            if not (self._second_factor_stale and self._is_compromised(user_id)):
+                return None
+        return _refusal(403, "mfa_required", "Sign in again with your second factor",
+                        reason="mfa_stale", max_age_seconds=SECOND_FACTOR_MAX_AGE)
+
     def refuse_once(self, route: str, code: str, status: int = 409) -> None:
         """Control: answer the next *route* request (see REFUSABLE) with *code*; nothing changes."""
         if route not in REFUSABLE:
@@ -140,10 +180,20 @@ class VaultRecovery:
         with self._lock:
             self._refusals[route] = (status, code)
 
-    def lose_discard_answer_once(self) -> None:
-        """Control: the next successful discard happens, but its answer never arrives."""
+    def lose_discard_answer_once(self, *, then_unreadable: bool = False) -> None:
+        """Control: the next successful discard happens, but its answer never arrives.
+
+        With *then_unreadable*, the next read of a single vault fails too, so a
+        client cannot find out what happened.
+        """
         with self._lock:
             self._lose_discard_answer = True
+            self._unreadable_after_lost_answer = then_unreadable
+
+    def _refuse_reads_if_asked(self) -> None:
+        with self._lock:
+            if self._unreadable_after_lost_answer:
+                self._refusals["read"] = (503, "unavailable")
 
     def set_second_factor_stale(self, stale: bool = True) -> None:
         """Control: the account has two-factor sign-in and its last one is (not) too long ago."""
@@ -168,6 +218,8 @@ class VaultRecovery:
     def request_reset(self, user_id: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """``POST …/vault/identity/reset``: nothing changes until the e-mailed link is opened."""
         with self._lock:
+            if self._refuses_identity_reset:
+                return _refusal(429, "rate_limited", "Refused by a test control.")
             if self._identity(user_id) is None:
                 return _refusal(409, "no_identity", "Enrol an identity first")
             reason = body.get("reason")
@@ -227,6 +279,10 @@ class VaultRecovery:
                         "status": "awaiting_grant", "grant_status": "awaiting_grant",
                     })
 
+    def _escrow_ids(self, vault_id: str) -> list[str]:
+        """The vault's live recovery keys: those a test seeded and those registered through the service."""
+        return list(self._escrows.get(vault_id, []))
+
     # -- access_recovery ---------------------------------------------------
 
     def _add_access_recovery(self, answer: dict[str, Any], vault: dict[str, Any], user_id: int) -> None:
@@ -244,12 +300,20 @@ class VaultRecovery:
         if role not in {"owner", "admin"} or self._can_open(vault, user_id):
             return None
         if vault["kind"] == "personal":
-            escrow_ids = self._escrows.get(vault["vault_id"], [])
+            escrow_ids = self._escrow_ids(vault["vault_id"])
             return access_state("escrow" if escrow_ids else "locked_out", escrow_ids=escrow_ids)
         holders = {holder: self._role(vault, holder) for holder in vault["grants"]}
-        if {"owner", "admin"} & set(holders.values()):
+        sound = {holder: held for holder, held in holders.items() if not self._is_compromised(holder)}
+        if {"owner", "admin"} & set(sound.values()):
             return access_state("another_admin")
-        escrow_ids = self._escrows.get(vault["vault_id"], [])
+        escrow_ids = self._escrow_ids(vault["vault_id"])
+        if role == "admin" and "owner" in holders.values():
+            # The reported owner may admit this admin, unless a sound member can do more.
+            members = sorted(holder for holder, held in sound.items() if held == "member")
+            return (access_state("held_by_member", member_user_ids=members) if members
+                    else access_state("another_admin"))
+        if not escrow_ids and "member" not in sound.values() and "admin" in holders.values():
+            return access_state("another_admin" if role == "owner" else "via_owner")
         if escrow_ids:
             # Only the owner holds the recovery key; an admin asks them.
             return access_state("escrow", escrow_ids=escrow_ids) if role == "owner" else access_state("owner_escrow")
@@ -289,7 +353,7 @@ class VaultRecovery:
                 return refusal
             vault = self._vaults[vault_id]
             contents = self._vault_contents(vault_id)
-            escrow_ids = self._escrows.get(vault_id, [])
+            escrow_ids = self._escrow_ids(vault_id)
             blocked_by = "recovery_key_exists" if escrow_ids else None
             if self._can_open(vault, user_id):
                 blocked_by = "vault_still_openable"
@@ -351,7 +415,7 @@ class VaultRecovery:
             return _refusal(422, "invalid_signature", "Discard signature did not verify", field="signature")
         if self._can_open(vault, user_id):
             return _refusal(409, "vault_still_openable", "Your identity can still open this vault")
-        escrow_ids = self._escrows.get(vault_id)
+        escrow_ids = self._escrow_ids(vault_id)
         if escrow_ids and not lost:
             return _refusal(409, "recovery_key_exists", "This vault has a recovery key", escrow_ids=list(escrow_ids))
         if escrow_ids and self._second_factor_stale:
@@ -427,6 +491,7 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: Any,
     async def discard(request: web.Request, device: Any) -> web.StreamResponse:
         status, body = vault.discard(request.match_info["vault_id"], await json_body(request), device.user_id)
         if status == 200 and vault._take_lost_answer():
+            vault._refuse_reads_if_asked()
             # The connection ends before anything is sent, as after a network failure.
             request.transport.close()
         return web.json_response(body, status=status)

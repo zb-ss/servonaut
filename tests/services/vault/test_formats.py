@@ -166,8 +166,27 @@ class FakeVaults:
     async def get_vault(self, vault_id: str) -> dict[str, Any]:
         return self.vault
 
+    async def fetch_vault(self, vault_id: str) -> dict[str, Any]:
+        return self.vault
+
     def open_my_grant(self, vault: dict[str, Any]) -> bytes:
         return self.key
+
+    # No identity was reported, so no change of the key is owed for that.
+    def key_change_due(self, vault_id: str) -> bool:
+        return False
+
+    def require_no_key_change_due(self, vault_id: str) -> None:
+        pass
+
+    def reported_grant_note(self, vault_id: str) -> None:
+        return None
+
+    def confirmed_access(self, vault_id: str) -> None:
+        return None
+
+    def confirm_access(self, vault_id: str, fingerprint: bytes) -> None:
+        pass
 
     async def _signed(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         self.sent.append((method, path, payload or {}))
@@ -219,12 +238,13 @@ def test_rotation_matches_the_service_of_today(vectors: bool, fixed_seal: None, 
         "vault_id": VAULT_ID, "scope": SCOPE, "kind": "team", "current_version": 1,
         "versions": [{"version": 1, "public_key": b64(previous.public_key),
                       "record_hash": b64(previous.record_hash)}],
-        "roster": [{"role": "owner", "identity": {"identity_id": me.identity_id}}],
+        "roster": [{"role": "owner", "user_id": me.user_id, "identity": {"identity_id": me.identity_id}}],
         "identities": {me.identity_id: wire_identity(me)},
         "escrow": [{**escrow.body, "owner_identity_id": me.identity_id}],
     }
     vaults = FakeVaults(vault, old_key, me)
     vaults.is_untrusted_signer = lambda *args: False
+    vaults._pins.verify_identity = lambda identity: bytes.fromhex(identity["fingerprint"])
     summary = {"item_id": ITEM_ID, "type": "secure_note", "revision": 4, "key_version": 1, "wrapped_item_key": b64(wrapped),
                "ciphertext_sha256": b64(digest)}
 
@@ -347,7 +367,8 @@ def test_opening_my_grant_matches_the_client_of_today() -> None:
         record_hash=b64(version.record_hash), creator_identity_id=ALICE.identity_id)
     vault = {"vault_id": VAULT_ID, "scope": PERSONAL, "kind": "personal", "current_version": 1,
              "versions": [record], "my_grant": grant}
-    state = SimpleNamespace(load=lambda: {}, record_vault_head=lambda *args: None)
+    state = SimpleNamespace(
+        load=lambda: {}, record_vault_head=lambda *args: None, reported_grant_note=lambda _vault: None)
     pins = SimpleNamespace(verify_identity=None)
     client = TeamVaultClient(None, SimpleNamespace(identity=legacy(ALICE)), pins, state)
     assert client.open_my_grant(vault) == ONE.open_grant(grant, version, ALICE.public, ALICE) == key

@@ -1137,6 +1137,9 @@ async def test_escrow_confirmation_happens_before_any_registration_request() -> 
         def open_my_grant(self, _vault: object) -> bytes:
             return b"k" * 32
 
+        def require_no_key_change_due(self, _vault_id: str) -> None:
+            pass
+
         async def _signed(self, *_args: object) -> dict[str, object]:
             calls.append("post")
             return {}

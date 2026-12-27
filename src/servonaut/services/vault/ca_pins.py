@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import ContextManager, Iterable
 
 from .errors import VaultUserError
-from .state_lock import state_lock
+from .state_lock import remove_stale_temporaries, state_lock
 
 
 class CaPinMismatchError(VaultUserError):
@@ -188,6 +188,7 @@ class CaPinStore:
     def _write(self, data: dict[str, object]) -> None:
         parent = self._ensure_private_parent(create=True)
         self._assert_safe_file_if_present()
+        remove_stale_temporaries(parent, ".ca_pins.")
         fd, temporary = tempfile.mkstemp(dir=parent, prefix=".ca_pins.", suffix=".tmp")
         try:
             os.fchmod(fd, 0o600)

@@ -120,6 +120,8 @@ async def _send(
 ) -> Mapping[str, Any]:
     vault_key = vaults.open_my_grant(vault)
     require_current_grant(vault)
+    # Nothing is sealed with a vault key that still has to be changed.
+    vaults.require_no_key_change_due(str(vault["vault_id"]))
     version = int(vault["current_version"])
     record = next(item for item in vault["versions"] if int(item["version"]) == version)
     public_key = decode_b64(record["public_key"], "version.public_key")

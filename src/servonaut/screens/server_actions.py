@@ -59,7 +59,10 @@ from servonaut.screens._busy_work import BusyJob, BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._fleet_filter import provider_label
 from servonaut.screens._vault_bind import resolve_bw_ssh_key_path
+from servonaut.screens._vault_blocked import unopenable_sentence
 from servonaut.services.vault.auto_bind import MATCHED_BY_KEY_FILE, MATCHED_BY_KEY_PAIR, match_ssh_key
+from servonaut.services.vault import platform_support
+from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.config.schema import (
     DEFAULT_POWER_POLL_INTERVAL_SECONDS,
     DEFAULT_POWER_POLL_TIMEOUT_SECONDS,
@@ -801,7 +804,8 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
 
             select.set_options([])
             select.prompt = tr("Vaults could not be loaded")
-            self._say(tr("Could not load your vaults ({reason}).", reason=vault_failure_reason(exc)))
+            self._say(unopenable_sentence(exc)
+                      or tr("Could not load your vaults ({reason}).", reason=vault_failure_reason(exc)))
             return
         vault_actions = self.query_one("#vault_bind_vault_actions", Horizontal)
         create_btn = self.query_one("#vault_bind_create_vault", Button)
@@ -1585,7 +1589,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                             Vertical(
                                 Static(connection, id="server_info"),
                                 _card_actions(
-                                    ActionButton(tr("Use vault key"), "u", short=tr("Vault key"), id="btn_use_vault_key", tooltip=_tip("btn_use_vault_key")),
+                                    *(
+                                        [] if platform_support.vault_unsupported() else
+                                        [ActionButton(tr("Use vault key"), "u", short=tr("Vault key"), id="btn_use_vault_key", tooltip=_tip("btn_use_vault_key"))]
+                                    ),
                                     ActionButton(tr("Bitwarden key"), "r", short=tr("BW key"), id="btn_manage_ssh_ref", tooltip=_tip("btn_manage_ssh_ref")),
                                 ),
                                 _card_actions(
@@ -3537,7 +3544,11 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         async def flow() -> None:
             service = getattr(self.app, "vault_command_service", None)
             if service is None:
-                self.app.notify(tr("Vault services are unavailable."), severity="warning", markup=False)
+                reason = (
+                    vault_unsupported_text() if platform_support.vault_unsupported()
+                    else tr("Vault services are unavailable.")
+                )
+                self.app.notify(reason, severity="warning", markup=False)
                 return
             instance = connection_instance(self.app, self._instance)
             # Set when a team's key is bound to this server of your own.

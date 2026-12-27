@@ -15,7 +15,7 @@ from typing import Any
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError, VaultFormatRequiredError
 from servonaut.services.client_identity import format_update_required_message
 
-from .crypto import IntegrityError
+from .crypto import IntegrityError, UnknownSignerError
 from .display import strip_terminal_controls, terminal_safe
 
 NO_ANSWER = "the Servonaut service did not answer"
@@ -31,6 +31,52 @@ class VaultUserError(RuntimeError):
 
 class VaultRecoveryNotConfirmed(VaultUserError):
     """Initial setup did not receive valid recovery-key confirmation."""
+
+
+class StartOverRefused(VaultUserError):
+    """Starting over did not happen. ``code`` says why; the message is safe to show.
+
+    A message states that nothing was removed or changed only when that is known:
+    not for ``outcome_unknown`` and ``outcome_pending``, and not while an earlier
+    request has had no answer.
+    """
+
+    def __init__(
+        self, code: str, reason: str = "", *, from_service: bool = False,
+        earlier_request_unanswered: bool = False, opens_here: bool = True,
+    ) -> None:
+        text = (_START_OVER_REFUSALS.get(code) or _START_OVER_REFUSALS["refused"]).format(reason=reason)
+        if earlier_request_unanswered:
+            # Nothing about this attempt says what became of the earlier one.
+            text = f"{text.removeprefix(_NOTHING_REMOVED)}. {_EARLIER_REQUEST_OPEN}"
+        super().__init__(text)
+        self.code = code
+        self._reason = reason
+        # True when the service said no, rather than a check on this computer.
+        self.from_service = from_service
+        # For "can still open": False when no grant is listed for this identity.
+        self.opens_here = opens_here
+        self.earlier_request_unanswered = earlier_request_unanswered
+
+    def while_earlier_unanswered(self) -> StartOverRefused:
+        """The same refusal, said while an earlier request without an answer is open."""
+        if self.code in ("outcome_pending", "outcome_unknown"):
+            return self
+        return StartOverRefused(
+            self.code, self._reason, from_service=self.from_service, earlier_request_unanswered=True,
+            opens_here=self.opens_here,
+        )
+
+
+class EarlierRemovalFinished(VaultUserError):
+    """A removal whose answer was lost turned out to have happened; ``result`` says which.
+
+    Raised instead of a review, so that no caller goes on as if nothing was removed.
+    """
+
+    def __init__(self, result: Any) -> None:
+        super().__init__("your old personal vault was already removed; finished on this computer")
+        self.result = result
 
 
 class HostKeysNeeded(VaultUserError):
@@ -204,10 +250,27 @@ _INACTIVE_DEVICE_REASONS = {
 }
 
 # Where people reach Servonaut support.
-_CONTACT_URL = "https://servonaut.dev/contact"
+CONTACT_URL = "https://servonaut.dev/contact"
 NOT_VERIFIED = (
-    f"the data could not be verified on this computer; if this stays so, contact support at {_CONTACT_URL}"
+    f"the data could not be verified on this computer; if this stays so, contact support at {CONTACT_URL}"
 )
+
+def recovery_needs_second_factor(details: object) -> str:
+    """For the service's refusal to hand out recovery data without a recent second factor."""
+    given = details if isinstance(details, Mapping) else {}
+    then = "then run `servonaut vault recover` again with the same recovery key"
+    if given.get("reason") == "mfa_not_enrolled":
+        url = strip_terminal_controls(str(given.get("enroll_url") or ""))
+        where = f"at {url}" if url.startswith("https://") else "on your account's security page"
+        return (
+            f"recovering this computer needs two-factor authentication: set it up {where}, sign in with "
+            f"`servonaut login --force`, {then}"
+        )
+    return (
+        "recovering this computer needs a second factor confirmed recently: run `servonaut login --force` "
+        f"and confirm it there, {then}"
+    )
+
 
 # Refusals the user can act on; keyed by the server's machine-readable code.
 _ACTIONABLE_CODES = {
@@ -215,11 +278,13 @@ _ACTIONABLE_CODES = {
     "concurrent_change": "another change got in the way, so nothing was changed; try again",
     "identity_unconfirmed": (
         "your vault identity is not confirmed yet; open the confirmation e-mail, "
-        "or sign in with MFA (`servonaut login`) and run `servonaut vault identity confirm`"
+        "or sign in with MFA (`servonaut login --force`) and run `servonaut vault identity confirm`"
     ),
-    "identity_compromised": "this vault identity is marked compromised; reset it with `servonaut vault reset-identity`",
-    "mfa_required": "this needs a recent MFA sign-in; run `servonaut login` and try again",
-    "step_up_required": "this needs a recent MFA sign-in; run `servonaut login` and try again",
+    "identity_compromised": (
+        "this vault identity is marked compromised; `servonaut vault status` says what to do before you reset it"
+    ),
+    "mfa_required": "this needs a recent MFA sign-in; run `servonaut login --force` and try again",
+    "step_up_required": "this needs a recent MFA sign-in; run `servonaut login --force` and try again",
     "mfa_enrollment_required": "turn on two-factor authentication for your account first",
     "vault_exists": "that vault already exists: there is one personal vault per account and one vault per team",
     "ssh_ca_unavailable": (
@@ -230,7 +295,7 @@ _ACTIONABLE_CODES = {
     # has not cleared yet; the pause covers the whole service.
     "ssh_ca_enable_frozen": (
         "switching on SSH certificates is paused on the Servonaut service for now; "
-        f"nothing is wrong with your setup, so contact support at {_CONTACT_URL} to ask for them for your team"
+        f"nothing is wrong with your setup, so contact support at {CONTACT_URL} to ask for them for your team"
     ),
     # Another switch-on is in progress somewhere on the service, not necessarily
     # for this team.
@@ -261,6 +326,81 @@ _ACTIONABLE_CODES = {
         "this needs your vault on this device; unlock or add this device to your vault, then try again"
     ),
 }
+
+_NOTHING_REMOVED = "nothing was removed: "
+_EARLIER_REQUEST_OPEN = (
+    "An earlier request to remove the vault got no answer and may still be carried out: look again in a few "
+    "minutes before you decide anything"
+)
+_RECOVERY_KEY_STAYS = (
+    "a vault recovery key can still open this vault. Servonaut cannot yet open a personal vault with it "
+    "after an identity reset. Keep the vault if you want to wait until it can. To delete it for good, "
+    "review it again and confirm that you give up the recovery key"
+)
+# For a recovery that cannot work yet: nothing about removing anything.
+PERSONAL_RECOVERY_KEY_NOT_YET = (
+    "Servonaut cannot yet open a personal vault with its recovery key after an identity reset. "
+    "Keep the vault if you want to wait until it can."
+)
+PERSONAL_HAS_NO_RECOVERY_KEY = "This vault has no recovery key in use, so there is nothing to recover it with."
+_START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
+    "vault_still_openable": (
+        "the Servonaut service says your vault identity can still open this vault; refresh and open it, "
+        f"and if it still does not open, contact support at {CONTACT_URL}"
+    ),
+    "recovery_key_exists": _RECOVERY_KEY_STAYS,
+    "version_conflict": "the vault changed while you were reading; review it again",
+    "invalid_signature": (
+        "the Servonaut service did not accept the signature; review the vault again, and if this stays so, "
+        f"contact support at {CONTACT_URL}"
+    ),
+    "no_identity": _ACTIONABLE_CODES["no_identity"],
+    "identity_unconfirmed": _ACTIONABLE_CODES["identity_unconfirmed"],
+    "concurrent_change": "the vault was changed at the same moment; try again",
+    "identity_compromised": (
+        "your vault identity was reported compromised and has to be reset first; "
+        "`servonaut vault status` says what to do before that"
+    ),
+    "identity_not_ready": _ACTIONABLE_CODES["no_identity"],
+    "reset_pending": "a reset of your vault identity is waiting; finish or cancel the reset first",
+    "mfa_required": "this needs a recent second factor; run `servonaut login --force`, then repeat",
+    "vault_read_only": "the Servonaut service is not accepting vault changes right now; try again later",
+    "feature_disabled": "this is switched off on the Servonaut service right now; try again later",
+    "rate_limited": "too many requests; wait a minute and try again",
+    "not_personal": "only your own personal vault can be removed",
+    "state_unknown": (
+        "the Servonaut service does not say whether anything else can still open this vault; "
+        "try again later, or update Servonaut"
+    ),
+    "capability_missing": "this Servonaut service cannot remove a vault yet; try again later",
+    "vault_unverified": (
+        f"the vault's data does not fit together; if this stays so, contact support at {CONTACT_URL}"
+    ),
+    "name_mismatch": "what you typed does not match",
+    "unreadable_answer": "the service's answer about this vault could not be read; try again, or update Servonaut",
+    "could_not_check": "the vault could not be checked ({reason}); try again",
+    "recovered_key_exists": (
+        "your vault identity holds a key to this vault that was recovered with a recovery key. This version "
+        "of Servonaut cannot open it yet. Keep the vault if you want to wait for one that can. To delete it "
+        "for good, review it again and confirm that you give it up"
+    ),
+    "recovery_and_recovered_key_exist": (
+        "a vault recovery key can still open this vault, and your vault identity holds a key to it that was "
+        "recovered with a recovery key. This version of Servonaut cannot open it yet. Keep the vault if you "
+        "want to wait for one that can. To delete it for good, review it again and confirm that you give up "
+        "both"
+    ),
+    "refused": "the Servonaut service refused ({reason})",
+}.items()}
+_START_OVER_REFUSALS["vault_gone"] = "this vault no longer exists; nothing was changed on this computer"
+_START_OVER_REFUSALS["outcome_pending"] = (
+    "the Servonaut service did not answer. Your vault is still there right now, but the request may still "
+    "be carried out. Look again in a few minutes before you decide anything"
+)
+_START_OVER_REFUSALS["outcome_unknown"] = (
+    "we could not tell whether your vault was removed: the Servonaut service did not answer. "
+    "Nothing else was changed on this computer. Start over again; it checks first"
+)
 
 # An SSH key rotation first rotates a vault key that is due; these say why it
 # stopped there, before any server was touched.
@@ -389,7 +529,7 @@ def is_unverified_data(exc: BaseException) -> bool:
     The subclasses mean something else: a vault that changed meanwhile, or a
     changed identity that waits for approval.
     """
-    return type(exc) is IntegrityError
+    return type(exc) in (IntegrityError, UnknownSignerError)
 
 
 def loggable_failure(exc: BaseException) -> str:

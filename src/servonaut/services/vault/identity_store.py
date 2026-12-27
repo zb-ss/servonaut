@@ -27,7 +27,8 @@ from .crypto import (
     x25519_public,
 )
 from .errors import NO_LOCAL_IDENTITY, VaultUserError
-from .state_lock import state_lock
+from .platform_support import require_vault_platform
+from .state_lock import remove_stale_temporaries, state_lock
 
 IDENTITY_EXISTS = "a local vault identity already exists; unlock or recover it first"
 IDENTITY_REPLACED = (
@@ -137,6 +138,7 @@ class IdentityStore:
         allow_file_key_store: bool = False,
         environment_key: str | None = None,
     ) -> None:
+        require_vault_platform()
         if path is None:
             custody_root = ensure_default_custody_root()
             self._path = custody_root / "vault" / "vault_keys.json"
@@ -646,6 +648,8 @@ def _write_private_bytes(path: Path, value: bytes) -> None:
     _ensure_private_directory(path.parent)
     if path.exists():
         _require_private_file(path)
+    # Every caller holds the identity's lock.
+    remove_stale_temporaries(path.parent, f".{path.name}.")
     fd, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         os.fchmod(fd, 0o600)

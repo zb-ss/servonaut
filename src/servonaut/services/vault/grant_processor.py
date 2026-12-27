@@ -8,7 +8,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from . import crypto
-from .display import UNKNOWN_STATUS_REASON, UNLISTED_IDENTITY_REASON
+from .display import UNKNOWN_STATUS_REASON, UNLISTED_IDENTITY_REASON, roster_status
+from .reported_holder import approval_stands
 from .roster_pins import IdentityPinChangedError
 from .team_vault_client import (
     TeamVaultClient,
@@ -44,7 +45,7 @@ def describe_run(result: dict[str, Any], vault: Mapping[str, Any]) -> dict[str, 
     roster = [entry for entry in vault.get("roster") or [] if isinstance(entry, Mapping)]
     counts: dict[str, int] = {}
     for entry in roster:
-        status = "granted" if entry.get("user_id") in accepted else str(entry.get("status") or "unknown")
+        status = "granted" if entry.get("user_id") in accepted else roster_status(entry) or "unknown"
         counts[status] = counts.get(status, 0) + 1
     team = vault.get("team") if isinstance(vault.get("team"), Mapping) else {}
     result["vault"] = {
@@ -94,12 +95,16 @@ class GrantProcessor:
             # A personal vault is only ever shared with its owner.
             return describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
         require_current_grant(vault)
+        if self._vaults.key_change_due(str(vault["vault_id"])):
+            # Nobody is given a key that was taken from a reported identity.
+            return describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
         identity = current_identity(self._vaults._identity_store)
         version = int(vault["current_version"])
         version_record = next(item for item in vault["versions"] if int(item["version"]) == version)
         version_key = base64.b64decode(version_record["public_key"], validate=True)
         grants: list[dict[str, Any]] = []
         pending: list[dict[str, Any]] = []
+        confirmed = self._vaults.confirmed_access(str(vault["vault_id"]))
         unsupported: list[dict[str, Any]] = []
         for entry in vault.get("roster", []):
             if not isinstance(entry, Mapping):
@@ -139,7 +144,14 @@ class GrantProcessor:
                 fingerprint = self._vaults._pins.verify_identity(recipient)
             if is_changed and not self._declares_entry_user(entry, recipient):
                 continue
-            needs_local_check = is_changed or (needs_approval and (self._strict or not web_approval))
+            # Not let in on the service's word alone: the recorded approval was made
+            # with a reported identity, or this vault's key was taken back from one.
+            doubtful = str(recipient.get("identity_id")) != str(identity.identity_id) and (
+                not approval_stands(vault, entry.get("approval"))
+                or (confirmed is not None and fingerprint.hex() not in confirmed
+                    and not self._vaults.approved_by_me(str(vault["vault_id"]), entry, fingerprint))
+            )
+            needs_local_check = is_changed or doubtful or (needs_approval and (self._strict or not web_approval))
             if needs_local_check:
                 if approval is None:
                     pending.append(self._pending(entry, fingerprint, is_changed))
@@ -147,8 +159,9 @@ class GrantProcessor:
                 if not await self._pin_if_accepted(entry, recipient, fingerprint, approval, is_changed):
                     pending.append(self._pending(entry, fingerprint, is_changed))
                     continue
-                if needs_approval:
+                if needs_approval or doubtful:
                     await self._approve(vault, entry, fingerprint, identity)
+                self._vaults.confirm_access(str(vault["vault_id"]), fingerprint)
             grants.append(
                 self._grant(vault, version, version_key, vault_key, recipient, fingerprint, identity)
             )

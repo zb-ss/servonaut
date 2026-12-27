@@ -46,7 +46,8 @@ async def test_awaiting_approval_recipient_is_never_sealed_without_approval() ->
             return False
 
     roster = SimpleNamespace(waits=lambda _identity: False, unlisted=lambda _vault, _identity: False)
-    vaults = SimpleNamespace(_pins=Pins(), roster=roster)
+    vaults = SimpleNamespace(
+        _pins=Pins(), roster=roster, key_change_due=lambda _vault: False, confirmed_access=lambda _vault: None)
     service = RotationService(vaults, None, strict_verification=False)
     grants = await service._recipient_grants(
         {"vault_id": "v", "scope": "team:t", "roster": [{"role": "member", "status": "awaiting_approval", "identity": recipient}]},
@@ -61,7 +62,8 @@ async def test_a_roster_identity_the_vault_does_not_list_is_not_sealed_to(monkey
     local = SimpleNamespace(
         identity_id="local", user_id=1, fingerprint="aa" * 32, signing_seed=b"a" * 32, encryption_secret_key=b"b" * 32)
     vaults = SimpleNamespace(
-        _pins=None, roster=SimpleNamespace(waits=lambda _identity: False, unlisted=lambda _vault, _identity: True))
+        _pins=None, roster=SimpleNamespace(waits=lambda _identity: False, unlisted=lambda _vault, _identity: True),
+        key_change_due=lambda _vault: False, confirmed_access=lambda _vault: None)
     left_out: list = []
     grants = await RotationService(vaults, None, strict_verification=False)._recipient_grants(
         {"vault_id": "v", "scope": "team:t", "roster": [{"user_id": 2, "role": "member", "status": "granted",
@@ -80,7 +82,8 @@ async def test_a_roster_identity_the_vault_does_not_list_is_not_granted_to(monke
     monkeypatch.setattr(grant_processor, "current_identity", lambda _store: None)
     vaults = SimpleNamespace(
         verify_vault=lambda _vault: None, open_my_grant=lambda _vault: b"f" * 32, _identity_store=None, _pins=None,
-        roster=SimpleNamespace(waits=lambda _identity: False, unlisted=lambda _vault, _identity: True))
+        roster=SimpleNamespace(waits=lambda _identity: False, unlisted=lambda _vault, _identity: True),
+        key_change_due=lambda _vault: False, confirmed_access=lambda _vault: None)
     result = await grant_processor.GrantProcessor(vaults).process_auto_grants({
         "vault_id": "v", "scope": "team:t", "current_version": 1,
         "versions": [{"version": 1, "public_key": base64.b64encode(b"e" * 32).decode()}],
@@ -94,7 +97,8 @@ async def test_a_waiting_member_is_not_sealed_to_at_a_rotation() -> None:
     local = SimpleNamespace(
         identity_id="local", user_id=1, fingerprint="aa" * 32, signing_seed=b"a" * 32, encryption_secret_key=b"b" * 32)
     vaults = SimpleNamespace(
-        _pins=None, roster=SimpleNamespace(waits=lambda _identity: True, unlisted=lambda _vault, _identity: False))
+        _pins=None, roster=SimpleNamespace(waits=lambda _identity: True, unlisted=lambda _vault, _identity: False),
+        key_change_due=lambda _vault: False, confirmed_access=lambda _vault: None)
     left_out: list = []
     grants = await RotationService(vaults, None, strict_verification=False)._recipient_grants(
         {"vault_id": "v", "scope": "team:t", "roster": [{"user_id": 2, "role": "member", "status": "granted",

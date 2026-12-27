@@ -637,12 +637,19 @@ remain on the device; the service stores encrypted records and signed metadata.
 Sign in first with `servonaut login`. On a server that does not provide the
 feature, existing local and Bitwarden SSH configuration continues to work.
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+On Windows, every `servonaut vault` and `servonaut ca` command says so and exits
+with code 1; with `--json` it prints one object with the code
+`vault_unsupported_platform`.
+
 ```
 servonaut vault status
 servonaut vault setup
 servonaut vault recover
 servonaut vault identity confirm
 servonaut vault devices list|approve|revoke
+servonaut vault reset-identity --reason lost_all_devices|compromised|rotate [--yes]
+servonaut vault start-over [--vault VAULT] [--dry-run] [--no-create]
 ```
 
 `setup` displays a recovery key once. Record it offline before continuing.
@@ -670,13 +677,62 @@ the same step:
   from a device you already use, or `servonaut vault recover` with your
   recovery key.
 
-Servonaut also keeps your Memory Sync key and your config sync key in your personal vault, as items named "Servonaut Memory Sync key" and "Servonaut config sync key". `servonaut vault items` lists them by those names and never shows their contents; they cannot be deleted while they are in use. Your vault recovery key is the only way to recover them if you lose access to the vault. To move an account that still uses a passphrase, run `servonaut memory move-key-to-vault`; see [Moving an existing account to the vault](memory.md#moving-an-existing-account-to-the-vault).
+Servonaut also keeps your Memory Sync key and your config sync key in your personal vault, as items named "Servonaut Memory Sync key" and "Servonaut config sync key". `servonaut vault items` lists them by those names and never shows their contents; they cannot be deleted while they are in use. Your recovery key (it starts with `SVRK1-`) is the only way back into the vault if you lose all your devices. Without both, the vault and these keys cannot be opened again; see [Starting over](#starting-over-with-an-empty-personal-vault). To move an account that still uses a passphrase, run `servonaut memory move-key-to-vault`; see [Moving an existing account to the vault](memory.md#moving-an-existing-account-to-the-vault).
 
 Use `servonaut vault devices approve <device-id>` only while comparing the
 six-digit safety code on both devices. A mismatch rejects that registration;
 start again with the new device rather than retrying it. `devices revoke` asks
 for a reason because reporting a device as lost or compromised can require
 vault-key rotation and expose affected SSH keys for review.
+
+### The two recovery keys
+
+- **Your recovery key** starts with `SVRK1-`. `vault setup` shows it once. `vault recover` uses it to add a device when you have no other one.
+- **A vault's recovery key** starts with `SVTR1-`. It belongs to one vault and `vault escrow setup` shows it once. It opens team vaults. Servonaut cannot yet open a personal vault with it after an identity reset.
+
+### Resetting your vault identity
+
+`vault reset-identity` replaces your vault identity, for example after you lost every device and your `SVRK1-` recovery key. Before anything is sent it says what you would lose.
+
+Team vaults that only you can open are named, with the members who are waiting for access to them. Their items would be lost for the whole team. To keep them, let somebody else in first with `servonaut vault grants process`. To go on, you type the name of each such vault at a terminal; `--yes` does not skip that:
+
+```
+You are the only one who can open these team vaults. After the reset their items are lost for the whole team:
+  "Team vault" (team example-team)
+    Waiting for access: Alex Example
+To keep them, let somebody else in first: servonaut vault grants process
+Type Team vault to give up this vault, or press Enter to stop:
+```
+
+The items of your personal vault cannot be opened after a reset. `vault start-over` then makes a new, empty one.
+
+### Starting over with an empty personal vault
+
+When nothing can open your personal vault any more, `vault list` shows it as `cannot be opened` in the State column and `vault status` says:
+
+```
+Next step: Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device and no recovery key holds its key. You can start over with an empty vault; the items in the old one are lost.
+  Run: servonaut vault start-over
+```
+
+`start-over` removes that vault for good and creates a new, empty one. It only works on your own personal vault. It first lists what would be removed: the items (names are encrypted, so SSH keys are shown by fingerprint), your servers that use a key from the vault, config snapshots, exposure warnings and the Memory Sync key. `--dry-run` shows this list and sends nothing.
+
+To go on you type the vault's name at a terminal. If the vault still has its own `SVTR1-` recovery key, you are first asked to type `LOST`; keep the vault instead if you still have that key and want to wait until Servonaut can use it. This case can also need a recent two-factor sign-in (`servonaut login --force`).
+
+| Option | What it does |
+| --- | --- |
+| `--vault VAULT` | Vault id, or the vault's name as `vault list` shows it. |
+| `--dry-run` | Only show what would be removed. |
+| `--no-create` | Do not create a new vault afterwards. |
+
+The command exits with `0` when it finished, `1` when it was refused and `5` when you stopped it. With `--json` it prints one object, and a refusal carries a `code`. If the service did not answer, run the command again: it checks what happened first.
+
+Afterwards:
+
+- Import your SSH keys again: `servonaut vault import ssh --vault Personal --path ~/.ssh/<key>`.
+- Remove the old public keys from `authorized_keys` on your servers if a lost device could still hold the private keys.
+- Set up Memory Sync again: open **Memory Sync** and choose **Set up Memory Sync**. Memory uploaded before stays on the service, but it can no longer be opened.
+- Config sync makes a new key with your next upload.
 
 Vault and item commands are:
 
@@ -840,7 +896,8 @@ grant. Run that command once for a key made with Servonaut 2.38 or earlier. The
 label has 1 to 100 characters, with no control characters and no blanks at its
 start or end. `servonaut vault escrow recover` uses a hidden
 prompt. A lost or compromised report can require a fresh MFA login before
-escrow recovery.
+escrow recovery. Servonaut cannot yet open a personal vault with such a key
+after an identity reset.
 
 ---
 

@@ -7,6 +7,10 @@ from typing import Any
 import pytest
 from textual.widgets import Static
 
+from servonaut.screens._vault_blocked import unopenable_sentence
+from servonaut.services.vault.app_keys import PersonalVaultUnopenable
+from servonaut.services.vault.reported_holder import saved_under
+
 from tests._async_bounds import wait_until
 from tests.test_vault_screen import _OnboardingService, _StyledVaultHost
 
@@ -44,7 +48,8 @@ async def test_the_status_line_and_inspector_explain_an_unopenable_personal_vaul
         facts = _text(screen, "#vault_inspector_facts")
         assert "State: cannot be opened" in facts
         assert "no device and no recovery key holds its key" in facts
-        assert "start over" not in (_text(screen, "#vault_status") + facts).lower()
+        # The screen cannot remove a vault itself: it names the command that can.
+        assert "servonaut vault start-over" in facts
 
 
 @pytest.mark.asyncio
@@ -123,7 +128,7 @@ async def test_a_personal_vault_with_a_grant_can_still_be_closed() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
-async def test_a_key_holder_who_needs_support_is_named_and_nothing_else_is_offered(size) -> None:
+async def test_a_reported_key_holder_is_named_as_the_way_back(size) -> None:
     row = _team()
     row["roster"][0]["status"] = "identity_compromised"
     app = _StyledVaultHost(_OnboardingService(vaults=[row]))
@@ -131,9 +136,43 @@ async def test_a_key_holder_who_needs_support_is_named_and_nothing_else_is_offer
         screen = await _loaded(app, pilot)
 
         status = _text(screen, "#vault_status")
-        assert "Dana [bold]Example still holds its key." in status
-        assert "Contact support before anybody changes anything." in status
+        assert "Dana [bold]Example still can, but their vault identity was reported" in status
+        assert "Nobody there may reset it yet" in status and "vault rotate --vault" in status
+
+
+@pytest.mark.asyncio
+async def test_an_unnamed_key_holder_is_not_to_be_made_admin() -> None:
+    row = _team()
+    del row["roster"]
+    app = _StyledVaultHost(_OnboardingService(vaults=[row]))
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _loaded(app, pilot)
+
+        status = _text(screen, "#vault_status")
+        assert "could not read who that is. Refresh before you change anything" in status
         assert "admin" not in status
+
+
+def test_a_refused_personal_vault_is_explained_with_the_screens_own_sentence() -> None:
+    assert "no device and no recovery key" in unopenable_sentence(PersonalVaultUnopenable("start_over", "x"))
+    assert unopenable_sentence(PersonalVaultUnopenable()) is None
+    assert unopenable_sentence(OSError("offline")) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["action_grants", "action_rotate"])
+async def test_a_closed_personal_vault_with_a_grant_runs_no_vault_work(action: str) -> None:
+    vault = {**_personal(), "my_grant": {"version": 1}}
+    app = _StyledVaultHost(_OnboardingService(vaults=[vault]))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app, pilot)
+        screen._status("")
+
+        getattr(screen, action)()
+        await pilot.pause()
+
+        assert app.screen is screen
+        assert "cannot be opened any more" in _text(screen, "#vault_status")
 
 
 @pytest.mark.asyncio
@@ -149,3 +188,135 @@ async def test_demo_mode_hides_the_key_holders_name() -> None:
         shown = _text(screen, "#vault_status") + _text(screen, "#vault_inspector_facts")
         assert "Dana" not in shown
         assert "[person]" in shown
+
+
+_SIZES = [(160, 50), (100, 30)]
+_ITEM_NAME = "Deploy [bold]key"
+
+
+def _redacting(app, secret: str) -> None:
+    app.demo_mode = True
+    app.redaction_service = SimpleNamespace(
+        scrub_stream=lambda text: str(text).replace(secret, "[hidden]"),
+        redact_name=lambda name: str(name).replace(secret, "[hidden]"),
+    )
+
+
+def _service_with_items(count: int, *, noted: bool = True) -> _OnboardingService:
+    """An open team vault whose items were last saved under the identity of the note, if there is one."""
+    row = {**_team(), "my_grant": {"version": 1}, "access_recovery": None}
+    rows = [{"item_id": f"item-{number}", "type": "secret", "revision": 1, "author_identity_id": "sam",
+             "name": f"{_ITEM_NAME} {number}"} for number in range(1, count + 1)]
+    service = _OnboardingService(vaults=[row])
+
+    async def list_items(**_kwargs):
+        return {"data": rows}
+
+    async def ssh_key_choices(**_kwargs):
+        return []
+
+    service.list_items = list_items
+    service.ssh_key_choices = ssh_key_choices
+    service.reported_items = lambda *, vault_id, rows, names: saved_under(rows, "sam", names) if noted else []
+    return service
+
+
+async def _items_status(app, pilot) -> str:
+    screen = await _loaded(app, pilot)
+    screen.action_items()
+    await wait_until(lambda: screen._table_mode == "items" and not screen._busy_work
+                     and any(said in _text(screen, "#vault_status") for said in ("Items loaded", "Last saved under")))
+    return _text(screen, "#vault_status")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", _SIZES)
+@pytest.mark.parametrize("count", [1, 7])
+async def test_the_items_view_names_what_the_reported_member_saved_last(size, count) -> None:
+    app = _StyledVaultHost(_service_with_items(count))
+    async with app.run_test(size=size) as pilot:
+        status = await _items_status(app, pilot)
+
+        assert "Last saved under the reported vault identity" in status
+        assert "check them before you use them" in status
+        for number in range(1, min(count, 5) + 1):
+            assert f"{_ITEM_NAME} {number}" in status
+        assert f"{_ITEM_NAME} 6" not in status
+        assert ("and 2 more" in status) is (count == 7)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", _SIZES)
+async def test_the_items_view_says_nothing_about_it_without_a_note(size) -> None:
+    app = _StyledVaultHost(_service_with_items(1, noted=False))
+    async with app.run_test(size=size) as pilot:
+        status = await _items_status(app, pilot)
+
+        assert "reported" not in status and "Items loaded" in status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", _SIZES)
+async def test_demo_mode_hides_the_names_of_those_items(size) -> None:
+    app = _StyledVaultHost(_service_with_items(7))
+    _redacting(app, _ITEM_NAME)
+    async with app.run_test(size=size) as pilot:
+        status = await _items_status(app, pilot)
+
+        assert "Last saved under the reported vault identity" in status
+        assert "Deploy" not in status and "[hidden] 1" in status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", _SIZES)
+async def test_the_due_key_change_is_said_until_it_was_made(size) -> None:
+    row = _team()
+    due = [row["vault_id"]]
+    service = _OnboardingService(vaults=[row])
+    service.key_change_due_ids = lambda: list(due)
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=size) as pilot:
+        screen = await _loaded(app, pilot)
+
+        for selector in ("#vault_status", "#vault_inspector_facts"):
+            shown = _text(screen, selector)
+            assert "Platform [team]: access came from" in shown and "Change the vault key now" in shown
+
+        due.clear()
+        screen.action_refresh()
+        await wait_until(lambda: "Change the vault key now" not in _text(screen, "#vault_status"))
+        screen = await _loaded(app, pilot)
+
+        for selector in ("#vault_status", "#vault_inspector_facts"):
+            assert "Change the vault key now" not in _text(screen, selector)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", _SIZES)
+async def test_demo_mode_hides_the_vault_name_in_the_due_key_change(size) -> None:
+    row = _team()
+    service = _OnboardingService(vaults=[row])
+    service.key_change_due_ids = lambda: [row["vault_id"]]
+    app = _StyledVaultHost(service)
+    _redacting(app, row["name"])
+    async with app.run_test(size=size) as pilot:
+        screen = await _loaded(app, pilot)
+
+        for selector in ("#vault_status", "#vault_inspector_facts"):
+            shown = _text(screen, selector)
+            assert "[hidden]: access came from" in shown and "Platform" not in shown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role, says", [
+    ("owner", "must be changed (Rotate vault key)"), ("member", "Ask an owner or admin"),
+])
+async def test_a_key_change_the_service_asks_for_is_said(role, says) -> None:
+    row = {**_team(), "my_role": role, "rotation": {"required": True}}
+    app = _StyledVaultHost(_OnboardingService(vaults=[row]))
+    async with app.run_test(size=_SIZES[0]) as pilot:
+        screen = await _loaded(app, pilot)
+
+        for selector in ("#vault_status", "#vault_inspector_facts"):
+            shown = _text(screen, selector)
+            assert "the vault key must be changed" in shown and says in shown

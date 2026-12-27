@@ -319,6 +319,16 @@ def escrow_message(vault_id: str, escrow_id: str, enc_public_key: bytes, label: 
     return msg("svn-tv-escrow-v1", _text(vault_id), _text(escrow_id), _require_length(enc_public_key, 32, "escrow encryption public key"), _text(label), _text(owner_identity_id))
 
 
+def discard_message(
+    vault_id: str, version: int, record_hash: bytes, identity_id: str, recovery_key_lost: bool,
+) -> bytes:
+    """What the identity key signs to remove a personal vault nothing can open."""
+    return msg(
+        "svn-tv-discard-v1", _text(vault_id), u64(version),
+        _require_length(record_hash, 32, "vault record hash"), _text(identity_id), u64(int(recovery_key_lost)),
+    )
+
+
 def recipient_approval_message(vault_id: str, recipient_user_id: int, recipient_identity_id: str, recipient_fingerprint: bytes, approver_identity_id: str) -> bytes:
     return msg("svn-vi-approve-v1", _text(vault_id), u64(recipient_user_id), _text(recipient_identity_id), _require_length(recipient_fingerprint, 32, "recipient fingerprint"), _text(approver_identity_id))
 
@@ -609,6 +619,47 @@ def build_krl(ca_public_key: bytes, krl_version: int, generated_date: int, revok
         + b"\x01"
         + ssh_string(section)
     )
+
+
+class UnknownSignerError(IntegrityError):
+    """The chain links up, but who signed its current version is not known here."""
+
+
+def require_linked_chain(
+    records: Sequence[Mapping[str, Any]], identity_keys: Mapping[str, bytes],
+    highest_seen: tuple[int, bytes] | None = None,
+) -> int:
+    """What can be checked of a chain when not every signer is known.
+
+    Numbers, links, hashes, the head seen, and the signature of each version
+    whose signer's key is in *identity_keys*.
+
+    Returns the number of versions.
+
+    Raises:
+        IntegrityError: the chain has a gap, a wrong hash or signature, or was rolled back or forked.
+    """
+    previous = ZERO_HASH
+    hashes: list[bytes] = []
+    for expected, record in enumerate(records, start=1):
+        if record["version"] != expected or record["prev_hash"] != previous:
+            raise IntegrityError("vault version chain has a gap or invalid predecessor")
+        message = version_message(
+            str(record["vault_id"]), str(record["scope"]), expected, record["public_key"], record["prev_hash"],
+            str(record["creator_identity_id"]),
+        )
+        signing_key = identity_keys.get(str(record["creator_identity_id"]))
+        if signing_key is not None and not verify(signing_key, message, record["signature"]):
+            raise IntegrityError("vault version signature is invalid")
+        previous = record_hash(message, record["signature"])
+        if previous != record["record_hash"]:
+            raise IntegrityError("vault version record hash is invalid")
+        hashes.append(previous)
+    if highest_seen is not None and (
+        len(hashes) < highest_seen[0] or hashes[highest_seen[0] - 1] != highest_seen[1]
+    ):
+        raise IntegrityError("vault version chain rolled back or forked")
+    return len(hashes)
 
 
 def verify_version_chain(records: Sequence[Mapping[str, Any]], identity_keys: Mapping[str, bytes], highest_seen: tuple[int, bytes] | None = None) -> tuple[int, bytes]:

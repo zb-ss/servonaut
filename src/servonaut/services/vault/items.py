@@ -18,6 +18,7 @@ from typing import Any
 from . import crypto
 from .display import terminal_safe
 from .roster_pins import decode_b64
+from .reported_holder import counts_as_wrapper
 from .team_vault_client import (
     TeamVaultClient,
     VaultChangedMeanwhileError,
@@ -221,6 +222,7 @@ class VaultItemService:
             raise ValueError("Servonaut keys can only be stored in the personal vault")
         self._vaults.open_my_grant(vault)
         require_current_grant(vault)
+        self._vaults.require_no_key_change_due(vault_id)
         identity = current_identity(self._vaults._identity_store)
         revision = expected_revision + 1
         key_version = _positive_int(vault.get("current_version"), "vault.current_version")
@@ -261,12 +263,18 @@ class VaultItemService:
         return await self._signed("PUT", f"/api/v1/vaults/{vault_id}/items/{item_id}", body)
 
     async def delete_item(
-        self, vault_id: str, item_id: str, revision: int, *, unbind: bool = False,
+        self, vault_id: str, item_id: str, revision: int, *, unbind: bool = False, unverified: bool = False,
     ) -> dict[str, Any]:
         _uuid(vault_id, "vault_id")
         _uuid(item_id, "item_id")
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
             raise ValueError("delete revision must be positive")
+        # Removing an item that does not verify is what a key change asks for, and
+        # it writes nothing with the vault key.
+        if not unverified and self._vaults.key_change_due(vault_id):
+            # A key change made on this computer is only settled once it was verified.
+            self._vaults.verify_vault(await self._vaults.get_vault(vault_id))
+            self._vaults.require_no_key_change_due(vault_id)
         identity = current_identity(self._vaults._identity_store)
         next_revision = revision + 1
         signature = crypto.sign(
@@ -415,7 +423,8 @@ class VaultItemService:
         )
         if not content_ok or not wrap_ok:
             raise VaultItemNotTrustedError("item content or wrap signature does not match its signer")
-        if not (author.approved or (wrapper.approved and wrapper.manages)):
+        counts = counts_as_wrapper(wrapper_id, self._vaults.reported_grant_note(vault_id))
+        if not (author.approved or (wrapper.approved and wrapper.manages and counts)):
             raise self._signer_not_approved(vault, author_id, wrapper_id)
 
     def _rewrap_signer(self, vault: Mapping[str, Any], identity_id: str) -> _RewrapSigner:
@@ -489,7 +498,8 @@ class VaultItemService:
         wrapper = by_identity.get(wrapper_id)
         wrapper_ok = False
         wrapper_untrusted = wrapper is not None and self._vaults.is_untrusted_signer(vault, wrapper, active_ids)
-        if wrapper is not None and not wrapper_untrusted and role_ok(wrapper, {"admin", "owner"}):
+        counts = counts_as_wrapper(wrapper_id, self._vaults.reported_grant_note(str(vault["vault_id"])))
+        if wrapper is not None and counts and not wrapper_untrusted and role_ok(wrapper, {"admin", "owner"}):
             wrapper_ok = int(item["key_version"]) == int(vault["current_version"]) and crypto.verify(
                 decode_b64(wrapper["sig_public_key"], "wrapper.sig_public_key"),
                 crypto.item_wrap_message(

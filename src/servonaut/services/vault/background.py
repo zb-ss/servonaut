@@ -31,6 +31,7 @@ def log_blocked_rotation(vault_id: str | None) -> None:
 
 # Vault ids already reported as waiting for an identity approval (T9: ids only).
 _LOGGED_BLOCKED_VAULTS: set[str] = set()
+_LOGGED_CLOSED_VAULTS: set[str] = set()
 
 
 def _is_canonical_uuid(value: Any) -> bool:
@@ -51,6 +52,14 @@ def log_blocked_vault(vault_id: Any) -> None:
         return
     _LOGGED_BLOCKED_VAULTS.add(label)
     logger.warning("Vault %s cannot be opened on this computer until a vault identity is approved.", label)
+
+
+def log_closed_vault(vault_id: str, reason: str) -> None:
+    """Say once per personal vault why it cannot be opened; *reason* is fixed text."""
+    if vault_id in _LOGGED_CLOSED_VAULTS or not _is_canonical_uuid(vault_id):
+        return
+    _LOGGED_CLOSED_VAULTS.add(vault_id)
+    logger.warning("%s", reason)
 
 
 def log_blocked_vaults(results: Any) -> None:

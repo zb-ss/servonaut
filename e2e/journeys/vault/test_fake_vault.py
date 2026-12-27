@@ -100,7 +100,7 @@ def test_seeded_team_is_a_client_verifiable_version_chain_with_a_real_grant(fake
         api=None,
         identity_store=SimpleNamespace(current_identity=lambda: identity, signer=lambda: identity.device),
         pins=RosterPins(lambda: pins, lambda saved: pins.update(saved)),
-        state=SimpleNamespace(load=lambda: {"vault_heads": heads}, record_vault_head=lambda vault_id, version, record_hash, _checked: heads.update({vault_id: {"version": version, "record_hash": record_hash}})),
+        state=SimpleNamespace(load=lambda: {"vault_heads": heads}, reported_grant_note=lambda _vault_id: None, record_vault_head=lambda vault_id, version, record_hash, _checked: heads.update({vault_id: {"version": version, "record_hash": record_hash}})),
     )
     payload = fake_cloud.vault._vault_payload(fake_cloud.vault._vaults[team["vault_id"]], 4242)
     assert client.verify_vault(payload)[0] == 1

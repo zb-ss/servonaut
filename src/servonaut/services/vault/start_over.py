@@ -1,15 +1,21 @@
 """Whether a vault this user holds no key for can still be opened by anything.
 
-Pure functions over a vault row as the service sends it and the identity status
+Pure functions and records over what the service sends and the identity status
 of ``VaultCommandService.status``: no requests and no local changes. The service
 field and capability names are each read in one function here.
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import re
+import unicodedata
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Optional
+
+from .display import terminal_safe
 
 # Who can still open the vault, the most useful answer first. A personal vault
 # only knows ``escrow`` and ``locked_out``.
@@ -18,13 +24,25 @@ ESCROW = "escrow"
 OWNER_ESCROW = "owner_escrow"
 HELD_BY_MEMBER = "held_by_member"
 LOCKED_OUT = "locked_out"
-_STATES = frozenset({ANOTHER_ADMIN, ESCROW, OWNER_ESCROW, HELD_BY_MEMBER, LOCKED_OUT})
+VIA_OWNER = "via_owner"
+_STATES = frozenset({ANOTHER_ADMIN, ESCROW, OWNER_ESCROW, HELD_BY_MEMBER, LOCKED_OUT, VIA_OWNER})
 _PERSONAL_STATES = frozenset({ESCROW, LOCKED_OUT})
 # The roles the service tells who can still open a team vault.
 _MANAGER_ROLES = frozenset({"owner", "admin"})
 _WAITING_ROLES = frozenset({"owner", "admin", "member"})
 # A key holder with this roster status cannot simply be made an admin.
 _SUPPORT_STATUS = "identity_compromised"
+# What the preview of a removal may say stands in its way.
+STILL_OPENABLE = "vault_still_openable"
+RECOVERY_KEY_EXISTS = "recovery_key_exists"
+_BLOCKERS = frozenset({None, STILL_OPENABLE, RECOVERY_KEY_EXISTS})
+_FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/=]{1,64}")
+# Typed instead of a name that cannot be typed back exactly.
+CONFIRM_PHRASE = "START OVER"
+_MAX_TYPED_NAME = 64
+# Printable characters that show as empty space.
+_BLANK_LOOKALIKES = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+_ANSWER_WORDS = frozenset({"y", "yes", "n", "no"})
 
 
 @dataclass(frozen=True)
@@ -92,6 +110,11 @@ def is_closed(vault: Mapping[str, Any]) -> bool:
     return vault.get("kind") == "personal" and vault.get("access_recovery") is not None
 
 
+def is_closed_personal(vault: Mapping[str, Any]) -> bool:
+    """Whether *vault* is a personal vault that nothing may pick or work on."""
+    return vault.get("kind") == "personal" and is_closed(vault)
+
+
 def offer(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Offer:
     """Whether starting over may be offered for *vault*; anything unclear means no."""
     reason = _refusal(vault, status)
@@ -117,7 +140,7 @@ def team_state(vault: Mapping[str, Any]) -> Optional[str]:
     if recovery is None or role not in _MANAGER_ROLES:
         return None
     # An owner is never sent to the owner.
-    if recovery.state == OWNER_ESCROW and role == "owner":
+    if recovery.state in {OWNER_ESCROW, VIA_OWNER} and role == "owner":
         return None
     return recovery.state
 
@@ -166,7 +189,7 @@ def vault_state(vault: Mapping[str, Any]) -> str:
         return "recovery_key" if personal_state(vault) == ESCROW else "cannot_open"
     words = {
         LOCKED_OUT: "cannot_open", ESCROW: "recovery_key", OWNER_ESCROW: "recovery_key",
-        HELD_BY_MEMBER: "held_by_member",
+        HELD_BY_MEMBER: "held_by_member", VIA_OWNER: "cannot_open",
     }
     word = words.get(team_state(vault) or "")
     if word is not None:
@@ -216,3 +239,183 @@ def _member_name(entry: Optional[Mapping[str, Any]]) -> Optional[str]:
         if isinstance(value, str) and value.strip():
             return value
     return None
+
+
+# -- removing a personal vault and starting over ------------------------------
+
+
+class UnreadableAnswer(ValueError):
+    """The service's answer about a removal is not what it has to be; nothing is guessed."""
+
+
+@dataclass(frozen=True)
+class RemovalCounts:
+    """What a removal takes, or took, with the vault."""
+
+    items: int
+    credential_bindings: int
+    open_exposures: int
+    config_snapshots: int
+    memory_key_retired: bool
+
+
+@dataclass(frozen=True)
+class DiscardPreview:
+    """``GET …/discard``: what a removal would take now, and what stands in its way."""
+
+    vault_id: str
+    version: int
+    record_hash: str
+    blocked_by: Optional[str]
+    escrow_ids: tuple[str, ...]
+    mfa_required: bool
+    would_remove: RemovalCounts
+    items_by_type: Mapping[str, int]
+    ssh_key_fingerprints: tuple[str, ...]
+
+
+def parse_preview(data: object, vault_id: str) -> DiscardPreview:
+    """The preview for *vault_id*, read strictly."""
+    body = _own_answer(data, vault_id)
+    version, record_hash = body.get("version"), body.get("record_hash")
+    _require(_is_count(version) and version >= 1 and _is_hash(record_hash))
+    blocked_by = body.get("blocked_by", "")
+    _require(blocked_by is None or (isinstance(blocked_by, str) and blocked_by in _BLOCKERS))
+    escrow_ids, mfa = body.get("escrow_ids"), body.get("mfa_required")
+    _require(isinstance(escrow_ids, list) and all(_is_uuid(item) for item in escrow_ids))
+    _require(isinstance(mfa, bool))
+    by_type, fingerprints = body.get("items_by_type"), body.get("ssh_key_fingerprints")
+    _require(isinstance(by_type, Mapping) and all(
+        isinstance(key, str) and _is_count(value) for key, value in by_type.items()))
+    _require(isinstance(fingerprints, list) and all(
+        isinstance(value, str) and _FINGERPRINT.fullmatch(value) for value in fingerprints))
+    return DiscardPreview(
+        vault_id, version, record_hash, blocked_by, tuple(escrow_ids), mfa,
+        _counts(body.get("would_remove")), dict(by_type), tuple(fingerprints),
+    )
+
+
+def parse_removed(data: object, vault_id: str) -> RemovalCounts:
+    """The counts of a successful removal of *vault_id*."""
+    body = _own_answer(data, vault_id)
+    _require(body.get("discarded") is True)
+    return _counts(body.get("removed"))
+
+
+def _require(condition: object) -> None:
+    if not condition:
+        raise UnreadableAnswer("the service's answer about the vault could not be read")
+
+
+def _own_answer(data: object, vault_id: str) -> Mapping[str, Any]:
+    _require(isinstance(data, Mapping) and data.get("vault_id") == vault_id)
+    return data
+
+
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_hash(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return len(base64.b64decode(value, validate=True)) == 32
+    except (binascii.Error, ValueError):
+        return False
+
+
+def _counts(value: object) -> RemovalCounts:
+    _require(isinstance(value, Mapping))
+    numbers = [value.get(name) for name in ("items", "credential_bindings", "open_exposures", "config_snapshots")]
+    retired = value.get("memory_key_retired")
+    _require(all(_is_count(number) for number in numbers) and isinstance(retired, bool))
+    return RemovalCounts(*numbers, retired)
+
+
+def _can_be_typed_as_seen(name: str) -> bool:
+    """Plain text whose every character is what it looks like, and no answer to a yes/no question."""
+    return (
+        name.isprintable() and unicodedata.normalize("NFKC", name) == name
+        and not _BLANK_LOOKALIKES.intersection(name) and name.casefold() not in _ANSWER_WORDS
+    )
+
+
+def confirm_word(name: object) -> str:
+    """What has to be typed to remove the vault called *name*."""
+    typeable = (
+        isinstance(name, str) and 0 < len(name) <= _MAX_TYPED_NAME
+        and name == name.strip() and terminal_safe(name) == name
+        and _can_be_typed_as_seen(name)
+    )
+    return name if typeable else CONFIRM_PHRASE
+
+
+@dataclass(frozen=True)
+class StartOverReview:
+    """What the person reads before confirming. Names come from the service: escape them."""
+
+    vault_id: str
+    vault_name: str
+    confirm_word: str
+    version: int
+    record_hash: str
+    # What removing it gives up, each needing the person's statement:
+    # "recovery_key" (one may exist), "recovered" (this identity holds a key it
+    # cannot use yet). Empty when there is nothing to give up.
+    give_up: tuple[str, ...]
+    # A recent second factor is missing for the recovery-key statement.
+    mfa_required: bool
+    would_remove: RemovalCounts
+    items_by_type: Mapping[str, int]
+    ssh_key_fingerprints: tuple[str, ...]
+    # The user's own servers whose key goes; ``None`` when they could not be read.
+    servers: Optional[tuple[str, ...]]
+    # The names do not add up to the service's count.
+    servers_may_be_incomplete: bool
+    # Labels of the vault's recovery keys: where a person may have kept one.
+    recovery_key_labels: tuple[str, ...]
+    can_create_new_vault: bool
+    # When a request to remove it was sent that got no answer and may still be
+    # carried out (seconds since 1970); None when there is none.
+    earlier_request_unanswered: Optional[int]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class StartOverConfirmation:
+    """The person's own answers to a review, and what that review showed. No field has a default."""
+
+    vault_id: str
+    version: int
+    record_hash: str
+    would_remove: RemovalCounts
+    items_by_type: Mapping[str, int]
+    ssh_key_fingerprints: tuple[str, ...]
+    give_up: tuple[str, ...]
+    recovery_key_labels: tuple[str, ...]
+    typed_name: str
+    # "I give it up": everything the review's ``give_up`` names.
+    gives_up: bool
+    create_new_vault: bool
+
+
+@dataclass(frozen=True)
+class StartOverResult:
+    """The old vault is gone; what was taken with it and whether there is a new one."""
+
+    vault_id: str
+    # "removed", or "already_removed" when an earlier run or another computer did it.
+    outcome: str
+    # ``None`` when the service's answer did not arrive.
+    removed: Optional[RemovalCounts]
+    # "created", "not_asked", "not_in_plan", "failed", or "identity_reported":
+    # the vault identity was reported meanwhile, so another try cannot help.
+    new_vault: str
+    new_vault_id: Optional[str] = None
+    new_vault_error: Optional[str] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)

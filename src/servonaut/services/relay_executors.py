@@ -601,7 +601,11 @@ class RelayExecutors:
         runtime = self._vault_runtime
         if runtime is None:
             if requires_lease:
-                raise KnownToolError("native vault SSH binding has no active vault runtime")
+                from servonaut.services.vault.platform_support import vault_missing_reason
+
+                raise KnownToolError(vault_missing_reason(
+                    "native vault SSH binding has no active vault runtime"
+                ))
             return None
         resolver = getattr(runtime, "resolve_ssh", None)
         if resolver is None:

@@ -6,13 +6,13 @@ service. Both run against the hermetic FakeCloud on the default solo plan.
 """
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import pytest
 from textual.app import App
 from textual.widgets import Button, DataTable, Static
 
-from e2e.harness.fake_cloud.routes_vault_discard import access_state
 from e2e.harness.waits import wait_for_async
 from e2e.journeys.vault.test_cli_vault import (
     _assert_only_getpass_tty_access,
@@ -72,9 +72,9 @@ def test_solo_user_is_guided_from_setup_to_a_personal_vault(journey, fake_cloud,
     assert header.split() == ["Name", "Kind", "State", "Items", "Open", "exposures", "Vault", "ID"]
     assert row.split()[:5] == ["Personal", "personal", "open", "0", "0"]
 
-    # The grant is still there, but the service says nothing can open the vault.
+    # The grant stays, but an earlier identity now counts as the signer of the current version.
     vault_id = row.split()[-1]
-    fake_cloud.vault.set_access_recovery(vault_id, access_state("locked_out"))
+    fake_cloud.vault._vaults[vault_id]["versions"][-1]["creator_identity_id"] = str(uuid.uuid4())
     assert "Your personal vault cannot be opened any more" in _next_step(cli(home, "vault", "status"))
     closed = cli(home, "vault", "list")
     assert closed.returncode == 0, closed.describe()

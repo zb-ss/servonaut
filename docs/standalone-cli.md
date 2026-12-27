@@ -11,6 +11,8 @@ Each archive will include the base Servonaut CLI plus MCP, OVH, and Hetzner
 support. Desktop rendering and all voice runtimes, speech engines, and models
 are excluded.
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+
 The Google Cloud and Azure sign-in libraries are bundled. The integrations that
 use them are not available yet and follow in a later release.
 
