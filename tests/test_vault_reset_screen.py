@@ -143,3 +143,47 @@ async def test_a_vault_that_could_not_be_checked_is_typed_for_as_well(monkeypatc
 
         assert [word for word, _text in seen] == ["Ops [bold]", "Store", "RESET"]
         assert '"Lab"' in seen[-1][1]
+
+
+def _devices(count: int) -> list[dict[str, Any]]:
+    return [{"name": f"device-{number}", "platform": "linux", "status": "active",
+             "last_seen_at": f"2026-01-0{number}T10:00:00Z"} for number in range(1, count + 1)]
+
+
+class _Lost(_OnboardingService):
+    """A computer without the identity, on an account that still lists devices."""
+
+    async def status(self):
+        remote = {"identity": {"identity_id": "i", "trust_status": "confirmed"}, "devices": _devices(6)}
+        return {"remote": remote, "local_identity": None, "fingerprint": None}
+
+    async def reset_impact(self):
+        return ResetImpact((VaultAtStake("v-2", "Platform", "Platform", "web", ("Sam Example",), False),))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(100, 30), (160, 50)])
+async def test_losing_every_device_shows_what_is_at_stake_and_the_recovery_key_first(size):
+    app = _StyledVaultHost(_Lost())
+    async with app.run_test(size=size) as pilot:
+        await wait_until(lambda: getattr(app.screen, "_identity_state", "") == "remote_identity"
+                         and not app.screen._busy_work)
+        app.screen.action_lost_devices()
+        await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen)
+                         and bool(app.screen.query("#confirm_input")))
+        await pilot.pause(0.2)
+        said = " ".join(str(app.screen._description).split())
+        lines = str(app.screen._description).splitlines()
+
+        assert lines[0].startswith('"Platform": you are the only one')
+        assert "starts with SVRK1-" in said and "cancel and use Recover" in said
+        assert said.index("SVRK1-") < said.index("6 devices still hold")
+        assert "device-6, device-5, device-4 and 3 more" in said and "device-3" not in said
+        assert "The reset signs them out." in said
+        assert "Choose Start over on the Vault screen" in said
+        # Both are on screen without scrolling.
+        area = app.screen.query_one(".dialog-body").region
+        strips = app.screen._compositor.render_strips()[area.y:area.bottom]
+        drawn = " ".join(" ".join(
+            "".join(segment.text for segment in strip)[area.x:area.right] for strip in strips).split())
+        assert "you are the only one who can open it" in drawn and "cancel and use Recover" in drawn

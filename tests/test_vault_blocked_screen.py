@@ -111,7 +111,7 @@ async def test_losing_every_device_asks_with_the_devices_first_and_gives_that_re
         await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen))
         await pilot.pause()
         said = " ".join(str(part.render()) for part in app.screen.query(Static))
-        assert " · linux · last used 2026-01-02" in said and "gone" not in said
+        assert "1 device still holds your vault identity: " in said and "gone" not in said
         assert ("laptop [old]" in said) is not demo
         app.screen.query_one("#confirm_input", Input).value = "RESET"
         await pilot.pause()
@@ -239,7 +239,7 @@ async def test_a_closed_personal_vault_with_a_grant_runs_no_vault_work(action: s
         await pilot.pause()
 
         assert app.screen is screen
-        assert "cannot be opened any more" in _text(screen, "#vault_status")
+        assert "Your personal vault cannot be opened" in _text(screen, "#vault_status")
 
 
 @pytest.mark.asyncio

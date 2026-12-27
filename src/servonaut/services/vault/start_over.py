@@ -411,11 +411,14 @@ class StartOverResult:
     outcome: str
     # ``None`` when the service's answer did not arrive.
     removed: Optional[RemovalCounts]
-    # "created", "not_asked", "not_in_plan", "failed", or "identity_reported":
-    # the vault identity was reported meanwhile, so another try cannot help.
+    # "created", "not_asked", "not_in_plan", "failed", "identity_reported" (the
+    # vault identity was reported meanwhile, so another try cannot help), or
+    # "exists": another personal vault was made meanwhile, named below.
     new_vault: str
     new_vault_id: Optional[str] = None
     new_vault_error: Optional[str] = None
+    new_vault_name: Optional[str] = None
+    new_vault_closed: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

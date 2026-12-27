@@ -256,7 +256,7 @@ async def test_an_earlier_removal_is_finished_and_told() -> None:
         screen = await _opened(app, pilot, "done")
 
         said = _text(screen)
-        assert "already removed" in said and "how many things went with it is unknown" in said
+        assert said.count("already removed") == 1 and "Finishing on this computer" in said
         assert not service.confirmations
 
 
@@ -348,3 +348,248 @@ async def test_demo_mode_hides_names_and_takes_the_word_as_shown() -> None:
 
     (sent,) = service.confirmations
     assert sent.typed_name == "Alice things"
+
+
+async def _to_name(app: Any, pilot: Any) -> Any:
+    screen = await _opened(app, pilot)
+    await _reach(screen, pilot, "vso_continue", "name")
+    return screen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES)
+async def test_the_name_step_repeats_what_a_short_screen_may_have_hidden(size) -> None:
+    service = _Service(review(can_create_new_vault=False, earlier_request_unanswered=1000.0))
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=size) as pilot:
+        screen = await _to_name(app, pilot)
+
+        below = " ".join(str(screen.query_one("#vso_more", Static).render()).split())
+        assert "Memory Sync: its key is retired." in below
+        assert "no new one is made" in below and "may still be carried out" in below
+        _in_view(app, screen)
+
+
+@pytest.mark.asyncio
+async def test_on_a_short_terminal_the_review_box_is_the_larger_and_says_there_is_more() -> None:
+    app = _StyledVaultHost(_Service(review(servers=("web-1", "web-2", "web-3"))))
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _opened(app, pilot)
+        await pilot.pause(0.2)
+        main, side = screen.query_one("#vso_main"), screen.query_one("#vso_side")
+
+        assert main.region.height > side.region.height
+        assert main.border_subtitle == "Scroll for all details"
+
+
+@pytest.mark.asyncio
+async def test_a_second_press_of_create_vault_does_nothing() -> None:
+    service = _Service(new_vault="failed")
+    app = _StyledVaultHost(service)
+    created: list[Any] = []
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _to_name(app, pilot)
+        screen.query_one("#vso_name", Input).value = "Personal"
+        await pilot.pause()
+        await pilot.click("#vso_remove")
+        await wait_until(lambda: screen._step == "not_created")
+
+        release = asyncio.Event()
+
+        async def create(done):
+            created.append(done)
+            await release.wait()
+            return replace(done, new_vault="created", new_vault_id="v-new")
+
+        service.create_vault_after_start_over = create
+        button = screen.query_one("#vso_create", Button)
+        screen.post_message(Button.Pressed(button))
+        await wait_until(lambda: len(created) == 1)
+        screen.post_message(Button.Pressed(button))  # the second press, already on its way
+        await pilot.pause(0.2)
+        release.set()
+        await wait_until(lambda: screen._step == "done")
+        await pilot.pause(0.2)
+
+        assert len(created) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_vault_removed_elsewhere_is_not_called_a_lost_answer() -> None:
+    service = _Service()
+
+    async def already(confirmation):
+        return result(outcome="already_removed", removed=None)
+
+    service.start_over = already
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _to_name(app, pilot)
+        screen.query_one("#vso_name", Input).value = "Personal"
+        await pilot.pause()
+        await pilot.click("#vso_remove")
+        await wait_until(lambda: screen._step == "done")
+
+        assert "already removed" in _text(screen) and "answer was lost" not in _text(screen)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [
+    {"servers": ("db-9",)}, {"can_create_new_vault": False}, {"vault_name": "Other", "confirm_word": "Other"},
+    {"servers_may_be_incomplete": True},
+], ids=["servers", "plan", "name", "list-complete"])
+async def test_continue_says_when_what_was_read_changed(changed) -> None:
+    service = _Service(review(), review(**changed))
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _opened(app, pilot)
+        await pilot.click("#vso_continue")
+        await wait_until(lambda: service.read == 2 and screen._step != "loading")
+        await pilot.pause()
+
+        assert screen._step == "review" and "changed while you were reading" in _text(screen)
+
+
+@pytest.mark.asyncio
+async def test_looking_again_and_still_not_knowing_stays_on_that_step() -> None:
+    service = _Service(review(), review(), StartOverRefused("outcome_unknown"),
+                       removal=StartOverRefused("outcome_unknown"))
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _to_name(app, pilot)
+        screen.query_one("#vso_name", Input).value = "Personal"
+        await pilot.pause()
+        await pilot.click("#vso_remove")
+        await wait_until(lambda: screen._step == "unknown")
+        await pilot.pause()
+        assert screen.focused.id == "vso_retry"
+
+        await pilot.press("enter")
+        await wait_until(lambda: service.read == 3 and screen._step != "loading")
+        await pilot.pause()
+
+        assert screen._step == "unknown" and _shown(screen) == ["vso_close", "vso_retry"]
+        assert "Could not read what would be removed" not in _text(screen)
+
+
+@pytest.mark.asyncio
+async def test_demo_mode_switched_on_at_the_name_step_clears_the_field() -> None:
+    from servonaut.services.redaction_service import RedactionService
+
+    app = _StyledVaultHost(_Service())
+    app.redaction_service = RedactionService()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _to_name(app, pilot)
+        field = screen.query_one("#vso_name", Input)
+        field.value = "Personal"
+        await pilot.pause()
+
+        app.demo_mode = True
+        screen.refresh_after_demo_toggle()
+        await pilot.pause()
+
+        assert field.value == "" and screen.query_one("#vso_remove", Button).disabled
+
+
+def test_keys_are_still_filtered_by_the_shared_guard(monkeypatch) -> None:
+    from servonaut.widgets.workspace.screen import WorkspaceScreen
+
+    monkeypatch.setattr(WorkspaceScreen, "check_action", lambda self, action, parameters: False)
+
+    assert VaultStartOverScreen("v-1").check_action("back", ()) is False
+
+
+def _keys(app: Any) -> set[str]:
+    return {key for key, active in app.screen.active_bindings.items() if active.binding.action.startswith("scroll_")}
+
+
+@pytest.mark.asyncio
+async def test_the_review_can_be_read_to_the_end_with_the_focus_on_cancel() -> None:
+    app = _StyledVaultHost(_Service(review(servers=("web-1", "web-2", "web-3"))))
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _opened(app, pilot)
+        await pilot.pause(0.2)
+        main = screen.query_one("#vso_main")
+        assert screen.focused.id == "vso_cancel" and {"up", "down"} <= _keys(app)
+
+        await pilot.press("down")
+        assert main.scroll_y == 2
+        await pilot.press("pagedown")
+        assert main.scroll_y > 2
+        await pilot.press("end")
+        assert main.scroll_y == main.max_scroll_y > 0
+        await pilot.press("home")
+        assert main.scroll_y == 0 and screen.focused.id == "vso_cancel"
+
+
+@pytest.mark.asyncio
+async def test_the_scroll_keys_reach_the_second_box_after_the_first() -> None:
+    app = _StyledVaultHost(_Service())
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _opened(app, pilot)
+        main, side = screen.query_one("#vso_main"), screen.query_one("#vso_side")
+        screen.query_one("#vso_side_text", Static).update("\n".join(f"line {number}" for number in range(20)))
+        await pilot.pause(0.2)
+
+        for _ in range(40):
+            await pilot.press("down")
+        assert main.scroll_y == main.max_scroll_y and side.scroll_y == side.max_scroll_y > 0
+        for _ in range(40):
+            await pilot.press("up")
+        assert main.scroll_y == 0 and side.scroll_y == 0
+
+
+@pytest.mark.asyncio
+async def test_no_scroll_keys_while_everything_is_shown() -> None:
+    app = _StyledVaultHost(_Service())
+    async with app.run_test(size=(160, 50)) as pilot:
+        await _opened(app, pilot)
+        await pilot.pause(0.2)
+
+        assert _keys(app) == set()
+
+
+@pytest.mark.asyncio
+async def test_home_and_end_stay_with_the_name_field() -> None:
+    app = _StyledVaultHost(_Service())
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _to_name(app, pilot)
+        screen.query_one("#vso_side_text", Static).update("\n".join(f"line {number}" for number in range(20)))
+        await pilot.pause(0.2)
+        field = screen.query_one("#vso_name", Input)
+
+        await pilot.press(*"Persnal", "home", "right", "right", "right", "right", "o", "end")
+
+        assert field.value == "Personal" and field.cursor_position == len("Personal")
+        assert screen.query_one("#vso_side").scroll_y == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [False, True], ids=["open", "closed"])
+async def test_create_vault_finds_one_that_was_made_meanwhile(closed) -> None:
+    service = _Service(new_vault="failed")
+    app = _StyledVaultHost(service)
+    answers: list[Any] = []
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _to_name(app, pilot)
+        screen.query_one("#vso_name", Input).value = "Personal"
+        await pilot.pause()
+        await pilot.click("#vso_remove")
+        await wait_until(lambda: screen._step == "not_created")
+
+        async def found(done):
+            return replace(done, new_vault="exists", new_vault_id="v-other", new_vault_name="Made elsewhere",
+                           new_vault_closed=closed)
+
+        service.create_vault_after_start_over = found
+        dismiss = screen.dismiss
+        screen.dismiss = lambda result=None: (answers.append(result), dismiss(result))[1]
+        await pilot.click("#vso_create")
+        await wait_until(lambda: screen._step == "done")
+        await pilot.pause()
+
+        assert 'You already have a new personal vault: "Made elsewhere".' in _text(screen)
+        assert screen.query_one("#vso_import", Button).display is not closed
+        await pilot.press("p")
+        await pilot.pause(0.2)
+        assert [(then.action, then.vault_id) for then in answers] == ([] if closed else [("import_ssh", "v-other")])

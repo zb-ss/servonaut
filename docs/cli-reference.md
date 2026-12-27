@@ -715,7 +715,7 @@ Next step: Your personal vault cannot be opened any more: as far as the Servonau
   Run: servonaut vault start-over
 ```
 
-In the app, choose **Start over** (`N`) on the Vault screen. It shows the same review and asks for the same words. It's there only when your personal vault cannot be opened.
+In the app, choose **Start over** (`N`) in the vault list of the Vault screen. It's there when your personal vault cannot be opened and may be replaced, and shows the same review. You type the vault's name to remove it. It doesn't ask for `LOST`: if something could still open the vault, you choose **Start over without it** instead of **Keep the vault**.
 
 `start-over` removes that vault for good and creates a new, empty one. It only works on your own personal vault. It first lists what would be removed: the items (names are encrypted, so SSH keys are shown by fingerprint), your servers that use a key from the vault, config snapshots, exposure warnings and the Memory Sync key. `--dry-run` shows this list and sends nothing.
 

@@ -358,6 +358,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vso_import",
         "vso_keep",
         "vso_memory",
+        "vso_more",
         "vso_name",
         "vso_remove",
         "vso_retry",

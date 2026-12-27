@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from textual import on
@@ -48,6 +49,16 @@ logger = logging.getLogger(__name__)
 
 # What the Vault screen is asked to do once this screen closes.
 IMPORT_SSH = "import_ssh"
+MEMORY_SYNC = "memory_sync"
+
+
+@dataclass(frozen=True)
+class AfterStartOver:
+    """The next action, and the vault it is meant for when it needs one."""
+
+    action: str
+    vault_id: Optional[str] = None
+
 
 _TYPE_LABELS = (
     (("ssh_key",), tr("SSH keys")), (("secret",), tr("Secrets")),
@@ -65,8 +76,10 @@ _BUTTONS = {
     "removing": (),
     "done": ("vso_close", "vso_import", "vso_memory"),
     "not_created": ("vso_close", "vso_create"),
-    "unknown": ("vso_close", "vso_retry"),
+    "unknown": ("vso_retry", "vso_close"),
 }
+# The answers that leave it open whether the vault is still there.
+_UNSETTLED = ("outcome_unknown", "outcome_pending")
 
 
 class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
@@ -80,14 +93,22 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
     VaultStartOverScreen #vso_heading { height: auto; }
     VaultStartOverScreen #vso_actions { height: auto; }
     VaultStartOverScreen #vso_boxes { height: 1fr; }
+    VaultStartOverScreen #vso_boxes > VerticalScroll { border-subtitle-color: $text-muted; }
     VaultStartOverScreen #vso_main { width: 1fr; height: 1fr; border: round $border-blurred; padding: 0 1; }
     VaultStartOverScreen #vso_side { width: 52; height: 1fr; border: round $border-blurred; padding: 0 1; }
     VaultStartOverScreen.-content-narrow #vso_boxes { layout: vertical; }
-    VaultStartOverScreen.-content-narrow #vso_side { width: 1fr; height: auto; max-height: 50%; }
+    VaultStartOverScreen.-content-narrow #vso_side { width: 1fr; height: auto; max-height: 7; }
     """
 
     BINDINGS = [
         Binding("escape", "back", tr("Back"), show=True),
+        # The arrows move through the boxes while the focus stays on a button.
+        Binding("up", "scroll_body(-1)", tr("Scroll"), key_display="↑↓"),
+        Binding("down", "scroll_body(1)", tr("Scroll"), show=False),
+        Binding("pageup", "scroll_page(-1)", tr("Page up"), show=False),
+        Binding("pagedown", "scroll_page(1)", tr("Page down"), show=False),
+        Binding("home", "scroll_end(-1)", tr("Top"), show=False),
+        Binding("end", "scroll_end(1)", tr("End"), show=False),
         Binding("ctrl+s", "press_button('vso_continue')", tr("Continue"), show=True),
         Binding("r", "press_button('vso_retry')", tr("Retry"), show=False),
         Binding("p", "press_button('vso_import')", tr("Import SSH"), show=False),
@@ -102,7 +123,11 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         self._review: Optional[StartOverReview] = None
         self._result: Optional[StartOverResult] = None
         self._gives_up = False
+        # An earlier request removed the vault: the notice says so already.
+        self._finished_earlier = False
         self._was_covered = False
+        # Whether a box holds more than it shows: the scroll keys are there only then.
+        self._scrollable = False
         # A sentence above the step: why the person is back here.
         self._notice = ""
         self._failure = ""
@@ -125,6 +150,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
                     with VerticalScroll(id="vso_main"):
                         yield Static("", id="vso_text", markup=False)
                         yield Input(id="vso_name")
+                        yield Static("", id="vso_more", markup=False)
                     with VerticalScroll(id="vso_side"):
                         yield Static("", id="vso_side_text", markup=False)
                 with ActionRow(id="vso_actions"):
@@ -145,7 +171,50 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         await super().on_mount()
         if self.is_being_dismantled():
             return
+        for box in (self.query_one("#vso_main"), self.query_one("#vso_side")):
+            for measure in ("virtual_size", "show_vertical_scrollbar"):
+                self.watch(box, measure, self._queue_scroll_hints)
         self._load()
+
+    def _queue_scroll_hints(self) -> None:
+        if self.is_attached:
+            self.call_after_refresh(self._sync_scroll_hints)
+
+    def _sync_scroll_hints(self) -> None:
+        """A box that holds more than it shows says so on its frame."""
+        scrollable = False
+        for box in self.query("#vso_main, #vso_side"):
+            more = box.allow_vertical_scroll and box.max_scroll_y > 0
+            box.border_subtitle = tr("Scroll for all details") if more else ""
+            scrollable = scrollable or more
+        if scrollable != self._scrollable:
+            self._scrollable = scrollable
+            self.refresh_bindings()
+
+    # -- scrolling -------------------------------------------------------------
+
+    def _boxes(self, direction: int) -> list[VerticalScroll]:
+        """The boxes as one text: down goes through the first, then the second; up goes back."""
+        boxes = list(self.query("#vso_main, #vso_side").results(VerticalScroll))
+        return boxes if direction > 0 else boxes[::-1]
+
+    def _scroll_on(self, direction: int, rows: Optional[int] = None) -> None:
+        for box in self._boxes(direction):
+            left = box.max_scroll_y - box.scroll_y if direction > 0 else box.scroll_y
+            if left > 0:
+                step = rows or max(1, box.size.height - 1)
+                box.scroll_relative(y=direction * step, animate=False)
+                return
+
+    def action_scroll_body(self, direction: int) -> None:
+        self._scroll_on(direction, 2)
+
+    def action_scroll_page(self, direction: int) -> None:
+        self._scroll_on(direction)
+
+    def action_scroll_end(self, direction: int) -> None:
+        for box in self._boxes(direction):
+            box.scroll_to(y=box.max_scroll_y if direction > 0 else 0, animate=False)
 
     def on_screen_suspend(self) -> None:
         self._was_covered = True
@@ -176,7 +245,9 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if action == "press_button" and parameters and parameters[0] not in _BUTTONS[self._step]:
             return False
-        return True
+        if action.startswith("scroll_") and not self._scrollable:
+            return False
+        return super().check_action(action, parameters)
 
     # -- service calls ---------------------------------------------------------
 
@@ -204,6 +275,11 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         except Exception as exc:  # noqa: BLE001 - said on screen, with a way to try again
             logger.info("Could not read the vault to start over (%s)", loggable_failure(exc))
+            if isinstance(exc, StartOverRefused) and exc.code in _UNSETTLED:
+                # Still not known: the same step, with its way to look again.
+                self._failure = self._unsettled_text(exc.code)
+                self._show("unknown")
+                return
             self._fail(self._refusal_text(exc, tr("Could not read what would be removed ({reason}).",
                                                   reason=vault_failure_reason(exc))))
             return
@@ -221,6 +297,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         """An earlier request did remove the vault: only the new one is owed."""
         self._notice = tr("Your old personal vault was already removed. Finishing on this computer.")
         self._result = result
+        self._finished_earlier = True
         self._show("removing")
         await self._make_new_vault()
 
@@ -245,7 +322,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._result = await service.start_over(confirmation)
         except StartOverRefused as refused:
             logger.info("Starting over was refused (%s)", refused.code)
-            if refused.code in ("outcome_unknown", "outcome_pending"):
+            if refused.code in _UNSETTLED:
                 self._failure = self._unsettled_text(refused.code)
                 self._show("unknown")
             elif refused.code == "version_conflict":
@@ -310,17 +387,18 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
 
     @on(Button.Pressed, "#vso_create")
     async def _create_again(self) -> None:
+        if self._step != "not_created":  # a second press that was already on its way
+            return
         self._show("removing")
         self.run_worker(self._make_new_vault(), group="vault_start_over", exclusive=True)
 
     @on(Button.Pressed, "#vso_import")
     def _import(self) -> None:
-        self.dismiss(IMPORT_SSH)
+        self.dismiss(AfterStartOver(IMPORT_SSH, self._result.new_vault_id))
 
     @on(Button.Pressed, "#vso_memory")
     def _memory_sync(self) -> None:
-        self.dismiss(None)
-        self.app.open_memory_sync()
+        self.dismiss(AfterStartOver(MEMORY_SYNC))
 
     @on(Input.Changed, "#vso_name")
     def _name_changed(self) -> None:
@@ -348,8 +426,11 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         if step == "name" and self._step != "name":
             with self.prevent(Input.Changed):
                 self.query_one("#vso_name", Input).value = ""
-        self._step = step
+        changed, self._step = step != self._step, step
         try:
+            if changed:  # a new step is read from its beginning
+                for box in self._boxes(1):
+                    box.scroll_to(y=0, animate=False)
             self._paint()
         except NoMatches:  # the screen is closing
             return
@@ -368,7 +449,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
             self.query_one("#vso_remove", Button).disabled = not self._name_matches()
         if step == "done":
             self.query_one("#vso_memory", Button).display = self._memory_key_went()
-            self.query_one("#vso_import", Button).display = self._result.new_vault == "created"
+            self.query_one("#vso_import", Button).display = self._can_import()
         self.query_one("#vso_name", Input).display = step == "name"
         self.query_one("#vso_step", Static).update(literal(self._scrub(self._step_line())))
         self.query_one("#vso_account", Static).update(literal(self._scrub(self._account_line())))
@@ -376,6 +457,25 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         side = self._side_lines()
         self.query_one("#vso_side").display = bool(side)
         self.query_one("#vso_side_text", Static).update(literal(self._scrub("\n".join(side))))
+        more = self._reminder_lines()
+        below = self.query_one("#vso_more", Static)
+        below.display = bool(more)
+        below.update(literal("\n".join(more)))
+        self._queue_scroll_hints()
+
+    def _reminder_lines(self) -> list[str]:
+        """Said again where the name is typed: what a short terminal may not have shown."""
+        review = self._review
+        if self._step != "name" or review is None:
+            return []
+        lines = []
+        if review.would_remove.memory_key_retired:
+            lines.append(tr("Memory Sync: its key is retired."))
+        if not review.can_create_new_vault:
+            lines.append(tr("Your plan has no personal vault: no new one is made."))
+        if review.earlier_request_unanswered is not None:
+            lines.append(tr("An earlier request may still be carried out."))
+        return lines
 
     def _focus_step(self) -> None:
         if self.app.screen is not self:
@@ -420,6 +520,9 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         return typed in (self._review.confirm_word, self._confirm_word())
 
     def refresh_after_demo_toggle(self) -> None:
+        if self._step == "name":
+            # What was typed may be the name the screen no longer shows.
+            self.query_one("#vso_name", Input).value = ""
         self._paint()
         self._work.redraw()
 
@@ -532,7 +635,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._step == "name":
             counts = review.would_remove
             return [tr('Removes your personal vault "{vault}" for good.', vault=self._vault_name()),
-                    "", self._counts_line(counts)]
+                    self._counts_line(counts)]
         lines = [
             tr("Can anything still open it?"),
             "  " + tr("Your devices: no"),
@@ -540,7 +643,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
                     else tr("Vault recovery key: none was set up")),
             "  " + (tr("This computer: holds a recovered key this version cannot use")
                     if "recovered" in review.give_up else tr("This computer: no")),
-            "", tr("This cannot be undone."),
+            tr("This cannot be undone."),
         ]
         if self._needs_second_factor():
             lines = [*self._second_factor_lines(), "", *lines]
@@ -607,6 +710,8 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _removed_line(self) -> str:
         result = self._result
+        if result.outcome == "already_removed":
+            return tr("Your personal vault was already removed.")
         if result.removed is None:
             return tr("Your personal vault was removed. The service's answer was lost, so how many things went "
                       "with it is unknown.")
@@ -616,12 +721,22 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         removed = self._result.removed if self._result else None
         return removed is None or bool(removed.memory_key_retired)
 
+    def _can_import(self) -> bool:
+        result = self._result
+        return result.new_vault == "created" or (result.new_vault == "exists" and not result.new_vault_closed)
+
     def _done_lines(self) -> list[str]:
         result = self._result
-        lines = [self._removed_line()]
+        lines = [] if self._finished_earlier else [self._removed_line()]
         if result.new_vault == "created":
             lines += [tr("New vault: Personal (empty)"), "", tr("Next"),
                       "  • " + tr("Import your SSH keys again, then choose a key for your servers.")]
+        elif result.new_vault == "exists":
+            lines += [tr('You already have a new personal vault: "{name}".',
+                         name=self._shown_name(result.new_vault_name)), "", tr("Next")]
+            lines.append("  • " + (
+                tr("Import your SSH keys into it, then choose a key for your servers.") if self._can_import()
+                else tr("It can't be opened on this computer: see what the Vault screen says about it.")))
         else:
             if result.new_vault == "not_in_plan":
                 lines.append(tr("Your plan does not include a personal vault, so none was created."))
@@ -639,7 +754,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
     def _not_created_lines(self) -> list[str]:
         reason = terminal_safe(self._result.new_vault_error or "")
         return [
-            self._removed_line(), "",
+            *([] if self._finished_earlier else [self._removed_line(), ""]),
             tr("The old vault is removed, but the new one was not created yet ({reason}). Nothing else is lost "
                "by waiting.", reason=reason),
         ]
@@ -650,6 +765,7 @@ def _removes(review: StartOverReview) -> tuple[Any, ...]:
     return (
         review.version, review.record_hash, review.would_remove, dict(review.items_by_type),
         sorted(review.ssh_key_fingerprints), set(review.give_up), sorted(review.recovery_key_labels),
+        review.vault_name, review.servers, review.servers_may_be_incomplete, review.can_create_new_vault,
     )
 
 

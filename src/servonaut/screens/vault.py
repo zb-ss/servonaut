@@ -43,7 +43,12 @@ from servonaut.screens._batch_status import failure_details
 from servonaut.screens._vault_bind import apply_vault_binding, format_vault_bind_error
 from servonaut.screens.bulk_action import BulkActionModal, BulkPreset
 from servonaut.screens.vault_rename_key_modal import VaultRenameKeyModal
-from servonaut.screens.vault_start_over import IMPORT_SSH, VaultStartOverScreen
+from servonaut.screens.vault_start_over import (
+    IMPORT_SSH,
+    MEMORY_SYNC,
+    AfterStartOver,
+    VaultStartOverScreen,
+)
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 from servonaut.screens._vault_blocked import blocked_sentence, state_word
@@ -1770,6 +1775,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._view_counts[count_key] = count
         self._remember_view()
         self._sync_inspector()
+        # What is offered differs from view to view, also when a view has no row to highlight.
+        self._apply_action_state()
+        self._apply_roles()
 
     def _identity_summary(self, label: str, action: Optional[str] = None) -> None:
         """Surface the existing next step while keeping its original action widget."""
@@ -1958,7 +1966,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         device = self._selected_row(self._devices) if self._table_mode == "devices" else None
         if device is not None and device.get("status") == "pending":
             return "vault_approve"
-        if self._table_mode == "vaults" and self._can_start_over(self._selected_row(self._vaults)):
+        vault = self._replaceable_vault()
+        # Never the suggested step while the vault still has something that may open it.
+        if vault is not None and vault.get("my_grant") is None and offer(vault, self._identity_status).kind == "start_over":
             return "vault_start_over"
         return None
 
@@ -2129,21 +2139,73 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             and offer(vault, self._identity_status).kind != "not_offered"
         )
 
+    def _replaceable_vault(self) -> Optional[Mapping[str, Any]]:
+        """The listed personal vault that may be replaced, whichever row is selected (an account has one)."""
+        if self._table_mode != "vaults":
+            return None
+        return next((vault for vault in self._vaults if self._can_start_over(vault)), None)
+
     def action_start_over(self) -> None:
         if not self._allows_identity_action("ready"):
             return
-        vault = self._selected_vault()
-        if not self._can_start_over(vault):
+        vault = self._replaceable_vault()
+        if vault is None:
             return
         self.app.push_screen(VaultStartOverScreen(str(vault.get("vault_id"))), self._after_start_over)
 
-    def _after_start_over(self, then: Optional[str]) -> None:
+    def _after_start_over(self, then: Optional[AfterStartOver]) -> None:
+        if then is not None and then.action == MEMORY_SYNC:
+            self.app.open_memory_sync()  # leaves this screen, so there is nothing to reload
+            return
         self.run_worker(self._reload_after_start_over(then), group="vault", exclusive=True)
 
-    async def _reload_after_start_over(self, then: Optional[str]) -> None:
+    async def _reload_after_start_over(self, then: Optional[AfterStartOver]) -> None:
+        if then is not None and then.vault_id:
+            self._selected_vault_id = then.vault_id
         await self._load()
-        if then == IMPORT_SSH:
-            self.action_import()
+        if then is not None and then.action == IMPORT_SSH:
+            self._import_into_new_vault(then.vault_id)
+
+    def _import_into_new_vault(self, vault_id: Optional[str]) -> None:
+        """Import into exactly the vault that was just made, or not at all."""
+        vault = next((row for row in self._vaults if vault_id and row.get("vault_id") == vault_id), None)
+        if (
+            self._identity_state != "ready" or vault is None or vault.get("kind") != "personal"
+            or onboarding.is_closed(vault)
+        ):
+            self._status(tr("Your new personal vault can't be used here yet, so nothing was imported. "
+                            "Choose Refresh, then select it and choose Import SSH."))
+            return
+        self._import_into(vault)
+
+    async def _settle_start_over(self, service: Any) -> list[str]:
+        """Finish a removal whose answer never arrived; what to tell the person, when there was one."""
+        noted = getattr(service, "start_over_unsettled", None)
+        try:
+            if not callable(noted) or noted() is not True:
+                return []
+            finished = await _invoke(service, "finish_pending_start_over")
+        except Exception as exc:  # noqa: BLE001 - the note stays, and the screen works without it
+            logger.info("Could not settle an earlier vault removal (%s)", loggable_failure(exc))
+            return []
+        if finished is None:
+            return []
+        removed = finished.removed
+        lines = [tr("Your old personal vault was already removed. Finishing on this computer.")]
+        if removed is None or removed.memory_key_retired:
+            lines.append(tr("Memory Sync: open Memory Sync and choose Set up Memory Sync; this computer then "
+                            "uploads its memory again."))
+        if removed is None or removed.config_snapshots:
+            lines.append(tr("Config sync: your next upload makes a new key."))
+        lines.append(tr("Public keys of the old vault may still be on your servers: remove them from "
+                        "authorized_keys."))
+        return lines
+
+    def _tell_settled(self, lines: list[str]) -> str:
+        said = " ".join(lines)
+        if said:
+            self.app.notify(said, timeout=30, markup=False)
+        return said
 
     def action_lost_devices(self) -> None:
         if not self._allows_identity_action(*_NEEDS_THIS_DEVICE):
@@ -2168,7 +2230,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             lost.display = state in _NEEDS_THIS_DEVICE
             lost.disabled = not needs_device
             start_over = self.query_one("#vault_start_over", Button)
-            start_over.display = self._can_start_over(selected)
+            start_over.display = self._replaceable_vault() is not None
             start_over.disabled = not (idle and state == "ready" and start_over.display)
             waiting = idle and state == "confirming"
             self.query_one("#vault_check_link", Button).disabled = not waiting
@@ -2440,12 +2502,15 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._resume_after_update_refusal()
             self._wait_for_link(status)
             return
+        settled = await self._settle_start_over(service)
         try:
             vaults = await _invoke(service, "list_vaults")
         except ClientUpdateRequiredError as exc:
+            self._tell_settled(settled)  # the note is gone: this is the only time it is said
             self._show_update_required(exc)
             return
         except Exception as exc:
+            self._tell_settled(settled)
             if isinstance(exc, APIError) and exc.code == "device_not_active":
                 # The keys here stay until new ones are stored: Recover and Add device replace them.
                 self._set_identity_state("device_removed")
@@ -2489,6 +2554,12 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                     line += f" · {due}"
             label = {"reset_identity": tr("Recovery needed")}.get(step.code, tr("Identity available"))
             self._identity_summary(label, step.action)
+        if settled:
+            if (not any(vault.get("kind") == "personal" for vault in self._vaults)
+                    and await self._can_create_personal(service)):
+                settled.insert(1, tr("You have no personal vault now. To make a new, empty one, choose "
+                                     "Create vault (c)."))
+            line = f"{self._tell_settled(settled)} · {line}"
         self._status(line)
         self._table_mode = "vaults"
         self._render_vaults()
@@ -4046,6 +4117,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if selected is None:
             self.app.notify(tr("Select a vault first."), severity="warning", markup=False)
             return
+        self._import_into(selected)
+
+    def _import_into(self, selected: Mapping[str, Any]) -> None:
         if self._refuse_without_access(selected):
             return
         vault_id = str(selected.get("vault_id") or "")

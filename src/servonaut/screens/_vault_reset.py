@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Callable
 
-from servonaut.i18n import tr
+from servonaut.i18n import tr, trn
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake, request_was_refused
 from servonaut.utils.markup import literal
@@ -79,33 +79,41 @@ def _general_lines(impact: ResetImpact, scrub: Scrub) -> list[str]:
         lines.append(tr("Could not check all your team vaults. Where you are the only one who can open one, its "
                         "items are lost for the whole team."))
     if impact.has_personal_vault is not False:
-        lines.append(tr("Your personal vault: its items cannot be opened after the reset. Run servonaut vault "
-                        "start-over to get a new, empty one."))
+        lines.append(tr("Your personal vault: its items cannot be opened after the reset. Choose Start over on "
+                        "the Vault screen to get a new, empty one."))
     return lines
+
+
+_NAMED_DEVICES = 3
 
 
 def device_lines(devices: object, scrub: Scrub) -> list[str]:
-    """Which devices still hold the identity; asked for by someone who says all are lost.
+    """What to try first, and which devices still hold the identity; asked for "I lost every device".
 
     ``()`` when the question does not arise; anything that is not a list means
-    they could not be read.
+    the devices could not be read.
     """
     if devices == ():
         return []
+    lines = [tr("If you still have your recovery key (it starts with SVRK1-), cancel and use Recover: nothing "
+                "is lost.")]
     if not isinstance(devices, list):
-        return [tr("Could not read which devices still hold your vault identity.")]
+        return [*lines, tr("Could not read which devices still hold your vault identity.")]
     holding = [device for device in devices if isinstance(device, Mapping) and device.get("status") == "active"]
     if not holding:
-        return [tr("No device holds your vault identity any more.")]
-    lines = [tr("These devices still hold your vault identity:")]
-    for device in holding:
-        used = str(device.get("last_seen_at") or "")[:10]
-        lines.append("  " + " · ".join(filter(None, (
-            scrub(device.get("name") or tr("Unnamed")), scrub(device.get("platform") or ""),
-            tr("last used {date}", date=scrub(used)) if used else "",
-        ))))
-    lines.append(tr("If you can still use one of them, cancel and use Add device: nothing is lost."))
-    return lines
+        return [*lines, tr("No device holds your vault identity any more.")]
+    # The ones used last are the ones a person is most likely to still have.
+    holding.sort(key=lambda device: str(device.get("last_seen_at") or ""), reverse=True)
+    names = ", ".join(scrub(device.get("name") or tr("Unnamed")) for device in holding[:_NAMED_DEVICES])
+    more = len(holding) - _NAMED_DEVICES
+    if more > 0:
+        names = trn("{names} and {count} more", "{names} and {count} more", count=more, names=names)
+    return [
+        *lines,
+        trn("{count} device still holds your vault identity: {names}.",
+            "{count} devices still hold your vault identity: {names}.", count=len(holding), names=names),
+        tr("If one of them still works, cancel and use Add device: nothing is lost. The reset signs them out."),
+    ]
 
 
 def description_lines(impact: ResetImpact, vault: VaultAtStake | None, scrub: Scrub) -> list[str]:
@@ -123,7 +131,10 @@ def description_lines(impact: ResetImpact, vault: VaultAtStake | None, scrub: Sc
 def _dialog(
     impact: ResetImpact, vault: VaultAtStake | None, scrub: Scrub, devices: object,
 ) -> ConfirmActionScreen:
-    lines = [*device_lines(devices, scrub), *description_lines(impact, vault, scrub)]
+    described = description_lines(impact, vault, scrub)
+    # The vault that would be lost stays first; what avoids the reset comes right after it.
+    first = len(_vault_lines(vault, scrub)) if vault is not None else 0
+    lines = [*described[:first], *device_lines(devices, scrub), *described[first:]]
     return ConfirmActionScreen(
         tr("Reset vault identity"), literal("\n".join(lines)),
         [tr("Existing team grants require approval again.")],

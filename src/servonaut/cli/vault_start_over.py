@@ -19,8 +19,9 @@ standard output carries exactly one object. Its shapes are public:
   object below instead.
 * a removal: ``{"vault_id", "outcome": "removed" or "already_removed",
   "removed": counts as in "would_remove" or null when the answer was lost,
-  "new_vault": "created", "not_asked", "not_in_plan" or "failed",
-  "new_vault_id", "new_vault_error"}``.
+  "new_vault": "created", "not_asked", "not_in_plan", "failed" or "exists"
+  (a personal vault was made elsewhere meanwhile), "new_vault_id",
+  "new_vault_error", "new_vault_name", "new_vault_closed"}``.
 * a refusal: ``{"outcome": "refused", "code", "message"}``.
 * a question left unanswered: ``{"outcome": "stopped"}``.
 
@@ -390,6 +391,15 @@ class _Command:
             self.say(f'Created your new personal vault "Personal" (ID {vault_id}).\nNext:\n'
                      "  Import your SSH keys again: servonaut vault import ssh --vault Personal "
                      "--path ~/.ssh/<key>")
+        elif result.new_vault == "exists":
+            name = terminal_safe(result.new_vault_name or "")
+            vault_id = terminal_safe(result.new_vault_id or "")
+            self.say(f'You already have a new personal vault: "{name}".')
+            if result.new_vault_closed:
+                self.say("It can't be opened on this computer. Run `servonaut vault status` to see what it needs.")
+            else:
+                self.say(f"Next:\n  Import your SSH keys into it: servonaut vault import ssh --vault {vault_id} "
+                         "--path ~/.ssh/<key>")
         elif result.new_vault == "failed":
             reason = terminal_safe(result.new_vault_error or "unknown")
             self.say(f"The old vault is removed, but the new one was not created yet ({reason}). Create it "

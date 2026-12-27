@@ -1135,3 +1135,51 @@ async def test_an_identity_reported_before_the_new_vault_was_made(tmp_path):
 ])
 def test_a_name_that_cannot_be_typed_as_it_looks_is_not_the_word_to_type(name):
     assert confirm_word(name) == CONFIRM_PHRASE
+
+
+def test_a_noted_removal_is_known_without_asking_the_service(tmp_path):
+    world = World(tmp_path)
+    held = SimpleNamespace(user_id=USER)
+    noted = VaultCommandService.start_over_unsettled
+    service = SimpleNamespace(store=SimpleNamespace(identity=held), state=world.state)
+
+    assert noted(service) is False
+    world.state.record_start_over_sent({
+        "user_id": USER, "vault_id": VAULT_ID, "version": 1, "record_hash": "00", "last_sent_at": int(time.time()),
+    })
+    assert noted(service) is True
+    service.store.identity = SimpleNamespace(user_id=USER + 1)
+    assert noted(service) is False
+    service.store.identity = None
+    assert noted(service) is False
+
+
+def _made_elsewhere(world, **changes):
+    row = {"vault_id": OTHER_ID, "kind": "personal", "scope": f"user:{USER}", "owner_user_id": USER,
+           "name": "Made elsewhere", "my_grant": {"version": 1}}
+    world.service.vaults.list_vaults = AsyncMock(return_value=[{**row, **changes}])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant, closed", [({"version": 1}, False), (None, True)], ids=["open", "closed"])
+async def test_a_personal_vault_made_meanwhile_is_not_created_again(tmp_path, grant, closed):
+    world = World(tmp_path)
+    world.gone = True
+    _made_elsewhere(world, my_grant=grant)
+
+    result = await world.flow.add_new_vault(StartOverFlow._result(VAULT_ID, "already_removed", None))
+
+    assert (result.new_vault, result.new_vault_id, result.new_vault_name, result.new_vault_closed) == (
+        "exists", OTHER_ID, "Made elsewhere", closed)
+    world.service.create_vault.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_list_leaves_the_new_vault_to_be_tried(tmp_path):
+    world = World(tmp_path)
+    world.service.vaults.list_vaults = AsyncMock(side_effect=ConnectionError("offline"))
+
+    result = await world.flow.add_new_vault(StartOverFlow._result(VAULT_ID, "removed", None))
+
+    assert result.new_vault == "created"
+    world.service.create_vault.assert_awaited_once()

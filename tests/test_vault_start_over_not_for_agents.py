@@ -35,8 +35,14 @@ MAY_REACH = frozenset({
     "services/vault/team_vault_client.py",
     "cli/vault.py",
     "cli/vault_start_over.py",
+    # The Vault screen opens the review and finishes an unanswered removal; the
+    # start over screen is the app's counterpart of the command. Both act only
+    # on a person's own key presses, and no agent surface names either.
+    "screens/vault.py",
+    "screens/vault_start_over.py",
 })
-BUILDS_CONFIRMATION = frozenset({"cli/vault_start_over.py"})
+# The command and the screen, where a person types the vault's name.
+BUILDS_CONFIRMATION = frozenset({"cli/vault_start_over.py", "screens/vault_start_over.py"})
 REMOVAL_WORDS = ("start_over", "start-over", "startover", "discard")
 # Inside a string on the agent side, any of these is a way in.
 AGENT_STRINGS = ("start_over", "start-over", "startover", "/discard")
@@ -106,7 +112,7 @@ def test_only_the_removal_and_its_command_name_a_way_in():
     assert "cli/vault_start_over.py" in reaching  # the walk sees what it has to see
 
 
-def test_only_the_command_builds_a_confirmation():
+def test_only_the_command_and_the_screen_build_a_confirmation():
     _reaching, builders = _findings()
     assert builders == BUILDS_CONFIRMATION
 

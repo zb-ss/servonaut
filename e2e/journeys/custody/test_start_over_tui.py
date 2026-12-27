@@ -50,6 +50,43 @@ async def test_a_blocked_personal_vault_is_replaced_from_the_vault_screen(
     assert old not in fake_cloud.vault._vaults
 
 
+async def test_a_removal_without_an_answer_is_finished_and_a_new_vault_can_be_created(
+    tui, fake_cloud, journey, servonaut_cmd, custody_device, signed_in_home,
+):
+    signed_in_home()
+    fake_cloud.vault.set_capabilities(["discard_vault"])
+    setup_vault(journey, journey.ctx.sandbox, servonaut_cmd)
+    old = seed_unopenable_personal_vault(fake_cloud)["vault_id"]
+    fake_cloud.vault.lose_discard_answer_once(then_unreadable=True)
+
+    async with tui() as t:
+        screen = await _vault_screen(t, "ready")
+        await t.wait_for_text("Next: Start over (N)")
+        await t.press("N")
+        await t.wait_for_screen("VaultStartOverScreen")
+        await t.wait_until(lambda: t.app.screen._step == "review", desc="the review")
+        await t.press("ctrl+s")
+        await t.wait_until(lambda: isinstance(t.app.screen.focused, Input), desc="the name field has the focus")
+        await t.type("Personal vault")
+        await t.press("enter", "enter")
+        await t.wait_until(lambda: t.app.screen._step == "unknown", desc="no answer")
+        assert old not in fake_cloud.vault._vaults
+        await t.press("escape")
+        await t.wait_for_screen("VaultScreen")
+        await t.wait_until(
+            lambda: "You have no personal vault now" in str(screen.query_one("#vault_status", Static).render()),
+            desc="told there is none",
+        )
+        await t.press("c")
+        await t.wait_for_screen("VaultCreateModal")
+        await t.press("ctrl+s")
+        await t.wait_until(
+            lambda: [vault.get("kind") for vault in screen._vaults] == ["personal"], desc="the new vault listed",
+        )
+
+    assert len(fake_cloud.vault._vaults) == 1
+
+
 async def test_the_reset_for_lost_devices_names_them_and_gives_that_reason(
     tui, fake_cloud, custody_device, signed_in_home,
 ):
@@ -61,7 +98,7 @@ async def test_the_reset_for_lost_devices_names_them_and_gives_that_reason(
         await _vault_screen(t, "remote_identity")
         await t.click("#vault_lost_devices")
         await t.wait_for_screen("ConfirmActionScreen")
-        await t.wait_for_text("These devices still hold your vault identity", "old laptop", screen_only=True)
+        await t.wait_for_text("1 device still holds your vault identity", "old laptop", screen_only=True)
         await t.click("#confirm_input")
         await t.type("RESET")
         await t.click("#btn_confirm")
