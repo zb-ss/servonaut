@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import inspect
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
@@ -11,6 +10,7 @@ from . import crypto
 from . import newer_grants
 from .display import UNKNOWN_STATUS_REASON, UNLISTED_IDENTITY_REASON, roster_status
 from .held_back import REPORTED, held_back
+from .identity_approval import approve_if_accepted
 from .reported_holder import approval_stands
 from .roster_pins import IdentityPinChangedError
 from .team_vault_client import (
@@ -176,21 +176,31 @@ class GrantProcessor:
             )
             needs_local_check = is_changed or doubtful or (needs_approval and (self._strict or not web_approval))
             keyed = None
+
+            async def send() -> None:
+                """The service's approval, where this person's yes has to be recorded there."""
+                nonlocal keyed
+                if not (needs_approval or doubtful):
+                    return
+                if chain is None:
+                    await self._approve(vault, entry, fingerprint, identity)
+                elif (keyed := newer_grants.recipient(self._vaults, vault, entry)) is not None:
+                    await self._vaults._signed(
+                        "POST", f"/api/v1/vaults/{vault['vault_id']}/recipients/{entry['user_id']}/approve",
+                        newer_grants.approval(self._vaults, chain, keyed),
+                    )
+
             if needs_local_check:
                 if approval is None:
                     pending.append(self._pending(entry, fingerprint, is_changed))
                     continue
-                if not await self._pin_if_accepted(entry, recipient, fingerprint, approval, is_changed):
+                if not await approve_if_accepted(
+                    self._vaults, recipient,
+                    lambda changed: approval(entry, crypto.safety_number(fingerprint), changed),
+                    changed=is_changed, send=send,
+                ):
                     pending.append(self._pending(entry, fingerprint, is_changed))
                     continue
-                if needs_approval or doubtful:
-                    if chain is None:
-                        await self._approve(vault, entry, fingerprint, identity)
-                    elif (keyed := newer_grants.recipient(self._vaults, vault, entry)) is not None:
-                        await self._vaults._signed(
-                            "POST", f"/api/v1/vaults/{vault['vault_id']}/recipients/{entry['user_id']}/approve",
-                            newer_grants.approval(self._vaults, chain, keyed),
-                        )
                 self._vaults.confirm_access(str(vault["vault_id"]), fingerprint)
             if chain is None:
                 grants.append(
@@ -238,22 +248,13 @@ class GrantProcessor:
     ) -> bool:
         """Re-pin an already granted member after the approver compares the safety number."""
         fingerprint = self._vaults._pins.verify_identity(recipient)
-        if approval is None or not await self._pin_if_accepted(entry, recipient, fingerprint, approval, True):
+        if approval is None or not await approve_if_accepted(
+            self._vaults, recipient, lambda changed: approval(entry, crypto.safety_number(fingerprint), changed),
+            changed=True,
+        ):
             pending.append({**self._pending(entry, fingerprint, True), "already_granted": True})
             return False
         return True
-
-    async def _pin_if_accepted(
-        self, entry: Mapping[str, Any], recipient: Mapping[str, Any], fingerprint: bytes,
-        approval: Approval, is_changed: bool,
-    ) -> bool:
-        async def ask(changed: bool) -> bool:
-            accepted = approval(entry, crypto.safety_number(fingerprint), changed)
-            if inspect.isawaitable(accepted):
-                accepted = await accepted
-            return bool(accepted)
-
-        return await self._vaults._pins.observe_if_accepted(recipient, ask, changed=is_changed)
 
     async def _approve(
         self, vault: Mapping[str, Any], entry: Mapping[str, Any], fingerprint: bytes, identity: Any

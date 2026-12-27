@@ -31,6 +31,7 @@ from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
+    KeyWithheld,
     TEAM_VAULT_KEY_NOTE,
     approval_question,
     grant_summary,
@@ -401,6 +402,8 @@ def _structured(value: Any) -> Any:
     """Turn dataclasses into built-in values without changing JSON data."""
     if is_dataclass(value):
         return _structured(asdict(value))
+    if isinstance(value, KeyWithheld):  # its words are not a field of the row
+        return KeyWithheld(value.words, **{key: _structured(item) for key, item in value.items()})
     if isinstance(value, Mapping):
         return {str(key): _structured(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -413,6 +416,8 @@ def _plain(value: Any) -> Any:
     value = _structured(value)
     if isinstance(value, str):
         return "".join(char for char in value if unicodedata.category(char) != "Cc")
+    if isinstance(value, KeyWithheld):
+        return KeyWithheld(_plain(value.words), **{key: _plain(item) for key, item in value.items()})
     if isinstance(value, Mapping):
         return {str(key): _plain(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -652,7 +657,12 @@ def _say_made_recovery_key(made: Any, output: bool) -> None:
         return
     for note in made.get("notes") or ():
         print(note, file=sys.stderr)
-    if made.get("listed_as_made") is not False:  # else a note says what the service did
+    listed = made.get("listed_as_made", True)  # the older format says nothing of it
+    if listed is None:
+        print(
+            "The service took the recovery key, but the vault could not be read afterwards. "
+            "`servonaut vault status` shows whether it is listed.", file=sys.stderr)
+    elif listed:  # else a note says what the service did
         print(f'The recovery key "{terminal_safe(made.get("label"))}" is registered '
               f'(id {terminal_safe(short_id(str(made.get("escrow_id"))))}).')
     if made.get("grant_error"):

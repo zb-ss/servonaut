@@ -401,6 +401,8 @@ class _ApprovalCounter:
         #: What a key change of this run is handed; empty where nobody is asked about items.
         self.key_change = None if key_change is None else _KeyChangeAnswers(key_change)
         self.changed_approved = 0
+        #: Sentences about recovery keys, said once: marked only when the run is handed over.
+        self.untold: list[tuple[str, list[str]]] = []
         self.answers = RunAnswers()
         self.vault_id = ""
         # Why the service refuses this identity's recovery key grants, once it did.
@@ -564,7 +566,7 @@ async def _catch_up_recovery_keys(
         return {}
     try:
         if newer:  # only the keys made and kept on this computer
-            return await recovery_setup.finish_noted(service.vaults, str(vault["vault_id"]))
+            return await recovery_setup.finish_noted(service.vaults, str(vault["vault_id"]), approvals.untold)
         if reread:
             vault = await service.vaults.get_vault(str(vault["vault_id"]))
         identity = current_identity(service.store)
@@ -2718,6 +2720,8 @@ class VaultCommandService:
                 run["rotation_blocked"] = str(blocked.pop(run_vault_id))
         if blocked:
             raise next(iter(blocked.values()))
+        for told_vault, ids in approvals.untold:  # the last step: a run that stops marks nothing
+            recovery_setup.mark_told(self.vaults, told_vault, ids)
         return runs
 
     def untold_key_changes(self) -> dict[str, str]:

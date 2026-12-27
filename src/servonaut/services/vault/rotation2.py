@@ -108,6 +108,7 @@ class _Run:
 
 async def rotate_once(
     service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
+    approved: list[Any],
 ) -> dict[str, Any]:
     """Give a vault of the newer format a new key version.
 
@@ -132,8 +133,9 @@ async def rotate_once(
     try:
         items = await key_change_items.items_for_change(
             service, run.vault, _live(metadata), old_key=old_key, waits=waits, ask=ask, said=said)
-        without = _never_had_keys(run)
+        _never_had_keys(run)  # refuses before a recovery key is removed
         recovery = await _recovery_keys(run)
+        without = _never_had_keys(run)  # from the last read, as the grants are
     except VaultRotationBlockedError as exc:
         service._refusals[run.vault_id] = (digest, _now(), str(exc), exc.item_id)
         raise
@@ -144,7 +146,6 @@ async def rotate_once(
     waiting: list[str] = []
     left_out: list[dict[str, Any]] = []
     held_for_approval: list[Mapping[str, Any]] = []
-    approved: list[Any] = []
     grants = await _grants(run, made, identity, approval, waiting, left_out, held_for_approval, approved)
     escrow_grants = [TWO.seal_recovery_grant(made.vault_key, made.facts, key, me) for key in recovery.seal]
     rewraps = []
@@ -257,7 +258,8 @@ async def _confirm_left_out(
         return
     names = [f"  {key_change_items.named_person(entry)}" for entry in without]
     nobody_else = all(grant.get("recipient_identity_id") == run.me.identity_id for grant in grants)
-    question = left_out_holders.question(names, found, key_change_items.named_person, nobody_else=nobody_else)
+    question = left_out_holders.question(
+        run.vault_id, names, found, key_change_items.named_person, nobody_else=nobody_else)
     if await answer_of(run.ask, question) is not True:
         raise VaultRotationBlockedError(left_out_holders.refusal(approved))
 

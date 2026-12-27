@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import inspect
 import json
 import logging
 import secrets
@@ -18,6 +17,7 @@ from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
 from . import crypto, key_change_items, rotation2
 from . import left_out as left_out_holders
+from .identity_approval import approve_if_accepted
 from .identity_map import identities_of
 from .display import (
     UNKNOWN_STATUS_REASON,
@@ -140,11 +140,12 @@ def _twice_ahead(first: BaseException, second: BaseException) -> str | None:
     named, other = (second, first) if getattr(second, "ahead", False) else (first, second)
     if not getattr(named, "ahead", False):
         return None
-    said = f"The vault key was not changed: {key_change_items.ahead_of_the_vault(named.item_id)}"
+    twice = getattr(other, "ahead", False) and other.item_id == named.item_id
+    said = f"The vault key was not changed: {key_change_items.ahead_of_the_vault(named.item_id, twice=twice)}"
+    if twice:
+        return said
     if not getattr(other, "ahead", False):
         return f"{said} The other attempt found that the vault had changed."
-    if other.item_id == named.item_id:
-        return said
     return f"{said} The other attempt found the same of item {terminal_safe(other.item_id)}."
 
 
@@ -298,16 +299,18 @@ class RotationService:
             VaultChangedMeanwhileError: It changed on the second attempt too.
         """
         waits = _ReadWaits()
+        # Approvals given in either attempt: a no afterwards does not take them back.
+        approved: list[Mapping[str, Any]] = []
         try:
             return self._with_earlier(vault_id, await self._rotate_once(
-                vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits))
+                vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved))
         except Exception as exc:
             if not _changed_meanwhile(exc):
                 raise
             first = exc
         try:
             return self._with_earlier(vault_id, await self._rotate_once(
-                vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits))
+                vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved))
         except Exception as exc:
             if _changed_meanwhile(exc):
                 raise VaultChangedMeanwhileError(_twice_ahead(first, exc) or _twice_differed(exc)) from exc
@@ -321,7 +324,7 @@ class RotationService:
 
     async def _rotate_once(
         self, vault_id: str, *, approval: Approval | None, recovery_key: RecoveryKeyAnswer | None,
-        ask: KeyChangeAnswer | None, waits: _ReadWaits,
+        ask: KeyChangeAnswer | None, waits: _ReadWaits, approved: list[Mapping[str, Any]],
     ) -> dict[str, Any]:
         vault = await self._vaults.get_vault(vault_id)
         if not may_change_vault_key(vault):
@@ -331,7 +334,8 @@ class RotationService:
             reported = own_identity_reported(vault, getattr(local, "user_id", None))
             raise VaultRotationBlockedError(key_change_not_allowed(vault, reported=reported))
         if rotation2.takes(self._vaults, vault_id):
-            return await rotation2.rotate_once(self, vault, approval=approval, ask=ask, waits=waits)
+            return await rotation2.rotate_once(
+                self, vault, approval=approval, ask=ask, waits=waits, approved=approved)
         old_key = self._vaults.open_my_grant(vault)
         require_current_grant(vault)
         # Before any recovery key is sealed to; a yes counts from here on.
@@ -365,7 +369,6 @@ class RotationService:
             waiting: list[str] = []
             left_out: list[dict[str, Any]] = []
             held_for_approval: list[Mapping[str, Any]] = []
-            approved: list[Mapping[str, Any]] = []
             grants = await self._recipient_grants(
                 vault, new_version, new_public, new_key, identity, approval, waiting, left_out,
                 held_for_approval=held_for_approval, approved=approved)
@@ -429,8 +432,11 @@ class RotationService:
         others = others_wait_sentence(waiting)
         if others:
             result["others_wait_note"] = others
-        if left_out:
-            result["skipped"] = [*(result.get("skipped") or []), *left_out]
+        rows = result.get("skipped") or []
+        if newer_rule:  # the service's rows, under the names of the verified list
+            rows = left_out_holders.answered_rows(rows, vault, left_out)
+        if rows or left_out:
+            result["skipped"] = [*rows, *left_out]
         return result
 
     async def _name_left_out(
@@ -443,7 +449,7 @@ class RotationService:
         if found and ask is not None:
             own_id = str(current_identity(self._vaults._identity_store).identity_id)
             question = left_out_holders.question(
-                [], found, key_change_items.named_person,
+                str(vault["vault_id"]), [], found, key_change_items.named_person,
                 nobody_else=all(grant.get("recipient_identity_id") == own_id for grant in grants))
             if await answer_of(ask, question) is not True:
                 raise VaultRotationBlockedError(left_out_holders.refusal(approved))
@@ -714,20 +720,16 @@ class RotationService:
             # signed server approval below; until then it is excluded entirely.
             if changed or doubtful or status == "awaiting_approval":
                 fingerprint = pins.verify_identity(recipient)
-                async def ask(is_changed: bool) -> bool:
-                    accepted = approval(entry, crypto.safety_number(fingerprint), is_changed)
-                    if inspect.isawaitable(accepted):
-                        accepted = await accepted
-                    return accepted is True
-
-                if approval is None or not await pins.observe_if_accepted(recipient, ask, changed=changed):
+                if approval is None or not await approve_if_accepted(
+                    self._vaults, recipient,
+                    lambda is_changed: approval(entry, crypto.safety_number(fingerprint), is_changed),
+                    changed=changed, send=lambda: approve(vault, entry, fingerprint, identity),
+                ):
                     if held_for_approval is not None:
                         held_for_approval.append(entry)
                     if doubtful:
                         waiting.append(listed_member_name(vault, recipient) or "a member")
                     continue
-                    continue
-                await approve(vault, entry, fingerprint, identity)
                 self._vaults.confirm_access(vault_id, fingerprint)
             else:
                 pins.observe(recipient)

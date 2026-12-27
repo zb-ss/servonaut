@@ -43,6 +43,8 @@ class RosterKeys:
 
     def approve(self, identity: Mapping[str, Any]) -> None:
         """A person said yes to *identity* under its new id."""
+        if not self._switch.ready:
+            return
         trusted = self._trusted(identity)
         if self._state.bind_identity_ids([trusted], approved=[trusted]):
             return
@@ -167,7 +169,8 @@ class RosterKeys:
         """Keep every report this read shows about somebody else: a later answer may leave it out.
 
         Call once the listed keys were checked against their fingerprints, and
-        before anything uses the answer.  Our own identity is ``learn_own_mark``'s.
+        before anything uses the answer.  Our own identity is ``learn_own_mark``'s,
+        and left out so that one wrong answer cannot make all we signed unreadable here.
         """
         if not self._switch.ready:
             return

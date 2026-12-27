@@ -38,7 +38,7 @@ _SIGNED_FIELDS = (
 _NOT_CHANGED = "The vault key was not changed: "
 _HELD = " Until somebody has answered, the vault takes no item changes and no new members."
 _AHEAD = (
-    "item {item} is listed with a newer vault key than the vault itself, twice. Please send this message "
+    "item {item} is listed with a newer vault key than the vault itself{twice}. Please send this message "
     "with Report a bug."
 )
 
@@ -52,9 +52,9 @@ def chain_for(client: TeamVaultClient, vault: Mapping[str, Any]) -> VerifiedChai
     return client.newer_chain(vault_id) or client._verified_chain(vault, vault_id)
 
 
-def ahead_of_the_vault(item_id: Any) -> str:
-    """For an item listed with a newer vault key than the vault has, found so twice."""
-    return _AHEAD.format(item=terminal_safe(item_id))
+def ahead_of_the_vault(item_id: Any, *, twice: bool = True) -> str:
+    """For an item listed with a newer vault key than the vault has; *twice* if both reads met it."""
+    return _AHEAD.format(item=terminal_safe(item_id), twice=", twice" if twice else "")
 
 
 def shown_name(name: str) -> str:

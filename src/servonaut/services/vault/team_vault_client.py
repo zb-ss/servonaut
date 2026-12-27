@@ -20,7 +20,7 @@ from ..api_client import LONG_TIMEOUT_SECONDS, APIError
 from ..format2_switch import switch_of
 from . import before_create, crypto
 from .identity_map import identities_of
-from .display import own_identity_reported
+from .display import NOT_ELIGIBLE_REASON, own_identity_reported
 from .errors import (
     NO_LOCAL_IDENTITY, OWN_IDENTITY_REPLACED, OWN_IDENTITY_REPORTED, VaultUserError, vault_format_message,
 )
@@ -853,6 +853,10 @@ class TeamVaultClient:
                 if isinstance(entry, Mapping):
                     user_id = entry.get("user_id")
                     if type(user_id) is not int or user_id < 1:
+                        # A row that stands for nobody with access is left unread, as if not listed.
+                        if entry.get("status") == NOT_ELIGIBLE_REASON and entry.get("identity") is None \
+                                and entry.get("grant") is None:
+                            continue
                         raise VaultRefused("server_fault")
         personal = is_personal_scope(vault)
         # A team answer may leave the label out; a personal one may not.

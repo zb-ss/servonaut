@@ -1,6 +1,7 @@
 """The vault key goes to the public keys that were made, noted or asked about, never to an id alone."""
 from __future__ import annotations
 
+import asyncio
 import secrets
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,10 @@ from servonaut.cli.vault import _say_made_recovery_key
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import chain, recovery_setup
 from servonaut.services.vault.chain import VerifiedRecoveryKey, checked
-from servonaut.services.vault.command_service import _catch_up_recovery_keys
+from servonaut.services.vault.command_service import VaultCommandService, _catch_up_recovery_keys
+from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.grant_processor import GrantProcessor
+from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.formats import TWO
 
 from test_formats import ALICE
@@ -108,7 +112,7 @@ async def test_a_record_swapped_after_a_yes_gets_nothing(tmp_path: Path) -> None
     result = await maker.make(ask=yes_then_swapped)
 
     assert half not in sealed_to(maker) and result["can_open_vault"] is True
-    assert any("after your answer. It got no vault key." in note for note in result["notes"])
+    assert any("otherwise than when you were asked about it. It got no vault key." in note for note in result["notes"])
     assert not any(OTHER_KEY in note for note in result["notes"])
 
 
@@ -197,6 +201,9 @@ async def test_with_the_own_identity_reported_the_kept_key_is_said_to_wait(tmp_p
 
     assert "waits" in line and "grants process" not in line
     assert kept[:8] in said and "the service lists your vault identity" in said
+
+
+OTHER = "33333333-3333-4333-8333-333333333333"  # leak-guard:allow, an invented id
 
 
 async def hidden_kept_key(tmp_path: Path) -> tuple[Maker, str]:
@@ -306,7 +313,7 @@ async def test_the_grant_run_says_waits_for_whatever_gets_nothing_sealed(tmp_pat
     vault = await maker.client.get_vault(VAULT)
     service = SimpleNamespace(vaults=maker.client, store=maker.client._identity_store)
 
-    said = await _catch_up_recovery_keys(service, vault, SimpleNamespace(recovery_refusal=None), reread=False)
+    said = await _catch_up_recovery_keys(service, vault, SimpleNamespace(recovery_refusal=None, untold=[]), reread=False)
 
     (line,) = await maker.reminders()
     assert "waits" in line and "waits" in said["recovery_key_notes"][0]
@@ -319,3 +326,103 @@ async def test_one_who_is_not_the_owner_has_no_half_made_keys_to_settle(tmp_path
     maker.service.answer["roster"][0]["role"] = "admin"
 
     assert await recovery_setup._settle(maker.client, VAULT, None, maker.rotate) == ([], [])
+
+
+def grant_run(maker: Maker, second: BaseException | None) -> Any:
+    """The real grant run over this vault and, where *second* is given, one that fails with it."""
+    client = maker.client
+    fetch = client.fetch_vault
+
+    async def listed() -> list[dict]:
+        return [{"vault_id": VAULT}, *([{"vault_id": OTHER}] if second is not None else [])]
+
+    async def fetching(vault_id: str, *args: Any, **kwargs: Any) -> dict:
+        if vault_id == OTHER:
+            raise second
+        return await fetch(vault_id, *args, **kwargs)
+
+    client.list_vaults, client.fetch_vault = listed, fetching
+    return SimpleNamespace(
+        store=client._identity_store, vaults=client, rotation=maker.rotation, items=maker.here.items,
+        grants=GrantProcessor(client), identity_review=IdentityReview(client),
+        config=SimpleNamespace(vault=SimpleNamespace(auto_grant=True)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", [
+    APIError(status=401, code="unauthenticated", message="signed out"), asyncio.CancelledError(),
+], ids=["signed out", "cancelled"])
+async def test_a_grant_run_that_stops_at_a_later_vault_marks_nothing(tmp_path: Path, second: BaseException) -> None:
+    maker, kept = await hidden_kept_key(tmp_path)
+
+    with pytest.raises(type(second)):
+        await VaultCommandService.process_grants(grant_run(maker, second))
+
+    assert not told(maker, kept)
+
+
+@pytest.mark.asyncio
+async def test_a_grant_run_of_one_vault_marks_only_when_nothing_failed_after(tmp_path: Path) -> None:
+    maker, kept = await hidden_kept_key(tmp_path)
+    service = grant_run(maker, None)
+    taken = maker.client.take_earlier_change
+
+    def full(_vault_id: str) -> None:
+        raise OSError(28, "no space")
+
+    maker.client.take_earlier_change = full
+    with pytest.raises(OSError):
+        await VaultCommandService.process_grants(service, vault_id=VAULT)
+    assert not told(maker, kept)
+
+    maker.client.take_earlier_change = taken
+    (run,) = await VaultCommandService.process_grants(service, vault_id=VAULT)
+    assert run["recovery_key_notes"] and told(maker, kept)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("swapped", [False, True])
+async def test_nothing_is_called_registered_when_the_last_read_fails(
+    tmp_path: Path, swapped: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    maker = Maker(tmp_path)
+    of_the_earlier_identity(maker, None)
+    grant, read = recovery_setup.grant, recovery_setup.read_case
+    granted: list[bool] = []
+
+    async def granting(*args: Any) -> Any:
+        if swapped:
+            swap(maker)
+        done = await grant(*args)
+        granted.append(True)
+        return done
+
+    async def reading(*args: Any) -> Any:
+        if granted:
+            raise APIError(status=500, code="server_error", message="oops")
+        return await read(*args)
+
+    monkeypatch.setattr(recovery_setup, "grant", granting)
+    monkeypatch.setattr(recovery_setup, "read_case", reading)
+
+    result = await maker.make()
+    _say_made_recovery_key(result, False)
+
+    assert result["listed_as_made"] is (False if swapped else None)
+    out = capsys.readouterr()
+    assert "is registered" not in out.out
+    assert ("could not be read afterwards" in out.err) is not swapped
+
+
+@pytest.mark.asyncio
+async def test_a_report_about_the_own_identity_holds_only_while_it_is_listed(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    own = maker.service.answer["identities"][ALICE.identity_id]
+    before = own.get("trust_status")
+    own["trust_status"] = "compromised"
+    with pytest.raises(VaultUserError, match="reported compromised"):
+        await maker.make()
+
+    own["trust_status"] = before
+
+    assert (await maker.make())["can_open_vault"] is True

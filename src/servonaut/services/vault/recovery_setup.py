@@ -86,7 +86,9 @@ _FINISH_FIRST = (
     "`servonaut vault grants process --vault {vault}` finishes it."
 )
 _HALF = "The service lists it, and nothing shows that it has the current vault key."
-_CHANGED_AFTER_ANSWER = "The service changed the recovery key {key} after your answer. It got no vault key."
+_CHANGED_WHEN_ASKED = (
+    "The service lists the recovery key {key} otherwise than when you were asked about it. It got no vault key."
+)
 _TAKEN_NOT_LISTED = "The service took the key but does not list it."
 _TAKEN_NOT_AS_MADE = "The service lists the key otherwise than it was made. It got no vault key."
 
@@ -322,7 +324,7 @@ async def _settle(
         said += [_FINISHED.format(key=short_id(escrow_id)) for escrow_id in sorted(done.proven)]
         answered = {escrow_id for escrow_id, _digest_, signed_by in owed.sealable if signed_by is not None}
         said += [
-            (_CHANGED_AFTER_ANSWER if escrow_id in answered else _OTHER_KEY).format(
+            (_CHANGED_WHEN_ASKED if escrow_id in answered else _OTHER_KEY).format(
                 key=short_id(escrow_id), vault=terminal_safe(vault_id))
             for escrow_id in sorted(done.other)]
         if done.problem:
@@ -330,8 +332,14 @@ async def _settle(
     return said, told
 
 
-async def finish_noted(client: Any, vault_id: str) -> dict[str, Any]:
-    """At a later run: give the keys the person kept here the vault key.  Nothing is removed."""
+async def finish_noted(
+    client: Any, vault_id: str, untold: list[tuple[str, list[str]]] | None = None,
+) -> dict[str, Any]:
+    """At a later run: give the keys the person kept here the vault key.  Nothing is removed.
+
+    A run over several vaults passes *untold* and marks what was said when it
+    hands everything over.
+    """
     state = client._state
     if not state.registered_recovery_keys(vault_id):
         return {}
@@ -340,11 +348,18 @@ async def finish_noted(client: Any, vault_id: str) -> dict[str, Any]:
         return {}
     said: dict[str, Any] = {}
     gone, told = tell_unlisted(case)
+
+    def handed_over() -> None:
+        if untold is None:
+            mark_told(client, vault_id, told)
+        else:
+            untold.append((vault_id, told))
+
     if gone:
         said["recovery_key_notes"] = gone
     noted = {key: digest for key, digest in state.registered_recovery_keys(vault_id).items() if key in _listed(case)}
     if not noted:
-        mark_told(client, vault_id, told)
+        handed_over()
         return said
     # Each key for itself: a question about another one does not hold this one back.
     already = finished_keys(case) & set(noted)
@@ -369,7 +384,7 @@ async def finish_noted(client: Any, vault_id: str) -> dict[str, Any]:
                 for escrow_id in sorted(done.other))]
         if done.problem:
             said["recovery_keys_error"] = done.problem
-    mark_told(client, vault_id, told)
+    handed_over()
     return said
 
 
@@ -436,14 +451,17 @@ async def make(
         raise VaultUserError(_UNKNOWN.format(vault=terminal_safe(vault_id)))
     result: dict[str, Any] = {
         "vault_id": vault_id, "escrow_id": escrow_id, "label": label, "can_open_vault": escrow_id in proven,
+        # None: the vault could not be read afterwards.
+        "listed_as_made": False if escrow_id in done.other else None,
     }
     if problem and escrow_id not in proven:
         result["grant_error"] = problem
     try:
         after = await read_case(client, vault_id)
-        if escrow_id not in proven and escrow_id not in kept_keys_as_made(
-                after.chain, after.records(), after.me, {escrow_id: _digest(made.facts)}):
-            result["listed_as_made"] = False
+        as_made = escrow_id in proven or escrow_id in kept_keys_as_made(
+            after.chain, after.records(), after.me, {escrow_id: _digest(made.facts)})
+        result["listed_as_made"] = as_made and escrow_id not in done.other
+        if not as_made:
             if escrow_id not in _listed(after):
                 notes = [*notes, _TAKEN_NOT_LISTED]
             elif escrow_id not in done.other:
