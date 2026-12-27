@@ -63,7 +63,13 @@ that page leads back to the details. `Esc` returns to where you came from.
   isn't shown. Leave its field empty to keep it. To delete an optional one,
   choose **Remove the saved value** and save.
 - **Turn off** a connector with the **Enabled** switch and **Save changes**. Its
-  servers leave the server list; its accounts stay.
+  servers leave the server list, and agents are no longer offered its tools. Its
+  accounts stay.
+
+What you install, remove or change with the commands while the app is open shows
+in the app at the next refresh of the server list (`r`), or when you open the
+Connectors page. Restart a running agent server (`servonaut --mcp`) after a
+change to accounts.
 
 ## Installing and updating
 

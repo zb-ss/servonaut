@@ -796,3 +796,22 @@ def test_with_yes_nothing_was_shown_so_nothing_is_expected(cli):
     _save_account(panel="https://panel.example.test")
     assert cli("remove", _FAMILY, "--yes")[0] == 0
     assert _record() is None and _uids() == []
+
+
+@pytest.mark.parametrize("command", ["remove", "install"])
+def test_settings_that_can_not_be_read_stop_the_command(cli, command):
+    _publish("1.0.0")
+    if command == "remove":
+        cli.world.install()
+    config = cli.world.market._manager._config_path
+    config.write_text('{"half saved', encoding="utf-8")
+    records = default_root() / "installed.json"
+    before = records.read_bytes() if records.exists() else None
+
+    argv = ("remove", _FAMILY) if command == "remove" else ("install", _ID)
+    code, _out, err = cli(*argv, answers=["y", "y", _FAMILY])
+
+    assert code == 1
+    assert "Servonaut's settings file (config.json) can't be read. Nothing was changed." in err
+    assert config.read_text(encoding="utf-8") == '{"half saved'
+    assert (records.read_bytes() if records.exists() else None) == before

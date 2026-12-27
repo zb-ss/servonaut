@@ -19,6 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 from textual.app import App
 from textual.widgets import Button, DataTable, Input, Select, Static, Switch
+from textual.widgets._tooltip import Tooltip
 
 from servonaut.config.manager import ConfigManager
 from servonaut.config.schema import (
@@ -31,11 +32,13 @@ from servonaut.connectors import host as host_module
 from servonaut.connectors import registration
 from servonaut.connectors.store import ConnectorStore, Record, default_root
 from servonaut.screens.settings.panels.connector import ConnectorPanel
+from servonaut.screens.settings import SettingsScreen
 from servonaut.screens.settings.registry import PANELS, with_connector_pages
 from servonaut.services.redaction_service import RedactionService
 from servonaut.styles import CSS_FILES
 from tests._async_bounds import wait_until
 from tests.connectors.session_setup import hostile_environment
+from tests.test_sidebar_presentation import _SidebarHost
 
 _SECRET = "made-up-token-value"
 # Markup, a long text and a right-to-left one: all have to show as they are.
@@ -285,14 +288,43 @@ def test_connectors_switched_off_as_a_whole_have_no_page(tmp_path):
     assert with_connector_pages(PANELS, app) == PANELS
 
 
-def test_an_unreviewed_connector_is_marked_in_the_tooltip_of_the_list(tmp_path):
-    """The mark goes into the list's name only when it fits there."""
-    import inspect
+class _SettingsHost(_SidebarHost):
+    """The whole Settings screen, opened on the page of the added connector."""
 
-    from servonaut.screens.settings import shell
+    def __init__(self, manager: ConfigManager) -> None:
+        super().__init__(all_providers=False)
+        self.config_manager = manager
 
-    assert shell._NAV_LABEL_COLUMNS < len("Hostile (unreviewed)") + 1
-    assert "tooltip=literal(" in inspect.getsource(shell.SettingsScreen._build_nav)
+    def on_mount(self, event) -> None:
+        event.prevent_default()
+        self.push_screen(SettingsScreen(_P))
+
+
+@pytest.mark.asyncio
+async def test_the_tooltip_of_the_list_draws_a_title_with_brackets_and_the_mark(tmp_path):
+    _install(tmp_path, manifest=_MANIFEST.replace(
+        'title = "Hostile"', 'title = "Acme [EU] cloud"',
+    ))
+    app = _SettingsHost(_manager(tmp_path))
+    async with app.run_test(size=(160, 50), tooltips=True) as pilot:
+        await wait_until(lambda: bool(app.screen.query(f"#navbtn_{_P}")))
+        await wait_until(lambda: app.screen.query_one(f"#navbtn_{_P}").region.height > 0)
+        await pilot.hover(f"#navbtn_{_P}")
+        tooltip = app.screen.query_one(Tooltip)
+        await wait_until(lambda: tooltip.display and tooltip.region.height > 0)
+        await pilot.pause()
+
+        def drawn() -> str:
+            area = tooltip.region
+            rows = [
+                "".join(segment.text for segment in strip)
+                for strip in app.screen._compositor.render_strips()
+            ]
+            return " ".join(" ".join(
+                row[area.x:area.right] for row in rows[area.y:area.bottom]
+            ).split())
+
+        await wait_until(lambda: "Acme [EU] cloud (unreviewed)" in drawn())
 
 
 # -- the form -----------------------------------------------------------------
@@ -314,6 +346,52 @@ async def test_nothing_is_saved_for_a_connector_that_was_removed(tmp_path):
         assert _saved(tmp_path) == [] and app.rebuilds == 0
         assert panel.query_one(f"#{_P}_form").display
         assert _input(panel, "label").value == "lab"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what", ["save", "enabled"])
+async def test_nothing_is_written_over_settings_that_cannot_be_read(tmp_path, what):
+    _install(tmp_path)
+    app = Host(_manager(tmp_path, _account("lab")))
+    path = tmp_path / "config.json"
+    async with app.run_test(size=(120, 60)) as pilot:
+        panel = await _ready(app, pilot)
+        if what == "save":
+            await _open(pilot, panel, row=0)
+        path.write_text('{"half saved', encoding="utf-8")
+        if what == "save":
+            _press(panel, "save")
+        else:
+            panel.query_one(f"#{_P}_enabled", Switch).value = False
+            panel.query_one(f"#save_{_P}", Button).press()
+        await wait_until(lambda: any("settings file can't be read" in n for n in app.notes))
+        assert app.rebuilds == 0
+        assert path.read_text(encoding="utf-8") == '{"half saved'
+        saved = app.config_manager.get().connectors.providers
+        assert [a.label for s in saved for a in s.accounts] == ["lab"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accounts", [0, 1])
+async def test_closing_the_form_for_demo_mode_leaves_the_keys_working(tmp_path, accounts):
+    _install(tmp_path)
+    app = Host(_manager(tmp_path, *[_account("lab")][:accounts]))
+    async with app.run_test(size=(120, 60)) as pilot:
+        panel = await _ready(app, pilot)
+        await _open(pilot, panel)
+        _input(panel, "label").focus()
+        await pilot.pause()
+        app.demo_mode = True
+        panel.refresh_after_demo_toggle()
+        add = f"btn_{_P}_account_add"
+        wanted = lambda: app.focused is not None and (
+            app.focused is panel.query_one(DataTable) if accounts else app.focused.id == add
+        )
+        await wait_until(wanted)
+        app.demo_mode = False
+        panel.refresh_after_demo_toggle()
+        await pilot.press("n")
+        await wait_until(lambda: panel.query_one(f"#{_P}_form").display)
 
 
 @pytest.mark.asyncio

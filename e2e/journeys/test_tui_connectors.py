@@ -8,6 +8,7 @@ the same pretend ones the command journeys use.
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -88,7 +89,7 @@ async def test_find_install_block_update_and_remove(tui, market, e2e_ctx):
         await t.press("i")
         await _answer_yes(t)
         await t.wait_for_text(f"Installed {connector.TITLE} {connector.OLD}.", timeout=_WAIT)
-        await t.wait_for_text(f"servonaut connector account add {connector.FAMILY}")
+        await t.wait_for_text("It lists no servers until it has an account.")
         assert _versions(e2e_ctx) == [connector.OLD]
         await t.press("escape")
 
@@ -247,3 +248,108 @@ async def test_hostile_text_in_the_list_is_shown_as_text(tui, market, monkeypatc
         await t.wait_for_text(markup, screen_only=True)
         await t.press("escape")
         await t.wait_for_screen("ConnectorsScreen")
+
+
+async def _listed(t) -> None:
+    await t.nav("nav_list")
+    await t.wait_for_screen("InstanceListScreen")
+
+
+async def _find(t) -> None:
+    await t.nav("nav_connectors")
+    await t.wait_for_screen("ConnectorsScreen")
+    await t.wait_for_text(connector.TITLE, timeout=_WAIT)
+    await t.press("slash")
+    await t.type("journey")
+    listing = t.on_screen("#connectors_list", OptionList)
+    await t.wait_until(lambda: listing.option_count == 1, desc="one match")
+    await t.press("enter")
+
+
+@pytest.mark.timeout(240)  # two commands and a whole install in one app
+async def test_a_block_and_a_removal_from_a_terminal_are_followed(
+    tui, market, e2e_ctx, providers, cli,
+):
+    contract.seed_fleet(providers.contract, ssh_port=22)
+    token = e2e_ctx.sandbox.home / "journey.token"
+    token.write_text(providers.contract.get(contract.PRIMARY_ACCOUNT).token)
+    page = f"connector_{connector.FAMILY}"
+    stopped = f"{connector.TITLE} stopped: this version was blocked."
+    async with tui() as t:
+        await _find(t)
+        await t.press("i")
+        await _answer_yes(t)
+        await t.press("enter")
+        await t.wait_for_screen("SettingsScreen")
+        await t.wait_until(
+            lambda: t.find(f"#{page}_form") and t.on_screen(f"#{page}_form").display,
+            desc="the account form", timeout=_WAIT,
+        )
+        await _type_into(t, f"#{page}_account_label", "lab")
+        await _type_into(t, f"#{page}_field_api_url", providers.contract_url)
+        await _type_into(t, f"#{page}_field_token", f"file:{token}")
+        await t.press("ctrl+s")
+        await _listed(t)
+        await t.wait_for_text("web-1", timeout=_WAIT)
+
+        async def account(*args: str) -> None:
+            done = await asyncio.to_thread(
+                cli, e2e_ctx.sandbox, "connector", "account", *args,
+            )
+            assert done.returncode == 0, done.stderr
+
+        def listed() -> int:
+            return sum(row.get("provider") == connector.FAMILY for row in t.app.instances)
+
+        # ``account add`` only asks at a terminal: write what it would.
+        saved = e2e_ctx.sandbox.home / ".servonaut" / "config.json"
+        data = json.loads(saved.read_text(encoding="utf-8"))
+        accounts = data["connectors"]["providers"][0]["accounts"]
+        other = e2e_ctx.sandbox.home / "second.token"
+        other.write_text(providers.contract.get(contract.SECOND_ACCOUNT).token)
+        accounts.append({
+            **accounts[0], "uid": "b" * 32, "label": "second",
+            "secrets": {"token": f"file:{other}"},
+        })
+        saved.write_text(json.dumps(data), encoding="utf-8")
+        await t.press("r")
+        await t.wait_until(
+            lambda: listed() == 2, desc="the new account's server", timeout=_WAIT,
+        )
+        await account("remove", connector.FAMILY, "second", "--yes")
+        await t.press("r")
+        await t.wait_until(
+            lambda: listed() == 1,
+            desc="the removed account's server to go", timeout=_WAIT,
+        )
+
+        market.registry.switch("block")
+        await _find(t)
+        await t.press("r")
+        await t.wait_for_text("blocked", timeout=_WAIT)
+        await _listed(t)
+        await t.wait_for_text(stopped, timeout=_WAIT)
+        await t.settle()
+        assert "stale:" not in t.rendered_text()
+
+        await _find(t)
+        await t.press("enter")
+        await t.wait_for_screen("ConnectorDetailsScreen")
+        done = await asyncio.to_thread(
+            cli, e2e_ctx.sandbox, "connector", "remove", connector.FAMILY, "--yes",
+        )
+        assert done.returncode == 0, done.stderr
+        await t.press("d")
+        await t.wait_for_screen("ConnectorsScreen")
+        await t.wait_until(
+            lambda: any("is not installed any more" in m for _, m in t.toasts()),
+            desc="the sentence",
+        )
+        await t.wait_until(
+            lambda: all(row.get("provider") != connector.FAMILY for row in t.app.instances),
+            desc="its servers to leave the list", timeout=_WAIT,
+        )
+        await _listed(t)
+        await t.settle()
+        assert stopped not in t.rendered_text()
+        assert not any("refresh error" in message for _, message in t.toasts())

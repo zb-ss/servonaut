@@ -824,10 +824,15 @@ class ServonautApp(NoticeStartApp):
         the new accounts together instead of some keeping stale services.
         """
         # Providers whose rows are re-listed here, from the new accounts' caches.
-        relisted = ("hetzner-robot", *(descriptor.id for descriptor in registered()))
+        # Also the ones removed since: their rows have to go.
+        relisted = tuple(dict.fromkeys((
+            "hetzner-robot", *self._connector_families,
+            *(descriptor.id for descriptor in registered()),
+        )))
         had = {family for family in relisted if self.accounts.fleet(family) is not None}
         incomplete = self._incomplete_families()
         self.accounts.rebuild(self.config_manager.get())
+        self._note_connectors()
         for family in relisted:
             fleet = self.accounts.fleet(family)
             if family in had or fleet is not None:
@@ -838,6 +843,60 @@ class ServonautApp(NoticeStartApp):
         if tools is not None and hasattr(tools, "bind_accounts"):
             tools.bind_accounts(self.accounts)
         self._list_again(incomplete)
+
+    #: The connectors the accounts were built with.
+    _connector_families: Tuple[str, ...] = ()
+    _connector_generation = 0
+    _connector_accounts: Optional[Tuple[Any, ...]] = None
+
+    def _account_settings(self) -> Tuple[Any, ...]:
+        """What of the ``connectors`` section the accounts are built from."""
+        section = self.config_manager.get().connectors
+        return section.enabled, tuple(dataclasses.asdict(item) for item in section.providers)
+
+    def _note_connectors(self) -> None:
+        from servonaut.connectors import registration
+
+        self._connector_families = tuple(descriptor.id for descriptor in registered())
+        self._connector_generation = registration.generation()
+        self._connector_accounts = self._account_settings()
+
+    async def follow_connectors(self) -> Optional[Set[str]]:
+        """Move to the connectors and accounts that are saved now.
+
+        Another program may have changed what is installed or blocked, or the
+        accounts. None when nothing did, else the connectors that are gone.
+        """
+        from servonaut.connectors import registration
+
+        if getattr(self, "accounts", None) is None or not registration.may_have_connectors():
+            return None
+        manager = self.config_manager
+
+        def read() -> bool:
+            # The section first: the sync goes by it.
+            if not manager.refresh_connectors():
+                return False
+            registration.sync(manager.get())
+            return True
+
+        try:
+            if not await asyncio.to_thread(read):
+                return None  # today's accounts stay; the next refresh tries again
+        except Exception as exc:  # noqa: BLE001 - the list is shown all the same
+            logger.warning("The connectors could not be followed: %s", type(exc).__name__)
+            return None
+        if (
+            registration.generation() == self._connector_generation
+            and self._account_settings() == self._connector_accounts
+        ):
+            return None
+        from servonaut.screens.settings.accounts import rebuild_accounts
+
+        had = set(self._connector_families)
+        if not rebuild_accounts(self):
+            return None
+        return had - set(self._connector_families)
 
     def _incomplete_families(self) -> List[str]:
         """The registered providers whose last listing left servers out.
@@ -898,6 +957,7 @@ class ServonautApp(NoticeStartApp):
         # token resolves), so a provider without one stays None and the rest
         # of the app stays blind to it.
         self._bind_provider_aliases()
+        self._note_connectors()
         # AWS audit logger — always constructed.
         from servonaut.services.aws_audit import AWSAuditLogger
         self.aws_audit = AWSAuditLogger(config.aws.audit_path)

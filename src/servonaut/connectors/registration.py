@@ -82,6 +82,9 @@ _seen: Optional[tuple] = None
 # ``_problems`` as the last finished sync left them, for readers that must not wait.
 _published: Tuple[RegistrationProblem, ...] = ()
 _listeners: List[Callable[[], None]] = []
+# Counts the syncs that found something else than the one before them.
+_generation = 0
+_found: tuple = ((), ())
 
 
 def sync(config: "AppConfig") -> List[RegistrationProblem]:
@@ -89,12 +92,15 @@ def sync(config: "AppConfig") -> List[RegistrationProblem]:
 
     Only looks at the files' dates when nothing changed since the last call.
     """
-    global _published
+    global _published, _generation, _found
     with _lock:
         try:
             _sync(config)
         except Exception as exc:  # noqa: BLE001 - connectors never stop the app
             logger.warning("The connectors could not be set up: %s", type(exc).__name__)
+        now = tuple(_records), tuple(_problems)
+        if now != _found:
+            _found, _generation = now, _generation + 1
         found = list(_problems)
         changed = tuple(found) != _published
         _published = tuple(found)
@@ -105,6 +111,20 @@ def sync(config: "AppConfig") -> List[RegistrationProblem]:
             except Exception as exc:  # noqa: BLE001 - a listener never stops a sync
                 logger.debug("A connector listener failed: %s", type(exc).__name__)
     return found
+
+
+def generation() -> int:
+    """Changes when what is installed, or what is wrong with it, does.
+
+    Whoever built something from the connectors keeps the number it saw.
+    Reads nothing and never waits.
+    """
+    return _generation
+
+
+def may_have_connectors() -> bool:
+    """Whether a :func:`sync` could find anything, without reading a file."""
+    return bool(_records or _problems) or os.path.exists(default_root() / "installed.json")
 
 
 def problems() -> Tuple[RegistrationProblem, ...]:

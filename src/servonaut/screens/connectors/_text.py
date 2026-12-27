@@ -654,6 +654,10 @@ ERRORS: Dict[str, Callable[[Dict[str, str]], str]] = {
     "no_newer_version": lambda v: tr(
         "{name} is up to date: there is nothing newer to install.", name=v["name"],
     ),
+    "settings_unreadable": lambda v: tr(
+        "Servonaut's settings file (config.json) can't be read. Nothing was changed. "
+        "Correct the file, then try again."
+    ),
     "record_unreadable": lambda v: tr(
         "What this computer has stored about {name} can't be read. Remove it and install "
         "it again.", name=v["name"],

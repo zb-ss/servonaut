@@ -230,11 +230,17 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
             # The next step is offered where the account form is.
             self._can_add = links.has_page(self.app, record.family)
             family = text.clean(record.family)
-            command = f"servonaut connector account add {family}"  # not-ui: a command
-            rows.append(tr(
-                "It lists no servers until it has an account. Add one with: {command}",
-                command=command,
-            ))
+            if self._can_add:
+                rows.append(tr(
+                    "It lists no servers until it has an account. Add one now, or later "
+                    "in Settings under Cloud providers."
+                ))
+            else:
+                command = f"servonaut connector account add {family}"  # not-ui: a command
+                rows.append(tr(
+                    "It lists no servers until it has an account. Add one with: {command}",
+                    command=command,
+                ))
         return rows
 
     # -- showing -------------------------------------------------------------------

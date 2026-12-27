@@ -96,6 +96,7 @@ CODES = (
     "unreachable", "http_error", "content_encoded", "package_changed",
     "package_wrong", "needs_newer_python", "lock_invalid", "tool_download_failed",
     "tool_wrong_file", "python_failed", "disk_full", "store_failed",
+    "settings_unreadable",
     "bad_index_address", "install_failed", "install_timeout", "install_stalled",
     "result_wrong", "cancelled",
     # What this facade finds.
@@ -539,6 +540,7 @@ class ConnectorMarket:
             if not ask(question, offer):
                 return None
         with _failures(), self._locked():
+            self._check_settings()
             self._manager.load()  # the questions may have been open for long
             if self.offer(offer.plan.connector.id, reinstall=offer.reinstall) != offer:
                 raise MarketError("changed")
@@ -742,11 +744,19 @@ class ConnectorMarket:
         """What removing *family* would take now, to ask about it.
 
         Raises:
-            MarketError: ``store_failed`` or ``record_unreadable``.
+            MarketError: ``store_failed``, ``record_unreadable`` or
+                ``settings_unreadable``.
         """
         with _failures():
-            self._manager.load()
+            self._check_settings()
             return self._removal(family, self._store().scan()[0])
+
+    def _check_settings(self) -> None:
+        """Take the connectors as saved. A file that can't be read ends the step
+        here: a load would go on with default settings and could save them.
+        """
+        if not self._manager.refresh_connectors():
+            raise MarketError("settings_unreadable")
 
     def _removal(self, family: str, records: list) -> Removal:
         return Removal(
@@ -776,6 +786,7 @@ class ConnectorMarket:
                 of the ``remove_…`` codes for what differs from *expected*.
         """
         with _failures(), self._locked():
+            self._check_settings()
             self._manager.load()
             store = self._store()
             records, unusable = store.scan()

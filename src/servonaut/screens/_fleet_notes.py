@@ -209,6 +209,8 @@ def sync_stopped(app: Any) -> None:
         app.lasting_notes.discard(source, STOPPED)
     for note in notes.values():
         app.lasting_notes.put(note)
+        # Named once: why it lists nothing new is what this line says.
+        app.lasting_notes.discard(note.source, INCOMPLETE)
     app.stopped_note_sources = set(notes)
 
 

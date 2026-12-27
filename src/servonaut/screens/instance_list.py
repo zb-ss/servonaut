@@ -4,9 +4,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 import dataclasses
 import time
+from functools import partial
 from datetime import timedelta
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from weakref import WeakKeyDictionary
 
 from rich.cells import cell_len
@@ -962,11 +963,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             robot = self.app.provider_inventory("hetzner-robot")
             if robot is not None and not robot.is_cache_fresh():
                 self._fetch_hetzner_robot_instances()
-            for descriptor in registered():
-                added = self.app.provider_inventory(descriptor.id)
-                # No inventory: the loader says why no account can be used.
-                if added is None or not added.is_cache_fresh():
-                    self._fetch_registered_instances(descriptor.id)
+            self._after_following(self._fetch_stale_registered)
             self._sync_empty_fleet()
             return
 
@@ -1079,8 +1076,45 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             name="hetzner_robot_refresh", group="hetzner_robot_refresh", exclusive=True, exit_on_error=False,
         )
 
+    def _after_following(self, fetch: Callable[[], None]) -> None:
+        """Run *fetch* once the app has what is installed and blocked now."""
+        follow = getattr(self.app, "follow_connectors", None)
+        if not callable(follow) or not registration.may_have_connectors():
+            fetch()
+            return
+
+        async def followed() -> None:
+            gone = await follow()
+            if self.is_being_dismantled() or not self.is_attached:
+                return
+            if gone is not None:
+                unused = (
+                    descriptor.id for descriptor in registered()
+                    if self.app.provider_inventory(descriptor.id) is None
+                )
+                for family in (*gone, *unused):  # nothing lists their servers now
+                    self._load.drop(family)
+                    self._notes().discard(family, INCOMPLETE)
+                self._sync_from_app_instances()
+                self._sync_lasting_states()
+                self._render_load()
+            fetch()
+            self._sync_empty_fleet()
+
+        self.run_worker(followed(), group="connectors_follow", exit_on_error=False)
+
+    def _fetch_stale_registered(self) -> None:
+        for descriptor in registered():
+            added = self.app.provider_inventory(descriptor.id)
+            # No inventory: the loader says why no account can be used.
+            if added is None or not added.is_cache_fresh():
+                self._fetch_registered_instances(descriptor.id)
+
     def _fetch_registered_providers(self, *, asked: bool = False) -> None:
         """Refresh every registered provider's instances in background."""
+        self._after_following(partial(self._fetch_listed, asked))
+
+    def _fetch_listed(self, asked: bool) -> None:
         for descriptor in registered():
             self._fetch_registered_instances(descriptor.id, asked=asked)
 

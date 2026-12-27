@@ -68,6 +68,13 @@ def _filter_words(name: str, count: int) -> str:
     return words[name]()
 
 
+def _label(entry: catalog.Entry) -> str:
+    """The word for the label, "" where a block stands beside it."""
+    if entry.against == catalog.AGAINST_BLOCKED:
+        return ""
+    return text.label(entry.label)
+
+
 class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
     """Find, install, update and remove connectors."""
 
@@ -258,6 +265,9 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
             self._failure = text.error(exc, "", folder=str(default_root()))
         self._loaded = True
         self._show()
+        follow = getattr(self.app, "follow_connectors", None)
+        if callable(follow):  # installed, removed or blocked: the whole app follows
+            await follow()
         for sidebar in self.query(Sidebar):
             sidebar.refresh_connector_count()
 
@@ -374,7 +384,7 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
             for words, style in text.marks(entry, self._overview.out_of_date)
         ]
         marks += [Text("")] * (2 - len(marks))
-        table.add_row(name, themed_text(app, text.label(entry.label) or "—"), marks[0])
+        table.add_row(name, themed_text(app, _label(entry) or "—"), marks[0])
         table.add_row(themed_text(app, text.clean(entry.summary), "dim"), Text(""), marks[1])
         return table
 
@@ -424,7 +434,7 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         connector = entry.connector
         if connector is not None:
             rows.append(" · ".join(filter(None, (
-                text.label(entry.label), text.clean(connector.publisher.name),
+                _label(entry), text.clean(connector.publisher.name),
                 text.clean(connector.license),
             ))))
         rows.append(text.clean(entry.summary))
@@ -608,13 +618,18 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         if entry is None or not entry.installed or self._removing:
             return
         try:
-            seen = self._market().removal(entry.family)
+            gone = links.is_gone(self.app.config_manager, entry.family)
+            seen = None if gone else self._market().removal(entry.family)
         except MarketError as exc:
             self._say(exc, entry)
             return
         except Exception as exc:  # noqa: BLE001 - the page has to say something
             logger.warning("connector page: the removal failed: %s", type(exc).__name__)
             self._warn(tr("That didn't work. Nothing was changed."))
+            return
+        if seen is None:  # removed meanwhile, in a terminal or another window
+            self._warn(tr("This connector is not installed any more."))
+            self._load(refresh=False)
             return
         record = seen.record
         if record is not None and (record.id, record.version) != (entry.id, entry.version):

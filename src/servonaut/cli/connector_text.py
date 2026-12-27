@@ -394,6 +394,10 @@ ERRORS = {
         "{name} is up to date: there is nothing newer to install. To install the same "
         "version again, add --reinstall."
     ),
+    "settings_unreadable": (
+        "Servonaut's settings file (config.json) can't be read. Nothing was changed. "
+        "Correct the file, then try again."
+    ),
     "record_unreadable": (
         "What this computer has stored about {name} can't be read. Remove it and install "
         "it again: servonaut connector remove {family}"

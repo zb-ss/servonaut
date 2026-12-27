@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from dataclasses import replace
 
 import pytest
 from textual.widgets import Button, Input
 
+from servonaut.app import ServonautApp
 from servonaut.config.manager import ConfigManager
 from servonaut.config.schema import ConnectorAccount
+from servonaut.connectors import registration
 from servonaut.connectors.market.service import ConnectorMarket, MarketError
 from servonaut.connectors.store import ConnectorStore, default_root
+from servonaut.screens._demo_resolve import replace_instances
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.connectors import ConnectorsScreen
 from servonaut.screens.connectors.ask import ConnectorAskScreen
@@ -24,6 +28,7 @@ from tests._async_bounds import wait_until
 from .market.test_service import (  # noqa: F401 - the autouse ones are fixtures
     _FAMILY,
     _ID,
+    _OTHER,
     _clean,
     _publish,
     _record,
@@ -336,6 +341,267 @@ async def test_two_presses_leave_the_details_once(world):
         await _on(app, ConnectorsScreen)
         await pilot.pause()
         assert [type(screen) for screen in app.screen_stack[1:]] == [ConnectorsScreen]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agreed", [True, False])
+async def test_the_accounts_question_answered_twice_counts_once(world, monkeypatch, agreed):
+    _save_account(panel="https://panel.example.test")
+    _publish("1.0.0", other=("2.0.0",))
+    world.install()
+    world.market._manager.load()
+    once = ConnectorAskScreen._accounts_answered
+
+    def twice(screen, answer) -> None:
+        once(screen, answer)
+        once(screen, answer)
+
+    monkeypatch.setattr(ConnectorAskScreen, "_accounts_answered", twice)
+    app = _Host()
+    answers: list = []
+    async with app.run_test(size=(160, 50), notifications=True) as pilot:
+        await _ready(app, pilot)
+        offer = world.market.offer(_OTHER)
+        app.push_screen(
+            ConnectorAskScreen(offer, package_index="https://pypi.org/simple", python=""),
+            answers.append,
+        )
+        await _on(app, ConnectorAskScreen)
+        app.screen.query_one("#connectors_ask_yes", Button).press()
+        await _on(app, ConfirmActionScreen)
+        await pilot.pause()
+        if agreed:
+            app.screen.query_one("#confirm_input", Input).value = _FAMILY
+            await wait_until(lambda: not app.screen.query_one("#btn_confirm", Button).disabled)
+            app.screen.query_one("#btn_confirm", Button).press()
+        else:
+            app.screen.query_one("#btn_cancel", Button).press()
+        await _on(app, ConnectorsScreen)
+        await pilot.pause()
+        assert answers == [agreed]
+        refusals = [said for said in _said(app) if said.startswith("Nothing was changed.")]
+        assert len(refusals) == (0 if agreed else 1)
+
+
+@pytest.mark.asyncio
+async def test_the_removal_question_answered_twice_removes_once(world, monkeypatch):
+    _install(world)
+    running, release = threading.Event(), threading.Event()
+    removed: list = []
+    remove = world.market.remove
+
+    def slow(family, **named):
+        removed.append(family)
+        running.set()
+        release.wait(20)
+        remove(family, **named)
+
+    monkeypatch.setattr(world.market, "remove", slow)
+    once = ConnectorsScreen._removal_answered
+    given: list = []
+
+    def noted(screen, *answer) -> None:
+        given.append((screen, answer))
+        once(screen, *answer)
+
+    monkeypatch.setattr(ConnectorsScreen, "_removal_answered", noted)
+    app = _Host()
+    async with app.run_test(size=(160, 50), notifications=True) as pilot:
+        await _asked_to_remove(app, pilot)
+        await _confirm(app)
+        await wait_until(running.is_set)
+        screen, answer = given[0]
+        once(screen, *answer)  # the same answer again, while the first is at work
+        await pilot.pause()
+        release.set()
+        await wait_until(lambda: "Removed Made Cloud." in _said(app))
+        await wait_until(lambda: not screen._removing)
+        assert removed == [_FAMILY]
+        assert _said(app) == ["Removed Made Cloud."]
+
+
+@pytest.mark.asyncio
+async def test_no_removal_question_for_a_connector_removed_meanwhile(world):
+    _install(world)
+    app = _Host()
+    async with app.run_test(size=(160, 50), notifications=True) as pilot:
+        await _ready(app, pilot)
+        world.market.remove(_FAMILY)  # in a terminal
+        await pilot.press("d")
+        await wait_until(lambda: "This connector is not installed any more." in _said(app))
+        await wait_until(lambda: "○ not installed" in _text(app))
+        assert not any(isinstance(screen, ConfirmActionScreen) for screen in app.screen_stack)
+
+
+@pytest.mark.asyncio
+async def test_a_record_damaged_meanwhile_can_still_be_removed(world):
+    _install(world)
+    app = _Host()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await _ready(app, pilot)
+        path = default_root() / "installed.json"
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        stored["connectors"][0]["version"] = 7  # nothing the app can use
+        path.write_text(json.dumps(stored), encoding="utf-8")
+        await pilot.press("d")
+        await _on(app, ConfirmActionScreen)
+        await _confirm(app)
+        await wait_until(
+            lambda: json.loads(path.read_text(encoding="utf-8"))["connectors"] == []
+        )
+
+
+class _Follower:
+    """What ``follow_connectors`` of the app works on."""
+
+    follow_connectors = ServonautApp.follow_connectors
+    _account_settings = ServonautApp._account_settings
+
+    def __init__(self) -> None:
+        self.config_manager = ConfigManager()
+        self.config_manager.get()
+        self.accounts = object()
+        self._connector_families = (_FAMILY,)
+        self._connector_generation = registration.generation()
+        self._connector_accounts = self._account_settings()
+        self.rebuilt = 0
+
+    def rebuild_accounts(self) -> None:
+        self.rebuilt += 1
+        self._connector_families = ()
+        self._connector_generation = registration.generation()
+        self._connector_accounts = self._account_settings()
+
+
+@pytest.mark.asyncio
+async def test_following_keeps_everything_while_the_settings_cannot_be_read(world):
+    _install(world)
+    registration.sync(ConfigManager().get())
+    app = _Follower()
+    config = app.config_manager.get()
+    config.theme = "a-change-nobody-saved"
+    path = app.config_manager._config_path
+    saved = path.read_bytes()
+    path.write_text('{"half saved', encoding="utf-8")
+    ConnectorStore(default_root(), 5).remove(_FAMILY)  # in a terminal
+
+    assert await app.follow_connectors() is None
+
+    assert app.rebuilt == 0 and app.config_manager.get() is config
+    assert config.theme == "a-change-nobody-saved"
+    assert [a.label for s in config.connectors.providers for a in s.accounts] == ["lab"]
+    assert path.read_text(encoding="utf-8") == '{"half saved'
+
+    path.write_bytes(saved)  # the next refresh, with the file whole again
+    assert await app.follow_connectors() == {_FAMILY}
+    assert app.rebuilt == 1 and app.config_manager.get().theme == "a-change-nobody-saved"
+
+
+@pytest.mark.asyncio
+async def test_following_takes_only_the_connectors_from_the_file(world):
+    _install(world)
+    registration.sync(ConfigManager().get())
+    app = _Follower()
+    app.config_manager.get().theme = "a-change-nobody-saved"
+    _add_account("prod")  # in a terminal
+    ConnectorStore(default_root(), 5).remove(_FAMILY)
+
+    await app.follow_connectors()
+
+    config = app.config_manager.get()
+    assert config.theme == "a-change-nobody-saved"
+    assert [a.label for s in config.connectors.providers for a in s.accounts] == ["lab", "prod"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["added", "removed", "edited", "nothing", "elsewhere"])
+async def test_following_rebuilds_when_the_accounts_in_the_file_changed(world, change):
+    _install(world)
+    registration.sync(ConfigManager().get())
+    app = _Follower()
+    other = ConfigManager()
+    config = other.load()
+    accounts = config.connectors.providers[0].accounts
+    if change == "added":
+        _add_account("prod")
+    elif change == "removed":
+        accounts.clear()
+        other.save(config)
+    elif change == "edited":
+        accounts[0].settings["panel"] = "https://moved.example.test"
+        other.save(config)
+    elif change == "elsewhere":
+        config.theme = "another-theme"
+        config.connectors.package_index_url = "https://packages.example.test/simple"
+        other.save(config)
+
+    followed = await app.follow_connectors()
+
+    expected = 0 if change in ("nothing", "elsewhere") else 1
+    assert app.rebuilt == expected and (followed is None) == (not expected)
+    assert await app.follow_connectors() is None and app.rebuilt == expected
+
+
+@pytest.mark.parametrize("step", ["ask", "remove"])
+def test_a_removal_with_unreadable_settings_changes_nothing(world, step):
+    _install(world)
+    seen = world.market.removal(_FAMILY)
+    path = world.market._manager._config_path
+    path.write_text('{"half saved', encoding="utf-8")
+    with pytest.raises(MarketError) as refused:
+        if step == "ask":
+            world.market.removal(_FAMILY)
+        else:
+            world.market.remove(_FAMILY, expected=seen)
+    assert refused.value.code == "settings_unreadable" and _record() is not None
+    assert path.read_text(encoding="utf-8") == '{"half saved'
+
+
+@pytest.mark.asyncio
+async def test_the_removal_question_names_the_unreadable_settings(world):
+    _install(world)
+    app = _Host()
+    async with app.run_test(size=(160, 50), notifications=True) as pilot:
+        await _ready(app, pilot)
+        path = world.market._manager._config_path
+        path.write_text('{"half saved', encoding="utf-8")
+        await pilot.press("d")
+        await wait_until(lambda: (
+            "Servonaut's settings file (config.json) can't be read. Nothing was changed. "
+            "Correct the file, then try again." in _said(app)
+        ))
+        assert not any(isinstance(screen, ConfirmActionScreen) for screen in app.screen_stack)
+        assert path.read_text(encoding="utf-8") == '{"half saved'
+
+
+def test_a_row_of_a_removed_connector_goes_and_others_with_its_label_stay(world):
+    from types import SimpleNamespace
+
+    gone = "somewhere"
+    rows = [
+        {"id": "custom-a", "is_custom": True, "provider": gone},
+        {"id": "shared-a", "is_shared": True, "provider": gone},
+        {"id": f"{gone}-1", "provider": gone},
+        {"id": "lookalike", "provider": "ovh"},
+    ]
+    app = SimpleNamespace(instances=[], _instances_pristine=[], demo_mode=False)
+    replace_instances(app, None, rows)
+    replace_instances(app, gone, [])
+    assert [row["id"] for row in app.instances] == ["custom-a", "shared-a", "lookalike"]
+    replace_instances(app, "ovh", [])  # a built-in provider: as before
+    assert [row["id"] for row in app.instances] == ["custom-a", "shared-a", "lookalike"]
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_connector_that_is_not_installed_shows_no_label(world):
+    _publish("1.0.0", blocked=("1.0.0",))
+    app = _Host()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await _ready(app, pilot)
+        await wait_until(lambda: "× blocked" in _text(app))
+        assert "Reviewed" not in _words(app)
+        row = next(line for line in _text(app).split("\n") if "× blocked" in line)
+        assert "—" in row
 
 
 @pytest.mark.asyncio

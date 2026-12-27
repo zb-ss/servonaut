@@ -143,7 +143,11 @@ async def test_install_update_block_and_remove(world, size):
         await pilot.pause()
         assert _record().version == "1.0.0"
         assert "Installed Made Cloud 1.0.0." in _words(app)
-        assert "servonaut connector account add madecloud" in _words(app)
+        assert (
+            "It lists no servers until it has an account. Add one now, or later in "
+            "Settings under Cloud providers." in _words(app)
+        )
+        assert "connector account add" not in _words(app)
         # The next step is an account; Done is beside it.
         assert app.focused.id == "connectors_progress_add_account"
         assert _visible(progress, "connectors_progress_done")
@@ -365,7 +369,10 @@ async def test_leaving_waits_for_a_removal_that_is_running(world, monkeypatch):
             go_on.set()
         await wait_until(lambda: screen.navigation_hold_reason() is None)
         await wait_until(lambda: _record() is None)
-        assert any("Removed Made Cloud." in note.message for note in app._notifications)
+        # The toast arrives a turn after the page has let go.
+        await wait_until(
+            lambda: any("Removed Made Cloud." in note.message for note in app._notifications)
+        )
 
 
 @pytest.mark.asyncio

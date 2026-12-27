@@ -428,9 +428,12 @@ class ConnectorAccountsSection(AccountsSection):
             self._fields is not None and bool(self.query(f"#{self._part('form')}"))
             and self._form().display
         )
+        lost_focus = was_open and (self.screen.focused is None or self._focus_in_form())
         self._close_form()
         self.clear_test()
         super().refresh_after_demo_toggle()
+        if lost_focus:
+            self.call_after_refresh(self._focus_accounts)
         if was_open:
             self.app.notify(
                 tr("The account form was closed for demo mode. Nothing was saved."),
@@ -516,7 +519,9 @@ class ConnectorAccountsSection(AccountsSection):
 
     def _remove(self, account: ConnectorAccount, shown: str) -> None:
         # The list may have changed while the question was open.
-        config = self.app.config_manager.load()
+        config = self._saved_config()
+        if config is None:
+            return
         accounts = self._accounts(config)
         kept = [a for a in accounts if (a.uid, a.label) != (account.uid, account.label)]
         if len(kept) == len(accounts):
@@ -548,9 +553,32 @@ class ConnectorAccountsSection(AccountsSection):
             connectors=replace(config.connectors, providers=providers)
         )
 
+    def _saved_config(self) -> Optional[Any]:
+        """The config with the connectors as saved; None, said, when they can't be read."""
+        manager = self.app.config_manager
+        if manager.refresh_connectors():
+            return manager.get()
+        self.app.notify(
+            # TRANSLATORS: {panel} is the title of a settings page
+            tr(
+                "Could not save {panel} settings: the settings file can't be read.",
+                panel=self._title,
+            ),
+            severity="error",
+            markup=False,
+        )
+        return None
+
     def set_enabled(self, enabled: bool) -> None:
-        """Switch every account of this connector on or off."""
-        self._write(self.app.config_manager.load(), enabled=enabled)
+        """Switch every account of this connector on or off.
+
+        Raises:
+            OSError: The settings file can't be read.
+        """
+        manager = self.app.config_manager
+        if not manager.refresh_connectors():
+            raise OSError(tr("the settings file can't be read"))
+        self._write(manager.get(), enabled=enabled)
         self._list_again()
 
     def accounts_changed(self, message: str) -> None:
@@ -697,8 +725,16 @@ class ConnectorAccountsSection(AccountsSection):
         if self._fields is None or not self._form().display:
             return False
         self._close_form()
-        self.query_one(DataTable).focus()
+        self._focus_accounts()
         return True
+
+    def _focus_accounts(self) -> None:
+        """The list of accounts, or with none yet the button that adds one."""
+        table = self.query_one(DataTable)
+        if table.display:
+            table.focus()
+        else:
+            self.query_one(f"#{self._button_id('add')}", Button).focus()
 
     def _close_form(self) -> None:
         """Hide the form and empty it, so no real name lingers off screen."""
@@ -788,7 +824,9 @@ class ConnectorAccountsSection(AccountsSection):
         return checked
 
     def _save_form(self) -> None:
-        config = self.app.config_manager.load()
+        config = self._saved_config()
+        if config is None:
+            return
         checked = self._read_form(config)
         if checked is None:
             return
