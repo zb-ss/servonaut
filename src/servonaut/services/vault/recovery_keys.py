@@ -15,7 +15,7 @@ from typing import Any
 from servonaut.services.api_client import APIError
 
 from . import crypto
-from .display import terminal_safe
+from .display import member_reported, reported_as_lost_or_stolen, terminal_safe
 from .errors import VaultUserError
 from .roster_pins import decode_b64
 from .team_vault_client import (
@@ -50,22 +50,28 @@ def check_label(label: Any) -> None:
         raise VaultUserError(LABEL_REFUSED)
 
 
-def reported_as_lost_or_stolen(identity: Mapping[str, Any]) -> bool:
-    """Whether the service lists *identity* as reported; it keeps the time of an earlier report."""
-    return identity.get("trust_status") == "compromised" or bool(identity.get("compromised_at"))
+def reported_identity_ids(vault: Mapping[str, Any]) -> set[str]:
+    """The identities a report is listed for: with the identity itself, or in the row of its member."""
+    identities = vault.get("identities")
+    listed = identities.items() if isinstance(identities, Mapping) else ()
+    rows = [entry for entry in vault.get("roster") or [] if isinstance(entry, Mapping) and member_reported(entry)]
+    return {
+        str(identity_id) for identity_id, identity in listed
+        if isinstance(identity, Mapping) and reported_as_lost_or_stolen(identity)
+    } | {
+        str(entry["identity"]["identity_id"]) for entry in rows
+        if isinstance(entry.get("identity"), Mapping) and entry["identity"].get("identity_id")
+    }
 
 
 def keys_of_reported_identities(vault: Mapping[str, Any], escrow_ids: Collection[str]) -> list[dict[str, str]]:
     """Which of the recovery keys in *escrow_ids* a reported identity registered."""
-    identities = vault.get("identities")
-    if not isinstance(identities, Mapping):
-        return []
+    reported = reported_identity_ids(vault)
     found: list[dict[str, str]] = []
     for row in vault.get("escrow") or []:
         if not isinstance(row, Mapping) or str(row.get("escrow_id")) not in escrow_ids:
             continue
-        owner = identities.get(str(row.get("owner_identity_id")))
-        if isinstance(owner, Mapping) and reported_as_lost_or_stolen(owner):
+        if str(row.get("owner_identity_id")) in reported:
             found.append({"escrow_id": str(row["escrow_id"]), "label": str(row.get("label", ""))})
     return found
 

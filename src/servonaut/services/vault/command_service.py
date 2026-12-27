@@ -23,7 +23,7 @@ import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, MutableMapping, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence
 
 from servonaut.config.manager import ConfigManager
 from servonaut.services.api_client import APIClient
@@ -43,9 +43,8 @@ from .ca_certificates import certificate_entry, is_revocable, login_labels, memb
 from .ca_client import CertificateAuthorityClient
 from .ca_pins import CaPinMismatchError, CaPins
 from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, enrollment_error_code
-from .display import IdentityApprovalRequest, shown_text, terminal_safe
+from .display import IdentityApprovalRequest, shown_text, terminal_safe, vault_key_rotated_first
 from .errors import (
-    VaultAppUpdateNeeded,
     APP_KEY_NOT_SHOWN,
     DeviceReportError,
     NO_LOCAL_IDENTITY,
@@ -68,6 +67,7 @@ from .errors import (
     VaultDuplicateKey,
     VaultKeyInUse,
     VaultRecoveryNotConfirmed,
+    VaultAppUpdateNeeded,
     VaultUserError,
     is_transport_failure,
     loggable_failure,
@@ -291,6 +291,20 @@ def _check_recovery_key(value: str) -> None:
 def _host_outcome(outcomes: list[dict[str, Any]], server_id: str) -> dict[str, Any]:
     """The per-host row of an SSH key rotation (every prepared host has one)."""
     return next(outcome for outcome in outcomes if outcome["server_id"] == server_id)
+
+
+@contextlib.contextmanager
+def _after_key_change(key_change: Mapping[str, Any] | None) -> Iterator[None]:
+    """A failure inside also says that the vault key was changed before it."""
+    try:
+        yield
+    except Exception as exc:
+        if key_change is None:
+            raise
+        changed = vault_key_rotated_first({
+            "vault_key_rotated": True, "members_skipped": key_change.get("skipped"),
+            "reported_recovery_keys": key_change.get("reported_recovery_keys")})
+        raise VaultUserError(f"{vault_failure_reason(exc).rstrip('.')}. {changed}") from exc
 
 
 async def _remove_key_best_effort(executor: Any, login: str, public_key: str) -> str | None:
@@ -2320,25 +2334,27 @@ class VaultCommandService:
         key_change = await self._rotate_due_vault_key(vault_id, vault)
         vault_key_rotated = key_change is not None
         members_skipped = (key_change or {}).get("skipped")
-        if vault_key_rotated:
-            # The rotation re-wrapped every item key under the new version.
-            vault = await self.vaults.get_vault(vault_id)
-            item = await self.items.get_item(vault_id, item_id)
-        payload = self.items.read_item(vault, item)
-        old_public_key = payload.get("public_key")
-        if not isinstance(old_public_key, str):
-            raise VaultStateError("SSH vault item has no public key")
-        old_fingerprint = crypto.ssh_public_fingerprint(old_public_key)
-        if payload.get("public_fingerprint") != old_fingerprint:
-            raise VaultStateError("SSH vault item public fingerprint is invalid")
+        with _after_key_change(key_change):
+            if vault_key_rotated:
+                # The rotation re-wrapped every item key under the new version.
+                vault = await self.vaults.get_vault(vault_id)
+                item = await self.items.get_item(vault_id, item_id)
+            payload = self.items.read_item(vault, item)
+            old_public_key = payload.get("public_key")
+            if not isinstance(old_public_key, str):
+                raise VaultStateError("SSH vault item has no public key")
+            old_fingerprint = crypto.ssh_public_fingerprint(old_public_key)
+            if payload.get("public_fingerprint") != old_fingerprint:
+                raise VaultStateError("SSH vault item public fingerprint is invalid")
         new_private = bytearray(self._new_ed25519_private_key())
         prepared: list[tuple[Mapping[str, Any], Mapping[str, Any], Any, VaultSshLease]] = []
         try:
             new_public_key = self._public_key_from_private(bytes(new_private), None)
             new_fingerprint = crypto.ssh_public_fingerprint(new_public_key)
-            targets = await self._rotation_targets(
-                team, servers, vault, vault_id, item_id, old_fingerprint,
-            )
+            with _after_key_change(key_change):
+                targets = await self._rotation_targets(
+                    team, servers, vault, vault_id, item_id, old_fingerprint,
+                )
             result: dict[str, Any] = {
                 "rotated": False, "public_fingerprint": new_fingerprint, "hosts": [],
                 "vault_key_rotated": vault_key_rotated, "item_written": False,

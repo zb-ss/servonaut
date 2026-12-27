@@ -18,12 +18,7 @@ from . import crypto
 from .display import UNKNOWN_STATUS_REASON, terminal_safe
 from .grant_processor import ACCESS_STATUSES, NO_ACCESS_STATUSES, Approval
 from .items import APP_KEY_TYPES
-from .recovery_keys import (
-    keys_of_reported_identities,
-    recovery_key_grant,
-    reported_as_lost_or_stolen,
-    signature_valid,
-)
+from .recovery_keys import keys_of_reported_identities, recovery_key_grant, reported_identity_ids, signature_valid
 from .roster_pins import decode_b64
 from .team_vault_client import (
     TeamVaultClient,
@@ -159,9 +154,16 @@ def _live_rows(metadata: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return live
 
 
-def _reported_owner_refusal(is_current: bool) -> str:
+def _reported_owner_refusal(is_current: bool, grantable: bool) -> str:
     """Why a key change stops at a recovery key of a reported identity nobody approved here."""
-    if is_current:  # a reported identity in use cannot be approved
+    if is_current and grantable:
+        return (
+            "Key rotation did not run: an escrow key belongs to a member whose new identity was reported "
+            "as lost or stolen and is not approved on this computer. Approve it with Process grants or "
+            "`servonaut vault grants process` only if that member confirms its safety number over a channel "
+            "you trust, then rotate again."
+        )
+    if is_current:  # the service offers no approval for it
         return (
             "Key rotation did not run: an escrow key belongs to a member whose new identity was reported "
             "as lost or stolen and is not approved on this computer. It cannot be approved: that member "
@@ -538,8 +540,8 @@ class RotationService:
             return None
         self._vaults._pins.verify_identity(owner)
         if self._vaults.is_untrusted_signer(vault, owner):
-            if reported_as_lost_or_stolen(owner):
-                raise VaultRotationBlockedError(_reported_owner_refusal(is_current))
+            if owner_id in reported_identity_ids(vault):
+                raise VaultRotationBlockedError(_reported_owner_refusal(is_current, owner.get("grantable") is True))
             whose = "a member whose new identity is" if is_current else "an earlier identity of the vault owner that is"
             raise VaultRotationBlockedError(
                 f"Key rotation did not run: an escrow key belongs to {whose} "

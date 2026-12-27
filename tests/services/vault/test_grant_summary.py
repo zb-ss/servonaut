@@ -161,3 +161,18 @@ def test_a_blocked_vault_sentence_never_changes_the_letters_of_a_team_name():
     assert grant_summary([run]) == "iOS team's vault cannot be opened on this computer until a vault identity is approved."
     unnamed = {**_run(), "vault": {"name": "Ops"}, "vault_blocked": True}
     assert grant_summary([unnamed]).startswith('The vault "Ops" cannot be opened')
+
+
+_REPORTED_LINE = "The Servonaut service lists this vault identity as reported lost or stolen."
+
+
+def test_an_approval_prompt_says_that_the_identity_was_reported():
+    for retired in (True, False):
+        request = IdentityApprovalRequest(user_id=2, display_name="Sam", retired=retired, reported=True)
+        assert member_approval_lines(request, "12345", True)[1] == _REPORTED_LINE
+        assert _REPORTED_LINE not in member_approval_lines(
+            IdentityApprovalRequest(user_id=2, retired=retired, trust_status="compromised"), "12345", True)
+
+    row = {"user_id": 2, "name": "Sam", "status": "identity_changed", "identity": {"trust_status": "compromised"}}
+    assert member_approval_lines(row, "12345", True)[1] == _REPORTED_LINE
+    assert _REPORTED_LINE not in member_approval_lines({**row, "identity": {}}, "12345", True)

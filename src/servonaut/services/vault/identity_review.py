@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from .display import IdentityApprovalRequest
+from .recovery_keys import reported_identity_ids
 from .roster_pins import IdentityPinChangedError
 from .team_vault_client import PendingIdentity, TeamVaultClient
 
@@ -69,6 +70,7 @@ class IdentityReview:
         request = IdentityApprovalRequest(
             user_id=pending.user_id, retired=pending.retired, blocks_vault=pending.blocks_vault,
             is_own_account=self._own_user_id() == pending.user_id,
+            reported=pending.identity_id in reported_identity_ids(vault),
         )
         entry = next(
             (
