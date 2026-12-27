@@ -8,6 +8,8 @@ from servonaut.services.api_client import APIError, FeatureDisabledError, Forbid
 from servonaut.services.memory.custody_errors import custody_error_message
 from servonaut.services.memory.interfaces import VaultCustodyLocked, VaultCustodyUnavailable
 from servonaut.services.memory.sync_errors import describe_sync_error
+from servonaut.services.config_sync_service import ConfigKeyError
+from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 
 _SERVICE_WORDING = "Service wording that must never reach the user."
 
@@ -95,6 +97,29 @@ def test_unrelated_errors_return_none() -> None:
     assert custody_error_message(OSError("boom")) is None
     assert custody_error_message(_api_error("rate_limited", 429)) is None
     assert custody_error_message(VaultCustodyUnavailable("x")) is None
+
+
+_UNOPENABLE = (
+    "Your personal vault cannot be opened with your vault identity, so {feature} cannot read its "
+    "key. Open the Vault screen to see what you can do."
+)
+_KEY_MISSING = (
+    "A Memory Sync key is registered for your account, but it is not in your vault. Nothing was "
+    "changed. If you are starting over with a new vault on another computer, finish there first."
+)
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (VaultCustodyUnavailable("personal_vault_unopenable"), _UNOPENABLE.format(feature="Memory Sync")),
+        (PersonalVaultUnopenable(), _UNOPENABLE.format(feature="Memory Sync")),
+        (ConfigKeyError("config_personal_vault_unopenable"), _UNOPENABLE.format(feature="config sync")),
+        (VaultCustodyLocked("vault_key_missing"), _KEY_MISSING),
+    ],
+)
+def test_unopenable_vault_and_missing_key_have_their_texts(exc, expected) -> None:
+    assert custody_error_message(exc) == expected
 
 
 def test_describe_sync_error_uses_the_custody_text_before_its_generic_branch() -> None:

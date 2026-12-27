@@ -11,10 +11,14 @@ Several processes write it, so every change goes through
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 import stat
 import tempfile
-from collections.abc import Callable
+import time
+import uuid
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +27,9 @@ from .state_lock import remove_stale_temporaries, state_lock
 
 # For a head recorded without saying what it was checked against.
 _UNCHECKED = object()
+
+
+logger = logging.getLogger(__name__)
 
 
 class LocalStateError(RuntimeError):
@@ -109,6 +116,140 @@ class VaultLocalState:
             except OSError:
                 pass
             raise
+
+    def start_over_note(self, user_id: int) -> dict[str, Any] | None:
+        """This account's vault removal that was sent and not yet settled here, if any."""
+        key, now = str(user_id), int(time.time())
+        dropped: list[bool] = []
+
+        def tidy(state: dict[str, Any]) -> None:
+            dropped.clear()
+            notes = state.get("start_over_pending")
+            if not isinstance(notes, dict) or notes.get(key) is None:
+                return
+            note = notes[key]
+            if not _is_start_over_note(note, user_id):
+                # Nothing can be settled from it, and it must not stand in the way for good.
+                del notes[key]
+                dropped.append(True)
+                _drop_empty_notes(state)
+                return
+            for name in ("sent_at", "last_sent_at"):
+                # A time that cannot be read, or lies ahead, counts as now, never as old.
+                if not _is_time(note.get(name)) or note[name] > now:
+                    note[name] = now
+
+        self.update(tidy)
+        if dropped:
+            logger.warning("Dropping an unreadable note about a vault removal")
+        notes = self.load().get("start_over_pending")
+        note = notes.get(key) if isinstance(notes, dict) else None
+        return dict(note) if note is not None and _is_start_over_note(note, user_id) else None
+
+    def record_start_over_sent(self, request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Note a removal about to be sent; returns that note and the one it replaces.
+
+        The person is told of the earliest open request (``sent_at``); the last
+        one sent (``last_sent_at``) decides how long the note is kept.
+        """
+        key, user_id = str(request["user_id"]), request["user_id"]
+        result: list[Any] = []
+
+        def record(state: dict[str, Any]) -> None:
+            notes = _notes(state)
+            earlier = notes.get(key)
+            earlier = dict(earlier) if _is_start_over_note(earlier, user_id) else None
+            first = None if earlier is None else earlier.get("sent_at")
+            sent_at = first if _is_time(first) and first <= request["last_sent_at"] else request["last_sent_at"]
+            notes[key] = {**request, "sent_at": sent_at}
+            result[:] = [dict(notes[key]), earlier]
+
+        self.update(record)
+        return result[0], result[1]
+
+    def take_back_start_over_note(self, written: dict[str, Any], earlier: dict[str, Any] | None) -> None:
+        """Undo :meth:`record_start_over_sent`, unless the note was changed since."""
+        key = str(written["user_id"])
+
+        def take_back(state: dict[str, Any]) -> None:
+            notes = _notes(state)
+            if notes.get(key) == written:
+                if earlier is None:
+                    del notes[key]
+                else:
+                    notes[key] = dict(earlier)
+            _drop_empty_notes(state)
+
+        self.update(take_back)
+
+    def set_start_over_note(self, note: dict[str, Any]) -> None:
+        self.update(lambda state: _notes(state).__setitem__(str(note["user_id"]), dict(note)))
+
+    def clear_start_over_note(self, user_id: int) -> None:
+        def clear(state: dict[str, Any]) -> None:
+            _notes(state).pop(str(user_id), None)
+            _drop_empty_notes(state)
+
+        self.update(clear)
+
+    def reported_grant_note(self, vault_id: str) -> dict[str, Any] | None:
+        """The approval of a reported identity's grant that is not settled by a key change yet.
+
+        A note that cannot be read is ``{"damaged": True}``: it approves
+        nothing, and the key change it stands for is still due.
+        """
+        return _reported_note(self.load(), vault_id)
+
+    def reported_grant_vault_ids(self) -> list[str]:
+        notes = self.load().get("reported_grants")
+        return sorted(notes) if isinstance(notes, dict) else []
+
+    def set_reported_grant_note(self, vault_id: str, note: dict[str, Any] | None) -> None:
+        self.update(lambda state: _put(state, "reported_grants", vault_id, note))
+
+    def ask_before_access(self, vault_id: str) -> dict[str, Any] | None:
+        """The mark left by such a key change: who was confirmed for this vault since.
+
+        ``user_id`` is missing from a mark that cannot be read.
+        """
+        return _access_mark(self.load(), vault_id)
+
+    def settle_reported_grant(self, vault_id: str, user_id: int, seen: Mapping[str, Any]) -> None:
+        """Drop the note *seen* and leave the mark, in one write; a note changed since stays."""
+        def settle(state: dict[str, Any]) -> None:
+            if _reported_note(state, vault_id) != seen:
+                return
+            _put(state, "reported_grants", vault_id, None)
+            _put(state, "ask_before_access", vault_id, {"user_id": user_id, "confirmed": []})
+
+        self.update(settle)
+
+    def confirm_access(self, vault_id: str, user_id: int, fingerprint: str) -> None:
+        """Remember that the person let this identity in; only a marked vault keeps track."""
+        def confirm(state: dict[str, Any]) -> None:
+            mark = _access_mark(state, vault_id)
+            if mark is None:
+                return
+            known = mark["confirmed"] if mark.get("user_id") == user_id else []
+            _put(state, "ask_before_access", vault_id,
+                 {"user_id": user_id, "confirmed": sorted({*known, fingerprint})})
+
+        self.update(confirm)
+
+    def forget_vault(self, vault_id: str) -> None:
+        """Drop what is stored about one removed vault, the pending note included."""
+        def forget(state: dict[str, Any]) -> None:
+            state.get("vault_heads", {}).pop(vault_id, None)
+            _put(state, "reported_grants", vault_id, None)
+            _put(state, "ask_before_access", vault_id, None)
+            notes = state.get("start_over_pending")
+            if isinstance(notes, dict):
+                for key, note in list(notes.items()):
+                    if isinstance(note, dict) and note.get("vault_id") == vault_id:
+                        del notes[key]
+                _drop_empty_notes(state)
+
+        self.update(forget)
 
     def pin_identity(self, user_id: int, fingerprint: str) -> None:
         """Pin a user's identity fingerprint on first verified observation."""
@@ -214,6 +355,36 @@ def _changed_by(change: Callable[[dict[str, Any]], None], state: dict[str, Any])
     return _encode(state) != before
 
 
+def _notes(state: dict[str, Any]) -> dict[str, Any]:
+    """The pending removals by account id."""
+    notes = state.get("start_over_pending")
+    if not isinstance(notes, dict):
+        notes = state["start_over_pending"] = {}
+    return notes
+
+
+def _drop_empty_notes(state: dict[str, Any]) -> None:
+    if not state.get("start_over_pending"):
+        state.pop("start_over_pending", None)
+
+
+def _is_start_over_note(note: object, user_id: int) -> bool:
+    if not isinstance(note, dict) or note.get("user_id") != user_id:
+        return False
+    vault_id, version = note.get("vault_id"), note.get("version")
+    if not isinstance(vault_id, str) or not isinstance(note.get("record_hash"), str):
+        return False
+    try:
+        uuid.UUID(vault_id)
+    except ValueError:
+        return False
+    return type(version) is int and version >= 1
+
+
+def _is_time(value: object) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
 def _ensure_safe_directory(path: Path) -> None:
     """Create a private, non-symlinked state directory."""
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -231,3 +402,40 @@ def _require_safe_file(path: Path) -> None:
         raise LocalStateError("Vault state path is not a regular file")
     if info.st_mode & 0o077:
         raise LocalStateError("Vault state file permissions are too broad")
+
+
+def _put(state: dict[str, Any], section: str, key: str, value: dict[str, Any] | None) -> None:
+    """Set or drop one entry of an optional section; an empty or unreadable section goes."""
+    entries = state.get(section)
+    entries = dict(entries) if isinstance(entries, dict) else {}
+    entries.pop(key, None)
+    if value is not None:
+        entries[key] = dict(value)
+    if entries:
+        state[section] = entries
+    else:
+        state.pop(section, None)
+
+
+def _reported_note(state: dict[str, Any], vault_id: str) -> dict[str, Any] | None:
+    notes = state.get("reported_grants")
+    if notes is None or (isinstance(notes, dict) and vault_id not in notes):
+        return None
+    note = notes[vault_id] if isinstance(notes, dict) else None
+    return dict(note) if _is_reported_grant_note(note) else {"damaged": True}
+
+
+def _access_mark(state: dict[str, Any], vault_id: str) -> dict[str, Any] | None:
+    marks = state.get("ask_before_access")
+    if marks is None or (isinstance(marks, dict) and vault_id not in marks):
+        return None
+    mark = marks[vault_id] if isinstance(marks, dict) else None
+    if isinstance(mark, dict) and type(mark.get("user_id")) is int and isinstance(mark.get("confirmed"), list):
+        return {"user_id": mark["user_id"], "confirmed": [str(value) for value in mark["confirmed"]]}
+    return {"confirmed": []}
+
+
+def _is_reported_grant_note(note: Any) -> bool:
+    return isinstance(note, dict) and all(
+        type(note.get(key)) is int and note[key] > 0 for key in ("user_id", "reported_user_id", "version")
+    ) and all(isinstance(note.get(key), str) and note[key] for key in ("identity_id", "fingerprint"))

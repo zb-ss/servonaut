@@ -140,7 +140,7 @@ class _Service:
         state = {"vault_heads": {}, "item_revisions": self.revisions}
         store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
         self.client = TeamVaultClient(self, store, RosterPins(lambda: self.pins, self._save_pins), SimpleNamespace(
-            load=lambda: state, record_item_revision=lambda _item, _revision: None,
+            load=lambda: state, reported_grant_note=lambda _vault: None, ask_before_access=lambda _vault: None, record_item_revision=lambda _item, _revision: None,
             record_vault_head=lambda *_: None))
         self.item_service = VaultItemService(self, self.client)
         self.rotation = RotationService(self.client, self.item_service)
@@ -1168,6 +1168,7 @@ async def test_a_list_of_empty_pages_ends() -> None:
 async def test_the_escrow_check_comes_before_any_approval() -> None:
     service = _Service([])
     service.client._pins.observe(_Person(2, "g", OTHER_ITEM_ID).wire)  # the listed admin identity is another one
+    service.vault["roster"][0].update(role="admin")
     service.vault["roster"][1].update(role="owner")
     service.vault["escrow"] = [{"owner_identity_id": ADMIN.identity_id}]
     service.vault["identities"][NEWCOMER.identity_id] = NEWCOMER.wire
@@ -1188,7 +1189,8 @@ class _NewVault:
         self.vault: dict = {}
         self.items: dict[str, dict] = {}
         store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
-        state = SimpleNamespace(load=lambda: {"vault_heads": {}}, record_item_revision=lambda *_: None,
+        state = SimpleNamespace(load=lambda: {"vault_heads": {}}, reported_grant_note=lambda _vault: None, ask_before_access=lambda _vault: None,
+                                record_item_revision=lambda *_: None,
                                 record_vault_head=lambda *_: None)
         self.client = TeamVaultClient(self, store, RosterPins(lambda: {}, lambda _pins: None), state)
         self.item_service = VaultItemService(self, self.client)
@@ -1756,6 +1758,6 @@ async def test_a_reported_current_identity_is_refused_with_what_can_be_done(gran
     owner["identity"] = wire
 
     with pytest.raises(VaultRotationBlockedError) as refused:
-        service.rotation._escrow_owner_key(service.vault, service.vault["escrow"][0])
+        service.rotation._escrow_owner_key(service.vault, service.vault["escrow"][0], service.client._identity_store.identity)
 
     assert said in str(refused.value) and "reported as lost or stolen" in str(refused.value)

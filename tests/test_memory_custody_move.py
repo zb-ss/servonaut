@@ -17,6 +17,7 @@ from servonaut.services.memory.custody_move import (
     MemoryCustodyMover,
     MoveStopped,
 )
+from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake
 from servonaut.services.memory.interfaces import KeyMaterial
 from servonaut.services.memory.key_custody import MemoryKeyCustody
 from servonaut.services.memory.rate_limiter import RateLimiter
@@ -104,6 +105,7 @@ class Env:
         )
         self.vault = SimpleNamespace(
             is_unlocked=True, status=AsyncMock(return_value=CONFIRMED),
+            reset_impact=AsyncMock(return_value=ResetImpact()),
             app_keys=self.items, device_signer=lambda: self.signer,
             verify_recovery_key=AsyncMock(return_value=True),
             has_remote_identity=AsyncMock(return_value=True),
@@ -558,6 +560,22 @@ async def test_custody_code_message_gives_the_shared_wording():
 
     assert "your vault" in custody_code_message("device_signature_required")
     assert custody_code_message("not_a_custody_code") is None
+
+
+@pytest.mark.asyncio
+async def test_a_reported_identity_is_not_told_to_reset_while_a_team_depends_on_it(env):
+    env.vault.status = AsyncMock(return_value={
+        "remote": {"identity": {"trust_status": "compromised"}},
+        "local_identity": "abc", "custody_missing": False,
+    })
+    env.vault.reset_impact = AsyncMock(return_value=ResetImpact(
+        (VaultAtStake("v-1", "Ops", "Ops", "web", ("Sam",), False),)))
+
+    with pytest.raises(MoveStopped) as stopped:
+        await env.run()
+
+    assert "Do not reset it yet" in stopped.value.message and '"Ops"' in stopped.value.message
+    assert "Reset it to get a new one" not in stopped.value.message
 
 
 @pytest.mark.asyncio

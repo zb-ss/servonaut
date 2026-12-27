@@ -240,11 +240,12 @@ class _CustodyStub:
 
     def __init__(
         self, *, marker_vault: bool = False, mode: str = "passphrase",
-        resolution: str = "not_enrolled",
+        resolution: str = "not_enrolled", reason: str | None = None,
     ) -> None:
         self.marker_vault = marker_vault
         self.mode = mode
         self.resolution = resolution
+        self.reason = reason
         self.mode_gate: asyncio.Event | None = None
         self.mode_calls = 0
         self.resolve_calls = 0
@@ -253,7 +254,7 @@ class _CustodyStub:
         from servonaut.services.memory.key_custody import ResolutionKind
 
         self.resolve_calls += 1
-        return SimpleNamespace(kind=ResolutionKind(self.resolution))
+        return SimpleNamespace(kind=ResolutionKind(self.resolution), reason=self.reason)
 
     def marker_says_vault(self, user_id: object) -> bool:
         return self.marker_vault
@@ -772,7 +773,15 @@ _STATE_BUILDERS = {
         _CustodyStub(mode="needs_vault_device")),
     "vault_retry": lambda: _CustodyApp(
         _KeySyncStub(configured=False, key_source=None, enrolled=True),
-        _CustodyStub(marker_vault=True), vault_unlocked=True),
+        _CustodyStub(marker_vault=True, resolution="vault_locked"), vault_unlocked=True),
+    "vault_unopenable": lambda: _CustodyApp(
+        _KeySyncStub(configured=False, key_source=None),
+        _CustodyStub(resolution="unavailable", reason="personal_vault_unopenable"),
+        vault_unlocked=True),
+    "vault_key_missing": lambda: _CustodyApp(
+        _KeySyncStub(configured=False, key_source=None),
+        _CustodyStub(marker_vault=True, resolution="vault_locked", reason="vault_key_missing"),
+        vault_unlocked=True),
     "locked_passphrase_movable": lambda: _CustodyApp(
         _KeySyncStub(configured=False, key_source=None),
         _CustodyStub(resolution="passphrase"), vault_unlocked=True),
@@ -853,7 +862,7 @@ async def test_a_key_loaded_from_an_unfinished_move_offers_to_finish_it() -> Non
 async def test_an_open_vault_with_no_key_loaded_offers_a_retry_not_unlock_the_vault(host: str) -> None:
     app = _CustodyApp(
         _KeySyncStub(configured=False, key_source=None, enrolled=True),
-        _CustodyStub(marker_vault=True),
+        _CustodyStub(marker_vault=True, resolution="vault_locked", reason="vault_locked"),
         vault_unlocked=True,
         host=host,
     )
@@ -869,7 +878,8 @@ async def test_an_open_vault_with_no_key_loaded_offers_a_retry_not_unlock_the_va
 @pytest.mark.parametrize("host", ["setup"])
 async def test_disable_holds_in_vault_mode_until_the_user_enables_it_again(host: str) -> None:
     sync = _DisableSyncStub(configured=True, key_source="vault")
-    app = _CustodyApp(sync, _CustodyStub(marker_vault=True), vault_unlocked=True, host=host)
+    custody = _CustodyStub(marker_vault=True, resolution="vault_key")
+    app = _CustodyApp(sync, custody, vault_unlocked=True, host=host)
     app.config_manager = _ConfigStore(MemoryConfig())
     with patch("servonaut.services.memory.passphrase_store.keyring_available", return_value=False), patch(
         "servonaut.services.memory.passphrase_store.clear_passphrase",
@@ -927,3 +937,70 @@ async def test_confirm_modal_closed_while_opening_does_not_error(
     assert errors == []
     assert app.return_code in (None, 0)
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("custody", "words", "buttons"),
+    [
+        (
+            {"resolution": "unavailable", "reason": "personal_vault_unopenable"},
+            "so Memory Sync cannot read its key", {"msync_btn_open_vault"},
+        ),
+        (
+            {"marker_vault": True, "resolution": "vault_locked", "reason": "vault_key_missing"},
+            "but it is not in your vault", {"msync_btn_retry", "msync_btn_open_vault"},
+        ),
+        (
+            {"marker_vault": True, "resolution": "not_enrolled", "mode": "vault"},
+            "No passphrase needed", {"msync_btn_setup", "msync_btn_learn"},
+        ),
+        (
+            {"marker_vault": True, "resolution": "unavailable", "reason": "vault_unreadable"},
+            "did not unlock", {"msync_btn_unlock_vault"},
+        ),
+    ],
+)
+async def test_an_open_vault_without_the_key_gets_the_card_that_says_why(
+    custody: dict, words: str, buttons: set,
+) -> None:
+    app = _CustodyApp(
+        _KeySyncStub(configured=False, key_source=None), _CustodyStub(**custody),
+        vault_unlocked=True,
+    )
+    async with app.run_test(headless=True, size=(160, 50)) as pilot:
+        await _open(app, pilot)
+        assert words in str(app.screen.query_one("#msync_vault_body", Static).render())
+        shown = {b.id for b in app.screen.query(Button) if b.id and b.id.startswith("msync_")}
+        assert shown == buttons
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("button", ["msync_btn_unlock_vault", "msync_btn_retry"])
+async def test_one_press_finds_that_the_key_is_gone(tmp_path, button: str) -> None:
+    """The marker was checked a minute ago; the vault was replaced elsewhere."""
+    from datetime import datetime, timezone
+
+    from tests.test_memory_key_custody import NOW, USER_ID, Env
+
+    env = Env(tmp_path)
+    env.write_marker(
+        "vault", "a" * 64, checked_at=datetime.fromtimestamp(NOW - 60, timezone.utc).isoformat())
+    app = _CustodyApp(
+        _KeySyncStub(configured=False, key_source=None), env.custody, vault_unlocked=True)
+    app.auth_service.user_id = USER_ID
+    async with app.run_test(headless=True, size=(160, 50)) as pilot:
+        await _open(app, pilot)
+        env.api.get.assert_not_called()
+        if button == "msync_btn_retry":
+            screen = app.screen
+            screen.query_one("#msync_body").remove_children()
+            await screen.query_one("#msync_body").mount(screen._build_missing_key_card())
+            await pilot.pause()
+        await pilot.click(f"#{button}")
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.screen.query("#msync_btn_setup")
+    assert env.items.created == [] and not env.marker_path.exists()
+    assert env.api.get.await_count == 1
