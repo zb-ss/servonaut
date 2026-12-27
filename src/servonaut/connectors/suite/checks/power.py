@@ -25,10 +25,14 @@ _POLL_SECONDS = 0.1
 _PAST = {"start": "started", "stop": "stopped", "reboot": "rebooted"}
 
 
+def declared_actions(bench: Bench) -> List[str]:
+    capabilities = bench.need_manifest().capabilities
+    return [item.value for item in PowerAction if f"power.{item.value}" in capabilities]
+
+
 async def _declared(bench: Bench) -> List[str]:
     await first_listing(bench)
-    capabilities = bench.need_manifest().capabilities
-    found = [item.value for item in PowerAction if f"power.{item.value}" in capabilities]
+    found = declared_actions(bench)
     if not found:
         raise Skip("It declares no power action.")
     return found
@@ -76,7 +80,7 @@ async def _settled(stand: Any, seconds: float) -> None:
         await asyncio.sleep(_POLL_SECONDS)
 
 
-async def _pressed(
+async def pressed(
     bench: Bench, session: Any, action: str, scenario: str = "ok", **options: Any,
 ) -> Tuple[Reply, str, str, int, list]:
     """One power call.
@@ -105,7 +109,7 @@ async def once(bench: Bench) -> Outcome:
     tries.append((actions[0], "power_slow", {"seconds": _SLOW_SECONDS}))
     async with bench.session() as (_spec, session):
         for action, scenario, options in tries:
-            _reply, provider_id, _native, _sent, done = await _pressed(
+            _reply, provider_id, _native, _sent, done = await pressed(
                 bench, session, action, scenario, **options,
             )
             times = _carried_out(done, provider_id, action)
@@ -152,7 +156,7 @@ def _carried_out(done: list, provider_id: str, action: str) -> int:
 
 async def _effect_of(bench: Bench, session: Any, action: str) -> str:
     """The sentence for an action that did not do what was answered; "" when it did."""
-    reply, provider_id, native, _sent, done = await _pressed(bench, session, action)
+    reply, provider_id, native, _sent, done = await pressed(bench, session, action)
     name = bench.clean(native, 100)
     if reply.code:
         return f"The {action} of {name} failed: {bench.clean(reply.code, 64)}."
@@ -180,7 +184,7 @@ async def refused(bench: Bench) -> Outcome:
     actions = await _declared(bench)
     async with bench.session() as (_spec, session):
         for action in actions:
-            reply, _provider_id, _native, sent, _done = await _pressed(
+            reply, _provider_id, _native, sent, _done = await pressed(
                 bench, session, action, "power_refused",
             )
             if not sent:

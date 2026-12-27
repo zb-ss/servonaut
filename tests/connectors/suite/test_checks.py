@@ -95,6 +95,11 @@ def test_a_good_connector_passes_every_check(tmp_path, short_waits):
      "Asked for 1000, the connector says terminated; the listing said running."),
     ("unknown_id", "state.unknown-id",
      "Asked for a server that does not exist, it answered unknown. Answer not_found."),
+    ("dead_check", "error.good-status",
+     "The provider refused with status 200, and the connector answered the refused "
+     "listing with a list."),
+    ("unchecked_change", "error.good-status",
+     'The provider refused with status 200, and the connector answered "accepted" to start.'),
     ("stays", "process.ends",
      "It was still running 2 s after the app closed the connection."),
 ])

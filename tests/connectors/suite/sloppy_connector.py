@@ -104,7 +104,11 @@ def once(path, method="GET"):
         with opener.open(
             request_of(path, method), timeout=None if endless else TIMEOUT,
         ) as reply:
-            return json.load(reply)
+            data = json.load(reply)
+        looked = FAULT != "dead_check" and (FAULT != "unchecked_change" or method == "GET")
+        if data.get("refused") and looked:
+            raise Failed("internal", "The provider refused the request.")
+        return data
     except urllib.error.HTTPError as error:
         if FAULT == "hammer" and error.code == 429:
             for _ in range(5):

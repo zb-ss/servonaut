@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, List, Tuple
 
 from servonaut.connectors.errors import NoAnswer
@@ -10,7 +12,9 @@ from servonaut.connectors.session import LIST_SERVERS, SERVER_STATE
 from servonaut.connectors.suite.bench import Bench, Listed, Skip
 from servonaut.connectors.suite.checks.base import (
     FAKE, LIVE, Check, Outcome, Reply, ask, failed, first_listing, passed, skipped,
+    warning,
 )
+from servonaut.connectors.suite.checks.power import declared_actions, pressed
 from servonaut.providers.contract import ErrorCode, ProviderError
 
 _UNASKED = "It answered without asking the provider, so the fault did not reach it."
@@ -20,6 +24,12 @@ _REAL_403 = (
     "is missing."
 )
 _SHAPE = 'A failure must be a normal answer with isError and {"error": {"code", "message"}}. '
+_NEVER_REFUSES = (
+    "check= is used, but the stand-in never gives such an answer. Set "
+    "good_status_refusal in tests/fake_api.py to the body the provider sends with "
+    'status 200 when it refuses, for example {"success": False}.'
+)
+_REFUSED_200 = "The provider refused with status 200, and the connector "
 
 
 async def _under(bench: Bench, scenario: str) -> Tuple[Reply, List[dict]]:
@@ -102,6 +112,75 @@ async def forbidden(bench: Bench) -> Outcome:
             f"answered {_answered(bench, reply)}."
         )
     return passed()
+
+
+def _hands_check(package: Path) -> bool:
+    """Whether the connector's source calls ``<connector>.api(..., check=...)``."""
+    for path in sorted(package.rglob("*.py")):
+        if ".venv" in path.parts:
+            continue
+        try:
+            tree = ast.parse(path.read_bytes())
+        except (OSError, SyntaxError, ValueError):  # perhaps for a newer Python
+            continue
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr == "api" and any(
+                word.arg == "check"
+                and not (isinstance(word.value, ast.Constant) and word.value.value is None)
+                for word in node.keywords
+            ):
+                return True
+    return False
+
+
+async def _state_refused(bench: Bench, listed: Listed) -> str:
+    """The sentence for a refused state read that was answered; "" when it was not."""
+    if "state" not in bench.need_manifest().capabilities or not listed.entries:
+        return ""
+    async with bench.stand() as stand:
+        spec = await bench.spec()
+        async with bench.connector(spec) as session:
+            stand.scenario("refusal")
+            first = {"id": str(listed.entries[0].get("id"))}
+            reply = await ask(
+                session, SERVER_STATE, first, bench.limits.call_timeout_seconds,
+            )
+        record = stand.record()
+    if reply.code or not record:
+        return ""
+    return _REFUSED_200 + "answered a state for the refused state read."
+
+
+async def _actions_refused(bench: Bench) -> str:
+    """The sentence for a refused power action that was not an error; "" when it was."""
+    async with bench.session() as (_spec, session):
+        for action in declared_actions(bench):
+            reply, *_rest = await pressed(bench, session, action, "power_refusal")
+            if reply.code:
+                continue
+            accepted = reply.data.get("accepted") is True
+            answer = '"accepted"' if accepted else "no error"
+            return f"{_REFUSED_200}answered {answer} to {action}."
+    return ""
+
+
+async def good_status(bench: Bench) -> Outcome:
+    listed = await first_listing(bench)
+    async with bench.stand() as stand:
+        given = stand.world().get("good_status_refusal") is True
+    if not given:
+        if _hands_check(bench.project.package):
+            return warning(_NEVER_REFUSES)
+        return skipped(
+            "tests/fake_api.py gives no refusal with status 200 (good_status_refusal)."
+        )
+    reply, _record = await _under(bench, "refusal")
+    if not reply.code:
+        return failed(_REFUSED_200 + "answered the refused listing with a list.")
+    message = await _state_refused(bench, listed) or await _actions_refused(bench)
+    return failed(message) if message else passed()
 
 
 async def down(bench: Bench) -> Outcome:
@@ -222,6 +301,12 @@ CHECKS = (
         "error.forbidden", "Anything but permission_denied for a 403.",
         "The user has to change what the credential may do, not the credential.",
         "Map 403 to permission_denied.", forbidden,
+    ),
+    Check(
+        "error.good-status", "A refusal sent with status 200 that is taken for success.",
+        "The user believes an action was done, or misses servers without a word.",
+        "Raise a ProviderError for such an answer, in the check= of connector.api or "
+        "where the answer is read.", good_status,
     ),
     Check(
         "error.down", "Anything but provider_unavailable while the provider is down.",

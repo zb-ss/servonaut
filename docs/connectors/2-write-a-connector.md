@@ -280,8 +280,12 @@ def check(answer):
 api = connector.api("https://api.acme.test/v1", auth=bearer("token"), check=check)
 ```
 
-Your stand-in gives such an answer when its `error` returns that body and,
-for a refused credential, `refused_status = 200`.
+Set `good_status_refusal` in your stand-in to such a body, for example
+`good_status_refusal = {"errors": ["bad_token"]}`: `connector test` then
+refuses a listing, a state read and every power action that way, and your
+connector has to answer an error. Without it nothing tries your `check`, and
+the test warns about that. A stand-in whose `error` returns such a body, with
+`refused_status = 200`, also refuses a wrong credential that way.
 
 A documentation that names no error statuses is no reason to stop: keep the
 table above, write "not in the documentation" in your evidence, and say that

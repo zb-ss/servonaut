@@ -80,6 +80,12 @@ The check `error.credentials` then accepts `permission_denied` or
 `auth_failed`. Map it with `codes={403: "auth_failed"}` only when the
 provider's documentation says that 403 means a wrong key and nothing else.
 
+Some providers refuse with status 200. Set `good_status_refusal` to the body
+they send then, for example `good_status_refusal = {"success": False}`. The
+scenario `refusal` answers every request with it, and `power_refusal` answers
+a power action with it and carries nothing out. The check `error.good-status`
+uses both: the connector has to answer an error each time.
+
 If the documentation names no request limit at all, set
 `limit_says_wait = False` too, give `connector.api` no `requests_per_second`
 and no `retry_after`, and say in the README that the provider documents no
@@ -131,7 +137,7 @@ def test_a_refused_credential_asks_the_user_to_sign_in_again(kit):
 The names for `scenario` are `ok`, `limit`, `unauthorized`, `forbidden`,
 `down`, `hang`, `html`, `broken_json`, `empty_body`, `page2_fails`,
 `part_down` (with `part="..."`), `echo`, `redirect`, `power_refused`,
-`power_slow` and `power_error`.
+`power_slow`, `power_error`, `refusal` and `power_refusal`.
 
 ## Read a failed check
 
@@ -291,6 +297,7 @@ can't find is on
 |---|---|---|---|---|
 | `error.credentials` | T L | Anything but `auth_failed` for a wrong credential. | Only then is the user asked to sign in again. | Map 401 to `auth_failed`. |
 | `error.forbidden` | T | Anything but `permission_denied` for a 403. | The user has to change what the credential may do, not the credential. | Map 403 to `permission_denied`. |
+| `error.good-status` | T | A refusal sent with status 200 that is taken for success. Runs when your stand-in sets `good_status_refusal`; a warning when the connector uses `check=` and it does not. | The user believes an action was done, or misses servers without a word. | Raise a `ProviderError` for such an answer, in the `check=` of `connector.api` or where the answer is read. |
 | `error.down` | T | Anything but `provider_unavailable` while the provider is down. | The app keeps what it has and tries again soon. | Map 5xx and connection errors to `provider_unavailable`. |
 | `error.hangs` | T | A request without a time limit, or no answer taken for an empty list. | The app gives up and ends the connector, or forgets servers. | Give every request a time limit of a few seconds. |
 | `error.garbage` | T | An answer that is not JSON taken for an empty list. | The app would forget every server. | Treat an answer that can't be read as a failure. |
@@ -340,7 +347,9 @@ if it and its stand-in follow these rules.
   checks use them to read its servers and its record of requests, to switch
   a fault on and to change a server. A `world` with `"limit_says_wait": false`
   says that the provider documents no waiting time for its request limit, and
-  `"refused_status": 403` that it refuses a wrong credential with 403.
+  `"refused_status": 403` that it refuses a wrong credential with 403, and
+  `"good_status_refusal": true` that it can also refuse with status 200: it
+  then answers the scenarios `refusal` and `power_refusal`.
 
 The exact fields and the names of the faults are at the top of
 `servonaut_connector/testing/_control.py` in the helper's source.

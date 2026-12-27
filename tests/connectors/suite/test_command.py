@@ -84,7 +84,7 @@ def test_the_json_shape(command, tmp_path):
         "suite", "contract", "servonaut", "mode", "connector", "result", "counts", "checks",
     ]
     assert (data["suite"], data["contract"], data["mode"], data["result"]) == (
-        1, 1, "fake", "failed",
+        2, 1, "fake", "failed",
     )
     assert data["servonaut"] == servonaut.__version__
     assert list(data["connector"]) == ["id", "version", "manifest_sha256"]
@@ -114,8 +114,10 @@ def test_a_stand_in_that_can_not_be_used_is_code_2(command, tmp_path, break_it, 
     project = Sloppy(tmp_path)
     break_it(project)
     code, out, _ = command(str(project.folder))
-    assert code == 2 and said in out and "The test could not run:" in out
-    assert "failed   start" not in out
+    assert code == 2 and said in out
+    # The last line is the reason, with no count that reads like a pass.
+    assert out.splitlines()[-1].startswith("The test could not run: ")
+    assert "0 failed" not in out and "failed   start" not in out
 
 
 @pytest.mark.parametrize("words, said", [

@@ -10,7 +10,7 @@ from servonaut.connectors.suite.checks import (
 from servonaut.connectors.suite.checks.base import Check
 
 #: Rises when a check is added or tightened.
-SUITE = 1
+SUITE = 2
 CHECKS: Tuple[Check, ...] = (
     *package.CHECKS, *start.CHECKS, *listing.CHECKS, *ids.CHECKS, *states.CHECKS,
     *power.CHECKS, *errors.CHECKS, *limits.CHECKS, *secrets.CHECKS, *process.CHECKS,

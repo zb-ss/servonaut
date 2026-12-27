@@ -59,8 +59,60 @@ def test_the_example_passes_every_check(tmp_path):
     # Its host ends in .test, as a made-up provider's has to.
     assert wrong == [
         ("package.version", "skipped"), ("package.placeholders", "warning"),
-        ("power.undeclared", "skipped"),
+        ("power.undeclared", "skipped"), ("error.good-status", "skipped"),
     ], report.lines()
+
+
+# A check that reads the answer as if it were the data: it never refuses anything.
+_DEAD_CHECK = """def check(answer):
+    if isinstance(answer, dict) and False in (answer.get("is_ok"), answer.get("Success")):
+        raise ProviderError("internal", "The provider refused the request.")
+
+
+"""
+_CHECK = _DEAD_CHECK.replace("answer, dict", "answer.data, dict").replace(
+    "answer.get", "answer.data.get",
+)
+
+
+def checking(folder: Path, check: str, refusal: bool) -> Path:
+    """The example, with *check* handed to ``connector.api``."""
+    project(folder)
+    source = folder / "src" / EXAMPLE / "__init__.py"
+    text = source.read_text(encoding="utf-8")
+    text = text.replace("api = connector.api(", check + "api = connector.api(")
+    text = text.replace("per_page=100),\n", "per_page=100),\n    check=check,\n")
+    text = text.replace(
+        "from servonaut_connector import ", "from servonaut_connector import ProviderError, ",
+    )
+    source.write_text(text, encoding="utf-8")
+    if refusal:
+        fake = folder / "tests" / "fake_api.py"
+        text = fake.read_text(encoding="utf-8")
+        head = "class FakeExampleCloud(FakeProvider):\n"
+        fake.write_text(
+            text.replace(head, head + '    good_status_refusal = {"Success": False}\n'),
+            encoding="utf-8",
+        )
+    return folder
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("check, refusal, status, message", [
+    (_DEAD_CHECK, True, "failed",
+     'The provider refused with status 200, and the connector answered "accepted" to start.'),
+    (_CHECK, True, "passed", ""),
+    (_DEAD_CHECK, False, "warning",
+     "check= is used, but the stand-in never gives such an answer."),
+], ids=["dead", "working", "never-tried"])
+def test_a_check_for_refusals_is_tried(tmp_path, check, refusal, status, message):
+    report = asyncio.run(run_checks(
+        checking(tmp_path, check, refusal), only=["error.good-status"],
+    ))
+    assert not report.error, report.error
+    (result,) = report.results
+    assert result.status == status, result.message
+    assert result.message.startswith(message)
 
 
 @pytest.mark.parametrize("auth", new.AUTHS)

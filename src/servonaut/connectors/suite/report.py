@@ -80,7 +80,8 @@ class Report:
                 continue
             for item in items:
                 lines += _check_lines(item)
-        if self.results or not self.error:
+        # No count for a run that did not end: "0 failed" would read as a pass.
+        if not self.error:
             counts = Counter(item.status for item in self.results)
             lines.append(", ".join(
                 f"{counts[status]} {status}"

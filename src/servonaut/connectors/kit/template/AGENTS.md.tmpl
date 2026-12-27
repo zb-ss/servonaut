@@ -89,7 +89,7 @@ Work in this order. Run `pytest` after every step, and `servonaut connector test
      documentation gives no waiting time, set `limit_says_wait = False` in the stand-in and say so in the README.
      Never make the stand-in send a header the provider does not document. No documented limit at all: the same, and
      leave those options out. A call takes `timeout=` and `headers=`; lists and state reads end after 15 s, power after 25.
-   - `help(Connector.api)` lists every option of the client.
+   - `help(Connector.api)` lists every option. Refusals with status 200: `check`, and `good_status_refusal`.
 5. **Change `connector.toml`**: the settings a user fills in, the hosts the connector contacts, and only the
    capabilities you built. Write the `help` of each setting for a person who has never seen the provider's console:
    where the value is created and which rights it needs.

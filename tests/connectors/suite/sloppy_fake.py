@@ -18,6 +18,8 @@ world, requests, actions, fault = [], [], [], {}
 released = threading.Event()
 BROKEN = {"html": b"<html>Maintenance</html>", "broken_json": b'{"servers": [', "empty_body": b""}
 STATUS = {"unauthorized": 401, "forbidden": 403, "down": 503}
+# This provider also refuses with status 200.
+REFUSED = {"refused": True, "servers": [], "more": False}
 
 
 def server(account, index):
@@ -55,6 +57,7 @@ def control(name, body):
         return {
             "accounts": [{"servers": servers} for servers in world],
             "parts": list(PARTS),
+            "good_status_refusal": True,
         }
     if name == "requests":
         return {"requests": requests, "actions": actions}
@@ -89,6 +92,8 @@ def powered(account, path):
     name = fault.get("name")
     if name == "power_refused":
         return 409, {}
+    if name == "power_refusal":
+        return 200, REFUSED
     if name == "power_slow":
         released.wait(fault["seconds"])
     for item in world[account]:
@@ -103,6 +108,8 @@ def early(headers):
     name = fault.get("name")
     if name in BROKEN:
         return 200, BROKEN[name], {}
+    if name == "refusal":
+        return 200, REFUSED, {}
     if name == "limit":
         return 429, {}, {"Retry-After": str(fault["seconds"])}
     if name in STATUS:
