@@ -8,7 +8,7 @@ import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ContextManager, Iterable
+from typing import Callable, ContextManager, Iterable, Mapping
 
 from .errors import VaultUserError
 from .state_lock import remove_stale_temporaries, state_lock
@@ -123,6 +123,17 @@ class CaPinStore:
     def _retired(stored: dict) -> list[str]:
         retired = stored.get("retired_user_ca_fingerprints")
         return [item for item in retired if isinstance(item, str)] if isinstance(retired, list) else []
+
+    def merge_teams(
+        self, merge: Callable[[dict[str, object]], Mapping[str, object]],
+    ) -> None:
+        """Replace the team map with what *merge* makes of it, read inside the lock."""
+        with self._locked():
+            data = self._read()
+            teams = dict(merge(dict(data["teams"])))
+            if teams != data["teams"]:
+                data["teams"] = teams
+                self._write(data)
 
     def pinned(self, team_slug: str) -> CaPins | None:
         """The pins held for *team_slug*, or ``None`` before first sight."""

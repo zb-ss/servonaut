@@ -635,3 +635,15 @@ def _failure_reason(exc: BaseException) -> str:
     if is_unverified_data(exc):
         return NOT_VERIFIED
     return type(exc).__name__
+
+
+# --- Adding this computer ----------------------------------------------------
+
+COMPUTER_NOT_ADDED = (
+    "this computer was not added: the service no longer has it. Choose Add device to try again, "
+    "or use the recovery key"
+)
+_KEYS_SAVED = "this computer's keys are saved, but the service has not confirmed the computer yet; "
+NOT_CONFIRMED_YET = _KEYS_SAVED + "Servonaut asks again at its next start, so start it again soon"
+NOT_CONFIRMED_SIGN_IN = _KEYS_SAVED + "sign in again, then restart Servonaut"
+NOT_CONFIRMED_UPDATE = _KEYS_SAVED + "update the app, then restart it"

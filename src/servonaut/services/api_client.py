@@ -7,7 +7,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, AsyncIterator, Dict, Mapping, Optional, Tuple, Type, TYPE_CHECKING
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Mapping, Optional, Tuple, Type, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from servonaut.services.auth_service import AuthService
@@ -380,6 +380,8 @@ class APIClient(APIClientInterface):
         # a scripted transport here so the panel can be recorded without a
         # gateway; tests can inject a MockTransport the same way.
         self.transport: Optional[Any] = None
+        #: Awaited before a signed request; only set while a computer may owe its confirmation.
+        self.before_signed: Optional[Callable[[str, str, str], Awaitable[None]]] = None
 
     def _get_headers(self, path: str = "") -> Dict[str, str]:
         headers: Dict[str, str] = {
@@ -579,6 +581,9 @@ class APIClient(APIClientInterface):
         if not isinstance(raw_body, bytes):
             raise TypeError("request_signed body must be bytes")
         from servonaut.services.vault.crypto import request_message
+
+        if self.before_signed is not None:
+            await self.before_signed(method, path, device.device_id)
 
         url = f"{_api_base()}{path}"
         clock_offset = 0

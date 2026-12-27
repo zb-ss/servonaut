@@ -36,6 +36,8 @@ from servonaut.utils.validation import ValidationError
 from . import crypto
 from .identity_map import identities_of
 from .app_keys import AppKeyItems
+from .device_approval import DeviceRefused
+from .device_flow2 import NewComputer
 from .auto_bind import is_personal_server
 from .binding_reads import BindingReadsPaused, PersonalBindingReads
 from .bindings import BindingDestinationChangedError, VaultBindingService
@@ -85,7 +87,7 @@ from .errors import (
 )
 from .grant_processor import GrantProcessor, describe_run
 from .identity_review import IdentityReview, RunAnswers
-from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform
+from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform, platform_value
 from .identity_store import IDENTITY_EXISTS, IdentityStore
 from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
@@ -620,6 +622,15 @@ class VaultCommandService:
         self.own_keys = OwnKeys(switch_of(api), api, self.identity, self.store, self.state)
         self.identity.observer = self.own_keys.observe
         self.vaults.own_keys = self.own_keys
+        self.new_computer = NewComputer(
+            switch_of(api), api, self.identity, self.store, self.state,
+            user_id=self._user_id, account=lambda: auth.user_id,
+            timeout=settings.request_timeout_seconds, first_pause=settings.approval_poll_initial_seconds,
+            longest_pause=settings.approval_poll_max_seconds,
+            stored=self._remember_local_custody, removed=self._forget_local_custody,
+        )
+        if switch_of(api).ready:
+            api.before_signed = self.new_computer.before_signed
         self.rotation = RotationService(self.vaults, self.items, strict_verification=settings.strict_verification)
         self.bindings = VaultBindingService(api, self.vaults)
         # The user's own servers' bindings, reused briefly and paused after a refusal.
@@ -788,6 +799,18 @@ class VaultCommandService:
             self.state.update(lambda state: state.update(local_custody=marker))
         except Exception:  # noqa: BLE001 — only a hint for a later message; never block vault use
             logger.debug("Could not record local vault custody", exc_info=True)
+
+    def _forget_local_custody(self, device_id: str) -> None:
+        """The keys of *device_id* were deleted on purpose: do not report them as missing."""
+        def forget(state: dict[str, Any]) -> None:
+            marker = state.get("local_custody")
+            if isinstance(marker, Mapping) and marker.get("device_id") == device_id:
+                del state["local_custody"]
+
+        try:
+            self.state.update(forget)
+        except Exception:  # noqa: BLE001 — only a hint for a later message
+            logger.debug("Could not forget the local vault custody note", exc_info=True)
 
     def add_unlock_listener(self, listener: Callable[[], Any]) -> None:
         """Call *listener* (no arguments) each time this facade goes from locked to unlocked.
@@ -989,8 +1012,10 @@ class VaultCommandService:
             return
         self._device_pending_events.append(dict(device))
 
-    async def check_own_keys(self) -> OwnKeysResult:
+    async def check_own_keys(self, *, after_command: bool = False) -> OwnKeysResult:
         """Compare and, if due, publish our newer keys; only for an unlocked identity.  Never raises."""
+        if self.new_computer is not None:
+            await self.new_computer.confirm_owed(retry=not after_command)
         return await self.own_keys.check()
 
     async def discover(self) -> bool:
@@ -1276,6 +1301,8 @@ class VaultCommandService:
         return {"device": result.get("device", result), "fingerprint": local.fingerprint if local else None}
 
     _shown_safety_number: str | None = None
+    #: A registration of the newer format; see :class:`.device_flow2.NewComputer`.
+    new_computer: NewComputer | None = None
 
     async def add_device(
         self, *, device_name: str | None, platform: str | None,
@@ -1287,6 +1314,13 @@ class VaultCommandService:
         terminal response destroys them.
         """
         self._apply_key_store_setting()
+        started = None if self.new_computer is None else await self.new_computer.add(
+            name=device_name or self.default_device_name(),
+            platform=platform_value(platform or device_platform()), client="cli",
+        )
+        if started is not None:
+            self._approval_deadline(started["expires_at"])
+            return started
         user_id = await self._user_id()
         pending = self.identity.begin_pending_device()
         self._shown_safety_number = None
@@ -1303,6 +1337,9 @@ class VaultCommandService:
                 raise VaultStateError("pending-device registration response is malformed")
             expires_at = approval.get("expires_at")
             self._approval_deadline(expires_at)
+            # An install without the newer library may only be addable with the recovery key.
+            if switch_of(self.api).ready and registered.get("approval_possible") is False:
+                raise DeviceRefused("approval_unavailable")
             return {
                 "device_id": pending.device.device_id,
                 "expires_at": expires_at,
@@ -1322,6 +1359,8 @@ class VaultCommandService:
         (``unreachable``) until its time limit; any other failure ends it.
         """
         deadline = self._approval_deadline(expires_at)
+        if self.new_computer is not None and self.new_computer.active:
+            return await self.new_computer.poll(identity=identity)
         try:
             approval = await self.identity.pending_approval_status()
             state = approval.get("state")
@@ -1359,6 +1398,8 @@ class VaultCommandService:
         self, *, approval: Mapping[str, Any], identity: Mapping[str, Any],
     ) -> dict[str, Any]:
         """Verify and persist the approved bundle returned by polling."""
+        if self.new_computer is not None and self.new_computer.active:
+            return await self.new_computer.finish(approval=approval)
         try:
             local = self.identity.finish_pending_approval(approval=dict(approval), identity=dict(identity))
         except Exception as exc:
@@ -1380,6 +1421,8 @@ class VaultCommandService:
         request expires on its own.
         """
         try:
+            if self.new_computer is not None:
+                await self.new_computer.cancel()
             await self.identity.withdraw_pending_device()
         except Exception:  # noqa: BLE001 — the keys are gone either way
             logger.debug("Could not withdraw the pending vault device", exc_info=True)

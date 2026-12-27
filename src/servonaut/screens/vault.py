@@ -3764,7 +3764,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                     "and choose Approve device. No other device? Choose Stop waiting, then Recover.",
                     name=name,
                 ))
-                await self._wait_for_approval(service, work, identity, expires_at)
+                added = await self._wait_for_approval(service, work, identity, expires_at)
         except asyncio.CancelledError:
             with contextlib.suppress(NoMatches):
                 self._status(tr("Stopped waiting: this computer was not added. Choose Add device to try again, or Recover."))
@@ -3777,12 +3777,15 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._status(tr("This computer was not added ({reason}). Choose Add device to try again, or Recover.", reason=reason))
             self.app.notify(tr("Device registration failed ({reason}).", reason=reason), severity="error", markup=False)
             return
-        self.app.notify(tr("This computer is now a vault device."), markup=False)
+        if added.get("confirmed") is False:  # saved, but not yet a vault device
+            self.app.notify(str(added.get("next_step")), severity="warning", markup=False)
+        else:
+            self.app.notify(tr("This computer is now a vault device."), markup=False)
         await self._load()
 
     async def _wait_for_approval(
         self, service: Any, work: _RunningWork, identity: Mapping[str, Any], expires_at: str,
-    ) -> None:
+    ) -> Mapping[str, Any]:
         """Poll until another device approves this one, then save its keys here."""
         attempt = 0
         unreachable = False
@@ -3808,8 +3811,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 if not isinstance(approved_payload, Mapping):
                     raise RuntimeError("pending-device approval payload is malformed")  # not-ui: developer error
                 work.say(tr("Saving this computer's vault keys…"))
-                await _invoke(service, "finish_pending_device", approval=approved_payload, identity=identity)
-                return
+                added = await _invoke(service, "finish_pending_device", approval=approved_payload, identity=identity)
+                return added if isinstance(added, Mapping) else {}
             await asyncio.sleep(max(_approval_poll_delay(service, attempt), approval.get("retry_after") or 0))
             attempt += 1
 

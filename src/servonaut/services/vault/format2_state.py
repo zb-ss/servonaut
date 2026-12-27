@@ -29,7 +29,7 @@ from .chain import (
 )
 from .formats import recovery_keys_digest
 from .identity_keys import is_exposed, learned_exposed
-from .pins_blob import stored_head
+from .pins_blob import LocalAnchors, Merged, stored_head
 from .recovery_key_v2 import (
     KnownRecoveryKey,
     RemovalOwed,
@@ -809,16 +809,40 @@ class Format2State:
         """
         _name(device_id)
         account = _account(user_id)
+        self.update(lambda state: _note_confirmation(state, account, device_id))
+
+    def store_handover(
+        self, merge: Callable[[LocalAnchors], Merged], *, identity_fingerprint: bytes, user_id: int,
+        device_id: str,
+    ) -> Merged:
+        """Take over what an approving computer handed over, and owe the confirmation, in one write.
+
+        *merge* gets what is stored, read inside the lock.  SSH CA pins have their
+        own file and are not part of this.
+        """
+        _name(device_id)
+        account, mine = _account(user_id), _hex(identity_fingerprint)
+        done: list[Merged] = []
 
         def record(state: dict[str, Any]) -> None:
-            table = _table(state, _CONFIRMATION)
-            stored = _entry(table, account)
-            owed = [] if stored is None else _strings(stored)
-            if device_id not in owed:
-                table[account] = [*owed, device_id][-_MAX_DEVICE_NOTES:]
-                state[_CONFIRMATION] = table
+            merged = merge(LocalAnchors(
+                identity_pins=_table(state, "identity_pins"), keys_pins=_table(state, _KEYS_PINS),
+                vault_heads=_table(state, _HEADS_V1), vault_heads_v2=_table(state, _HEADS),
+                exposed=_mark_in(state, mine),
+            ))
+            anchors = merged.anchors
+            for key, table in (("identity_pins", anchors.identity_pins), (_KEYS_PINS, anchors.keys_pins)):
+                if table:
+                    state[key] = dict(table)
+            for key, heads in ((_HEADS_V1, anchors.vault_heads), (_HEADS, anchors.vault_heads_v2)):
+                kept = {name: head for name, head in heads.items() if not _discarded(state, name)}
+                if kept:
+                    state[key] = kept
+            _note_confirmation(state, account, device_id)
+            done.append(merged)
 
         self.update(record)
+        return done[-1]
 
     def forget_device_confirmation(self, device_id: str, *, user_id: int) -> None:
         """At ``CONFIRMED``, or once the keys of that device are deleted."""
@@ -848,6 +872,15 @@ class Format2State:
         _name(vault_id)
 
         self.update(lambda state: discard_in(state, vault_id))
+
+
+def _note_confirmation(state: dict[str, Any], account: str, device_id: str) -> None:
+    table = _table(state, _CONFIRMATION)
+    stored = _entry(table, account)
+    owed = [] if stored is None else _strings(stored)
+    if device_id not in owed:
+        table[account] = [*owed, device_id][-_MAX_DEVICE_NOTES:]
+        state[_CONFIRMATION] = table
 
 
 def discard_in(state: dict[str, Any], vault_id: str) -> None:

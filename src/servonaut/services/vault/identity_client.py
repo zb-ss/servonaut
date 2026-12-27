@@ -246,7 +246,7 @@ class IdentityClient:
             json={
                 "device_id": pending.device.device_id,
                 "name": name,
-                "platform": _platform_value(platform),
+                "platform": platform_value(platform),
                 "client": client,
                 "device_sig_public_key": _b64(pending.device.signing_public_key),
                 "device_enc_public_key": _b64(pending.device.encryption_public_key),
@@ -659,7 +659,7 @@ class IdentityClient:
             },
             "device": {
                 "device_id": identity.device.device_id, "name": _device_name(device_name),
-                "platform": _platform_value(platform), "client": _client_value(client),
+                "platform": platform_value(platform), "client": _client_value(client),
                 "device_sig_public_key": _b64(identity.device.signing_public_key),
                 "device_enc_public_key": _b64(identity.device.encryption_public_key),
                 "registration_signature": _b64(registration_signature),
@@ -708,7 +708,7 @@ def device_platform() -> str:
     return "other"
 
 
-def _platform_value(value: str) -> str:
+def platform_value(value: str) -> str:
     if value not in DEVICE_PLATFORMS:
         raise ValueError("invalid device platform")
     return value

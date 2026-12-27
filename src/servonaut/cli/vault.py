@@ -1373,7 +1373,7 @@ async def _after_command(services: Any) -> None:
 
     if getattr(getattr(services, "store", None), "identity", None) is None:
         return
-    alarm = getattr(await check_own_keys(services), "alarm", None)
+    alarm = getattr(await check_own_keys(services, after_command=True), "alarm", None)
     if isinstance(alarm, Exception):
         print(vault_failure_reason(alarm), file=sys.stderr)
 
@@ -1503,15 +1503,14 @@ async def _handle(args: argparse.Namespace) -> int:
                         approved_payload = approval.get("approval") if isinstance(approval, Mapping) else None
                         if not isinstance(approved_payload, Mapping):
                             raise RuntimeError("pending-device approval payload is malformed")
-                        _print(
-                            await _invoke(
-                                services,
-                                "finish_pending_device",
-                                approval=approved_payload,
-                                identity=identity,
-                            ),
-                            json_output=output,
+                        added = await _invoke(
+                            services, "finish_pending_device", approval=approved_payload, identity=identity,
                         )
+                        _print(added, json_output=output)
+                        if isinstance(added, Mapping) and added.get("confirmed") is False:
+                            # Saved, but not yet a vault device: not a success.
+                            print(_plain(added.get("next_step")), file=sys.stderr)
+                            return _EXIT_ERROR
                         break
                     retry_after = approval.get("retry_after") if isinstance(approval, Mapping) else None
                     await asyncio.sleep(max(_approval_poll_delay(services, attempt), retry_after or 0))

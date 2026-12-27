@@ -88,6 +88,12 @@ def _require(condition: object, code: str, action: Action = Action.NONE) -> None
 _CHECKED = object()
 
 
+def _clear(secret: bytearray) -> None:
+    """Overwrite, then drop: a later use finds nothing."""
+    secret[:] = bytes(len(secret))
+    secret.clear()
+
+
 def _digits(code: str) -> str:
     return "".join(character for character in code if character in "0123456789")
 
@@ -260,8 +266,8 @@ class NewKeys:
     """The device keys to store.  The KEM key is not among them."""
 
     device_id: str
-    signing_seed: bytes = field(repr=False)
-    encryption_secret_key: bytes = field(repr=False)
+    signing_seed: bytearray = field(repr=False)
+    encryption_secret_key: bytearray = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -291,17 +297,18 @@ class Joining:
         _require_library()
         _require(type(user_id) is int and user_id >= 1, "identity_invalid")
         self._user_id = user_id
-        self.keys = NewKeys(str(uuid.uuid4()), os.urandom(32), os.urandom(32))
-        self._kem_seed = os.urandom(32)
-        self._nonce = os.urandom(32)
+        # Writable, so that the end of the registration can wipe them.
+        self.keys = NewKeys(str(uuid.uuid4()), bytearray(os.urandom(32)), bytearray(os.urandom(32)))
+        self._kem_seed = bytearray(os.urandom(32))
+        self._nonce = bytearray(os.urandom(32))
         self._public = _DeviceKeys(
-            crypto.public_from_seed(self.keys.signing_seed),
-            crypto.x25519_public(self.keys.encryption_secret_key),
-            hybrid_kem.public_key(self._kem_seed),
+            crypto.public_from_seed(bytes(self.keys.signing_seed)),
+            crypto.x25519_public(bytes(self.keys.encryption_secret_key)),
+            hybrid_kem.public_key(bytes(self._kem_seed)),
         )
         self._commitment = crypto_v2.device_commitment(
             self.keys.device_id, self._public.sig_public_key, self._public.enc_public_key,
-            self._public.kem_public_key, self._nonce,
+            self._public.kem_public_key, bytes(self._nonce),
         )
         self._handover = HandOver()
         self._approver_nonce: bytes | None = None
@@ -335,7 +342,7 @@ class Joining:
             "format": FORMAT,
             "device_kem_public_key": _b64(self._public.kem_public_key),
             "commitment": _b64(self._commitment),
-            "registration_signature": _b64(crypto.sign(self.keys.signing_seed, message)),
+            "registration_signature": _b64(crypto.sign(bytes(self.keys.signing_seed), message)),
         }
 
     @property
@@ -375,7 +382,7 @@ class Joining:
             self._approver_nonce, self._identity = nonce, shown
             self._code = crypto_v2.sas(
                 self.keys.device_id, shown.fingerprint, self._public.sig_public_key,
-                self._public.enc_public_key, self._public.kem_public_key, self._nonce, nonce,
+                self._public.enc_public_key, self._public.kem_public_key, bytes(self._nonce), nonce,
             )
         elif state != "approved" and approval.get("approver_nonce") != _b64(self._approver_nonce):
             raise self._end("registration_over", Action.REGISTER_AGAIN)
@@ -437,7 +444,7 @@ class Joining:
             "out_of_order",
         )
         self._handover = replace(self.handover, stage=Stage.STORED)
-        self._kem_seed = b""
+        self._wipe()
 
     def confirmed(self) -> None:
         """The service accepted the signature of a request sent after storing."""
@@ -463,7 +470,12 @@ class Joining:
     def abandon(self) -> None:
         """This registration is finished, for whatever reason."""
         self._handover = replace(self.handover, stage=Stage.OVER)
-        self._kem_seed = b""
+        self._wipe()
+
+    def _wipe(self) -> None:
+        """Zero what this registration holds; the caller has its own copy of the keys."""
+        for secret in (self._kem_seed, self._nonce, self.keys.signing_seed, self.keys.encryption_secret_key):
+            _clear(secret)
 
     def _parts(self, approval: Mapping[str, Any]) -> tuple[bytes, tuple[bytes, bytes, bytes, str]]:
         _require(
@@ -482,7 +494,7 @@ class Joining:
         shown = self._identity
         device_id, kem = self.keys.device_id, self._public.kem_public_key
         bundle = crypto_v2.open_bundle(
-            sealed, self._kem_seed, device_id=device_id, identity_id=shown.identity_id,
+            sealed, bytes(self._kem_seed), device_id=device_id, identity_id=shown.identity_id,
             user_id=shown.user_id,
         )
         signing_seed, encryption_secret_key = crypto.decode_bundle(bundle)
@@ -522,7 +534,7 @@ class Joining:
             raise self._end("identity_invalid", Action.REGISTER_AGAIN) from None
         self.recovery_wrap_fetched()
         self._handover = replace(self.handover, recovery=True)
-        self._kem_seed = b""
+        _clear(self._kem_seed)
         message = crypto_v2.endorsement_message(
             own.identity_id, own.user_id, self.keys.device_id, self._public.sig_public_key,
             self._public.enc_public_key, self._public.kem_public_key,

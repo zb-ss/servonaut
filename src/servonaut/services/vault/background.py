@@ -147,13 +147,13 @@ async def poll_vault(
         await asyncio.sleep(service.poll_interval_seconds)
 
 
-async def check_own_keys(service: Any) -> Any:
+async def check_own_keys(service: Any, *, after_command: bool = False) -> Any:
     """The optional comparison of our published keys at a start; ``None`` if it could not run."""
     check = getattr(service, "check_own_keys", None)
     if check is None:
         return None
     try:
-        return await check()
+        return await (check(after_command=True) if after_command else check())
     except Exception as exc:  # never a reason for a start or a command to fail
         logger.debug("Own vault keys were not checked: %s", type(exc).__name__)
         return None

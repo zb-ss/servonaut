@@ -220,6 +220,26 @@ class IdentityStore:
             return None
         return fingerprint if len(fingerprint) == 32 else None
 
+    def stored_device_id(self) -> str | None:
+        """The device the stored bundle is of; None without a bundle.  Raises if it cannot be read."""
+        if not self._path.exists():
+            return None
+        return self._stored_ids()[1]
+
+    def wipe_device(self, device_id: str) -> None:
+        """Delete the stored keys of *device_id*, and nothing if they are of another device."""
+        with state_lock(self._path):
+            if self._path.exists():
+                document = _read_private_json(self._path)
+                if self._stored_ids()[1] != device_id:
+                    return
+                user_id = document.get("user_id")
+                self._path.unlink()
+                if type(user_id) is int:
+                    _delete_keyring_value(user_id, device_id)
+        if self._identity is not None and self._identity.device.device_id == device_id:
+            self.wipe_memory()
+
     def signer(self) -> DeviceSigner:
         identity = self.identity
         if identity is None:

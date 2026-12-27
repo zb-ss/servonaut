@@ -2812,3 +2812,29 @@ def test_reset_advice_after_a_device_report_says_first_when_to_wait(capsys, team
     err = capsys.readouterr().err
     assert ("Before you reset it" in err) is not team_vaults_known
     assert ("Reset your vault identity next" in err) is team_vaults_known
+
+
+def test_device_add_that_was_not_confirmed_is_not_a_success(capsys) -> None:
+    class Service:
+        close = MagicMock()
+
+        def approval_poll_delay(self, _attempt):
+            return 0.1
+
+        async def add_device(self, **_kwargs):
+            return {"identity": {"identity_id": "identity-1"}, "expires_at": "2030-01-01T00:00:00Z"}
+
+        async def poll_pending_device(self, **_kwargs):
+            return {"state": "approved", "approval": {"approval_id": "approved-1"}}
+
+        async def finish_pending_device(self, **_kwargs):
+            return {"device_id": "device-1", "confirmed": False, "next_step": "start the app again"}
+
+    vault.set_vault_service_factory(Service)
+    try:
+        assert vault.handle_vault_command(_parser().parse_args(["vault", "devices", "add", "--json"])) == 1
+    finally:
+        vault.set_vault_service_factory(None)
+
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["confirmed"] is False and "start the app again" in captured.err
