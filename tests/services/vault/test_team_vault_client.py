@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from servonaut.services.vault import crypto
+from tests.services.vault.fake_state import FakeState
 from servonaut.services.vault.items import VaultItemService
 from servonaut.services.vault.roster_pins import IdentityPinChangedError, RosterPins
 from servonaut.services.vault.errors import vault_failure_reason
@@ -21,12 +22,10 @@ from servonaut.services.vault.team_vault_client import (
 )
 
 
-class _State:
-    def __init__(self) -> None:
-        self.data = {"vault_heads": {}}
+class _State(FakeState):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
         self.saved = False
-    def load(self): return self.data
-    def reported_grant_note(self, _vault_id): return None
     def ask_before_access(self, _vault_id): return None
     def confirm_access(self, _vault_id, _user_id, _fingerprint): pass
     def record_item_revision(self, _item_id, _revision): pass
@@ -47,7 +46,7 @@ def test_invalid_current_version_does_not_persist_head() -> None:
     record_hash = crypto.record_hash(message, crypto.sign(seed, message))
     vault = {"vault_id": vault_id, "scope": "user:1", "current_version": 2, "versions": [{"version": 1, "public_key": base64.b64encode(vault_public).decode(), "prev_hash": base64.b64encode(crypto.ZERO_HASH).decode(), "record_hash": base64.b64encode(record_hash).decode(), "creator_identity_id": identity_id, "signature": base64.b64encode(crypto.sign(seed, message)).decode()}], "identities": {identity_id: identity}, "roster": []}
     pin_data: dict[str, str] = {}
-    state = _State()
+    state = _State(pins=lambda: pin_data)
     client = TeamVaultClient(None, SimpleNamespace(identity=SimpleNamespace(identity_id=identity_id)), RosterPins(lambda: pin_data, lambda value: pin_data.update(value)), state)
     with pytest.raises(VaultStateError):
         client.verify_vault(vault)
@@ -106,8 +105,9 @@ def _personal_vault_with_omitted_identities(*, granter_identity_id: str | None =
             "signature": base64.b64encode(grant_signature).decode(),
         },
     }
-    pins = RosterPins(lambda: {}, lambda _value: None)
-    return TeamVaultClient(None, SimpleNamespace(identity=identity), pins, _State()), vault, vault_secret
+    held: dict[str, str] = {}
+    pins = RosterPins(lambda: held, held.update)
+    return TeamVaultClient(None, SimpleNamespace(identity=identity), pins, _State(pins=lambda: held)), vault, vault_secret
 
 
 def test_personal_grant_uses_local_verified_signer_when_response_omits_identities() -> None:
@@ -170,7 +170,7 @@ def test_unconfirmed_active_member_does_not_block_the_vault_and_is_not_pinned() 
     )
     pin_data: dict[str, str] = {}
     pins = RosterPins(lambda: pin_data, lambda value: pin_data.update(value))
-    client = TeamVaultClient(None, SimpleNamespace(identity=None), pins, _State())
+    client = TeamVaultClient(None, SimpleNamespace(identity=None), pins, _State(pins=lambda: pin_data))
 
     assert client.verify_vault(vault)[0] == 1
     assert pins.is_pinned(owner)
@@ -185,8 +185,9 @@ def test_version_signed_by_an_unconfirmed_member_fails_closed() -> None:
         identities={_OWNER_ID: owner, _UNCONFIRMED_ID: unconfirmed},
         roster_ids=[_OWNER_ID, _UNCONFIRMED_ID],
     )
-    state = _State()
-    client = TeamVaultClient(None, SimpleNamespace(identity=None), RosterPins(lambda: {}, lambda _value: None), state)
+    held: dict[str, str] = {}
+    state = _State(pins=lambda: held)
+    client = TeamVaultClient(None, SimpleNamespace(identity=None), RosterPins(lambda: held, held.update), state)
 
     with pytest.raises(crypto.VaultCryptoError):
         client.verify_vault(vault)
@@ -203,7 +204,7 @@ def test_unpinned_identity_outside_the_roster_is_untrusted_but_does_not_fail_the
     )
     pin_data: dict[str, str] = {}
     pins = RosterPins(lambda: pin_data, lambda value: pin_data.update(value))
-    client = TeamVaultClient(None, SimpleNamespace(identity=None), pins, _State())
+    client = TeamVaultClient(None, SimpleNamespace(identity=None), pins, _State(pins=lambda: pin_data))
 
     assert client.verify_vault(vault)[0] == 1
     assert not pins.is_pinned(former)
@@ -252,7 +253,7 @@ async def test_auto_grants_skip_an_unconfirmed_member_and_grant_the_confirmed_on
     pin_data: dict[str, str] = {}
     client = TeamVaultClient(
         None, SimpleNamespace(identity=local),
-        RosterPins(lambda: pin_data, lambda value: pin_data.update(value)), _State(),
+        RosterPins(lambda: pin_data, lambda value: pin_data.update(value)), _State(pins=lambda: pin_data),
     )
     client._signed = AsyncMock(return_value={"accepted": [3], "skipped": []})
 
@@ -297,7 +298,7 @@ def _owner_vault_with_waiting_member(status: str):
     pin_data: dict[str, str] = {}
     client = TeamVaultClient(
         None, SimpleNamespace(identity=local),
-        RosterPins(lambda: pin_data, lambda value: pin_data.update(value)), _State(),
+        RosterPins(lambda: pin_data, lambda value: pin_data.update(value)), _State(pins=lambda: pin_data),
     )
     client._signed = AsyncMock(return_value={"accepted": [3], "skipped": []})
     return client, vault, member_id
@@ -407,7 +408,7 @@ def test_version_signed_by_a_changed_identity_fails_closed() -> None:
     pin_data: dict[str, str] = {}
     pins = RosterPins(lambda: pin_data, lambda value: pin_data.update(value))
     pins.observe(former)
-    state = _State()
+    state = _State(pins=lambda: pin_data)
     client = TeamVaultClient(None, SimpleNamespace(identity=None), pins, state)
 
     # IdentityPinChangedError is itself an IntegrityError, so the message matters.
@@ -430,7 +431,7 @@ def test_versions_signed_by_a_members_former_identity_still_verify() -> None:
     pin_data: dict[str, str] = {}
     pins = RosterPins(lambda: pin_data, lambda value: pin_data.update(value))
     pins.observe(former)
-    client = TeamVaultClient(None, SimpleNamespace(identity=None), pins, _State())
+    client = TeamVaultClient(None, SimpleNamespace(identity=None), pins, _State(pins=lambda: pin_data))
 
     assert client.verify_vault(vault)[0] == 1
     assert not pins.is_pinned(replacement)
@@ -1059,6 +1060,9 @@ def _closed_vault(*, version_creators=(_OWNER_ID,), granter=_OWNER_ID, admin_pin
         identity_id: _identity(seed, enc, identity_id, user_id, grantable=True)
         for identity_id, (seed, enc, user_id) in _SEEDS.items()
     }
+    # The service always says what state an identity is in.
+    for identity_id, wire in identities.items():
+        wire["status"] = "retired" if identity_id == _ADMIN_OLD_ID else "active"
     if _ADMIN_OLD_ID not in version_creators and granter != _ADMIN_OLD_ID and _ADMIN_OLD_ID not in extra_identities:
         del identities[_ADMIN_OLD_ID]
     vault_id = "22222222-2222-4222-8222-222222222222"
@@ -1106,7 +1110,7 @@ def _closed_vault(*, version_creators=(_OWNER_ID,), granter=_OWNER_ID, admin_pin
         identity_id=_LOCAL_ID, user_id=4, signing_seed=local_seed, encryption_secret_key=local_enc,
         fingerprint=identities[_LOCAL_ID]["fingerprint"],
     )
-    state = _State()
+    state = _State(pins=lambda: pin_data)
     client = TeamVaultClient(None, SimpleNamespace(identity=local), pins, state)
     return _Scenario(client=client, vault=vault, pins=pins, pin_data=pin_data, state=state, identities=identities)
 

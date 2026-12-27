@@ -19,9 +19,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from functools import partial
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.services.vault.fake_state import FakeState
 from servonaut.services.vault.rewrap_rule import Member, Signers, may_write_under, require_current_creator
 from servonaut.services.vault import chain, crypto, crypto_v2, formats
 from servonaut.services.vault.chain import OwnIdentity, TrustedIdentity, VaultRefused, verify_chain
@@ -217,7 +219,8 @@ def test_creating_a_vault_matches_the_client_of_today(
     vectors: bool, fixed_seal: None, fixed_random
 ) -> None:
     me = BOB if vectors else random_identity()
-    client = TeamVaultClient(None, None, None, None)
+    # The service says nothing about the newer format.
+    client = TeamVaultClient(SimpleNamespace(get=AsyncMock(return_value={})), None, None, FakeState())
     sent: list[dict[str, Any]] = []
 
     async def signed(method: str, path: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -380,8 +383,7 @@ def test_opening_my_grant_matches_the_client_of_today() -> None:
         record_hash=b64(version.record_hash), creator_identity_id=ALICE.identity_id)
     vault = {"vault_id": VAULT_ID, "scope": PERSONAL, "kind": "personal", "current_version": 1,
              "versions": [record], "my_grant": grant}
-    state = SimpleNamespace(
-        load=lambda: {}, record_vault_head=lambda *args: None, reported_grant_note=lambda _vault: None)
+    state = FakeState(record_vault_head=lambda *args: None)
     pins = SimpleNamespace(verify_identity=None)
     client = TeamVaultClient(None, SimpleNamespace(identity=legacy(ALICE)), pins, state)
     assert client.open_my_grant(vault) == ONE.open_grant(grant, version, ALICE.public, ALICE) == key

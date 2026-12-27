@@ -22,8 +22,8 @@ STRANGER_SEED = b"s" * 32
 NEW_KEY = b"n" * 32
 
 
-class _Sent(Exception):
-    pass
+class _Sent(BaseException):
+    """Stops the run at the request; an Exception would be read as a lost answer."""
 
 
 def _stranger(user_id=9, identity_id=STRANGER_ID):

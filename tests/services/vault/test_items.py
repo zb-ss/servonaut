@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from servonaut.services.vault import crypto
+from tests.services.vault.fake_state import FakeState
 from servonaut.services.vault.items import VaultItemService
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultStateError
@@ -116,15 +117,9 @@ async def test_fresh_item_write_includes_current_wrapper_identity() -> None:
     assert captured["wrapper_identity_id"] == identity.identity_id
 
 
-class _PersonalState:
+class _PersonalState(FakeState):
     def __init__(self) -> None:
-        self.data = {"vault_heads": {}}
-
-    def load(self):
-        return self.data
-
-    def reported_grant_note(self, _vault_id):
-        return None
+        super().__init__()
 
     def record_vault_head(self, vault_id, version, record_hash, checked_against=None) -> None:
         self.data["vault_heads"][vault_id] = {"version": version, "record_hash": record_hash}

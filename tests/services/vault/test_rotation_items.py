@@ -22,6 +22,7 @@ from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.items import CONFIG_KEY_ID_LABEL, VaultItemService
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.rotation import RotationService, _ReadWaits
+from tests.services.vault.fake_state import FakeState
 from servonaut.services.vault.team_vault_client import (
     TeamVaultClient,
     VaultIdentityApprovalNeeded,
@@ -131,9 +132,10 @@ class _Service:
         self.pins: dict[str, str] = {}
         state = {"vault_heads": {}, "item_revisions": self.revisions}
         store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
-        self.client = TeamVaultClient(self, store, RosterPins(lambda: self.pins, self._save_pins), SimpleNamespace(
-            load=lambda: state, reported_grant_note=lambda _vault: None, ask_before_access=lambda _vault: None, record_item_revision=lambda _item, _revision: None,
-            record_vault_head=lambda *_: None))
+        self.client = TeamVaultClient(self, store, RosterPins(lambda: self.pins, self._save_pins), FakeState(
+            state, pins=lambda: self.pins,
+            ask_before_access=lambda _vault: None,
+            record_item_revision=lambda _item, _revision: None, record_vault_head=lambda *_: None))
         self.item_service = VaultItemService(self, self.client)
         self.rotation = RotationService(self.client, self.item_service)
 
@@ -1163,11 +1165,13 @@ class _NewVault:
         self.vault: dict = {}
         self.items: dict[str, dict] = {}
         store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
-        state = SimpleNamespace(load=lambda: {"vault_heads": {}}, reported_grant_note=lambda _vault: None, ask_before_access=lambda _vault: None,
-                                record_item_revision=lambda *_: None,
-                                record_vault_head=lambda *_: None)
+        state = FakeState(ask_before_access=lambda _vault: None, record_item_revision=lambda *_: None,
+                          record_vault_head=lambda *_: None)
         self.client = TeamVaultClient(self, store, RosterPins(lambda: {}, lambda _pins: None), state)
         self.item_service = VaultItemService(self, self.client)
+
+    async def get(self, _path, **_kwargs):
+        return {}
 
     async def request_signed(self, method, path, *, json=None, device=None, **_kwargs):
         if method == "POST":

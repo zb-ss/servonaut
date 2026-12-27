@@ -1987,6 +1987,7 @@ def _real_grant_service(*, member_status: str = "identity_changed"):
     from servonaut.services.vault.grant_processor import GrantProcessor
     from servonaut.services.vault.roster_pins import RosterPins
     from servonaut.services.vault.team_vault_client import TeamVaultClient
+    from tests.services.vault.fake_state import FakeState
 
     def identity(seed: bytes, enc: bytes, identity_id: str, user_id: int) -> dict:
         sig, enc_public = crypto.public_from_seed(seed), crypto.x25519_public(enc)
@@ -2040,8 +2041,8 @@ def _real_grant_service(*, member_status: str = "identity_changed"):
     pins.observe(former)
     client = TeamVaultClient(
         None, SimpleNamespace(identity=local), pins,
-        SimpleNamespace(
-            load=lambda: {"vault_heads": {}}, record_item_revision=lambda *_: None, reported_grant_note=lambda _vault_id: None,
+        FakeState(
+            pins=lambda: pin_data, record_item_revision=lambda *_: None,
             ask_before_access=lambda _vault_id: None, confirm_access=lambda *_: None,
             record_vault_head=lambda *_: None,
         ),
