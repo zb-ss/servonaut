@@ -21,6 +21,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.widgets import Button, Footer, Input, OptionList, Static
 from textual.widgets.option_list import Option
+from textual.worker import Worker
 
 import servonaut
 from servonaut.connectors import trust_root
@@ -37,11 +38,11 @@ from servonaut.i18n import tr, trn
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.screens.connectors import _about, _text as text
+from servonaut.screens.connectors import _about, _text as text, links
 from servonaut.screens.connectors.ask import ConnectorAskScreen
 from servonaut.screens.connectors.details import ConnectorDetailsScreen
 from servonaut.screens.connectors.progress import ConnectorProgressScreen
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import escape_markup, literal
 from servonaut.utils.theme_text import themed_text
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.busy_indicator import BusyIndicator
@@ -84,15 +85,28 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         Binding("r", "press_button('connectors_refresh')", tr("Refresh list")),
     ]
 
-    def __init__(self) -> None:
+    def __init__(self, selected: str = "", then: str = "") -> None:
+        """Args:
+            selected: The id of the connector to start on.
+            then: ``install``, ``update`` or ``remove``: what was asked for it
+                on another screen. It is asked about once the list is read.
+        """
         super().__init__()
         self._overview = catalog.Overview()
         self._loaded = False
         self._filter = _ALL
-        self._selected = ""
+        self._selected = selected
+        self._then = then
         self._problem: Optional[ListProblem] = None
         self._failure = ""
         self._removing = False
+        # What is being done, for the busy line: several things can be at once.
+        self._removing_name = ""
+        self._reading = ""
+        self._offering = False
+        # The worker that fetches a new list, and whether to read once more as it ends.
+        self._fetch: Optional[Worker] = None
+        self._read_again = False
 
     def navigation_hold_reason(self) -> Optional[str]:
         if not self._removing:
@@ -174,23 +188,45 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         return market_limits_from(self.app.config_manager.get())
 
     def _load(self, *, refresh: bool) -> None:
-        self.run_worker(
+        if not refresh and self._fetch is not None and not self._fetch.is_finished:
+            # A new read would cancel the fetch, and its list would never be shown.
+            self._read_again = True
+            self.run_worker(
+                self._read_once(self._market()), group="connector_reread", exclusive=True,
+                exit_on_error=False,
+            )
+            return
+        worker = self.run_worker(
             self._read(refresh), group="connector_market", exclusive=True, exit_on_error=False,
         )
+        self._fetch = worker if refresh else None
+
+    def _show_busy(self) -> None:
+        """Say what is being done. The first to finish doesn't end the line."""
+        busy = self.query_one("#connectors_busy", BusyIndicator)
+        if self._removing:
+            busy.start(tr("Removing {name}…", name=self._removing_name))
+        elif self._offering:
+            busy.start(tr("Looking at what would be installed…"))
+        elif self._reading:
+            busy.start(self._reading)
+        else:
+            busy.stop()
 
     async def _read(self, refresh: bool) -> None:
-        busy = self.query_one("#connectors_busy", BusyIndicator)
-        # A removal at work keeps the indicator: reading says nothing over it.
-        if not self._removing:
-            busy.start(tr("Reading the list of connectors…"))
+        self._reading = tr("Reading the list of connectors…")
+        self._show_busy()
         try:
             market = self._market()
             await self._read_once(market)
             if refresh and self._market_limits().market_enabled:
-                if not self._removing:
-                    busy.start(tr("Fetching the list of connectors…"))
+                self._reading = tr("Fetching the list of connectors…")
+                self._show_busy()
                 self._problem = await asyncio.to_thread(market.refresh)
                 await self._read_once(market)
+                while self._read_again:  # something changed during the fetch
+                    self._read_again = False
+                    await self._read_once(market)
         except Exception:  # noqa: BLE001 — the page has to say something
             logger.exception("The connector list could not be shown")
             self._failure = tr(
@@ -198,10 +234,19 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
                 log="~/.servonaut/logs/servonaut.log",
             )
         finally:
-            if not self._removing:
-                busy.stop()
+            self._reading = ""
+            self._show_busy()
         self._loaded = True
         self._show()
+        self._do_what_was_asked()
+
+    def _do_what_was_asked(self) -> None:
+        wanted, self._then, chosen = self._then, "", self._selected
+        entry = self._entry()
+        if not wanted or entry is None or entry.id != chosen or self.app.screen is not self:
+            return
+        if wanted == "remove" or self._can_change():
+            self._chosen(wanted)
 
     async def _read_once(self, market: ConnectorMarket) -> None:
         try:
@@ -342,7 +387,9 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         if entry is None:
             self.refresh_bindings()
             return
-        self.query_one("#connectors_about", Static).update(_about.lines(self._pane_rows(entry)))
+        self.query_one("#connectors_about", Static).update(
+            _about.lines(self._pane_rows(links.shown_entry(self.app, entry)))
+        )
         can = self._can_change() and not self._removing
         shown = {
             "connectors_update": bool(entry.newer) and can,
@@ -393,6 +440,10 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         if out_of_date and (entry.newer or not entry.installed):
             rows.append(tr("Installing and updating are off until a current list arrives."))
         return rows
+
+    def refresh_after_demo_toggle(self) -> None:
+        if self.query("#connectors_list"):
+            self._show()
 
     # -- events ------------------------------------------------------------------------
 
@@ -462,7 +513,10 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         if entry is None or entry.unreadable:
             return
         self.app.push_screen(
-            ConnectorDetailsScreen(entry, can_change=self._can_change()), self._chosen,
+            ConnectorDetailsScreen(
+                links.shown_entry(self.app, entry), can_change=self._can_change(),
+            ),
+            self._chosen,
         )
 
     def _chosen(self, wanted: Optional[str]) -> None:
@@ -474,14 +528,15 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
     def _ask(self) -> None:
         entry = self._entry()
         if entry is not None and not self._removing:
+            # Its own group: looking something up must not cancel a fetch.
             self.run_worker(
-                self._offer(entry), group="connector_market", exclusive=True,
+                self._offer(entry), group="connector_offer", exclusive=True,
                 exit_on_error=False,
             )
 
     async def _offer(self, entry: catalog.Entry) -> None:
-        busy = self.query_one("#connectors_busy", BusyIndicator)
-        busy.start(tr("Looking at what would be installed…"))
+        self._offering = True
+        self._show_busy()
         market = self._market()
         try:
             offer: Offer = await asyncio.to_thread(market.offer, entry.id)
@@ -490,7 +545,8 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
             self._say(exc, entry)
             return
         finally:
-            busy.stop()
+            self._offering = False
+            self._show_busy()
         if self.app.screen is not self:
             return  # the user went elsewhere meanwhile
         package_index = self._market_limits().package_index_url
@@ -504,9 +560,17 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         agreed: Optional[bool],
     ) -> None:
         if agreed:
-            self.app.push_screen(ConnectorProgressScreen(
-                market, offer, package_index=package_index, python=python,
-            ))
+            family = offer.plan.connector.family
+            self.app.push_screen(
+                ConnectorProgressScreen(
+                    market, offer, package_index=package_index, python=python,
+                ),
+                partial(self._progress_closed, family),
+            )
+
+    def _progress_closed(self, family: str, wanted: Optional[str]) -> None:
+        if wanted == "add_account":
+            links.open_settings(self.app, family, add_account=True)
 
     def _say(self, exc: MarketError, entry: catalog.Entry) -> None:
         logger.warning("connector page: %s %r", exc.code, exc.detail)
@@ -524,19 +588,31 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         family = text.clean(entry.family)
         command = f"servonaut connector remove {family} --keep-settings"  # not-ui: a command
+        accounts = links.shown_entry(self.app, entry).accounts
+        removed = (
+            tr(
+                "Remove its accounts ({labels}) with their saved passwords and tokens, "
+                "their cached servers and their private folders",
+                labels=", ".join(text.clean(item) for item in accounts),
+            )
+            if accounts
+            else tr("Remove its accounts, their cached servers and their private folders")
+        )
+        consequences = [tr("Remove the connector"), escape_markup(removed)]
+        hidden = self.app.config_manager.get().connectors.hidden_custom_servers
+        if any(item.family == entry.family for item in hidden):
+            consequences.append(tr("Show your hidden hand-added servers in the list again"))
         self.app.push_screen(
             ConfirmActionScreen(
-                title=tr(
+                # Read as markup there, and the name comes from the list.
+                title=escape_markup(tr(
                     "Remove {title} {version}?", title=text.clean(entry.title),
                     version=text.clean(entry.version),
-                ),
+                )),
                 description=literal(
                     tr("To keep the accounts' settings, use: {command}", command=command)
                 ),
-                consequences=[
-                    tr("Remove the connector"),
-                    tr("Remove its accounts, their cached servers and their private folders"),
-                ],
+                consequences=consequences,
                 confirm_text=entry.family,
                 action_label=tr("Remove"),
             ),
@@ -554,9 +630,8 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
             )
 
     async def _remove(self, entry: catalog.Entry) -> None:
-        busy = self.query_one("#connectors_busy", BusyIndicator)
-        name = text.clean(entry.title)
-        busy.start(tr("Removing {name}…", name=name))
+        name = self._removing_name = text.clean(entry.title)
+        self._show_busy()
         try:
             await asyncio.to_thread(self._market().remove, entry.family)
         except MarketError as exc:
@@ -565,5 +640,5 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
             self.app.notify(tr("Removed {name}.", name=name), markup=False)
         finally:
             self._removing = False
-            busy.stop()
+            self._show_busy()
         self._load(refresh=False)

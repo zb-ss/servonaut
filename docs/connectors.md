@@ -38,8 +38,28 @@ The filters above the list show all connectors, the installed ones, those with
 an update, and those that need attention. The sidebar entry shows how many need
 attention.
 
-Add an account with `servonaut connector account add <family>`. A connector
-lists no servers until it has one.
+A connector lists no servers until it has an account. Add one in the app (below)
+or with `servonaut connector account add <family>`.
+
+## Accounts in the app
+
+Every installed connector has a page under **Settings**, in **Cloud providers**.
+You can also reach it with **Accounts and settings** in a connector's details, or
+with **Add an account** right after you install it. **About this connector** on
+that page leads back to the details. `Esc` returns to where you came from.
+
+- **Add** an account with **Add account** (`n`). The form asks for what this
+  connector needs. A password or token can be typed, or given as `$NAME` for an
+  environment variable or `file:/path` for a file.
+- **Test** it with **Test connection** (`t`), also before you save. A test saves
+  nothing.
+- **Save** the form with `Ctrl+S`. Each account is saved on its own. **Save
+  changes** at the bottom of the page saves only the **Enabled** switch.
+- **Edit** (`e`) or **Remove** (`d`) a saved account. A saved password or token
+  isn't shown. Leave its field empty to keep it. To delete an optional one,
+  choose **Remove the saved value** and save.
+- **Turn off** a connector with the **Enabled** switch and **Save changes**. Its
+  servers leave the server list; its accounts stay.
 
 ## Installing and updating
 
@@ -66,9 +86,9 @@ settings when it starts, so restart it after you hide or show a server.
 ## Removing
 
 Removing asks you to type the connector's family name. It removes the connector,
-its accounts, their cached servers and their private folders, and what you chose
-about servers added by hand: those you hid are listed again. To keep the
-accounts' settings and those choices, use
+its accounts with their saved passwords and tokens, their cached servers and
+their private folders, and what you chose about servers added by hand: those you
+hid are listed again. To keep the accounts' settings and those choices, use
 `servonaut connector remove <family> --keep-settings`.
 
 ## Blocked and no longer listed

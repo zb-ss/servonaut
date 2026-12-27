@@ -24,7 +24,7 @@ from servonaut.connectors.market.service import ConnectorMarket, MarketError, Of
 from servonaut.connectors.store import Record, default_root
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
-from servonaut.screens.connectors import _about, _text as text
+from servonaut.screens.connectors import _about, _text as text, links
 from servonaut.utils.markup import literal
 from servonaut.utils.theme_text import themed_text
 from servonaut.widgets.action_button import ActionButton, ActionRow
@@ -55,6 +55,7 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
     BINDINGS = [
         Binding("escape", "press_button('connectors_progress_cancel')", tr("Cancel")),
         Binding("escape", "press_button('connectors_progress_done')", tr("Back")),
+        Binding("a", "press_button('connectors_progress_add_account')", tr("Add an account")),
     ]
 
     def __init__(
@@ -76,6 +77,7 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
         self._took: Dict[str, float] = {}
         self._cancel = threading.Event()
         self._at_work = True
+        self._can_add = False
         self._since = time.monotonic()
         plan = offer.plan
         self._what = f"{text.clean(plan.connector.title)} {text.clean(plan.version.version)}"
@@ -107,6 +109,10 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
                             tr("Cancel"), "esc", role="primary", id="connectors_progress_cancel",
                         ),
                         ActionButton(
+                            tr("Add an account"), "a", role="primary",
+                            id="connectors_progress_add_account",
+                        ),
+                        ActionButton(
                             tr("Done"), "esc", role="primary", id="connectors_progress_done",
                         ),
                         id="connectors_progress_actions",
@@ -115,6 +121,7 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
 
     async def on_mount(self) -> None:
         self.query_one("#connectors_progress_done").display = False
+        self.query_one("#connectors_progress_add_account").display = False
         self.query_one("#connectors_working", BusyIndicator).start(
             tr("Installing {name}", name=self._what)
         )
@@ -186,6 +193,7 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
         done = self.query_one("#connectors_progress_done", Button)
         done.display = True
         outcome = self.query_one("#connectors_outcome", Static)
+        self._can_add = False
         if problem is not None:
             outcome.update(literal(
                 text.error(
@@ -195,8 +203,10 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
             ))
         elif record is not None:
             outcome.update(_about.lines(self._success(record)))
+        add = self.query_one("#connectors_progress_add_account", Button)
+        add.display = self._can_add
         self._draw()
-        done.focus()
+        (add if self._can_add else done).focus()
         self.call_after_refresh(outcome.scroll_visible, animate=False)
         self.refresh_bindings()
 
@@ -215,6 +225,8 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
         )
         rows: list = [literal(said, "bold $text-success")]
         if not self._offer.accounts:
+            # The next step is offered where the account form is.
+            self._can_add = links.has_page(self.app, record.family)
             family = text.clean(record.family)
             command = f"servonaut connector account add {family}"  # not-ui: a command
             rows.append(tr(
@@ -285,6 +297,9 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
             self._cancel.set()
             event.button.disabled = True
             self.query_one("#connectors_working", BusyIndicator).start(tr("Stopping…"))
+        elif event.button.id == "connectors_progress_add_account":
+            event.stop()
+            self.dismiss("add_account")
         elif event.button.id == "connectors_progress_done":
             event.stop()
             self.dismiss(None)

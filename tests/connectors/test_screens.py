@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from types import MappingProxyType
 
 import pytest
 from textual.widgets import Button, Input, OptionList
 
 from servonaut.config.manager import ConfigManager
+from servonaut.config.schema import HiddenCustomServer
 from servonaut.connectors import trust_root
 from servonaut.connectors.market.service import (
     CODES,
@@ -142,7 +144,9 @@ async def test_install_update_block_and_remove(world, size):
         assert _record().version == "1.0.0"
         assert "Installed Made Cloud 1.0.0." in _words(app)
         assert "servonaut connector account add madecloud" in _words(app)
-        assert app.focused.id == "connectors_progress_done"
+        # The next step is an account; Done is beside it.
+        assert app.focused.id == "connectors_progress_add_account"
+        assert _visible(progress, "connectors_progress_done")
 
         _save_account(panel="https://panel.example.test")
         world.market._manager.load()  # the app has one manager; this test two
@@ -401,3 +405,122 @@ async def test_a_whole_row_stays_under_a_tall_notice(world, monkeypatch, blocked
         assert _inside(app, screen.query_one("#connectors_remove"))
         said = _words(app)
         assert "ran out on" in said and "stays in use" not in said
+
+
+@pytest.mark.asyncio
+async def test_coming_back_to_the_page_does_not_stop_the_fetch(world, monkeypatch):
+    """A new list still arrives when another screen was closed while it was fetched."""
+    _publish("1.0.0")
+    world.install()
+    fetch = threading.Event()
+
+    def slow(_market):
+        fetch.wait(20)
+        _publish("1.0.0", "1.1.0")
+
+    monkeypatch.setattr(ConnectorMarket, "refresh", slow)
+    app = _Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _ready(app, pilot)
+        await pilot.press("enter")
+        await _on(app, ConnectorDetailsScreen)
+        await pilot.press("escape")
+        await _ready(app, pilot)
+        await pilot.pause()
+        busy = screen.query_one("#connectors_busy", BusyIndicator)
+        assert busy.is_active
+        fetch.set()
+        await wait_until(lambda: "↑ update to 1.1.0" in _text(app))
+        await wait_until(lambda: not busy.is_active)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["offer", "fetch"])
+async def test_an_install_can_be_looked_up_while_the_list_is_fetched(world, monkeypatch, first):
+    """Neither cancels the other, and the busy line ends with the last of them."""
+    _publish("1.0.0")
+    fetch, look = threading.Event(), threading.Event()
+    looked_up = threading.Event()
+    real_offer = ConnectorMarket.offer
+
+    def slow_fetch(_market):
+        fetch.wait(20)
+        _publish("1.0.0", "1.1.0")
+
+    def slow_offer(market, *args, **named):
+        offer = real_offer(market, *args, **named)
+        looked_up.set()
+        look.wait(20)
+        return offer
+
+    monkeypatch.setattr(ConnectorMarket, "refresh", slow_fetch)
+    monkeypatch.setattr(ConnectorMarket, "offer", slow_offer)
+    app = _Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _ready(app, pilot)
+        busy = screen.query_one("#connectors_busy", BusyIndicator)
+        await pilot.press("i")
+        await wait_until(looked_up.is_set)
+        assert busy.message == "Looking at what would be installed…"
+        if first == "offer":
+            look.set()
+            await _on(app, ConnectorAskScreen)
+            assert busy.is_active and busy.message == "Fetching the list of connectors…"
+            fetch.set()
+        else:
+            fetch.set()
+            await wait_until(lambda: any(
+                item.version == "1.1.0" for item in screen._overview.entries
+            ))
+            await pilot.pause()
+            assert busy.is_active and busy.message == "Looking at what would be installed…"
+            look.set()
+            await _on(app, ConnectorAskScreen)
+        await wait_until(lambda: not busy.is_active)
+        await wait_until(lambda: any(
+            item.version == "1.1.0" for item in screen._overview.entries
+        ))
+        # The question is about what was looked up, in all of its parts.
+        await pilot.pause()
+        said = _words(app)
+        assert "1.0.0" in said and "1.1.0" not in said
+
+
+@pytest.mark.asyncio
+async def test_a_title_from_the_list_is_no_markup_in_the_remove_question(world):
+    _publish("1.0.0")
+    world.install()
+    title = "[red]x[/red] [@click=app.quit]y[/]"
+    app = _Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _ready(app, pilot)
+        await wait_until(lambda: screen._entry() is not None)
+        entry = replace(screen._entry(), title=title)
+        screen._overview = replace(screen._overview, entries=(entry,))
+        screen._ask_removal()
+        await _on(app, ConfirmActionScreen)
+        await pilot.pause()
+        assert title in " ".join(_text(app).replace("│", " ").split())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", ["", _FAMILY, "anotherfamily"])
+async def test_the_remove_question_names_hidden_hand_added_servers(world, family):
+    _publish("1.0.0")
+    world.install()
+    if family:
+        manager = ConfigManager()
+        config = manager.get()
+        config.connectors.hidden_custom_servers = [
+            HiddenCustomServer(name="web-1", family=family, server_id="1"),
+        ]
+        manager.save(config)
+    app = _Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _ready(app, pilot)
+        await pilot.press("d")
+        await _on(app, ConfirmActionScreen)
+        # At this size the last line is below the fold, and the frame says so.
+        said = [str(line.render()) for line in app.screen.query(".dialog-consequence")]
+        assert any("hidden hand-added servers" in line for line in said) == (family == _FAMILY)
+        assert len(said) == (3 if family == _FAMILY else 2)

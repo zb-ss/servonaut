@@ -139,6 +139,8 @@ class Installed:
     record: Record
     manifest: Optional["Manifest"]  # None: the app can't use it
     problems: Tuple[RegistrationProblem, ...]
+    # The title it is registered under, "" when it isn't registered.
+    registered_title: str = ""
 
 
 def installed(config: "AppConfig") -> List[Installed]:
@@ -155,6 +157,7 @@ def installed(config: "AppConfig") -> List[Installed]:
                 record,
                 _ours[record.family][1] if record.family in _ours else None,
                 tuple(item for item in _problems if item.family == record.family),
+                _ours[record.family][0].title if record.family in _ours else "",
             )
             for record in _records
         ]

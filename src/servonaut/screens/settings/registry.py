@@ -11,10 +11,13 @@ from __future__ import annotations
 import functools
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, List
+from typing import TYPE_CHECKING, Any, Callable, Iterable, List, Optional
 
 from servonaut.i18n import tr, trc
 from servonaut.screens.settings.base import SettingsPanel
+
+if TYPE_CHECKING:
+    from servonaut.connectors.registration import Installed
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +35,7 @@ class PanelSpec:
         factory: Zero-arg callable returning the panel class. Imports lazily.
         preview: When True, the nav button gets a "· preview" tag — the feature
             is scaffolded but not yet live (its panel shows a preview banner).
+        connector: For the page of an added connector, the entry it shows.
     """
 
     id: str
@@ -40,6 +44,7 @@ class PanelSpec:
     keywords: List[str] = field(default_factory=list)
     factory: Callable[[], type[SettingsPanel]] = None  # type: ignore[assignment]
     preview: bool = False
+    connector: Optional["Installed"] = None
 
 
 def _panel(module: str, cls: str) -> Callable[[], type[SettingsPanel]]:
@@ -307,6 +312,7 @@ def _connector_pages(app: Any) -> List[PanelSpec]:
             group=group,
             keywords=[entry.record.family, *_words(trc("search words", "connector, accounts"))],
             factory=functools.partial(functools.partial, ConnectorPanel, entry),
+            connector=entry,
         )
         for entry in entries
     ]
