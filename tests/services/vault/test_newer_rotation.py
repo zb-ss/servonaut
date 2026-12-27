@@ -189,8 +189,10 @@ async def test_one_question_names_everybody_who_gets_no_new_key(tmp_path: Path) 
         await owner.rotate(ask=lambda question: asked.append(question) or False)
 
     [question] = asked
-    assert question.lines[0] == "These people have access now and get no key of the new version:"
-    assert question.lines[1].endswith("the service lists their vault identity as reported lost or stolen.")
+    assert question.lines[:2] == (
+        "Nobody but your own vault identity gets the new key, although others have access now.",
+        "These people have access now and get no key of the new version:")
+    assert question.lines[2].endswith("the service lists their vault identity as reported lost or stolen.")
     assert ("POST", "/rotate") not in owner.service.requests()
 
 

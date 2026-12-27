@@ -23,9 +23,8 @@ from . import key_change_items, newer_grants, newer_items, recovery_key_admin
 from . import left_out as left_out_holders
 from .chain import FORMAT_TWO, OwnIdentity, TrustedIdentity, VaultRefused, VerifiedChain, VerifiedVersion
 from .crypto import VaultCryptoError
-from .formats import recovery_keys_digest
 from .display import member_label, terminal_safe
-from .formats import TWO
+from .formats import TWO, recovery_keys_digest
 from .identity_map import identities_of
 from .key_change_questions import (
     KeyChangeAnswer,
@@ -133,7 +132,7 @@ async def rotate_once(
     try:
         items = await key_change_items.items_for_change(
             service, run.vault, _live(metadata), old_key=old_key, waits=waits, ask=ask, said=said)
-        await _name_left_out(run)
+        without = _never_had_keys(run)
         recovery = await _recovery_keys(run)
     except VaultRotationBlockedError as exc:
         service._refusals[run.vault_id] = (digest, _now(), str(exc), exc.item_id)
@@ -144,12 +143,18 @@ async def rotate_once(
         previous_key=old_key)
     waiting: list[str] = []
     left_out: list[dict[str, Any]] = []
-    grants = await _grants(run, made, identity, approval, waiting, left_out)
+    held_for_approval: list[Mapping[str, Any]] = []
+    approved: list[Any] = []
+    grants = await _grants(run, made, identity, approval, waiting, left_out, held_for_approval, approved)
     escrow_grants = [TWO.seal_recovery_grant(made.vault_key, made.facts, key, me) for key in recovery.seal]
     rewraps = []
     for item in items:
         await asyncio.sleep(0)
         rewraps.append(_rewrap(run, item, old_key, made.vault_key, made.facts))
+    found = left_out_holders.unkeyed(
+        client, run.vault, grants, held_for_approval=held_for_approval, named_apart=without)
+    await _confirm_left_out(run, without, found, grants, approved)
+    left_out = left_out_holders.replace_rows(left_out, found)
     await _send(run, {
         "expected_version": run.chain.head.version, "version": made.record, "grants": grants,
         "escrow_grants": escrow_grants, "item_rewraps": rewraps,
@@ -243,20 +248,18 @@ def _never_had_keys(run: _Run) -> list[Mapping[str, Any]]:
     return without
 
 
-async def _name_left_out(run: _Run) -> None:
-    """Somebody at the screen is told who gets no new key, and can still stop."""
-    without = _never_had_keys(run)
-    run.named = {entry.get("user_id") for entry in without}
-    if run.ask is None:
-        return
-    held = left_out_holders.holders(run.client, run.vault, run.me.identity_id)
-    run.named_held = {entry.get("user_id") for entry, _reason, _words in held}
-    if not without and not held:
+async def _confirm_left_out(
+    run: _Run, without: list[Mapping[str, Any]], found: list[left_out_holders.Unkeyed],
+    grants: list[dict[str, Any]], approved: list[Any],
+) -> None:
+    """The last question before the request: who gets no new key, from what is about to be sent."""
+    if run.ask is None or not (without or found):
         return
     names = [f"  {key_change_items.named_person(entry)}" for entry in without]
-    question = left_out_holders.question(names, held, key_change_items.named_person)
+    nobody_else = all(grant.get("recipient_identity_id") == run.me.identity_id for grant in grants)
+    question = left_out_holders.question(names, found, key_change_items.named_person, nobody_else=nobody_else)
     if await answer_of(run.ask, question) is not True:
-        raise VaultRotationBlockedError(f"{_NOT_CHANGED}it was not confirmed.")
+        raise VaultRotationBlockedError(left_out_holders.refusal(approved))
 
 
 # --- Recovery keys ------------------------------------------------------------
@@ -411,13 +414,12 @@ async def _remove(run: _Run, escrow_id: str) -> None:
 
 async def _grants(
     run: _Run, made: Any, identity: Any, approval: Any, waiting: list[str], left_out: list[dict[str, Any]],
+    held_for_approval: list[Mapping[str, Any]], approved: list[Any],
 ) -> list[dict[str, Any]]:
     """The grants of the new key; members without published keys are left out and named."""
     client, vault = run.client, run.vault
     roster = [entry for entry in vault.get("roster") or () if isinstance(entry, Mapping)]
     without = _never_had_keys(run)
-    if run.ask is not None and not {entry.get("user_id") for entry in without} <= run.named:
-        raise VaultChangedMeanwhileError()  # not named before the yes
     left_out.extend(newer_grants.left_out(entry) for entry in without)
     chosen = {**vault, "roster": [entry for entry in roster if entry not in without]}
 
@@ -429,11 +431,10 @@ async def _grants(
         await client._signed(
             "POST", f"/api/v1/vaults/{run.vault_id}/recipients/{entry['user_id']}/approve",
             newer_grants.approval(client, run.chain, to))
+        approved.append(entry)
 
-    recipients = await run.service._recipients(chosen, identity, approval, waiting, left_out, approve)
-    skipped = {row.get("user_id") for row in left_out if row.get("reason") in left_out_holders.NAMED_REASONS}
-    if run.ask is not None and not skipped - {entry.get("user_id") for entry in without} <= run.named_held:
-        raise VaultChangedMeanwhileError()  # not named before the yes
+    recipients = await run.service._recipients(
+        chosen, identity, approval, waiting, left_out, approve, held_for_approval=held_for_approval)
     entries = {
         str((entry.get("identity") or {}).get("identity_id")): entry for entry in chosen["roster"]
     }

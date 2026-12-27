@@ -73,7 +73,8 @@ async def door_change(path: Path, variant: str) -> bool:
     result = await owner.rotate()
     given = BOB.user_id in [row["recipient_user_id"] for row in owner.body()["grants"]]
     if not given and variant != "same-signing-key":
-        assert f"No vault key for person {BOB.user_id}: their vault identity was reported" in rotation_summary(result)
+        said = rotation_summary(result)  # in the words of the question, as the service's word
+        assert f"No vault key for person {BOB.user_id}: the service " in said and "as reported lost or stolen" in said
     return given
 
 

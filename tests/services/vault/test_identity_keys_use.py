@@ -103,6 +103,7 @@ def _refuses(code: str, call) -> None:
 
 def test_switched_off_a_read_stores_nothing_new(tmp_path: Path) -> None:
     client = _client(tmp_path, OFF)
+    client._switch = OFF  # the client's own switch too, not the released one
     client.verify_vault(_vault(_wire(OTHER_ID, 2, MATE, keys=True)))
     stored = _state(tmp_path).load()
     assert set(stored) <= {"v", "identity_pins", "vault_heads", "item_revisions", "ca_audit_heads"}

@@ -50,9 +50,12 @@ KeyChangeAnswer = Callable[[KeyChangeQuestion], "bool | None | Awaitable[bool | 
 
 def about_items(entries: tuple[ItemQuestion, ...], *, reported: bool) -> KeyChangeQuestion:
     """One set of items; a yes counts for all of them."""
+    # The heading speaks of a report only over items that each say what the service lists of one.
+    listed = reported and all(any("reported lost or stolen" in reason for reason in entry.reasons) for entry in entries)
     lines = [
-        "These items are kept only if you say so. A report of a lost or stolen vault identity touches them:"
-        if reported else "These items are kept only if you say so:"
+        "These items are kept only if you say so. What the service lists as a report of a lost or stolen vault "
+        "identity touches them:"
+        if listed else "These items are kept only if you say so:"
     ]
     for entry in entries:
         question = entry.question

@@ -140,8 +140,8 @@ async def test_who_has_access_and_gets_no_key_is_named_before_the_yes(tmp_path, 
         await service.rotation.rotate(VAULT_ID, ask=lambda question: asked.append(question) or False)
 
     [question] = asked
-    assert question.lines[0] == "These people have access now and get no key of the new version:"
-    assert words in question.lines[1] and f"user {MEMBER.user_id}" in question.lines[1]
+    assert "These people have access now and get no key of the new version:" in question.lines
+    assert any(words in line and f"user {MEMBER.user_id}" in line for line in question.lines)
     assert service.rotations == []
 
 

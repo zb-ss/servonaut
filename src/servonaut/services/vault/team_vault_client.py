@@ -24,7 +24,7 @@ from .display import own_identity_reported
 from .errors import NO_LOCAL_IDENTITY, OWN_IDENTITY_REPORTED, VaultUserError, vault_format_message
 from .local_state import VaultHeadMovedError
 from . import newer_grants
-from .chain import FORMAT_ONE, FORMAT_TWO, VerifiedChain
+from .chain import FORMAT_ONE, FORMAT_TWO, VaultRefused, VerifiedChain
 from .format2_state import clearly_refused
 from .newer_vault import own_identity, read_newer, refusal, takes_newer_path
 from .roster_keys import RosterKeys
@@ -844,6 +844,12 @@ class TeamVaultClient:
         identities = identities_of(vault, {})
         if not vault_id or not scope or not isinstance(versions, list) or not isinstance(identities, Mapping):
             raise VaultStateError("vault is missing its verifiable state")
+        if self._switch.ready:  # every later rule compares user ids in this one form
+            for entry in vault.get("roster") or ():
+                if isinstance(entry, Mapping):
+                    user_id = entry.get("user_id")
+                    if type(user_id) is not int or user_id < 1:
+                        raise VaultRefused("server_fault")
         personal = is_personal_scope(vault)
         # A team answer may leave the label out; a personal one may not.
         if personal != (vault.get("kind") == "personal"):

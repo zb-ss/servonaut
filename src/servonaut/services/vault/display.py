@@ -425,11 +425,12 @@ def grant_summary(results: Any) -> str:
     """
     runs = [run for run in results if isinstance(run, Mapping)] if isinstance(results, list) else []
     granted = sum(len(run.get("accepted") or []) for run in runs)
-    skipped_rows = [row for run in runs for row in (run.get("skipped") or [])]
+    every_row = [row for run in runs for row in (run.get("skipped") or [])]
+    skipped_rows = [row for row in every_row if not isinstance(row, KeyWithheld)]
     unsupported = _unsupported(skipped_rows)
     unlisted = _unsupported(skipped_rows, UNLISTED_IDENTITY_REASON)
     outdated = _update_sentence(skipped_rows)
-    held = _held_sentences(skipped_rows)
+    held = _held_sentences(every_row)
     skipped = len(skipped_rows) - unsupported - unlisted - _unsupported(skipped_rows, APP_UPDATE_REASON) \
         - sum(1 for row in skipped_rows if _named_as_held(row))
     pending = [
@@ -540,16 +541,31 @@ def _update_sentence(rows: Any) -> str:
     )
 
 
+class KeyWithheld(dict):
+    """A result row of somebody with access who got no key, said in the words of the question.
+
+    A type of its own, so that no row of a service answer can bring its own words.
+    """
+
+    def __init__(self, words: str, **row: Any) -> None:
+        super().__init__(row)
+        self.words = words
+
+
 def _named_as_held(row: Any) -> bool:
     return isinstance(row, Mapping) and row.get("reason") in _HELD_BACK and bool(row.get("name"))
 
 
 def _held_sentences(rows: Any) -> list[str]:
     """Who got no vault key and why, by name."""
-    sentences = []
+    said: dict[str, list[str]] = {}
+    for row in rows or ():
+        if isinstance(row, KeyWithheld):
+            said.setdefault(row.words, []).append(shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH))
+    sentences = [f"No vault key for {', '.join(names)}: {why}." for why, names in said.items()]
     for reason, why in _HELD_BACK.items():
-        names = [shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH)
-                 for row in rows or () if _named_as_held(row) and row["reason"] == reason]
+        names = [shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH) for row in rows or ()
+                 if not isinstance(row, KeyWithheld) and _named_as_held(row) and row["reason"] == reason]
         if names:
             sentences.append(f"No vault key for {', '.join(names)}: {why}.")
     return sentences
@@ -557,7 +573,8 @@ def _held_sentences(rows: Any) -> list[str]:
 
 def _unsupported(rows: Any, reason: str = UNKNOWN_STATUS_REASON) -> int:
     """How many rows were left out for *reason*."""
-    return sum(1 for row in rows or () if isinstance(row, Mapping) and row.get("reason") == reason)
+    return sum(1 for row in rows or ()
+               if isinstance(row, Mapping) and not isinstance(row, KeyWithheld) and row.get("reason") == reason)
 
 
 def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:

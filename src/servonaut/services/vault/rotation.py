@@ -136,10 +136,16 @@ def listed_member_name(vault: Mapping[str, Any], identity: Mapping[str, Any]) ->
 
 
 def _twice_ahead(first: BaseException, second: BaseException) -> str | None:
-    """Names the item that both attempts found listed with a newer vault key than the vault."""
-    if not (getattr(second, "ahead", False) and getattr(first, "ahead", False) and first.item_id == second.item_id):
+    """Names the item an attempt found listed with a newer vault key than the vault."""
+    named, other = (second, first) if getattr(second, "ahead", False) else (first, second)
+    if not getattr(named, "ahead", False):
         return None
-    return f"The vault key was not changed: {key_change_items.ahead_of_the_vault(second.item_id)}"
+    said = f"The vault key was not changed: {key_change_items.ahead_of_the_vault(named.item_id)}"
+    if not getattr(other, "ahead", False):
+        return f"{said} The other attempt found that the vault had changed."
+    if other.item_id == named.item_id:
+        return said
+    return f"{said} The other attempt found the same of item {terminal_safe(other.item_id)}."
 
 
 def _twice_differed(exc: BaseException) -> str | None:
@@ -354,18 +360,18 @@ class RotationService:
             items = await key_change_items.items_for_change(
                 self, vault, _live_rows(metadata), old_key=old_key, waits=waits, ask=ask, said=said,
             ) if newer_rule else await self._trusted_items(vault, vault_id, metadata, waits)
-            named = await self._name_left_out(vault, identity, ask) if newer_rule and ask else None
             # Checked before anything is asked or sent; the grants are made after the approvals.
             self._checked_escrows(vault, identity)
             waiting: list[str] = []
             left_out: list[dict[str, Any]] = []
+            held_for_approval: list[Mapping[str, Any]] = []
+            approved: list[Mapping[str, Any]] = []
             grants = await self._recipient_grants(
-                vault, new_version, new_public, new_key, identity, approval, waiting, left_out)
-            if named is not None and not {
-                row.get("user_id") for row in left_out if row.get("reason") in left_out_holders.NAMED_REASONS
-            } <= named:
-                raise VaultChangedMeanwhileError()  # not named before the yes
+                vault, new_version, new_public, new_key, identity, approval, waiting, left_out,
+                held_for_approval=held_for_approval, approved=approved)
             escrow_grants = self._escrow_grants(vault, new_version, new_public, new_key, identity)
+            if newer_rule:  # the last question, from what is about to be sent
+                left_out = await self._name_left_out(vault, grants, ask, left_out, held_for_approval, approved)
         except VaultRotationBlockedError as exc:
             self._refusals[vault_id] = (digest, time.monotonic(), str(exc), exc.item_id)
             raise
@@ -427,14 +433,21 @@ class RotationService:
             result["skipped"] = [*(result.get("skipped") or []), *left_out]
         return result
 
-    async def _name_left_out(self, vault: Mapping[str, Any], identity: Any, ask: KeyChangeAnswer) -> set[Any]:
-        """Ask about everybody with access who gets no new key; their user ids."""
-        held = left_out_holders.holders(self._vaults, vault, str(identity.identity_id))
-        if held:
-            question = left_out_holders.question([], held, key_change_items.named_person)
+    async def _name_left_out(
+        self, vault: Mapping[str, Any], grants: list[dict[str, Any]], ask: KeyChangeAnswer | None,
+        left_out: list[dict[str, Any]], held_for_approval: list[Mapping[str, Any]],
+        approved: list[Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Ask about everybody with access who gets no grant; the result rows with them in."""
+        found = left_out_holders.unkeyed(self._vaults, vault, grants, held_for_approval=held_for_approval)
+        if found and ask is not None:
+            own_id = str(current_identity(self._vaults._identity_store).identity_id)
+            question = left_out_holders.question(
+                [], found, key_change_items.named_person,
+                nobody_else=all(grant.get("recipient_identity_id") == own_id for grant in grants))
             if await answer_of(ask, question) is not True:
-                raise VaultRotationBlockedError("The vault key was not changed: it was not confirmed.")
-        return {entry.get("user_id") for entry, _reason, _words in held}
+                raise VaultRotationBlockedError(left_out_holders.refusal(approved))
+        return left_out_holders.replace_rows(left_out, found)
 
     async def _settle_note(self, vault_id: str) -> str | None:
         """Read the changed vault once, so that a note asking for this change is dropped."""
@@ -608,11 +621,18 @@ class RotationService:
     async def _recipient_grants(
         self, vault: Mapping[str, Any], version: int, public_key: bytes, vault_key: bytes,
         identity: Any, approval: Approval | None, waiting: list[str] | None = None,
-        left_out: list[dict[str, Any]] | None = None,
+        left_out: list[dict[str, Any]] | None = None, *,
+        held_for_approval: list[Mapping[str, Any]] | None = None, approved: list[Mapping[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """The grants of the new key; names those left to be asked about in *waiting*."""
+        async def approve(of: Mapping[str, Any], entry: Mapping[str, Any], fingerprint: bytes, by: Any) -> None:
+            await self._approve_recipient(of, entry, fingerprint, by)
+            if approved is not None:
+                approved.append(entry)
+
         recipients = await self._recipients(
-            vault, identity, approval, [] if waiting is None else waiting, left_out, self._approve_recipient)
+            vault, identity, approval, [] if waiting is None else waiting, left_out, approve,
+            held_for_approval=held_for_approval)
         grants: list[dict[str, Any]] = []
         for recipient in recipients:
             fingerprint_value = recipient["fingerprint"]
@@ -627,7 +647,8 @@ class RotationService:
 
     async def _recipients(
         self, vault: Mapping[str, Any], identity: Any, approval: Approval | None, waiting: list[str],
-        left_out: list[dict[str, Any]] | None, approve: Callable[..., Awaitable[None]],
+        left_out: list[dict[str, Any]] | None, approve: Callable[..., Awaitable[None]], *,
+        held_for_approval: list[Mapping[str, Any]] | None = None,
     ) -> list[Mapping[str, Any]]:
         """Who gets the new key, oneself first; *approve* records an approval a person just gave."""
         own_id = str(identity.identity_id)
@@ -677,6 +698,8 @@ class RotationService:
                     left_out.append({"user_id": entry.get("user_id"), "reason": UNKNOWN_STATUS_REASON})
                 continue
             if taken_back:
+                if held_for_approval is not None:
+                    held_for_approval.append(entry)
                 waiting.append(listed_member_name(vault, recipient) or "a member")
                 continue
             doubtful = not approval_stands(vault, entry.get("approval")) or (
@@ -698,6 +721,8 @@ class RotationService:
                     return accepted is True
 
                 if approval is None or not await pins.observe_if_accepted(recipient, ask, changed=changed):
+                    if held_for_approval is not None:
+                        held_for_approval.append(entry)
                     if doubtful:
                         waiting.append(listed_member_name(vault, recipient) or "a member")
                     continue
