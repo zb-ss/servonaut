@@ -1936,7 +1936,7 @@ class VaultCommandService:
         try:
             vault = await self.vaults.get_vault(vault_id)
             # A vault of a newer format is refused next; no remark comes before that.
-            return needs_app_update(vault) or not is_personal_scope(vault)
+            return not needs_app_update(vault) and not is_personal_scope(vault)
         except Exception as exc:  # a note about who can read must never stop an import
             logger.debug("Could not check who can read the vault: %s", type(exc).__name__)
             return True
