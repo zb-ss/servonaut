@@ -525,7 +525,7 @@ async def test_a_failure_after_the_file_was_written_leaves_no_keys(
 async def test_nothing_is_registered_at_a_service_that_cannot_take_part(settings: dict, computer: Computer) -> None:
     computer.service.settings = settings
 
-    with pytest.raises(DeviceRefused, match="use the recovery key"):
+    with pytest.raises(DeviceRefused, match="this service cannot add a device from this version yet; use the recovery"):
         await computer.flow.add(name="laptop", platform="linux", client="cli")
 
     assert computer.service.sent == []
@@ -588,6 +588,23 @@ async def test_an_install_without_the_library_learns_that_only_the_recovery_key_
         await service.add_device(device_name="laptop", platform="linux")
 
     assert sent == [("POST", "devices"), ("POST", "reject")]
+
+
+@pytest.mark.asyncio
+async def test_adding_at_a_service_that_cannot_take_part_says_that_and_not_that_the_install_cannot(
+    tmp_path: Path,
+) -> None:
+    service, sent = command_service(tmp_path, Format2Switch(True, usable=lambda: True))
+
+    async def nothing_said(**_kwargs: Any) -> None:
+        raise DeviceRefused("approval_not_offered")
+
+    service.new_computer = SimpleNamespace(add=nothing_said)
+
+    with pytest.raises(DeviceRefused, match="this service cannot add a device"):
+        await service.add_device(device_name="laptop", platform="linux")
+
+    assert sent == []
 
 
 @pytest.mark.asyncio

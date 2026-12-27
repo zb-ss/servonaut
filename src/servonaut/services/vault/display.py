@@ -24,18 +24,59 @@ NAME_LENGTH = 40
 
 #: The two joiners some scripts need; every other format character is invisible.
 _JOINERS = ("\u200c", "\u200d")
+#: Code points without a visible form: ``Default_Ignorable_Code_Point`` of the
+#: Unicode Character Database (DerivedCoreProperties.txt).  Many are not format
+#: characters: letters that fill, marks that select a variant.
+_IGNORABLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+    (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
+    (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+)
+#: A symbol that is drawn as a space.
+_BLANK = "\u2800"
+#: Marks that close or look like a double quotation mark, beside the Unicode
+#: categories of opening and closing quotes.
+_QUOTE_ALIKES = frozenset('"\u02ba\u2033\u3003\uff02\u275d\u275e\u201c\u201d\u201e\u201f\u301d\u301e\u301f')
+
+
+def _unseen(char: str) -> bool:
+    if char.isspace() or char in _JOINERS:
+        return False
+    return unicodedata.category(char) == "Cf" or any(low <= ord(char) <= high for low, high in _IGNORABLE)
 
 
 def shown_text(value: object, fallback: str = "", *, limit: int = SHOWN_LENGTH) -> str:
     """A name or an id somebody else chose, as one short line of visible text."""
-    visible = "".join(
-        char for char in str(value)
-        if char.isspace() or char in _JOINERS or unicodedata.category(char) != "Cf"
-    )
+    visible = "".join(" " if char == _BLANK else char for char in str(value) if not _unseen(char))
     line = terminal_safe(" ".join(visible.split()))
     if len(line) > limit:
         line = f"{line[:limit - 3]}..."
     return line or fallback
+
+
+def compared(shown: str) -> str:
+    """What two shown names have in common when a person cannot tell them apart."""
+    folded = unicodedata.normalize("NFKC", shown).casefold()
+    return " ".join("".join(char for char in folded if char not in _JOINERS).split())
+
+
+def quoted_person(name: str, email: str) -> str:
+    """A person's name and address inside quotation marks; empty without either.
+
+    Nothing inside can close them, not even for the eye, so everything before
+    the first quotation mark of a line comes from Servonaut.
+    """
+    address = shown_text(email)
+    shown = "" if name == email else shown_text(name, limit=NAME_LENGTH)
+    inner = " ".join(part for part in (shown, f"<{address}>" if address else "") if part)
+    return f'"{unquoted(inner)}"' if inner else ""
+
+
+def unquoted(text: str) -> str:
+    """*text* with every quotation mark shown as an apostrophe."""
+    return "".join(
+        "'" if char in _QUOTE_ALIKES or unicodedata.category(char) in ("Pi", "Pf") else char for char in text)
 
 
 def strip_terminal_controls(value: object) -> str:

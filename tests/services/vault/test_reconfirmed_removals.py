@@ -137,3 +137,27 @@ async def test_a_timed_out_key_change_is_not_confirmed(tmp_path: Path) -> None:
 
     with pytest.raises(VaultUserError, match="not known yet whether it went through"):
         await owner.rotate()
+
+
+@pytest.mark.asyncio
+async def test_a_yes_also_ends_that_the_key_had_vanished(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key()
+    await listed_again(owner, key)
+    row, = owner.service.answer["escrow"]
+    for listed in ([], [row]):
+        owner.service.answer["escrow"][:] = listed
+        owner.state.note_listed_recovery_keys(VAULT, [entry["escrow_id"] for entry in listed], vault_format=2)
+    owner.state.accept_gone_recovery_key(VAULT, key)
+    owner.state.note_listed_recovery_keys(VAULT, [key], vault_format=2)
+    owner.state.note_listed_recovery_keys(VAULT, [], vault_format=2)
+    owner.state.note_listed_recovery_keys(VAULT, [key], vault_format=2)
+    owner.state.mark_removal_refused(VAULT, key, day=TODAY)
+    assert key in owner.state.gone_recovery_keys(VAULT)
+
+    owner.state.keep_removed_recovery_key(VAULT, key, day=TODAY)
+
+    assert key not in owner.state.gone_recovery_keys(VAULT)
+    assert key not in owner.state.removed_recovery_keys(VAULT)
+    await owner.rotate()
+    assert [entry["escrow_id"] for entry in owner.body()["escrow_grants"]] == [key]

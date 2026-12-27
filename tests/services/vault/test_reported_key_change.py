@@ -67,7 +67,7 @@ def _users(sent):
 async def test_only_the_removal_of_an_unverified_item_passes_while_the_change_is_due(tmp_path):
     computer, vault = base._Computer(tmp_path), base._vault()
     base._approve(computer, vault)
-    computer.client.get_vault = AsyncMock(return_value=vault)
+    computer.client.get_vault = computer.client.fetch_vault = AsyncMock(return_value=vault)
     items = VaultItemService(None, computer.client)
     items._signed = AsyncMock(return_value={})
 

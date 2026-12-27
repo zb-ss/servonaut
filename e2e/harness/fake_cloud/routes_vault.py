@@ -352,6 +352,14 @@ class VaultCloud(VaultFormat2, VaultRecovery):
                     if entry.get("status") == "removed":
                         entry["status"] = "granted"
 
+    @staticmethod
+    def _settle_viewers(vault: dict[str, Any]) -> None:
+        """After a key change a viewer holds nothing, and is shown as somebody who may not."""
+        for entry in vault["roster"]:
+            held = vault["grants"].get(entry["user_id"]) or {}
+            if entry.get("role") == "viewer" and held.get("version") != vault["current_version"]:
+                entry.update(status="not_eligible", grant_status="not_eligible")
+
     def team_role_changed(self, slug: str, user_id: int, role: Optional[str]) -> int:
         """Hook for the team fake: a member's role changed (None: removed). Returns bindings dropped.
 
@@ -1315,6 +1323,7 @@ class VaultCloud(VaultFormat2, VaultRecovery):
                     "updated_at": _now(),
                 })
             vault["rotation"] = {"required": False, "required_since": None, "reasons": [], "last_rotated_at": _now()}
+            self._settle_viewers(vault)
             return 200, {"vault": self._vault_payload(vault, user_id), "accepted": grant_result["accepted"]}
 
     def _item_rewraps(

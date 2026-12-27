@@ -12,6 +12,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
@@ -346,8 +347,22 @@ class TeamVaultClient:
         """The answer this vault was last verified with, while the newer format is on."""
         return self._verified.get(vault_id)
 
-    def _keep_verified(self, vault: Mapping[str, Any]) -> None:
+    def _note_first_read(self, vault: Mapping[str, Any]) -> None:
+        """Who was on a team vault when this computer first read it: none of them was added since."""
+        shown = [entry.get("user_id") for entry in vault.get("roster") or () if isinstance(entry, Mapping)]
+        if is_personal_scope(vault):
+            return
+        try:
+            self._state.note_first_read(
+                str(vault.get("vault_id")), day=date.today().isoformat(),
+                user_ids={user_id for user_id in shown if type(user_id) is int})
+        except OSError as exc:  # without the note this computer just says less
+            logger.warning("The first reading of a vault was not noted: %s", type(exc).__name__)
+
+    def _keep_verified(self, vault: Mapping[str, Any], *, first: bool = False) -> None:
         if self._switch.ready:
+            if first:
+                self._note_first_read(vault)
             self._verified[str(vault.get("vault_id"))] = vault
             self._settle_sent_change(vault)
 
@@ -890,6 +905,8 @@ class TeamVaultClient:
                 # for everyone else.
                 continue
             signing_keys[str(identity_id)] = decode_b64(identity["sig_public_key"], "sig_public_key")
+        # Asked before this read stores a head.
+        first = self._switch.ready and not self._state.has_seen_vault(vault_id)
         if takes_newer_path(vault, switch=self._switch, state=self._state):
             self._newer[vault_id] = None
             chain = self._newer[vault_id] = read_newer(
@@ -897,7 +914,7 @@ class TeamVaultClient:
                 trusted=signing_keys)
             if not chain.update_needed:
                 note_listed(self._state, vault, vault_format=2)
-            self._keep_verified(vault)
+            self._keep_verified(vault, first=first)
             return chain.head.version, chain.head.record_hash
         self._newer.pop(vault_id, None)
         records: list[dict[str, Any]] = []
@@ -959,7 +976,7 @@ class TeamVaultClient:
             break
         self._settle_key_change(vault, records)
         note_listed(self._state, vault, vault_format=1)
-        self._keep_verified(vault)
+        self._keep_verified(vault, first=first)
         return head
 
     @staticmethod
