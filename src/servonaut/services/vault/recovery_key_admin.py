@@ -7,11 +7,13 @@ from typing import Any
 
 from servonaut.services.api_client import APIError
 
+from .chain import FORMAT_TWO, VerifiedChain
 from .display import terminal_safe
 from .errors import VaultUserError
 from .removed_keys import (
     Revocation, excluded_ids, listed_rows, live_keys, may_remove, revocation, short_id,
 )
+from .team_vault_client import current_identity
 
 #: Shown the label and short id of the key, and whether another one stays to open the vault.
 RemovalConfirmation = Callable[[str, str, bool], "bool | Awaitable[bool]"]
@@ -97,7 +99,7 @@ async def remove_key(
     must get no new key.
     """
     vault = await vaults.get_vault(vault_id)
-    if _newer_format(vaults, vault):
+    if _newer_chain(vaults, vault_id) is None and _newer_format(vaults, vault):
         raise VaultUserError(_NEWER_FORMAT)
     if not may_remove(vault):
         raise VaultUserError(_NOT_OWNER)
@@ -111,12 +113,31 @@ async def remove_key(
         answer = await answer
     if answer is not True:
         return None
+    await send_removal(vaults, vault_id, escrow_id)
+    return {"removed": label, "id": short_id(escrow_id), "vault_id": vault_id}
+
+
+async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> None:
+    """Send the removal and remember it.
+
+    For a vault of the newer format the change of its key is noted first, so
+    that it is made also when this run stops.  Only a refusal that says the key
+    stands drops that note.
+    """
     path = f"/api/v1/vaults/{vault_id}/escrow/{escrow_id}"
     vaults.refuse_change("DELETE", path)  # what stops here was never sent
+    chain = _newer_chain(vaults, vault_id)
+    user_id = None
+    if chain is not None:
+        user_id = int(current_identity(vaults._identity_store).user_id)
+        vaults._state.owe_removal_rotation(vault_id, escrow_id, version=chain.head.version, user_id=user_id)
     try:
         await vaults._signed("DELETE", path)
     except APIError as exc:
         if 400 <= exc.status < 500 and exc.status != 404:
+            if chain is not None and (exc.status, exc.code) == (403, "forbidden"):
+                vaults._state.forget_removal_rotation(
+                    vault_id, escrow_id, user_id=user_id, status=exc.status, code=exc.code)
             raise  # a clear refusal: the key stands
         if exc.status != 404:
             raise _not_confirmed(vaults, vault_id, escrow_id) from exc
@@ -126,7 +147,13 @@ async def remove_key(
         vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
         raise
     vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
-    return {"removed": label, "id": short_id(escrow_id), "vault_id": vault_id}
+
+
+def _newer_chain(vaults: Any, vault_id: str) -> VerifiedChain | None:
+    """The verified chain of a vault of the newer format, if the last read was one."""
+    read = getattr(vaults, "newer_chain", None)
+    chain = None if read is None else read(vault_id)
+    return chain if isinstance(chain, VerifiedChain) and chain.format == FORMAT_TWO else None
 
 
 def _not_confirmed(vaults: Any, vault_id: str, escrow_id: str) -> VaultUserError:

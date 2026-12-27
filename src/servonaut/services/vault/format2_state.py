@@ -47,6 +47,8 @@ _IDENTITY_IDS = "identity_ids"
 _COMPROMISED_SIGNING, _EXPOSED_SIGNING = "compromised_signing_keys", "exposed_signing_keys"
 _REMOVED, _HAD_KEY, _OWED = "removed_recovery_keys", "had_recovery_key", "recovery_owed"
 _REGISTERED, _REMOVAL = "registered_recovery_keys", "removal_owed"
+# A change of the vault key that was sent and not answered yet.
+_SENT = "sent_key_changes"
 _CONFIRMATION = "device_confirmation_owed"
 # The name a teammate had when their identity was first seen here.
 _PIN_NAMES = "pin_names"
@@ -56,7 +58,7 @@ _KNOWN = "known_recovery_keys"
 # Recovery keys a vault listed here, with the vault's format then, and those that later vanished.
 _LISTED, _GONE = "listed_recovery_keys", "gone_recovery_keys"
 #: Everything kept about one vault, which goes when it is discarded.
-_PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE)
+_PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _SENT)
 
 #: Answers to the removal of a recovery key that leave it in place: not the owner.
 _REMOVAL_REFUSED = frozenset({(403, "forbidden")})
@@ -730,6 +732,57 @@ class Format2State:
                 state[_OWED] = table
 
         self.update(record)
+
+    def sent_key_change(self, vault_id: str, user_id: int) -> tuple[int, str, float] | None:
+        """Number, record hash and time of sending of a version this account sent and has not seen answered."""
+        entry = _entry(_record(_table(self.load(), _SENT), _name(vault_id)), _account(user_id))
+        if entry is None:
+            return None
+        version = entry.get("version")
+        _check(type(version) is int)
+        sent_at = entry.get("sent_at")
+        return version, str(entry.get("record_hash")), float(sent_at) if type(sent_at) in (int, float) else 0.0
+
+    def note_sent_key_change(
+        self, vault_id: str, *, user_id: int, version: int, record_hash: str, sent_at: float,
+    ) -> None:
+        """Write what is about to be sent, before the request; raises if it cannot be kept."""
+        _name(vault_id)
+        _name(record_hash)
+        require(type(version) is int and version >= 1, "unverified")
+        account = _account(user_id)
+
+        def record(state: dict[str, Any]) -> None:
+            require(not _discarded(state, vault_id), "local_state")
+            table = _table(state, _SENT)
+            notes = _record(table, vault_id)
+            notes[account] = {"version": version, "record_hash": record_hash, "sent_at": sent_at}
+            table[vault_id] = notes
+            state[_SENT] = table
+
+        self.update(record)
+
+    def forget_sent_key_change(self, vault_id: str, *, user_id: int) -> None:
+        _name(vault_id)
+        account = _account(user_id)
+
+        def forget(state: dict[str, Any]) -> None:
+            table = _table(state, _SENT)
+            notes = _record(table, vault_id)
+            if notes.pop(account, None) is None:
+                return
+            table[vault_id] = notes
+            if not notes:
+                del table[vault_id]
+            state[_SENT] = table
+
+        self.update(forget)
+
+    def removal_note_vaults(self, user_id: int) -> list[str]:
+        """The vaults whose key still has to be changed after a removal made here."""
+        account = _account(user_id)
+        table = _table(self.load(), _REMOVAL)
+        return sorted(vault_id for vault_id in table if account in _record(table, vault_id))
 
     def removal_rotation_owed(self, vault_id: str, user_id: int) -> RemovalOwed | None:
         entry = _entry(_record(_table(self.load(), _REMOVAL), _name(vault_id)), _account(user_id))

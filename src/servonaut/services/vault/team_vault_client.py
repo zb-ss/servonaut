@@ -8,12 +8,14 @@ from __future__ import annotations
 import base64
 import logging
 import secrets
+import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
+from ..api_client import LONG_TIMEOUT_SECONDS, APIError
 from ..format2_switch import switch_of
 from . import before_create, crypto
 from .identity_map import identities_of
@@ -231,6 +233,13 @@ def is_personal_scope(vault: Mapping[str, Any]) -> bool:
     return str(vault.get("scope", "")).startswith("user:")
 
 
+def _made_and_newest(vault: Mapping[str, Any], record_hash: str) -> tuple[bool, int]:
+    """Whether the verified versions hold this record, and the newest number."""
+    rows = [row for row in vault.get("versions") or () if isinstance(row, Mapping)]
+    return (any(row.get("record_hash") == record_hash for row in rows),
+            max((int(row.get("version", 0)) for row in rows), default=0))
+
+
 def require_current_grant(vault: Mapping[str, Any]) -> None:
     """Call after ``open_my_grant``, before the key it gave is used to seal anything."""
     grant = vault.get("my_grant")
@@ -282,6 +291,11 @@ class TeamVaultClient:
         # Vaults whose last read was of the newer format: the verified chain,
         # None while that read has not passed.
         self._newer: dict[str, VerifiedChain | None] = {}
+        # Vaults with a key change on its way, and what became of ones whose answer was lost.
+        self._sending: set[str] = set()
+        self._earlier_changes: dict[str, str] = {}
+        # The same, until a command has told the person.
+        self._untold_changes: dict[str, str] = {}
         # Publishes and checks our keys before a new vault; set by who owns both.
         self.own_keys: OwnKeys | None = None
         # The last answer that verified, kept only while the newer format is on.
@@ -310,7 +324,9 @@ class TeamVaultClient:
             return
         uses_key = (method == "PUT" and len(parts) == 7 and parts[5] == "items") or method == "POST" and (
             parts[5:] == ["grants"] or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve"))
-        if not (uses_key and chain is not None and not chain.update_needed and self._switch.usable()):
+        changes_key = (
+            method == "POST" and parts[5:] == ["rotate"] and chain is not None and chain.format == FORMAT_TWO)
+        if not ((uses_key or changes_key) and chain is not None and not chain.update_needed and self._switch.usable()):
             raise refusal(self._switch)
 
     def last_verified(self, vault_id: str) -> Mapping[str, Any] | None:
@@ -320,6 +336,106 @@ class TeamVaultClient:
     def _keep_verified(self, vault: Mapping[str, Any]) -> None:
         if self._switch.ready:
             self._verified[str(vault.get("vault_id"))] = vault
+            self._settle_sent_change(vault)
+
+    async def send_key_change(
+        self, vault_id: str, version: int, record_hash: bytes, send: Callable[[], Awaitable[Any]],
+    ) -> Any:
+        """Send the request that changes a vault key; ``None`` if only a later read showed it went through.
+
+        It is noted before it is sent.  After a lost answer the vault is read
+        once; what that cannot settle the next read of the vault does.
+        """
+        user_id = self._signed_in_user()
+        if not self._switch.ready or user_id is None:
+            return await send()
+        sent = base64.b64encode(record_hash).decode()
+        self._state.note_sent_key_change(
+            vault_id, user_id=user_id, version=version, record_hash=sent, sent_at=time.time())
+        self._sending.add(vault_id)
+        try:
+            try:
+                answer = await send()
+            except APIError as exc:
+                if 400 <= exc.status < 500:
+                    self._forget_sent_change(vault_id, user_id)
+                    raise
+                return await self._after_lost_answer(vault_id, user_id, version, sent, exc)
+            except Exception as exc:
+                return await self._after_lost_answer(vault_id, user_id, version, sent, exc)
+            self._forget_sent_change(vault_id, user_id)
+            return answer
+        finally:
+            self._sending.discard(vault_id)
+
+    async def _after_lost_answer(
+        self, vault_id: str, user_id: int, version: int, sent: str, lost: Exception,
+    ) -> None:
+        unknown = VaultUserError(
+            "The answer to the change of the vault key was lost, and it is not known yet whether it went "
+            "through. It is looked up the next time the vault is read.")
+        try:
+            vault = await self.get_vault(vault_id)
+        except Exception:
+            raise unknown from lost
+        made, number = _made_and_newest(vault, sent)
+        if not made and number < version:
+            raise unknown from lost
+        self._forget_sent_change(vault_id, user_id)
+        if not made:
+            raise VaultUserError(
+                "The answer to the change of the vault key was lost, and the key was changed by somebody else "
+                "meanwhile. Look at the vault and repeat the change if it is still wanted.") from lost
+        self._note_outcome(vault_id, "The answer to the change of the vault key was lost; it went through.")
+
+    def _settle_sent_change(self, vault: Mapping[str, Any]) -> None:
+        """Find out what became of a change whose answer was lost, and say it once."""
+        vault_id = str(vault.get("vault_id"))
+        user_id = self._signed_in_user()
+        if user_id is None or vault_id in self._sending:
+            return
+        sent = self._state.sent_key_change(vault_id, user_id)
+        if sent is None:
+            return
+        made, number = _made_and_newest(vault, sent[1])
+        # The request of another process may still be on its way: that is not settled yet.
+        if not made and number < sent[0] and 0 <= time.time() - sent[2] < LONG_TIMEOUT_SECONDS:
+            return
+        self._forget_sent_change(vault_id, user_id)
+        if made:
+            said = "went through"
+        elif number >= sent[0]:
+            said = "did not go through: the key was changed by somebody else meanwhile"
+        else:
+            said = "did not go through"
+        self._note_outcome(vault_id, f"An earlier change of the vault key, whose answer was lost, {said}.")
+        logger.warning("Vault %s: %s", vault_id, self._earlier_changes[vault_id])
+
+    def _forget_sent_change(self, vault_id: str, user_id: int) -> None:
+        """A note that cannot be dropped must not hide what the request answered; a later read drops it."""
+        try:
+            self._state.forget_sent_key_change(vault_id, user_id=user_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not drop the note of a sent vault key change (%s)", type(exc).__name__)
+
+    def _note_outcome(self, vault_id: str, said: str) -> None:
+        self._earlier_changes[vault_id] = self._untold_changes[vault_id] = said
+
+    def take_earlier_change(self, vault_id: str) -> str | None:
+        """What became of a change with a lost answer; told once."""
+        return self._earlier_changes.pop(vault_id, None)
+
+    def take_untold_changes(self) -> dict[str, str]:
+        """By vault, what nobody was told yet about changes with a lost answer."""
+        told, self._untold_changes = self._untold_changes, {}
+        return told
+
+    def removal_change_owed(self, vault_id: str) -> bool:
+        """Whether a recovery key was removed here and the vault key still has to be changed."""
+        chain = self._newer.get(vault_id)
+        user_id = self._signed_in_user()
+        return (chain is not None and chain.format == FORMAT_TWO and user_id is not None
+                and self._state.removal_rotation_owed(vault_id, user_id) is not None)
 
     def newer_chain(self, vault_id: str) -> VerifiedChain | None:
         """The verified chain, if the last read of this vault was of the newer format."""
@@ -533,7 +649,12 @@ class TeamVaultClient:
 
     def _judge_reported_grant(self, vault: Mapping[str, Any], user_id: int) -> ReportedGrant | None:
         note = self.reported_grant_note(str(vault.get("vault_id")))
-        return reported_grant(vault, user_id=user_id, note=note, fingerprint_of=self._pins.verify_identity)
+        identities = identities_of(vault)
+        # With the newer protection on, an identity seen reported before stays reported.
+        remembered = self.roster.reported(vault, identities) \
+            if self._switch.ready and isinstance(identities, Mapping) else ()
+        return reported_grant(
+            vault, user_id=user_id, note=note, fingerprint_of=self._pins.verify_identity, remembered=remembered)
 
     def _approve_reported_grant(self, vault: Mapping[str, Any], pending: PendingIdentity) -> None:
         """Write the note that accepts this grant, judged again on *vault* as it is now."""
@@ -542,6 +663,10 @@ class TeamVaultClient:
         verdict = self._judge_reported_grant(vault, user_id)
         if verdict is None or verdict.refusal is not None or verdict.fingerprint != pending.fingerprint:
             raise VaultChangedMeanwhileError()
+        self._note_reported_grant(vault, verdict)
+
+    def _note_reported_grant(self, vault: Mapping[str, Any], verdict: ReportedGrant) -> None:
+        user_id = int(_value(current_identity(self._identity_store), "user_id"))
         self._state.set_reported_grant_note(str(vault["vault_id"]), {
             "user_id": user_id, "reported_user_id": verdict.user_id, "identity_id": verdict.identity_id,
             "fingerprint": verdict.fingerprint, "version": verdict.version,
@@ -682,6 +807,8 @@ class TeamVaultClient:
         }
         signing_keys: dict[str, bytes] = {}
         reported = set() if personal else reported_identity_ids(vault)
+        remembered = {mark.hex() for mark in self._state.compromised_identities()} \
+            if self._switch.ready and not personal else set()
         # Nor is one whose grant was accepted as reported, while its key change is due.
         noted = (self.reported_grant_note(vault_id) or {}).get("fingerprint")
         for identity_id, identity in identities.items():
@@ -690,7 +817,8 @@ class TeamVaultClient:
             self._pins.verify_identity(identity)
             is_active = str(identity_id) in active_identity_ids
             # A reported identity is never pinned at first sight, whatever else the answer says.
-            doubted = str(identity_id) in reported or identity.get("fingerprint") == noted
+            doubted = (str(identity_id) in reported or identity.get("fingerprint") == noted
+                       or identity.get("fingerprint") in remembered)
             if is_active and identity.get("grantable") is True \
                     and (not doubted or self._pins.is_pinned(identity)):
                 try:
@@ -778,7 +906,7 @@ class TeamVaultClient:
             missing = {record["creator_identity_id"] for record in records} - signing_keys.keys()
             if missing:
                 self._raise_approval_needed(vault, vault_id, records, signing_keys, highest, missing)
-                why = signed_key_refusal(vault, missing)
+                why = signed_key_refusal(vault, missing, later=self._switch.ready)
                 if why is not None:
                     crypto.require_linked_chain(records, signing_keys, highest)  # a broken chain says so first
                     raise VaultKeyReportedError(why)
@@ -928,7 +1056,7 @@ class TeamVaultClient:
             raise VaultStateError("grant references an unknown vault version")
         granter_id = str(grant["granter_identity_id"])
         granter = identities.get(granter_id)
-        needs_approval = False
+        needs_approval = accepted_before = False
         verdict = None
         if is_personal_scope(vault):
             local_identity = current_identity(self._identity_store)
@@ -939,15 +1067,24 @@ class TeamVaultClient:
             if not isinstance(granter, Mapping):
                 raise VaultStateError("grant signer identity is missing")
             verdict = self._judge_reported_grant(vault, int(_value(identity, "user_id")))
+            # Pinned here before the report: it still opens, the key is compared with the version anyway.
+            accepted_before = (
+                self._switch.ready and granter_id in self.roster.reported(vault, identities)
+                and self._pins.is_pinned(granter) and not self.roster.waits(granter))
+            if accepted_before and not newer and verdict is not None and verdict.refusal is None \
+                    and not verdict.approved:
+                self._note_reported_grant(vault, verdict)  # nothing is written until the key is changed
+            if accepted_before:
+                verdict = None
             note = self.reported_grant_note(str(vault.get("vault_id")))
-            if verdict is None and note is not None \
+            if verdict is None and not accepted_before and note is not None \
                     and note.get("fingerprint") == self._pins.verify_identity(granter).hex():
                 # Its grant was accepted as a reported one; the answer no longer says so.
                 raise VaultChangedMeanwhileError()
-            if newer and (verdict is not None or granter_id in self.roster.reported(vault, identities)):
-                # Reported now, or seen so before: accepting it asks for a change of the key, which is not built.
-                raise VaultHolderReportedError(verdict.refusal) if verdict and verdict.refusal \
-                    else refusal(self._switch)
+            if newer and verdict is None and not accepted_before and granter_id in self.roster.reported(vault, identities):
+                raise refusal(self._switch)  # nothing lists them, so there is nothing to accept
+            if newer and verdict is not None and verdict.refusal:
+                raise VaultHolderReportedError(verdict.refusal)
             if verdict is not None and verdict.refusal is None:
                 # A pin from before is not enough: only the approval noted for this grant is.
                 needs_approval = not verdict.approved
@@ -983,7 +1120,7 @@ class TeamVaultClient:
                 user_id=verdict.user_id, identity_id=granter_id, fingerprint=verdict.fingerprint,
                 retired=False, blocks_vault=True, reported=True,
             )])
-        if not is_personal_scope(vault) and not needs_approval:
+        if not is_personal_scope(vault) and not needs_approval and not accepted_before:
             self.roster.prove(granter)
         if needs_approval:
             raise VaultIdentityApprovalNeeded(str(vault["vault_id"]), self._blocking(vault, {granter_id}))

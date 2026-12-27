@@ -13,8 +13,9 @@ from typing import TYPE_CHECKING, Any
 
 from . import crypto
 from .identity_map import identities_of
-from .chain import OwnIdentity, TrustedIdentity, VaultRefused, VerifiedChain, trust_identity
-from .display import APP_UPDATE_REASON, member_label
+from .chain import FORMAT_TWO, OwnIdentity, TrustedIdentity, VaultRefused, VerifiedChain, trust_identity
+from .display import APP_UPDATE_REASON, member_label, own_identity_reported, terminal_safe
+from .errors import OWN_IDENTITY_REPORTED, VaultUserError
 from .formats import TWO, format_for
 from .identity_keys import OwnRecord, PeerState, check_own_record, peer_keys, require_new_use
 from .newer_vault import own_identity
@@ -85,6 +86,8 @@ def require_write(client: TeamVaultClient, vault: Mapping[str, Any], chain: Veri
     """The one check before anything is sealed to the vault key or written under it."""
     me = _me(client)
     user_id, vault_id = me.user_id, chain.vault_id
+    if writes_with_key and chain.format == FORMAT_TWO:
+        _refuse_key_from_reported(client, vault, chain)
     require_may_write(
         chain, signers(client, vault, me),
         note=client._state.rotation_owed(vault_id, user_id),
@@ -92,6 +95,25 @@ def require_write(client: TeamVaultClient, vault: Mapping[str, Any], chain: Veri
         exposed=_exposed(client, me), writes_with_key=writes_with_key,
         value_format=chain.format if writes_with_key else None,
     )
+
+
+def _refuse_key_from_reported(client: TeamVaultClient, vault: Mapping[str, Any], chain: VerifiedChain) -> None:
+    """Under a key that came from a reported identity nothing is written: the thief may know it."""
+    if str(vault.get("scope", "")).startswith("user:"):
+        return
+    reported = client.roster.reported(vault, identities_of(vault) or {})
+    grant = vault.get("my_grant")
+    if chain.head.creator_identity_id in reported:
+        what = "The vault key was last changed with a vault identity"
+    elif isinstance(grant, Mapping) and str(grant.get("granter_identity_id")) in reported:
+        what = "Your access to this vault was signed with a vault identity"
+    else:
+        return
+    me = _me(client)
+    todo = OWN_IDENTITY_REPORTED if me.identity_id in reported or own_identity_reported(vault, me.user_id) else (
+        f"change the vault key first with `servonaut vault rotate --vault {terminal_safe(vault.get('vault_id'))}`"
+        if vault.get("my_role") in {"owner", "admin"} else "ask an owner or admin to change the vault key")
+    raise VaultUserError(f"{what} that was reported as lost or compromised, so nothing is written under this key: {todo}.")
 
 
 def recipient(client: TeamVaultClient, vault: Mapping[str, Any], entry: Mapping[str, Any]) -> TrustedIdentity | None:

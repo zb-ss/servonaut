@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 from servonaut.services.api_client import APIError
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
-from . import crypto
+from . import crypto, key_change_items, rotation2
 from .identity_map import identities_of
 from .display import (
     UNKNOWN_STATUS_REASON,
@@ -36,6 +36,7 @@ from .reported_holder import (
     saved_under_sentence,
 )
 from .items import APP_KEY_TYPES
+from .key_change_questions import KeyChangeAnswer
 from .recovery_keys import recovery_key_grant, signature_valid
 from .removed_keys import (
     RecoveryKeyAnswer, Revocation, describe, excluded_ids, live_keys, may_remove, remove_command,
@@ -263,6 +264,7 @@ class RotationService:
 
     async def rotate(
         self, vault_id: str, *, approval: Approval | None = None, recovery_key: RecoveryKeyAnswer | None = None,
+        ask: KeyChangeAnswer | None = None,
     ) -> dict[str, Any]:
         """Give the vault a new key version; tried once more when the vault changed meanwhile.
 
@@ -271,26 +273,36 @@ class RotationService:
         """
         waits = _ReadWaits()
         try:
-            return await self._rotate_once(vault_id, approval=approval, recovery_key=recovery_key, waits=waits)
+            return self._with_earlier(vault_id, await self._rotate_once(
+                vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits))
         except Exception as exc:
             if not _changed_meanwhile(exc):
                 raise
         try:
-            return await self._rotate_once(vault_id, approval=approval, recovery_key=recovery_key, waits=waits)
+            return self._with_earlier(vault_id, await self._rotate_once(
+                vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits))
         except Exception as exc:
             if _changed_meanwhile(exc):
                 raise VaultChangedMeanwhileError() from exc
             raise
 
+    def _with_earlier(self, vault_id: str, result: dict[str, Any]) -> dict[str, Any]:
+        made = getattr(self._vaults, "take_earlier_change", lambda _vault_id: None)(vault_id)
+        if made is None:
+            return result
+        return {**result, "earlier_change": made}
+
     async def _rotate_once(
         self, vault_id: str, *, approval: Approval | None, recovery_key: RecoveryKeyAnswer | None,
-        waits: _ReadWaits,
+        ask: KeyChangeAnswer | None, waits: _ReadWaits,
     ) -> dict[str, Any]:
         vault = await self._vaults.get_vault(vault_id)
         if not may_change_vault_key(vault):
             local = getattr(self._vaults._identity_store, "identity", None)
             reported = own_identity_reported(vault, getattr(local, "user_id", None))
             raise VaultRotationBlockedError(key_change_not_allowed(vault, reported=reported))
+        if rotation2.takes(self._vaults, vault_id):
+            return await rotation2.rotate_once(self, vault, approval=approval, ask=ask, waits=waits)
         old_key = self._vaults.open_my_grant(vault)
         require_current_grant(vault)
         # Before any recovery key is sealed to; a yes counts from here on.
@@ -310,10 +322,15 @@ class RotationService:
         )
         metadata = await self._all_item_metadata(vault_id, waits)
         digest = self._refusal_digest(vault, metadata, identity)
-        await self._repeat_refusal(vault, vault_id, digest, waits)
+        newer_rule = key_change_items.switched_on(self._vaults)
+        if not (newer_rule and ask):  # who can answer now is not told what was refused before
+            await self._repeat_refusal(vault, vault_id, digest, waits)
+        said: list[str] = []
         try:
             # Items first: a refusal must come before any approval is asked or sent.
-            items = await self._trusted_items(vault, vault_id, metadata, waits)
+            items = await key_change_items.items_for_change(
+                self, vault, _live_rows(metadata), old_key=old_key, waits=waits, ask=ask, said=said,
+            ) if newer_rule else await self._trusted_items(vault, vault_id, metadata, waits)
             # Checked before anything is asked or sent; the grants are made after the approvals.
             self._checked_escrows(vault, identity)
             waiting: list[str] = []
@@ -333,22 +350,33 @@ class RotationService:
         reported_items = None if note is None else saved_under_sentence(
             saved_under(items, str(note.get("identity_id"))),
         )
+        if newer_rule:  # says whose items by their author, with their names
+            reported_items = said[0] if said else None
+        sent_hash = crypto.record_hash(
+            crypto.version_message(
+                vault_id, str(vault["scope"]), new_version, new_public, previous_hash, str(identity.identity_id)),
+            version_signature)
         try:
-            result = await self._vaults._signed(
-                "POST", f"/api/v1/vaults/{vault_id}/rotate",
-                {
-                    "expected_version": old_version,
-                    "version": {
-                        "version": new_version,
-                        "public_key": base64.b64encode(new_public).decode(),
-                        "prev_hash": base64.b64encode(previous_hash).decode(),
-                        "signature": base64.b64encode(version_signature).decode(),
+            async def send() -> dict[str, Any]:
+                return await self._vaults._signed(
+                    "POST", f"/api/v1/vaults/{vault_id}/rotate",
+                    {
+                        "expected_version": old_version,
+                        "version": {
+                            "version": new_version,
+                            "public_key": base64.b64encode(new_public).decode(),
+                            "prev_hash": base64.b64encode(previous_hash).decode(),
+                            "signature": base64.b64encode(version_signature).decode(),
+                        },
+                        "grants": grants,
+                        "escrow_grants": escrow_grants,
+                        "item_rewraps": item_rewraps,
                     },
-                    "grants": grants,
-                    "escrow_grants": escrow_grants,
-                    "item_rewraps": item_rewraps,
-                },
-            )
+                )
+
+            noted = getattr(self._vaults, "send_key_change", None)
+            result = await (send() if noted is None else noted(vault_id, new_version, sent_hash, send))
+            result = {"current_version": new_version} if result is None else result
         except APIError as exc:
             refusal = _coverage_refusal(vault, exc)
             if refusal is None:
@@ -539,8 +567,25 @@ class RotationService:
         left_out: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """The grants of the new key; names those left to be asked about in *waiting*."""
-        waiting = [] if waiting is None else waiting
+        recipients = await self._recipients(
+            vault, identity, approval, [] if waiting is None else waiting, left_out, self._approve_recipient)
         grants: list[dict[str, Any]] = []
+        for recipient in recipients:
+            fingerprint_value = recipient["fingerprint"]
+            fingerprint = bytes.fromhex(fingerprint_value) if isinstance(fingerprint_value, str) else bytes(fingerprint_value)
+            sealed = crypto.seal(vault_key, decode_b64(recipient["enc_public_key"], "recipient.enc_public_key"))
+            message = crypto.grant_message(
+                str(vault["vault_id"]), str(vault["scope"]), version, public_key, int(recipient["user_id"]),
+                str(recipient["identity_id"]), fingerprint, sealed, str(identity.identity_id),
+            )
+            grants.append({"recipient_user_id": int(recipient["user_id"]), "recipient_identity_id": str(recipient["identity_id"]), "sealed_private_key": base64.b64encode(sealed).decode(), "signature": base64.b64encode(crypto.sign(identity_signing_seed(identity), message)).decode()})
+        return grants
+
+    async def _recipients(
+        self, vault: Mapping[str, Any], identity: Any, approval: Approval | None, waiting: list[str],
+        left_out: list[dict[str, Any]] | None, approve: Callable[..., Awaitable[None]],
+    ) -> list[Mapping[str, Any]]:
+        """Who gets the new key, oneself first; *approve* records an approval a person just gave."""
         own_id = str(identity.identity_id)
         own = {"identity_id": own_id, "user_id": identity.user_id, "enc_public_key": base64.b64encode(identity_encryption_public(identity)).decode(), "fingerprint": identity.fingerprint, "grantable": True}
         recipients: list[Mapping[str, Any]] = [own]
@@ -596,21 +641,12 @@ class RotationService:
                         waiting.append(listed_member_name(vault, recipient) or "a member")
                     continue
                     continue
-                await self._approve_recipient(vault, entry, fingerprint, identity)
+                await approve(vault, entry, fingerprint, identity)
                 self._vaults.confirm_access(vault_id, fingerprint)
             else:
                 pins.observe(recipient)
             recipients.append(recipient)
-        for recipient in recipients:
-            fingerprint_value = recipient["fingerprint"]
-            fingerprint = bytes.fromhex(fingerprint_value) if isinstance(fingerprint_value, str) else bytes(fingerprint_value)
-            sealed = crypto.seal(vault_key, decode_b64(recipient["enc_public_key"], "recipient.enc_public_key"))
-            message = crypto.grant_message(
-                str(vault["vault_id"]), str(vault["scope"]), version, public_key, int(recipient["user_id"]),
-                str(recipient["identity_id"]), fingerprint, sealed, str(identity.identity_id),
-            )
-            grants.append({"recipient_user_id": int(recipient["user_id"]), "recipient_identity_id": str(recipient["identity_id"]), "sealed_private_key": base64.b64encode(sealed).decode(), "signature": base64.b64encode(crypto.sign(identity_signing_seed(identity), message)).decode()})
-        return grants
+        return recipients
 
     async def _approve_recipient(
         self, vault: Mapping[str, Any], entry: Mapping[str, Any], fingerprint: bytes, identity: Any,

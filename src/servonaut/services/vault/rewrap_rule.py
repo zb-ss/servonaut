@@ -175,6 +175,8 @@ class Question:
     author_compromised: bool | None
     #: This person's identity known here is another one: the name is not confirmed.
     identity_here_differs: bool
+    #: Whoever last wrapped the item key is marked compromised.
+    wrapper_compromised: bool = False
 
 
 class Outcome(enum.Enum):
@@ -355,10 +357,23 @@ def _judge_departed(
         item.author_id in pinned,
         signers.known_compromised(item.author_id),
         item.author_id not in pinned and any(known.user_id == author.user_id for known in pinned.values()),
+        item.wrapper_id in signers.compromised(),
     )
     if question in confirmed:
         return _verdict(item.item_id, Outcome.REWRAP, rule=Rule.CONFIRMED)
     return _verdict(item.item_id, Outcome.ASK, question=question)
+
+
+def both_signatures_verify(
+    item: Mapping[str, Any], version: VerifiedVersion, author: TrustedIdentity | OfferedIdentity,
+    wrapper: TrustedIdentity | OfferedIdentity,
+) -> bool:
+    """Whether the content and the wrap signature of *item* each verify under its identity."""
+    try:
+        parsed = _parse(item)
+        return _content_verifies(version, parsed, author) and _wrap_verifies(version, parsed, wrapper)
+    except (VaultRefused, ValueError):
+        return False
 
 
 def contradicts_seen(item: Mapping[str, Any], seen: Seen | None) -> str | None:

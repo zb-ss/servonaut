@@ -94,6 +94,7 @@ from . import recovery_key_admin
 from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
 from .removed_keys import RecoveryKeyAnswer
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
+from .key_change_questions import KeyChangeAnswer
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
 from .app_keys import PersonalVaultUnopenable
@@ -117,7 +118,9 @@ from .reported_holder import saved_under
 from .state_lock import StateLockError
 from .newer_items import VaultItemRefused
 from .own_keys import OwnKeys, OwnKeysResult
+from .removed_keys import may_remove
 from .rotation import RotationService, listed_member_name, signer_advice
+from .rotation2 import noted_still_listed
 from ..format2_switch import switch_of
 from .provider import ServonautVaultProvider
 from .ssh_agent import PrivateSshAgent
@@ -427,21 +430,23 @@ async def _process_vault_grants(
     outcome = await service.identity_review.review(vault, rest, ask, approvals.answers)
     approved += outcome["approved"]
     waiting = outcome["pending"]
-    reported_items = None
+    reported_items = earlier_change = None
     rotation = vault.get("rotation", {})
     left_out: list[Any] = []
     rotated_now = False
     if (
-        is_administrator and isinstance(rotation, Mapping) and rotation.get("required") is True
-        and may_change_vault_key(vault)
+        is_administrator and may_change_vault_key(vault)
+        and ((isinstance(rotation, Mapping) and rotation.get("required") is True)
+             or await _owes_removal_change(service, vault))
     ):
         try:
             taken = service.vaults.key_change_due(str(vault["vault_id"])) is True
             rotated = await service.rotation.rotate(str(vault["vault_id"]))
             left_out = (rotated or {}).get("skipped") or []
             rotated_now = True
+            reported_items = (rotated or {}).get("reported_items_note")
+            earlier_change = (rotated or {}).get("earlier_change")
             if taken:
-                reported_items = rotated.get("reported_items_note")
                 # The rest of this run must not use the key that was just replaced.
                 vault = await service.vaults.fetch_vault(str(vault["vault_id"]))
         except VaultRotationBlockedError as exc:
@@ -458,11 +463,17 @@ async def _process_vault_grants(
     # Set here, never taken from a service response, so what people are told is this client's own finding.
     run.pop("vault_failed", None)
     run.pop("reported_items_note", None)
+    run.pop("earlier_change", None)
     run.pop("rotation_not_allowed", None)
     if is_administrator and key_change_required(vault) and not may_change_vault_key(vault):
         run["rotation_not_allowed"] = key_change_not_allowed(vault, reported=_own_reported(service, vault))
     if reported_items:
         run["reported_items_note"] = reported_items
+    # A change whose answer was lost, settled by one of this run's reads.
+    take = getattr(service.vaults, "take_earlier_change", None)
+    earlier_change = earlier_change or (take(str(vault["vault_id"])) if callable(take) else None)
+    if isinstance(earlier_change, str):
+        run["earlier_change"] = earlier_change
     run["identity_approvals"] = {"approved": approved, "pending": waiting}
     run["vault_blocked"] = False
     run["grants_processed"] = bool(grant_flow)
@@ -546,6 +557,18 @@ async def _run_vault(
         if stops_every_vault(exc) or service.store.identity is None:
             raise
         return failed_run(vault, exc), exc
+
+
+async def _owes_removal_change(service: Any, vault: Mapping[str, Any]) -> bool:
+    """Whether this run finishes a change owed for a removal made here.
+
+    Only the owner's run does, and only once the removed key is seen gone.
+    """
+    owed = getattr(service.vaults, "removal_change_owed", None)
+    if owed is None or not may_remove(vault) or owed(str(vault["vault_id"])) is not True:
+        return False
+    fresh = await service.vaults.get_vault(str(vault["vault_id"]))
+    return not noted_still_listed(service.vaults, fresh, service.vaults._signed_in_user())
 
 
 async def _retry_blocked_rotations(
@@ -1561,6 +1584,13 @@ class VaultCommandService:
         team_id = await self._team_id(team)
         return await self.vaults.create_team(team, team_id, name or "Team vault", grant_policy=grant_policy)
 
+    def owed_key_changes(self) -> list[str]:
+        """The vaults whose key still has to be changed after a recovery key was removed here."""
+        user_id = self.auth.user_id
+        if not self.vaults._switch.ready or user_id is None:
+            return []
+        return self.state.removal_note_vaults(int(user_id))
+
     async def list_vaults(self) -> list[dict[str, Any]]:
         return await self.vaults.list_vaults()
 
@@ -2570,6 +2600,10 @@ class VaultCommandService:
             raise next(iter(blocked.values()))
         return runs
 
+    def untold_key_changes(self) -> dict[str, str]:
+        """What became of changes with a lost answer and was not said yet."""
+        return self.vaults.take_untold_changes()
+
     def key_change_due_ids(self) -> list[str]:
         """Vaults whose key was taken from a reported identity and is not changed yet."""
         return self.vaults.key_change_due_ids()
@@ -2581,8 +2615,11 @@ class VaultCommandService:
         note = self.vaults.reported_grant_note(vault_id)
         return [] if note is None else saved_under(rows, str(note.get("identity_id")), names)
 
-    async def rotate(self, *, vault_id: str, recovery_key: RecoveryKeyAnswer | None = None) -> dict[str, Any]:
-        return await self.rotation.rotate(vault_id, recovery_key=recovery_key)
+    async def rotate(
+        self, *, vault_id: str, recovery_key: RecoveryKeyAnswer | None = None,
+        ask: KeyChangeAnswer | None = None,
+    ) -> dict[str, Any]:
+        return await self.rotation.rotate(vault_id, recovery_key=recovery_key, ask=ask)
 
     async def list_recovery_keys(self, *, vault_id: str) -> dict[str, Any]:
         return await recovery_key_admin.list_keys(self.vaults, vault_id)

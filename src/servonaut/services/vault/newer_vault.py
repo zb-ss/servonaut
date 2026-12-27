@@ -117,7 +117,7 @@ def _say_who_signed(
         raise VaultIdentityApprovalNeeded(vault_id, client._blocking(vault))
     if missing <= identities.keys():
         check()
-    why = signed_key_refusal(vault, missing)
+    why = signed_key_refusal(vault, missing, later=client._switch.ready)
     if why is not None:
         raise VaultKeyReportedError(why)
     if vault["versions"][-1].get("creator_identity_id") in missing:

@@ -1,0 +1,433 @@
+"""Changing the key of a vault of the newer format.
+
+:mod:`.rotation` reads the vault and branches here.  Everything that needs a
+person is asked first, through one callback; without somebody to ask, a change
+that has a question is not made.  Recovery keys that have to go are removed
+before the new key is sealed, and a note written before each removal keeps the
+change owed if a run stops in between.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import date
+from typing import TYPE_CHECKING, Any
+
+from servonaut.services.api_client import APIError
+
+from . import key_change_items, newer_grants, newer_items, recovery_key_admin
+from .chain import FORMAT_TWO, OwnIdentity, TrustedIdentity, VaultRefused, VerifiedChain, VerifiedVersion
+from .crypto import VaultCryptoError
+from .display import member_label, terminal_safe
+from .formats import TWO
+from .identity_map import identities_of
+from .key_change_questions import (
+    KeyChangeAnswer,
+    KeyChangeQuestion,
+    about_recovery_key,
+    about_returned_key,
+    answer_of,
+)
+from .newer_vault import own_identity
+from .recovery_key_v2 import (
+    RecoveryKeyQuestion,
+    RecoveryRotation,
+    RotationStep,
+    compromised_key_question,
+    recovery_keys_at_rotation,
+)
+from .removed_keys import excluded_ids, live_keys, may_remove, remove_command, returned_keys, short_id
+from .reported_holder import reported_identity_ids
+from .roster_pins import IdentityPinChangedError, decode_b64
+from .team_vault_client import (
+    VaultChangedMeanwhileError,
+    VaultRotationBlockedError,
+    current_identity,
+    is_personal_scope,
+    require_current_grant,
+)
+
+if TYPE_CHECKING:
+    from .team_vault_client import TeamVaultClient
+
+logger = logging.getLogger(__name__)
+
+_NOT_CHANGED = "The vault key was not changed: "
+
+
+def takes(client: TeamVaultClient, vault_id: str) -> bool:
+    """Whether the vault just read is one of the newer format."""
+    chain = getattr(client, "newer_chain", lambda _vault_id: None)(vault_id)
+    return isinstance(chain, VerifiedChain) and chain.format == FORMAT_TWO
+
+
+@dataclass
+class _Run:
+    """One attempt at one vault."""
+
+    service: Any
+    client: TeamVaultClient
+    vault: Mapping[str, Any]
+    chain: VerifiedChain
+    me: OwnIdentity
+    ask: KeyChangeAnswer | None
+    #: The users without published keys that were named before anything was asked.
+    named: set[Any] = field(default_factory=set)
+
+    @property
+    def vault_id(self) -> str:
+        return self.chain.vault_id
+
+    def command(self) -> str:
+        return f"`servonaut vault rotate --vault {terminal_safe(self.vault_id)}`"
+
+    def settle(self, **made: Any) -> None:
+        """Drop the notes the chain read settles."""
+        self.client._state.settle_rotation(
+            self.chain, me=self.me, records=self.vault.get("escrow"), **made)
+
+    async def reread(self) -> None:
+        """Read again after a removal; the key version must still be the one judged."""
+        head = self.chain.head
+        self.vault = await self.client.get_vault(self.vault_id)
+        chain = self.client.newer_chain(self.vault_id)
+        if chain is None or chain.head.record_hash != head.record_hash:
+            raise VaultChangedMeanwhileError()
+        self.chain = chain
+
+
+async def rotate_once(
+    service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
+) -> dict[str, Any]:
+    """Give a vault of the newer format a new key version.
+
+    *service* is the rotation service, for the reads and the choice of
+    recipients both formats share.
+    """
+    client = service._vaults
+    old_key = client.open_my_grant(vault, for_newer=True)
+    require_current_grant(vault)
+    me = own_identity(client)
+    if me is None:
+        raise VaultRotationBlockedError(f"{_NOT_CHANGED}unlock your vault identity first.")
+    identity = current_identity(client._identity_store)
+    run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask)
+    run.settle()
+    await _returned(run)
+    metadata = await service._all_item_metadata(run.vault_id, waits)
+    digest = service._refusal_digest(run.vault, metadata, identity)
+    if ask is None:  # somebody who can answer is not told what was refused before
+        await service._repeat_refusal(run.vault, run.vault_id, digest, waits)
+    said: list[str] = []
+    try:
+        items = await key_change_items.items_for_change(
+            service, run.vault, _live(metadata), old_key=old_key, waits=waits, ask=ask, said=said)
+        await _name_left_out(run)
+        recovery = await _recovery_keys(run)
+    except VaultRotationBlockedError as exc:
+        service._refusals[run.vault_id] = (digest, _now(), str(exc), exc.item_id)
+        raise
+    service._refusals.pop(run.vault_id, None)
+    made = TWO.new_version(
+        vault_id=run.vault_id, scope=str(run.vault["scope"]), creator=me, previous=run.chain.head,
+        previous_key=old_key)
+    waiting: list[str] = []
+    left_out: list[dict[str, Any]] = []
+    grants = await _grants(run, made, identity, approval, waiting, left_out)
+    escrow_grants = [TWO.seal_recovery_grant(made.vault_key, made.facts, key, me) for key in recovery.seal]
+    rewraps = []
+    for item in items:
+        await asyncio.sleep(0)
+        rewraps.append(_rewrap(run, item, old_key, made.vault_key, made.facts))
+    await _send(run, {
+        "expected_version": run.chain.head.version, "version": made.record, "grants": grants,
+        "escrow_grants": escrow_grants, "item_rewraps": rewraps,
+    }, made.facts.record_hash)
+    for key in recovery.verified:
+        client._state.remember_known_recovery_key(key, day=date.today().isoformat())
+    await _settle_after(run, made.facts, [key.escrow_id for key in recovery.seal])
+    result: dict[str, Any] = {"vault_id": run.vault_id, "version": made.facts.version}
+    if waiting:
+        result["pending"] = waiting
+    if left_out:
+        result["skipped"] = left_out
+    if said:
+        result["reported_items_note"] = said[0]
+    return result
+
+
+def _now() -> float:
+    import time
+
+    return time.monotonic()
+
+
+def _live(metadata: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from .rotation import _live_rows
+
+    return _live_rows(metadata)
+
+
+async def _returned(run: _Run) -> None:
+    """A recovery key that vanished and is listed again is asked about, as for the first format."""
+
+    async def keep(label: str, key: str) -> bool:
+        return run.ask is not None and await answer_of(run.ask, about_returned_key(label, key)) is True
+
+    stopped = await returned_keys(run.client, run.vault, None if run.ask is None else keep)
+    if stopped is not None:
+        raise VaultRotationBlockedError(stopped)
+
+
+# --- Members without published keys ------------------------------------------
+
+
+def _never_had_keys(run: _Run) -> list[Mapping[str, Any]]:
+    """Members who get no new key until they update.
+
+    Raises for somebody who had the key here and now shows no published keys:
+    that is never taken for an app that has to be updated.
+    """
+    if is_personal_scope(run.vault):
+        return []
+    without = []
+    for entry in run.vault.get("roster") or ():
+        if not isinstance(entry, Mapping) or entry.get("role") not in {"member", "admin", "owner"}:
+            continue
+        identity = entry.get("identity") or {}
+        if identity.get("identity_id") == run.me.identity_id or not newer_grants.awaits_update(run.vault, entry):
+            continue
+        fingerprint = identity.get("fingerprint")
+        try:
+            raw = bytes.fromhex(fingerprint) if isinstance(fingerprint, str) else None
+        except ValueError:
+            raise VaultRefused("malformed") from None
+        if entry.get("status") == "granted" or (
+            raw is not None and run.client._state.pinned_keys(entry.get("user_id"), raw) is not None
+        ):
+            raise VaultRefused("keys_vanished", identity_id=str(identity.get("identity_id")))
+        without.append(entry)
+    return without
+
+
+async def _name_left_out(run: _Run) -> None:
+    """Somebody at the screen is told who gets no new key, and can still stop."""
+    without = _never_had_keys(run)
+    run.named = {entry.get("user_id") for entry in without}
+    if not without or run.ask is None:
+        return
+    names = tuple(f"  {terminal_safe(member_label(entry))}" for entry in without)
+    question = KeyChangeQuestion(
+        ("These people get no access to the new vault key until they update Servonaut:", *names),
+        "Change the vault key?")
+    if await answer_of(run.ask, question) is not True:
+        raise VaultRotationBlockedError(f"{_NOT_CHANGED}it was not confirmed.")
+
+
+# --- Recovery keys ------------------------------------------------------------
+
+
+def noted_still_listed(client: Any, vault: Mapping[str, Any], user_id: int) -> list[str]:
+    """The recovery keys a removal was noted for that the vault still lists as live."""
+    note = client._state.removal_rotation_owed(str(vault["vault_id"]), user_id)
+    if note is None:
+        return []
+    return sorted(
+        str(row.get("escrow_id")) for row in live_keys(vault) if str(row.get("escrow_id")) in note.escrow_ids)
+
+
+def _owners(run: _Run) -> list[TrustedIdentity]:
+    """The pinned identities of the owner, earlier ones included."""
+    if is_personal_scope(run.vault):
+        return [run.me.with_keys]
+    roster = [entry for entry in run.vault.get("roster") or () if isinstance(entry, Mapping)]
+    users = {entry.get("user_id") for entry in roster if entry.get("role") == "owner"}
+    if run.me.user_id in users:
+        users = {run.me.user_id}  # a team has one owner
+    # While a key taken back has to be changed, a reported identity's recovery keys are not taken on trust.
+    taken_back = run.client.reported_grant_note(run.vault_id) is not None
+    reported = reported_identity_ids(run.vault) if taken_back else set()
+    owners = [run.me.with_keys] if run.me.user_id in users else []
+    for identity_id, wire in (identities_of(run.vault) or {}).items():
+        if not isinstance(wire, Mapping) or wire.get("user_id") not in users or str(identity_id) in reported:
+            continue
+        try:
+            if str(identity_id) != run.me.identity_id and run.client._pins.is_pinned(wire):
+                owners.append(newer_grants.trusted(run.client, wire))
+        except (VaultRefused, IdentityPinChangedError, VaultCryptoError, ValueError):
+            continue  # nothing it signed counts, which leaves its keys to be asked about
+    return owners
+
+
+def _owner_name(run: _Run) -> str | None:
+    """The owner as people know them; None where the reader is the owner."""
+    if may_remove(run.vault):
+        return None
+    for entry in run.vault.get("roster") or ():
+        if isinstance(entry, Mapping) and entry.get("role") == "owner":
+            return terminal_safe(member_label(entry))
+    return "the team's owner"
+
+
+def _plan(run: _Run, answers: Mapping[RecoveryKeyQuestion, bool]) -> RecoveryRotation:
+    state, vault_id = run.client._state, run.vault_id
+    removal = state.removal_rotation_owed(vault_id, run.me.user_id)
+    # A removal that was asked for and is still listed is sent again.
+    removed = excluded_ids(run.client, vault_id) | (frozenset() if removal is None else removal.escrow_ids)
+    return recovery_keys_at_rotation(
+        run.chain, records=run.vault.get("escrow") or (), owners=_owners(run),
+        signers=key_change_items.signers_for_change(run.client, run.vault), may_remove=may_remove(run.vault),
+        removed_ids=removed, known=state.known_recovery_keys(vault_id), answers=answers,
+        note=state.rotation_owed(vault_id, run.me.user_id))
+
+
+async def _recovery_keys(run: _Run) -> RecoveryRotation:
+    """Which keys the new version is sealed to; asks, then removes what has to go."""
+    answers: dict[RecoveryKeyQuestion, bool] = {}
+    if run.ask is None and (still := noted_still_listed(run.client, run.vault, run.me.user_id)):
+        raise VaultRotationBlockedError(
+            f"{_NOT_CHANGED}a recovery key that was to be removed is still listed. Remove it with "
+            f"{remove_command(run.vault, still[0])}.")
+    while True:
+        plan = _plan(run, answers)
+        if plan.step is RotationStep.ASK:
+            for question in plan.questions:
+                answers[question] = await _decide(run, question)
+            continue
+        if plan.step is RotationStep.ASK_OWNER:
+            raise VaultRotationBlockedError(
+                f"{_NOT_CHANGED}only the team's owner can remove a recovery key. Ask the owner to change the "
+                "vault key.")
+        if plan.step is RotationStep.OWNER_MUST_REMOVE:
+            listed = ", ".join(short_id(key) for key in plan.left_out)
+            raise VaultRotationBlockedError(
+                f"{_NOT_CHANGED}a recovery key removed on this computer is listed again ({listed}). Ask the "
+                "team's owner to remove it.")
+        gone = (*plan.declined, *plan.left_out)
+        if not gone:
+            return plan
+        for escrow_id in gone:
+            await _remove(run, escrow_id)
+        await run.reread()
+        run.settle()
+        still = {str(row.get("escrow_id")) for row in run.vault.get("escrow") or () if not row.get("revoked_at")}
+        if still.intersection(gone):
+            raise VaultChangedMeanwhileError()
+
+
+async def _decide(run: _Run, question: RecoveryKeyQuestion) -> bool:
+    """The person's yes (keep) or no (remove); raises without one."""
+    said = None
+    if question.problem == "owner_compromised":
+        said = compromised_key_question(question, _owner_name(run))
+    shown = about_recovery_key(question, said, may_remove=may_remove(run.vault))
+    if run.ask is None:
+        raise VaultRotationBlockedError(
+            f"{_NOT_CHANGED}somebody has to say what happens to {shown.lines[0]} Run {run.command()} in a "
+            "terminal.")
+    if not may_remove(run.vault) and not shown.may_keep:
+        raise VaultRotationBlockedError(
+            f"{_NOT_CHANGED}{shown.lines[0]} {shown.lines[1]} Ask the team's owner to remove it.")
+    answer = await answer_of(run.ask, shown)
+    if answer is True and shown.may_keep:
+        return True
+    if answer is False:
+        return False
+    raise VaultRotationBlockedError(f"{_NOT_CHANGED}{shown.lines[0]} Nothing was decided about it.")
+
+
+async def _remove(run: _Run, escrow_id: str) -> None:
+    try:
+        await recovery_key_admin.send_removal(run.client, run.vault_id, escrow_id)
+    except APIError as exc:
+        raise VaultRotationBlockedError(
+            f"{_NOT_CHANGED}a recovery key could not be removed. Remove it with "
+            f"{remove_command(run.vault, escrow_id)}.") from exc
+
+
+# --- The new version ------------------------------------------------------------
+
+
+async def _grants(
+    run: _Run, made: Any, identity: Any, approval: Any, waiting: list[str], left_out: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The grants of the new key; members without published keys are left out and named."""
+    client, vault = run.client, run.vault
+    roster = [entry for entry in vault.get("roster") or () if isinstance(entry, Mapping)]
+    without = _never_had_keys(run)
+    if run.ask is not None and not {entry.get("user_id") for entry in without} <= run.named:
+        raise VaultChangedMeanwhileError()  # not named before the yes
+    left_out.extend(newer_grants.left_out(entry) for entry in without)
+    chosen = {**vault, "roster": [entry for entry in roster if entry not in without]}
+
+    async def approve(_vault: Any, entry: Mapping[str, Any], _fingerprint: bytes, _identity: Any) -> None:
+        to = newer_grants.recipient(client, vault, entry)
+        if to is None:
+            raise VaultRotationBlockedError(
+                f"{_NOT_CHANGED}{terminal_safe(member_label(entry))} cannot be approved as listed.")
+        await client._signed(
+            "POST", f"/api/v1/vaults/{run.vault_id}/recipients/{entry['user_id']}/approve",
+            newer_grants.approval(client, run.chain, to))
+
+    recipients = await run.service._recipients(chosen, identity, approval, waiting, left_out, approve)
+    entries = {
+        str((entry.get("identity") or {}).get("identity_id")): entry for entry in chosen["roster"]
+    }
+    grants = [TWO.seal_grant(made.vault_key, made.facts, run.me.with_keys, run.me)]
+    for wire in recipients[1:]:
+        entry = entries.get(str(wire.get("identity_id")))
+        to = None if entry is None else newer_grants.recipient(client, vault, entry)
+        if to is None:
+            if entry is not None and entry.get("status") == "granted":
+                raise VaultChangedMeanwhileError()  # who holds the key is never only listed afterwards
+            left_out.append(newer_grants.left_out(entry or wire))
+            continue
+        grants.append(TWO.seal_grant(made.vault_key, made.facts, to, run.me))
+    return grants
+
+
+def _rewrap(
+    run: _Run, item: Mapping[str, Any], old_key: bytes, new_key: bytes, version: VerifiedVersion,
+) -> dict[str, Any]:
+    item_id, revision = str(item["item_id"]), int(item["revision"])
+    item_key = newer_items.unwrap(
+        run.chain, old_key, decode_b64(item["wrapped_item_key"], "item.wrapped_item_key"), item_id, revision)
+    wrapped = TWO.wrap_item_key(new_key, version, item_key, item_id=item_id, revision=revision)
+    message = TWO.wrap_message(
+        version, item_id=item_id, revision=revision, wrapped_item_key=wrapped,
+        ciphertext_sha256=decode_b64(item["ciphertext_sha256"], "item.ciphertext_sha256"),
+        wrapper_identity_id=run.me.identity_id)
+    return {
+        "item_id": item_id, "revision": revision, "wrapped_item_key": base64.b64encode(wrapped).decode(),
+        "wrap_signature": run.me.sign(message),
+    }
+
+
+async def _send(run: _Run, body: dict[str, Any], record_hash: bytes) -> None:
+    from .rotation import _coverage_refusal
+
+    try:
+        await run.client.send_key_change(
+            run.vault_id, body["version"]["version"], record_hash,
+            lambda: run.client._signed("POST", f"/api/v1/vaults/{run.vault_id}/rotate", body))
+    except APIError as exc:
+        refusal = _coverage_refusal(run.vault, exc)
+        if refusal is None:
+            raise
+        raise VaultRotationBlockedError(refusal) from exc
+
+
+async def _settle_after(run: _Run, made: VerifiedVersion, sealed_ids: list[str]) -> None:
+    """Read the changed vault once, so that the notes asking for this change are dropped."""
+    try:
+        run.vault = await run.client.get_vault(run.vault_id)
+        chain = run.client.newer_chain(run.vault_id)
+        if chain is not None:
+            run.chain = chain
+            run.settle(made_here=made, sealed_ids=sealed_ids)
+    except Exception as exc:  # noqa: BLE001 - the change was made; the next reading settles it
+        logger.info("Could not read the changed vault yet (%s)", type(exc).__name__)

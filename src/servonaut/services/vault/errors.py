@@ -273,6 +273,12 @@ def recovery_needs_second_factor(details: object) -> str:
 
 
 # Refusals the user can act on; keyed by the server's machine-readable code.
+#: For a reader whose own identity was reported: nothing else helps before a new one.
+OWN_IDENTITY_REPORTED = (
+    "your vault identity was reported compromised and has to be reset first; "
+    "`servonaut vault status` says what to do before that"
+)
+
 _ACTIONABLE_CODES = {
     "vault_format_downgrade": (
         "nothing was saved: this vault uses the new format and the request did not. Update Servonaut and try again"
@@ -361,10 +367,7 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     "no_identity": _ACTIONABLE_CODES["no_identity"],
     "identity_unconfirmed": _ACTIONABLE_CODES["identity_unconfirmed"],
     "concurrent_change": "the vault was changed at the same moment; try again",
-    "identity_compromised": (
-        "your vault identity was reported compromised and has to be reset first; "
-        "`servonaut vault status` says what to do before that"
-    ),
+    "identity_compromised": OWN_IDENTITY_REPORTED,
     "identity_not_ready": _ACTIONABLE_CODES["no_identity"],
     "reset_pending": "a reset of your vault identity is waiting; finish or cancel the reset first",
     "mfa_required": "this needs a recent second factor; run `servonaut login --force`, then repeat",

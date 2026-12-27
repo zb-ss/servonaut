@@ -595,6 +595,53 @@ def _ask_about_returned_key(label: str, key_id: str) -> bool:
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
 
+def _ask_about_key_change(question: Any) -> bool | None:
+    """What a change of the vault key asks; an empty answer changes nothing."""
+    for line in question.lines:
+        print(line, file=sys.stderr)
+    if not question.removes_on_no:
+        print(f"{question.prompt} [y/N] ", end="", file=sys.stderr, flush=True)
+        return sys.stdin.readline().strip().lower() in {"y", "yes"}
+    keep = "k = keep, " if question.may_keep else ""
+    remove = "r = remove, " if question.may_remove else ""
+    print(f"{question.prompt} [{keep}{remove}Enter = not now] ", end="", file=sys.stderr, flush=True)
+    answer = sys.stdin.readline().strip().lower()
+    if question.may_keep and answer in {"k", "keep"}:
+        return True
+    return False if question.may_remove and answer in {"r", "remove"} else None
+
+
+def _rotation_questions(output: bool) -> dict[str, Any]:
+    """What a key change may ask: only somebody at a terminal is asked anything."""
+    if output or not sys.stdin.isatty():
+        return {}
+    return {"recovery_key": _ask_about_returned_key, "ask": _ask_about_key_change}
+
+
+def _say_owed_key_changes(services: Any, vaults: Any) -> None:
+    """Say that a change of a vault key is owed; nothing is started."""
+    owed = getattr(services, "owed_key_changes", None)
+    names = {
+        str(row.get("vault_id")): row.get("name")
+        for row in (vaults if isinstance(vaults, list) else []) if isinstance(row, Mapping)}
+    for vault_id in owed() if callable(owed) else ():
+        called = f'"{terminal_safe(names[vault_id])}"' if names.get(vault_id) else "a vault"
+        print(
+            f"The key of {called} still has to be changed after a recovery key was removed: "
+            f"`servonaut vault rotate --vault {terminal_safe(vault_id)}`.", file=sys.stderr)
+
+
+def _say_lost_answers(services: Any) -> None:
+    """After every command: what became of a change of a vault key whose answer was lost."""
+    untold = getattr(services, "untold_key_changes", None)
+    try:
+        told = untold() if callable(untold) else {}
+        for vault_id, said in (told.items() if isinstance(told, Mapping) else ()):
+            print(f"Vault {terminal_safe(vault_id)}: {said}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - a note must not replace the command's own outcome
+        logger.debug("Could not say what became of a vault key change (%s)", type(exc).__name__)
+
+
 def _say_recovery_keys(listed: Mapping[str, Any], output: bool) -> None:
     if output:
         _print(listed, json_output=True)
@@ -630,7 +677,7 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
     still_old = "The vault recovery key is removed, but the vault key is still the old one"
     repeat = f"Repeat with `servonaut vault rotate --vault {vault_id}`."
     try:
-        asking = {} if output or not sys.stdin.isatty() else {"recovery_key": _ask_about_returned_key}
+        asking = _rotation_questions(output)
         rotated = await _invoke(services, "rotate", vault_id=args.vault, **asking)
     except Exception as exc:
         if output:
@@ -1546,7 +1593,9 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 _print(status, json_output=False)
                 _print_next_step(step)
-                _print_key_changes_required(await _listed_vaults(services), _own_user_id(services))
+                listed_vaults = await _listed_vaults(services)
+                _print_key_changes_required(listed_vaults, _own_user_id(services))
+                _say_owed_key_changes(services, _plain(listed_vaults))
         elif command == "setup":
             result = await _invoke(
                 services,
@@ -1657,6 +1706,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print(vaults, json_output=True)
             else:
                 _print_vaults(vaults, _own_user_id(services))
+                _say_owed_key_changes(services, _plain(vaults))
         elif command == "items":
             listed = await _items_with_names(services, args)
             _say_reported_items(services, args.vault, listed.get("data") or [])
@@ -1750,7 +1800,7 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "rotate":
             if not _confirm(args, "Rotate the vault key version"):
                 return _EXIT_ABORTED
-            asking = {} if output or not sys.stdin.isatty() else {"recovery_key": _ask_about_returned_key}
+            asking = _rotation_questions(output)
             rotated = await _invoke(services, "rotate", vault_id=args.vault, **asking)
             if output:
                 _print(rotated, json_output=True)
@@ -1884,6 +1934,7 @@ async def _handle(args: argparse.Namespace) -> int:
         return _EXIT_ERROR
     finally:
         _say_key_changes_due(services, getattr(args, "vault", None))
+        _say_lost_answers(services)
         try:
             # Somebody who cancelled is not made to wait for anything more.
             if not isinstance(sys.exc_info()[1], (KeyboardInterrupt, asyncio.CancelledError)):
