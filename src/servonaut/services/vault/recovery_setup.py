@@ -71,7 +71,7 @@ _WAITS = (
     "given a key."
 )
 _FINISHED = "The vault recovery key {key}, kept here before, opens this vault now."
-_NOT_UNASKED = (
+NOT_UNASKED = (
     "The vault recovery key {key} kept here does not get the vault key without your answer. "
     "`servonaut vault rotate --vault {vault}` asks about it."
 )
@@ -85,7 +85,10 @@ _FINISH_FIRST = (
     "Nothing was noted: a recovery key kept on this computer is not shown to open the vault yet (id {key}). "
     "`servonaut vault grants process --vault {vault}` finishes it."
 )
-_HALF = "The service lists it, and nothing shows that it was ever given the vault key."
+_HALF = "The service lists it, and nothing shows that it has the current vault key."
+_CHANGED_AFTER_ANSWER = "The service changed the recovery key {key} after your answer. It got no vault key."
+_TAKEN_NOT_LISTED = "The service took the key but does not list it."
+_TAKEN_NOT_AS_MADE = "The service lists the key otherwise than it was made. It got no vault key."
 
 
 @dataclass
@@ -139,25 +142,32 @@ def _listed(case: Case) -> set[str]:
     return {str(row.get("escrow_id")) for row in live_keys(case.vault)}
 
 
-def tell_unlisted(case: Case) -> list[str]:
-    """Say once that a kept key is not listed; its note goes only with a newer vault key.
+def tell_unlisted(case: Case) -> tuple[list[str], list[str]]:
+    """What to say of kept keys that are not listed, and their ids for :func:`mark_told`.
 
-    One read without it proves nothing, so the note stays until the key was
-    removed here or the vault key was changed without it.
+    One read without a key proves nothing, so its note stays until the key was
+    removed here, or until the vault key was changed without it and an earlier
+    run has said so.
     """
     state, vault_id = case.client._state, case.vault_id
     listed = _listed(case)
-    said = []
+    said, ids = [], []
     for escrow_id in sorted(state.registered_recovery_keys(vault_id)):
         if escrow_id in listed:
             continue
         version, told = state.unlisted_recovery_key_note(vault_id, escrow_id)
         if not told:
             said.append(_NOT_THERE.format(key=short_id(escrow_id), vault=terminal_safe(vault_id)))
-            state.note_unlisted_said(vault_id, escrow_id)
-        if version is not None and case.chain.head.version > version:
+            ids.append(escrow_id)
+        elif version is not None and case.chain.head.version > version:
             state.forget_registered_recovery_key(vault_id, escrow_id)
-    return said
+    return said, ids
+
+
+def mark_told(client: Any, vault_id: str, ids: list[str]) -> None:
+    """Only once the command hands its result over: a run that stops before says it again."""
+    for escrow_id in ids:
+        client._state.note_unlisted_said(vault_id, escrow_id)
 
 
 def waiting_for_identity(client: Any, vault_id: str) -> list[str]:
@@ -285,12 +295,12 @@ async def _decide(ask: KeyChangeAnswer | None, question: RecoveryKeyQuestion, th
 
 async def _settle(
     client: Any, vault_id: str, ask: KeyChangeAnswer | None, key_change: KeyChange,
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
     """Deal with half-made keys before another one is made; what to say about them."""
     case = await read_case(client, vault_id)
     if not case.is_owner:
-        return []
-    said = tell_unlisted(case)
+        return [], []
+    said, told = tell_unlisted(case)
     answers: dict[RecoveryKeyQuestion, bool] = {}
     owed = _owed(case, answers)
     while owed.step is Owed.ASK:
@@ -310,12 +320,14 @@ async def _settle(
         done = await grant(client, vault_id, {
             escrow_id: Sealable(digest, signed_by) for escrow_id, digest, signed_by in owed.sealable})
         said += [_FINISHED.format(key=short_id(escrow_id)) for escrow_id in sorted(done.proven)]
+        answered = {escrow_id for escrow_id, _digest_, signed_by in owed.sealable if signed_by is not None}
         said += [
-            _OTHER_KEY.format(key=short_id(escrow_id), vault=terminal_safe(vault_id))
+            (_CHANGED_AFTER_ANSWER if escrow_id in answered else _OTHER_KEY).format(
+                key=short_id(escrow_id), vault=terminal_safe(vault_id))
             for escrow_id in sorted(done.other)]
         if done.problem:
             said.append(f"A vault recovery key kept here still cannot open this vault: {done.problem}.")
-    return said
+    return said, told
 
 
 async def finish_noted(client: Any, vault_id: str) -> dict[str, Any]:
@@ -327,10 +339,12 @@ async def finish_noted(client: Any, vault_id: str) -> dict[str, Any]:
     if not case.is_owner:
         return {}
     said: dict[str, Any] = {}
-    if gone := tell_unlisted(case):
+    gone, told = tell_unlisted(case)
+    if gone:
         said["recovery_key_notes"] = gone
     noted = {key: digest for key, digest in state.registered_recovery_keys(vault_id).items() if key in _listed(case)}
     if not noted:
+        mark_told(client, vault_id, told)
         return said
     # Each key for itself: a question about another one does not hold this one back.
     already = finished_keys(case) & set(noted)
@@ -340,7 +354,7 @@ async def finish_noted(client: Any, vault_id: str) -> dict[str, Any]:
     if held := sorted(set(noted) - wanted - already):
         listed = listed_digests(case.records())
         said["recovery_key_notes"] = [*said.get("recovery_key_notes", []), *(
-            (_NOT_UNASKED if listed.get(escrow_id) == noted[escrow_id] else _OTHER_KEY).format(
+            (NOT_UNASKED if listed.get(escrow_id) == noted[escrow_id] else _OTHER_KEY).format(
                 key=short_id(escrow_id), vault=terminal_safe(vault_id)) for escrow_id in held)]
         said["recovery_keys_failed"] = len(held)
     if wanted:
@@ -355,6 +369,7 @@ async def finish_noted(client: Any, vault_id: str) -> dict[str, Any]:
                 for escrow_id in sorted(done.other))]
         if done.problem:
             said["recovery_keys_error"] = done.problem
+    mark_told(client, vault_id, told)
     return said
 
 
@@ -387,7 +402,7 @@ async def make(
         raise VaultUserError(_NO_TERMINAL)
     case = await read_case(client, vault_id)
     client.require_own_not_reported(case.vault, case.identity)
-    notes = await _settle(client, vault_id, ask, key_change)
+    notes, told = await _settle(client, vault_id, ask, key_change)
     case = await read_case(client, vault_id)
     # What would stop the registration here stops it before a key is shown.
     client.refuse_change("POST", f"/api/v1/vaults/{vault_id}/escrow")
@@ -424,12 +439,21 @@ async def make(
     }
     if problem and escrow_id not in proven:
         result["grant_error"] = problem
-    if notes:
-        result["notes"] = notes
     try:
-        result["recovery_keys_line"] = (await read_case(client, vault_id)).line()
+        after = await read_case(client, vault_id)
+        if escrow_id not in proven and escrow_id not in kept_keys_as_made(
+                after.chain, after.records(), after.me, {escrow_id: _digest(made.facts)}):
+            result["listed_as_made"] = False
+            if escrow_id not in _listed(after):
+                notes = [*notes, _TAKEN_NOT_LISTED]
+            elif escrow_id not in done.other:
+                notes = [*notes, _TAKEN_NOT_AS_MADE]
+        result["recovery_keys_line"] = after.line()
     except (VaultRefused, VaultCryptoError, VaultUserError, APIError) as exc:
         logger.warning("Which recovery keys open the vault could not be read: %s", type(exc).__name__)
+    if notes:
+        result["notes"] = notes
+    mark_told(client, vault_id, told)
     return result
 
 

@@ -9,7 +9,8 @@ import logging
 from typing import Any
 
 from .display import shown_text, terminal_safe, unquoted
-from .recovery_setup import Case, finished_keys, kept_as_made, read_case
+from .recovery_key_v2 import listed_digests
+from .recovery_setup import NOT_UNASKED, Case, finished_keys, kept_as_made, read_case
 from .removed_keys import live_keys, short_id
 
 logger = logging.getLogger(__name__)
@@ -56,7 +57,11 @@ def _half(case: Case, escrow_id: str) -> str:
     """The command that finishes a half-made key, only where it does."""
     if case.me.identity_id in case.client.roster.gone(case.vault):
         return _WAITS
-    return _HALF if escrow_id in kept_as_made(case) else _CHANGED
+    noted = case.client._state.registered_recovery_keys(case.vault_id)
+    if listed_digests(case.records()).get(escrow_id) != noted.get(escrow_id):
+        return _CHANGED
+    # Listed as made and still not taken unasked: the grant run's sentence.
+    return _HALF if escrow_id in kept_as_made(case) else NOT_UNASKED
 
 
 def _about(case: Case) -> list[str]:
@@ -78,7 +83,12 @@ def _about(case: Case) -> list[str]:
     proven = {key.escrow_id for key in case.proven()}
     noted = state.registered_recovery_keys(vault_id)
     half = [key for key in sorted(noted) if key in listed and key not in finished_keys(case)]
-    said = [_half(case, key).format(key=terminal_safe(short_id(key)), **names) for key in half]
+    said = []
+    for key in half:
+        sentence = _half(case, key)
+        # The grant run's sentence has the vault's id where these have its name.
+        of_vault = names["id"] if sentence is NOT_UNASKED else names["vault"]
+        said.append(sentence.format(key=terminal_safe(short_id(key)), id=names["id"], vault=of_vault))
     said += [
         _UNFINISHED.format(key=terminal_safe(short_id(key)), **names) for key in listed
         if key not in half and rows[key].get("granted_version", 0) is None]

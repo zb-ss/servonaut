@@ -554,7 +554,9 @@ async def _catch_up_recovery_keys(
     if not (vault.get("escrow") or newer) or approvals.recovery_refusal is not None:
         return {}
     # The service refuses a request of recovery keys only from such an identity.
-    if _own_reported(service, vault):
+    # For the newer format the same test as the reminder's: every listing that gets nothing sealed.
+    if _own_reported(service, vault) or (
+            newer and str(current_identity(service.store).identity_id) in service.vaults.roster.gone(vault)):
         kept = recovery_setup.waiting_for_identity(service.vaults, str(vault["vault_id"])) if newer else []
         return {"recovery_key_notes": kept} if kept else {}
     # Said by the key change that is due; nothing is sealed with the old key.

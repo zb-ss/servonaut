@@ -21,7 +21,9 @@ from ..format2_switch import switch_of
 from . import before_create, crypto
 from .identity_map import identities_of
 from .display import own_identity_reported
-from .errors import NO_LOCAL_IDENTITY, OWN_IDENTITY_REPORTED, VaultUserError, vault_format_message
+from .errors import (
+    NO_LOCAL_IDENTITY, OWN_IDENTITY_REPLACED, OWN_IDENTITY_REPORTED, VaultUserError, vault_format_message,
+)
 from .local_state import VaultHeadMovedError
 from . import newer_grants
 from .chain import FORMAT_ONE, FORMAT_TWO, VaultRefused, VerifiedChain
@@ -741,6 +743,8 @@ class TeamVaultClient:
                     crypto.public_from_seed(identity_signing_seed(identity))).decode(),
             }
             reported = not self.roster.may_be_given_a_key(vault, own)
+            if reported and self.roster.gone(vault).get(own["identity_id"]) == "retired":
+                raise VaultUserError(OWN_IDENTITY_REPLACED)
         if reported:
             raise VaultUserError(OWN_IDENTITY_REPORTED)
 

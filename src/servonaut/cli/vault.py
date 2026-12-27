@@ -652,8 +652,9 @@ def _say_made_recovery_key(made: Any, output: bool) -> None:
         return
     for note in made.get("notes") or ():
         print(note, file=sys.stderr)
-    print(f'The recovery key "{terminal_safe(made.get("label"))}" is registered '
-          f'(id {terminal_safe(short_id(str(made.get("escrow_id"))))}).')
+    if made.get("listed_as_made") is not False:  # else a note says what the service did
+        print(f'The recovery key "{terminal_safe(made.get("label"))}" is registered '
+              f'(id {terminal_safe(short_id(str(made.get("escrow_id"))))}).')
     if made.get("grant_error"):
         print(f"It did not get the vault key: {terminal_safe(made['grant_error'])}", file=sys.stderr)
     if made.get("recovery_keys_line"):

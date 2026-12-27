@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import secrets
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from servonaut.cli.vault import _say_made_recovery_key
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import chain, recovery_setup
 from servonaut.services.vault.chain import VerifiedRecoveryKey, checked
+from servonaut.services.vault.command_service import _catch_up_recovery_keys
 from servonaut.services.vault.formats import TWO
 
 from test_formats import ALICE
@@ -105,7 +108,8 @@ async def test_a_record_swapped_after_a_yes_gets_nothing(tmp_path: Path) -> None
     result = await maker.make(ask=yes_then_swapped)
 
     assert half not in sealed_to(maker) and result["can_open_vault"] is True
-    assert any(OTHER_KEY in note for note in result["notes"])
+    assert any("after your answer. It got no vault key." in note for note in result["notes"])
+    assert not any(OTHER_KEY in note for note in result["notes"])
 
 
 @pytest.mark.asyncio
@@ -193,3 +197,125 @@ async def test_with_the_own_identity_reported_the_kept_key_is_said_to_wait(tmp_p
 
     assert "waits" in line and "grants process" not in line
     assert kept[:8] in said and "the service lists your vault identity" in said
+
+
+async def hidden_kept_key(tmp_path: Path) -> tuple[Maker, str]:
+    maker = Maker(tmp_path)
+    kept = await kept_without_the_vault_key(maker)
+    maker.keys().clear()
+    return maker, kept
+
+
+def told(maker: Maker, kept: str) -> bool:
+    return maker.state.unlisted_recovery_key_note(VAULT, kept)[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["not confirmed", "refused", "lost"])
+async def test_what_a_stopped_run_did_not_hand_over_is_said_again(tmp_path: Path, stop: str) -> None:
+    maker, kept = await hidden_kept_key(tmp_path)
+    confirm = (lambda _printed: False) if stop == "not confirmed" else maker.keep
+    if stop == "refused":
+        maker.service.fail[("POST", "escrow")] = (APIError(status=403, code="forbidden", message="no"), False)
+    if stop == "lost":
+        maker.service.fail[("POST", "escrow")] = (ConnectionError("gone"), False)
+
+    with pytest.raises(Exception):
+        await maker.make(confirm=confirm)
+
+    assert not told(maker, kept)
+    said = await recovery_setup.finish_noted(maker.client, VAULT)
+    assert any("Unless it appears later" in note for note in said["recovery_key_notes"]) and told(maker, kept)
+
+
+@pytest.mark.asyncio
+async def test_a_kept_key_is_dropped_only_after_an_earlier_run_said_it(tmp_path: Path) -> None:
+    maker, kept = await hidden_kept_key(tmp_path)
+    await maker.rotate()
+
+    first = await recovery_setup.finish_noted(maker.client, VAULT)
+
+    assert first["recovery_key_notes"] and maker.noted() == [kept]
+    assert await recovery_setup.finish_noted(maker.client, VAULT) == {}
+    assert maker.noted() == []
+
+
+@pytest.mark.asyncio
+async def test_a_reminder_for_a_key_that_waits_for_an_answer_does_not_say_it_changed(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    kept = await kept_without_the_vault_key(maker)
+    maker.state.owe_removal_rotation(VAULT, kept, version=1, user_id=ALICE.user_id)
+
+    (line,) = await maker.reminders()
+
+    assert "does not get the vault key without your answer" in line and "listed otherwise" not in line
+    assert f"`servonaut vault rotate --vault {VAULT}`" in line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", ["not at all", "otherwise"])
+async def test_a_taken_key_that_is_not_listed_as_made_is_not_called_registered(
+    tmp_path: Path, listed: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    maker = Maker(tmp_path)
+    of_the_earlier_identity(maker, None)
+    answer = maker.service.request_signed
+
+    async def taking(method: str, path: str, **kwargs: Any) -> dict:
+        result = await answer(method, path, **kwargs)
+        if method == "POST" and path.endswith("/escrow"):
+            if listed == "not at all":
+                maker.keys().pop()
+            else:
+                swap(maker)
+        return result
+
+    async def refusing(method: str, path: str, **kwargs: Any) -> dict:
+        if method == "POST" and path.endswith("/grants"):
+            raise APIError(status=422, code="invalid", message="no")
+        return await taking(method, path, **kwargs)
+
+    maker.service.request_signed = refusing if listed == "not at all" else taking
+
+    result = await maker.make()
+    _say_made_recovery_key(result, False)
+
+    assert result["can_open_vault"] is False and result["listed_as_made"] is False
+    out = capsys.readouterr()
+    assert "is registered" not in out.out
+    assert ("does not list it" if listed == "not at all" else OTHER_KEY) in out.err
+
+
+@pytest.mark.asyncio
+async def test_a_retired_own_identity_is_said_as_replaced(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    maker.service.answer["identities"][ALICE.identity_id]["trust_status"] = "retired"
+
+    with pytest.raises(Exception) as refused:
+        await maker.make()
+
+    assert "replaced by a newer one" in str(refused.value) and "reported" not in str(refused.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["retired", "compromised"])
+async def test_the_grant_run_says_waits_for_whatever_gets_nothing_sealed(tmp_path: Path, state: str) -> None:
+    maker = Maker(tmp_path)
+    await kept_without_the_vault_key(maker)
+    maker.service.answer["identities"][ALICE.identity_id]["trust_status"] = state
+    vault = await maker.client.get_vault(VAULT)
+    service = SimpleNamespace(vaults=maker.client, store=maker.client._identity_store)
+
+    said = await _catch_up_recovery_keys(service, vault, SimpleNamespace(recovery_refusal=None), reread=False)
+
+    (line,) = await maker.reminders()
+    assert "waits" in line and "waits" in said["recovery_key_notes"][0]
+
+
+@pytest.mark.asyncio
+async def test_one_who_is_not_the_owner_has_no_half_made_keys_to_settle(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    maker.service.answer["my_role"] = "admin"
+    maker.service.answer["roster"][0]["role"] = "admin"
+
+    assert await recovery_setup._settle(maker.client, VAULT, None, maker.rotate) == ([], [])
