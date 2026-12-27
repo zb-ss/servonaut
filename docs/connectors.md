@@ -55,11 +55,21 @@ version you have stays in use until the new one is installed and has started.
 
 The first connector on a computer also downloads an installer and Python.
 
+## Servers you added by hand
+
+When a connector lists a server that you also added by hand, the server list
+says so. In the review you can hide your own entry or keep both. Hiding only
+changes what is listed, and you can show the entry again in the review or in the
+connector's settings. A running agent server (`servonaut --mcp`) reads the
+settings when it starts, so restart it after you hide or show a server.
+
 ## Removing
 
 Removing asks you to type the connector's family name. It removes the connector,
-its accounts, their cached servers and their private folders. To keep the
-accounts' settings, use `servonaut connector remove <family> --keep-settings`.
+its accounts, their cached servers and their private folders, and what you chose
+about servers added by hand: those you hid are listed again. To keep the
+accounts' settings and those choices, use
+`servonaut connector remove <family> --keep-settings`.
 
 ## Blocked and no longer listed
 

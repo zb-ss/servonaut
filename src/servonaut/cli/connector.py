@@ -728,7 +728,8 @@ def _remove(args: argparse.Namespace, manager: ConfigManager) -> int:
     if not known and _section(config, family) is None:
         raise _Refused(f"There is no connector named {family!r}.")
     if not args.yes:
-        _confirm_removal(family, args.keep_settings)
+        hidden = any(item.family == family for item in config.connectors.hidden_custom_servers)
+        _confirm_removal(family, args.keep_settings, hidden=hidden)
         manager.load()  # as above: not what the file held before the question
     try:
         ConnectorMarket(manager).remove(family, keep_settings=args.keep_settings)
@@ -745,12 +746,14 @@ def _remove(args: argparse.Namespace, manager: ConfigManager) -> int:
     return _OK
 
 
-def _confirm_removal(family: str, keeps_settings: bool) -> None:
+def _confirm_removal(family: str, keeps_settings: bool, *, hidden: bool) -> None:
     if not sys.stdin.isatty():
         raise _Refused("Add --yes to remove it without being asked.")
     what = "the connector" if keeps_settings else (
         "the connector, its accounts, their cached servers and their private folders"
     )
     print(f"This removes {what}.")
+    if hidden and not keeps_settings:
+        print("Servers you added by hand and hid for it are listed again.")
     if input(f"Type the connector's name ({family}) to continue: ") != family:
         raise _Refused("The name does not match. Nothing was removed.")

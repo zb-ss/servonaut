@@ -19,7 +19,13 @@ from servonaut.cli import connector as connector_cli
 from servonaut.cli.connector import add_connector_parser, handle_connector_command
 from servonaut.config.accounts import account_cache_path
 from servonaut.config.manager import ConfigManager
+from servonaut.config.schema import CustomServer, HiddenCustomServer
 from servonaut.connectors import accounts
+from servonaut.connectors.hand_added import (
+    dismissed_key,
+    dismissed_parts,
+    hidden_custom_ids,
+)
 from servonaut.connectors import host as host_module
 from servonaut.connectors.launch import system_variables
 from servonaut.connectors.limits import limits_from
@@ -31,6 +37,7 @@ from servonaut.connectors.store import (
 )
 from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 from servonaut.services.cache_service import CacheService
+from servonaut.services.custom_server_service import CustomServerService
 
 from .session_setup import child_environment, hostile_environment
 from .test_registration import _MANIFEST, _forget
@@ -485,6 +492,71 @@ def test_remove_can_keep_the_settings(cli):
     _added(cli)
     assert cli("remove", "hostile", "--keep-settings", "--yes")[0] == 0
     assert cli.records == [] and len(cli.accounts) == 1
+
+
+def _chose_about_hand_added(cli) -> None:
+    """One hidden entry and one pair kept, for this connector and for another."""
+
+    def change(section) -> None:
+        for family in ("hostile", "hostilecloud"):
+            section.hidden_custom_servers.append(
+                HiddenCustomServer(f"mine-{family}", family, f"{family}:1"))
+            section.dismissed_matches.append(dismissed_key("other", family, f"{family}:2"))
+
+    ConfigManager(cli.config_path).update_connectors(change)
+
+
+def _choices(cli) -> tuple:
+    section = ConfigManager(cli.config_path).load().connectors
+    return (
+        [item.family for item in section.hidden_custom_servers],
+        [dismissed_parts(key)[1] for key in section.dismissed_matches],
+    )
+
+
+QUESTION = "Servers you added by hand and hid for it are listed again."
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_remove_and_what_was_chosen_about_hand_added_servers(cli, keep):
+    _added(cli)
+    _chose_about_hand_added(cli)
+    cli.typed("hostile")
+    words = ["remove", "hostile", *(["--keep-settings"] if keep else [])]
+    code, text = cli(*words)
+    assert code == 0
+    assert (QUESTION in text) is not keep
+    both = ["hostile", "hostilecloud"]
+    assert _choices(cli) == ((both, both) if keep else (["hostilecloud"], ["hostilecloud"]))
+
+
+def test_a_hidden_entry_is_listed_again_after_the_removal(cli):
+    _added(cli)
+    own = CustomServer(name="mine", host="9.9.9.9", username="root")
+    row = {"id": "hostile:1", "name": "theirs", "public_ip": "9.9.9.9", "provider": "hostile"}
+    manager = ConfigManager(cli.config_path)
+    config = manager.get()
+    config.custom_servers = [own]
+    manager.save(config)
+    manager.update_connectors(lambda section: section.hidden_custom_servers.append(
+        HiddenCustomServer("mine", "hostile", "hostile:1")))
+
+    def hidden() -> set:
+        config = ConfigManager(cli.config_path).load()
+        service = CustomServerService(ConfigManager(cli.config_path))
+        rows = [*service.list_as_instances(), row]
+        return hidden_custom_ids(rows, config.connectors)
+
+    assert hidden() == {"custom-mine"}
+    assert cli("remove", "hostile", "--yes")[0] == 0
+    assert hidden() == set()
+
+
+def test_remove_says_nothing_of_hidden_servers_when_none_are(cli):
+    _added(cli)
+    cli.typed("hostile")
+    code, text = cli("remove", "hostile")
+    assert code == 0 and "hid" not in text
 
 
 def test_remove_leaves_no_folder_or_cache_of_the_family(cli, tmp_path):

@@ -300,11 +300,24 @@ def forget_unlisted(before: List[SavedAccount], after: List[SavedAccount]) -> No
 
 
 def remove_family_accounts(manager: "ConfigManager", family: str) -> None:
-    """Delete the saved accounts of a connector and what is kept for them."""
+    """Delete the saved accounts of a connector and what is kept for them.
+
+    That includes what was chosen about servers added by hand: which are hidden
+    behind one of the connector's, and which pairs stay listed both.
+    """
+    from servonaut.connectors.hand_added import dismissed_parts
+
     config = manager.get()
     before = account_snapshot(config)
     config.connectors.providers = [
         item for item in config.connectors.providers if item.family != family
+    ]
+    config.connectors.hidden_custom_servers = [
+        item for item in config.connectors.hidden_custom_servers if item.family != family
+    ]
+    config.connectors.dismissed_matches = [
+        key for key in config.connectors.dismissed_matches
+        if (dismissed_parts(key) or ("", "", ""))[1] != family
     ]
     manager.save(config)
     # Only once it is saved: the accounts are then really gone.
