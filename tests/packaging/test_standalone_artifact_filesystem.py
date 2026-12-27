@@ -150,9 +150,10 @@ def test_windows_snapshot_uses_path_stat_for_the_link_count(
         with real_scandir(path) as children:
             return [WindowsLikeDirEntry(child) for child in children]
 
-    monkeypatch.setattr(artifact_filesystem.os, "scandir", windows_like_scandir)
-
-    snapshot = snapshot_payload(artifact, _LIMITS)
+    # Undone before the test ends: pytest itself lists the folder when it removes it.
+    with monkeypatch.context() as patched:
+        patched.setattr(artifact_filesystem.os, "scandir", windows_like_scandir)
+        snapshot = snapshot_payload(artifact, _LIMITS)
 
     assert snapshot.executable_relative_path == PurePosixPath("servonaut.exe")
     assert any(entry.kind == "file" for entry in snapshot.entries)
@@ -199,11 +200,12 @@ def test_windows_snapshot_rejects_reparse_directories_before_traversal(
         assert follow_symlinks is False
         return reparse_status
 
-    monkeypatch.setattr(artifact_filesystem.os, "scandir", controlled_scandir)
-    monkeypatch.setattr(artifact_filesystem.os, "stat", controlled_stat)
-
-    with pytest.raises(ArtifactEvidenceError, match="reparse"):
-        artifact_filesystem._walk_payload(root, "win32", _LIMITS)
+    # Undone before the test ends: pytest itself lists the folder when it removes it.
+    with monkeypatch.context() as patched:
+        patched.setattr(artifact_filesystem.os, "scandir", controlled_scandir)
+        patched.setattr(artifact_filesystem.os, "stat", controlled_stat)
+        with pytest.raises(ArtifactEvidenceError, match="reparse"):
+            artifact_filesystem._walk_payload(root, "win32", _LIMITS)
 
     assert scans == [root]
     assert path_stats == ([] if source == "cached" else [alias])
