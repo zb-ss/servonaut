@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import crypto, newer_grants, newer_items
 from .chain import FORMAT_TWO, VaultRefused, VerifiedChain, offered_identity
-from .display import member_label, terminal_safe
+from .display import member_label, shown_text, terminal_safe
 from .identity_map import identities_of
 from .items import APP_KEY_TYPES
 from .key_change_questions import ItemQuestion, KeyChangeAnswer, about_items, answer_of
@@ -45,6 +45,11 @@ def switched_on(client: Any) -> bool:
 def chain_for(client: TeamVaultClient, vault: Mapping[str, Any]) -> VerifiedChain:
     vault_id = str(vault["vault_id"])
     return client.newer_chain(vault_id) or client._verified_chain(vault, vault_id)
+
+
+def shown_name(name: str) -> str:
+    """An item's name for a question: short, and unable to close the quotes it is shown in."""
+    return shown_text(name).replace('"', "'")
 
 
 def signers_for_change(client: TeamVaultClient, vault: Mapping[str, Any]) -> Signers:
@@ -168,13 +173,17 @@ class _Change:
         except (AttributeError, KeyError, ValueError, crypto.VaultCryptoError, crypto.IntegrityError):
             # No cause: it could hold decrypted text.
             raise self.service._blocked(self.unverified(item, item), item_id) from None
-        return terminal_safe(name) if isinstance(name, str) else ""
+        return shown_name(name) if isinstance(name, str) else ""
 
     async def reported_note(self, items: list[dict[str, Any]]) -> str | None:
         """To be said after the change: whose author is reported, by count and a few names; None without any."""
         reported = self.signers.compromised() | self.client.roster.reported(
             self.vault, identities_of(self.vault) or {})
-        theirs = [item for item in items if str(item.get("author_identity_id")) in reported]
+        listed = identities_of(self.vault) or {}
+        # Without a known author, a reported identity's word is all there is about an item.
+        unknown = [item for item in items if str(item.get("author_identity_id")) not in listed
+                   and str(item.get("wrapper_identity_id")) in reported]
+        theirs = [item for item in items if str(item.get("author_identity_id")) in reported or item in unknown]
         if not theirs:
             return None
         names = []
@@ -186,9 +195,12 @@ class _Change:
             names.append(f'"{name}"' if name else terminal_safe(item["item_id"]))
         shown = ", ".join(names) + (f" and {len(theirs) - _NAMED} more" if len(theirs) > _NAMED else "")
         subject = "1 item was" if len(theirs) == 1 else f"{len(theirs)} items were"
+        vouched = (
+            f" For {len(unknown)} of them the author is not known and such an identity vouched for them."
+            if unknown else "")
         return (
-            f"{subject} last saved with a vault identity reported as lost or compromised: {shown}. Check them and "
-            "replace the secrets in them.")
+            f"{subject} last saved with a vault identity reported as lost or compromised: {shown}.{vouched} Check "
+            "them and replace the secrets in them.")
 
     def refusal(self, item: Mapping[str, Any], verdict: Verdict) -> str:
         item_id = str(item["item_id"])
@@ -217,7 +229,7 @@ class _Change:
             self.refuse_as_before(full)
             shown.append(ItemQuestion(question, self.item_name(full), self.person_name(question.author_user_id)))
         named = ", ".join(
-            f'"{entry.item_name}" ({terminal_safe(entry.question.item_id)})' for entry in shown[:_NAMED])
+            f'{terminal_safe(entry.question.item_id)} "{entry.item_name}"' for entry in shown[:_NAMED])
         if len(shown) > _NAMED:
             named += f" and {len(shown) - _NAMED} more"
         if ask is None:

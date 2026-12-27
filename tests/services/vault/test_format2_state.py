@@ -520,11 +520,15 @@ def test_another_computers_version_from_before_the_removal_settles_nothing(state
     assert state.removal_rotation_owed(VAULT, 7) == replace(removal_note(5), removed_at=6)
     settle(state, chain_at(6), me=mine, records=[])
     assert state.removal_rotation_owed(VAULT, 7) is not None
+    # Also a newer one under my name: what it was sealed to is not known here.
     settle(state, chain_at(7), me=mine, records=[])
+    assert state.removal_rotation_owed(VAULT, 7) is not None
+    made = chain_at(7)
+    settle(state, made, me=mine, records=[], made_here=made.head, sealed_ids=[])
     assert state.removal_rotation_owed(VAULT, 7) is None
 
 
-def test_our_newer_version_settles_a_removal_once_the_key_is_gone(state) -> None:
+def test_only_a_version_made_here_settles_a_removal(state) -> None:
     removal(state)
     chain = chain_at(5)
     mine = replace(ME_HERE, identity_id=chain.head.creator_identity_id)
@@ -538,6 +542,8 @@ def test_our_newer_version_settles_a_removal_once_the_key_is_gone(state) -> None
         settle(state, chain, **changes)
         assert state.removal_rotation_owed(VAULT, 7) is not None
     settle(state, chain, me=mine, records=[{**live, "revoked_at": "2027-01-01T00:00:00Z"}])
+    assert state.removal_rotation_owed(VAULT, 7) is not None
+    settle(state, chain, me=mine, made_here=chain.head, sealed_ids=[])
     assert state.removal_rotation_owed(VAULT, 7) is None
 
 
@@ -553,8 +559,8 @@ def test_a_removal_the_service_refused_leaves_no_note(state) -> None:
     removal(state, 3, GONE_ID)
     forget = state.forget_removal_rotation
     for status, code in (
-        (200, "ok"), (500, "error"), (401, "unauthorized"), (403, "device_not_active"), (403, "unknown"),
-        (404, "not_found"), (409, "version_conflict"), (410, "gone"), (429, "rate_limited"), (None, "lost"),
+        (200, "ok"), (500, "error"), (502, "vault_read_only"), (503, "error"), (503, "maintenance"),
+        (404, "not_found"), (404, "forbidden"), (408, "timeout"), (None, "lost"),
     ):
         with pytest.raises(VaultRefused) as error:
             forget(VAULT, ESCROW, user_id=7, status=status, code=code)
@@ -563,6 +569,18 @@ def test_a_removal_the_service_refused_leaves_no_note(state) -> None:
     forget(VAULT, GONE_ID, user_id=7, status=403, code="forbidden")
     assert state.removal_rotation_owed(VAULT, 7) == removal_note()  # the accepted one stays
     forget(VAULT, ESCROW, user_id=7, status=403, code="forbidden")
+    assert state.removal_rotation_owed(VAULT, 7) is None
+
+
+@pytest.mark.parametrize("status, code", [
+    (400, "bad_request"), (401, "unauthorized"), (403, "device_not_active"), (409, "version_conflict"),
+    (410, "gone"), (429, "rate_limited"), (503, "feature_disabled"), (503, "vault_read_only"),
+])
+def test_every_clear_no_drops_the_removal_note(state, status: int, code: str) -> None:
+    removal(state)
+
+    state.forget_removal_rotation(VAULT, ESCROW, user_id=7, status=status, code=code)
+
     assert state.removal_rotation_owed(VAULT, 7) is None
 
 

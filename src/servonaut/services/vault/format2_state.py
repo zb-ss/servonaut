@@ -9,6 +9,7 @@ that key; nothing else is affected.
 from __future__ import annotations
 
 import enum
+import logging
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import Any
@@ -39,6 +40,8 @@ from .recovery_key_v2 import (
 )
 from .rewrap_rule import Seen
 
+logger = logging.getLogger(__name__)
+
 _HEADS_V1, _HEADS = "vault_heads", "vault_heads_v2"
 _KEYS_PINS, _OWN_KEYS, _EXPOSED = "keys_pins", "own_keys", "exposed"
 _ITEMS, _COMPROMISED, _DISCARDED = "items_seen", "compromised", "discarded_vaults"
@@ -57,15 +60,29 @@ _ID_PROOFS = "identity_id_proofs"
 _KNOWN = "known_recovery_keys"
 # Recovery keys a vault listed here, with the vault's format then, and those that later vanished.
 _LISTED, _GONE = "listed_recovery_keys", "gone_recovery_keys"
+# Why a key among the gone ones is there although it never vanished: its removal was refused, with the day.
+_REFUSED = "refused_removals"
 #: Everything kept about one vault, which goes when it is discarded.
-_PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _SENT)
+_PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _REFUSED, _SENT)
 
-#: Answers to the removal of a recovery key that leave it in place: not the owner.
-_REMOVAL_REFUSED = frozenset({(403, "forbidden")})
+#: The answers with status 503 that say the service did nothing.
+_SWITCHED_OFF = frozenset({"feature_disabled", "vault_read_only"})
 #: Confirmations owed by one account; the oldest goes first.
 _MAX_DEVICE_NOTES = 16
 
 _HEX32 = re.compile(r"[0-9a-f]{64}")
+
+
+def removal_refused(status: int, code: str) -> bool:
+    """Whether the answer to a removal clearly says that nothing was done: the key stands.
+
+    "Not found" does not say so, nor does a request that timed out.
+    """
+    if not isinstance(status, int):
+        return False
+    if status == 503:
+        return code in _SWITCHED_OFF
+    return 400 <= status < 500 and status not in (404, 408)
 
 
 class SeenWrite(enum.Enum):
@@ -540,13 +557,18 @@ class Format2State:
 
     # --- compromised identities --------------------------------------------
 
+    #: Reports that could not be stored: fingerprints and signing keys, for this process.
+    _unstored_reports: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
+
     def compromised_identities(self) -> frozenset[bytes]:
         """The fingerprints of every identity ever seen marked compromised."""
-        return frozenset(map(_bytes32, _strings(self.load().get(_COMPROMISED, []))))
+        stored = frozenset(_strings(self.load().get(_COMPROMISED, [])))
+        return frozenset(map(_bytes32, stored | self._unstored_reports[0]))
 
     def compromised_signing_keys(self) -> frozenset[bytes]:
         """Their signing keys, so that new identity keys or a new id do not wash the mark off."""
-        return frozenset(map(_bytes32, _strings(self.load().get(_COMPROMISED_SIGNING, []))))
+        stored = frozenset(_strings(self.load().get(_COMPROMISED_SIGNING, [])))
+        return frozenset(map(_bytes32, stored | self._unstored_reports[1]))
 
     def remember_compromised(
         self, identity_fingerprints: Iterable[bytes], *, signing_keys: Iterable[bytes]
@@ -559,6 +581,25 @@ class Format2State:
             _add(state, _COMPROMISED_SIGNING, keys)
 
         self.update(record)
+
+    def note_reported(self, identity_fingerprints: Iterable[bytes], *, signing_keys: Iterable[bytes]) -> None:
+        """``remember_compromised`` for a report seen in a read: writes only what is new, never stops it."""
+        fingerprints, keys = list(identity_fingerprints), list(signing_keys)
+        state = self.load()
+        if {_hex(value) for value in fingerprints} <= set(_strings(state.get(_COMPROMISED, []))) \
+                and {_hex(value) for value in keys} <= set(_strings(state.get(_COMPROMISED_SIGNING, []))):
+            return
+        try:
+            self.remember_compromised(fingerprints, signing_keys=keys)
+        except Exception as exc:  # noqa: BLE001 - a read never fails over this; the next one tries again
+            known = self._unstored_reports
+            unstored = (known[0] | {_hex(value) for value in fingerprints},
+                        known[1] | {_hex(value) for value in keys})
+            if unstored != known:
+                self._unstored_reports = unstored
+                logger.warning(
+                    "A report about a vault identity could not be stored (%s); it counts until this app closes.",
+                    type(exc).__name__)
 
     # --- vault recovery keys -----------------------------------------------
 
@@ -600,10 +641,14 @@ class Format2State:
             vanished = [escrow_id for escrow_id, then in before.items() if escrow_id not in now and then == vault_format]
             return kept, [*gone, *vanished]
 
+        def ended(state: dict[str, Any]) -> list[str]:
+            """Removals that need no second try: the key is not listed as usable any more."""
+            return [escrow_id for escrow_id in _record(_table(state, _REFUSED), vault_id) if escrow_id not in now]
+
         def differs(state: dict[str, Any]) -> bool:
             kept, gone = settled(state)
             return (kept != _record(_table(state, _LISTED), vault_id)
-                    or gone != _strings(_table(state, _GONE).get(vault_id, [])))
+                    or gone != _strings(_table(state, _GONE).get(vault_id, [])) or bool(ended(state)))
 
         if not differs(self.load()):
             return
@@ -611,6 +656,8 @@ class Format2State:
         def record(state: dict[str, Any]) -> None:
             if not _discarded(state, vault_id):
                 kept, gone = settled(state)
+                for escrow_id in ended(state):
+                    _drop_entry(state, _REFUSED, vault_id, escrow_id)
                 for key, value in ((_LISTED, kept), (_GONE, gone)):
                     table = _table(state, key)
                     table[vault_id] = value
@@ -621,6 +668,45 @@ class Format2State:
     def accept_gone_recovery_key(self, vault_id: str, escrow_id: str) -> None:
         """The person wants a key that had vanished; it counts as listed from the next read."""
         self.update(lambda state: _drop_gone(state, _name(vault_id), _name(escrow_id)))
+
+    def refused_recovery_removals(self, vault_id: str) -> dict[str, str]:
+        """The keys still to be removed because the service refused it, with the day it did."""
+        entries = _record(_table(self.load(), _REFUSED), _name(vault_id))
+        return {escrow_id: str(day) for escrow_id, day in entries.items()}
+
+    def refused_removal_vaults(self) -> list[str]:
+        return sorted(vault_id for vault_id, entries in _table(self.load(), _REFUSED).items() if entries)
+
+    def mark_removal_refused(self, vault_id: str, escrow_id: str, *, day: str) -> None:
+        """The person wanted this key removed and the service said no.
+
+        It no longer counts as removed; like a key that vanished and came back,
+        it gets no new vault key before somebody said to keep it.
+        """
+        _name(vault_id)
+        _name(escrow_id)
+
+        def record(state: dict[str, Any]) -> None:
+            if _discarded(state, vault_id):
+                return
+            removed = _table(state, _REMOVED)
+            if escrow_id in _strings(removed.get(vault_id, [])):
+                removed[vault_id] = [entry for entry in removed[vault_id] if entry != escrow_id]
+            _drop_entry(state, _LISTED, vault_id, escrow_id)
+            for key, value in ((_GONE, None), (_REFUSED, day)):
+                table = _table(state, key)
+                if value is None:
+                    _add(table, vault_id, [escrow_id])
+                else:
+                    table[vault_id] = {**_record(table, vault_id), escrow_id: value}
+                state[key] = table
+
+        self.update(record)
+
+    def end_refused_removals(self, vault_id: str) -> None:
+        """An upgrade removes every recovery key: nothing is left to ask about."""
+        for escrow_id in self.refused_recovery_removals(vault_id):
+            self.accept_gone_recovery_key(vault_id, escrow_id)
 
     def known_recovery_keys(self, vault_id: str) -> dict[str, KnownRecoveryKey]:
         """The recovery keys this computer verified, by id: ``known`` of the rules."""
@@ -821,14 +907,13 @@ class Format2State:
     ) -> None:
         """For a removal the service refused while the key still stands.
 
-        Only the refusals in ``_REMOVAL_REFUSED`` say that.  "Not found" means
-        the key is gone, as after a success; a lost answer or any other one
-        leaves the note.
+        Only what ``removal_refused`` accepts says that; a lost answer or any
+        other one leaves the note.
         """
         _name(vault_id)
         _name(escrow_id)
         account = _account(user_id)
-        require((status, code) in _REMOVAL_REFUSED, "unverified")
+        require(removal_refused(status, code), "unverified")
 
         def forget(state: dict[str, Any]) -> None:
             table = _table(state, _REMOVAL)
@@ -853,10 +938,10 @@ class Format2State:
         A recovery's note goes with any newer version.  For a removal, first the
         head is noted at which *records*, the vault's recovery keys as listed,
         no longer hold what was removed (``None``: they were not read).  The note
-        of the account of *me* then goes with a version above that one: one this
+        of the account of *me* then goes with a version above that one that this
         computer made (*made_here*, of the rotation the service accepted, with
-        *sealed_ids*, the recovery keys it was sealed to), or the newest version
-        if *me* made it.
+        *sealed_ids*, the recovery keys it was sealed to): of no other version
+        is it known what it was sealed to.
         """
         require(isinstance(chain, VerifiedChain) and isinstance(me, OwnIdentity), "unverified")
         require(made_here is None or isinstance(made_here, VerifiedVersion), "unverified")
@@ -886,9 +971,7 @@ class Format2State:
                 return
             if sealed_ids is not None and note.escrow_ids.intersection(sealed_ids):
                 return
-            after = max(note.version, note.removed_at)
-            mine = gone and chain.head.version > after and chain.head.creator_identity_id == me.identity_id
-            if mine or (ours and made_here.version > after):
+            if ours and made_here.version > max(note.version, note.removed_at):
                 del notes[account]
 
         self.update(settle)
@@ -1024,6 +1107,7 @@ def _drop_entry(state: dict[str, Any], key: str, vault_id: str, name: str) -> No
 
 
 def _drop_gone(state: dict[str, Any], vault_id: str, escrow_id: str) -> None:
+    _drop_entry(state, _REFUSED, vault_id, escrow_id)
     table = _table(state, _GONE)
     stored = _strings(table.get(vault_id, []))
     if escrow_id in stored:

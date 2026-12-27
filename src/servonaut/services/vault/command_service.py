@@ -1591,6 +1591,13 @@ class VaultCommandService:
             return []
         return self.state.removal_note_vaults(int(user_id))
 
+    def refused_removals(self) -> list[tuple[str, str, str]]:
+        """Recovery keys whose removal was refused here: vault, key and the day."""
+        return [
+            (vault_id, escrow_id, day)
+            for vault_id in self.state.refused_removal_vaults()
+            for escrow_id, day in sorted(self.state.refused_recovery_removals(vault_id).items())]
+
     async def list_vaults(self) -> list[dict[str, Any]]:
         return await self.vaults.list_vaults()
 
@@ -3503,6 +3510,7 @@ class VaultCommandService:
             raise VaultUserError(refusal)
         vault = await self.vaults.get_vault(vault_id)
         identity = current_identity(self.store)
+        self.vaults.require_own_not_reported(vault, identity)
         raw_key = bytearray(crypto.parse_recovery_key(escrow_key, prefix="SVTR1"))
         try:
             enc_public_key = crypto.x25519_public(bytes(raw_key))

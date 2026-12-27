@@ -52,13 +52,15 @@ def about_items(entries: tuple[ItemQuestion, ...], *, reported: bool) -> KeyChan
     for entry in entries:
         question = entry.question
         seen = "seen on this computer before" if question.author_seen_before else "never seen on this computer"
+        # The name comes last, alone: no text of an item stands in front of what the app says.
         lines.append(
-            f'  "{entry.item_name}" ({terminal_safe(question.item_type)}), written by {entry.author_name}, '
-            f"identity {question.author_fingerprint.hex()}, {seen}")
+            f"  A {terminal_safe(question.item_type)} item written by {entry.author_name}, "
+            f"identity {question.author_fingerprint.hex()}, {seen}:")
         if question.identity_here_differs:
             lines.append("    This computer knows that person under another identity: the name is not confirmed.")
         if question.author_compromised is None and not reported:
             lines.append("    Whether that identity was ever reported is not known.")
+        lines.append(f'    "{entry.item_name}"')
     return KeyChangeQuestion(tuple(lines), "Keep them in the vault?", items=entries)
 
 
@@ -92,11 +94,9 @@ def about_recovery_key(
         lines, prompt, removes_on_no=True, may_keep=keep, may_remove=may_remove, recovery=question)
 
 
-def about_returned_key(label: str, key: str) -> KeyChangeQuestion:
-    named = f'"{label}" ({key})' if label else f"({key})"
-    return KeyChangeQuestion(
-        (f"Vault recovery key {named} was no longer listed for this vault, and now it is again.",),
-        "Do you still have this key and want to keep it?")
+def about_returned_key(lines: tuple[str, ...], prompt: str) -> KeyChangeQuestion:
+    """A key of ``removed_keys.returned_question``."""
+    return KeyChangeQuestion(lines, prompt)
 
 
 async def answer_of(ask: Callable[[KeyChangeQuestion], Any], question: KeyChangeQuestion) -> Any:

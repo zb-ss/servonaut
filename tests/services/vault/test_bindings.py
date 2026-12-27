@@ -62,6 +62,7 @@ def _signing_service():
         verify_vault=lambda _vault: None,
         _active_identity_ids=lambda _vault: {_IDENTITY_ID},
         is_untrusted_signer=lambda _vault, _binder: False,
+        roster=SimpleNamespace(may_be_given_a_key=lambda _vault, _identity: True),
     )
     return VaultBindingService(None, vaults), vault, identity, public
 

@@ -151,7 +151,8 @@ class VaultBindingService:
             decode_b64(binding["signature"], "binding.signature"),
         ):
             raise VaultStateError("credential binding signature is invalid")
-        if not is_personal_scope(vault) and binder_id in self._vaults._active_identity_ids(vault):
+        if not is_personal_scope(vault) and binder_id in self._vaults._active_identity_ids(vault) \
+                and self._vaults.roster.may_be_given_a_key(vault, binder):
             self._vaults._pins.observe(binder)
         return dict(binding)
 

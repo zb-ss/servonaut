@@ -244,10 +244,11 @@ async def test_a_removal_the_service_forbids_owes_nothing(tmp_path: Path) -> Non
     key = owner.recovery_key()
     owner.service.fail[("DELETE", "escrow")] = (APIError(status=403, code="forbidden", message="no"), False)
 
-    with pytest.raises(APIError):
+    with pytest.raises(VaultUserError, match="was not removed: it still opens the vault"):
         await removed(owner, key)
 
     assert owner.removal_owed() is None and key not in owner.state.removed_recovery_keys(VAULT)
+    assert key in owner.state.refused_recovery_removals(VAULT)
 
 
 @pytest.mark.parametrize("applied", [False, True], ids=["never-sent", "answer-lost"])

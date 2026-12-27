@@ -175,6 +175,9 @@ class FakeVaults:
     def newer_chain(self, _vault_id: str) -> None:
         return None
 
+    def require_own_not_reported(self, _vault: Any, _identity: Any) -> None:
+        pass
+
     def require_may_write(self, _vault: Any) -> None:
         pass
 

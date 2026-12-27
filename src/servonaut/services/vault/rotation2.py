@@ -40,6 +40,7 @@ from .recovery_key_v2 import (
     compromised_key_question,
     recovery_keys_at_rotation,
 )
+from .state_note import disk_failed, not_noted
 from .removed_keys import excluded_ids, live_keys, may_remove, remove_command, returned_keys, short_id
 from .reported_holder import reported_identity_ids
 from .roster_pins import IdentityPinChangedError, decode_b64
@@ -147,10 +148,16 @@ async def rotate_once(
         "expected_version": run.chain.head.version, "version": made.record, "grants": grants,
         "escrow_grants": escrow_grants, "item_rewraps": rewraps,
     }, made.facts.record_hash)
-    for key in recovery.verified:
-        client._state.remember_known_recovery_key(key, day=date.today().isoformat())
-    await _settle_after(run, made.facts, [key.escrow_id for key in recovery.seal])
+    unnoted = None
+    try:
+        for key in recovery.verified:
+            client._state.remember_known_recovery_key(key, day=date.today().isoformat())
+    except Exception as exc:  # noqa: BLE001 - the change was made
+        unnoted = not_noted(exc)
+    unnoted = await _settle_after(run, made.facts, [key.escrow_id for key in recovery.seal]) or unnoted
     result: dict[str, Any] = {"vault_id": run.vault_id, "version": made.facts.version}
+    if unnoted:
+        result["state_note"] = unnoted
     if waiting:
         result["pending"] = waiting
     if left_out:
@@ -175,8 +182,8 @@ def _live(metadata: list[dict[str, Any]]) -> list[dict[str, Any]]:
 async def _returned(run: _Run) -> None:
     """A recovery key that vanished and is listed again is asked about, as for the first format."""
 
-    async def keep(label: str, key: str) -> bool:
-        return run.ask is not None and await answer_of(run.ask, about_returned_key(label, key)) is True
+    async def keep(lines: tuple[str, ...], prompt: str) -> bool:
+        return run.ask is not None and await answer_of(run.ask, about_returned_key(lines, prompt)) is True
 
     stopped = await returned_keys(run.client, run.vault, None if run.ask is None else keep)
     if stopped is not None:
@@ -343,6 +350,8 @@ async def _decide(run: _Run, question: RecoveryKeyQuestion) -> bool:
 async def _remove(run: _Run, escrow_id: str) -> None:
     try:
         await recovery_key_admin.send_removal(run.client, run.vault_id, escrow_id)
+    except recovery_key_admin.RemovalRefused as exc:
+        raise VaultRotationBlockedError(f"{_NOT_CHANGED}{exc}") from exc
     except APIError as exc:
         raise VaultRotationBlockedError(
             f"{_NOT_CHANGED}a recovery key could not be removed. Remove it with "
@@ -421,8 +430,11 @@ async def _send(run: _Run, body: dict[str, Any], record_hash: bytes) -> None:
         raise VaultRotationBlockedError(refusal) from exc
 
 
-async def _settle_after(run: _Run, made: VerifiedVersion, sealed_ids: list[str]) -> None:
-    """Read the changed vault once, so that the notes asking for this change are dropped."""
+async def _settle_after(run: _Run, made: VerifiedVersion, sealed_ids: list[str]) -> str | None:
+    """Read the changed vault once, so that the notes asking for this change are dropped.
+
+    Returns what to say if the state file could not be written.
+    """
     try:
         run.vault = await run.client.get_vault(run.vault_id)
         chain = run.client.newer_chain(run.vault_id)
@@ -431,3 +443,5 @@ async def _settle_after(run: _Run, made: VerifiedVersion, sealed_ids: list[str])
             run.settle(made_here=made, sealed_ids=sealed_ids)
     except Exception as exc:  # noqa: BLE001 - the change was made; the next reading settles it
         logger.info("Could not read the changed vault yet (%s)", type(exc).__name__)
+        return not_noted(exc) if disk_failed(exc) else None
+    return None

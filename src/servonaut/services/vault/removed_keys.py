@@ -8,14 +8,14 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from .chain import FORMAT_ONE
-from .display import terminal_safe
+from .display import shown_text, terminal_safe
 
 logger = logging.getLogger(__name__)
 
 _NOT_CHANGED = "The vault key was not changed: "
 
-#: Asked about a key that had vanished from a vault's list: its label and short id.
-RecoveryKeyAnswer = Callable[[str, str], "bool | Awaitable[bool]"]
+#: Asked about a key that is not to get a new vault key unasked: what is said about it, and the question.
+RecoveryKeyAnswer = Callable[[tuple[str, ...], str], "bool | Awaitable[bool]"]
 
 
 class Revocation(enum.Enum):
@@ -33,7 +33,7 @@ def revocation(record: Mapping[str, Any]) -> Revocation:
 
 
 def short_id(escrow_id: str) -> str:
-    return escrow_id.replace("-", "")[:8]
+    return shown_text(escrow_id.replace("-", ""))[:8]
 
 
 def listed_rows(vault: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -121,30 +121,60 @@ def still_listed(vaults: Any, vault: Mapping[str, Any]) -> str | None:
     return None
 
 
-async def returned_keys(vaults: Any, vault: Mapping[str, Any], ask: RecoveryKeyAnswer | None) -> str | None:
-    """Ask about every key that vanished and is listed again; the sentence that stops the change on a no.
+def returned_question(row: Mapping[str, Any], *, refused: bool, owner: bool) -> tuple[tuple[str, ...], str]:
+    """What is asked about a key whose removal was refused, or that vanished and is listed again."""
+    label = terminal_safe(row.get("label") or "")
+    named = f'"{label}" ' if label else ""
+    named = f"{named}(id {terminal_safe(short_id(str(row.get('escrow_id'))))})"
+    if refused:
+        return ((f"You wanted the vault recovery key {named} removed, and the service refused that.",),
+                "Keep it after all?")
+    said = f"The vault recovery key {named} was no longer listed for this vault, and now it is again."
+    if owner:
+        return (said,), "Do you still have this key and want to keep it?"
+    return ((said, "The team's owner has to tell you two things: that they still have this recovery key, and that "
+                   "they did not remove it. If they removed it, it must not get the new key: ask them to remove "
+                   "it again."),
+            "Did the owner tell you both, and do you want to keep it?")
 
-    Without somebody to ask nothing is changed either.  Only somebody who may
-    remove the key is asked: nobody else can say whether it is still wanted.
+
+def _returned_refusal(vault: Mapping[str, Any], row: Mapping[str, Any], *, refused: bool) -> str:
+    """Why the key change stops, and both ways on."""
+    owner, rotate = may_remove(vault), f"`servonaut vault rotate --vault {terminal_safe(vault.get('vault_id'))}`"
+    what = (f"you wanted {describe(row)} removed, and the service refused that."
+            if refused else f"{describe(row)} was no longer listed for this vault, and now it is again.")
+    remove = remove_command(vault, str(row.get("escrow_id")))
+    if owner:
+        how = f"Remove it with {remove}, or run {rotate} in a terminal and say whether to keep it."
+    elif refused:
+        how = f"Ask the team's owner to remove it, or run {rotate} in a terminal and say whether to keep it."
+    else:
+        how = (f"Ask the team's owner to change the vault key, or ask them whether they still have this key and "
+               f"did not remove it, and then run {rotate} in a terminal.")
+    return f"{_NOT_CHANGED}{what} {how}"
+
+
+async def returned_keys(vaults: Any, vault: Mapping[str, Any], ask: RecoveryKeyAnswer | None) -> str | None:
+    """Ask about every key that gets no new key unasked; the sentence that stops the change on a no.
+
+    These vanished and are listed again, or their removal was refused.  Without
+    somebody to ask nothing is changed either.  Someone who may not remove a
+    key is asked to have the owner's word first.
     """
     vault_id = str(vault["vault_id"])
     gone = _ids(vaults, "gone_recovery_keys", vault_id)
+    marked = _ids(vaults, "refused_recovery_removals", vault_id)
     for row in listed_rows(vault):
         escrow_id = str(row.get("escrow_id"))
         if escrow_id not in gone or revocation(row) is Revocation.REMOVED:
             continue
+        refused = escrow_id in marked
         answer: Any = False
-        if ask is not None and may_remove(vault):
-            answer = ask(terminal_safe(row.get("label") or ""), short_id(escrow_id))
+        if ask is not None:
+            answer = ask(*returned_question(row, refused=refused, owner=may_remove(vault)))
             if inspect.isawaitable(answer):
                 answer = await answer
         if answer is not True:
-            how = (
-                f"Remove it with {remove_command(vault, escrow_id)}, or run "
-                f"`servonaut vault rotate --vault {terminal_safe(vault_id)}` in a terminal and say whether to keep it."
-                if may_remove(vault) else "Ask the team's owner whether this key is theirs."
-            )
-            return (f"{_NOT_CHANGED}{describe(row)} was no longer listed for this vault, and now it is again. "
-                    f"{how}")
+            return _returned_refusal(vault, row, refused=refused)
         vaults._state.accept_gone_recovery_key(vault_id, escrow_id)
     return None

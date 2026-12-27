@@ -37,7 +37,9 @@ from .reported_holder import (
 )
 from .items import APP_KEY_TYPES
 from .key_change_questions import KeyChangeAnswer
+from .held_back import NOT_ELIGIBLE, REPORTED, UNCONFIRMED, held_back, holds_key
 from .recovery_keys import recovery_key_grant, signature_valid
+from .state_note import disk_failed, not_noted
 from .removed_keys import (
     RecoveryKeyAnswer, Revocation, describe, excluded_ids, live_keys, may_remove, remove_command,
     returned_keys, revocation, still_listed, unreadable_sentence,
@@ -383,10 +385,13 @@ class RotationService:
                 raise
             raise VaultRotationBlockedError(refusal) from exc
 
-        await self._settle_note(vault_id)
+        unnoted = await self._settle_note(vault_id)
         # This client's own finding: nothing of that name is taken from the service.
         result.pop("reported_items_note", None)
         result.pop("others_wait_note", None)
+        result.pop("state_note", None)
+        if unnoted:
+            result["state_note"] = unnoted
         if reported_items:
             result["reported_items_note"] = reported_items
         others = others_wait_sentence(waiting)
@@ -396,14 +401,16 @@ class RotationService:
             result["skipped"] = [*(result.get("skipped") or []), *left_out]
         return result
 
-    async def _settle_note(self, vault_id: str) -> None:
+    async def _settle_note(self, vault_id: str) -> str | None:
         """Read the changed vault once, so that a note asking for this change is dropped."""
         if not self._vaults.key_change_due(vault_id):
-            return
+            return None
         try:
             self._vaults.verify_vault(await self._vaults.get_vault(vault_id))
         except Exception as exc:  # noqa: BLE001 - the change was made; the next reading settles it
             logger.info("Could not read the changed vault yet (%s)", type(exc).__name__)
+            return not_noted(exc) if disk_failed(exc) else None
+        return None
 
     def _refusal_digest(self, vault: Mapping[str, Any], metadata: list[dict[str, Any]], identity: Any) -> str:
         """A digest of everything that decides whether a rotation is refused."""
@@ -598,12 +605,26 @@ class RotationService:
         taken_back = self._vaults.key_change_due(vault_id)
         confirmed = self._vaults.confirmed_access(vault_id)
         for entry in roster:
-            if not isinstance(entry, Mapping) or str(entry.get("role")) not in {"member", "admin", "owner"}:
+            if not isinstance(entry, Mapping):
                 continue
             recipient = entry.get("identity")
-            if not isinstance(recipient, Mapping) or recipient.get("grantable") is not True:
+            if isinstance(recipient, Mapping) and str(recipient.get("identity_id")) == own_id:
                 continue
-            if str(recipient.get("identity_id")) == own_id or self._vaults.roster.waits(recipient):
+            if str(entry.get("role")) not in {"member", "admin", "owner"} or entry.get("status") == NOT_ELIGIBLE:
+                if left_out is not None and holds_key(entry):
+                    left_out.append(held_back(entry, NOT_ELIGIBLE))
+                continue
+            if not isinstance(recipient, Mapping):
+                continue
+            # Before anything is pinned or asked about them.
+            reported = not self._vaults.roster.may_be_given_a_key(vault, recipient) \
+                or entry.get("status") == REPORTED
+            if reported or recipient.get("grantable") is not True:
+                had_access = holds_key(entry) or (reported and entry.get("status") in ACCESS_STATUSES)
+                if left_out is not None and had_access:
+                    left_out.append(held_back(entry, REPORTED if reported else UNCONFIRMED))
+                continue
+            if self._vaults.roster.waits(recipient):
                 continue
             if self._vaults.roster.unlisted(vault, recipient):
                 if left_out is not None:

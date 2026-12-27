@@ -9,8 +9,8 @@ from typing import Any
 
 from . import crypto
 from . import newer_grants
-from .identity_map import identities_of
 from .display import UNKNOWN_STATUS_REASON, UNLISTED_IDENTITY_REASON, roster_status
+from .held_back import REPORTED, held_back
 from .reported_holder import approval_stands
 from .roster_pins import IdentityPinChangedError
 from .team_vault_client import (
@@ -123,6 +123,12 @@ class GrantProcessor:
                 continue
             status = str(entry.get("status", ""))
             recipient = entry.get("identity")
+            # Before anything is pinned or asked about them.
+            if isinstance(recipient, Mapping) and str(recipient.get("identity_id")) != str(getattr(identity, "identity_id", None)) \
+                    and (status == REPORTED or not self._vaults.roster.may_be_given_a_key(vault, recipient)):
+                if status in ACCESS_STATUSES - {"granted"} or (chain is not None and status == "awaiting_update"):
+                    unsupported.append(held_back(entry, REPORTED))
+                continue
             if status == "granted":
                 # Another client may already have granted a member's new identity;
                 # this client's pin still names the former one until its safety
@@ -167,11 +173,6 @@ class GrantProcessor:
                     and not self._vaults.approved_by_me(str(vault["vault_id"]), entry, fingerprint))
             )
             needs_local_check = is_changed or doubtful or (needs_approval and (self._strict or not web_approval))
-            if chain is not None and str(recipient.get("identity_id")) in self._vaults.roster.reported(
-                vault, identities_of(vault) or {}
-            ):
-                unsupported.append({"user_id": entry.get("user_id"), "reason": "identity_compromised"})
-                continue
             keyed = None
             if needs_local_check:
                 if approval is None:

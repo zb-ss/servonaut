@@ -1,6 +1,7 @@
 """Showing text another user or the service chose, safely, in a terminal."""
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
@@ -14,6 +15,25 @@ def terminal_safe(value: object) -> str:
         char for char in str(value)
         if not (ord(char) < 32 or 127 <= ord(char) <= 159 or char in _BIDI_CONTROLS)
     )
+
+
+#: How much of a name or an id somebody else chose is shown.
+SHOWN_LENGTH = 60
+
+#: The two joiners some scripts need; every other format character is invisible.
+_JOINERS = ("\u200c", "\u200d")
+
+
+def shown_text(value: object, fallback: str = "") -> str:
+    """A name or an id somebody else chose, as one short line of visible text."""
+    visible = "".join(
+        char for char in str(value)
+        if char.isspace() or char in _JOINERS or unicodedata.category(char) != "Cf"
+    )
+    line = terminal_safe(" ".join(visible.split()))
+    if len(line) > SHOWN_LENGTH:
+        line = f"{line[:SHOWN_LENGTH - 3]}..."
+    return line or fallback
 
 
 def strip_terminal_controls(value: object) -> str:
@@ -44,6 +64,15 @@ UNKNOWN_STATUS_REASON = "unsupported_member_status"
 UNLISTED_IDENTITY_REASON = "identity_not_listed"
 # Why a member was left out of a vault of the newer format; set by the client.
 APP_UPDATE_REASON = "app_update_needed"
+# Why a holder got no new key, or a member no grant; set by the client, with the name.
+REPORTED_REASON = "identity_compromised"
+UNCONFIRMED_REASON = "identity_unconfirmed"
+NOT_ELIGIBLE_REASON = "not_eligible"
+_HELD_BACK = {
+    REPORTED_REASON: "their vault identity was reported as lost or stolen",
+    UNCONFIRMED_REASON: "their vault identity is not confirmed yet",
+    NOT_ELIGIBLE_REASON: "they may no longer have access to this vault",
+}
 
 _ROLE_LABELS = {"owner": "Owner", "admin": "Admin", "member": "Member", "viewer": "Viewer"}
 
@@ -159,11 +188,13 @@ class IdentityApprovalRequest(dict):
     known_as: str = ""
     #: The identity was reported; only its grant to this person is asked about.
     reported: bool = False
+    #: An earlier identity that was reported as lost or stolen.
+    was_reported: bool = False
 
     def __init__(
         self, *args: Any, retired: bool = False, blocks_vault: bool = False, is_own_account: bool = False,
         registered_again: bool = False, seen_for: str = "", seen_for_self: bool = False, known_as: str = "",
-        seen_number: str = "", reported: bool = False,
+        seen_number: str = "", reported: bool = False, was_reported: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -178,6 +209,7 @@ class IdentityApprovalRequest(dict):
         self.known_as = known_as
         # This client's finding: the identity was reported and only its grant is asked about.
         self.reported = reported
+        self.was_reported = was_reported
 
 
 def named_user(known: str, listed: str, user_id: Any) -> str:
@@ -251,6 +283,15 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
             other = "the other keys" if entry.seen_for_self else entry.seen_for
             said.append(f"Safety number of {other}: {entry.seen_number}")
         return [*said, number, f"Compare this safety number with {who} before approving."]
+    if entry.retired and entry.was_reported:
+        whose = "your account" if entry.is_own_account else label
+        return [
+            f"This earlier vault identity of {whose} was reported as lost or stolen.",
+            "Approving it lets this computer open the vault's older keys and change the vault key.",
+            "Whoever has what was lost can show the same number today.",
+            f"Safety number: {safety_number}",
+            "Compare the safety number with one written down before the report. Without one, leave it unapproved.",
+        ]
     if entry.retired:
         lines = [f"An earlier vault identity of {label} was never approved on this computer."]
     else:
@@ -334,7 +375,9 @@ def grant_summary(results: Any) -> str:
     unsupported = _unsupported(skipped_rows)
     unlisted = _unsupported(skipped_rows, UNLISTED_IDENTITY_REASON)
     outdated = _update_sentence(skipped_rows)
-    skipped = len(skipped_rows) - unsupported - unlisted - _unsupported(skipped_rows, APP_UPDATE_REASON)
+    held = _held_sentences(skipped_rows)
+    skipped = len(skipped_rows) - unsupported - unlisted - _unsupported(skipped_rows, APP_UPDATE_REASON) \
+        - sum(1 for row in skipped_rows if _named_as_held(row))
     pending = [
         entry for run in runs for entry in (run.get("pending_confirmation") or [])
         if isinstance(entry, Mapping)
@@ -350,7 +393,7 @@ def grant_summary(results: Any) -> str:
     ]
     identity_sentences = _identity_sentences(runs)
     failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
-    if not (granted or skipped or unsupported or unlisted or outdated or pending or identity_sentences):
+    if not (granted or skipped or unsupported or unlisted or outdated or held or pending or identity_sentences):
         if failures and len(_failure_sentences(runs)) == len(runs):
             return " ".join(failures)
         return " ".join(["No one is waiting for access.", *standing, *failures])
@@ -377,6 +420,7 @@ def grant_summary(results: Any) -> str:
         sentences.append(_unlisted_sentence(unlisted))
     if outdated:
         sentences.append(outdated)
+    sentences += held
     return " ".join([*sentences, *identity_sentences, *standing, *failures])
 
 
@@ -428,6 +472,20 @@ def _update_sentence(rows: Any) -> str:
     )
 
 
+def _named_as_held(row: Any) -> bool:
+    return isinstance(row, Mapping) and row.get("reason") in _HELD_BACK and bool(row.get("name"))
+
+
+def _held_sentences(rows: Any) -> list[str]:
+    """Who got no vault key and why, by name."""
+    sentences = []
+    for reason, why in _HELD_BACK.items():
+        names = [terminal_safe(row["name"]) for row in rows or () if _named_as_held(row) and row["reason"] == reason]
+        if names:
+            sentences.append(f"No vault key for {', '.join(names)}: {why}.")
+    return sentences
+
+
 def _unsupported(rows: Any, reason: str = UNKNOWN_STATUS_REASON) -> int:
     """How many rows were left out for *reason*."""
     return sum(1 for row in rows or () if isinstance(row, Mapping) and row.get("reason") == reason)
@@ -477,6 +535,9 @@ def rotation_summary(result: Any) -> str:
         sentences.append(_unlisted_sentence(unlisted))
     if outdated := _update_sentence(answer.get("skipped")):
         sentences.append(outdated)
+    sentences += _held_sentences(answer.get("skipped"))
+    if answer.get("state_note"):
+        sentences.append(str(answer["state_note"]))
     return " ".join(sentences)
 
 
@@ -584,6 +645,7 @@ def vault_key_rotated_first(outcome: Mapping[str, Any]) -> str:
         said.append(_unlisted_sentence(unlisted))
     if outdated := _update_sentence(rows):
         said.append(outdated)
+    said += _held_sentences(rows)
     return " ".join(said)
 
 

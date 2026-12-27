@@ -19,14 +19,15 @@ from ..api_client import LONG_TIMEOUT_SECONDS, APIError
 from ..format2_switch import switch_of
 from . import before_create, crypto
 from .identity_map import identities_of
-from .errors import NO_LOCAL_IDENTITY, VaultUserError
+from .display import own_identity_reported
+from .errors import NO_LOCAL_IDENTITY, OWN_IDENTITY_REPORTED, VaultUserError
 from .local_state import VaultHeadMovedError
 from . import newer_grants
 from .chain import FORMAT_TWO, VerifiedChain
 from .newer_vault import own_identity, read_newer, refusal, takes_newer_path
 from .roster_keys import RosterKeys
 from .removed_keys import note_listed
-from .reported_holder import ReportedGrant, reported_grant, reported_identity_ids, signed_key_refusal
+from .reported_holder import ReportedGrant, reported_grant, signed_key_refusal
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
 from .start_over import DiscardPreview, RemovalCounts, parse_preview, parse_removed
 from .vault_reader import VaultReader
@@ -89,6 +90,8 @@ class PendingIdentity:
     seen_number: str = field(default="", compare=False)
     # Reported as lost or compromised: only its grant to this person can be approved.
     reported: bool = False
+    #: An earlier identity that was reported: approving it lets this computer read what it signed.
+    was_reported: bool = False
 
     @property
     def safety_number(self) -> str:
@@ -577,6 +580,9 @@ class TeamVaultClient:
                 if self._pins.is_pinned(identity):
                     continue
                 retired = True
+            reported = not self.roster.may_be_given_a_key(vault, identity)
+            if reported and not retired:
+                continue  # approving it would pin it and let it be given a key
             found[str(key)] = (
                 PendingIdentity(
                     user_id=int(identity["user_id"]),
@@ -585,6 +591,7 @@ class TeamVaultClient:
                     retired=retired,
                     blocks_vault=str(key) in creators or str(key) == granter,
                     registered_again=registered_again,
+                    was_reported=reported,
                     seen_for=self.roster.other_holder(identity),
                     seen_number=self.roster.holder_number(identity),
                     replaces=None if retired else self._pins.current(identity),
@@ -688,6 +695,23 @@ class TeamVaultClient:
     def key_change_due(self, vault_id: str) -> bool:
         """Whether this vault's key still has to be changed; see ``reported_holder``."""
         return self.reported_grant_note(vault_id) is not None
+
+    def require_own_not_reported(self, vault: Mapping[str, Any], identity: Any) -> None:
+        """Before a vault key is sealed to this computer's own identity."""
+        identities = identities_of(vault, {})
+        record = identities.get(str(_value(identity, "identity_id"))) if vault else None
+        trust = record.get("trust_status") if isinstance(record, Mapping) else None
+        reported = own_identity_reported(vault, _value(identity, "user_id"), trust)
+        if not reported and self._switch.ready:  # what was seen reported before
+            own = {
+                "identity_id": str(_value(identity, "identity_id")),
+                "fingerprint": identity_fingerprint(identity).hex(),
+                "sig_public_key": base64.b64encode(
+                    crypto.public_from_seed(identity_signing_seed(identity))).decode(),
+            }
+            reported = not self.roster.may_be_given_a_key(vault, own)
+        if reported:
+            raise VaultUserError(OWN_IDENTITY_REPORTED)
 
     def key_change_due_ids(self) -> list[str]:
         return [vault_id for vault_id in self._state.reported_grant_vault_ids() if self.key_change_due(vault_id)]
@@ -806,19 +830,17 @@ class TeamVaultClient:
             if isinstance(identity, Mapping) and str(identity_id) != local_id and self._pins.is_pinned(identity)
         }
         signing_keys: dict[str, bytes] = {}
-        reported = set() if personal else reported_identity_ids(vault)
-        remembered = {mark.hex() for mark in self._state.compromised_identities()} \
-            if self._switch.ready and not personal else set()
-        # Nor is one whose grant was accepted as reported, while its key change is due.
-        noted = (self.reported_grant_note(vault_id) or {}).get("fingerprint")
-        for identity_id, identity in identities.items():
+        for identity in identities.values():
             if not isinstance(identity, Mapping):
                 raise VaultStateError("vault identity has an invalid shape")
             self._pins.verify_identity(identity)
+        # Before anything uses the answer, so that a report holds even if the rest fails.
+        self.roster.remember_reports(vault, identities)
+        reported = set() if personal else self.roster.reported(vault, identities)
+        for identity_id, identity in identities.items():
             is_active = str(identity_id) in active_identity_ids
             # A reported identity is never pinned at first sight, whatever else the answer says.
-            doubted = (str(identity_id) in reported or identity.get("fingerprint") == noted
-                       or identity.get("fingerprint") in remembered)
+            doubted = str(identity_id) in reported
             if is_active and identity.get("grantable") is True \
                     and (not doubted or self._pins.is_pinned(identity)):
                 try:
@@ -1160,6 +1182,8 @@ class TeamVaultClient:
         *,
         scope: str | None = None,
     ) -> dict[str, Any]:
+        if self._switch.ready:
+            self.require_own_not_reported({}, identity)
         if await before_create.keys_first(self, identity) and await newer_grants.creates_newer(self, identity):
             scope = scope or f"user:{int(_value(identity, 'user_id'))}"
             vault_id, record, own_grant = newer_grants.new_vault(None, scope, identity)

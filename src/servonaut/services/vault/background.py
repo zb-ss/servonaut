@@ -26,7 +26,9 @@ def log_blocked_rotation(vault_id: str | None) -> None:
     if vault_id in _LOGGED_BLOCKED_ROTATIONS:
         return
     _LOGGED_BLOCKED_ROTATIONS.add(vault_id)
-    logger.warning("Key rotation did not run for vault %s: an item in it could not be verified on this computer.", vault_id)
+    logger.warning(
+        "Key rotation did not run for vault %s: it needs somebody to answer a question or to fix something first; "
+        "run `servonaut vault rotate --vault %s`.", vault_id, vault_id)
 
 
 # Vault ids already reported as waiting for an identity approval (T9: ids only).

@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import date
 from typing import Any
 
 from servonaut.services.api_client import APIError
 
 from .chain import FORMAT_TWO, VerifiedChain
 from .display import terminal_safe
-from .errors import VaultUserError
+from .errors import VaultUserError, vault_failure_reason
+from .format2_state import removal_refused
 from .removed_keys import (
     Revocation, excluded_ids, listed_rows, live_keys, may_remove, revocation, short_id,
 )
@@ -38,6 +40,20 @@ _NOT_CONFIRMED = (
 )
 
 
+_REFUSED = (
+    "The recovery key was not removed: it still opens the vault. {reason}.{later} This computer keeps it marked "
+    "to be removed: try again with `servonaut vault escrow remove --vault {vault} --key {key}`."
+)
+_NO_VAULT = (
+    "The service did not find this vault, so nothing is known about the recovery key. Check with "
+    "`servonaut vault list`."
+)
+
+
+class RemovalRefused(VaultUserError):
+    """The service clearly said no to a removal; the text is safe to show."""
+
+
 def _holds_current(row: Mapping[str, Any], vault: Mapping[str, Any]) -> bool | None:
     """Whether the key can open the current vault key; None when the service does not say."""
     if "granted_version" not in row:
@@ -55,11 +71,16 @@ async def list_keys(vaults: Any, vault_id: str) -> dict[str, Any]:
     vault = await vaults.get_vault(vault_id)
     removed = vaults._state.removed_recovery_keys(vault_id)
     gone = vaults._state.gone_recovery_keys(vault_id)
+    refused = vaults._state.refused_recovery_removals(vault_id)
     keys = []
     for row in _standing(vault):
         escrow_id = str(row.get("escrow_id"))
         if escrow_id in removed:
             state = "removed here, but still listed"
+        elif escrow_id in refused:
+            state = (f"removal was refused on {terminal_safe(refused[escrow_id])}; try again with "
+                     f"`servonaut vault escrow remove --vault {terminal_safe(vault_id)} "
+                     f"--key {terminal_safe(short_id(escrow_id))}`")
         elif escrow_id in gone:
             state = "was no longer listed, and now is again"
         else:
@@ -121,8 +142,8 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> None:
     """Send the removal and remember it.
 
     For a vault of the newer format the change of its key is noted first, so
-    that it is made also when this run stops.  Only a refusal that says the key
-    stands drops that note.
+    that it is made also when this run stops.  A clear refusal drops that note
+    and leaves the key marked to be removed.
     """
     path = f"/api/v1/vaults/{vault_id}/escrow/{escrow_id}"
     vaults.refuse_change("DELETE", path)  # what stops here was never sent
@@ -134,12 +155,14 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> None:
     try:
         await vaults._signed("DELETE", path)
     except APIError as exc:
-        if 400 <= exc.status < 500 and exc.status != 404:
-            if chain is not None and (exc.status, exc.code) == (403, "forbidden"):
+        if removal_refused(exc.status, exc.code):
+            if chain is not None:
                 vaults._state.forget_removal_rotation(
                     vault_id, escrow_id, user_id=user_id, status=exc.status, code=exc.code)
-            raise  # a clear refusal: the key stands
-        if exc.status != 404:
+            vaults._state.mark_removal_refused(vault_id, escrow_id, day=date.today().isoformat())
+            raise _refused(vault_id, escrow_id, exc) from exc
+        # "Not found" can be said about the vault, or by something on the way: the list decides.
+        if exc.status != 404 or await _still_stands(vaults, vault_id, escrow_id):
             raise _not_confirmed(vaults, vault_id, escrow_id) from exc
     except Exception as exc:
         raise _not_confirmed(vaults, vault_id, escrow_id) from exc
@@ -147,6 +170,31 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> None:
         vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
         raise
     vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
+
+
+async def _still_stands(vaults: Any, vault_id: str, escrow_id: str) -> bool:
+    """Whether the vault still lists this key without a removal date."""
+    try:
+        vault = await vaults.get_vault(vault_id)
+    except APIError as exc:
+        if exc.status == 404:
+            raise VaultUserError(_NO_VAULT) from exc
+        raise _not_confirmed(vaults, vault_id, escrow_id) from exc
+    except Exception as exc:
+        raise _not_confirmed(vaults, vault_id, escrow_id) from exc
+    return any(str(row.get("escrow_id")) == escrow_id for row in _standing(vault))
+
+
+def _refused(vault_id: str, escrow_id: str, exc: APIError) -> RemovalRefused:
+    later = ""
+    if exc.status == 429:
+        headers = exc.response_headers or {}
+        wait = str(headers.get("Retry-After") or headers.get("retry-after") or "")
+        later = f" Try again later{f', in {int(wait)} seconds' if wait.isdigit() else ''}."
+    reason = vault_failure_reason(exc).rstrip(".")
+    return RemovalRefused(_REFUSED.format(
+        reason=f"{reason[:1].upper()}{reason[1:]}", later=later, vault=terminal_safe(vault_id),
+        key=terminal_safe(short_id(escrow_id))))
 
 
 def _newer_chain(vaults: Any, vault_id: str) -> VerifiedChain | None:

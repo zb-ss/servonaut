@@ -23,6 +23,7 @@ from typing import Any, Optional
 
 from servonaut.cli import vault_start_over
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
+from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.reported_holder import saved_under_sentence
 from servonaut.services.vault.team_vault_client import key_change_note
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
@@ -604,12 +605,10 @@ def _confirm(args: argparse.Namespace, prompt: str) -> bool:
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
 
-def _ask_about_returned_key(label: str, key_id: str) -> bool:
-    print(
-        f'The vault recovery key "{label}" (id {key_id}) was no longer listed for this vault, and now it is again.',
-        file=sys.stderr,
-    )
-    print("Do you still have this key and want to keep it? [y/N] ", end="", file=sys.stderr, flush=True)
+def _ask_about_returned_key(lines: tuple[str, ...], prompt: str) -> bool:
+    for line in lines:
+        print(line, file=sys.stderr)
+    print(f"{prompt} [y/N] ", end="", file=sys.stderr, flush=True)
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
 
@@ -706,6 +705,22 @@ def _say_owed_key_changes(services: Any, vaults: Any) -> None:
         print(
             f"The key of {called} still has to be changed after a recovery key was removed: "
             f"`servonaut vault rotate --vault {terminal_safe(vault_id)}`.", file=sys.stderr)
+
+
+def _say_refused_removals(services: Any, vaults: Any) -> None:
+    """Say which recovery keys the person wanted removed and could not."""
+    refused = getattr(services, "refused_removals", None)
+    names = {
+        str(row.get("vault_id")): row.get("name")
+        for row in (vaults if isinstance(vaults, list) else []) if isinstance(row, Mapping)}
+    rows = refused() if callable(refused) else []
+    for vault_id, escrow_id, day in rows if isinstance(rows, list) else []:
+        called = f'"{terminal_safe(names[vault_id])}"' if names.get(vault_id) else "a vault"
+        key = terminal_safe(short_id(escrow_id))
+        print(
+            f"A recovery key of {called} is still to be removed (id {key}): the removal was refused on "
+            f"{terminal_safe(day)}. Try again with `servonaut vault escrow remove --vault "
+            f"{terminal_safe(vault_id)} --key {key}`.", file=sys.stderr)
 
 
 def _say_lost_answers(services: Any) -> None:
@@ -1673,6 +1688,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 listed_vaults = await _listed_vaults(services)
                 _print_key_changes_required(listed_vaults, _own_user_id(services))
                 _say_owed_key_changes(services, _plain(listed_vaults))
+                _say_refused_removals(services, _plain(listed_vaults))
         elif command == "setup":
             result = await _invoke(
                 services,
@@ -1784,6 +1800,7 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 _print_vaults(vaults, _own_user_id(services))
                 _say_owed_key_changes(services, _plain(vaults))
+                _say_refused_removals(services, _plain(vaults))
         elif command == "items":
             listed = await _items_with_names(services, args)
             _say_reported_items(services, args.vault, listed.get("data") or [])

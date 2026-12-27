@@ -41,6 +41,7 @@ from .newer_vault import own_identity
 from .removed_keys import live_keys, short_id, still_listed
 from .reported_holder import approval_stands
 from .roster_pins import IdentityPinChangedError
+from .state_note import not_noted
 from .team_vault_client import (
     VaultRotationBlockedError,
     VaultStateError,
@@ -344,7 +345,6 @@ def _people(run: Any, identity: Any) -> tuple[list[Person], dict[int, Mapping[st
     """Everybody on the roster, with their keys checked.  Nothing is pinned."""
     client, vault = run.client, run.vault
     listed_identities = identities_of(vault) or {}
-    reported = client.roster.reported(vault, listed_identities)
     confirmed = client.confirmed_access(run.vault_id)
     people: list[Person] = []
     wires: dict[int, Mapping[str, Any]] = {}
@@ -362,7 +362,7 @@ def _people(run: Any, identity: Any) -> tuple[list[Person], dict[int, Mapping[st
         if client.roster.unlisted(vault, shown) or not isinstance(listed, Mapping):
             people.append(Person(**facts, problem="identity_unlisted"))
             continue
-        if str(shown.get("identity_id")) in reported or shown.get("grantable") is not True or (
+        if not client.roster.may_be_given_a_key(vault, shown) or shown.get("grantable") is not True or (
             status not in ACCESS_STATUSES and status != "awaiting_update"
         ):
             people.append(Person(**facts, grantable=False))
@@ -457,8 +457,15 @@ async def _send(service: RotationService, read: _Read, send: UpgradeSend) -> dic
         "expected_version": send.version, "version": made.record, "grants": grants,
         "escrow_grants": [], "item_rewraps": rewraps,
     })
-    await rotation2._settle_after(run, made.facts, [])
-    return _done(read, made.facts.version)
+    unnoted = await rotation2._settle_after(run, made.facts, [])
+    try:
+        client._state.end_refused_removals(vault_id)  # an upgrade removes every recovery key
+    except Exception as exc:  # noqa: BLE001 - the upgrade was made
+        unnoted = not_noted(exc)
+    result = _done(read, made.facts.version)
+    if unnoted:
+        result["state_note"] = unnoted
+    return result
 
 
 async def _post(client: Any, run: Any, vault_id: str, record_hash: bytes, body: dict[str, Any]) -> None:
@@ -569,12 +576,10 @@ def describe(overview: Overview) -> list[str]:
            [name(user_id) for user_id in found.members_with_outdated_devices])
     listed("Your devices that cannot open this vault until they are updated:",
            [overview.devices.get(key, key) for key in found.own_devices_outdated])
-    if overview.personal:
-        older = ", ".join(overview.devices.get(key, key) for key in found.own_devices_outdated)
+    if overview.personal:  # the devices concerned are listed just above
         lines.append(
             "This is your personal vault: your other computers with an older Servonaut cannot open it until they "
-            "are updated, and Memory Sync and config sync stop on them until then."
-            + (f" Those are: {older}." if older else ""))
+            "are updated, and Memory Sync and config sync stop on them until then.")
     if found.named_secrets or found.emergency_keys:
         lines.append(
             f"WARNING: this vault holds {found.named_secrets} named secret(s) and {found.emergency_keys} "
@@ -618,7 +623,7 @@ def describe_done(result: Mapping[str, Any]) -> list[str]:
             f"{_some(result['removed_recovery_keys'])}. No vault recovery key can open it now.")
     else:
         lines.append("No vault recovery key can open it.")
-    for key in ("reported_items_note", "earlier_change"):
+    for key in ("reported_items_note", "earlier_change", "state_note"):
         if result.get(key):
             lines.append(str(result[key]))
     return lines

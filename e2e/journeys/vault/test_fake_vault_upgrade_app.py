@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import copy
+import errno
 import inspect
 import time
 from types import SimpleNamespace
@@ -460,7 +462,7 @@ async def test_what_the_yes_is_told_about_recovery_keys_and_a_personal_vault(fak
     text = "\n".join(upgrade.describe(await upgrade.review(here.service, vault_id, devices=devices)))
 
     assert "After the upgrade no vault recovery key opens this vault." in text
-    assert "Memory Sync and config sync stop on them" in text and "Those are: Old laptop" in text
+    assert "Memory Sync and config sync stop on them" in text and text.count("Old laptop") == 1
 
 
 @pytest.mark.asyncio
@@ -554,3 +556,71 @@ async def test_what_weighs_most_is_shown_last(fake_cloud):
 
     start = next(number for number, line in enumerate(lines) if line.startswith("LOSE ACCESS"))
     assert len(lines) - start <= 6 and '"safe"' in "\n".join(lines[start:])
+
+
+@pytest.mark.asyncio
+async def test_a_report_remembered_from_a_read_keeps_that_person_out_of_the_upgrade(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    before = copy.deepcopy((world.cloud._vaults[vault_id], world.cloud._identities[MEMBER]))
+    world.cloud.report_identity_compromised(MEMBER)
+    await here.vaults.get_vault(vault_id)
+    # The service takes the report back.
+    world.cloud._vaults[vault_id], world.cloud._identities[MEMBER] = before
+
+    result = await upgraded(here, vault_id)
+
+    assert len(result["recipients"]) == 1 and len(result["lost_access"]) == 1
+    assert stored(world, vault_id)["grants"].get(MEMBER, {}).get("version") != 2
+
+
+@pytest.mark.asyncio
+async def test_an_upgrade_ends_a_refused_removal_without_asking(fake_cloud, monkeypatch):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    recovery_key(world, vault_id, "safe")
+    listed = (await here.vaults.get_vault(vault_id))["escrow"][0]["escrow_id"]
+
+    signed = here.vaults._signed
+
+    async def forbidden(method: str, *args: Any, **kwargs: Any) -> Any:
+        if method != "DELETE":
+            return await signed(method, *args, **kwargs)
+        raise APIError(status=403, code="forbidden", message="not you")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(here.vaults, "_signed", forbidden)
+        with pytest.raises(recovery_key_admin.RemovalRefused):
+            await recovery_key_admin.remove_key(here.vaults, vault_id, listed, confirm=lambda *_shown: True)
+    assert listed in here.vaults._state.refused_recovery_removals(vault_id)
+
+    result = await upgraded(here, vault_id)
+
+    assert result["removed_recovery_keys"] == ['"safe"']
+    assert here.vaults._state.refused_recovery_removals(vault_id) == {}
+
+
+@pytest.mark.parametrize("what", ["every-write", "ending-the-mark"])
+@pytest.mark.asyncio
+async def test_an_upgrade_this_computer_cannot_note_is_made_and_says_so(fake_cloud, monkeypatch, what):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    state = here.vaults._state
+    send = here.vaults.send_key_change
+
+    def full(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    async def then_full(*args: Any, **kwargs: Any) -> Any:
+        answer = await send(*args, **kwargs)
+        monkeypatch.setattr(state, "_write" if what == "every-write" else "end_refused_removals", full)
+        return answer
+
+    monkeypatch.setattr(here.vaults, "send_key_change", then_full)
+
+    result = await upgraded(here, vault_id)
+
+    assert is_newer(world, vault_id)
+    assert result["state_note"].startswith("The key was changed; this computer could not note it")
+    assert result["state_note"] in upgrade.describe_done(result)
+

@@ -19,7 +19,7 @@ from .display import member_label
 from .identity_keys import PeerState, peer_keys
 from .own_keys import learn_own_mark
 from .reported_holder import reported_identity_ids
-from .roster_pins import RosterPins
+from .roster_pins import RosterPins, decode_b64
 
 
 class RosterKeys:
@@ -161,17 +161,62 @@ class RosterKeys:
                     self._pin_keys(wire, trusted, listed)
         return waiting
 
+    def remember_reports(self, vault: Mapping[str, Any], identities: Mapping[str, Any]) -> None:
+        """Keep every report this read shows about somebody else: a later answer may leave it out.
+
+        Call once the listed keys were checked against their fingerprints, and
+        before anything uses the answer.  Our own identity is ``learn_own_mark``'s.
+        """
+        if not self._switch.ready:
+            return
+        listed = reported_identity_ids(vault)
+        local = getattr(self._store, "identity", None)
+        own = None if local is None else (local.identity_id, getattr(local, "fingerprint", None))
+        seen = [
+            wire for key, wire in identities.items()
+            if isinstance(wire, Mapping) and (str(key) in listed or wire.get("trust_status") == "compromised")
+            and (own is None or (str(key) != own[0] and wire.get("fingerprint") != own[1]))
+        ]
+        if seen:
+            self._state.note_reported(
+                [bytes.fromhex(wire["fingerprint"]) for wire in seen],
+                signing_keys=[decode_b64(wire["sig_public_key"], "sig_public_key") for wire in seen])
+
     def reported(self, vault: Mapping[str, Any], identities: Mapping[str, Any]) -> set[str]:
-        """The listed ids whose signatures prove nothing: reported now, or ever seen so."""
-        marked = {mark.hex() for mark in self._state.compromised_identities()}
+        """The listed ids that count as reported: now, or ever seen so under these keys.
+
+        Their signatures prove nothing and they are given no key.
+        """
+        marked: set[str] = set()
+        signing: frozenset[bytes] = frozenset()
+        if self._switch.ready:  # reports are only kept with the newer protection on
+            marked = {mark.hex() for mark in self._state.compromised_identities()}
+            signing = self._state.compromised_signing_keys()
         note = self._state.reported_grant_note(str(vault.get("vault_id")))
-        if note is not None:
+        local = getattr(self._store, "identity", None)
+        # A note written for another account on this computer is not about this one.
+        user_id = getattr(local, "user_id", None)
+        if note is not None and (user_id is None or note.get("user_id", user_id) == user_id):
             marked.add(str(note.get("fingerprint")))
         return reported_identity_ids(vault) | {
             str(key) for key, wire in identities.items()
             if isinstance(wire, Mapping)
-            and (wire.get("trust_status") == "compromised" or wire.get("fingerprint") in marked)
+            and (wire.get("trust_status") == "compromised" or wire.get("fingerprint") in marked
+                 or (signing and _signing_key(wire) in signing))
         }
+
+    def may_be_given_a_key(self, vault: Mapping[str, Any], wire: Mapping[str, Any]) -> bool:
+        """The one rule for sealing a vault key to a person: nobody reported gets one.
+
+        *wire* is the identity as the roster or the identity list shows it.  Both
+        are asked, so that one cannot hide what the other says.
+        """
+        identity_id = str(wire.get("identity_id"))
+        identities = identities_of(vault)
+        record = identities.get(identity_id) if isinstance(identities, Mapping) else None
+        return all(
+            identity_id not in self.reported(vault, {identity_id: shown})
+            for shown in (wire, record) if isinstance(shown, Mapping))
 
     @staticmethod
     def _named(vault: Mapping[str, Any]) -> dict[str, tuple[Any, Any, Any]]:
@@ -255,3 +300,10 @@ class RosterKeys:
     @staticmethod
     def _name(identity: Mapping[str, Any]) -> tuple[str, str, str]:
         return str(identity.get("identity_id")), str(identity.get("user_id")), str(identity.get("fingerprint"))
+
+
+def _signing_key(wire: Mapping[str, Any]) -> bytes | None:
+    try:
+        return decode_b64(wire.get("sig_public_key"), "sig_public_key")
+    except Exception:  # noqa: BLE001 - an identity without a readable key has no marked one
+        return None

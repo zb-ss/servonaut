@@ -126,7 +126,8 @@ def recipient(client: TeamVaultClient, vault: Mapping[str, Any], entry: Mapping[
     if not isinstance(shown, Mapping) or entry.get("role") not in _MEMBER_ROLES:
         return None
     listed = (identities_of(vault) or {}).get(str(shown.get("identity_id")))
-    if not isinstance(listed, Mapping) or client.roster.waits(listed):
+    if not isinstance(listed, Mapping) or client.roster.waits(listed) \
+            or not client.roster.may_be_given_a_key(vault, shown):
         return None
     try:
         plain = trusted(client, listed)

@@ -114,7 +114,9 @@ async def test_a_key_that_came_back_needs_a_yes(vaults: Any, answer: Any, stoppe
     message = await returned_keys(vaults, listing(KEPT), ask)
 
     assert (message is not None) is stopped
-    assert asked == ([] if answer is None else [("safe", "33333333")])
+    assert asked == ([] if answer is None else [(
+        ('The vault recovery key "safe" (id 33333333) was no longer listed for this vault, and now it is again.',),
+        "Do you still have this key and want to keep it?")])
     assert gone(vaults) == ({KEPT} if stopped else frozenset())
 
 
@@ -143,11 +145,13 @@ def refusal(status: int) -> APIError:
 
 
 @pytest.mark.parametrize("failure, remembered, raised", [
-    (None, True, None), (refusal(404), True, None), (refusal(403), False, APIError),
-    (refusal(429), False, APIError), (refusal(500), True, VaultUserError), (refusal(503), True, VaultUserError),
+    (None, True, None), (refusal(404), True, VaultUserError), (refusal(403), False, recovery_key_admin.RemovalRefused),
+    (refusal(429), False, recovery_key_admin.RemovalRefused), (refusal(408), True, VaultUserError),
+    (refusal(500), True, VaultUserError), (refusal(503), True, VaultUserError),
     (httpx.ReadTimeout("slow"), True, VaultUserError), (ValueError("garbled answer"), True, VaultUserError),
     (asyncio.CancelledError(), True, asyncio.CancelledError),
-], ids=["removed", "already_gone", "forbidden", "rate_limited", "500", "503", "answer_lost", "garbled", "stopped"])
+], ids=["removed", "404_still_listed", "forbidden", "rate_limited", "408", "500", "503", "answer_lost",
+        "garbled", "stopped"])
 @pytest.mark.asyncio
 async def test_a_removal_is_remembered_unless_it_was_refused(
     vaults: Any, failure: BaseException | None, remembered: bool, raised: type | None,
@@ -160,7 +164,7 @@ async def test_a_removal_is_remembered_unless_it_was_refused(
     else:
         with pytest.raises(raised) as caught:
             await remove
-        if raised is VaultUserError:
+        if raised in (VaultUserError, recovery_key_admin.RemovalRefused):
             assert f"--vault {VAULT_ID} --key 33333333`" in str(caught.value)
 
     assert client.sent == [("DELETE", KEPT)]
@@ -225,14 +229,92 @@ def test_a_key_listed_with_a_removal_date_is_never_sealed_to(vaults: Any) -> Non
     assert keys_needing_grant(listed, identity) == []
 
 
+@pytest.mark.parametrize("answer", [True, False], ids=["yes", "no"])
 @pytest.mark.asyncio
-async def test_an_admin_is_not_asked_about_a_key_that_came_back(vaults: Any) -> None:
+async def test_an_admin_keeps_a_key_that_came_back_only_after_asking_the_owner(vaults: Any, answer: bool) -> None:
+    note_listed(vaults._state, listing(KEPT), vault_format=1)
+    note_listed(vaults._state, listing(), vault_format=1)
+    asked: list = []
+
+    message = await returned_keys(
+        vaults, listing(KEPT, my_role="admin"), lambda lines, prompt: asked.append((lines, prompt)) or answer)
+
+    (lines, prompt), = asked
+    assert '"safe" (id 33333333)' in lines[0] and "did not remove it" in lines[1]
+    assert prompt == "Did the owner tell you both, and do you want to keep it?"
+    assert (message is None) is answer and gone(vaults) == (frozenset() if answer else {KEPT})
+
+
+@pytest.mark.asyncio
+async def test_without_a_terminal_an_admin_hears_both_ways(vaults: Any) -> None:
     note_listed(vaults._state, listing(KEPT), vault_format=1)
     note_listed(vaults._state, listing(), vault_format=1)
 
-    message = await returned_keys(vaults, listing(KEPT, my_role="admin"), lambda *_shown: pytest.fail("asked"))
+    message = await returned_keys(vaults, listing(KEPT, my_role="admin"), None)
 
-    assert "Ask the team's owner whether this key is theirs." in message
+    assert "Ask the team's owner to change the vault key" in message and "in a terminal" in message
+
+
+@pytest.mark.parametrize("failure, listed, remembered", [
+    (refusal(404), listing(), True), (refusal(404), listing(escrow=vault(KEPT, revoked_at="2026-01-01T00:00:00Z")["escrow"]), True),
+], ids=["not_listed", "removal_date"])
+@pytest.mark.asyncio
+async def test_not_found_counts_as_removed_only_when_the_list_agrees(
+    vaults: Any, failure: APIError, listed: dict, remembered: bool,
+) -> None:
+    client = Client(vaults._state, listed, failure)
+
+    await recovery_key_admin.send_removal(client, VAULT_ID, KEPT)
+
+    assert (KEPT in vaults._state.removed_recovery_keys(VAULT_ID)) is remembered
+
+
+@pytest.mark.asyncio
+async def test_a_vault_that_is_not_found_marks_nothing(vaults: Any) -> None:
+    client = Client(vaults._state, listing(KEPT), refusal(404))
+
+    async def missing(_vault_id: str) -> dict:
+        raise refusal(404)
+
+    client.get_vault = missing
+    with pytest.raises(VaultUserError, match="did not find this vault"):
+        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT)
+
+    assert KEPT not in vaults._state.removed_recovery_keys(VAULT_ID)
+    assert vaults._state.refused_recovery_removals(VAULT_ID) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_removal_is_asked_about_until_it_is_kept_or_gone(vaults: Any) -> None:
+    client = Client(vaults._state, listing(KEPT), refusal(403))
+    with pytest.raises(recovery_key_admin.RemovalRefused):
+        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT)
+    note_listed(vaults._state, listing(KEPT), vault_format=1)  # a read keeps the mark
+    asked: list = []
+
+    stopped = await returned_keys(vaults, listing(KEPT), lambda lines, prompt: asked.append(prompt) and False)
+    assert asked == ["Keep it after all?"] and "the service refused that" in stopped
+    shown, = (await recovery_key_admin.list_keys(client, VAULT_ID))["recovery_keys"]
+    assert shown["state"].startswith("removal was refused on ")
+
+    assert await returned_keys(vaults, listing(KEPT), lambda *_shown: True) is None
+    assert gone(vaults) == frozenset() and vaults._state.refused_recovery_removals(VAULT_ID) == {}
+
+
+@pytest.mark.parametrize("later", ["removed_now", "removed_elsewhere"])
+@pytest.mark.asyncio
+async def test_a_removal_ends_the_mark(vaults: Any, later: str) -> None:
+    client = Client(vaults._state, listing(KEPT), refusal(403))
+    with pytest.raises(recovery_key_admin.RemovalRefused):
+        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT)
+
+    if later == "removed_now":
+        client.failure = None
+        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT)
+    else:
+        note_listed(vaults._state, listing(), vault_format=1)
+
+    assert vaults._state.refused_recovery_removals(VAULT_ID) == {}
 
 
 def test_an_id_spelled_another_way_is_no_recovery_key_id() -> None:
