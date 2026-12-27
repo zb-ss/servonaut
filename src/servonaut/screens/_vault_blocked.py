@@ -7,6 +7,7 @@ from typing import Any, Optional
 from servonaut.i18n import tr, trc, trn
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.onboarding import HOLDER_NEEDS_SUPPORT, escrow_recover_command
+from servonaut.services.vault.app_update import NEEDS_UPDATE
 from servonaut.services.vault.start_over import can_discard, holder_names
 
 Show = Callable[[object], str]
@@ -18,8 +19,10 @@ _STATE_WORDS = {
     "held_by_member": trc("vault state", "held by a member"),
     "waiting": trc("vault state", "waiting for access"),
     "no_access": trc("vault state", "no access"),
+    "needs_update": trc("vault state", "needs a newer Servonaut"),
 }
 _PERSONAL_SENTENCES = {
+    NEEDS_UPDATE: tr("Your personal vault uses the new vault format. Update Servonaut on this computer to open it."),
     "start_over": tr(
         "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device "
         "and no recovery key holds its key. "
@@ -75,6 +78,10 @@ def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show) -> str:
             "recovered key to it that this version cannot use. Keep the vault if you want to wait for one that "
             "can. To start over with an empty vault instead, choose Start over on the Vault screen; the items "
             "in the old one are lost.")
+    if code == NEEDS_UPDATE and vault.get("kind") != "personal":
+        team = show(vault.get("name") or tr("Unnamed vault"))
+        return tr('The team vault "{vault}" uses the new vault format. Update Servonaut on this computer to open it.',
+                  vault=team)
     if code in _PERSONAL_SENTENCES:
         return _PERSONAL_SENTENCES[code]
     name = show(vault.get("name") or tr("Unnamed vault"))

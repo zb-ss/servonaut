@@ -13,7 +13,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError, VaultFormatRequiredError
-from servonaut.services.client_identity import format_update_required_message
+from servonaut.services.client_identity import format_update_required_message, get_client_identity
+from servonaut.services.version_policy import compare_versions
 
 from .crypto import IntegrityError, UnknownSignerError
 from .display import strip_terminal_controls, terminal_safe
@@ -27,6 +28,10 @@ _UUID_TEXT = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-
 
 class VaultUserError(RuntimeError):
     """A fixed, secret-free message that is safe to show the user as-is."""
+
+
+class VaultAppUpdateNeeded(VaultUserError):
+    """A vault is in a format this version of Servonaut does not open: an update helps."""
 
 
 class VaultRecoveryNotConfirmed(VaultUserError):
@@ -399,6 +404,8 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     ),
     "refused": "the Servonaut service refused ({reason})",
 }.items()}
+# A whole sentence of its own: trying again does not help here.
+_START_OVER_REFUSALS["needs_update"] = "nothing was removed. {reason}"
 _START_OVER_REFUSALS["vault_gone"] = "this vault no longer exists; nothing was changed on this computer"
 _START_OVER_REFUSALS["outcome_pending"] = (
     "the Servonaut service did not answer. Your vault is still there right now, but the request may still "
@@ -467,6 +474,9 @@ def vault_format_message(reason: str, *, missing_library: bool, minimum_version:
     update, missing = _FORMAT_REASONS.get(reason, _FORMAT_REASONS["vault_format_2"])
     if missing_library:
         return missing
+    # A minimum this app already meets would only say that the update changes nothing.
+    if minimum_version and compare_versions(minimum_version, get_client_identity().version) != 1:
+        minimum_version = ""
     return f"{update} (version {minimum_version} or newer)" if minimum_version else update
 
 

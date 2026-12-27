@@ -28,6 +28,7 @@ from servonaut.screens._vault_blocked import unopenable_sentence
 from servonaut.screens._demo_resolve import connection_instance, display_text, replace_instances, team_rows
 from servonaut.services.shared_servers import is_shared_row
 from servonaut.services.vault import crypto
+from servonaut.services.vault.app_update import needs_app_update
 from servonaut.services.vault.auto_bind import (
     FETCH_FAILED,
     FETCHED,
@@ -668,6 +669,12 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     or (team_entry.get("name") if team_entry else None)
                     or team_info.get("name") or v.get("label") or slug
                 )
+                if needs_app_update(v):
+                    not_offered.append(tr(
+                        "{vault}: its vault uses the new vault format; update Servonaut on this computer to open it",
+                        vault=label,
+                    ))
+                    continue
                 if v.get("my_grant") is None:
                     not_offered.append(tr("{vault}: your access to its vault is not granted yet", vault=label))
                     continue

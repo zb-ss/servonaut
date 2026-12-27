@@ -437,6 +437,11 @@ def grant_summary(results: Any) -> str:
     ]
     identity_sentences = _identity_sentences(runs)
     failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
+    newer = _left_out_for_update(runs)
+    if newer and all(run.get("needs_update") for run in runs):
+        return newer
+    if newer:
+        failures.append(newer)
     if not (granted or skipped or unsupported or unlisted or outdated or held or pending or identity_sentences):
         if failures and len(_failure_sentences(runs)) == len(runs):
             return " ".join(failures)
@@ -466,6 +471,22 @@ def grant_summary(results: Any) -> str:
         sentences.append(outdated)
     sentences += held
     return " ".join([*sentences, *identity_sentences, *standing, *failures])
+
+
+def _left_out_for_update(runs: list[Mapping[str, Any]]) -> str:
+    """The vaults a run over all of them left out because opening them takes a newer version."""
+    names = []
+    for run in runs:
+        vault = run.get("vault") if run.get("needs_update") else None
+        if isinstance(vault, Mapping):
+            name = shown_text(vault.get("name") or "", "Unnamed vault")
+            names.append("your personal vault" if vault.get("kind") == "personal" else f'the team vault "{name}"')
+    if not names:
+        return ""
+    return (
+        f"Left out, because they use the new vault format: {', '.join(names)}. "
+        "Update Servonaut on this computer to open them."
+    )
 
 
 def _recovery_key_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
