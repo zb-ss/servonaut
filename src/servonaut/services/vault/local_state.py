@@ -228,39 +228,18 @@ class VaultLocalState(Format2State):
     def owe_recovery_key_change(self, note: Any) -> None:
         """The note of a recovery and, with it, the mark that everybody is asked about again.
 
-        A mark made here says that nothing shows yet the recovery went through;
-        one that was there before is left as it is.
+        Both are written before the request goes out, and no answer takes the
+        mark back: a refusal or an older grant listed again shows nothing about
+        whether the request was carried out. A mark this account already has
+        stays as it is, with its confirmations.
         """
         def mark(state: dict[str, Any]) -> None:
             found = _access_mark(state, note.vault_id)
             if found is None or found.get("user_id") not in (None, note.user_id):
                 _put(state, "ask_before_access", note.vault_id,
-                     {"user_id": note.user_id, "confirmed": [], "unanswered": note.version})
+                     {"user_id": note.user_id, "confirmed": []})
 
         self.owe_rotation(note, also=mark)
-
-    def unanswered_recovery(self, vault_id: str, user_id: int) -> int | None:
-        """The key version of a recovery that left its mark and was never seen to go through."""
-        marks = self.load().get("ask_before_access")
-        mark = marks.get(vault_id) if isinstance(marks, dict) else None
-        if not isinstance(mark, dict) or mark.get("user_id") != user_id:
-            return None
-        version = mark.get("unanswered")
-        return version if type(version) is int else None
-
-    def settle_recovery_mark(self, vault_id: str, user_id: int, *, went_through: bool) -> None:
-        """Keep the mark of a recovery that went through; take back that of one that certainly did not."""
-        if self.unanswered_recovery(vault_id, user_id) is None:
-            return
-
-        def settle(state: dict[str, Any]) -> None:
-            mark = _access_mark(state, vault_id)
-            marks = state.get("ask_before_access")
-            if mark is None or not isinstance(marks, dict) or marks[vault_id].get("unanswered") is None:
-                return
-            _put(state, "ask_before_access", vault_id, mark if went_through else None)
-
-        self.update(settle)
 
     def confirm_access(self, vault_id: str, user_id: int, fingerprint: str) -> None:
         """Remember that the person let this identity in; only a marked vault keeps track."""

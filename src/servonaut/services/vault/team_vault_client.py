@@ -589,8 +589,6 @@ class TeamVaultClient:
             # A read that overlaps a rotation looks like this; the next one is settled.
             vault = await self.fetch_vault(vault_id)
             self.verify_vault(vault, confirm_changed_identities=confirm_changed_identities)
-        if vault_id in self._newer:  # only a vault of the newer format is recovered this way
-            self._drop_unmet_recovery_mark(vault)
         return vault
 
     def _active_identity_ids(self, vault: Mapping[str, Any]) -> set[str]:
@@ -806,26 +804,6 @@ class TeamVaultClient:
         if mark is None or not self._is_for_this_account(mark):
             return None
         return set(mark["confirmed"])
-
-    def _drop_unmet_recovery_mark(self, vault: Mapping[str, Any]) -> None:
-        """Take back the mark of an unanswered recovery once somebody else is seen to have let us in.
-
-        Our grant of that very key version would be the one we made ourselves,
-        had the recovery gone through.
-        """
-        vault_id, user_id = str(vault.get("vault_id")), self._signed_in_user()
-        version = None if user_id is None else self._state.unanswered_recovery(vault_id, user_id)
-        grant = vault.get("my_grant")
-        if version is None or vault.get("current_version") != version or not isinstance(grant, Mapping):
-            return
-        own_id = str(_value(getattr(self._identity_store, "identity", None), "identity_id"))
-        if grant.get("version") != version or str(grant.get("granter_identity_id")) == own_id:
-            return
-        try:
-            self.open_my_grant(vault, for_newer=True)
-        except (VaultRefused, VaultStateError, VaultUserError, crypto.VaultCryptoError):
-            return
-        self._state.settle_recovery_mark(vault_id, user_id, went_through=False)
 
     def confirm_access(self, vault_id: str, fingerprint: bytes) -> None:
         user_id = self._signed_in_user()

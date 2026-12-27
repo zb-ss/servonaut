@@ -18,7 +18,6 @@ from .chain import VaultRefused
 from .crypto import IntegrityError, VaultCryptoError
 from .display import terminal_safe
 from .errors import CONTACT_URL, VaultUserError, vault_failure_reason
-from .format2_state import clearly_refused
 from .formats import FORMAT_TWO, TWO, recovery_keys_digest
 from .identity_map import identities_of
 from .key_change_questions import KeyChangeAnswer, KeyChangeQuestion, about_recovery_key, answer_of
@@ -169,7 +168,6 @@ async def recover(
         # An earlier recovery went through and its key change did not.
         if not key_change_owed(client, case.vault):
             raise VaultUserError(_OPEN_ALREADY)
-        client._state.settle_recovery_mark(vault_id, case.me.user_id, went_through=True)
     else:
         kept, declined = await _decide_others(client, case, found, ask)
         typed.update(kept)
@@ -265,11 +263,8 @@ async def _send(client: Any, case: recovery_setup.Case, found: FoundRecoveryKey)
         await client._signed("POST", f"{path}/recover", recovery.body)
     except APIError as exc:
         if exc.code != "already_granted":
-            if clearly_refused(exc.status, exc.code):
-                client._state.settle_recovery_mark(vault_id, case.me.user_id, went_through=False)
             raise
         await _require_granted(client, vault_id)
-    client._state.settle_recovery_mark(vault_id, case.me.user_id, went_through=True)
     if found.recovery.owner_verified:
         client._state.remember_known_recovery_key(found.recovery, day=date.today().isoformat())
 

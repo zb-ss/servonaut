@@ -99,38 +99,45 @@ async def test_a_listed_member_gets_the_new_key_only_after_a_yes(
     assert [row["recipient_user_id"] for row in body["grants"]] == [BOB.user_id]
 
 
+REFUSALS = [(403, "forbidden"), (404, "not_found"), (422, "validation_failed"), (409, "version_conflict")]
+
+
 @pytest.mark.asyncio
-async def test_a_recovery_request_that_is_refused_takes_the_mark_back(tmp_path: Path) -> None:
+@pytest.mark.parametrize("carried_out", [True, False], ids=["carried out", "not carried out"])
+@pytest.mark.parametrize("status, code", REFUSALS, ids=[code for _status, code in REFUSALS])
+async def test_a_refusal_does_not_take_the_mark_back(
+    tmp_path: Path, status: int, code: str, carried_out: bool,
+) -> None:
     owner = Loser(tmp_path)
     await owner.lose()
-    owner.service.fail[("POST", "recover")] = (APIError(status=403, code="forbidden", message="no"), False)
+    add_member(owner)
+    owner.service.fail[("POST", "recover")] = (APIError(status=status, code=code, message="no"), carried_out)
 
     with pytest.raises(APIError):
         await owner.recover(ask=says_yes([]))
 
-    assert mark(owner) is None
+    assert mark(owner) == {"user_id": ALICE.user_id, "confirmed": []}
+    owner.service.sent.clear()
+    await owner.recover(ask=says_yes([]))
+    assert recipients(owner) == [ALICE.user_id]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("then", ["refused", "goes through"])
-async def test_the_mark_of_a_request_without_an_answer_is_settled_by_the_next_try(
-    tmp_path: Path, then: str,
-) -> None:
+async def test_an_older_grant_by_somebody_else_does_not_take_the_mark_back(tmp_path: Path) -> None:
     owner = Loser(tmp_path)
     await owner.lose()
+    add_member(owner)
     owner.service.fail[("POST", "recover")] = (ConnectionError("gone"), False)
     with pytest.raises(ConnectionError):
         await owner.recover(ask=says_yes([]))
-    assert mark(owner) == {"user_id": ALICE.user_id, "confirmed": [], "unanswered": 1}
+    owner.service.answer["my_grant"] = grant_by(owner, BOB)
 
-    if then == "refused":
-        owner.service.fail[("POST", "recover")] = (APIError(status=409, code="conflict", message="no"), False)
-        with pytest.raises(APIError):
-            await owner.recover(ask=says_yes([]))
-        assert mark(owner) is None
-    else:
-        await owner.recover(ask=says_yes([]))
-        assert mark(owner) == {"user_id": ALICE.user_id, "confirmed": []}
+    await owner.client.get_vault(VAULT)
+
+    assert mark(owner) == {"user_id": ALICE.user_id, "confirmed": []}
+    owner.service.sent.clear()
+    await owner.rotation.rotate(VAULT, ask=says_yes([]))
+    assert recipients(owner) == [ALICE.user_id]
 
 
 @pytest.mark.asyncio
@@ -145,24 +152,6 @@ async def test_a_mark_that_was_there_before_stays_when_the_recovery_is_refused(t
         await owner.recover(ask=says_yes([]))
 
     assert mark(owner) == before
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("granter", [BOB.identity_id, ALICE.identity_id], ids=["by somebody else", "by oneself"])
-async def test_the_mark_of_an_unanswered_request_goes_once_somebody_else_let_us_in(
-    tmp_path: Path, granter: str,
-) -> None:
-    owner = Loser(tmp_path)
-    await owner.lose()
-    add_member(owner)
-    owner.service.fail[("POST", "recover")] = (ConnectionError("gone"), False)
-    with pytest.raises(ConnectionError):
-        await owner.recover(ask=says_yes([]))
-    owner.service.answer["my_grant"] = grant_by(owner, ALICE if granter == ALICE.identity_id else BOB)
-
-    await owner.client.get_vault(VAULT)
-
-    assert (mark(owner) is None) is (granter == BOB.identity_id)
 
 
 def person(tail: str) -> OwnIdentity:

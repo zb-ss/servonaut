@@ -15,10 +15,10 @@ from typing import Any
 from servonaut.services.api_client import APIError
 
 from . import crypto
-from .display import terminal_safe
+from .display import member_reported, reported_as_lost_or_stolen, terminal_safe
 from .errors import VaultUserError
 from .roster_pins import decode_b64
-from .removed_keys import Revocation, excluded_ids, revocation, unreadable_sentence
+from .removed_keys import Revocation, excluded_ids, may_remove, remove_command, revocation, unreadable_sentence
 from .team_vault_client import (
     TeamVaultClient,
     identity_signing_seed,
@@ -49,6 +49,36 @@ def check_label(label: Any) -> None:
         or label != label.strip() or terminal_safe(label) != label
     ):
         raise VaultUserError(LABEL_REFUSED)
+
+
+def reported_identity_ids(vault: Mapping[str, Any]) -> set[str]:
+    """The identities a report is listed for: with the identity itself, or in the row of its member."""
+    identities = vault.get("identities")
+    listed = identities.items() if isinstance(identities, Mapping) else ()
+    rows = [entry for entry in vault.get("roster") or [] if isinstance(entry, Mapping) and member_reported(entry)]
+    return {
+        str(identity_id) for identity_id, identity in listed
+        if isinstance(identity, Mapping) and reported_as_lost_or_stolen(identity)
+    } | {
+        str(entry["identity"]["identity_id"]) for entry in rows
+        if isinstance(entry.get("identity"), Mapping) and entry["identity"].get("identity_id")
+    }
+
+
+def keys_of_reported_identities(
+    vault: Mapping[str, Any], escrow_ids: Collection[str], reported: Collection[str],
+) -> list[dict[str, str]]:
+    """Which of the recovery keys in *escrow_ids* were registered with an identity in *reported*.
+
+    Each row names the command that removes the key, ``""`` where the reader may not.
+    """
+    return [
+        {"escrow_id": str(row["escrow_id"]), "label": str(row.get("label") or ""),
+         "remove_command": remove_command(vault, str(row["escrow_id"])) if may_remove(vault) else ""}
+        for row in vault.get("escrow") or ()
+        if isinstance(row, Mapping) and str(row.get("escrow_id")) in escrow_ids
+        and str(row.get("owner_identity_id")) in reported
+    ]
 
 
 def signature_valid(vault_id: str, row: Mapping[str, Any], owner_public: bytes) -> bool:

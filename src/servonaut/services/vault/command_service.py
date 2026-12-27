@@ -23,7 +23,7 @@ import tempfile
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, MutableMapping, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence
 
 from servonaut.config.manager import ConfigManager
 from servonaut.services.api_client import APIClient
@@ -55,6 +55,7 @@ from .display import (
     own_identity_reported,
     terminal_safe,
     vault_owner_label,
+    vault_key_rotated_first,
 )
 from .errors import (
     NEWER_KEY_OLDER_VAULT,
@@ -483,6 +484,7 @@ async def _process_vault_grants(
     reported_items = earlier_change = keys_line = unnamed = None
     held = False
     rotation = vault.get("rotation", {})
+    reported_keys: list[Any] = []
     left_out: list[Any] = []
     rotated_now = False
     if (
@@ -500,6 +502,7 @@ async def _process_vault_grants(
             earlier_change = (rotated or {}).get("earlier_change")
             keys_line = (rotated or {}).get("recovery_keys_line")
             unnamed = (rotated or {}).get("unnamed_holders_note")
+            reported_keys = (rotated or {}).get("reported_recovery_keys") or []
             if taken:
                 # The rest of this run must not use the key that was just replaced.
                 vault = await service.vaults.fetch_vault(str(vault["vault_id"]))
@@ -523,6 +526,9 @@ async def _process_vault_grants(
     run.pop("rotation_not_allowed", None)
     run.pop("recovery_keys_line", None)
     run.pop("unnamed_holders_note", None)
+    run.pop("reported_recovery_keys", None)
+    if reported_keys:
+        run["reported_recovery_keys"] = reported_keys
     if unnamed:
         run["unnamed_holders_note"] = unnamed
     if keys_line:
@@ -655,7 +661,8 @@ async def _retry_blocked_rotations(
     for blocked_id in list(blocked):
         try:
             rotated = await service.rotation.rotate(blocked_id, **rotating(blocked_id))
-            said = {key: (rotated or {}).get(key) for key in ("recovery_keys_line", "unnamed_holders_note")}
+            said = {key: (rotated or {}).get(key)
+                    for key in ("recovery_keys_line", "unnamed_holders_note", "reported_recovery_keys")}
             for run in runs:
                 if str((run.get("vault") or {}).get("vault_id")) == blocked_id:
                     run.update({key: line for key, line in said.items() if line})
@@ -688,6 +695,20 @@ def _may_be_closed_vault(exc: BaseException) -> bool:
     if isinstance(exc, APIError):
         return exc.status == 403 and exc.code not in _IDENTITY_CODES
     return isinstance(exc, crypto.UnknownSignerError)
+
+
+@contextlib.contextmanager
+def _after_key_change(key_change: Mapping[str, Any] | None) -> Iterator[None]:
+    """A failure inside also says that the vault key was changed before it."""
+    try:
+        yield
+    except Exception as exc:
+        if key_change is None:
+            raise
+        changed = vault_key_rotated_first({
+            "vault_key_rotated": True, "members_skipped": key_change.get("skipped"),
+            "reported_recovery_keys": key_change.get("reported_recovery_keys")})
+        raise VaultUserError(f"{vault_failure_reason(exc).rstrip('.')}. {changed}") from exc
 
 
 class VaultCommandService:
@@ -2816,32 +2837,37 @@ class VaultCommandService:
         item = await self.items.get_item(vault_id, item_id)
         if item.get("type") not in {"ssh_key", "break_glass"}:
             raise VaultStateError("only an SSH vault item can be rotated on hosts")
-        members_skipped = await self._rotate_due_vault_key(vault_id, vault)
-        vault_key_rotated = members_skipped is not None
-        if vault_key_rotated:
-            # The rotation re-wrapped every item key under the new version.
-            vault = await self.vaults.get_vault(vault_id)
-            item = await self.items.get_item(vault_id, item_id)
-        payload = self.items.read_item(vault, item)
-        old_public_key = payload.get("public_key")
-        if not isinstance(old_public_key, str):
-            raise VaultStateError("SSH vault item has no public key")
-        old_fingerprint = crypto.ssh_public_fingerprint(old_public_key)
-        if payload.get("public_fingerprint") != old_fingerprint:
-            raise VaultStateError("SSH vault item public fingerprint is invalid")
+        key_change = await self._rotate_due_vault_key(vault_id, vault)
+        vault_key_rotated = key_change is not None
+        members_skipped = (key_change or {}).get("skipped")
+        with _after_key_change(key_change):
+            if vault_key_rotated:
+                # The rotation re-wrapped every item key under the new version.
+                vault = await self.vaults.get_vault(vault_id)
+                item = await self.items.get_item(vault_id, item_id)
+            payload = self.items.read_item(vault, item)
+            old_public_key = payload.get("public_key")
+            if not isinstance(old_public_key, str):
+                raise VaultStateError("SSH vault item has no public key")
+            old_fingerprint = crypto.ssh_public_fingerprint(old_public_key)
+            if payload.get("public_fingerprint") != old_fingerprint:
+                raise VaultStateError("SSH vault item public fingerprint is invalid")
         new_private = bytearray(self._new_ed25519_private_key())
         prepared: list[tuple[Mapping[str, Any], Mapping[str, Any], Any, VaultSshLease]] = []
         try:
             new_public_key = self._public_key_from_private(bytes(new_private), None)
             new_fingerprint = crypto.ssh_public_fingerprint(new_public_key)
-            targets = await self._rotation_targets(
-                team, servers, vault, vault_id, item_id, old_fingerprint,
-            )
+            with _after_key_change(key_change):
+                targets = await self._rotation_targets(
+                    team, servers, vault, vault_id, item_id, old_fingerprint,
+                )
             result: dict[str, Any] = {
                 "rotated": False, "public_fingerprint": new_fingerprint, "hosts": [],
                 "vault_key_rotated": vault_key_rotated, "item_written": False,
                 "members_skipped": members_skipped or [],
             }
+            if reported := (key_change or {}).get("reported_recovery_keys"):
+                result["reported_recovery_keys"] = reported
             outcomes: list[dict[str, Any]] = result["hosts"]
             try:
                 await self._prepare_rotation_hosts(team, targets, new_public_key, new_private, prepared, outcomes)
@@ -2877,10 +2903,10 @@ class VaultCommandService:
             for index in range(len(new_private)):
                 new_private[index] = 0
 
-    async def _rotate_due_vault_key(self, vault_id: str, vault: Mapping[str, Any]) -> list[Any] | None:
+    async def _rotate_due_vault_key(self, vault_id: str, vault: Mapping[str, Any]) -> dict[str, Any] | None:
         """Rotate the vault key first when the service says it is due.
 
-        ``None`` when it was not; otherwise whom the rotation left out.
+        ``None`` when it was not; otherwise what the rotation answered.
 
         Refuses, before any server is touched, when this user may not rotate
         it or the rotation fails.
@@ -2896,7 +2922,7 @@ class VaultCommandService:
             if isinstance(exc, APIError) and exc.status == 403:
                 raise VaultUserError(VAULT_ROTATION_NOT_PERMITTED.format(vault_id=vault_id)) from exc
             raise VaultUserError(VAULT_ROTATION_FAILED.format(reason=vault_failure_reason(exc))) from exc
-        return (rotated or {}).get("skipped") or []
+        return rotated or {}
 
     async def _prepare_rotation_hosts(
         self, team: str, targets: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
