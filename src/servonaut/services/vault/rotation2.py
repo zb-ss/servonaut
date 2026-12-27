@@ -20,19 +20,20 @@ from typing import TYPE_CHECKING, Any
 from servonaut.services.api_client import APIError
 
 from . import key_change_items, newer_grants, newer_items, recovery_key_admin
+from . import left_out as left_out_holders
 from .chain import FORMAT_TWO, OwnIdentity, TrustedIdentity, VaultRefused, VerifiedChain, VerifiedVersion
 from .crypto import VaultCryptoError
 from .display import member_label, terminal_safe
-from .formats import TWO
+from .formats import TWO, recovery_keys_digest
 from .identity_map import identities_of
 from .key_change_questions import (
     KeyChangeAnswer,
-    KeyChangeQuestion,
     about_recovery_key,
     about_returned_key,
     answer_of,
 )
 from .newer_vault import own_identity
+from .recovery_line import line_for
 from .recovery_key_v2 import (
     RecoveryKeyQuestion,
     RecoveryRotation,
@@ -78,6 +79,8 @@ class _Run:
     ask: KeyChangeAnswer | None
     #: The users without published keys that were named before anything was asked.
     named: set[Any] = field(default_factory=set)
+    #: The users with access who were named as getting no new key.
+    named_held: set[Any] = field(default_factory=set)
     #: What to say about a removal this computer could not note.
     unnoted: list[str] = field(default_factory=list)
 
@@ -105,6 +108,7 @@ class _Run:
 
 async def rotate_once(
     service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
+    approved: list[Any],
 ) -> dict[str, Any]:
     """Give a vault of the newer format a new key version.
 
@@ -129,8 +133,9 @@ async def rotate_once(
     try:
         items = await key_change_items.items_for_change(
             service, run.vault, _live(metadata), old_key=old_key, waits=waits, ask=ask, said=said)
-        await _name_left_out(run)
+        _never_had_keys(run)  # refuses before a recovery key is removed
         recovery = await _recovery_keys(run)
+        without = _never_had_keys(run)  # from the last read, as the grants are
     except VaultRotationBlockedError as exc:
         service._refusals[run.vault_id] = (digest, _now(), str(exc), exc.item_id)
         raise
@@ -140,12 +145,17 @@ async def rotate_once(
         previous_key=old_key)
     waiting: list[str] = []
     left_out: list[dict[str, Any]] = []
-    grants = await _grants(run, made, identity, approval, waiting, left_out)
+    held_for_approval: list[Mapping[str, Any]] = []
+    grants = await _grants(run, made, identity, approval, waiting, left_out, held_for_approval, approved)
     escrow_grants = [TWO.seal_recovery_grant(made.vault_key, made.facts, key, me) for key in recovery.seal]
     rewraps = []
     for item in items:
         await asyncio.sleep(0)
         rewraps.append(_rewrap(run, item, old_key, made.vault_key, made.facts))
+    found = left_out_holders.unkeyed(
+        client, run.vault, grants, held_for_approval=held_for_approval, named_apart=without)
+    await _confirm_left_out(run, without, found, grants, approved)
+    left_out = left_out_holders.replace_rows(left_out, found)
     await _send(run, {
         "expected_version": run.chain.head.version, "version": made.record, "grants": grants,
         "escrow_grants": escrow_grants, "item_rewraps": rewraps,
@@ -157,7 +167,9 @@ async def rotate_once(
     except Exception as exc:  # noqa: BLE001 - the change was made
         unnoted = not_noted(exc)
     unnoted = await _settle_after(run, made.facts, [key.escrow_id for key in recovery.seal]) or unnoted
-    result: dict[str, Any] = {"vault_id": run.vault_id, "version": made.facts.version}
+    unnoted = _forget_kept(client, run.vault_id, recovery.seal) or unnoted
+    result: dict[str, Any] = {
+        "vault_id": run.vault_id, "version": made.facts.version, "recovery_keys_line": line_for(recovery.seal)}
     notes = [*run.unnoted, *([unnoted] if unnoted else [])]
     if notes:
         result["state_note"] = " ".join(dict.fromkeys(notes))
@@ -168,6 +180,19 @@ async def rotate_once(
     if said:
         result["reported_items_note"] = said[0]
     return result
+
+
+def _forget_kept(client: Any, vault_id: str, sealed: Any) -> str | None:
+    """A kept key that was sealed to is finished; a sentence if that could not be noted."""
+    try:
+        noted = client._state.registered_recovery_keys(vault_id)
+        for key in sealed:
+            # Only the key made here is finished: a yes to another one under its id is not.
+            if noted.get(key.escrow_id) == recovery_keys_digest(key.public_key, key.proof_public_key):
+                client._state.forget_registered_recovery_key(vault_id, key.escrow_id)
+    except Exception as exc:  # noqa: BLE001 - the change was made
+        return not_noted(exc)
+    return None
 
 
 def _now() -> float:
@@ -224,18 +249,19 @@ def _never_had_keys(run: _Run) -> list[Mapping[str, Any]]:
     return without
 
 
-async def _name_left_out(run: _Run) -> None:
-    """Somebody at the screen is told who gets no new key, and can still stop."""
-    without = _never_had_keys(run)
-    run.named = {entry.get("user_id") for entry in without}
-    if not without or run.ask is None:
+async def _confirm_left_out(
+    run: _Run, without: list[Mapping[str, Any]], found: list[left_out_holders.Unkeyed],
+    grants: list[dict[str, Any]], approved: list[Any],
+) -> None:
+    """The last question before the request: who gets no new key, from what is about to be sent."""
+    if run.ask is None or not (without or found):
         return
-    names = tuple(f"  {terminal_safe(member_label(entry))}" for entry in without)
-    question = KeyChangeQuestion(
-        ("These people get no access to the new vault key until they update Servonaut:", *names),
-        "Change the vault key?")
+    names = [f"  {key_change_items.named_person(entry)}" for entry in without]
+    nobody_else = all(grant.get("recipient_identity_id") == run.me.identity_id for grant in grants)
+    question = left_out_holders.question(
+        run.vault_id, names, found, key_change_items.named_person, nobody_else=nobody_else)
     if await answer_of(run.ask, question) is not True:
-        raise VaultRotationBlockedError(f"{_NOT_CHANGED}it was not confirmed.")
+        raise VaultRotationBlockedError(left_out_holders.refusal(approved))
 
 
 # --- Recovery keys ------------------------------------------------------------
@@ -292,7 +318,27 @@ def _plan(run: _Run, answers: Mapping[RecoveryKeyQuestion, bool]) -> RecoveryRot
         run.chain, records=run.vault.get("escrow") or (), owners=_owners(run),
         signers=key_change_items.signers_for_change(run.client, run.vault), may_remove=may_remove(run.vault),
         removed_ids=removed, known=state.known_recovery_keys(vault_id), answers=answers,
-        note=state.rotation_owed(vault_id, run.me.user_id))
+        note=state.rotation_owed(vault_id, run.me.user_id),
+        registered_here=kept_unasked(run.client, run.vault, run.me), own_identity_id=run.me.identity_id)
+
+
+def kept_unasked(client: Any, vault: Mapping[str, Any], me: OwnIdentity) -> dict[str, bytes]:
+    """The keys noted as kept here that may get the vault key without a question.
+
+    None of them once the own identity is reported, and none whose removal was
+    asked for.
+    """
+    state, vault_id = client._state, str(vault["vault_id"])
+    if me.identity_id in client.roster.gone(vault):
+        return {}
+    removal = state.removal_rotation_owed(vault_id, me.user_id)
+    asked = excluded_ids(client, vault_id) | frozenset(state.refused_recovery_removals(vault_id))
+    asked |= state.removals_refused_again(vault_id)
+    if removal is not None:
+        asked |= removal.escrow_ids
+    return {
+        escrow_id: digest for escrow_id, digest in state.registered_recovery_keys(vault_id).items()
+        if escrow_id not in asked}
 
 
 async def _recovery_keys(run: _Run) -> RecoveryRotation:
@@ -334,7 +380,9 @@ async def _decide(run: _Run, question: RecoveryKeyQuestion) -> bool:
     said = None
     if question.problem == "owner_compromised":
         said = compromised_key_question(question, _owner_name(run))
-    shown = about_recovery_key(question, said, may_remove=may_remove(run.vault))
+    shown = about_recovery_key(
+        question, said, may_remove=may_remove(run.vault),
+        thrown_away=question.escrow_id in run.client._state.thrown_away_recovery_keys(run.vault_id))
     if run.ask is None:
         raise VaultRotationBlockedError(
             f"{_NOT_CHANGED}somebody has to say what happens to {shown.lines[0]} Run {run.command()} in a "
@@ -368,13 +416,12 @@ async def _remove(run: _Run, escrow_id: str) -> None:
 
 async def _grants(
     run: _Run, made: Any, identity: Any, approval: Any, waiting: list[str], left_out: list[dict[str, Any]],
+    held_for_approval: list[Mapping[str, Any]], approved: list[Any],
 ) -> list[dict[str, Any]]:
     """The grants of the new key; members without published keys are left out and named."""
     client, vault = run.client, run.vault
     roster = [entry for entry in vault.get("roster") or () if isinstance(entry, Mapping)]
     without = _never_had_keys(run)
-    if run.ask is not None and not {entry.get("user_id") for entry in without} <= run.named:
-        raise VaultChangedMeanwhileError()  # not named before the yes
     left_out.extend(newer_grants.left_out(entry) for entry in without)
     chosen = {**vault, "roster": [entry for entry in roster if entry not in without]}
 
@@ -386,8 +433,10 @@ async def _grants(
         await client._signed(
             "POST", f"/api/v1/vaults/{run.vault_id}/recipients/{entry['user_id']}/approve",
             newer_grants.approval(client, run.chain, to))
+        approved.append(entry)
 
-    recipients = await run.service._recipients(chosen, identity, approval, waiting, left_out, approve)
+    recipients = await run.service._recipients(
+        chosen, identity, approval, waiting, left_out, approve, held_for_approval=held_for_approval)
     entries = {
         str((entry.get("identity") or {}).get("identity_id")): entry for entry in chosen["roster"]
     }

@@ -19,6 +19,8 @@ class ItemQuestion:
     question: Question
     item_name: str
     author_name: str
+    #: Why the person is asked, as sentences; what only the service says is said as that.
+    reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,9 @@ class KeyChangeQuestion:
     may_remove: bool = True
     items: tuple[ItemQuestion, ...] = ()
     recovery: RecoveryKeyQuestion | None = None
+    #: Exactly what an answer is for, so that it can stand for the same thing
+    #: asked again in the same vault; empty: it is asked again every time.
+    about: tuple[object, ...] = ()
 
 
 KeyChangeAnswer = Callable[[KeyChangeQuestion], "bool | None | Awaitable[bool | None]"]
@@ -45,9 +50,12 @@ KeyChangeAnswer = Callable[[KeyChangeQuestion], "bool | None | Awaitable[bool | 
 
 def about_items(entries: tuple[ItemQuestion, ...], *, reported: bool) -> KeyChangeQuestion:
     """One set of items; a yes counts for all of them."""
+    # The heading speaks of a report only over items that each say what the service lists of one.
+    listed = reported and all(any("reported lost or stolen" in reason for reason in entry.reasons) for entry in entries)
     lines = [
-        "These items were written, or last given a new vault key, by a vault identity reported as lost or stolen:"
-        if reported else "The people who wrote these items may no longer write to this vault:"
+        "These items are kept only if you say so. What the service lists as a report of a lost or stolen vault "
+        "identity touches them:"
+        if listed else "These items are kept only if you say so:"
     ]
     for entry in entries:
         question = entry.question
@@ -60,8 +68,11 @@ def about_items(entries: tuple[ItemQuestion, ...], *, reported: bool) -> KeyChan
             lines.append("    This computer knows that person under another identity: the name is not confirmed.")
         if question.author_compromised is None and not reported:
             lines.append("    Whether that identity was ever reported is not known.")
+        lines.extend(f"    {reason}" for reason in entry.reasons)
         lines.append(f'    "{entry.item_name}"')
-    return KeyChangeQuestion(tuple(lines), "Keep them in the vault?", items=entries)
+    return KeyChangeQuestion(
+        tuple(lines), "Keep them in the vault?", items=entries,
+        about=("items", *((entry.question, entry.reasons) for entry in entries)))
 
 
 _PROBLEMS = {
@@ -76,8 +87,12 @@ _SOUND = frozenset({None, "grant_proof_invalid", "owner_compromised"})
 
 def about_recovery_key(
     question: RecoveryKeyQuestion, said: str | None = None, *, may_remove: bool = True,
+    opens_now: bool = False, thrown_away: bool = False,
 ) -> KeyChangeQuestion:
-    """A live recovery key somebody has to decide about; *said* replaces the usual reason."""
+    """A live recovery key somebody has to decide about; *said* replaces the usual reason.
+
+    *opens_now*: no key change is being made; a yes gives it the current key.
+    """
     name = question.label if question.label is not None else question.known_label
     label = f'"{terminal_safe(name)}"' if name else "without a checked label"
     seen = "" if question.known_label is not None else ", never seen on this computer"
@@ -86,12 +101,17 @@ def about_recovery_key(
         f"Vault recovery key {label} ({short_id(question.escrow_id)}){seen}.",
         said if said is not None else _PROBLEMS.get(question.problem, _PROBLEMS["recovery_record_invalid"]),
     )
-    if not may_remove:
+    if thrown_away:  # the registration was refused here: nobody has the paper
+        lines += ("You were told to throw its paper away.",)
+    if opens_now:
+        prompt = "Keep it and let it open the vault, or remove it?" if keep else "Remove it?"
+    elif not may_remove:
         prompt = "Keep it and give it the new vault key?"
     else:
         prompt = "Keep it and give it the new vault key, or remove it?" if keep else "Remove it?"
     return KeyChangeQuestion(
-        lines, prompt, removes_on_no=True, may_keep=keep, may_remove=may_remove, recovery=question)
+        lines, prompt, removes_on_no=True, may_keep=keep, may_remove=may_remove, recovery=question,
+        about=("recovery key", question))
 
 
 def about_returned_key(lines: tuple[str, ...], prompt: str) -> KeyChangeQuestion:

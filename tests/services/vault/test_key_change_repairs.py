@@ -161,7 +161,7 @@ async def test_a_holder_who_may_no_longer_have_access_is_named_by_the_change(tmp
     result = await owner.rotate()
 
     assert [grant["recipient_user_id"] for grant in owner.body()["grants"]] != [BOB.user_id]
-    assert ("may no longer have access" in rotation_summary(result)) is held
+    assert ("no longer lists them as somebody who may have it" in rotation_summary(result)) is held
 
 
 @pytest.mark.parametrize("value, shown", [

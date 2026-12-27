@@ -412,7 +412,9 @@ async def test_vault_frames_use_native_role_geometry_without_outer_scroll(case: 
         app.pop_screen()
 
 
-LONG_NAMES = {"reveal", "secret", "recovery", "sas", "member", "pending", "add-device", "fetch", "review"}
+LONG_NAMES = {"reveal", "secret", "recovery", "sas", "add-device", "fetch", "review"}
+# A name somebody else chose is cut to one short line, so it leaves nothing to scroll.
+CUT_NAMES = {"member": "Example member", "pending": "Example computer"}
 
 
 @pytest.mark.asyncio
@@ -445,6 +447,29 @@ async def test_long_vault_copy_has_one_scroller_and_stationary_pinned_controls(c
         assert [widget.region for widget in pinned] == positions
         for widget in pinned:
             _exposed(app, widget)
+        assert await pilot.click(modal.query_one("#" + case.cancel, Button))
+        await wait_until(lambda: len(results) == 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [case for case in CASES if case.name in CUT_NAMES], ids=lambda case: case.name)
+@pytest.mark.parametrize("size", SIZES)
+async def test_a_very_long_name_is_cut_and_the_dialog_does_not_scroll(case: _Case, size: tuple[int, int]) -> None:
+    app = _VaultHost(False)
+    async with app.run_test(size=size) as pilot:
+        await stable_open(app, "vault")
+        results: list[Any] = []
+        modal = case.make(app.vault_command_service, True)
+        await _push(app, modal, results)
+        await pilot.pause()
+        frame = modal.query_one(DialogFrame)
+        painted = _painted(app, frame)
+        name = CUT_NAMES[case.name]
+        assert "..." in painted and painted.count(name) < 20
+        assert not [widget for widget in frame.walk_children() if widget.allow_vertical_scroll and widget.max_scroll_y > 0]
+        assert frame.max_scroll_y == 0
+        for button in modal.query_one(DialogActions).query(Button):
+            _exposed(app, button)
         assert await pilot.click(modal.query_one("#" + case.cancel, Button))
         await wait_until(lambda: len(results) == 1)
 

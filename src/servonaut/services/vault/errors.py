@@ -278,6 +278,10 @@ OWN_IDENTITY_REPORTED = (
     "your vault identity was reported compromised and has to be reset first; "
     "`servonaut vault status` says what to do before that"
 )
+OWN_IDENTITY_REPLACED = (
+    "the service lists your vault identity as replaced by a newer one, so nothing is sealed to it; "
+    "`servonaut vault status` says which identity is current"
+)
 
 _ACTIONABLE_CODES = {
     "vault_format_downgrade": (

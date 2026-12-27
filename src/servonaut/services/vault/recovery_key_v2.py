@@ -502,6 +502,8 @@ class RecoveryKeyQuestion:
     keys_digest: bytes | None = None
     #: The key a recovery of this version was just made with.
     just_used: bool = field(default=False, compare=False)
+    #: The identity whose signature on the record was checked; ``None``: none was.
+    signed_by: str | None = None
 
 
 def compromised_key_question(question: RecoveryKeyQuestion, owner_name: str | None = None) -> str:
@@ -560,6 +562,36 @@ def proven_recovery_keys(
         and record["escrow_id"] in by_id and revocation(record) is Revocation.LIVE
         and _proven(record, chain, by_id[record["escrow_id"]], signers)
     )
+
+
+def owner_verified_keys(
+    chain: VerifiedChain, records: Iterable[Any], owners: Iterable[TrustedIdentity],
+) -> list[VerifiedRecoveryKey]:
+    """The listed keys whose record verifies under one of the owner's identities."""
+    pinned = {owner.identity_id: owner for owner in owners}
+    found = []
+    for _, record, differing in _live(records):
+        owner, signed_as = _owner_of(record, chain, pinned)
+        key = None if differing else _verified(signed_as, chain, owner)
+        if key is not None:
+            found.append(key)
+    return found
+
+
+def kept_keys_as_made(
+    chain: VerifiedChain, records: Iterable[Any], me: OwnIdentity, registered_here: Mapping[str, bytes],
+) -> frozenset[str]:
+    """The ids of the noted keys listed exactly as this computer made them, under its own signature."""
+    return frozenset(
+        escrow_id for escrow_id, record, differing in _live(records)
+        if not differing and escrow_id in registered_here and _listed_digest(record) == registered_here[escrow_id]
+        and _verified(record, chain, me.with_keys) is not None
+    )
+
+
+def listed_digests(records: Iterable[Any]) -> dict[str, bytes | None]:
+    """The digest of the public keys each live record lists, signed or not."""
+    return {escrow_id: _listed_digest(record) for escrow_id, record, _ in _live(records)}
 
 
 def listed_recovery_keys(records: Iterable[Any]) -> frozenset[str]:
@@ -643,11 +675,12 @@ def _verified(
 def _question(
     record: Mapping[str, Any], label: str | None, problem: str | None,
     known: KnownRecoveryKey | None, keys_digest: bytes | None, *, just_used: bool = False,
+    signed_by: str | None = None,
 ) -> RecoveryKeyQuestion:
     made = record.get("created_at")
     return RecoveryKeyQuestion(
         record["escrow_id"], label, made if isinstance(made, str) else None, problem,
-        None if known is None else known.label, keys_digest, just_used)
+        None if known is None else known.label, keys_digest, just_used, signed_by)
 
 
 def _said_no(answers: Mapping[RecoveryKeyQuestion, bool], escrow_id: str, keys_digest: bytes | None) -> bool:
@@ -675,6 +708,8 @@ def recovery_keys_at_rotation(
     known: Mapping[str, KnownRecoveryKey],
     answers: Mapping[RecoveryKeyQuestion, bool] | None = None,
     note: RotationOwed | None,
+    registered_here: Mapping[str, bytes] | None = None,
+    own_identity_id: str | None = None,
 ) -> RecoveryRotation:
     """Which recovery keys a new version of the vault key is sealed to.
 
@@ -684,7 +719,10 @@ def recovery_keys_at_rotation(
     is whether this person may remove a recovery key.  *removed_ids* this computer
     remembers as removed; they are never sealed to.  *answers* holds the person's
     yes or no to the questions returned before; a no counts whatever else holds.
-    *known* is what this computer verified before.  A key that cannot be checked,
+    *known* is what this computer verified before.  A key in *registered_here*,
+    made and kept on this computer and not yet proven, is sealed to unasked when
+    *own_identity_id* signed its record and it lists the public keys noted then;
+    the caller leaves out any whose removal was asked for.  A key that cannot be checked,
     that an identity not among *owners* registered, or that is listed with other
     keys than the known ones, is never sealed to: it is asked about, and only a no
     moves past it, so that one bad record does not keep the vault key from ever
@@ -742,9 +780,14 @@ def recovery_keys_at_rotation(
             except (VaultRefused, crypto.VaultCryptoError):
                 # The key is the owner's; only the note of who gave it access is wrong.
                 problem = "grant_proof_invalid"
+            noted = (registered_here or {}).get(escrow_id)
+            unasked = unasked or (
+                noted is not None and noted == digest and owner.identity_id == own_identity_id)
         # With no owner to check against, no label and no date is anybody's word.
         shown = {"escrow_id": escrow_id} if problem == "owner_unknown" else record
-        question = _question(shown, label, problem, before, digest, just_used=used)
+        question = _question(
+            shown, label, problem, before, digest, just_used=used,
+            signed_by=None if signed is None else signed.owner_identity_id)
         if _said_no(answers, escrow_id, digest):
             declined.append(escrow_id)
         elif key is not None and (unasked or answers.get(question) is True):
@@ -796,6 +839,9 @@ class OwedRecovery:
     grant: tuple[str, ...] = ()
     questions: tuple[RecoveryKeyQuestion, ...] = ()
     declined: tuple[str, ...] = ()
+    #: Of each of ``grant``: its id, the digest of the public keys, and the signing identity a
+    #: person said yes to (``None``: made and noted on this computer).
+    sealable: tuple[tuple[str, bytes, str | None], ...] = field(default=(), compare=False)
 
 
 def owed_recovery_key(
@@ -814,6 +860,7 @@ def owed_recovery_key(
     answers: Mapping[RecoveryKeyQuestion, bool] | None = None,
     note: RotationOwed | None,
     removal: RemovalOwed | None,
+    every_unfinished: bool = False,
 ) -> OwedRecovery:
     """What an upgraded vault still owes its owner; asked at every opening.
 
@@ -827,7 +874,8 @@ def owed_recovery_key(
     the digest noted then, gets the vault key unasked; such a key is finished
     whatever the history of the vault.  *known* is what this computer verified
     before.  *note* and *removal* refuse everything while a change of the vault
-    key is owed.
+    key is owed.  *every_unfinished* is for a person making a key: then every
+    own key without a proof counts, also where nothing is owed for an upgrade.
     """
     _require(isinstance(chain, VerifiedChain) and isinstance(me, OwnIdentity), "not_checked")
     _require(isinstance(signers, Signers), "not_checked")
@@ -847,15 +895,15 @@ def owed_recovery_key(
         if owner is None or (key is not None and owner.identity_id in owner_ids):
             mine[escrow_id] = (record, signed_as, owner, key)
     upgraded = chain.format >= FORMAT_TWO and any(version.format == FORMAT_ONE for version in chain.versions)
-    if not upgraded or had_recovery_key is False:
+    if not every_unfinished and (not upgraded or had_recovery_key is False):
         # Nothing is owed for the upgrade; a registration begun here still is.
         mine = {escrow_id: found for escrow_id, found in mine.items() if escrow_id in registered_here}
         if not mine:
             return OwedRecovery(Owed.NOTHING)
     elif not mine:
-        return OwedRecovery(Owed.REGISTER)
+        return OwedRecovery(Owed.REGISTER if upgraded else Owed.NOTHING)
     answers = _require_answers(answers)
-    grant, questions, declined = [], [], []
+    grant, sealable, questions, declined = [], [], [], []
     for escrow_id, (record, signed_as, owner, key) in sorted(mine.items()):
         digest = _listed_digest(record)
         before = known.get(escrow_id)
@@ -873,18 +921,24 @@ def owed_recovery_key(
             except (VaultRefused, crypto.VaultCryptoError):
                 pass
         question = _question(
-            {"escrow_id": escrow_id}, None if key is None else key.label, problem, before, digest)
+            {"escrow_id": escrow_id}, None if key is None else key.label, problem, before, digest,
+            signed_by=None if key is None else key.owner_identity_id)
         if _said_no(answers, escrow_id, digest):
             declined.append(escrow_id)
         elif problem in (None, "owner_compromised") and granted:
             continue
-        elif (problem is None and noted == digest) or (
-                problem in (None, "owner_compromised") and answers.get(question) is True):
+        elif problem is None and noted == digest and owner.identity_id == me.identity_id:
             grant.append(escrow_id)
+            sealable.append((escrow_id, digest, None))
+        elif problem in (None, "owner_compromised") and answers.get(question) is True:
+            grant.append(escrow_id)
+            sealable.append((escrow_id, digest, key.owner_identity_id))
         else:
             questions.append(question)
     if questions:
         return OwedRecovery(Owed.ASK, questions=tuple(questions), declined=tuple(declined))
     if declined:
         return OwedRecovery(Owed.REMOVE, declined=tuple(declined))
-    return OwedRecovery(Owed.GRANT, grant=tuple(grant)) if grant else OwedRecovery(Owed.NOTHING)
+    if not grant:
+        return OwedRecovery(Owed.NOTHING)
+    return OwedRecovery(Owed.GRANT, grant=tuple(grant), sealable=tuple(sealable))

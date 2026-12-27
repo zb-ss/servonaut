@@ -70,6 +70,8 @@ def _standing(vault: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 async def list_keys(vaults: Any, vault_id: str) -> dict[str, Any]:
     vault = await vaults.get_vault(vault_id)
+    # An app that cannot read the vault gets no list of its keys: that is not "none".
+    getattr(vaults, "require_openable", lambda _vault: None)(vault)
     removed = vaults._state.removed_recovery_keys(vault_id)
     gone = vaults._state.gone_recovery_keys(vault_id)
     refused = vaults._state.refused_recovery_removals(vault_id)
@@ -85,6 +87,8 @@ async def list_keys(vaults: Any, vault_id: str) -> dict[str, Any]:
                      f"--key {terminal_safe(short_id(escrow_id))}`")
         elif escrow_id in kept:
             state = f"kept after a removal, on {terminal_safe(kept[escrow_id])}"
+            if escrow_id in gone:
+                state += "; was no longer listed, and now is again"
         elif escrow_id in gone:
             state = "was no longer listed, and now is again"
         else:
@@ -124,6 +128,7 @@ async def remove_key(
     must get no new key.
     """
     vault = await vaults.get_vault(vault_id)
+    getattr(vaults, "require_openable", lambda _vault: None)(vault)  # its list is empty here, not its keys gone
     if _newer_chain(vaults, vault_id) is None and _newer_format(vaults, vault):
         raise VaultUserError(_NEWER_FORMAT)
     if not may_remove(vault):

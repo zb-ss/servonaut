@@ -1,0 +1,131 @@
+"""Recovery keys of a newer vault with real commands at a real terminal.
+
+The newer format is off in the app as released, so each child turns it on for
+itself before the command line starts; nothing in the app can do that.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import sys
+import time
+
+import pytest
+from aiohttp import web
+
+from e2e.harness.processes import require_armed, run_cli
+from e2e.harness.terminal import _PlainText, _read_until, _start_on_pty
+from e2e.journeys.vault.test_cli_vault import (
+    _assert_only_getpass_tty_access,
+    _configure_test_custody,
+    _setup_with_recovery_confirmation,
+)
+
+pytestmark = [pytest.mark.e2e_pr]
+
+_NEWER_APP = (
+    "import servonaut.services.format2_switch as switch; switch.FORMAT2_READY = True; "
+    "from servonaut.main import main; main()"
+)
+
+
+@pytest.fixture
+def servonaut_cmd() -> list[str]:
+    return [sys.executable, "-c", _NEWER_APP]
+
+
+def _at_terminal(journey, home, servonaut_cmd, *args, yes: bool = True):
+    """Run one command on a pty: yes to each question, the asked groups of a shown recovery key."""
+    process, master = _start_on_pty(
+        [*servonaut_cmd, *args], env=journey.child_env(home), cwd=home.base, size=(250, 50))
+    screen = _PlainText()
+    asked = groups = 0
+    printed: list[str] = []
+
+    def waiting(text: str) -> bool:
+        return (text.count("[y/N]") > asked or text.count("Re-enter recovery group") > groups
+                or text.count("[Recovery key]:") > len(printed))
+
+    try:
+        while _read_until(master, screen, waiting, time.monotonic() + 40, "the next question"):
+            text = screen.text
+            if text.count("Re-enter recovery group") > groups:
+                number = int(text.split("Re-enter recovery group ")[groups + 1].split(":")[0])
+                words = next(word for word in reversed(text.split()) if word.startswith("SVTR")).split("-")
+                os.write(master, (words[number - 1] + "\n").encode("ascii"))
+                groups += 1
+            elif text.count("[Recovery key]:") > len(printed):
+                os.write(master, b"\n")
+                printed.append("named")
+            else:
+                os.write(master, b"y\n" if yes else b"n\n")
+                asked += 1
+        returncode = process.wait(timeout=40)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=10)
+        os.close(master)
+    require_armed(journey.armed_log, pid=process.pid)
+    journey.children.append(f"$ {' '.join(args)}\n[exit {returncode}]\n--- pty ---\n{screen.text}")
+    journey.take_escapes()  # getpass opens the pty of the test as /dev/tty
+    return returncode, screen.text
+
+
+def test_a_recovery_key_is_offered_after_an_upgrade_and_finished_by_a_grant_run(
+    journey, fake_cloud, cli, account_home, servonaut_cmd, monkeypatch,
+):
+    _configure_test_custody(journey)
+    home = account_home("newer-recovery-cli")
+    vault = fake_cloud.vault
+    vault.set_format2(publish_keys=True, upgrades=True)
+    setup, _key = _setup_with_recovery_confirmation(journey, home, servonaut_cmd)
+    assert setup.returncode == 0, setup.text
+    _assert_only_getpass_tty_access(journey)
+    # A vault from before the newer format: made by the app as released.
+    created = run_cli(
+        [sys.executable, "-m", "servonaut.main"], "vault", "create", "--name", "mine", "--json",
+        env=journey.child_env(home), cwd=home.base, armed_log=journey.armed_log, log=journey.children)
+    assert created.returncode == 0, created.describe()
+    (vault_id,) = vault._vaults
+    released = [sys.executable, "-m", "servonaut.main"]
+    code, old = _at_terminal(journey, home, released, "vault", "escrow", "setup", "--vault", vault_id, "--label", "old")
+    assert code == 0, old
+
+    code, upgraded = _at_terminal(journey, home, servonaut_cmd, "vault", "upgrade", "--vault", vault_id)
+
+    assert code == 0, upgraded
+    assert "Make a new vault recovery key now?" in upgraded and "is registered" in upgraded, upgraded
+    assert 'Recovery keys that open this vault now: "Recovery key".' in upgraded, upgraded
+
+    # The service takes the second key and fails the grant once: a grant run finishes it.
+    answered = vault._format2_grants
+    failed: list[bool] = []
+
+    def once(*args, **kwargs):
+        if failed:
+            return answered(*args, **kwargs)
+        failed.append(True)
+        return web.json_response({"error": {"code": "server_error", "message": "later"}}, status=500)
+
+    monkeypatch.setattr(vault, "_format2_grants", once)
+    code, made = _at_terminal(
+        journey, home, servonaut_cmd, "vault", "escrow", "setup", "--vault", vault_id,
+        "--label", "safe", "--json")
+
+    assert failed and code != 0, made
+    answer = json.loads(made[made.index("{"):made.rindex("}") + 1])
+    assert answer["can_open_vault"] is False and "SVTR2-" not in json.dumps(answer), made
+
+    code, processed = _at_terminal(
+        journey, home, servonaut_cmd, "vault", "grants", "process", "--vault", vault_id, "--json")
+
+    assert code == 0, processed
+    (result,) = json.loads(processed[processed.index("["):processed.rindex("]") + 1])
+    assert result["recovery_keys_granted"] == 1, processed
+    records = [vault._recovery_records[key] for key in vault._live_recovery_keys(vault_id)]
+    # The key from before the upgrade is gone; the two made since both have the vault key.
+    assert sorted(record["label"] for record in records) == ["Recovery key", "safe"]
+    assert all(record["_grant"] is not None for record in records)

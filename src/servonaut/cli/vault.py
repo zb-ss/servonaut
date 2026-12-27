@@ -31,6 +31,7 @@ from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
+    KeyWithheld,
     TEAM_VAULT_KEY_NOTE,
     approval_question,
     grant_summary,
@@ -338,7 +339,12 @@ def add_vault_parser(subparsers: Any) -> None:
     escrow_sub = escrow.add_subparsers(dest="vault_escrow_command", required=True)
     escrow_setup = escrow_sub.add_parser("setup", help="Create an offline escrow recovery key.")
     escrow_setup.add_argument("--vault", required=True, help=_VAULT_HELP)
-    escrow_setup.add_argument("--label", required=True)
+    newer = release_switch().ready
+    escrow_setup.add_argument("--label", required=not newer)
+    if newer:
+        escrow_setup.add_argument(
+            "--not-wanted", action="store_true",
+            help="Make none: note on this computer that the vault stays without a recovery key.")
     escrow_recover = escrow_sub.add_parser("recover", help="Recover a locked sole-owner vault with an escrow key.")
     escrow_recover.add_argument("--vault", required=True, help=_VAULT_HELP)
     escrow_recover.add_argument("--yes", action="store_true")
@@ -396,6 +402,8 @@ def _structured(value: Any) -> Any:
     """Turn dataclasses into built-in values without changing JSON data."""
     if is_dataclass(value):
         return _structured(asdict(value))
+    if isinstance(value, KeyWithheld):  # its words are not a field of the row
+        return KeyWithheld(value.words, **{key: _structured(item) for key, item in value.items()})
     if isinstance(value, Mapping):
         return {str(key): _structured(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -408,6 +416,8 @@ def _plain(value: Any) -> Any:
     value = _structured(value)
     if isinstance(value, str):
         return "".join(char for char in value if unicodedata.category(char) != "Cc")
+    if isinstance(value, KeyWithheld):
+        return KeyWithheld(_plain(value.words), **{key: _plain(item) for key, item in value.items()})
     if isinstance(value, Mapping):
         return {str(key): _plain(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -632,6 +642,85 @@ def _rotation_questions(output: bool) -> dict[str, Any]:
     return {"recovery_key": _ask_about_returned_key, "ask": _ask_about_key_change}
 
 
+def _setup_questions() -> dict[str, Any]:
+    """A recovery key of the newer format is shown to a terminal only, and may ask."""
+    if not release_switch().ready:
+        return {}
+    terminal = sys.stdin.isatty() and sys.stderr.isatty()
+    return {"terminal": terminal, "ask": _ask_about_key_change if terminal else None}
+
+
+def _say_made_recovery_key(made: Any, output: bool) -> None:
+    """The result of a setup; a key of the newer format is not part of it."""
+    if output or not isinstance(made, Mapping) or "recovery_key" in made:
+        _print(made, json_output=output)
+        return
+    for note in made.get("notes") or ():
+        print(note, file=sys.stderr)
+    listed = made.get("listed_as_made", True)  # the older format says nothing of it
+    if listed is None:
+        print(
+            "The service took the recovery key, but the vault could not be read afterwards. "
+            "`servonaut vault status` shows whether it is listed.", file=sys.stderr)
+    elif listed:  # else a note says what the service did
+        print(f'The recovery key "{terminal_safe(made.get("label"))}" is registered '
+              f'(id {terminal_safe(short_id(str(made.get("escrow_id"))))}).')
+    if made.get("grant_error"):
+        print(f"It did not get the vault key: {terminal_safe(made['grant_error'])}", file=sys.stderr)
+    if made.get("recovery_keys_line"):
+        print(made["recovery_keys_line"])
+
+
+async def _offer_recovery_key(services: Any, vault_id: str, *, ask: bool) -> int:
+    """After an upgrade that took the recovery keys away."""
+    command = f'`servonaut vault escrow setup --vault {terminal_safe(vault_id)} --label "Recovery key"`'
+    if ask:
+        print("Make a new vault recovery key now? [y/N] ", end="", file=sys.stderr, flush=True)
+    if not ask or sys.stdin.readline().strip().lower() not in {"y", "yes"}:
+        print(f"No recovery key opens this vault until one is made: {command}.", file=sys.stderr)
+        return _EXIT_OK
+    print('Name for the new recovery key [Recovery key]: ', end="", file=sys.stderr, flush=True)
+    label = sys.stdin.readline().strip() or "Recovery key"
+    try:
+        made = await _invoke(
+            services, "setup_escrow", vault_id=vault_id, label=label,
+            recovery_confirmation=_confirm_recovery_key, **_setup_questions())
+    except Exception as exc:  # the upgrade went through; this is said apart from it
+        print(f"No new recovery key was made: {vault_failure_reason(exc)}", file=sys.stderr)
+        print(f"Make one with {command}.", file=sys.stderr)
+        return _EXIT_ERROR
+    _say_made_recovery_key(made, False)
+    return _EXIT_ERROR if made.get("can_open_vault") is False else _EXIT_OK
+
+
+async def _say_recovery_reminders(services: Any, args: argparse.Namespace) -> None:
+    """After a command at a terminal: what is owed about recovery keys (standard error only)."""
+    if not release_switch().ready or bool(getattr(args, "json", False)):
+        return
+    # These two say it themselves.
+    if args.vault_command == "upgrade" or getattr(args, "vault_escrow_command", None) == "setup":
+        return
+    remind = getattr(services, "recovery_reminders", None)
+    try:
+        if not (sys.stdin.isatty() and sys.stderr.isatty()) or not callable(remind):
+            return
+        said = await remind()
+        for line in said if isinstance(said, list) else []:
+            print(line, file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - a note must not replace the command's own outcome
+        logger.debug("Could not read what is owed about recovery keys (%s)", type(exc).__name__)
+
+
+async def _then_remind(
+    services: Any, args: argparse.Namespace, run: Callable[..., Awaitable[int]], /, *given: Any, **more: Any,
+) -> int:
+    """For a command that returns by itself: the reminder follows if it went through."""
+    code = await run(*given, **more)
+    if code == _EXIT_OK:
+        await _say_recovery_reminders(services, args)
+    return code
+
+
 def _confirm_upgrade(args: argparse.Namespace, overview: Any) -> bool:
     """Show the review on standard error and ask; each grave warning needs its own yes.
 
@@ -687,6 +776,8 @@ async def _upgrade(services: Any, args: argparse.Namespace, output: bool) -> int
         _print(result, json_output=True)
     else:
         print("\n".join(upgrade_rules.describe_done(result)))
+    if isinstance(result, Mapping) and result.get("recovery_key_owed") is True:
+        return await _offer_recovery_key(services, args.vault, ask=bool(asking) and sys.stderr.isatty())
     return _EXIT_OK
 
 
@@ -789,7 +880,8 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
         _print({**removed, "vault_key_changed": True, "rotation": rotated}, json_output=True)
     else:
         print(rotation_summary(rotated))
-    print(f"To make a new vault recovery key: `servonaut vault escrow setup --vault {vault_id}`.", file=sys.stderr)
+    print(f'To make a new vault recovery key: `servonaut vault escrow setup --vault {vault_id} --label '
+          '"Recovery key"`.', file=sys.stderr)
     return _EXIT_OK
 
 
@@ -954,10 +1046,12 @@ def _confirm_recovery_key(recovery_key: str) -> bool:
     if not sys.stdin.isatty():
         print("A terminal is required to record and confirm the recovery key.", file=sys.stderr)
         return False
+    from servonaut.services.vault.crypto_v2 import RECOVERY_KEY_PREFIXES
+
     groups = [group for group in recovery_key.replace(" ", "-").split("-") if group]
     secret_indices = [
         index for index, group in enumerate(groups)
-        if group.upper() not in {"SVRK1", "SVTR1"}
+        if group.upper() not in RECOVERY_KEY_PREFIXES
     ]
     if len(secret_indices) < 2:
         print("Recovery key format could not be confirmed.", file=sys.stderr)
@@ -1534,7 +1628,9 @@ async def _delete_unverified(services: Any, args: argparse.Namespace, output: bo
     """Remove an item that does not verify, after saying what is lost."""
     found = await _invoke(services, "unverified_item", vault_id=args.vault, item_id=args.item_id)
     author = f" and its author {terminal_safe(found['author'])}" if found.get("author") else ""
-    print(f"Vault item {terminal_safe(found['item_id'])} could not be verified on this computer. "
+    said = ("could not be verified on this computer." if not found.get("why")
+            else f"stops the next change of the vault key, or is asked about there: {found['why']}.")
+    print(f"Vault item {terminal_safe(found['item_id'])} {said} "
           f"As listed in the vault, its type is {terminal_safe(found['type'])}{author}. "
           "Deleting it removes it from the vault, and its content is lost for everybody.", file=sys.stderr)
     if not _confirm(args, "Delete this item for everybody"):
@@ -1826,8 +1922,8 @@ async def _handle(args: argparse.Namespace) -> int:
                 print(f"Renamed the key to {terminal_safe(renamed['name'])}.")
         elif command == "delete":
             if args.unverified:
-                return await _delete_unverified(services, args, output)
-            return await _delete_ssh_key(services, args, output)
+                return await _then_remind(services, args, _delete_unverified, services, args, output)
+            return await _then_remind(services, args, _delete_ssh_key, services, args, output)
         elif command == "import":
             await _warn_if_team_vault(services, args.vault)
             if args.vault_import_command == "bitwarden":
@@ -1836,7 +1932,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 private_key = bytearray(key_text.encode("utf-8"))
                 del key_text
                 try:
-                    return await _import_key(
+                    return await _then_remind(services, args, _import_key,
                         services, args, output, "bitwarden",
                         private_key=private_key, source_ref=args.item,
                         name=args.name if args.name is not None else item_name,
@@ -1856,7 +1952,7 @@ async def _handle(args: argparse.Namespace) -> int:
                     print("Import cancelled; nothing was stored.", file=sys.stderr)
                     return _EXIT_ABORTED
                 try:
-                    return await _import_key(
+                    return await _then_remind(services, args, _import_key,
                         services, args, output, "ssh", path=str(key_path),
                         private_key=private_key, name=args.name,
                         break_glass_from_cidrs=args.from_cidr if args.break_glass else None,
@@ -1895,7 +1991,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 json_output=output,
             )
         elif command == "auto-bind":
-            return await _auto_bind(services, args, output)
+            return await _then_remind(services, args, _auto_bind, services, args, output)
         elif command == "upgrade":
             return await _upgrade(services, args, output)
         elif command == "rotate":
@@ -1948,6 +2044,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 # Members who need a local approval are asked about one by one.
                 processed = await _invoke(
                     services, "process_grants", vault_id=args.vault, approval=_confirm_member_sas,
+                    **({"key_change": _ask_about_key_change} if release_switch().ready and not output else {}),
                 )
             else:
                 # Nobody to ask (or --yes): they stay pending, never approved.
@@ -1970,8 +2067,17 @@ async def _handle(args: argparse.Namespace) -> int:
             if args.vault_escrow_command == "list":
                 _say_recovery_keys(await _invoke(services, "list_recovery_keys", vault_id=args.vault), output)
             elif args.vault_escrow_command == "remove":
-                return await _remove_recovery_key(services, args, output)
+                return await _then_remind(services, args, _remove_recovery_key, services, args, output)
+            elif args.vault_escrow_command == "setup" and getattr(args, "not_wanted", False):
+                await _invoke(services, "keep_without_recovery_key", vault_id=args.vault)
+                if output:
+                    _print({"vault_id": args.vault, "recovery_key_wanted": False}, json_output=True)
+                else:
+                    print("This vault stays without a recovery key.")
             elif args.vault_escrow_command == "setup":
+                if not args.label:
+                    print("Error: --label is required.", file=sys.stderr)
+                    return _EXIT_USAGE
                 if not await _accepts_recovery_key_limit(services, args.vault):
                     return _EXIT_ABORTED
                 registered = await _invoke(
@@ -1980,8 +2086,9 @@ async def _handle(args: argparse.Namespace) -> int:
                     vault_id=args.vault,
                     label=args.label,
                     recovery_confirmation=_confirm_recovery_key,
+                    **_setup_questions(),
                 )
-                _print(registered, json_output=output)
+                _say_made_recovery_key(registered, output)
                 if isinstance(registered, Mapping) and registered.get("can_open_vault") is False:
                     print(_RECOVERY_KEY_CANNOT_OPEN, file=sys.stderr)
                     return _EXIT_ERROR
@@ -1996,6 +2103,8 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print(await _invoke(services, "recover_escrow", vault_id=args.vault, escrow_key=escrow_key), json_output=output)
         else:
             raise ValueError(f"Unknown vault command: {command}")
+        # Reached only by a command that went through: the failures return or raise above.
+        await _say_recovery_reminders(services, args)
     except HostKeysNeeded as exc:
         print(f"Vault operation failed ({vault_failure_reason(exc)}).", file=sys.stderr)
         print(

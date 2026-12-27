@@ -12,6 +12,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
@@ -19,11 +20,13 @@ from ..api_client import LONG_TIMEOUT_SECONDS, APIError
 from ..format2_switch import switch_of
 from . import before_create, crypto
 from .identity_map import identities_of
-from .display import own_identity_reported
-from .errors import NO_LOCAL_IDENTITY, OWN_IDENTITY_REPORTED, VaultUserError, vault_format_message
+from .display import NOT_ELIGIBLE_REASON, own_identity_reported
+from .errors import (
+    NO_LOCAL_IDENTITY, OWN_IDENTITY_REPLACED, OWN_IDENTITY_REPORTED, VaultUserError, vault_format_message,
+)
 from .local_state import VaultHeadMovedError
 from . import newer_grants
-from .chain import FORMAT_ONE, FORMAT_TWO, VerifiedChain
+from .chain import FORMAT_ONE, FORMAT_TWO, VaultRefused, VerifiedChain
 from .format2_state import clearly_refused
 from .newer_vault import own_identity, read_newer, refusal, takes_newer_path
 from .roster_keys import RosterKeys
@@ -65,11 +68,17 @@ class VaultRotationBlockedError(VaultStateError, VaultUserError):
 class VaultChangedMeanwhileError(VaultStateError, VaultUserError):
     """The vault changed while its key was being rotated, so the rotation did not run."""
 
-    def __init__(self) -> None:
-        super().__init__(
+    def __init__(
+        self, message: str | None = None, *, item_id: str | None = None, differed: str = "", ahead: bool = False,
+    ) -> None:
+        #: The item a refusal was about, and what differed between the two reads of the vault.
+        self.item_id, self.differed = item_id, differed
+        #: That item is listed with a newer vault key than the vault itself.
+        self.ahead = ahead
+        super().__init__(message or (
             "the vault changed at the same moment, for example because another computer rotated its key. "
             "Look at the vault again, and rotate if it is still needed"
-        )
+        ))
 
 
 @dataclass(frozen=True)
@@ -336,7 +345,7 @@ class TeamVaultClient:
         if method == "DELETE" and len(parts) == 7 and parts[5] in ("items", "escrow") and chain is not None:
             return
         uses_key = (method == "PUT" and len(parts) == 7 and parts[5] == "items") or method == "POST" and (
-            parts[5:] == ["grants"] or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve"))
+            parts[5:] in (["grants"], ["escrow"]) or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve"))
         changes_key = (
             method == "POST" and parts[5:] == ["rotate"] and chain is not None and chain.format == FORMAT_TWO)
         if not ((uses_key or changes_key) and chain is not None and not chain.update_needed and self._switch.usable()):
@@ -346,8 +355,22 @@ class TeamVaultClient:
         """The answer this vault was last verified with, while the newer format is on."""
         return self._verified.get(vault_id)
 
-    def _keep_verified(self, vault: Mapping[str, Any]) -> None:
+    def _note_first_read(self, vault: Mapping[str, Any]) -> None:
+        """Who was on a team vault when this computer first read it: none of them was added since."""
+        shown = [entry.get("user_id") for entry in vault.get("roster") or () if isinstance(entry, Mapping)]
+        if is_personal_scope(vault):
+            return
+        try:
+            self._state.note_first_read(
+                str(vault.get("vault_id")), day=date.today().isoformat(),
+                user_ids={user_id for user_id in shown if type(user_id) is int})
+        except OSError as exc:  # without the note this computer just says less
+            logger.warning("The first reading of a vault was not noted: %s", type(exc).__name__)
+
+    def _keep_verified(self, vault: Mapping[str, Any], *, first: bool = False) -> None:
         if self._switch.ready:
+            if first:
+                self._note_first_read(vault)
             self._verified[str(vault.get("vault_id"))] = vault
             self._settle_sent_change(vault)
 
@@ -720,6 +743,8 @@ class TeamVaultClient:
                     crypto.public_from_seed(identity_signing_seed(identity))).decode(),
             }
             reported = not self.roster.may_be_given_a_key(vault, own)
+            if reported and self.roster.gone(vault).get(own["identity_id"]) == "retired":
+                raise VaultUserError(OWN_IDENTITY_REPLACED)
         if reported:
             raise VaultUserError(OWN_IDENTITY_REPORTED)
 
@@ -823,6 +848,16 @@ class TeamVaultClient:
         identities = identities_of(vault, {})
         if not vault_id or not scope or not isinstance(versions, list) or not isinstance(identities, Mapping):
             raise VaultStateError("vault is missing its verifiable state")
+        if self._switch.ready:  # every later rule compares user ids in this one form
+            for entry in vault.get("roster") or ():
+                if isinstance(entry, Mapping):
+                    user_id = entry.get("user_id")
+                    if type(user_id) is not int or user_id < 1:
+                        # A row that stands for nobody with access is left unread, as if not listed.
+                        if entry.get("status") == NOT_ELIGIBLE_REASON and entry.get("identity") is None \
+                                and entry.get("grant") is None:
+                            continue
+                        raise VaultRefused("server_fault")
         personal = is_personal_scope(vault)
         # A team answer may leave the label out; a personal one may not.
         if personal != (vault.get("kind") == "personal"):
@@ -890,6 +925,8 @@ class TeamVaultClient:
                 # for everyone else.
                 continue
             signing_keys[str(identity_id)] = decode_b64(identity["sig_public_key"], "sig_public_key")
+        # Asked before this read stores a head.
+        first = self._switch.ready and not self._state.has_seen_vault(vault_id)
         if takes_newer_path(vault, switch=self._switch, state=self._state):
             self._newer[vault_id] = None
             chain = self._newer[vault_id] = read_newer(
@@ -897,7 +934,7 @@ class TeamVaultClient:
                 trusted=signing_keys)
             if not chain.update_needed:
                 note_listed(self._state, vault, vault_format=2)
-            self._keep_verified(vault)
+            self._keep_verified(vault, first=first)
             return chain.head.version, chain.head.record_hash
         self._newer.pop(vault_id, None)
         records: list[dict[str, Any]] = []
@@ -959,7 +996,7 @@ class TeamVaultClient:
             break
         self._settle_key_change(vault, records)
         note_listed(self._state, vault, vault_format=1)
-        self._keep_verified(vault)
+        self._keep_verified(vault, first=first)
         return head
 
     @staticmethod

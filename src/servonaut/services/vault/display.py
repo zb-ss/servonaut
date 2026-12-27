@@ -1,6 +1,7 @@
 """Showing text another user or the service chose, safely, in a terminal."""
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Mapping
 from typing import Any
@@ -24,18 +25,64 @@ NAME_LENGTH = 40
 
 #: The two joiners some scripts need; every other format character is invisible.
 _JOINERS = ("\u200c", "\u200d")
+#: Code points without a visible form: ``Default_Ignorable_Code_Point`` of the
+#: Unicode Character Database (DerivedCoreProperties.txt).  Many are not format
+#: characters: letters that fill, marks that select a variant.
+_IGNORABLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+    (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
+    (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+)
+#: A symbol that is drawn as a space.
+_BLANK = "\u2800"
+#: Marks that look like an apostrophe or a quotation mark, single, double or
+#: triple, beside the Unicode categories of opening and closing quotes.
+_QUOTE_ALIKES = frozenset(
+    '"\'`\u00b4\u02b9\u02ba\u02bb\u02bc\u02bd\u02c8\u02ca\u02cb\u02dd\u02ee\u02f4\u02f5\u02f6\u030b\u0374'
+    '\u055a\u05f3\u05f4\u07f4\u07f5\u1cd3\u1fbd\u1fbf\u1fef\u1ffd\u1ffe\u2018\u2019\u201a\u201b\u201c\u201d'
+    '\u201e\u201f\u2032\u2033\u2034\u2035\u2036\u2037\u2057\u275b\u275c\u275d\u275e\u2e42\u3003\u301d\u301e'
+    '\u301f\uff02\uff07\uff40\ua78c')
+
+
+def _unseen(char: str) -> bool:
+    if char.isspace() or char in _JOINERS:
+        return False
+    return unicodedata.category(char) == "Cf" or any(low <= ord(char) <= high for low, high in _IGNORABLE)
 
 
 def shown_text(value: object, fallback: str = "", *, limit: int = SHOWN_LENGTH) -> str:
     """A name or an id somebody else chose, as one short line of visible text."""
-    visible = "".join(
-        char for char in str(value)
-        if char.isspace() or char in _JOINERS or unicodedata.category(char) != "Cf"
-    )
+    visible = "".join(" " if char == _BLANK else char for char in str(value) if not _unseen(char))
     line = terminal_safe(" ".join(visible.split()))
     if len(line) > limit:
         line = f"{line[:limit - 3]}..."
     return line or fallback
+
+
+def compared(shown: str) -> str:
+    """What two shown names have in common when a person cannot tell them apart."""
+    folded = unicodedata.normalize("NFKC", shown).casefold()
+    return " ".join("".join(char for char in folded if char not in _JOINERS).split())
+
+
+def quoted_person(name: str, email: str) -> str:
+    """A person's name and address inside quotation marks; empty without either.
+
+    Nothing inside can close them, not even for the eye, so everything before
+    the first quotation mark of a line comes from Servonaut.
+    """
+    address = shown_text(email)
+    shown = "" if name == email else shown_text(name, limit=NAME_LENGTH)
+    inner = " ".join(part for part in (shown, f"<{address}>" if address else "") if part)
+    return f'"{unquoted(inner)}"' if inner else ""
+
+
+def unquoted(text: str) -> str:
+    """*text* with every quotation mark shown as an apostrophe, and several in a row as one."""
+    plain = "".join(
+        "'" if char in _QUOTE_ALIKES or unicodedata.category(char) in ("Pi", "Pf") else char for char in text)
+    return re.sub("'{2,}", "'", plain)
 
 
 def strip_terminal_controls(value: object) -> str:
@@ -74,6 +121,10 @@ _HELD_BACK = {
     REPORTED_REASON: "their vault identity was reported as lost or stolen",
     UNCONFIRMED_REASON: "their vault identity is not confirmed yet",
     NOT_ELIGIBLE_REASON: "they may no longer have access to this vault",
+    # Only given with the newer protection on: each is what the service lists.
+    "identity_retired": "the service lists their vault identity as retired",
+    "identity_erased": "the service lists their vault identity as erased",
+    "listed_twice": "the service lists this person twice",
 }
 
 _ROLE_LABELS = {"owner": "Owner", "admin": "Admin", "member": "Member", "viewer": "Viewer"}
@@ -374,11 +425,12 @@ def grant_summary(results: Any) -> str:
     """
     runs = [run for run in results if isinstance(run, Mapping)] if isinstance(results, list) else []
     granted = sum(len(run.get("accepted") or []) for run in runs)
-    skipped_rows = [row for run in runs for row in (run.get("skipped") or [])]
+    every_row = [row for run in runs for row in (run.get("skipped") or [])]
+    skipped_rows = [row for row in every_row if not isinstance(row, KeyWithheld)]
     unsupported = _unsupported(skipped_rows)
     unlisted = _unsupported(skipped_rows, UNLISTED_IDENTITY_REASON)
     outdated = _update_sentence(skipped_rows)
-    held = _held_sentences(skipped_rows)
+    held = _held_sentences(every_row)
     skipped = len(skipped_rows) - unsupported - unlisted - _unsupported(skipped_rows, APP_UPDATE_REASON) \
         - sum(1 for row in skipped_rows if _named_as_held(row))
     pending = [
@@ -396,6 +448,8 @@ def grant_summary(results: Any) -> str:
     ]
     identity_sentences = _identity_sentences(runs)
     failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
+    failures += [terminal_safe(note) for run in runs for note in run.get("recovery_key_notes") or ()]
+    failures += _recovery_key_lines(runs)
     if not (granted or skipped or unsupported or unlisted or outdated or held or pending or identity_sentences):
         if failures and len(_failure_sentences(runs)) == len(runs):
             return " ".join(failures)
@@ -425,6 +479,18 @@ def grant_summary(results: Any) -> str:
         sentences.append(outdated)
     sentences += held
     return " ".join([*sentences, *identity_sentences, *standing, *failures])
+
+
+def _recovery_key_lines(runs: list[Mapping[str, Any]]) -> list[str]:
+    """Which recovery keys open the vaults whose key was changed in this run."""
+    lines = []
+    for run in runs:
+        if not run.get("recovery_keys_line"):
+            continue
+        name = (run.get("vault") or {}).get("name")
+        about = f'In "{shown_text(name)}": ' if len(runs) > 1 and name else ""
+        lines.append(about + str(run["recovery_keys_line"]))
+    return lines
 
 
 def _recovery_key_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
@@ -475,16 +541,31 @@ def _update_sentence(rows: Any) -> str:
     )
 
 
+class KeyWithheld(dict):
+    """A result row of somebody with access who got no key, said in the words of the question.
+
+    A type of its own, so that no row of a service answer can bring its own words.
+    """
+
+    def __init__(self, words: str, **row: Any) -> None:
+        super().__init__(row)
+        self.words = words
+
+
 def _named_as_held(row: Any) -> bool:
     return isinstance(row, Mapping) and row.get("reason") in _HELD_BACK and bool(row.get("name"))
 
 
 def _held_sentences(rows: Any) -> list[str]:
     """Who got no vault key and why, by name."""
-    sentences = []
+    said: dict[str, list[str]] = {}
+    for row in rows or ():
+        if isinstance(row, KeyWithheld):
+            said.setdefault(row.words, []).append(shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH))
+    sentences = [f"No vault key for {', '.join(names)}: {why}." for why, names in said.items()]
     for reason, why in _HELD_BACK.items():
-        names = [shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH)
-                 for row in rows or () if _named_as_held(row) and row["reason"] == reason]
+        names = [shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH) for row in rows or ()
+                 if not isinstance(row, KeyWithheld) and _named_as_held(row) and row["reason"] == reason]
         if names:
             sentences.append(f"No vault key for {', '.join(names)}: {why}.")
     return sentences
@@ -492,7 +573,8 @@ def _held_sentences(rows: Any) -> list[str]:
 
 def _unsupported(rows: Any, reason: str = UNKNOWN_STATUS_REASON) -> int:
     """How many rows were left out for *reason*."""
-    return sum(1 for row in rows or () if isinstance(row, Mapping) and row.get("reason") == reason)
+    return sum(1 for row in rows or ()
+               if isinstance(row, Mapping) and not isinstance(row, KeyWithheld) and row.get("reason") == reason)
 
 
 def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
@@ -530,7 +612,7 @@ def rotation_summary(result: Any) -> str:
         waiting = counts.get("pending_recipients")
         if type(waiting) is int and waiting > 0:
             sentences.append(f"{_count(waiting, 'person is', 'people are')} still waiting for it.")
-    for key in ("reported_items_note", "others_wait_note"):
+    for key in ("recovery_keys_line", "reported_items_note", "others_wait_note"):
         if answer.get(key):
             sentences.append(str(answer[key]))
     if unsupported := _unsupported(answer.get("skipped")):

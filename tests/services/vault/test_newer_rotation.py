@@ -157,7 +157,9 @@ async def test_the_key_is_changed_and_the_items_stay_readable(tmp_path: Path) ->
 
     result = await owner.rotate()
 
-    assert result == {"vault_id": VAULT, "version": 2}
+    assert result == {
+        "vault_id": VAULT, "version": 2,
+        "recovery_keys_line": 'Recovery keys that open this vault now: "paper".'}
     body = owner.body()
     assert body["version"]["format"] == 2 and body["expected_version"] == 1
     assert sorted(row["recipient_user_id"] for row in body["grants"]) == sorted([ALICE.user_id, BOB.user_id])
@@ -174,6 +176,24 @@ async def test_a_member_without_published_keys_is_left_out_and_named(tmp_path: P
 
     assert [row["recipient_user_id"] for row in owner.body()["grants"]] == [ALICE.user_id]
     assert [(row["user_id"], row["name"]) for row in result["skipped"]] == [(BOB.user_id, f"person {BOB.user_id}")]
+
+
+@pytest.mark.asyncio
+async def test_one_question_names_everybody_who_gets_no_new_key(tmp_path: Path) -> None:
+    owner = Owner(tmp_path, (BOB, "granted", True))
+    row = next(row for row in owner.service.answer["roster"] if row["user_id"] == BOB.user_id)
+    row["identity"] = {**row["identity"], "trust_status": "compromised"}
+    asked: list = []
+
+    with pytest.raises(VaultRotationBlockedError, match="was not confirmed"):
+        await owner.rotate(ask=lambda question: asked.append(question) or False)
+
+    [question] = asked
+    assert question.lines[:2] == (
+        "Nobody but your own vault identity gets the new key, although others have access now.",
+        "These people have access now and get no key of the new version:")
+    assert question.lines[2].endswith("the service lists their vault identity as reported lost or stolen.")
+    assert ("POST", "/rotate") not in owner.service.requests()
 
 
 @pytest.mark.asyncio

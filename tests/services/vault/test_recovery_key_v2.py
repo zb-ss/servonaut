@@ -470,8 +470,8 @@ def rotation(records: list, **changes: Any) -> rk.RecoveryRotation:
 
 
 def plain(questions) -> tuple:
-    """Questions without the digest, which every one carries."""
-    return tuple(dataclasses.replace(question, keys_digest=None) for question in questions)
+    """Questions without the digest and the signer, which a checked record carries."""
+    return tuple(dataclasses.replace(question, keys_digest=None, signed_by=None) for question in questions)
 
 
 def known_key(made: rk.MadeRecoveryKey, label: str = "office safe") -> rk.KnownRecoveryKey:

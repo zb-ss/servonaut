@@ -31,6 +31,7 @@ from textual.widgets.selection_list import Selection
 from textual.timer import Timer
 from textual.worker import Worker
 
+from servonaut.services.vault.crypto_v2 import RECOVERY_KEY_PREFIXES
 from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, literal
 from servonaut.screens._account_refresh import refresh_account
@@ -283,7 +284,7 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
         # so the displayed group numbers match the key the user wrote down.
         secret_indices = [
             index for index, group in enumerate(self._groups)
-            if group.upper() not in {"SVRK1", "SVTR1"}
+            if group.upper() not in RECOVERY_KEY_PREFIXES
         ]
         self._checks = sorted(secrets.SystemRandom().sample(secret_indices, 2)) if len(secret_indices) >= 2 else []
 
