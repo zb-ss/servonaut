@@ -209,6 +209,44 @@ def test_keys_pinned_by_the_same_read_prove_nothing(tmp_path: Path) -> None:
     assert not client._state.load().get("identity_id_proofs")
 
 
+def _reported(vault: dict, identity_id: str, how: str) -> dict:
+    """The answer showing that identity as reported."""
+    if how == "roster":
+        next(entry for entry in vault["roster"] if entry["identity"]["identity_id"] == identity_id)["status"] = (
+            "identity_compromised")
+    else:
+        vault["identities"][identity_id]["trust_status"] = "compromised"
+    return vault
+
+
+@pytest.mark.parametrize("how", ["roster", "trust_status"])
+def test_a_reported_identity_proves_no_id_by_signing_a_version(tmp_path: Path, how: str) -> None:
+    client = _client(tmp_path, ON)
+    client.verify_vault(_vault(_wire(OTHER_ID, 2, MATE)))
+    moved = _wire(NEW_ID, 2, MATE)
+    _another_chain(client)
+    vault = _reported(_chain_by(NEW_ID, MATE, moved), NEW_ID, how)
+    with contextlib.suppress(crypto.IntegrityError):
+        client.verify_vault(vault)
+
+    assert not client._state.load().get("identity_id_proofs")
+
+
+@pytest.mark.parametrize("how", ["roster", "trust_status"])
+def test_a_proof_from_before_the_report_stays(tmp_path: Path, how: str) -> None:
+    client = _client(tmp_path, ON)
+    client.verify_vault(_vault(_wire(OTHER_ID, 2, MATE)))
+    _another_chain(client)
+    client.verify_vault(_chain_by(OTHER_ID, MATE, _wire(OTHER_ID, 2, MATE)))
+    proofs = client._state.load()["identity_id_proofs"]
+    assert proofs[OTHER_ID]
+    _another_chain(client)
+    with contextlib.suppress(crypto.IntegrityError):
+        client.verify_vault(_reported(_chain_by(OTHER_ID, MATE, _wire(OTHER_ID, 2, MATE)), OTHER_ID, how))
+
+    assert client._state.load()["identity_id_proofs"] == proofs
+
+
 def test_two_pins_that_signed_one_id_are_asked_about_with_both_numbers(tmp_path: Path) -> None:
     other = (b"e" * 32, b"f" * 32)
     client = _client(tmp_path, ON)

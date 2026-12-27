@@ -1,0 +1,142 @@
+"""A read of a vault that takes part in the newer vault format.
+
+:func:`takes_newer_path` is the one place that says which of the two reads an
+answer gets; without the switch, and for a vault that never showed anything of
+the newer format, the read stays the one of the first format.  A vault read the
+newer way can be verified here, but its key is not used and nothing is changed
+in it yet: :func:`refusal` says so.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+
+from ..format2_switch import Format2Switch
+from . import crypto
+from .chain import FORMAT_ONE, OwnIdentity, VaultRefused
+from .errors import VaultUserError, vault_format_message
+from .reported_holder import signed_key_refusal
+
+if TYPE_CHECKING:
+    from .team_vault_client import TeamVaultClient
+
+_NOT_YET = (
+    "this vault uses the new vault format: this version of Servonaut can check it, "
+    "but cannot open or change what is in it yet"
+)
+
+
+def takes_newer_path(vault: Mapping[str, Any], *, switch: Format2Switch, state: Any) -> bool:
+    """Whether the answer, or what is stored about the vault, is of the newer format."""
+    if not switch.ready:
+        return False
+    versions = vault.get("versions") or ()
+    if any(isinstance(row, Mapping) and row.get("key_commitment") is not None for row in versions):
+        return True
+    # How a service marks the older part of a newer vault.
+    if vault.get("format", FORMAT_ONE) != FORMAT_ONE:
+        return True
+    grant = vault.get("my_grant")
+    if isinstance(grant, Mapping) and grant.get("update_required") not in (None, False):
+        return True
+    vault_id, data = str(vault.get("vault_id")), state.load()
+    if vault_id in data.get("discarded_vaults", ()):
+        return True
+    heads = data.get("vault_heads_v2", {})
+    if not isinstance(heads, Mapping):
+        return True  # damaged: the newer read says so
+    head = heads.get(vault_id)
+    return head is not None and (not isinstance(head, Mapping) or head.get("format") != FORMAT_ONE)
+
+
+def refusal(switch: Format2Switch) -> VaultUserError:
+    """Why the key of a vault read the newer way is not used."""
+    if not switch.usable():
+        return VaultUserError(vault_format_message("vault_format_2", missing_library=True))
+    return VaultUserError(_NOT_YET)
+
+
+def read_newer(
+    client: TeamVaultClient, vault: Mapping[str, Any], *, vault_id: str,
+    identities: Mapping[str, Any], pinned_before: Mapping[str, Any], trusted: Mapping[str, bytes],
+) -> tuple[int, bytes]:
+    """The verified head, stored; raises what the first read raises for the same cause.
+
+    *identities* are the listed ones that count (none for a personal vault),
+    *pinned_before* those pinned before this answer and *trusted* the ids that
+    may have signed a version.
+    """
+    personal = str(vault.get("scope", "")).startswith("user:")
+    me = _own_identity(client)
+    if personal and me is None:
+        # What a locked app says of the first format too.
+        raise crypto.UnknownSignerError("vault version creator is not pinned")
+    signed = client._reader.signed_ids(vault, vault_id=vault_id, identities=pinned_before)
+    held_back = client.roster.see(
+        vault, personal=personal, pinned_before=frozenset(pinned_before), signed=signed)
+    creators = set(trusted) - held_back
+    sent_header = client._switch.usable()
+    try:
+        chain = client._reader.read(
+            vault, vault_id=vault_id, identities=identities, trusted_ids=creators, me=me,
+            sent_header=sent_header)
+    except VaultRefused as exc:
+        if exc.code == "current_version" and _is_behind(vault):
+            from .team_vault_client import VaultChainAheadError
+
+            raise VaultChainAheadError("vault current version does not match its signed chain") from exc
+        if exc.code != "creator_not_pinned":
+            raise
+
+        def check() -> None:
+            """A broken chain says so before anybody is asked about anything."""
+            client._reader.unpinned(
+                vault, vault_id=vault_id, identities=identities,
+                offered_ids=creators | set(exc.identity_ids), me=me, sent_header=sent_header)
+
+        _say_who_signed(client, vault, vault_id, identities, set(exc.identity_ids), check)
+        raise
+    # A chain that is only the older part settles nothing.
+    if not chain.update_needed:
+        client._settle_key_change(vault, [
+            {"version": row.version, "creator_identity_id": row.creator_identity_id} for row in chain.versions
+        ])
+    return chain.head.version, chain.head.record_hash
+
+
+def _say_who_signed(
+    client: TeamVaultClient, vault: Mapping[str, Any], vault_id: str,
+    identities: Mapping[str, Any], missing: set[str], check: Any,
+) -> None:
+    """Raise what says best why these creators do not count; return if nothing does."""
+    from .team_vault_client import VaultIdentityApprovalNeeded, VaultKeyReportedError
+
+    if missing <= client._candidates(vault).keys():
+        check()
+        raise VaultIdentityApprovalNeeded(vault_id, client._blocking(vault))
+    if missing <= identities.keys():
+        check()
+    why = signed_key_refusal(vault, missing)
+    if why is not None:
+        raise VaultKeyReportedError(why)
+    if vault["versions"][-1].get("creator_identity_id") in missing:
+        raise crypto.UnknownSignerError("vault version creator is not pinned")
+
+
+def _own_identity(client: TeamVaultClient) -> OwnIdentity | None:
+    """The unlocked identity of this computer; None while it is locked."""
+    from .team_vault_client import identity_encryption_secret, identity_signing_seed
+
+    local = getattr(client._identity_store, "identity", None)
+    if local is None:
+        return None
+    return OwnIdentity(
+        str(local.identity_id), int(local.user_id), bytes(identity_signing_seed(local)),
+        bytes(identity_encryption_secret(local)))
+
+
+def _is_behind(vault: Mapping[str, Any]) -> bool:
+    """Whether the answer's current version is older than its own chain: a read over a rotation."""
+    current = vault.get("current_version")
+    return type(current) is int and current < len(vault.get("versions") or ())

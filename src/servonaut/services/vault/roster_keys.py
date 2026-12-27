@@ -17,6 +17,7 @@ from .chain import TrustedIdentity, trust_identity
 from .display import member_label
 from .identity_keys import PeerState, peer_keys
 from .own_keys import learn_own_mark
+from .reported_holder import reported_identity_ids
 from .roster_pins import RosterPins
 
 
@@ -30,7 +31,8 @@ class RosterKeys:
         # first.  The set is one for all vaults, and a pin is user AND keys.
         self._waiting: set[tuple[str, str, str]] = set()
         # Identities whose keys were pinned before the read that showed them
-        # last: only their signatures say anything about an id.
+        # last, and that it does not show as reported: only their signatures say
+        # anything about an id.
         self._known: set[tuple[str, str, str]] = set()
 
     def waits(self, identity: Mapping[str, Any]) -> bool:
@@ -128,10 +130,12 @@ class RosterKeys:
             learn_own_mark(self._state, local, identities.get(own_id))
         if not self._switch.ready or personal:
             return frozenset()
+        # A reported identity's signature may come from whoever has the lost device.
+        doubted = self._reported(vault, identities)
         for key, wire in identities.items():
             if isinstance(wire, Mapping):
                 self._known.discard(self._name(wire))
-                if key in pinned_before:
+                if key in pinned_before and key not in doubted:
                     self._known.add(self._name(wire))
         people = [
             (wire, self._trusted(wire)) for key, wire in identities.items()
@@ -142,7 +146,7 @@ class RosterKeys:
         # Only the identity a roster entry names takes an id from the read
         # alone; an earlier one takes it from a signature or not at all.
         named = self._named(vault)
-        proven = [trusted for wire, trusted in people if trusted.identity_id in signed]
+        proven = [trusted for _, trusted in people if trusted.identity_id in set(signed) - doubted]
         current = [trusted for _, trusted in people if trusted.identity_id in named]
         waiting = self._state.bind_identity_ids(
             current, proven=proven, held_back=self._held_back(vault, identities, current))
@@ -155,6 +159,18 @@ class RosterKeys:
                 if trusted.identity_id not in waiting:
                     self._pin_keys(wire, trusted, listed)
         return waiting
+
+    def _reported(self, vault: Mapping[str, Any], identities: Mapping[str, Any]) -> set[str]:
+        """The listed ids whose signatures prove nothing: reported now, or ever seen so."""
+        marked = {mark.hex() for mark in self._state.compromised_identities()}
+        note = self._state.reported_grant_note(str(vault.get("vault_id")))
+        if note is not None:
+            marked.add(str(note.get("fingerprint")))
+        return reported_identity_ids(vault) | {
+            str(key) for key, wire in identities.items()
+            if isinstance(wire, Mapping)
+            and (wire.get("trust_status") == "compromised" or wire.get("fingerprint") in marked)
+        }
 
     @staticmethod
     def _named(vault: Mapping[str, Any]) -> dict[str, tuple[Any, Any, Any]]:

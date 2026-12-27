@@ -78,6 +78,9 @@ class VaultItemService:
         self._vaults = vaults
 
     async def _signed(self, method: str, path: str, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        refuse = getattr(self._vaults, "refuse_change", None)
+        if refuse is not None:
+            refuse(method, path)
         return await self._api.request_signed(
             method, path, json=dict(payload or {}), device=self._vaults._signer()
         )

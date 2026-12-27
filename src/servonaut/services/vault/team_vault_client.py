@@ -18,10 +18,12 @@ from ..format2_switch import switch_of
 from . import crypto
 from .errors import NO_LOCAL_IDENTITY, VaultUserError
 from .local_state import VaultHeadMovedError
+from .newer_vault import read_newer, refusal, takes_newer_path
 from .roster_keys import RosterKeys
 from .reported_holder import ReportedGrant, reported_grant, reported_identity_ids, signed_key_refusal
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
 from .start_over import DiscardPreview, RemovalCounts, parse_preview, parse_removed
+from .vault_reader import VaultReader
 
 
 logger = logging.getLogger(__name__)
@@ -267,7 +269,11 @@ class TeamVaultClient:
     """Fetch, create and verify native vaults without making UI decisions."""
 
     def __init__(self, api: Any, identity_store: Any, pins: RosterPins, state: Any) -> None:
-        self.roster = RosterKeys(switch_of(api), identity_store, pins, state)
+        self._switch = switch_of(api)
+        self.roster = RosterKeys(self._switch, identity_store, pins, state)
+        self._reader = VaultReader(state, pins)
+        # Vaults whose last verified read was of the newer format.
+        self._newer: set[str] = set()
         self._api = api
         self._identity_store = identity_store
         self._pins = pins
@@ -276,7 +282,15 @@ class TeamVaultClient:
     def _signer(self) -> Any:
         return self._identity_store.signer()
 
+    def refuse_change(self, method: str, path: str) -> None:
+        """No request changes a vault that was read the newer way."""
+        if method == "GET" or not path.startswith("/api/v1/vaults/"):
+            return
+        if path.split("/")[4] in self._newer:
+            raise refusal(self._switch)
+
     async def _signed(self, method: str, path: str, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        self.refuse_change(method, path)
         return await self._api.request_signed(
             method, path, json=dict(payload or {}), device=self._signer()
         )
@@ -652,6 +666,12 @@ class TeamVaultClient:
                 # for everyone else.
                 continue
             signing_keys[str(identity_id)] = decode_b64(identity["sig_public_key"], "sig_public_key")
+        if takes_newer_path(vault, switch=self._switch, state=self._state):
+            self._newer.add(vault_id)
+            return read_newer(
+                self, vault, vault_id=vault_id, identities=identities, pinned_before=pinned_before,
+                trusted=signing_keys)
+        self._newer.discard(vault_id)
         records: list[dict[str, Any]] = []
         for wire in versions:
             if not isinstance(wire, Mapping):
@@ -808,6 +828,8 @@ class TeamVaultClient:
         # maps, so their local signer anchor is established only here from
         # custody, never from a server-supplied public key.
         self.verify_vault(vault)
+        if str(vault.get("vault_id")) in self._newer:
+            raise refusal(self._switch)
         grant = vault.get("my_grant")
         versions = vault.get("versions")
         identities = vault.get("identities", {})

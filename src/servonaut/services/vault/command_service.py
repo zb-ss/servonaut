@@ -772,7 +772,7 @@ class VaultCommandService:
             # Without the account id the marker cannot be attributed: say nothing.
             account_id = self.auth.user_id
             return account_id is not None and marker.get("user_id") == account_id
-        return bool(state.get("vault_heads"))
+        return bool(state.get("vault_heads") or state.get("vault_heads_v2"))
 
     def _remember_local_custody(self) -> None:
         """Record that this computer holds the unlocked identity (public ids only)."""
