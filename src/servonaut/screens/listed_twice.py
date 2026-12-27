@@ -28,6 +28,7 @@ from servonaut.screens._fleet_notes import listed_pairs, pair_key, sync_listed_t
 from servonaut.utils.instance_resolver import display_name
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.redrawn_table import RedrawnTable
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
@@ -98,7 +99,7 @@ class ListedTwiceScreen(ButtonKeysMixin, WorkspaceScreen):
                     )),
                     id="listed_twice_about", classes="screen-description",
                 )
-                yield DataTable(id="listed_twice_table", cursor_type="row")
+                yield RedrawnTable(id="listed_twice_table", cursor_type="row")
                 yield Static("", id="listed_twice_detail")
                 with ActionRow(id="listed_twice_actions"):
                     yield ActionButton(
