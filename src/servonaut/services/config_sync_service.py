@@ -185,7 +185,7 @@ async def _key_refs(items: "AppKeyItems") -> list:
     try:
         return await items.list(CONFIG_KEY_ITEM)
     except PersonalVaultUnopenable as exc:
-        raise ConfigKeyError("config_personal_vault_unopenable") from exc
+        raise ConfigKeyError(f"config_{exc.code}") from exc
 
 
 _UNKNOWN_KEY_TEXT = (

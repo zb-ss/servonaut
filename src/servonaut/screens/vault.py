@@ -56,6 +56,7 @@ from servonaut.services.client_identity import format_update_required_message
 from servonaut.screens._vault_blocked import blocked_sentence, state_word
 from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services.vault import onboarding, platform_support
+from servonaut.services.vault.app_update import needs_app_update
 from servonaut.services.vault.start_over import offer, vault_state
 from servonaut.services.vault.display import (
     IdentityApprovalRequest, approval_title, device_status_label, grant_summary, key_change_refusal,
@@ -114,6 +115,12 @@ _LAST_VAULT_ATTR = "vault_last_vault"
 _GROUP_ORDER = (
     "vault_onboarding_group", "vault_keys_group", "vault_identity_group",
     "vault_maintenance_group", "vault_danger_group",
+)
+# Off while the selected vault takes a newer version to open; its facts say why. Items,
+# members and exposures stay, and say it in place of their list.
+_ACTIONS_NEEDING_THE_VAULT_KEY = (
+    "vault_import", "vault_bind_key", "vault_grants", "vault_rotate", "vault_reveal", "vault_rename_key",
+    "vault_delete_key", "vault_delete_keys", "vault_resolve_exposure", "vault_rotate_exposure",
 )
 # Actions whose role marks them as risky; the suggested next step never replaces it.
 _FIXED_ROLES = frozenset({
@@ -1421,6 +1428,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._link_fingerprint = ""
         # Where the vault can't work the screen only says so: no dead controls.
         self._unsupported = platform_support.vault_unsupported()
+        self._selected_needs_update = False
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -1893,6 +1901,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             vault = self._selected_vault()
             if vault is not None:
                 self._selected_vault_id = str(vault.get("vault_id") or "") or None
+                if needs_app_update(vault) != self._selected_needs_update:
+                    self._apply_action_state()  # its actions go off, or come back, with the row
         self._selection_changed()
 
     def _remember_view(self) -> None:
@@ -2049,7 +2059,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._fact(tr("Items"), counts.get("items", 0)),
             self._fact(tr("Open exposures"), counts.get("open_exposures", 0)),
             self._fact(tr("Vault ID"), row.get("vault_id")),
-            *([] if may_change_vault_key(row) else [literal(self._no_key_change_sentence(row))]),
+            # A vault of a newer format says nothing about roles: its reason is under the facts.
+            *([] if may_change_vault_key(row) or needs_app_update(row)
+              else [literal(self._no_key_change_sentence(row))]),
             *self._blocked_facts(row),
         ]
 
@@ -2255,6 +2267,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             selected = self._selected_vault()
             if selected is not None and not may_change_vault_key(selected):
                 self.query_one("#vault_rotate", Button).disabled = True
+            self._selected_needs_update = selected is not None and needs_app_update(selected)
+            if self._selected_needs_update:
+                for button_id in _ACTIONS_NEEDING_THE_VAULT_KEY:
+                    self.query_one(f"#{button_id}", Button).disabled = True
             self.query_one("#vault_setup", Button).disabled = not (idle and state == "first_user")
             needs_device = idle and state in _NEEDS_THIS_DEVICE
             self.query_one("#vault_recover", Button).disabled = not needs_device
@@ -2285,6 +2301,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             if any(binding.action.partition("(")[0] == action for binding in VaultScreen.BINDINGS):
                 return False
         if action in self._READY_KEYS and self._identity_state not in ("ready", "update_required"):
+            return False
+        # Keys leave the footer with their buttons.
+        button = str(parameters[0]) if action == "press_button" else f"vault_{action}"
+        if self._selected_needs_update and button in _ACTIONS_NEEDING_THE_VAULT_KEY:
             return False
         return super().check_action(action, parameters)
 
@@ -2609,11 +2629,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _step_message(self, step: onboarding.NextStep, status: Mapping[str, Any]) -> str:
         """The step's own message; a vault that cannot be opened is explained in the screen's language."""
-        blocked = onboarding.blocking_vault(self._vaults, status)
-        if blocked is None or blocked[0] != step.code:
+        blocked = onboarding.blocking_vaults(self._vaults, status)
+        if not blocked or blocked[0][0] != step.code:
             return step.message
-        code, vault = blocked
-        return blocked_sentence(code, vault, self.scrub_text)
+        return " ".join(blocked_sentence(code, vault, self.scrub_text) for code, vault in blocked)
 
     def _show_update_required(self, error: ClientUpdateRequiredError) -> None:
         self._set_identity_state("update_required")
@@ -2636,6 +2655,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         explanation = self._blocked_explanation(vault)
         if explanation is not None:
             self._status(explanation)
+            if needs_app_update(vault):  # the facts may be out of sight, so the press is answered too
+                self.app.notify(explanation, severity="warning", markup=False)
             return True
         if not onboarding.is_awaiting_access(vault):
             return False
@@ -4478,6 +4499,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if selected is None:
             self.app.notify(tr("Select a vault first."), severity="warning", markup=False)
             return
+        if needs_app_update(selected) and self._refuse_without_access(selected):
+            return
         self._selected_vault_id = str(selected.get("vault_id") or "") or None
         self.run_worker(self._load_roster(self._selected_vault_id or ""), group="vault", exclusive=True)
 
@@ -4507,7 +4530,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if selected is None:
             self.app.notify(tr("Select a vault first."), severity="warning", markup=False)
             return
-        if selected.get("kind") == "personal" and self._refuse_without_access(selected):
+        if (selected.get("kind") == "personal" or needs_app_update(selected)) \
+                and self._refuse_without_access(selected):
             return
         self.run_worker(
             self._process_grants(str(selected.get("vault_id") or ""), self._vault_label(selected)),
@@ -4539,7 +4563,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if selected is None:
             self.app.notify(tr("Select a vault first."), severity="warning", markup=False)
             return
-        if selected.get("kind") == "personal" and self._refuse_without_access(selected):
+        if (selected.get("kind") == "personal" or needs_app_update(selected)) \
+                and self._refuse_without_access(selected):
             return
         vault_id = str(selected.get("vault_id") or "")
 

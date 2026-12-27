@@ -29,6 +29,7 @@ from servonaut.services.vault.team_vault_client import key_change_note
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.services.vault.items import APP_KEY_LABELS
+from servonaut.services.vault.app_update import NEEDS_UPDATE, needs_app_update
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
     KeyWithheld,
@@ -44,7 +45,8 @@ from servonaut.services.vault.display import (
     vault_key_rotated_first,
 )
 from servonaut.services.vault.errors import (
-    UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultDuplicateKey, VaultKeyInUse, VaultUserError,
+    UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultAppUpdateNeeded, VaultDuplicateKey, VaultKeyInUse,
+    VaultUserError,
     vault_failure_reason,
     NOT_CONFIRMED_YET,
 )
@@ -535,6 +537,7 @@ def _vault_kind(vault: Mapping[str, Any]) -> str:
 _VAULT_STATE_WORDS = {
     "open": "open", "cannot_open": "cannot be opened", "recovery_key": "recovery key only",
     "held_by_member": "held by a member", "waiting": "waiting for access", "no_access": "no access",
+    "needs_update": "needs an update",
 }
 
 
@@ -547,6 +550,16 @@ def _print_key_changes_required(vaults: Any, user_id: Any) -> None:
         line = key_change_required_line(vault, user_id) if isinstance(vault, Mapping) else None
         if line:
             print(line)
+
+
+def _vault_records(vaults: Any) -> Any:
+    """``vault list --json``: the rows, marking those whose vault takes a newer Servonaut to open."""
+    if not isinstance(vaults, list):
+        return vaults
+    return [
+        {**vault, "needs_app_update": True} if isinstance(vault, Mapping) and needs_app_update(vault) else vault
+        for vault in vaults
+    ]
 
 
 def _print_vaults(vaults: Any, user_id: Any = None) -> None:
@@ -1458,6 +1471,9 @@ async def _auto_bind(services: Any, args: argparse.Namespace, output: bool) -> i
                     file=sys.stderr,
                 )
                 return _EXIT_ERROR
+            if needs_app_update(target):
+                print(onboarding.problem_step(NEEDS_UPDATE, target).message, file=sys.stderr)
+                return _EXIT_ERROR
     else:
         if team:
             team_vault = None
@@ -1471,6 +1487,9 @@ async def _auto_bind(services: Any, args: argparse.Namespace, output: bool) -> i
             if not team_vault:
                 team_name = terminal_safe(str((team_rec.get("name") if team_rec else None) or team))
                 print(f"You have no team vault for {team_name} yet: run `servonaut vault create --team {terminal_safe(team)}`.", file=sys.stderr)
+                return _EXIT_ERROR
+            if needs_app_update(team_vault):
+                print(onboarding.problem_step(NEEDS_UPDATE, team_vault).message, file=sys.stderr)
                 return _EXIT_ERROR
             if team_vault.get("my_grant") is None:
                 team_name = terminal_safe(str((team_rec.get("name") if team_rec else None) or team))
@@ -1897,7 +1916,7 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "list":
             vaults = await _invoke(services, "list_vaults")
             if output:
-                _print(vaults, json_output=True)
+                _print(_vault_records(vaults), json_output=True)
             else:
                 _print_vaults(vaults, _own_user_id(services))
                 _say_owed_key_changes(services, _plain(vaults))
@@ -2126,6 +2145,10 @@ async def _handle(args: argparse.Namespace) -> int:
         return _EXIT_ERROR
     except PersonalVaultUnopenable as exc:
         print(str(exc), file=sys.stderr)
+        return _EXIT_ERROR
+    except VaultAppUpdateNeeded as exc:
+        reason = str(exc)  # a sentence of its own stands alone
+        print(reason if reason.endswith(".") else f"Vault operation failed ({reason}).", file=sys.stderr)
         return _EXIT_ERROR
     except DeviceReportError as exc:
         if output:

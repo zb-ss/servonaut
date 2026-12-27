@@ -35,7 +35,8 @@ from servonaut.utils.validation import ValidationError
 
 from . import crypto, upgrade
 from .identity_map import identities_of
-from .app_keys import AppKeyItems
+from .app_keys import AppKeyItems, PersonalVaultNeedsUpdate
+from .app_update import needs_app_update, update_needed_message, vault_called
 from .device_approval import DeviceRefused
 from .device_approver import NOT_CONFIRMED_CODE, Approver
 from .device_flow2 import NewComputer
@@ -53,6 +54,7 @@ from .display import (
     key_change_required,
     may_change_vault_key,
     own_identity_reported,
+    shown_text,
     terminal_safe,
     vault_owner_label,
 )
@@ -60,6 +62,7 @@ from .errors import (
     PERSONAL_HAS_NO_RECOVERY_KEY,
     PERSONAL_RECOVERY_KEY_NOT_YET,
     StartOverRefused,
+    VaultAppUpdateNeeded,
     recovery_needs_second_factor,
     APP_KEY_NOT_SHOWN,
     DeviceReportError,
@@ -589,6 +592,19 @@ async def _catch_up_recovery_keys(
     if outcome.failed:
         said["recovery_keys_failed"] = len(outcome.failed)
     return said
+
+
+def _update_needed(vault: Mapping[str, Any]) -> VaultAppUpdateNeeded:
+    name = shown_text(vault.get("name") or "", "Unnamed vault")
+    return VaultAppUpdateNeeded(update_needed_message(vault_called(vault, name)))
+
+
+def _left_out_for_update(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The run entry of a vault this version does not open: nothing is asked about or changed."""
+    return {
+        "vault": dict(row), "accepted": [], "skipped": [], "pending_confirmation": [],
+        "grants_processed": False, "needs_update": True,
+    }
 
 
 async def _run_vaults(
@@ -1835,9 +1851,15 @@ class VaultCommandService:
         """
         choices: list[tuple[int, dict[str, str]]] = []
         closed: PersonalVaultUnopenable | None = None
+        newer: VaultUserError | None = None
         for vault in await self.list_vaults():
             vault_id = vault.get("vault_id")
             owner = vault.get("team") if isinstance(vault.get("team"), Mapping) else {}
+            if isinstance(vault_id, str) and needs_app_update(vault):
+                if team is None or owner.get("slug") == team:
+                    newer = newer or (self._closed_personal(vault) if vault.get("kind") == "personal"
+                                      else _update_needed(vault))
+                continue
             if isinstance(vault_id, str) and is_closed_personal(vault):
                 closed = closed or (self._closed_personal(vault) if team is None else None)
                 continue
@@ -1867,8 +1889,8 @@ class VaultCommandService:
             choices.append((0 if personal else 1, {
                 "vault_id": vault_id, "label": label, "kind": "personal" if personal else "team",
             }))
-        if closed is not None and not choices:
-            raise closed
+        if not choices and (newer or closed) is not None:
+            raise newer or closed
         return [choice for _, choice in sorted(choices, key=lambda pair: (pair[0], pair[1]["label"]))]
 
     async def _check_personal_row(self, row: Mapping[str, Any]) -> None:
@@ -1877,7 +1899,7 @@ class VaultCommandService:
         Whether it is theirs is decided by the verified vault's scope and
         owner. Their own closed vault is refused without reading it.
         """
-        closed = self._closed_personal(row) if is_closed_personal(row) else None
+        closed = self._closed_personal(row) if needs_app_update(row) or is_closed_personal(row) else None
         if closed is not None:
             raise closed
         vault = await self.vaults.get_vault(str(row.get("vault_id")))
@@ -1888,6 +1910,8 @@ class VaultCommandService:
         """The refusal for this user's own closed personal vault, with the sentence that explains it."""
         if not self.items.is_own_personal_vault(row):
             return None
+        if needs_app_update(row):
+            return PersonalVaultNeedsUpdate()
         code = onboarding.closed_personal_code(row)
         return PersonalVaultUnopenable(code, onboarding.problem_step(code, row).message)
 
@@ -1916,7 +1940,9 @@ class VaultCommandService:
     async def others_can_read(self, vault_id: str) -> bool:
         """Whether people other than the user can read the vault; True when that cannot be checked."""
         try:
-            return not is_personal_scope(await self.vaults.get_vault(vault_id))
+            vault = await self.vaults.get_vault(vault_id)
+            # A vault of a newer format is refused next; no remark comes before that.
+            return not needs_app_update(vault) and not is_personal_scope(vault)
         except Exception as exc:  # a note about who can read must never stop an import
             logger.debug("Could not check who can read the vault: %s", type(exc).__name__)
             return True
@@ -2689,10 +2715,15 @@ class VaultCommandService:
         """
         if self.store.identity is None:
             return []
-        rows = {} if vault_id else {
-            row["vault_id"]: row for row in await self.vaults.list_vaults()
-            if isinstance(row.get("vault_id"), str) and not is_closed_personal(row)
-        }
+        rows: dict[str, dict[str, Any]] = {}
+        left_out: list[dict[str, Any]] = []
+        for row in [] if vault_id else await self.vaults.list_vaults():
+            if not isinstance(row.get("vault_id"), str):
+                continue
+            if needs_app_update(row):
+                left_out.append(_left_out_for_update(row))
+            elif not is_closed_personal(row):
+                rows[row["vault_id"]] = row
 
         async def no_prompt(_entry: Mapping[str, Any], _sas: str, _changed: bool) -> bool:
             return False
@@ -2706,6 +2737,8 @@ class VaultCommandService:
         blocked: dict[str, VaultRotationBlockedError] = {}
         if vault_id:
             vault = await self.vaults.fetch_vault(vault_id)
+            if needs_app_update(vault):
+                raise _update_needed(vault)
             runs, stopped = [await _process_vault_grants(self, vault, ask, approvals, blocked)], None
         else:
             runs, stopped = await _run_vaults(self, list(rows.values()), ask, approvals, blocked)
@@ -2722,7 +2755,7 @@ class VaultCommandService:
             raise next(iter(blocked.values()))
         for told_vault, ids in approvals.untold:  # the last step: a run that stops marks nothing
             recovery_setup.mark_told(self.vaults, told_vault, ids)
-        return runs
+        return runs + left_out
 
     def untold_key_changes(self) -> dict[str, str]:
         """What became of changes with a lost answer and was not said yet."""
@@ -3113,6 +3146,9 @@ class VaultCommandService:
         closed: Exception | None = None
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
+            if isinstance(vault_id, str) and needs_app_update(summary):
+                closed = closed or _update_needed(summary)
+                continue
             if not isinstance(vault_id, str) or is_closed_personal(summary):
                 continue
             try:

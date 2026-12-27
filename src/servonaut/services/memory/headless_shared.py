@@ -102,6 +102,10 @@ _UPLOAD_LOCKED = {
     "vault_locked": "The Memory Sync key is in your vault, which is locked on this computer.",
     "vault_key_missing": "The Memory Sync key is not in your vault.",
     "vault_unopenable": "Your personal vault cannot be opened with your vault identity.",
+    "vault_needs_update": (
+        "Your personal vault uses the new vault format, so Memory Sync cannot read its key "
+        "on this computer. Update Servonaut."
+    ),
     "locked_in_app": "Memory Sync is locked.",
 }
 
@@ -133,6 +137,8 @@ class LockReason(str, Enum):
     VAULT_KEY_MISSING = "vault_key_missing"
     #: The key is in a personal vault this computer's identity cannot open.
     VAULT_UNOPENABLE = "vault_unopenable"
+    #: The key is in a personal vault of a format this version does not open.
+    VAULT_NEEDS_UPDATE = "vault_needs_update"
     #: The app holds the key and is locked; this process cannot unlock it.
     LOCKED_IN_APP = "locked_in_app"
 
@@ -179,6 +185,11 @@ _HINTS = {
         "holds the Memory Sync key, cannot be opened with your vault identity, "
         "so {surface} cannot read the shared memory. Open the Vault screen "
         "in the Servonaut app to see what you can do."
+    ),
+    LockReason.VAULT_NEEDS_UPDATE: (
+        "This server is shared through a team, but your personal vault, which "
+        "holds the Memory Sync key, uses the new vault format, so {surface} "
+        "cannot read the shared memory. Update Servonaut."
     ),
     LockReason.LOCKED_IN_APP: (
         "Memory Sync is locked. Unlock it under Memory Sync to include what "
@@ -292,6 +303,8 @@ class HeadlessSharedMemory:
             return LockReason.VAULT_LOCKED
         if outcome is VaultUnlock.UNAVAILABLE and str(problem) == "personal_vault_unopenable":
             return LockReason.VAULT_UNOPENABLE
+        if outcome is VaultUnlock.UNAVAILABLE and str(problem) == "personal_vault_needs_update":
+            return LockReason.VAULT_NEEDS_UPDATE
         return _NO_VAULT_ANSWER
 
     async def _unlock_from_remembered_passphrase(self) -> Optional[LockReason]:

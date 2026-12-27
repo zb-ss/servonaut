@@ -59,12 +59,22 @@ _CONFIG_VAULT_UNOPENABLE = (
     "Your personal vault cannot be opened with your vault identity, so config "
     "sync cannot read its key. Open the Vault screen to see what you can do."
 )
+_PERSONAL_VAULT_NEEDS_UPDATE = (
+    "Your personal vault uses the new vault format, so Memory Sync cannot read "
+    "its key on this computer. Update Servonaut."
+)
+_CONFIG_VAULT_NEEDS_UPDATE = (
+    "Your personal vault uses the new vault format, so config sync cannot read "
+    "its key on this computer. Update Servonaut."
+)
 
 _CODE_MESSAGES = {
     "vault_key_missing": _VAULT_KEY_MISSING,
     "vault_key_unchecked": _VAULT_KEY_UNCHECKED,
     "personal_vault_unopenable": _PERSONAL_VAULT_UNOPENABLE,
     "config_personal_vault_unopenable": _CONFIG_VAULT_UNOPENABLE,
+    "personal_vault_needs_update": _PERSONAL_VAULT_NEEDS_UPDATE,
+    "config_personal_vault_needs_update": _CONFIG_VAULT_NEEDS_UPDATE,
     "vault_not_ready": _VAULT_NOT_READY,
     "fingerprint_mismatch": (
         "Your Memory Sync key changed on another device. Nothing was moved. "
@@ -131,6 +141,7 @@ _UNAVAILABLE_MESSAGES = {
     ),
     "feature_disabled": _FEATURE_DISABLED,
     "personal_vault_unopenable": _PERSONAL_VAULT_UNOPENABLE,
+    "personal_vault_needs_update": _PERSONAL_VAULT_NEEDS_UPDATE,
 }
 
 _ENVELOPE_KEYS_MESSAGE = (

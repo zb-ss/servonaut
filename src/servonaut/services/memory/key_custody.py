@@ -193,10 +193,8 @@ class _VaultOutcome:
 
 
 def _vault_failed(exc: BaseException) -> _VaultOutcome:
-    reason = (
-        "personal_vault_unopenable" if isinstance(exc, PersonalVaultUnopenable)
-        else "vault_unreadable"
-    )
+    # A vault that needs a newer version carries its own code, not the unopenable one.
+    reason = exc.code if isinstance(exc, PersonalVaultUnopenable) else "vault_unreadable"
     return _VaultOutcome(Resolution(ResolutionKind.UNAVAILABLE, reason=reason, error=exc))
 
 

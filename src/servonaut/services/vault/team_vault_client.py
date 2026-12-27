@@ -20,9 +20,11 @@ from ..api_client import LONG_TIMEOUT_SECONDS, APIError
 from ..format2_switch import switch_of
 from . import before_create, crypto
 from .identity_map import identities_of
+from .app_update import is_reduced
 from .display import NOT_ELIGIBLE_REASON, own_identity_reported
 from .errors import (
-    NO_LOCAL_IDENTITY, OWN_IDENTITY_REPLACED, OWN_IDENTITY_REPORTED, VaultUserError, vault_format_message,
+    NO_LOCAL_IDENTITY, OWN_IDENTITY_REPLACED, OWN_IDENTITY_REPORTED, VaultAppUpdateNeeded, VaultUserError,
+    vault_format_message,
 )
 from .local_state import VaultHeadMovedError
 from . import newer_grants
@@ -255,11 +257,8 @@ def _made_and_newest(vault: Mapping[str, Any], record_hash: str) -> tuple[bool, 
 
 def require_readable(vault: Mapping[str, Any]) -> None:
     """A vault the service hands on reduced, to an app that cannot read it, opens nothing: update."""
-    grant = vault.get("my_grant")
-    asked = isinstance(grant, Mapping) and grant.get("update_required") not in (None, False)
-    newer = grant is None and type(vault.get("format")) is int and vault["format"] > FORMAT_ONE
-    if asked or newer:
-        raise VaultUserError(vault_format_message("vault_format_2", missing_library=False))
+    if is_reduced(vault):
+        raise VaultAppUpdateNeeded(vault_format_message("vault_format_2", missing_library=False))
 
 
 def require_current_grant(vault: Mapping[str, Any]) -> None:

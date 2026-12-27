@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
+from .app_update import NEEDS_UPDATE, needs_app_update, update_needed_message, vault_called
 from .display import shown_text, terminal_safe
 from .reset_impact import ResetImpact, VaultAtStake
 from .start_over import (
@@ -147,7 +148,8 @@ _TEAM_CODES = {
 }
 HOLDER_NEEDS_SUPPORT = "holder_needs_support"
 # Which vault to explain first when several cannot be opened.
-_PROBLEM_ORDER = (*_PERSONAL_STEPS, HOLDER_NEEDS_SUPPORT, *_TEAM_CODES.values())
+# An update comes first: it is the one thing the person can do at once.
+_PROBLEM_ORDER = (NEEDS_UPDATE, *_PERSONAL_STEPS, HOLDER_NEEDS_SUPPORT, *_TEAM_CODES.values())
 # How many key holders are named before the rest are only counted.
 _NAMED_HOLDERS = 2
 
@@ -211,9 +213,13 @@ def vault_step(
     """The vault step for a user whose identity is confirmed."""
     if not vaults:
         return CREATE_VAULT if can_create_personal else NO_VAULT
-    blocked = blocking_vault(vaults, status)
-    if blocked is not None:
-        return problem_step(*blocked)
+    blocked = blocking_vaults(vaults, status)
+    if blocked:
+        step, *others = [problem_step(*pair) for pair in blocked]
+        if others:  # a vault closed for its own reason is said too, with what can be done about it
+            other = others[0]
+            step = replace(other, code=step.code, message=f"{step.message} {other.message}")
+        return step
     if any(is_awaiting_access(vault) for vault in vaults):
         return AWAITING_ACCESS
     return READY
@@ -236,6 +242,9 @@ def next_step(
 
 def vault_problem(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Optional[str]:
     """The step code explaining why *vault* cannot be opened; None when there is nothing to explain."""
+    # Asked first: what such a vault shows of grants and roles says nothing about them.
+    if needs_app_update(vault):
+        return NEEDS_UPDATE
     if not is_closed(vault):
         return None
     if vault.get("kind") == "personal":
@@ -263,15 +272,24 @@ def _personal_problem(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Op
 
 def closed_personal_code(vault: Mapping[str, Any]) -> Optional[str]:
     """:func:`vault_problem` of a closed personal vault for someone whose identity is usable."""
+    if needs_app_update(vault):
+        return NEEDS_UPDATE
     return _personal_problem(vault, _USABLE_IDENTITY)
 
 
-def blocking_vault(
+def blocking_vaults(
     vaults: Sequence[Mapping[str, Any]], status: Mapping[str, Any]
-) -> Optional[tuple[str, Mapping[str, Any]]]:
-    """The step code and vault to explain first, when a vault cannot be opened."""
-    found = [(code, vault) for vault in vaults if (code := vault_problem(vault, status)) is not None]
-    return min(found, key=lambda pair: _PROBLEM_ORDER.index(pair[0]), default=None)
+) -> list[tuple[str, Mapping[str, Any]]]:
+    """The step codes and vaults to explain first, when vaults cannot be opened.
+
+    One vault, or two when an update and another reason are both to be said.
+    """
+    found = sorted(
+        ((code, vault) for vault in vaults if (code := vault_problem(vault, status)) is not None),
+        key=lambda pair: _PROBLEM_ORDER.index(pair[0]),
+    )
+    others = [pair for pair in found[1:] if pair[0] != NEEDS_UPDATE]
+    return found[:1] + (others[:1] if found and found[0][0] == NEEDS_UPDATE else [])
 
 
 def problem_step(code: str, vault: Mapping[str, Any]) -> NextStep:
@@ -285,6 +303,8 @@ def problem_step(code: str, vault: Mapping[str, Any]) -> NextStep:
     if code in _PERSONAL_STEPS:
         return _PERSONAL_STEPS[code]
     name = shown_text(vault.get("name") or "", "Unnamed vault")
+    if code == NEEDS_UPDATE:
+        return NextStep(code, update_needed_message(vault_called(vault, name)))
     if code == "held_by_member":
         return NextStep(code, _held_message(name, vault))
     if code == HOLDER_NEEDS_SUPPORT:
