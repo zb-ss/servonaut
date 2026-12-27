@@ -234,6 +234,10 @@ reported and the list reads as incomplete, so give each part its own
 `power_slow`, `power_error` and `power_refused` of `kit.fake.scenario` touch
 only requests that call `apply_power`, so a sign-in request goes through.
 
+A provider that refuses with status 200 sets `good_status_refusal`, the body
+it sends then. The scenario `refusal` answers every request with it, and
+`power_refusal` answers only a power action with it, without carrying it out.
+
 ## Secrets and files
 
 Settings of kind `secret` are hidden from answers and logs. For a secret made
