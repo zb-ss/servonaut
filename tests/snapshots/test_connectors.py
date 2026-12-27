@@ -328,3 +328,58 @@ def test_remove_question(screen_snapshot: Any, world, size: str) -> None:
         await _screen(pilot, "d", "ConfirmActionScreen")
 
     _shot(screen_snapshot, size, scenario)
+
+
+# -- the settings page of a connector from the list ------------------------------
+
+
+@sizes
+def test_details_installed(screen_snapshot: Any, world, size: str) -> None:
+    _install(world)
+
+    async def scenario(pilot: Any) -> None:
+        await _open(pilot)
+        await _screen(pilot, "enter", "ConnectorDetailsScreen")
+
+    _shot(screen_snapshot, size, scenario)
+
+
+async def _open_settings(pilot: Any) -> None:
+    from servonaut.screens.settings.panels.connector import ConnectorPanel
+
+    await _open(pilot)
+    pilot.app.open_settings_screen("connector_madecloud")
+    screen = await _harness.wait_for_screen(pilot, "SettingsScreen")
+
+    def read() -> bool:
+        found = screen.query(ConnectorPanel)
+        return bool(found) and found.first()._loaded and not found.first()._reading
+
+    await _harness.wait_until(pilot, read, "the settings page")
+    await _harness.wait_until(
+        pilot, lambda: not pilot.app.workers._workers, "the page's work to end",
+    )
+
+
+@sizes
+def test_settings_page(screen_snapshot: Any, world, size: str) -> None:
+    # No account: listing one would start the stand-in's program.
+    market_world._publish("1.0.0")
+    world.install()
+    _shot(screen_snapshot, size, _open_settings)
+
+
+@sizes
+def test_settings_page_update_waiting(screen_snapshot: Any, world, size: str) -> None:
+    # No account: listing one would start the stand-in's program.
+    market_world._publish("1.0.0")
+    world.install()
+    market_world._publish("1.0.0", "1.1.0")
+    _shot(screen_snapshot, size, _open_settings)
+
+
+@sizes
+def test_settings_page_blocked(screen_snapshot: Any, world, size: str) -> None:
+    _install(world)
+    market_world._publish("1.0.0", blocked=("1.0.0",))
+    _shot(screen_snapshot, size, _open_settings)

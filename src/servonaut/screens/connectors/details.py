@@ -6,6 +6,7 @@ which asks and does the work the same way for both.
 
 from __future__ import annotations
 
+import asyncio
 from typing import List, Optional
 
 from textual.app import ComposeResult
@@ -17,7 +18,7 @@ from textual.widgets import Button, Footer, Static
 from servonaut.connectors.market import catalog
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
-from servonaut.screens.connectors import _about, _text as text
+from servonaut.screens.connectors import _about, _text as text, links
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
@@ -37,15 +38,21 @@ class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
         Binding("u", "press_button('connectors_details_update')", tr("Update")),
         Binding("i", "press_button('connectors_details_install')", tr("Install")),
         Binding("d", "press_button('connectors_details_remove')", tr("Remove")),
+        Binding("a", "press_button('connectors_details_settings')", tr("Accounts")),
     ]
 
-    def __init__(self, entry: catalog.Entry, *, can_change: bool) -> None:
+    def __init__(
+        self, entry: catalog.Entry, *, can_change: bool, from_settings: bool = False,
+    ) -> None:
         """Args:
             can_change: Whether something may be installed or updated now.
+            from_settings: Opened from the connector's settings page, which is
+                below: going there is going back.
         """
         super().__init__()
         self._entry = entry
         self._can_change = can_change
+        self._from_settings = from_settings
 
     def compose(self) -> ComposeResult:
         entry = self._entry
@@ -93,15 +100,10 @@ class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
         headline, explanation, todo = text.stopped(entry)
         found: List[Static] = []
         if entry.installed:
-            marks = [literal(words, style) for words, style in text.marks(entry, not self._can_change)]
-            accounts = literal(text.accounts_line(entry.accounts))
-            if headline:  # the headline below says what the mark would
-                rows = [accounts, *marks[1:]]
-            else:
-                rows = [Content.assemble(*marks[:1], literal(" · "), accounts), *marks[1:]]
-            if entry.newer and entry.differs:
-                rows.append(tr("This version differs from the one you have in what it may do."))
-            found.append(_about.block(_about.lines(rows), classes="connector-state"))
+            rows = self._installed_rows()
+            block = _about.block(_about.lines(rows), classes="connector-state")
+            block.id = "connectors_details_state"
+            found.append(block)
         if headline or explanation:
             rows = [literal(headline, "bold $text-error")] if headline else []
             rows += explanation
@@ -110,6 +112,19 @@ class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
                 rows += [f"{number}. {step}" for number, step in enumerate(todo, 1)]
             found.append(_about.block(_about.lines(rows)))
         return found
+
+    def _installed_rows(self) -> list:
+        entry = self._entry
+        headline = text.stopped(entry)[0]
+        marks = [literal(words, style) for words, style in text.marks(entry, not self._can_change)]
+        accounts = literal(text.accounts_line(entry.accounts))
+        if headline:  # the headline below says what the mark would
+            rows = [accounts, *marks[1:]]
+        else:
+            rows = [Content.assemble(*marks[:1], literal(" · "), accounts), *marks[1:]]
+        if entry.newer and entry.differs:
+            rows.append(tr("This version differs from the one you have in what it may do."))
+        return rows
 
     def _actions(self) -> List[ActionButton]:
         entry = self._entry
@@ -122,6 +137,10 @@ class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
         if not entry.installed and not entry.against and self._can_change:
             buttons.append(ActionButton(
                 tr("Install"), "i", role="primary", id="connectors_details_install",
+            ))
+        if links.settings_available(self.app, entry):
+            buttons.append(ActionButton(
+                tr("Accounts and settings"), "a", id="connectors_details_settings",
             ))
         if entry.installed:
             buttons.append(ActionButton(
@@ -137,6 +156,38 @@ class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
         elif wanted in ("update", "install", "remove"):
             event.stop()
             self.dismiss(wanted)
+        elif wanted == "settings":
+            event.stop()
+            if self._from_settings:
+                self.dismiss(None)
+            else:
+                links.open_settings(self.app, self._entry.family)
+
+    def on_screen_resume(self) -> None:
+        super().on_screen_resume()
+        if self.is_mounted and self._entry.installed:
+            self.run_worker(
+                self._reread(), group="connector_details", exclusive=True, exit_on_error=False,
+            )
+
+    async def _reread(self) -> None:
+        """Accounts may have been added on the settings page meanwhile."""
+        fresh, _ = await asyncio.to_thread(
+            links.read_entry, self.app.config_manager, self._entry.family,
+        )
+        if fresh is not None and self.is_attached:
+            self._entry = links.shown_entry(self.app, fresh)
+            self._show_installed()
+
+    def _show_installed(self) -> None:
+        for block in self.query("#connectors_details_state").results(Static):
+            block.update(_about.lines(self._installed_rows()))
+
+    def refresh_after_demo_toggle(self) -> None:
+        """Account labels are shown as demo mode has them."""
+        self.run_worker(
+            self._reread(), group="connector_details", exclusive=True, exit_on_error=False,
+        )
 
     def action_back(self) -> None:
         self.dismiss(None)

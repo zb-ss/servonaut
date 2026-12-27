@@ -14,8 +14,17 @@ import pytest
 from textual.widgets import Button, Input, OptionList
 
 from e2e.harness import market_hook
+from e2e.harness.fake_providers import contract
 from e2e.harness.fake_registry import connector
 from e2e.harness.marketplace import STAND_IN, Marketplace
+from e2e.journeys.tui.test_multi_account_settings import (
+    _activate,
+    _fleet,
+    _focus,
+    _loaded_accounts,
+    _open_settings_panel,
+    _type_into,
+)
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
@@ -114,6 +123,72 @@ async def test_find_install_block_update_and_remove(tui, market, e2e_ctx):
 
         await t.press("d")
         await t.wait_for_screen("ConfirmActionScreen")
+        t.on_screen("#confirm_input", Input).value = connector.FAMILY
+        await t.wait_until(
+            lambda: not t.on_screen("#btn_confirm", Button).disabled, desc="Remove to be offered",
+        )
+        await t.click("#btn_confirm")
+        await t.wait_until(lambda: _installed(e2e_ctx) == [], desc="it to be removed", timeout=_WAIT)
+
+
+async def test_install_add_an_account_use_it_turn_off_and_remove(
+    tui, market, e2e_ctx, providers
+):
+    contract.seed_fleet(providers.contract, ssh_port=22)
+    account = providers.contract.get(contract.PRIMARY_ACCOUNT)
+    token = e2e_ctx.sandbox.home / "journey.token"
+    token.write_text(account.token, encoding="utf-8")
+    page = f"connector_{connector.FAMILY}"
+
+    async with tui() as t:
+        await t.nav("nav_connectors")
+        await t.wait_for_screen("ConnectorsScreen")
+        await t.wait_for_text(connector.TITLE, timeout=_WAIT)
+        await t.press("slash")
+        await t.type("journey")
+        listing = t.on_screen("#connectors_list", OptionList)
+        await t.wait_until(lambda: listing.option_count == 1, desc="one match")
+        await t.press("enter")
+        await t.press("i")
+        await _answer_yes(t)
+
+        # The next step is offered: the connector's settings, with the form open.
+        await t.wait_until(
+            lambda: t.focused_id() == "connectors_progress_add_account", desc="the next step"
+        )
+        await t.press("enter")
+        await t.wait_for_screen("SettingsScreen")
+        await t.wait_until(
+            lambda: t.find(f"#{page}_form") and t.on_screen(f"#{page}_form").display,
+            desc="the form", timeout=_WAIT,
+        )
+        await _type_into(t, f"#{page}_account_label", "lab")
+        await _type_into(t, f"#{page}_field_api_url", providers.contract_url)
+        await _type_into(t, f"#{page}_field_token", f"file:{token}")
+        await _activate(t, f"#btn_{page}_account_form_test")
+        await t.wait_for_text("Connected. 1 server on the first page.", timeout=_WAIT)
+        await _activate(t, f"#btn_{page}_account_save")
+        await t.wait_for_toast("Saved the account lab.")
+        assert list(await _loaded_accounts(t, page)) == ["lab"]
+        await _fleet(t, contains={"web-1"})
+
+        await _open_settings_panel(t, page)
+        await _focus(t, f"#{page}_enabled")
+        await t.press("space")
+        await t.press("ctrl+s")
+        await t.wait_for_toast(f"{connector.TITLE} is switched off.")
+        await t.nav("nav_list")
+        await t.wait_for_screen("InstanceListScreen")
+        await t.wait_until(
+            lambda: "web-1" not in str(t.table_rows("InstanceTable")), desc="its server gone"
+        )
+
+        await t.nav("nav_connectors")
+        await t.wait_for_screen("ConnectorsScreen")
+        await t.wait_for_text(connector.TITLE, timeout=_WAIT)
+        await t.press("d")
+        await t.wait_for_screen("ConfirmActionScreen")
+        await t.wait_for_text("lab", screen_only=True)
         t.on_screen("#confirm_input", Input).value = connector.FAMILY
         await t.wait_until(
             lambda: not t.on_screen("#btn_confirm", Button).disabled, desc="Remove to be offered",

@@ -21,6 +21,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.widgets import Button, Footer, Input, OptionList, Static
 from textual.widgets.option_list import Option
+from textual.worker import Worker
 
 import servonaut
 from servonaut.connectors import trust_root
@@ -37,11 +38,11 @@ from servonaut.i18n import tr, trn
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.screens.connectors import _about, _text as text
+from servonaut.screens.connectors import _about, _text as text, links
 from servonaut.screens.connectors.ask import ConnectorAskScreen
 from servonaut.screens.connectors.details import ConnectorDetailsScreen
 from servonaut.screens.connectors.progress import ConnectorProgressScreen
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import escape_markup, literal
 from servonaut.utils.theme_text import themed_text
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.busy_indicator import BusyIndicator
@@ -84,15 +85,24 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         Binding("r", "press_button('connectors_refresh')", tr("Refresh list")),
     ]
 
-    def __init__(self) -> None:
+    def __init__(self, selected: str = "", then: str = "") -> None:
+        """Args:
+            selected: The id of the connector to start on.
+            then: ``install``, ``update`` or ``remove``: what was asked for it
+                on another screen. It is asked about once the list is read.
+        """
         super().__init__()
         self._overview = catalog.Overview()
         self._loaded = False
         self._filter = _ALL
-        self._selected = ""
+        self._selected = selected
+        self._then = then
         self._problem: Optional[ListProblem] = None
         self._failure = ""
         self._removing = False
+        # The worker that fetches a new list, and whether to read once more as it ends.
+        self._fetch: Optional[Worker] = None
+        self._read_again = False
 
     def navigation_hold_reason(self) -> Optional[str]:
         if not self._removing:
@@ -174,9 +184,18 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         return market_limits_from(self.app.config_manager.get())
 
     def _load(self, *, refresh: bool) -> None:
-        self.run_worker(
+        if not refresh and self._fetch is not None and not self._fetch.is_finished:
+            # A new read would cancel the fetch, and its list would never be shown.
+            self._read_again = True
+            self.run_worker(
+                self._read_once(self._market()), group="connector_reread", exclusive=True,
+                exit_on_error=False,
+            )
+            return
+        worker = self.run_worker(
             self._read(refresh), group="connector_market", exclusive=True, exit_on_error=False,
         )
+        self._fetch = worker if refresh else None
 
     async def _read(self, refresh: bool) -> None:
         busy = self.query_one("#connectors_busy", BusyIndicator)
@@ -191,6 +210,9 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
                     busy.start(tr("Fetching the list of connectors…"))
                 self._problem = await asyncio.to_thread(market.refresh)
                 await self._read_once(market)
+                while self._read_again:  # something changed during the fetch
+                    self._read_again = False
+                    await self._read_once(market)
         except Exception:  # noqa: BLE001 — the page has to say something
             logger.exception("The connector list could not be shown")
             self._failure = tr(
@@ -202,6 +224,15 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
                 busy.stop()
         self._loaded = True
         self._show()
+        self._do_what_was_asked()
+
+    def _do_what_was_asked(self) -> None:
+        wanted, self._then, chosen = self._then, "", self._selected
+        entry = self._entry()
+        if not wanted or entry is None or entry.id != chosen or self.app.screen is not self:
+            return
+        if wanted == "remove" or self._can_change():
+            self._chosen(wanted)
 
     async def _read_once(self, market: ConnectorMarket) -> None:
         try:
@@ -342,7 +373,9 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         if entry is None:
             self.refresh_bindings()
             return
-        self.query_one("#connectors_about", Static).update(_about.lines(self._pane_rows(entry)))
+        self.query_one("#connectors_about", Static).update(
+            _about.lines(self._pane_rows(links.shown_entry(self.app, entry)))
+        )
         can = self._can_change() and not self._removing
         shown = {
             "connectors_update": bool(entry.newer) and can,
@@ -393,6 +426,10 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         if out_of_date and (entry.newer or not entry.installed):
             rows.append(tr("Installing and updating are off until a current list arrives."))
         return rows
+
+    def refresh_after_demo_toggle(self) -> None:
+        if self.query("#connectors_list"):
+            self._show()
 
     # -- events ------------------------------------------------------------------------
 
@@ -462,7 +499,10 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         if entry is None or entry.unreadable:
             return
         self.app.push_screen(
-            ConnectorDetailsScreen(entry, can_change=self._can_change()), self._chosen,
+            ConnectorDetailsScreen(
+                links.shown_entry(self.app, entry), can_change=self._can_change(),
+            ),
+            self._chosen,
         )
 
     def _chosen(self, wanted: Optional[str]) -> None:
@@ -504,9 +544,17 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         agreed: Optional[bool],
     ) -> None:
         if agreed:
-            self.app.push_screen(ConnectorProgressScreen(
-                market, offer, package_index=package_index, python=python,
-            ))
+            family = offer.plan.connector.family
+            self.app.push_screen(
+                ConnectorProgressScreen(
+                    market, offer, package_index=package_index, python=python,
+                ),
+                partial(self._progress_closed, family),
+            )
+
+    def _progress_closed(self, family: str, wanted: Optional[str]) -> None:
+        if wanted == "add_account":
+            links.open_settings(self.app, family, add_account=True)
 
     def _say(self, exc: MarketError, entry: catalog.Entry) -> None:
         logger.warning("connector page: %s %r", exc.code, exc.detail)
@@ -524,6 +572,16 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         family = text.clean(entry.family)
         command = f"servonaut connector remove {family} --keep-settings"  # not-ui: a command
+        accounts = links.shown_entry(self.app, entry).accounts
+        removed = (
+            tr(
+                "Remove its accounts ({labels}) with their saved passwords and tokens, "
+                "their cached servers and their private folders",
+                labels=", ".join(text.clean(item) for item in accounts),
+            )
+            if accounts
+            else tr("Remove its accounts, their cached servers and their private folders")
+        )
         self.app.push_screen(
             ConfirmActionScreen(
                 title=tr(
@@ -535,7 +593,7 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
                 ),
                 consequences=[
                     tr("Remove the connector"),
-                    tr("Remove its accounts, their cached servers and their private folders"),
+                    escape_markup(removed),
                 ],
                 confirm_text=entry.family,
                 action_label=tr("Remove"),

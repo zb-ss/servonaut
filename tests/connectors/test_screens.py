@@ -142,7 +142,9 @@ async def test_install_update_block_and_remove(world, size):
         assert _record().version == "1.0.0"
         assert "Installed Made Cloud 1.0.0." in _words(app)
         assert "servonaut connector account add madecloud" in _words(app)
-        assert app.focused.id == "connectors_progress_done"
+        # The next step is an account; Done is beside it.
+        assert app.focused.id == "connectors_progress_add_account"
+        assert _visible(progress, "connectors_progress_done")
 
         _save_account(panel="https://panel.example.test")
         world.market._manager.load()  # the app has one manager; this test two
@@ -401,3 +403,30 @@ async def test_a_whole_row_stays_under_a_tall_notice(world, monkeypatch, blocked
         assert _inside(app, screen.query_one("#connectors_remove"))
         said = _words(app)
         assert "ran out on" in said and "stays in use" not in said
+
+
+@pytest.mark.asyncio
+async def test_coming_back_to_the_page_does_not_stop_the_fetch(world, monkeypatch):
+    """A new list still arrives when another screen was closed while it was fetched."""
+    _publish("1.0.0")
+    world.install()
+    fetch = threading.Event()
+
+    def slow(_market):
+        fetch.wait(20)
+        _publish("1.0.0", "1.1.0")
+
+    monkeypatch.setattr(ConnectorMarket, "refresh", slow)
+    app = _Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _ready(app, pilot)
+        await pilot.press("enter")
+        await _on(app, ConnectorDetailsScreen)
+        await pilot.press("escape")
+        await _ready(app, pilot)
+        await pilot.pause()
+        busy = screen.query_one("#connectors_busy", BusyIndicator)
+        assert busy.is_active
+        fetch.set()
+        await wait_until(lambda: "↑ update to 1.1.0" in _text(app))
+        await wait_until(lambda: not busy.is_active)

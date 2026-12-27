@@ -13,11 +13,11 @@ import logging
 import os
 import tempfile
 import time
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -32,7 +32,7 @@ from servonaut.connectors import accounts as connector_accounts
 from servonaut.connectors.launch import LaunchError, build_spec
 from servonaut.connectors.limits import limits_from
 from servonaut.connectors.manifest import Manifest, ManifestError
-from servonaut.connectors.store import StoreError, new_uid
+from servonaut.connectors.store import Record, StoreError, new_uid, release_problem
 from servonaut.i18n import tr, trn
 from servonaut.providers.contract import ErrorCode, ProviderError, check_listing
 from servonaut.screens._fleet_load import format_ago
@@ -50,6 +50,9 @@ from servonaut.screens.settings.forms import setting_row
 from servonaut.utils.markup import cell, inert_text, literal
 from servonaut.widgets.action_button import action_label
 
+if TYPE_CHECKING:
+    from servonaut.connectors.market.gate import Verdict
+
 logger = logging.getLogger(__name__)
 
 _TEST_GROUP = "connector_test"
@@ -58,6 +61,24 @@ _ADDRESS_COLUMN_MIN_WIDTH = 70
 # Problems of one tested page that are worth a line each.
 _TEST_PROBLEMS_SHOWN = 3
 _LETTER_ACTIONS = ("account_add", "account_edit", "account_remove", "account_test")
+
+
+@dataclass(frozen=True)
+class TypedForm:
+    """What a person changed in an open account form, to put it back.
+
+    ``values`` may hold passwords and tokens, so it is left out of the repr.
+    """
+
+    uid: Optional[str]  # None: a new account
+    label: str
+    values: Dict[str, Any] = field(repr=False)
+    secrets: FrozenSet[str] = frozenset()  # keys of ``values`` typed as secrets
+    removing: FrozenSet[str] = frozenset()
+
+
+# What ``restore_form`` could put back.
+RESTORED, PARTLY, ACCOUNT_GONE, UNUSABLE = "all", "partly", "gone", "unusable"
 
 
 def failure_words(code: Optional[ErrorCode]) -> str:
@@ -93,6 +114,15 @@ def _state_words(state: str) -> str:
 
 def _servers(count: int) -> str:
     return trn("{count} server", "{count} servers", count=count)
+
+
+def _list_verdict(record: Record) -> Optional["Verdict"]:
+    """The signed list's word on an install from it; None for any other."""
+    if record.install is None:
+        return None
+    from servonaut.connectors.market import gate
+
+    return gate.verdict_of(connector_accounts.default_root(), record, int(time.time()))
 
 
 class ConnectorAccountsSection(AccountsSection):
@@ -173,6 +203,8 @@ class ConnectorAccountsSection(AccountsSection):
         )
         # The uid being edited; None while adding.
         self._editing: Optional[str] = None
+        # What the open form held when it was filled.
+        self._filled: Optional[TypedForm] = None
         # Raised for every new or dropped test, so a late result is ignored.
         self._test_run = 0
         self._test_began: Optional[float] = None
@@ -307,7 +339,7 @@ class ConnectorAccountsSection(AccountsSection):
             shown = shown_label(self.app, row.label)
             cells = [shown, status]
             if address is not None:
-                cells.insert(1, self._shown_address(account))
+                cells.insert(1, self._redacted_address(account))
             table.add_row(*(cell(value) for value in cells))
             if problem:
                 problems.append(tr("{account}: {problem}", account=shown, problem=problem))
@@ -321,7 +353,7 @@ class ConnectorAccountsSection(AccountsSection):
         lines.update(literal("\n".join(f"• {line}" for line in problems)))
         lines.display = bool(problems)
 
-    def _shown_address(self, account: ConnectorAccount) -> str:
+    def _redacted_address(self, account: ConnectorAccount) -> str:
         value = account.settings.get(self._address.key)
         if not isinstance(value, str):
             return ""
@@ -561,11 +593,80 @@ class ConnectorAccountsSection(AccountsSection):
         )
         self.query_one(f"#{self._part('form_title')}", Static).update(title)
         self._set_error("")
+        self._filled = self._form_values(form)
         form.display = True
         self.query_one(f"#{self._part('form_actions')}").display = True
         self.query_one(f"#{self._fields.label_id}", Input).focus()
         # The form is laid out only now, so focusing could not scroll to it.
         self.call_after_refresh(form.scroll_visible, animate=False, top=True, immediate=True)
+
+    def _form_values(self, form: Container) -> TypedForm:
+        """What the form holds now."""
+        label = self.query_one(f"#{self._fields.label_id}", Input).value
+        return TypedForm(self._editing, label, self._fields.read(form))
+
+    def typed_form(self) -> Optional[TypedForm]:
+        """What the person changed in the open form, None when nothing."""
+        if self._fields is None or not self.is_attached or self._filled is None:
+            return None
+        if not self.query(f"#{self._part('form')}") or not self._form().display:
+            return None
+        now = self._form_values(self._form())
+        values = {
+            key: value for key, value in now.values.items()
+            if value != self._filled.values.get(key)
+        }
+        removing = frozenset(self._fields.removing)
+        if not values and not removing and now.label == self._filled.label:
+            return None
+        secrets = frozenset(
+            item.key for item in self._fields.manifest.settings if item.kind == "secret"
+        )
+        return TypedForm(now.uid, now.label, values, secrets & values.keys(), removing)
+
+    def restore_form(self, typed: TypedForm) -> str:
+        """Open the form again with what was typed, and say how much fitted."""
+        if self._fields is None:
+            return UNUSABLE
+        config = self.app.config_manager.get()
+        account = next((a for a in self._accounts(config) if a.uid == typed.uid), None)
+        if typed.uid is not None and account is None:
+            return ACCOUNT_GONE
+        self._open_form(account)
+        form = self._form()
+        self.query_one(f"#{self._fields.label_id}", Input).value = typed.label
+        settings = {item.key: item for item in self._fields.manifest.settings}
+        result = RESTORED
+        for key, value in typed.values.items():
+            setting = settings.get(key)
+            if setting is None or not self._fits(setting, value, key in typed.secrets):
+                result = PARTLY
+                continue
+            form.query_one(f"#{self._fields.field_id(key)}").value = value
+        for key in typed.removing:
+            setting = settings.get(key)
+            if (
+                setting is not None and setting.kind == "secret" and not setting.required
+                and account is not None and account.settings.get(key)
+            ):
+                self._fields.set_removing(form, key, True)
+            else:
+                result = PARTLY
+        return result
+
+    @staticmethod
+    def _fits(setting: Any, value: Any, was_secret: bool) -> bool:
+        """Whether *value* can go back into the field *setting* has now."""
+        if was_secret and setting.kind != "secret":
+            return False  # it would be shown as plain text
+        if isinstance(value, bool) != (setting.kind == "bool"):
+            return False
+        return setting.kind != "choice" or not value or value in setting.choices
+
+    def start_add(self) -> None:
+        """Open the form for a new account, as Add does."""
+        if self._can_use:
+            self.add_account()
 
     @staticmethod
     def _asks_about_proxy(config: Any, account: Optional[ConnectorAccount]) -> bool:
@@ -786,14 +887,22 @@ class ConnectorAccountsSection(AccountsSection):
         record = connector_accounts.connector_store(limits).record(self._family)
         if record is None:
             raise StoreError(tr("This connector is not installed any more."))
+        broken = release_problem(record)
+        if broken:  # before a file of it is read
+            raise LaunchError("record_outdated", broken)
         manifest = connector_accounts.load_record_manifest(record)
+        # An install from the list is started only as the list allows.
+        verdict = await asyncio.to_thread(_list_verdict, record)
         # Windows keeps a folder while a process that is just ending still uses it.
         with tempfile.TemporaryDirectory(
             prefix="servonaut-connector-", ignore_cleanup_errors=True,
         ) as home:
             (Path(home) / "tmp").mkdir()
             spec = await asyncio.to_thread(
-                build_spec, record, manifest, account, limits, dict(os.environ), Path(home),
+                partial(
+                    build_spec, record, manifest, account, limits, dict(os.environ),
+                    Path(home), verdict=verdict,
+                ),
             )
             report = await get_host(limits).probe(spec)
         # A notice names the account and the proxy's variable.

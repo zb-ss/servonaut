@@ -20,6 +20,7 @@ from servonaut.connectors.market.service import Offer
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.connectors import _about, _text as text
+from servonaut.screens._provider_accounts import shown_label
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
@@ -156,7 +157,9 @@ class ConnectorAskScreen(ButtonKeysMixin, WorkspaceScreen):
                 tr("This version may do exactly what the one you have may do.")
             ))
         # Another publisher's accounts are asked about on their own.
-        carried = () if offer.other_publisher else offer.accounts
+        carried = () if offer.other_publisher else tuple(
+            shown_label(self.app, item) for item in offer.accounts
+        )
         if after := text.carried_over(carried, old.version, version.version):
             found.append(_about.block(_about.lines(after)))
         found += self._download_blocks()
@@ -191,7 +194,9 @@ class ConnectorAskScreen(ButtonKeysMixin, WorkspaceScreen):
                 description=literal(tr(
                     "{id} would get your saved accounts ({labels}), with their passwords "
                     "and tokens.", id=text.clean(connector.id),
-                    labels=", ".join(text.clean(item) for item in offer.accounts),
+                    labels=", ".join(
+                        text.clean(shown_label(self.app, item)) for item in offer.accounts
+                    ),
                 )),
                 consequences=[tr("Another publisher's program reads these credentials.")],
                 confirm_text=connector.family,
