@@ -57,6 +57,14 @@ class ConnectorAskScreen(ButtonKeysMixin, WorkspaceScreen):
         self._offer = offer
         self._package_index = package_index
         self._python = python
+        # One answer per question, however fast the presses come.
+        self._done = False
+        self._asking = False
+
+    def _answer(self, yes: bool) -> None:
+        if not self._done:
+            self._done = True
+            self.dismiss(yes)
 
     @property
     def _is_update(self) -> bool:
@@ -156,14 +164,27 @@ class ConnectorAskScreen(ButtonKeysMixin, WorkspaceScreen):
             found.append(_about.block(
                 tr("This version may do exactly what the one you have may do.")
             ))
+        if after := self._carried_lines():
+            block = _about.block(_about.lines(after))
+            block.id = "connectors_ask_carried"
+            found.append(block)
+        found += self._download_blocks()
+        return found
+
+    def _carried_lines(self) -> list:
+        """What the new version gets of the saved accounts."""
+        offer = self._offer
+        old, version = offer.plan.installed, offer.plan.version
         # Another publisher's accounts are asked about on their own.
         carried = () if offer.other_publisher else tuple(
             shown_label(self.app, item) for item in offer.accounts
         )
-        if after := text.carried_over(carried, old.version, version.version):
-            found.append(_about.block(_about.lines(after)))
-        found += self._download_blocks()
-        return found
+        return text.carried_over(carried, old.version, version.version)
+
+    def refresh_after_demo_toggle(self) -> None:
+        """Account labels are shown as demo mode has them."""
+        for block in self.query("#connectors_ask_carried").results(Static):
+            block.update(_about.lines(self._carried_lines()))
 
     def action_scroll_body(self, direction: int) -> None:
         self.query_one("#connectors_ask_scroll", VerticalScroll).scroll_relative(
@@ -177,16 +198,19 @@ class ConnectorAskScreen(ButtonKeysMixin, WorkspaceScreen):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "connectors_ask_cancel":
             event.stop()
-            self.dismiss(False)
+            self._answer(False)
         elif event.button.id == "connectors_ask_yes":
             event.stop()
             self._yes()
 
     def _yes(self) -> None:
         offer = self._offer
-        if "pass_accounts" not in offer.questions():
-            self.dismiss(True)
+        if self._done or self._asking:
             return
+        if "pass_accounts" not in offer.questions():
+            self._answer(True)
+            return
+        self._asking = True
         connector = offer.plan.connector
         self.app.push_screen(
             ConfirmActionScreen(
@@ -207,8 +231,11 @@ class ConnectorAskScreen(ButtonKeysMixin, WorkspaceScreen):
         )
 
     def _accounts_answered(self, agreed: bool | None) -> None:
+        self._asking = False
+        if self._done:
+            return
         if agreed:
-            self.dismiss(True)
+            self._answer(True)
             return
         self.app.notify(
             tr(
@@ -217,4 +244,4 @@ class ConnectorAskScreen(ButtonKeysMixin, WorkspaceScreen):
             ),
             markup=False,
         )
-        self.dismiss(False)
+        self._answer(False)

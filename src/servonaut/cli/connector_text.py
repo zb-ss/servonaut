@@ -426,6 +426,22 @@ ERRORS = {
         "Another Servonaut is installing or removing a connector right now. Try again "
         "when it has finished."
     ),
+    "remove_other_connector": (
+        "Another connector took its place while you were asked. Nothing was removed. "
+        "Run the command again."
+    ),
+    "remove_other_version": (
+        "Its version changed while you were asked. Nothing was removed. "
+        "Run the command again."
+    ),
+    "remove_reinstalled": (
+        "It was installed again while you were asked. Nothing was removed. "
+        "Run the command again."
+    ),
+    "remove_accounts_changed": (
+        "Its accounts changed while you were asked. Nothing was removed. "
+        "Run the command again."
+    ),
     "changed": (
         "The list or your installed connectors changed while you were answering. Nothing "
         "was changed. Run the command again."

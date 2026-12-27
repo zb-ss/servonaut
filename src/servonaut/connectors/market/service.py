@@ -85,6 +85,9 @@ StartCheck = Callable[[LaunchSpec], str]
 
 #: Every code a :class:`MarketError` can have.
 CODES = (
+    # What a removal refuses: it is not what was asked about.
+    "remove_other_connector", "remove_other_version", "remove_reinstalled",
+    "remove_accounts_changed",
     # What a plan refuses.
     "list_unusable", "not_found", "ambiguous", "no_installable_version",
     "needs_newer_app", "contract_too_old", "blocked", "family_built_in",
@@ -100,6 +103,29 @@ CODES = (
     "connector_unchecked", "not_installed", "not_from_list", "bad_address",
     "disabled", "not_open",
 )
+
+
+@dataclass(frozen=True)
+class Removal:
+    """What a removal takes, as it was when it was asked about."""
+
+    record: Optional[Record]
+    accounts: Tuple[Tuple[str, str], ...]  # (uid, label)
+
+    def difference(self, now: "Removal", *, accounts_go: bool) -> str:
+        """The code for what *now* would take that this did not say, or "".
+
+        A version installed again counts as changed, and so does an account
+        that was added or removed; a renamed one is still the same account.
+        """
+        old, new = self.record, now.record
+        if old != new:
+            if old is None or new is None or old.id != new.id:
+                return "remove_other_connector"
+            return "remove_other_version" if old.version != new.version else "remove_reinstalled"
+        if accounts_go and {uid for uid, _ in self.accounts} != {uid for uid, _ in now.accounts}:
+            return "remove_accounts_changed"
+        return ""
 
 
 class MarketError(Exception):
@@ -712,13 +738,42 @@ class ConnectorMarket:
         except (OSError, StoreError) as exc:  # the change itself is made
             logger.warning("Old connector files stay for now: %s", exc)
 
-    def remove(self, family: str, *, keep_settings: bool = False) -> None:
+    def removal(self, family: str) -> Removal:
+        """What removing *family* would take now, to ask about it.
+
+        Raises:
+            MarketError: ``store_failed`` or ``record_unreadable``.
+        """
+        with _failures():
+            self._manager.load()
+            return self._removal(family, self._store().scan()[0])
+
+    def _removal(self, family: str, records: list) -> Removal:
+        return Removal(
+            next((item for item in records if item.family == family), None),
+            tuple(
+                (account.uid, account.label)
+                for section in self._manager.get().connectors.providers
+                if section.family == family
+                for account in section.accounts
+            ),
+        )
+
+    def remove(
+        self, family: str, *, keep_settings: bool = False,
+        expected: Optional[Removal] = None,
+    ) -> None:
         """Remove a connector; the caller has asked.
 
         Releases a process still runs from stay for a later sweep.
 
+        Args:
+            expected: What the question showed. When that is not what would be
+                removed now, nothing is removed.
+
         Raises:
-            MarketError: ``busy``, ``not_installed`` or ``store_failed``.
+            MarketError: ``busy``, ``not_installed``, ``store_failed`` or one
+                of the ``remove_…`` codes for what differs from *expected*.
         """
         with _failures(), self._locked():
             self._manager.load()
@@ -727,6 +782,12 @@ class ConnectorMarket:
             known = family in unusable or any(item.family == family for item in records)
             if not known and not self._labels(family):
                 raise MarketError("not_installed", family)
+            if expected is not None:
+                changed = expected.difference(
+                    self._removal(family, records), accounts_go=not keep_settings,
+                )
+                if changed:
+                    raise MarketError(changed, family)
             if not keep_settings:
                 accounts.remove_family_accounts(self._manager, family)
             store.remove(family)

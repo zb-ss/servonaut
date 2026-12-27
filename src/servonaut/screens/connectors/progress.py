@@ -55,6 +55,7 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
     BINDINGS = [
         Binding("escape", "press_button('connectors_progress_cancel')", tr("Cancel")),
         Binding("escape", "press_button('connectors_progress_done')", tr("Back")),
+        Binding("escape", "still_working", tr("Wait"), show=False),
         Binding("a", "press_button('connectors_progress_add_account')", tr("Add an account")),
     ]
 
@@ -78,6 +79,7 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
         self._cancel = threading.Event()
         self._at_work = True
         self._can_add = False
+        self._done = False
         self._since = time.monotonic()
         plan = offer.plan
         self._what = f"{text.clean(plan.connector.title)} {text.clean(plan.version.version)}"
@@ -291,6 +293,25 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         return table
 
+    def check_action(self, action: str, parameters: tuple) -> Optional[bool]:
+        if action == "still_working":
+            # Only when neither button can answer Esc.
+            cancel = self.query("#connectors_progress_cancel")
+            return self._at_work and bool(cancel) and cancel.first(Button).disabled
+        return super().check_action(action, parameters)
+
+    def action_still_working(self) -> None:
+        self.app.notify(
+            tr("It is stopping. Wait until it has ended.") if self._cancel.is_set()
+            else tr("The last step can't be stopped. Wait until it has ended."),
+            markup=False,
+        )
+
+    def _answer(self, wanted: Optional[str]) -> None:
+        if not self._done:
+            self._done = True
+            self.dismiss(wanted)
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "connectors_progress_cancel":
             event.stop()
@@ -299,7 +320,7 @@ class ConnectorProgressScreen(ButtonKeysMixin, WorkspaceScreen):
             self.query_one("#connectors_working", BusyIndicator).start(tr("Stopping…"))
         elif event.button.id == "connectors_progress_add_account":
             event.stop()
-            self.dismiss("add_account")
+            self._answer("add_account")
         elif event.button.id == "connectors_progress_done":
             event.stop()
-            self.dismiss(None)
+            self._answer(None)

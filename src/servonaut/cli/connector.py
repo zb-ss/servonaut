@@ -727,12 +727,17 @@ def _remove(args: argparse.Namespace, manager: ConfigManager) -> int:
     known = record is not None or family in store.scan()[1]
     if not known and _section(config, family) is None:
         raise _Refused(f"There is no connector named {family!r}.")
-    if not args.yes:
-        hidden = any(item.family == family for item in config.connectors.hidden_custom_servers)
-        _confirm_removal(family, args.keep_settings, hidden=hidden)
-        manager.load()  # as above: not what the file held before the question
+    market = ConnectorMarket(manager)
     try:
-        ConnectorMarket(manager).remove(family, keep_settings=args.keep_settings)
+        expected = None  # --yes asks nothing, so nothing was shown
+        if not args.yes:
+            expected = market.removal(family)
+            hidden = any(
+                item.family == family for item in config.connectors.hidden_custom_servers
+            )
+            _confirm_removal(family, args.keep_settings, hidden=hidden)
+            manager.load()  # as above: not what the file held before the question
+        market.remove(family, keep_settings=args.keep_settings, expected=expected)
     except MarketError as exc:
         from servonaut.cli import connector_text as text
 

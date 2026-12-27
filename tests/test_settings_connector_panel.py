@@ -285,7 +285,60 @@ def test_connectors_switched_off_as_a_whole_have_no_page(tmp_path):
     assert with_connector_pages(PANELS, app) == PANELS
 
 
+def test_an_unreviewed_connector_is_marked_in_the_tooltip_of_the_list(tmp_path):
+    """The mark goes into the list's name only when it fits there."""
+    import inspect
+
+    from servonaut.screens.settings import shell
+
+    assert shell._NAV_LABEL_COLUMNS < len("Hostile (unreviewed)") + 1
+    assert "tooltip=literal(" in inspect.getsource(shell.SettingsScreen._build_nav)
+
+
 # -- the form -----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_saved_for_a_connector_that_was_removed(tmp_path):
+    _install(tmp_path)
+    app = Host(_manager(tmp_path))
+    async with app.run_test(size=(120, 60)) as pilot:
+        panel = await _ready(app, pilot)
+        await _open(pilot, panel)
+        _fill_required(panel)
+        ConnectorStore(default_root(), 5).remove("hostile")  # in a terminal
+        _press(panel, "save")
+        await wait_until(lambda: "This connector is not installed any more." in (
+            _text(panel, f"#{_P}_form_error")
+        ))
+        assert _saved(tmp_path) == [] and app.rebuilds == 0
+        assert panel.query_one(f"#{_P}_form").display
+        assert _input(panel, "label").value == "lab"
+
+
+@pytest.mark.asyncio
+async def test_demo_mode_says_that_it_closed_the_form(tmp_path):
+    _install(tmp_path)
+    app = Host(_manager(tmp_path, _account("lab")))
+    said = "The account form was closed for demo mode. Nothing was saved."
+    async with app.run_test(size=(120, 60)) as pilot:
+        panel = await _ready(app, pilot)
+        app.demo_mode = True
+        panel.refresh_after_demo_toggle()  # no form was open
+        app.demo_mode = False
+        panel.refresh_after_demo_toggle()
+        await pilot.pause()
+        assert said not in app.notes
+        for row in (None, 0):  # a new account, and the form of a saved one
+            app.notes.clear()
+            await _open(pilot, panel, row=row)
+            app.demo_mode = True
+            panel.refresh_after_demo_toggle()
+            await pilot.pause()
+            assert app.notes == [said]
+            assert not panel.query_one(f"#{_P}_form").display
+            app.demo_mode = False
+            panel.refresh_after_demo_toggle()
 
 
 @pytest.mark.asyncio

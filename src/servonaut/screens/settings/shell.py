@@ -21,7 +21,12 @@ from __future__ import annotations
 import logging
 from typing import Dict, List, Optional, Tuple
 
-from servonaut.utils.markup import escape_markup as escape
+from rich.cells import cell_len
+
+from servonaut.connectors import registration
+from servonaut.connectors.registration import UNREVIEWED
+from servonaut.connectors.store import ORIGIN_FOLDER
+from servonaut.utils.markup import escape_markup as escape, literal
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -94,6 +99,10 @@ class DiscardChangesModal(ButtonKeysMixin, ModalScreen[bool]):
     def action_cancel(self) -> None:
         """Escape = keep editing."""
         self.dismiss(False)
+
+
+# What a name in the category list has room for, at its width of 28 columns.
+_NAV_LABEL_COLUMNS = 20
 
 
 class _SettingsSection(SidebarSection):
@@ -218,6 +227,8 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         self._base_specs = list(self._spec_of.values())
         self._use_specs(with_connector_pages(self._base_specs, self.app))
         if self._initial_panel not in self._spec_of:
+            if (self._initial_panel or "").startswith("connector_"):
+                self._say_gone()
             self._initial_panel = None
         # Panels first: the nav expands the group of the panel that actually
         # opened, which differs from the requested one if that panel failed.
@@ -273,7 +284,13 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
                 ordered_groups.append(spec.group)
             # Preview features get a dim "· preview" tag so the not-yet-live
             # state is signalled before the user even opens the panel.
-            label = escape(spec.title)
+            name, tip = spec.title, spec.title
+            entry = spec.connector
+            if entry is not None and entry.record.origin == ORIGIN_FOLDER:
+                tip = f"{spec.title} {UNREVIEWED}"
+                if cell_len(tip) <= _NAV_LABEL_COLUMNS:
+                    name = tip
+            label = escape(name)
             if spec.preview:
                 label = tr("{panel} [dim]· preview[/dim]", panel=label)
             buttons_by_group[spec.group].append(
@@ -281,8 +298,9 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
                     label,
                     id=f"navbtn_{spec.id}",
                     classes="settings-nav-btn",
-                    tooltip=(
-                        tr("{panel} (preview)", panel=spec.title) if spec.preview else spec.title
+                    # Literal: a tooltip reads a plain text as markup.
+                    tooltip=literal(
+                        tr("{panel} (preview)", panel=spec.title) if spec.preview else tip
                     ),
                 )
             )
@@ -616,6 +634,17 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         if query := self._search_query():
             self.call_after_refresh(self._apply_filter, query)
 
+    def _say_gone(self) -> None:
+        """A connector page was asked for that there is none of."""
+        if any(item.code == "list_unreadable" for item in registration.problems()):
+            # Then nothing is known about it, so it may well be installed.
+            self._warn(tr(
+                "The list of installed connectors can't be read. Fix or remove {file}.",
+                file="~/.servonaut/connectors/installed.json",
+            ))
+        else:
+            self._warn(tr("This connector is not installed any more."))
+
     def _warn(self, message: str) -> None:
         self.app.notify(message, severity="warning", timeout=10, markup=False)
 
@@ -629,6 +658,7 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _show_connector(self, panel_id: str, add_account: bool) -> None:
         await self._follow_connectors()
         if panel_id not in self._spec_of:
+            self._say_gone()
             return
         if panel_id != self._active_id:
             self._request_switch(panel_id, focus_field=not add_account)

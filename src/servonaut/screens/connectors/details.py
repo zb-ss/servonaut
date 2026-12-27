@@ -7,6 +7,7 @@ which asks and does the work the same way for both.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import List, Optional
 
 from textual.app import ComposeResult
@@ -18,14 +19,17 @@ from textual.widgets import Button, Footer, Static
 from servonaut.connectors.market import catalog
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens.connectors import _about, _text as text, links
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
+logger = logging.getLogger(__name__)
 
-class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
+
+class ConnectorDetailsScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
     """Dismisses with ``update``, ``install``, ``remove`` or None."""
 
     CHAT_REFLOW = True
@@ -53,6 +57,12 @@ class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
         self._entry = entry
         self._can_change = can_change
         self._from_settings = from_settings
+        self._done = False
+
+    def _answer(self, wanted: Optional[str]) -> None:
+        if not self._done:
+            self._done = True
+            self.dismiss(wanted)
 
     def compose(self) -> ComposeResult:
         entry = self._entry
@@ -97,7 +107,7 @@ class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _state_blocks(self) -> List[Static]:
         entry = self._entry
-        headline, explanation, todo = text.stopped(entry)
+        headline, explanation, _todo = text.stopped(entry)
         found: List[Static] = []
         if entry.installed:
             rows = self._installed_rows()
@@ -105,13 +115,19 @@ class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
             block.id = "connectors_details_state"
             found.append(block)
         if headline or explanation:
-            rows = [literal(headline, "bold $text-error")] if headline else []
-            rows += explanation
-            if todo:
-                rows.append(_about.heading(tr("What to do")))
-                rows += [f"{number}. {step}" for number, step in enumerate(todo, 1)]
-            found.append(_about.block(_about.lines(rows)))
+            block = _about.block(_about.lines(self._stopped_rows()))
+            block.id = "connectors_details_stopped"
+            found.append(block)
         return found
+
+    def _stopped_rows(self) -> list:
+        headline, explanation, todo = text.stopped(self._entry)
+        rows = [literal(headline, "bold $text-error")] if headline else []
+        rows += explanation
+        if todo:
+            rows.append(_about.heading(tr("What to do")))
+            rows += [f"{number}. {step}" for number, step in enumerate(todo, 1)]
+        return rows
 
     def _installed_rows(self) -> list:
         entry = self._entry
@@ -155,11 +171,11 @@ class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
             self.action_back()
         elif wanted in ("update", "install", "remove"):
             event.stop()
-            self.dismiss(wanted)
+            self._answer(wanted)
         elif wanted == "settings":
             event.stop()
             if self._from_settings:
-                self.dismiss(None)
+                self._answer(None)
             else:
                 links.open_settings(self.app, self._entry.family)
 
@@ -172,16 +188,31 @@ class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
 
     async def _reread(self) -> None:
         """Accounts may have been added on the settings page meanwhile."""
-        fresh, _ = await asyncio.to_thread(
-            links.read_entry, self.app.config_manager, self._entry.family,
-        )
-        if fresh is not None and self.is_attached:
+        manager, family = self.app.config_manager, self._entry.family
+        try:
+            fresh, _ = await asyncio.to_thread(links.read_entry, manager, family)
+            gone = fresh is None and await asyncio.to_thread(links.is_gone, manager, family)
+        except Exception as exc:  # noqa: BLE001 - what is shown stays
+            logger.warning("connector details: %s", type(exc).__name__)
+            return
+        if not self.is_attached:
+            return
+        if fresh is not None:
             self._entry = links.shown_entry(self.app, fresh)
             self._show_installed()
+        elif gone and not self._done:
+            self._done = True
+            self.app.notify(
+                tr("This connector is not installed any more."), severity="warning",
+                markup=False,
+            )
+            self.dismiss_when_shown(None)  # never a screen lying over this one
 
     def _show_installed(self) -> None:
         for block in self.query("#connectors_details_state").results(Static):
             block.update(_about.lines(self._installed_rows()))
+        for block in self.query("#connectors_details_stopped").results(Static):
+            block.update(_about.lines(self._stopped_rows()))
 
     def refresh_after_demo_toggle(self) -> None:
         """Account labels are shown as demo mode has them."""
@@ -190,4 +221,4 @@ class ConnectorDetailsScreen(ButtonKeysMixin, WorkspaceScreen):
         )
 
     def action_back(self) -> None:
-        self.dismiss(None)
+        self._answer(None)

@@ -774,3 +774,25 @@ def test_an_unreachable_server_is_said_without_a_placeholder(reason, shown):
         f"Could not reach the server to download Made Cloud{shown}. "
         "Check your internet connection and try again. Nothing was changed."
     )
+
+
+def test_a_removal_takes_no_account_that_came_during_the_question(cli, monkeypatch):
+    _publish("1.0.0")
+    cli.world.install()
+
+    def answer(_prompt: str) -> str:
+        _save_account(panel="https://panel.example.test")  # another window
+        return _FAMILY
+
+    monkeypatch.setattr("builtins.input", answer)
+    code, _out, err = cli("remove", _FAMILY)
+    assert code == 1 and "Its accounts changed while you were asked." in err
+    assert _record() is not None and _uids()
+
+
+def test_with_yes_nothing_was_shown_so_nothing_is_expected(cli):
+    _publish("1.0.0")
+    cli.world.install()
+    _save_account(panel="https://panel.example.test")
+    assert cli("remove", _FAMILY, "--yes")[0] == 0
+    assert _record() is None and _uids() == []

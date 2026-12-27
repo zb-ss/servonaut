@@ -424,9 +424,18 @@ class ConnectorAccountsSection(AccountsSection):
 
     def refresh_after_demo_toggle(self) -> None:
         """Redraw; the form and a test result name real things, so both go."""
+        was_open = (
+            self._fields is not None and bool(self.query(f"#{self._part('form')}"))
+            and self._form().display
+        )
         self._close_form()
         self.clear_test()
         super().refresh_after_demo_toggle()
+        if was_open:
+            self.app.notify(
+                tr("The account form was closed for demo mode. Nothing was saved."),
+                severity="warning", markup=False,
+            )
 
     # ------------------------------------------------------------------
     # Actions
@@ -782,6 +791,14 @@ class ConnectorAccountsSection(AccountsSection):
         config = self.app.config_manager.load()
         checked = self._read_form(config)
         if checked is None:
+            return
+        try:
+            installed = connector_accounts.connector_store(limits_from(config)).record(self._family)
+        except StoreError as exc:
+            self._set_error(str(exc))
+            return
+        if installed is None:  # removed meanwhile, in a terminal or another window
+            self._set_error(tr("This connector is not installed any more."))
             return
         account = checked.account
         accounts = self._accounts(config)

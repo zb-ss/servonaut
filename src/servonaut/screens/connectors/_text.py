@@ -738,6 +738,18 @@ ERRORS: Dict[str, Callable[[Dict[str, str]], str]] = {
         "Another Servonaut is installing or removing a connector right now. Try again "
         "when it has finished."
     ),
+    "remove_other_connector": lambda v: tr(
+        "Another connector took its place while you were asked. Nothing was removed."
+    ),
+    "remove_other_version": lambda v: tr(
+        "Its version changed while you were asked. Nothing was removed."
+    ),
+    "remove_reinstalled": lambda v: tr(
+        "It was installed again while you were asked. Nothing was removed."
+    ),
+    "remove_accounts_changed": lambda v: tr(
+        "Its accounts changed while you were asked. Nothing was removed."
+    ),
     "changed": lambda v: tr(
         "The list or your installed connectors changed while you were answering. Nothing "
         "was changed. Try again."

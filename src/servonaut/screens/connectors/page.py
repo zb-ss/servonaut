@@ -32,11 +32,13 @@ from servonaut.connectors.market.service import (
     ListProblem,
     MarketError,
     Offer,
+    Removal,
 )
 from servonaut.connectors.store import default_root
 from servonaut.i18n import tr, trn
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._provider_accounts import shown_label
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.connectors import _about, _text as text, links
 from servonaut.screens.connectors.ask import ConnectorAskScreen
@@ -96,6 +98,8 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         self._loaded = False
         self._filter = _ALL
         self._selected = selected
+        # Kept apart: the selection moves on when its entry leaves the list.
+        self._asked = selected
         self._then = then
         self._problem: Optional[ListProblem] = None
         self._failure = ""
@@ -241,12 +245,9 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         self._do_what_was_asked()
 
     def _do_what_was_asked(self) -> None:
-        wanted, self._then, chosen = self._then, "", self._selected
-        entry = self._entry()
-        if not wanted or entry is None or entry.id != chosen or self.app.screen is not self:
-            return
-        if wanted == "remove" or self._can_change():
-            self._chosen(wanted)
+        wanted, self._then = self._then, ""
+        if wanted and self.app.screen is self and not self._failure:
+            self._chosen(self._asked, wanted)
 
     async def _read_once(self, market: ConnectorMarket) -> None:
         try:
@@ -313,6 +314,8 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
                 literal(text.updates_off()),
             ]
         self.query_one("#connectors_notice").display = bool(rows)
+        # "Try again" does the same: one button for one key.
+        self.query_one("#connectors_refresh").display = not rows
         # Under a notice, a narrow screen's list keeps one row and gives up the rest.
         self.query_one("#connectors_columns").set_class(bool(rows), "-short")
         self.query_one("#connectors_notice_text", Static).update(Content(" ").join(rows))
@@ -516,14 +519,28 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
             ConnectorDetailsScreen(
                 links.shown_entry(self.app, entry), can_change=self._can_change(),
             ),
-            self._chosen,
+            partial(self._chosen, entry.id),
         )
 
-    def _chosen(self, wanted: Optional[str]) -> None:
-        if wanted in ("install", "update"):
-            self._ask()
-        elif wanted == "remove":
-            self._ask_removal()
+    def _chosen(self, connector_id: str, wanted: Optional[str]) -> None:
+        """Ask what was chosen on another screen, of that connector only."""
+        if wanted not in ("install", "update", "remove"):
+            return
+        entry = next(
+            (item for item in self._overview.entries if item.id == connector_id), None,
+        )
+        if entry is None:
+            self._warn(tr("This connector is not in the list any more."))
+        elif wanted == "remove" and not entry.installed:
+            self._warn(tr("This connector is not installed any more."))
+        elif wanted != "remove" and not self._can_change():
+            self._warn(tr("Installing and updating are off until a current list arrives."))
+        else:
+            self._selected = entry.id
+            self._ask_removal() if wanted == "remove" else self._ask()
+
+    def _warn(self, message: str) -> None:
+        self.app.notify(message, severity="warning", timeout=10, markup=False)
 
     def _ask(self) -> None:
         entry = self._entry()
@@ -543,6 +560,10 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
             python = await asyncio.to_thread(market.tools_to_download)
         except MarketError as exc:
             self._say(exc, entry)
+            return
+        except Exception as exc:  # noqa: BLE001 - the page has to say something
+            logger.warning("connector page: the offer failed: %s", type(exc).__name__)
+            self._warn(tr("That didn't work. Nothing was changed."))
             return
         finally:
             self._offering = False
@@ -586,9 +607,24 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
         entry = self._entry()
         if entry is None or not entry.installed or self._removing:
             return
+        try:
+            seen = self._market().removal(entry.family)
+        except MarketError as exc:
+            self._say(exc, entry)
+            return
+        except Exception as exc:  # noqa: BLE001 - the page has to say something
+            logger.warning("connector page: the removal failed: %s", type(exc).__name__)
+            self._warn(tr("That didn't work. Nothing was changed."))
+            return
+        record = seen.record
+        if record is not None and (record.id, record.version) != (entry.id, entry.version):
+            # The page is behind: asking now would name what is no longer there.
+            self._warn(tr("This connector changed meanwhile. Look at it again."))
+            self._load(refresh=False)
+            return
         family = text.clean(entry.family)
         command = f"servonaut connector remove {family} --keep-settings"  # not-ui: a command
-        accounts = links.shown_entry(self.app, entry).accounts
+        accounts = [shown_label(self.app, label) for _uid, label in seen.accounts]
         removed = (
             tr(
                 "Remove its accounts ({labels}) with their saved passwords and tokens, "
@@ -616,26 +652,35 @@ class ConnectorsScreen(ButtonKeysMixin, WorkspaceScreen):
                 confirm_text=entry.family,
                 action_label=tr("Remove"),
             ),
-            partial(self._removal_answered, entry),
+            partial(self._removal_answered, entry, seen),
         )
 
-    def _removal_answered(self, entry: catalog.Entry, agreed: Optional[bool]) -> None:
-        if agreed:
+    def _removal_answered(
+        self, entry: catalog.Entry, seen: Removal, agreed: Optional[bool],
+    ) -> None:
+        if agreed and not self._removing:
             # Leaving now would end the worker, and the result would be lost.
             self._removing = True
             self._show_pane()
             self.run_worker(
-                self._remove(entry), group="connector_install", exclusive=True,
+                self._remove(entry, seen), group="connector_install", exclusive=True,
                 exit_on_error=False,
             )
 
-    async def _remove(self, entry: catalog.Entry) -> None:
+    async def _remove(self, entry: catalog.Entry, seen: Removal) -> None:
         name = self._removing_name = text.clean(entry.title)
         self._show_busy()
         try:
-            await asyncio.to_thread(self._market().remove, entry.family)
+            await asyncio.to_thread(
+                partial(self._market().remove, entry.family, expected=seen)
+            )
         except MarketError as exc:
             self._say(exc, entry)
+        except Exception as exc:  # noqa: BLE001 - the page has to say something
+            logger.warning("connector page: the removal failed: %s", type(exc).__name__)
+            self._warn(tr(
+                "It isn't clear whether {name} was changed. Refresh the list.", name=name,
+            ))
         else:
             self.app.notify(tr("Removed {name}.", name=name), markup=False)
         finally:

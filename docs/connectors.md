@@ -19,6 +19,10 @@ Connectors in the list have one of two labels:
 - **Official**: written and maintained by Servonaut.
 - **Reviewed**: its source code was read before this version was listed.
 
+**(unreviewed)** marks a connector that was added from a folder, for example one
+you are writing, with `servonaut connector run <folder> --keep`. Nobody reviewed
+it and it isn't in the list. Read its code before you use it.
+
 A connector decides which address and user name Servonaut connects to for its
 servers, so keep host key checking on.
 

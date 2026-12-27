@@ -1373,7 +1373,7 @@ def test_allowlist_entries_reference_real_files() -> None:
 
 _REDACTION_MARKERS = re.compile(
     r"demo_mode|redaction_service|scrub_stream|\bredact_\w+\(|display_rows\("
-    r"|connection_instance\(|real_instance_id\("
+    r"|connection_instance\(|real_instance_id\(|shown_label\("
 )
 
 _REOPEN = (
