@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.format2_position import only_off
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault import key_change_items
 from servonaut.services.vault.items import VaultItemService, one_run_of_removals
@@ -179,6 +180,8 @@ async def test_an_item_that_does_not_open_advises_no_removal(tmp_path) -> None:
     assert "Report a bug" in str(stopped.value) and "vault delete" not in str(stopped.value)
 
 
+# With the switch on a removal reads and verifies the whole vault instead of this format check.
+@only_off("it counts the reads of the released app's format check")
 @pytest.mark.asyncio
 async def test_one_run_of_removals_reads_each_vault_once() -> None:
     reads: list[str] = []

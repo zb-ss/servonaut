@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from servonaut.cli.vault import _say_made_recovery_key
+from servonaut.services import format2_switch
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import chain, recovery_setup
 from servonaut.services.vault.chain import VerifiedRecoveryKey, checked
@@ -362,7 +363,12 @@ async def test_a_grant_run_that_stops_at_a_later_vault_marks_nothing(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_a_grant_run_of_one_vault_marks_only_when_nothing_failed_after(tmp_path: Path) -> None:
+async def test_a_grant_run_of_one_vault_marks_only_when_nothing_failed_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The vault is in the newer format, as the maker's own client reads it; a run over one vault by id
+    # asks the released switch whether this app opens it.
+    monkeypatch.setattr(format2_switch, "FORMAT2_READY", True)
     maker, kept = await hidden_kept_key(tmp_path)
     service = grant_run(maker, None)
     taken = maker.client.take_earlier_change

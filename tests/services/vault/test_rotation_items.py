@@ -357,7 +357,10 @@ async def test_rotation_keeps_an_approved_authors_item_when_the_wrapping_admin_h
 async def test_a_rotation_by_someone_else_meanwhile_is_not_reported_as_a_bad_item() -> None:
     service = _Service([{**_item(MEMBER), "key_version": 2}])
 
-    with pytest.raises(VaultStateError, match="changed at the same moment") as stopped:
+    # Switched on, an item that stays ahead of the vault over two reads is named.
+    said = (f"item {ITEM_ID} is listed with a newer vault key than the vault itself" if SWITCHED_ON
+            else "changed at the same moment")
+    with pytest.raises(VaultStateError, match=said) as stopped:
         await service.rotation.rotate(VAULT_ID)
     assert not isinstance(stopped.value, VaultRotationBlockedError)
     assert service.rotations == []
@@ -838,6 +841,9 @@ async def test_an_author_whose_new_identity_cannot_be_approved_yet_is_said_so() 
         "be approved yet because it is not confirmed. After "
         f"{name} confirms it, approve its safety number with Process grants or "
         "`servonaut vault grants process`, then rotate again."
+        # With the newer format switched on there is a second way out.
+        + (" If they cannot confirm now, remove them from the team instead, then change the vault key."
+           if SWITCHED_ON else "")
     )
 
 

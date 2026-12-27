@@ -151,7 +151,10 @@ def _team_vault(*, creator_seed: bytes, creator_id: str, identities: dict, roste
             "creator_identity_id": creator_id, "signature": base64.b64encode(signature).decode(),
         }],
         "identities": identities,
-        "roster": [{"identity": {"identity_id": identity_id}} for identity_id in roster_ids],
+        # As the service sends it: every row names its user and says whose identity it shows.
+        "roster": [{"user_id": identities[identity_id]["user_id"], "identity": {
+            name: identities[identity_id][name] for name in ("identity_id", "user_id", "fingerprint")
+        }} for identity_id in roster_ids],
     }
 
 

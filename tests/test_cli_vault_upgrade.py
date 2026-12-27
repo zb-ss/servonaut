@@ -148,6 +148,7 @@ def test_the_way_to_want_none_exists_only_with_the_switch(switched_on):
     assert args.not_wanted is True and args.label is None
 
 
+@only_off("with it on a key can be declared not wanted, which the test above checks")
 def test_without_the_switch_a_label_is_still_required_and_none_cannot_be_unwanted():
     for options in (["--not-wanted"], []):
         with pytest.raises(SystemExit):

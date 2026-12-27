@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.format2_position import SWITCHED_ON
 from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake
 from servonaut.cli import vault
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
@@ -2149,7 +2150,9 @@ _PENDING_MEMBER = {
 def _grants_service(decisions: list) -> SimpleNamespace:
     """A facade whose grant run asks *approval* about one member, as GrantProcessor does."""
 
-    async def process_grants(*, vault_id=None, interactive=False, approval=None):
+    async def process_grants(*, vault_id=None, interactive=False, approval=None, key_change=None):
+        # The question about a key change goes only with a run that asks, and only with the newer format.
+        assert key_change is None or (SWITCHED_ON and approval is not None)
         if approval is not None:
             decisions.append(approval(_PENDING_MEMBER, "12345 67890", True))
         else:
@@ -2340,7 +2343,9 @@ def _identity_request(*, retired: bool):
 
 
 def _identity_service(decisions: list, *, retired: bool = False, pending=None, blocked: bool = True) -> SimpleNamespace:
-    async def process_grants(*, vault_id=None, interactive=False, approval=None):
+    async def process_grants(*, vault_id=None, interactive=False, approval=None, key_change=None):
+        # The question about a key change goes only with a run that asks, and only with the newer format.
+        assert key_change is None or (SWITCHED_ON and approval is not None)
         if approval is not None:
             decisions.append(approval(_identity_request(retired=retired), "11111 22222", True))
         else:
