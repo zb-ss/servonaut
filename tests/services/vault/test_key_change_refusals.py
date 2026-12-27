@@ -5,8 +5,6 @@ and no removal is advised for an item that may be sound.
 """
 from __future__ import annotations
 
-import base64
-import copy
 from types import SimpleNamespace
 
 import pytest
@@ -25,13 +23,16 @@ from servonaut.services.vault.team_vault_client import (
 )
 
 from test_rotation_items import (
+    ADMIN,
     ITEM_ID,
     MEMBER,
     OTHER_ITEM_ID,
     OWNER,
     VAULT_ID,
     VAULT_KEY,
+    _b64,
     _item,
+    _Person,
     _Service,
 )
 
@@ -205,3 +206,109 @@ async def test_one_run_of_removals_reads_each_vault_once() -> None:
         await remove_two()
     await remove_two()  # outside a run every removal reads
     assert reads == [VAULT_ID] * 4
+
+
+def report(service: _Service, person, status: str = "compromised") -> None:
+    """*person*'s identity is listed as *status*, as the roster and the identity list show it."""
+    wire = {**person.wire, "trust_status": status, "grantable": False}
+    service.vault["identities"][person.identity_id] = wire
+    for row in service.vault["roster"]:
+        if row["user_id"] == person.user_id:
+            row.update(identity=wire, status="identity_compromised" if status == "compromised" else "not_eligible")
+
+
+async def asked_then_kept(service: _Service) -> str:
+    """Nobody to ask: the change stops with the question; a yes lets it run.  Returns what was asked."""
+    with pytest.raises(VaultRotationBlockedError, match="somebody has to say whether to keep") as stopped:
+        await service.rotation.rotate(VAULT_ID)
+    assert "approve" not in str(stopped.value) and service.rotations == []
+    asked = []
+
+    def yes(question) -> bool:
+        asked.append("\n".join(question.lines))
+        return True
+
+    await service.rotation.rotate(VAULT_ID, ask=yes)
+    assert len(service.rotations) == 1
+    return "\n".join(asked)
+
+
+@pytest.mark.parametrize("status", ["compromised", "retired", "erased"])
+@pytest.mark.asyncio
+async def test_an_identity_nobody_can_approve_never_stops_the_change(status: str, tmp_path) -> None:
+    service = switched_on(_Service([_item(MEMBER)]), tmp_path)
+    report(service, MEMBER, status)
+
+    said = await asked_then_kept(service)
+
+    assert ("reported as lost or stolen" in said) is (status == "compromised")
+    assert [grant["recipient_user_id"] for grant in service.rotations[0]["grants"]] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_a_report_this_computer_only_remembers_does_not_stop_the_change(tmp_path) -> None:
+    service = switched_on(_Service([_item(MEMBER)]), tmp_path)
+    report(service, MEMBER)
+    await service.client.get_vault(VAULT_ID)
+    service.vault["identities"][MEMBER.identity_id] = {**MEMBER.wire, "grantable": False}
+    service.vault["roster"][2].update(identity=service.vault["identities"][MEMBER.identity_id], status="granted")
+
+    assert "reported as lost or stolen" in await asked_then_kept(service)
+
+
+@pytest.mark.asyncio
+async def test_two_reported_members_do_not_stop_the_change(tmp_path) -> None:
+    items = [_item(MEMBER), _item(ADMIN, item_id=OTHER_ITEM_ID)]
+    service = switched_on(_Service(items), tmp_path)
+    report(service, MEMBER)
+    report(service, ADMIN)
+
+    said = await asked_then_kept(service)
+
+    assert ITEM_ID not in said and said.count("item written by") == 2
+
+
+@pytest.mark.asyncio
+async def test_a_new_identity_that_waits_stops_the_change_and_names_both_ways_out(tmp_path) -> None:
+    service = switched_on(_Service([_item(MEMBER)]), tmp_path)
+    old = _Person(3, "g", OTHER_ITEM_ID)
+    service.client._pins.observe(old.wire)
+    wire = {**MEMBER.wire, "grantable": False}
+    service.vault["identities"][MEMBER.identity_id] = wire
+    service.vault["roster"][2].update(identity=wire)
+
+    with pytest.raises(VaultRotationBlockedError) as stopped:
+        await service.rotation.rotate(VAULT_ID)
+
+    assert "approve" in str(stopped.value) and "remove them from the team instead" in str(stopped.value)
+    service.leaves(MEMBER)  # the second way works
+    await service.rotation.rotate(VAULT_ID, ask=lambda _question: True)
+    assert len(service.rotations) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_reported_identity_and_a_new_one_waiting_stops_without_advising_the_reported_one(tmp_path) -> None:
+    old = _Person(3, "g", OTHER_ITEM_ID)
+    service = switched_on(_Service([_item(old)]), tmp_path)
+    service.vault["identities"][old.identity_id] = {**old.wire, "trust_status": "compromised", "grantable": False}
+    wire = {**MEMBER.wire, "grantable": False}
+    service.vault["identities"][MEMBER.identity_id] = wire
+    service.vault["roster"][2].update(identity=wire)
+
+    with pytest.raises(VaultRotationBlockedError) as stopped:
+        await service.rotation.rotate(VAULT_ID)
+
+    said = str(stopped.value)
+    assert "approve user 3" in said and "remove them from the team instead" in said
+    assert "earlier identity" not in said and service.rotations == []
+
+
+@pytest.mark.asyncio
+async def test_a_broken_item_of_a_reported_identity_never_advises_approving_it(tmp_path) -> None:
+    service = switched_on(_Service([{**_item(MEMBER), "content_signature": _b64(b"\x01" * 64)}]), tmp_path)
+    report(service, MEMBER)
+
+    with pytest.raises(VaultRotationBlockedError) as stopped:
+        await service.rotation.rotate(VAULT_ID)
+
+    assert "approve" not in str(stopped.value).lower() and "vault delete" in str(stopped.value)

@@ -17,6 +17,7 @@ import pytest
 
 from e2e.journeys.vault.test_fake_vault_format2 import MEMBER, OWNER, World
 from e2e.journeys.vault.test_fake_vault_reported_owner_app import admin_computer, own, reset_identity
+from e2e.journeys.vault.test_reported_holder_cli import _write_item
 from servonaut.services.api_client import APIError
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault.grant_processor import GrantProcessor
@@ -1129,3 +1130,33 @@ async def test_a_listed_row_that_does_not_check_out_is_decided_by_the_item(fake_
 
     assert await upgraded(here, vault_id)
     assert is_newer(world, vault_id)
+
+
+@pytest.mark.asyncio
+async def test_a_reported_member_never_seen_here_is_asked_about_and_does_not_stop_the_upgrade(fake_cloud):
+    world = World(fake_cloud)
+    vault_id = world.team()
+    world.publish(OWNER)
+    world.publish(MEMBER)
+    theirs = "99999999-9999-4999-8999-999999999999"  # leak-guard:allow, an invented id
+    world.cloud.set_member_role(vault_id, MEMBER, "admin")
+    _write_item(world.cloud, vault_id, world.member, theirs)
+    world.cloud.report_identity_compromised(MEMBER)
+    stored(world, vault_id)["rotation"] = {**stored(world, vault_id)["rotation"], "required": False}  # already changed
+    here = computer(world, "here")  # it never held the reported identity
+    asked: list[str] = []
+
+    with pytest.raises(VaultUserError, match="somebody has to say whether to keep") as stopped:
+        await upgraded(here, vault_id)
+    assert "approve" not in str(stopped.value) and not is_newer(world, vault_id)
+
+    def keep(question: KeyChangeQuestion) -> bool:
+        asked.append("\n".join(question.lines))
+        return True
+
+    result = await upgraded(here, vault_id, ask=keep)
+
+    assert "reported as lost or stolen" in "\n".join(asked)
+    assert is_newer(world, vault_id)
+    assert len(result["recipients"]) == 1
+    assert stored(world, vault_id)["grants"].get(MEMBER, {}).get("version") != 2

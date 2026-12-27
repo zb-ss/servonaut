@@ -73,16 +73,44 @@ def signers_for_change(client: TeamVaultClient, vault: Mapping[str, Any]) -> Sig
                 offered.append(offered_identity(wire))
         except (VaultRefused, IdentityPinChangedError, crypto.VaultCryptoError, ValueError):
             continue  # nothing it signed can be checked, which stops its items
-    waiting = set()
-    for entry in () if is_personal_scope(vault) else vault.get("roster") or ():
-        shown = entry.get("identity") if isinstance(entry, Mapping) else None
-        if isinstance(shown, Mapping) and str(shown.get("identity_id")) not in held:
-            waiting.add(int(entry["user_id"]))
+    waiting = _awaiting_approval(client, vault, held)
     return Signers(
         members=current.members, former=tuple(former), offered=tuple(offered),
-        awaiting_approval=frozenset(waiting), me=current.me,
+        awaiting_approval=waiting, me=current.me,
         compromised_fingerprints=current.compromised_fingerprints,
         compromised_signing_keys=current.compromised_signing_keys)
+
+
+#: Listed states of an identity that no approval brings back.
+_GONE_FOR_GOOD = frozenset({"compromised", "retired", "erased"})
+
+
+def _awaiting_approval(client: TeamVaultClient, vault: Mapping[str, Any], held: set[str]) -> frozenset[int]:
+    """The users whose shown identity can still be approved: only for them does the change wait.
+
+    An identity that is not held but cannot be approved either (reported now or
+    remembered so, retired, erased, unreadable) must not stop the change, which
+    is what repairs a report.
+    """
+    if is_personal_scope(vault):
+        return frozenset()
+    identities, may = identities_of(vault) or {}, client.roster.gate(vault)
+    waiting = set()
+    for entry in vault.get("roster") or ():
+        shown = entry.get("identity") if isinstance(entry, Mapping) else None
+        if not isinstance(shown, Mapping) or str(shown.get("identity_id")) in held:
+            continue
+        listed = identities.get(str(shown.get("identity_id")))
+        if not isinstance(listed, Mapping) or not may(shown) or any(
+            wire.get("trust_status") in _GONE_FOR_GOOD for wire in (shown, listed)
+        ):
+            continue
+        try:
+            client._pins.verify_identity(listed)
+        except (VaultRefused, crypto.VaultCryptoError, ValueError):
+            continue
+        waiting.add(int(entry["user_id"]))
+    return frozenset(waiting)
 
 
 #: How many items a sentence names; the question itself lists all.
@@ -235,19 +263,26 @@ class _Change:
             )
         from .rotation import signer_advice  # imported here: rotation imports this module
 
+        identities = identities_of(self.vault) or {}
+        author = identities.get(str(item.get("author_identity_id")))
+        waits = verdict.reason == "approval_needed"
         # A signer who only waits to be approved: the way there, never a removal.
-        advice = signer_advice(self.client, self.vault, item_id, item)
-        if advice is not None:
-            return f"Key rotation did not run: {advice}"
-        if verdict.reason == "approval_needed":
-            identities = identities_of(self.vault) or {}
-            author = identities.get(str(item.get("author_identity_id")))
+        # A reported identity is not one of those: approving it is no way out.
+        reported = isinstance(author, Mapping) and not self.client.roster.gate(self.vault)(author)
+        advice = None if reported else signer_advice(self.client, self.vault, item_id, item)
+        if advice is None and not waits:
+            return self.unverified(item, item)
+        if advice is None:
             user_id = author.get("user_id") if isinstance(author, Mapping) else None
-            return (
+            said = (
                 f"{_NOT_CHANGED}approve {self.person_name(user_id)} first, whose new vault identity is waiting, "
                 "with `servonaut vault grants process`; then change the vault key again."
             )
-        return self.unverified(item, item)
+        else:
+            said = f"Key rotation did not run: {advice}"
+        if not waits:
+            return said
+        return f"{said} If they cannot confirm now, remove them from the team instead, then change the vault key."
 
     async def refused(self, item: Mapping[str, Any], verdict: Verdict) -> VaultRotationBlockedError:
         """The refusal of an item, said only about a vault that is still the one that was read.
