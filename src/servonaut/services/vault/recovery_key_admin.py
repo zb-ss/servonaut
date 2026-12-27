@@ -1,0 +1,134 @@
+"""Listing a vault's recovery keys and removing one.  Neither needs the vault key."""
+from __future__ import annotations
+
+import inspect
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any
+
+from servonaut.services.api_client import APIError
+
+from .display import terminal_safe
+from .errors import VaultUserError
+from .removed_keys import (
+    Revocation, excluded_ids, listed_rows, live_keys, may_remove, revocation, short_id,
+)
+
+#: Shown the label and short id of the key, and whether another one stays to open the vault.
+RemovalConfirmation = Callable[[str, str, bool], "bool | Awaitable[bool]"]
+
+_UNKNOWN_KEY = (
+    "This vault has no vault recovery key with this id. Run `servonaut vault escrow list --vault {vault}`."
+)
+_AMBIGUOUS_KEY = (
+    "More than one vault recovery key has an id that starts like this. Use the full id, which "
+    "`servonaut vault escrow list --vault {vault} --json` shows."
+)
+_NOT_OWNER = "Only the team's owner can remove a vault recovery key: ask the team's owner."
+_NEWER_FORMAT = (
+    "A vault recovery key of this vault cannot be removed yet: this version of Servonaut cannot change "
+    "this vault's key afterwards. Nothing was changed."
+)
+_NOT_CONFIRMED = (
+    "The service did not confirm the removal, so it is not known whether the key is removed. This computer "
+    "treats it as removed, and the vault key is still the old one. Run `servonaut vault escrow list --vault "
+    "{vault}`: if the key is still listed, repeat `servonaut vault escrow remove --vault {vault} --key {key}`; "
+    "if not, run `servonaut vault rotate --vault {vault}`."
+)
+
+
+def _holds_current(row: Mapping[str, Any], vault: Mapping[str, Any]) -> bool | None:
+    """Whether the key can open the current vault key; None when the service does not say."""
+    if "granted_version" not in row:
+        return None
+    granted, current = row.get("granted_version"), vault.get("current_version")
+    return type(granted) is int and type(current) is int and granted >= current
+
+
+def _standing(vault: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The keys that can be listed and removed: all the list does not clearly show as removed."""
+    return [row for row in listed_rows(vault) if revocation(row) is not Revocation.REMOVED]
+
+
+async def list_keys(vaults: Any, vault_id: str) -> dict[str, Any]:
+    vault = await vaults.get_vault(vault_id)
+    removed = vaults._state.removed_recovery_keys(vault_id)
+    gone = vaults._state.gone_recovery_keys(vault_id)
+    keys = []
+    for row in _standing(vault):
+        escrow_id = str(row.get("escrow_id"))
+        if escrow_id in removed:
+            state = "removed here, but still listed"
+        elif escrow_id in gone:
+            state = "was no longer listed, and now is again"
+        else:
+            state = "listed" if revocation(row) is Revocation.LIVE else "cannot be read"
+        keys.append({
+            "id": short_id(escrow_id), "escrow_id": escrow_id, "label": row.get("label"),
+            "added": row.get("created_at"), "opens_current_vault_key": _holds_current(row, vault), "state": state,
+        })
+    return {"vault_id": vault_id, "recovery_keys": keys}
+
+
+def _named(vault: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    """The one listed key that *key*, an id or its short form, names."""
+    rows = {str(row.get("escrow_id")): row for row in _standing(vault)}
+    if key in rows:
+        return rows[key]
+    found = [row for escrow_id, row in rows.items() if key == short_id(escrow_id)]
+    if len(found) != 1:
+        message = _AMBIGUOUS_KEY if found else _UNKNOWN_KEY
+        raise VaultUserError(message.format(vault=terminal_safe(vault.get("vault_id"))))
+    return found[0]
+
+
+def _newer_format(vaults: Any, vault: Mapping[str, Any]) -> bool:
+    versions = vault.get("versions") or ()
+    return any(isinstance(row, Mapping) and row.get("key_commitment") is not None for row in versions)
+
+
+async def remove_key(
+    vaults: Any, vault_id: str, key: str, *, confirm: RemovalConfirmation,
+) -> dict[str, Any] | None:
+    """Remove one recovery key and remember it; None when the person said no.
+
+    The caller changes the vault key next: only that ends what the removed key
+    can open.  A key already removed at the service counts as removed.  So does
+    one whose removal was not clearly refused: the person asked for it, and it
+    must get no new key.
+    """
+    vault = await vaults.get_vault(vault_id)
+    if _newer_format(vaults, vault):
+        raise VaultUserError(_NEWER_FORMAT)
+    if not may_remove(vault):
+        raise VaultUserError(_NOT_OWNER)
+    row = _named(vault, key)
+    escrow_id = str(row["escrow_id"])
+    label = terminal_safe(row.get("label") or "")
+    left_out = excluded_ids(vaults, vault_id) | {escrow_id}
+    others = any(str(other.get("escrow_id")) not in left_out for other in live_keys(vault))
+    answer = confirm(label, short_id(escrow_id), others)
+    if inspect.isawaitable(answer):
+        answer = await answer
+    if answer is not True:
+        return None
+    path = f"/api/v1/vaults/{vault_id}/escrow/{escrow_id}"
+    vaults.refuse_change("DELETE", path)  # what stops here was never sent
+    try:
+        await vaults._signed("DELETE", path)
+    except APIError as exc:
+        if 400 <= exc.status < 500 and exc.status != 404:
+            raise  # a clear refusal: the key stands
+        if exc.status != 404:
+            raise _not_confirmed(vaults, vault_id, escrow_id) from exc
+    except Exception as exc:
+        raise _not_confirmed(vaults, vault_id, escrow_id) from exc
+    except BaseException:  # stopped while the request was out
+        vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
+        raise
+    vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
+    return {"removed": label, "id": short_id(escrow_id), "vault_id": vault_id}
+
+
+def _not_confirmed(vaults: Any, vault_id: str, escrow_id: str) -> VaultUserError:
+    vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
+    return VaultUserError(_NOT_CONFIRMED.format(vault=terminal_safe(vault_id), key=short_id(escrow_id)))

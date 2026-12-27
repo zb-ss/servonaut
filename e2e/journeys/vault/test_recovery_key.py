@@ -116,3 +116,40 @@ async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
     kept = [cast.cloud._recovery_records[escrow_id] for escrow_id in cast.cloud._escrows[vault_id]]
     assert [key["_grant"]["version"] for key in kept] == [3]
     assert cast.reveal(new_home, item_id).returncode == 0
+
+
+@pytest.mark.asyncio
+async def test_a_removed_recovery_key_never_gets_the_vault_key_again(journey, fake_cloud, cli, servonaut_cmd):
+    cast = await start_team(journey, fake_cloud, cli, servonaut_cmd, invited={})
+    vault_id = cast.vault_id
+    code, text = _on_pty(
+        journey, cast.owner, servonaut_cmd, _confirm_groups,
+        "vault", "escrow", "setup", "--vault", vault_id, "--label", "Office safe")
+    assert code == 0, text
+    _assert_only_getpass_tty_access(journey)
+    listed = _json(cli(cast.owner, "vault", "escrow", "list", "--vault", vault_id, "--json"))["recovery_keys"]
+    assert [(key["label"], key["state"]) for key in listed] == [("Office safe", "listed")]
+    escrow_id, key_id = listed[0]["escrow_id"], listed[0]["id"]
+
+    version = cast.version()
+    refused = cli(cast.owner, "vault", "escrow", "remove", "--vault", vault_id, "--key", key_id)
+    assert refused.returncode != 0 and cast.cloud._escrows[vault_id] == [escrow_id], refused.describe()
+    assert cast.version() == version
+
+    removed = cli(cast.owner, "vault", "escrow", "remove", "--vault", vault_id, "--key", key_id, "--yes")
+    assert removed.returncode == 0, removed.describe()
+    assert 'Removed the vault recovery key "Office safe".' in removed.stdout
+    assert "vault escrow setup" in removed.stderr and escrow_id not in cast.cloud._escrows.get(vault_id, [])
+    assert cast.version() == version + 1
+
+    # The service lists the removed key again: nothing is sealed to it, and it is said.
+    kept = cast.cloud._recovery_records[escrow_id]
+    cast.cloud._escrows.setdefault(vault_id, []).append(escrow_id)
+    kept.pop("revoked_at", None)
+    stopped = cli(cast.owner, "vault", "rotate", "--vault", vault_id, "--yes")
+    assert stopped.returncode != 0 and "was removed on this computer" in stopped.stderr, stopped.describe()
+    assert f"--key {key_id}`" in stopped.stderr and cast.version() == version + 1
+
+    again = cli(cast.owner, "vault", "escrow", "remove", "--vault", vault_id, "--key", key_id, "--yes")
+    assert again.returncode == 0, again.describe()
+    assert cast.version() == version + 2

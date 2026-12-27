@@ -90,7 +90,9 @@ from .grant_processor import GrantProcessor, describe_run
 from .identity_review import IdentityReview, RunAnswers
 from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform, platform_value
 from .identity_store import IDENTITY_EXISTS, IdentityStore
+from . import recovery_key_admin
 from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
+from .removed_keys import RecoveryKeyAnswer
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
@@ -2579,8 +2581,16 @@ class VaultCommandService:
         note = self.vaults.reported_grant_note(vault_id)
         return [] if note is None else saved_under(rows, str(note.get("identity_id")), names)
 
-    async def rotate(self, *, vault_id: str) -> dict[str, Any]:
-        return await self.rotation.rotate(vault_id)
+    async def rotate(self, *, vault_id: str, recovery_key: RecoveryKeyAnswer | None = None) -> dict[str, Any]:
+        return await self.rotation.rotate(vault_id, recovery_key=recovery_key)
+
+    async def list_recovery_keys(self, *, vault_id: str) -> dict[str, Any]:
+        return await recovery_key_admin.list_keys(self.vaults, vault_id)
+
+    async def remove_recovery_key(
+        self, *, vault_id: str, key: str, confirm: recovery_key_admin.RemovalConfirmation,
+    ) -> dict[str, Any] | None:
+        return await recovery_key_admin.remove_key(self.vaults, vault_id, key, confirm=confirm)
 
     async def rotate_ssh_key(
         self, *, vault_id: str, item_id: str, team: str, servers: Sequence[str],

@@ -18,6 +18,7 @@ from . import crypto
 from .display import terminal_safe
 from .errors import VaultUserError
 from .roster_pins import decode_b64
+from .removed_keys import Revocation, excluded_ids, revocation, unreadable_sentence
 from .team_vault_client import (
     TeamVaultClient,
     identity_signing_seed,
@@ -89,10 +90,12 @@ def keys_needing_grant(vault: Mapping[str, Any], identity: Any) -> list[tuple[st
     keys: list[tuple[str, bytes]] = []
     for row in vault.get("escrow") or []:
         if (
-            not isinstance(row, Mapping) or row.get("revoked_at") is not None
+            not isinstance(row, Mapping) or revocation(row) is Revocation.REMOVED
             or str(row.get("owner_identity_id")) != str(identity.identity_id)
         ):
             continue
+        if revocation(row) is Revocation.UNREADABLE:
+            raise VaultUserError(unreadable_sentence(vault, row, granting=True))
         # A service that does not say yet leaves it open: granting again is harmless.
         granted = row.get("granted_version")
         if type(granted) is int and type(current) is int and granted >= current:
@@ -105,7 +108,14 @@ def keys_needing_grant(vault: Mapping[str, Any], identity: Any) -> list[tuple[st
 async def grant_recovery_keys(
     vaults: TeamVaultClient, vault: Mapping[str, Any], keys: Collection[tuple[str, bytes]], identity: Any,
 ) -> RecoveryKeyGrants:
-    """Seal the current vault key to *keys*; a vault key changed meanwhile is read once more."""
+    """Seal the current vault key to *keys*; a vault key changed meanwhile is read once more.
+
+    A key removed on this computer, or one that vanished and is listed again, is left out.
+    """
+    gone = excluded_ids(vaults, str(vault["vault_id"]))
+    keys = [(escrow_id, enc_key) for escrow_id, enc_key in keys if escrow_id not in gone]
+    if not keys:
+        return RecoveryKeyGrants()
     try:
         answer = await _send(vaults, vault, keys, identity)
     except APIError as exc:

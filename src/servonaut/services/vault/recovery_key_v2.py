@@ -30,6 +30,7 @@ from .chain import (
 from .format_upgrade import StepRefused, require_no_step_back
 from .formats import TWO, is_label, recovery_keys_digest
 from .identity_keys import OwnRecord, require_new_use
+from .removed_keys import Revocation, revocation
 from .rewrap_rule import Signers, require_current_creator
 
 _IDENTITY_PREFIX = "SVRK1"
@@ -276,9 +277,9 @@ def find_recovery_key(
         except (VaultRefused, crypto.VaultCryptoError):
             continue
     _require(proven, "recovery_record_invalid")
-    live = [recovery for record, recovery in proven if _revocation(record) is _Revocation.LIVE]
+    live = [recovery for record, recovery in proven if revocation(record) is Revocation.LIVE]
     if not live:
-        removed = any(_revocation(record) is _Revocation.REMOVED for record, _ in proven)
+        removed = any(revocation(record) is Revocation.REMOVED for record, _ in proven)
         raise RecoveryRefused("recovery_key_removed" if removed else "recovery_record_invalid")
     # A copy under the pinned owner's signature goes before one whose label is nobody's word.
     recovery = max(live, key=lambda found: found.owner_verified)
@@ -369,9 +370,9 @@ def recovery_key_for_rotation(record: Any, *, note: RotationOwed) -> VerifiedRec
         isinstance(record, Mapping) and record.get("escrow_id") == note.escrow_id,
         "recovery_record_invalid",
     )
-    revoked = _revocation(record)
-    _require(revoked is not _Revocation.REMOVED, "recovery_key_removed")
-    _require(revoked is _Revocation.LIVE, "recovery_record_invalid")
+    revoked = revocation(record)
+    _require(revoked is not Revocation.REMOVED, "recovery_key_removed")
+    _require(revoked is Revocation.LIVE, "recovery_record_invalid")
     try:
         return TWO.noted_recovery_key(record, vault_id=note.vault_id, keys_digest=note.keys_digest)
     except (VaultRefused, crypto.VaultCryptoError):
@@ -556,7 +557,7 @@ def proven_recovery_keys(
     return frozenset(
         record["escrow_id"] for record in records
         if isinstance(record, Mapping) and isinstance(record.get("escrow_id"), str)
-        and record["escrow_id"] in by_id and _revocation(record) is _Revocation.LIVE
+        and record["escrow_id"] in by_id and revocation(record) is Revocation.LIVE
         and _proven(record, chain, by_id[record["escrow_id"]], signers)
     )
 
@@ -603,33 +604,19 @@ def _owner_of(
     return None, record
 
 
-class _Revocation(enum.Enum):
-    LIVE = "live"
-    REMOVED = "removed"
-    UNREADABLE = "unreadable"
-
-
-def _revocation(record: Mapping[str, Any]) -> _Revocation:
-    """Whether the list says a key is removed: nothing is live, a date is removed."""
-    said = record.get("revoked_at")
-    if said is None:
-        return _Revocation.LIVE
-    return _Revocation.REMOVED if isinstance(said, str) and said else _Revocation.UNREADABLE
-
-
 def _live(records: Iterable[Any]) -> list[tuple[str, Mapping[str, Any], bool]]:
     """Id, record and whether it is unusable as listed, for every key that is not removed."""
     live: dict[str, Mapping[str, Any]] = {}
     differing: set[str] = set()
     for record in records:
         _require(isinstance(record, Mapping), "recovery_record_invalid")
-        revoked = _revocation(record)
-        if revoked is _Revocation.REMOVED:
+        revoked = revocation(record)
+        if revoked is Revocation.REMOVED:
             continue
         # Without an id there is nothing that could be removed.
         _require(_is_id(record.get("escrow_id")), "recovery_record_invalid")
         # Two records under one id would leave the choice to the order of the list.
-        if live.setdefault(record["escrow_id"], record) != record or revoked is _Revocation.UNREADABLE:
+        if live.setdefault(record["escrow_id"], record) != record or revoked is Revocation.UNREADABLE:
             differing.add(record["escrow_id"])
     return [(escrow_id, live[escrow_id], escrow_id in differing) for escrow_id in sorted(live)]
 

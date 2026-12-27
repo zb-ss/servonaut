@@ -37,6 +37,10 @@ from .reported_holder import (
 )
 from .items import APP_KEY_TYPES
 from .recovery_keys import recovery_key_grant, signature_valid
+from .removed_keys import (
+    RecoveryKeyAnswer, Revocation, describe, excluded_ids, live_keys, may_remove, remove_command,
+    returned_keys, revocation, still_listed, unreadable_sentence,
+)
 from .roster_pins import decode_b64
 from .team_vault_client import (
     TeamVaultClient,
@@ -185,25 +189,66 @@ def _live_rows(metadata: list[dict[str, Any]]) -> list[dict[str, Any]]:
             raise VaultRotationBlockedError(_UNREADABLE_LIST)
     return live
 
+#: What to do about a member the service will not give the new vault key to, by its reason.
+_COVERAGE = {
+    "not_eligible": "a member may no longer receive the vault key. Try again.",
+    "identity_mismatch": "a member's vault identity changed meanwhile. Try again.",
+    "approval_required": (
+        "a member's new identity is waiting for approval. Approve its safety number with "
+        "`servonaut vault grants process`, then change the vault key again."
+    ),
+    "identity_unconfirmed": (
+        "a member has not confirmed their vault identity yet. Ask them to confirm it, then try again."
+    ),
+    "identity_compromised": (
+        "a member's vault identity is reported as compromised. They have to reset it first."
+    ),
+    "identity_keys_missing": (
+        "a member's vault identity has no keys for this vault yet. Ask them to update Servonaut and open it, "
+        "then try again."
+    ),
+}
+
+
+def _coverage_refusal(vault: Mapping[str, Any], exc: APIError) -> str | None:
+    """What to say when the service finds the new key sealed to too few or the wrong ones; else None."""
+    left_out = _recovery_keys_left_out(vault, exc)
+    if left_out is not None or exc.code != "grant_coverage":
+        return left_out
+    details = exc.details if isinstance(exc.details, Mapping) else {}
+    if details.get("missing_self") is True:
+        advice = (
+            "the service does not take this computer's vault identity for yours. Run "
+            "`servonaut vault status`, then try again."
+        )
+    else:
+        reason = details.get("reason")
+        advice = _COVERAGE.get(reason if isinstance(reason, str) else "",
+                               "the service did not accept who receives the new key. Try again.")
+    return f"The vault key was not changed: {advice}"
+
+
 def _recovery_keys_left_out(vault: Mapping[str, Any], exc: APIError) -> str | None:
     """What to say when the service refuses a key change that leaves recovery keys out; else None."""
     details = exc.details if isinstance(exc.details, Mapping) else {}
     missing = details.get("missing_escrow_ids")
     if not isinstance(missing, list) or not missing:
         return None
-    labels = {
-        str(row.get("escrow_id")): terminal_safe(row.get("label") or "")
-        for row in vault.get("escrow") or [] if isinstance(row, Mapping)
-    }
-    named = [f'"{labels[str(item)]}"' for item in missing if labels.get(str(item))]
-    what = f"the recovery key {', '.join(named)}" if named else "a recovery key that is not listed here"
-    remover = "you" if is_personal_scope(vault) or vault.get("my_role") == "owner" else "the team's owner"
+    wanted = {str(item) for item in missing}
+    refused = "The vault key was not changed: the new key has to be sealed to "
+    for row in live_keys(vault):
+        if str(row.get("escrow_id")) not in wanted:
+            continue
+        advice = (
+            f"Remove it with {remove_command(vault, str(row.get('escrow_id')))}, which changes the vault key too."
+            if may_remove(vault) else "Ask the team's owner to remove it."
+        )
+        return f"{refused}{describe(row)} too, and this computer does not seal it. {advice}"
+    # A key this vault's list shows as removed, or not at all: no command here reaches it.
     return (
-        f"The vault key was not changed: the new key has to be sealed to {what} too, and this computer "
-        f"does not seal it. Only {remover} can remove that recovery key; if there is no way to, contact "
-        f"support at {CONTACT_URL}."
+        f"{refused}a vault recovery key that its list does not show as usable. Nothing on this computer can "
+        f"remove it; contact support at {CONTACT_URL}."
     )
-
 
 
 class RotationService:
@@ -216,7 +261,9 @@ class RotationService:
         # Per vault: digest of what decided a refusal, when it was made, its text and the item it named.
         self._refusals: dict[str, tuple[str, float, str, str | None]] = {}
 
-    async def rotate(self, vault_id: str, *, approval: Approval | None = None) -> dict[str, Any]:
+    async def rotate(
+        self, vault_id: str, *, approval: Approval | None = None, recovery_key: RecoveryKeyAnswer | None = None,
+    ) -> dict[str, Any]:
         """Give the vault a new key version; tried once more when the vault changed meanwhile.
 
         Raises:
@@ -224,19 +271,20 @@ class RotationService:
         """
         waits = _ReadWaits()
         try:
-            return await self._rotate_once(vault_id, approval=approval, waits=waits)
+            return await self._rotate_once(vault_id, approval=approval, recovery_key=recovery_key, waits=waits)
         except Exception as exc:
             if not _changed_meanwhile(exc):
                 raise
         try:
-            return await self._rotate_once(vault_id, approval=approval, waits=waits)
+            return await self._rotate_once(vault_id, approval=approval, recovery_key=recovery_key, waits=waits)
         except Exception as exc:
             if _changed_meanwhile(exc):
                 raise VaultChangedMeanwhileError() from exc
             raise
 
     async def _rotate_once(
-        self, vault_id: str, *, approval: Approval | None, waits: _ReadWaits
+        self, vault_id: str, *, approval: Approval | None, recovery_key: RecoveryKeyAnswer | None,
+        waits: _ReadWaits,
     ) -> dict[str, Any]:
         vault = await self._vaults.get_vault(vault_id)
         if not may_change_vault_key(vault):
@@ -245,6 +293,10 @@ class RotationService:
             raise VaultRotationBlockedError(key_change_not_allowed(vault, reported=reported))
         old_key = self._vaults.open_my_grant(vault)
         require_current_grant(vault)
+        # Before any recovery key is sealed to; a yes counts from here on.
+        stopped = still_listed(self._vaults, vault) or await returned_keys(self._vaults, vault, recovery_key)
+        if stopped is not None:
+            raise VaultRotationBlockedError(stopped)
         identity = current_identity(self._vaults._identity_store)
         old_version = int(vault["current_version"])
         old_record = self._version(vault, old_version)
@@ -298,7 +350,7 @@ class RotationService:
                 },
             )
         except APIError as exc:
-            refusal = _recovery_keys_left_out(vault, exc)
+            refusal = _coverage_refusal(vault, exc)
             if refusal is None:
                 raise
             raise VaultRotationBlockedError(refusal) from exc
@@ -586,9 +638,16 @@ class RotationService:
         # A personal vault's escrow belongs to the unlocked identity, whose key is on this computer.
         own_key = crypto.public_from_seed(identity_signing_seed(identity)) if personal else None
         checked: list[tuple[str, bytes]] = []
+        # Whoever calls: a removed or vanished key is never sealed to.
+        excluded = excluded_ids(self._vaults, str(vault["vault_id"]))
         for escrow in vault.get("escrow", []):
-            if not isinstance(escrow, Mapping):
+            if not isinstance(escrow, Mapping) or str(escrow.get("escrow_id")) in excluded:
                 continue
+            state = revocation(escrow)
+            if state is Revocation.REMOVED:
+                continue
+            if state is Revocation.UNREADABLE:
+                raise VaultRotationBlockedError(unreadable_sentence(vault, escrow))
             if personal:
                 owner_key = own_key if str(escrow.get("owner_identity_id")) == str(identity.identity_id) else None
             else:
@@ -645,10 +704,14 @@ class RotationService:
                 return None
         if self._vaults.is_untrusted_signer(vault, owner):
             whose = "a member whose new identity is" if is_current else "an earlier identity of the vault owner that is"
+            remove = "" if not may_remove(vault) else (
+                f" If the key is not wanted, remove {describe(escrow)} with "
+                f"{remove_command(vault, str(escrow.get('escrow_id')))}."
+            )
             raise VaultRotationBlockedError(
                 f"Key rotation did not run: an escrow key belongs to {whose} "
                 "not approved on this computer. Approve its safety number with Process grants "
-                "or `servonaut vault grants process`, then rotate again."
+                f"or `servonaut vault grants process`, then rotate again.{remove}"
             )
         return decode_b64(owner["sig_public_key"], "owner.sig_public_key")
 

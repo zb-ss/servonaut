@@ -1444,9 +1444,10 @@ async def test_a_recovery_key_from_before_the_owner_set_up_a_new_identity_gets_t
 async def test_a_recovery_key_of_an_earlier_owner_identity_waits_for_its_approval() -> None:
     service = _team_with_escrow(_escrow(_OWNER_BEFORE, "before"), listed=(_OWNER_BEFORE,))
 
-    with pytest.raises(VaultRotationBlockedError, match="an earlier identity of the vault owner.*grants process"):
+    with pytest.raises(VaultRotationBlockedError, match="an earlier identity of the vault owner.*grants process") as said:
         await service.rotation.rotate(VAULT_ID)
     assert service.rotations == [] and service.posts == []
+    assert f"escrow remove --vault {VAULT_ID} --key before`" in str(said.value)
 
     (waiting,) = service.client.pending_identities(service.vault)
     assert waiting.identity_id == _OWNER_BEFORE.identity_id and waiting.retired
@@ -1631,3 +1632,16 @@ async def test_other_tasks_get_their_turn_while_the_items_are_checked() -> None:
 
     assert service.fetched == [] and len(seen) == 3
     assert seen[0] < seen[1] < seen[2]
+
+
+@pytest.mark.parametrize("mark", ["removed", "gone"])
+@pytest.mark.asyncio
+async def test_a_removed_key_listed_with_its_date_does_not_hold_up_the_change(mark: str) -> None:
+    escrow_id = "22222222-2222-4222-8222-222222222222"
+    service = _team_with_escrow({**_escrow(OWNER, escrow_id), "revoked_at": "2026-01-01T00:00:00Z"})
+    marked = "removed_recovery_keys" if mark == "removed" else "gone_recovery_keys"
+    setattr(service.client._state, marked, lambda _vault_id: frozenset({escrow_id}))
+
+    await service.rotation.rotate(VAULT_ID)
+
+    assert service.rotations[0]["escrow_grants"] == []

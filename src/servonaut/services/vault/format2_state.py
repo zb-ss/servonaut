@@ -53,8 +53,10 @@ _PIN_NAMES = "pin_names"
 # The pins that signed something over an identity id: proof that they claim it.
 _ID_PROOFS = "identity_id_proofs"
 _KNOWN = "known_recovery_keys"
+# Recovery keys a vault listed here, with the vault's format then, and those that later vanished.
+_LISTED, _GONE = "listed_recovery_keys", "gone_recovery_keys"
 #: Everything kept about one vault, which goes when it is discarded.
-_PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN)
+_PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE)
 
 #: Answers to the removal of a recovery key that leave it in place: not the owner.
 _REMOVAL_REFUSED = frozenset({(403, "forbidden")})
@@ -572,8 +574,51 @@ class Format2State:
                 state[_REMOVED] = table
                 _drop_entry(state, _REGISTERED, vault_id, escrow_id)
                 _drop_entry(state, _KNOWN, vault_id, escrow_id)
+                _drop_entry(state, _LISTED, vault_id, escrow_id)
+                _drop_gone(state, vault_id, escrow_id)
 
         self.update(record)
+
+    def gone_recovery_keys(self, vault_id: str) -> frozenset[str]:
+        """Keys this vault listed here before and then no longer did."""
+        return frozenset(_strings(_table(self.load(), _GONE).get(_name(vault_id), [])))
+
+    def note_listed_recovery_keys(self, vault_id: str, listed: Collection[str], *, vault_format: int) -> None:
+        """Remember what a complete, verified vault lists, and which keys it no longer does.
+
+        A key listed under an earlier format that is missing went with the upgrade.
+        """
+        _name(vault_id)
+        now = {_name(escrow_id) for escrow_id in listed}
+
+        def settled(state: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+            gone = _strings(_table(state, _GONE).get(vault_id, []))
+            before = _record(_table(state, _LISTED), vault_id)
+            kept = {escrow_id: vault_format for escrow_id in sorted(now - set(gone))}
+            vanished = [escrow_id for escrow_id, then in before.items() if escrow_id not in now and then == vault_format]
+            return kept, [*gone, *vanished]
+
+        def differs(state: dict[str, Any]) -> bool:
+            kept, gone = settled(state)
+            return (kept != _record(_table(state, _LISTED), vault_id)
+                    or gone != _strings(_table(state, _GONE).get(vault_id, [])))
+
+        if not differs(self.load()):
+            return
+
+        def record(state: dict[str, Any]) -> None:
+            if not _discarded(state, vault_id):
+                kept, gone = settled(state)
+                for key, value in ((_LISTED, kept), (_GONE, gone)):
+                    table = _table(state, key)
+                    table[vault_id] = value
+                    state[key] = table
+
+        self.update(record)
+
+    def accept_gone_recovery_key(self, vault_id: str, escrow_id: str) -> None:
+        """The person wants a key that had vanished; it counts as listed from the next read."""
+        self.update(lambda state: _drop_gone(state, _name(vault_id), _name(escrow_id)))
 
     def known_recovery_keys(self, vault_id: str) -> dict[str, KnownRecoveryKey]:
         """The recovery keys this computer verified, by id: ``known`` of the rules."""
@@ -923,6 +968,13 @@ def _drop_entry(state: dict[str, Any], key: str, vault_id: str, name: str) -> No
     entries = _record(table, vault_id)
     if entries.pop(name, None) is not None:
         table[vault_id] = entries
+
+
+def _drop_gone(state: dict[str, Any], vault_id: str, escrow_id: str) -> None:
+    table = _table(state, _GONE)
+    stored = _strings(table.get(vault_id, []))
+    if escrow_id in stored:
+        table[vault_id] = [entry for entry in stored if entry != escrow_id]
 
 
 def _add(container: dict[str, Any], key: str, values: list[str]) -> None:

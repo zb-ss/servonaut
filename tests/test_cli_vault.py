@@ -5,6 +5,7 @@ import io
 import argparse
 import base64
 import json
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -2915,3 +2916,107 @@ def test_an_interrupted_question_after_the_confirmation_says_the_computer_was_ad
         vault.set_vault_service_factory(None)
 
     assert "This computer is now a vault device." in capsys.readouterr().err
+
+
+def _recovery_key_service(**methods: Any) -> None:
+    service = SimpleNamespace(close=MagicMock(), **methods)
+    vault.set_vault_service_factory(lambda: service)
+
+
+@pytest.mark.parametrize("keys, lines", [
+    ([], ["This vault has no vault recovery key."]),
+    ([{"id": "22222222", "label": "safe\x1b[2J", "added": "2026-01-01T00:00:00Z",
+       "opens_current_vault_key": False, "state": "removed here, but still listed"}],
+     ['22222222  "safe', "added 2026-01-01T00:00:00Z", "cannot open the current vault key", "still listed"]),
+], ids=["none", "one"])
+def test_escrow_list_says_each_key_and_its_state(capsys, keys, lines) -> None:
+    _recovery_key_service(list_recovery_keys=AsyncMock(return_value={"recovery_keys": keys}))
+    try:
+        assert vault.handle_vault_command(_parser().parse_args(["vault", "escrow", "list", "--vault", VAULT_ID])) == 0
+    finally:
+        vault.set_vault_service_factory(None)
+
+    output = capsys.readouterr().out
+    assert all(line in output for line in lines) and "\x1b" not in output
+
+
+def _removing(monkeypatch, *flags: str, others: bool = True, rotate: Any = None, terminal: bool = False) -> tuple:
+    """Run `vault escrow remove`; the exit code, the calls in order and the question."""
+    calls: list = []
+
+    async def remove(*, vault_id, key, confirm):
+        calls.append("remove")
+        return {"removed": "safe", "id": key, "vault_id": vault_id} if confirm("safe", key, others) else None
+
+    async def change(**_kwargs):
+        calls.append("rotate")
+        if isinstance(rotate, BaseException):
+            raise rotate
+        return {"rotated": True, "version": 2}
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: terminal)
+    _recovery_key_service(remove_recovery_key=remove, rotate=change)
+    argv = ["vault", "escrow", "remove", "--vault", VAULT_ID, "--key", "22222222", *flags]
+    try:
+        return vault.handle_vault_command(_parser().parse_args(argv)), calls
+    finally:
+        vault.set_vault_service_factory(None)
+
+
+def test_escrow_remove_changes_the_vault_key_in_the_same_run(capsys, monkeypatch) -> None:
+    assert _removing(monkeypatch, "--yes") == (0, ["remove", "rotate"])
+
+    shown = capsys.readouterr()
+    assert 'Removed the vault recovery key "safe".' in shown.out
+    assert f"`servonaut vault escrow setup --vault {VAULT_ID}`" in shown.err
+
+
+@pytest.mark.parametrize("others", [True, False], ids=["another_stays", "the_last"])
+def test_escrow_remove_asks_one_question_for_both(capsys, monkeypatch, others) -> None:
+    monkeypatch.setattr(sys.stdin, "readline", lambda: "n\n")
+
+    assert _removing(monkeypatch, terminal=True, others=others) == (5, ["remove"])
+
+    asked = capsys.readouterr().err
+    assert "Remove it and change the vault key now? [y/N]" in asked
+    assert ("No vault recovery key will open this vault afterwards." in asked) is not others
+
+
+def test_escrow_remove_without_a_terminal_needs_yes(monkeypatch) -> None:
+    assert _removing(monkeypatch) == (5, ["remove"])
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]], ids=["text", "json"])
+def test_escrow_remove_says_that_the_vault_key_is_still_the_old_one(capsys, monkeypatch, flags) -> None:
+    refused = VaultUserError("A member has to be approved first.")
+
+    assert _removing(monkeypatch, "--yes", *flags, rotate=refused) == (1, ["remove", "rotate"])
+
+    shown = capsys.readouterr()
+    assert "removed, but the vault key is still the old one: A member has to be approved first." in shown.err
+    assert f"`servonaut vault rotate --vault {VAULT_ID}`" in shown.err
+    if flags:
+        assert json.loads(shown.out)["vault_key_changed"] is False
+
+
+def test_escrow_remove_stopped_during_the_key_change_says_what_is_left(capsys, monkeypatch) -> None:
+    with pytest.raises(KeyboardInterrupt):
+        _removing(monkeypatch, "--yes", rotate=KeyboardInterrupt())
+
+    assert "the vault key is still the old one" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("terminal, flags, asked", [
+    (True, [], True), (False, [], False), (True, ["--json"], False),
+], ids=["terminal", "piped", "json"])
+def test_rotate_asks_about_a_returned_recovery_key_only_at_a_terminal(monkeypatch, terminal, flags, asked) -> None:
+    rotate = AsyncMock(return_value={"rotated": True})
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: terminal)
+    _recovery_key_service(rotate=rotate)
+    try:
+        args = _parser().parse_args(["vault", "rotate", "--vault", VAULT_ID, "--yes", *flags])
+        vault.handle_vault_command(args)
+    finally:
+        vault.set_vault_service_factory(None)
+
+    assert ("recovery_key" in rotate.await_args.kwargs) is asked

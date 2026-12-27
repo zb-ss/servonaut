@@ -318,7 +318,7 @@ def add_vault_parser(subparsers: Any) -> None:
     )
     verify.add_argument("member")
 
-    escrow = commands.add_parser("escrow", help="Set up or recover a sole-owner escrow key.")
+    escrow = commands.add_parser("escrow", help="Manage a vault's offline recovery keys.")
     escrow_sub = escrow.add_subparsers(dest="vault_escrow_command", required=True)
     escrow_setup = escrow_sub.add_parser("setup", help="Create an offline escrow recovery key.")
     escrow_setup.add_argument("--vault", required=True, help=_VAULT_HELP)
@@ -326,6 +326,12 @@ def add_vault_parser(subparsers: Any) -> None:
     escrow_recover = escrow_sub.add_parser("recover", help="Recover a locked sole-owner vault with an escrow key.")
     escrow_recover.add_argument("--vault", required=True, help=_VAULT_HELP)
     escrow_recover.add_argument("--yes", action="store_true")
+    escrow_list = escrow_sub.add_parser("list", help="List a vault's recovery keys.")
+    escrow_list.add_argument("--vault", required=True, help=_VAULT_HELP)
+    escrow_remove = escrow_sub.add_parser("remove", help="Remove a vault recovery key and change the vault key.")
+    escrow_remove.add_argument("--vault", required=True, help=_VAULT_HELP)
+    escrow_remove.add_argument("--key", required=True, help="The key's id, or its first eight characters, as `escrow list` shows it.")
+    escrow_remove.add_argument("--yes", action="store_true")
 
     vault.add_argument("--json", action="store_true", help="Emit safe metadata JSON; never emits revealed secret values.")
     _add_json_to_subcommands(vault)
@@ -578,6 +584,69 @@ def _confirm(args: argparse.Namespace, prompt: str) -> bool:
         return False
     print(f"{prompt} [y/N] ", end="", file=sys.stderr, flush=True)
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
+
+
+def _ask_about_returned_key(label: str, key_id: str) -> bool:
+    print(
+        f'The vault recovery key "{label}" (id {key_id}) was no longer listed for this vault, and now it is again.',
+        file=sys.stderr,
+    )
+    print("Do you still have this key and want to keep it? [y/N] ", end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip().lower() in {"y", "yes"}
+
+
+def _say_recovery_keys(listed: Mapping[str, Any], output: bool) -> None:
+    if output:
+        _print(listed, json_output=True)
+        return
+    keys = listed.get("recovery_keys") or []
+    if not keys:
+        print("This vault has no vault recovery key.")
+    for key in keys:
+        line = f'{terminal_safe(key["id"])}  "{terminal_safe(key["label"] or "")}"'
+        if key["added"]:
+            line += f"  added {terminal_safe(key['added'])}"
+        if key["opens_current_vault_key"] is False:
+            line += "  cannot open the current vault key"
+        if key["state"] != "listed":
+            line += f"  {key['state']}"
+        print(line)
+
+
+async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: bool) -> int:
+    """Remove a vault recovery key and change the vault key, after one question for both."""
+    def confirm(label: str, key_id: str, others: bool) -> bool:
+        last = "" if others else " No vault recovery key will open this vault afterwards."
+        return _confirm(
+            args, f'The printed vault recovery key "{label}" (id {key_id}) stops working.{last} '
+                  "Remove it and change the vault key now?")
+
+    removed = await _invoke(services, "remove_recovery_key", vault_id=args.vault, key=args.key, confirm=confirm)
+    if removed is None:
+        return _EXIT_ABORTED
+    vault_id = terminal_safe(args.vault)
+    if not output:
+        print(f'Removed the vault recovery key "{removed["removed"]}".', flush=True)
+    still_old = "The vault recovery key is removed, but the vault key is still the old one"
+    repeat = f"Repeat with `servonaut vault rotate --vault {vault_id}`."
+    try:
+        asking = {} if output or not sys.stdin.isatty() else {"recovery_key": _ask_about_returned_key}
+        rotated = await _invoke(services, "rotate", vault_id=args.vault, **asking)
+    except Exception as exc:
+        if output:
+            _print({**removed, "vault_key_changed": False}, json_output=True)
+        print(f"{still_old}: {vault_failure_reason(exc)}", file=sys.stderr)
+        print(repeat, file=sys.stderr)
+        return _EXIT_ERROR
+    except BaseException:
+        print(f"{still_old}. {repeat}", file=sys.stderr)
+        raise
+    if output:
+        _print({**removed, "vault_key_changed": True, "rotation": rotated}, json_output=True)
+    else:
+        print(rotation_summary(rotated))
+    print(f"To make a new vault recovery key: `servonaut vault escrow setup --vault {vault_id}`.", file=sys.stderr)
+    return _EXIT_OK
 
 
 def _quoted(names: Any) -> str:
@@ -1681,7 +1750,8 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "rotate":
             if not _confirm(args, "Rotate the vault key version"):
                 return _EXIT_ABORTED
-            rotated = await _invoke(services, "rotate", vault_id=args.vault)
+            asking = {} if output or not sys.stdin.isatty() else {"recovery_key": _ask_about_returned_key}
+            rotated = await _invoke(services, "rotate", vault_id=args.vault, **asking)
             if output:
                 _print(rotated, json_output=True)
             else:
@@ -1746,7 +1816,11 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 _print_member(_plain(member))
         elif command == "escrow":
-            if args.vault_escrow_command == "setup":
+            if args.vault_escrow_command == "list":
+                _say_recovery_keys(await _invoke(services, "list_recovery_keys", vault_id=args.vault), output)
+            elif args.vault_escrow_command == "remove":
+                return await _remove_recovery_key(services, args, output)
+            elif args.vault_escrow_command == "setup":
                 if not await _accepts_recovery_key_limit(services, args.vault):
                     return _EXIT_ABORTED
                 registered = await _invoke(

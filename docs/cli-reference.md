@@ -901,6 +901,17 @@ prompt. A lost or compromised report can require a fresh MFA login before
 escrow recovery. Servonaut cannot yet open a personal vault with such a key
 after an identity reset.
 
+`servonaut vault escrow list --vault VAULT_ID` shows a vault's recovery keys
+with their short ids. `servonaut vault escrow remove --vault VAULT_ID --key ID`
+removes one and changes the vault key, after one question for both (`--yes`
+without a terminal); in a team, only its owner can. If the vault key cannot be
+changed, the command says so, names the command to repeat and ends with an
+error. This computer remembers what it removed: if such a key is listed again,
+the vault key is not changed until it is removed again. A key that had vanished
+from the list and is listed again gets the new vault key only after you say you
+still have it, in a terminal. A new recovery key is made with `servonaut vault
+escrow setup`.
+
 ---
 
 ## `servonaut ca`

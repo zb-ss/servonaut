@@ -8,6 +8,7 @@ key) must read only the table they belong to.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
 import pytest
@@ -16,6 +17,8 @@ from textual.widgets import Button, DataTable, Input
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.vault import VaultMemberApprovalModal
 from servonaut.screens.vault_import_modal import VaultImportModal
+from servonaut.services.vault.local_state import VaultLocalState
+from servonaut.services.vault.removed_keys import returned_keys
 from servonaut.services.vault.team_vault_client import VaultRotationBlockedError
 from tests._async_bounds import wait_until
 from tests._vault_target_harness import (
@@ -227,3 +230,30 @@ async def test_a_finished_rotation_is_said_in_one_sentence() -> None:
         assert vault_screen(app)._status_raw == (
             'The key of "Deploy keys" was replaced (now version 3). 2 people have access.'
         )
+
+
+async def test_a_key_that_came_back_is_named_whole_on_a_small_terminal(tmp_path) -> None:
+    vault_id, key_id = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    state = VaultLocalState(tmp_path / "vault_state.json")
+    state.note_listed_recovery_keys(vault_id, [key_id], vault_format=1)
+    state.note_listed_recovery_keys(vault_id, [], vault_format=1)
+    sentence = await returned_keys(SimpleNamespace(_state=state), {
+        "vault_id": vault_id, "scope": "team:t1", "my_role": "owner",
+        "escrow": [{"escrow_id": key_id, "label": "Office safe in the second floor cabinet"}],
+    }, None)
+
+    class Refusing(FakeVaultService):
+        async def rotate(self, *, vault_id: str, **kw: Any) -> str:
+            raise VaultRotationBlockedError(sentence)
+
+    app = VaultHost(Refusing())
+    async with app.run_test(size=(100, 30)) as pilot:
+        await ready(app, pilot)
+        await _rotate(app, pilot)
+        status = vault_screen(app).query_one("#vault_status")
+
+        shown = "".join(str(status.render()).split())
+        assert "".join("--key 22222222`".split()) in shown
+        assert "".join("say whether to keep it.".split()) in shown
+        assert status.region.height == status.virtual_region.height
+        assert vault_screen(app).region.contains_region(status.region)

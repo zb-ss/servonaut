@@ -23,6 +23,7 @@ from . import newer_grants
 from .chain import FORMAT_TWO, VerifiedChain
 from .newer_vault import own_identity, read_newer, refusal, takes_newer_path
 from .roster_keys import RosterKeys
+from .removed_keys import note_listed
 from .reported_holder import ReportedGrant, reported_grant, reported_identity_ids, signed_key_refusal
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
 from .start_over import DiscardPreview, RemovalCounts, parse_preview, parse_removed
@@ -304,7 +305,8 @@ class TeamVaultClient:
         # Looking up who uses an item changes nothing, and deleting one needs no key.
         if parts[5:] == ["items", "usage"]:
             return
-        if method == "DELETE" and len(parts) == 7 and parts[5] == "items" and chain is not None:
+        # Removing a recovery key needs none either.
+        if method == "DELETE" and len(parts) == 7 and parts[5] in ("items", "escrow") and chain is not None:
             return
         uses_key = (method == "PUT" and len(parts) == 7 and parts[5] == "items") or method == "POST" and (
             parts[5:] == ["grants"] or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve"))
@@ -732,6 +734,8 @@ class TeamVaultClient:
             chain = self._newer[vault_id] = read_newer(
                 self, vault, vault_id=vault_id, identities=identities, pinned_before=pinned_before,
                 trusted=signing_keys)
+            if not chain.update_needed:
+                note_listed(self._state, vault, vault_format=2)
             self._keep_verified(vault)
             return chain.head.version, chain.head.record_hash
         self._newer.pop(vault_id, None)
@@ -792,6 +796,7 @@ class TeamVaultClient:
                 continue
             break
         self._settle_key_change(vault, records)
+        note_listed(self._state, vault, vault_format=1)
         self._keep_verified(vault)
         return head
 
