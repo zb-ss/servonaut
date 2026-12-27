@@ -795,8 +795,11 @@ async def _finish_adding(services: Any, approval: Any, identity: Any, output: bo
     try:
         return await _invoke(services, "finish_pending_device", approval=approval, identity=identity, **extra)
     except (KeyboardInterrupt, asyncio.CancelledError):
-        if getattr(services, "computer_keys_saved", None) == "owed":
+        saved = getattr(services, "computer_keys_saved", None)
+        if saved == "owed":
             print(NOT_CONFIRMED_YET, file=sys.stderr)
+        elif saved == "added":
+            print("This computer is now a vault device.", file=sys.stderr)
         raise
 
 
@@ -1561,7 +1564,7 @@ async def _handle(args: argparse.Namespace) -> int:
             elif args.vault_devices_command == "approve":
                 approved = await _invoke(
                     services, "approve_device", device_id=args.device_id, confirmation=_confirm_sas)
-                if not output and isinstance(approved, Mapping) and approved.get("pins_left_out"):
+                if not output and isinstance(approved, Mapping) and type(approved.get("pins_left_out")) is int:
                     approved = dict(approved)
                     count = approved.pop("pins_left_out")
                     what = "identity did not fit and was" if count == 1 else "identities did not fit and were"

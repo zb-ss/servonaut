@@ -1415,6 +1415,11 @@ class VaultCommandService:
         return answer
 
     @property
+    def approves_once(self) -> bool:
+        """Whether a new computer's request can be challenged only once: the newer approval."""
+        return self.approver is not None and self.approver.active
+
+    @property
     def asks_about_pins(self) -> bool:
         """Whether finishing may hand entries to the person to decide."""
         return self.new_computer is not None and self.new_computer.active

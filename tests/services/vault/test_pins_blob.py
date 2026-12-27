@@ -488,3 +488,19 @@ def test_the_announced_next_user_ca_is_never_handed_over() -> None:
     assert kept["user_ca_next_fingerprint"] == "mine"
     first = merge(LocalAnchors(), read_pins(build(replace(FULL, ca_teams={"t": ca(user_ca_next_fingerprint="evil")})).plain))
     assert "user_ca_next_fingerprint" not in first.anchors.ca_teams["t"]
+
+
+def test_an_identity_question_counts_the_earlier_ones_that_would_come_along() -> None:
+    (conflict,) = merge(LocalAnchors(identity_pins=pins_of((42, "mine", ("mine",)))), handed(FULL)).conflicts
+    assert conflict.earlier == 1  # one earlier identity besides the shown one
+
+    known = LocalAnchors(identity_pins=pins_of((42, "mine", ("mine", "a1"))))
+    (conflict,) = merge(known, handed(FULL)).conflicts
+    assert conflict.earlier == 0
+
+
+def test_too_much_to_hand_over_names_the_recovery_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(crypto_v2, "MAX_PINS_PLAIN_BYTES", 10)
+
+    with pytest.raises(VaultRefused, match="use the recovery key on the new computer"):
+        build(FULL)

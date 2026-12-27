@@ -67,15 +67,20 @@ class Approver:
             ca_teams=(self._ca_pins or CaPinStore()).teams())
         if device_id in self._challenged:
             raise DeviceRefused("registration_over")
-        first = await self._signed("GET", f"{_DEVICES}/{device_id}/approval", signer)
-        shown = first.get("device") if isinstance(first, Mapping) else None
-        if isinstance(shown, Mapping) and shown.get("device_kem_public_key") is None:
-            raise VaultUserError(vault_format_message("new_device_outdated", missing_library=False))
-        challenge = pin_registration(
-            first, device_id=device_id, own=own, anchors=anchors,
-            approver_device_id=signer.device_id, exposed=exposed,
-        ).challenge()
+        # Marked before the first read, so that two runs cannot both challenge.
         self._challenged.add(device_id)
+        try:
+            first = await self._signed("GET", f"{_DEVICES}/{device_id}/approval", signer)
+            shown = first.get("device") if isinstance(first, Mapping) else None
+            if isinstance(shown, Mapping) and shown.get("device_kem_public_key") is None:
+                raise VaultUserError(vault_format_message("new_device_outdated", missing_library=False))
+            challenge = pin_registration(
+                first, device_id=device_id, own=own, anchors=anchors,
+                approver_device_id=signer.device_id, exposed=exposed,
+            ).challenge()
+        except BaseException:  # nothing was sent: the request can be approved later
+            self._challenged.discard(device_id)
+            raise
         await self._signed(
             "POST", f"{_DEVICES}/{device_id}/approval/challenge", signer, challenge.body)
         second = await revealed(device_id)
@@ -92,6 +97,7 @@ class Approver:
             comparison.code, exposed=self._exposed(own, await self._identity_client.status()))
         result = await self._signed("POST", f"{_DEVICES}/{device_id}/approve", signer, approval.body)
         answer = dict(result) if isinstance(result, Mapping) else {}
+        answer.pop("pins_left_out", None)  # this computer's own count, or nothing
         if approval.left_out:
             answer["pins_left_out"] = approval.left_out
         return answer

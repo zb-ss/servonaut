@@ -3775,20 +3775,15 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 ))
                 added = await self._wait_for_approval(service, work, identity, expires_at)
         except asyncio.CancelledError:
-            saved = _computer_keys_saved(service)
             # Once the keys are stored only the person's own stop removes them.
-            keep = saved is not None and not self._stopped_adding
-            with contextlib.suppress(NoMatches):
-                if not keep:
-                    self._status(tr("Stopped waiting: this computer was not added. Choose Add device to try again, or Recover."))
-                elif saved == "added":
-                    self._status(tr("This computer is now a vault device."))
-                else:
-                    self._status(tr(
-                        "This computer's keys are saved, but the service has not confirmed the computer yet. "
-                        "Restart Servonaut soon.",
-                    ))
-            await _cancel_pending_device(service, remove_saved=saved is not None and not keep)
+            saved = _computer_keys_saved(service)
+            removing = self._stopped_adding and saved is not None
+            said = None if removing and saved == "owed" else saved
+            self._say_stopped_adding(said)  # at once: telling the service may take long
+            await _cancel_pending_device(service, remove_saved=removing)
+            left = _computer_keys_saved(service)
+            if left != said:  # too late, or the keys could not be deleted
+                self._say_stopped_adding(left)
             raise
         except Exception as exc:
             _log_identity_failure("device registration", exc)  # not-ui: log field
@@ -3806,6 +3801,19 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 tr("Not taken over, {entry}", entry=self.scrub_for_display(str(entry))),
                 severity="warning", markup=False)
         await self._load()
+
+    def _say_stopped_adding(self, saved: Optional[str]) -> None:
+        """What is left of the computer whose adding was stopped, by what is stored."""
+        with contextlib.suppress(NoMatches):
+            if saved is None:
+                self._status(tr("Stopped waiting: this computer was not added. Choose Add device to try again, or Recover."))
+            elif saved == "added":
+                self._status(tr("This computer is now a vault device."))
+            else:
+                self._status(tr(
+                    "This computer's keys are saved, but the service has not confirmed the computer yet. "
+                    "Restart Servonaut soon.",
+                ))
 
     async def _resolve_conflicts(self, conflicts: Sequence[Any]) -> list[Any]:
         """Ask about each handed-over entry that contradicts what is stored here."""
@@ -3920,19 +3928,22 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 result = await _invoke(service, "approve_device", device_id=device_id, confirmation=confirmation)
         except asyncio.CancelledError:
             with contextlib.suppress(NoMatches):
-                self._status(tr("Stopped approving. The device is still waiting: choose Devices to approve it again."))
+                if getattr(service, "approves_once", False) is True:
+                    self._status(tr("Stopped approving. The new computer has to ask again: choose Add device on it once more."))
+                else:
+                    self._status(tr("Stopped approving. The device is still waiting: choose Devices to approve it again."))
             raise
         except Exception as exc:
             self.app.notify(tr("Device approval failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
             return
         self._status(tr("Device approved: it can open your vaults now."))
         left_out = result.get("pins_left_out") if isinstance(result, Mapping) else None
-        if left_out:
+        if type(left_out) is int and left_out > 0:
             self.app.notify(
                 trn(
                     "{count} earlier trusted identity did not fit and was not handed over.",
                     "{count} earlier trusted identities did not fit and were not handed over.",
-                    count=int(left_out),
+                    count=left_out,
                 ),
                 severity="warning", markup=False)
 

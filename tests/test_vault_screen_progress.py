@@ -588,6 +588,8 @@ class _Saving(_Service):
 
     def cancel_pending_device(self, *, remove_saved: bool = False) -> None:
         self.removals.append(remove_saved)
+        if remove_saved:
+            self.computer_keys_saved = None
 
 
 @pytest.mark.parametrize("way", ["stop_waiting", "leaving", "quitting"])
@@ -669,3 +671,75 @@ async def test_a_contradicting_entry_is_replaced_only_on_a_yes(answer: bool) -> 
 
         await wait_until(lambda: any("Not taken over, the state of vault v-1" in note for note in app.notes))
         assert service.accepted == ([askable] if answer else [])
+
+
+@pytest.mark.asyncio
+async def test_a_stop_that_comes_after_the_confirmation_does_not_say_it_was_not_added() -> None:
+    class Added(_Saving):
+        async def finish_pending_device(self, **kwargs):
+            self.computer_keys_saved = "added"
+            self.finished.append(kwargs)
+            await self.release.wait()
+            return {}
+
+        def cancel_pending_device(self, *, remove_saved: bool = False) -> None:
+            self.removals.append(remove_saved)  # nothing is left to remove
+
+    service = Added()
+    app = _Host(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _start_adding(app, pilot)
+        await wait_until(lambda: service.finished != [])
+        said: list[str] = []
+        screen._status = said.append
+
+        screen._stop_add_device()
+
+        await wait_until(lambda: said != [])
+        assert said == ["This computer is now a vault device."]
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_approval_in_the_newer_format_says_to_ask_again() -> None:
+    service = _Service()
+    service.approves_once = True  # type: ignore[attr-defined]
+    approvals: list[str] = []
+
+    async def approve_device(*, device_id: str, confirmation):
+        approvals.append(device_id)
+        await asyncio.Event().wait()
+
+    service.approve_device = approve_device  # type: ignore[attr-defined]
+    app = _Host(service)
+    async with app.run_test(size=(160, 50)):
+        screen = await _settled(app, "Identity fingerprint")
+        screen._devices = [{"device_id": "d-2", "status": "pending"}]
+        screen._table_mode = "devices"
+        screen._render_devices()
+        screen.action_approve()
+        await wait_until(lambda: _busy(screen) is not None and approvals == ["d-2"])
+
+        _press(screen, "vault_cancel_wait")
+
+        await wait_until(lambda: _busy(screen) is None)
+        assert "The new computer has to ask again" in _status(screen)
+
+
+@pytest.mark.asyncio
+async def test_stopping_is_said_while_the_service_is_still_being_told() -> None:
+    class Silent(_Saving):
+        async def cancel_pending_device(self, *, remove_saved: bool = False) -> None:
+            self.removals.append(remove_saved)
+            await self.release.wait()  # the service never answers meanwhile
+
+    service = Silent()
+    app = _Host(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _start_adding(app, pilot)
+        await wait_until(lambda: service.finished != [])
+
+        screen._stop_add_device()
+
+        await wait_until(lambda: service.removals == [True])
+        assert "this computer was not added" in _status(screen)
+        service.release.set()

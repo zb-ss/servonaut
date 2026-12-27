@@ -67,6 +67,8 @@ class Conflict:
     #: Set where a ``ca`` question is about the host CA too: one answer takes or leaves both.
     host_here: str | None = None
     host_handed_over: str | None = None
+    #: Earlier identities of the member, not stored here, that a yes to the shown one also takes.
+    earlier: int = 0
 
 
 @dataclass(frozen=True)
@@ -344,7 +346,10 @@ def _merge_identities(identities: dict, keys: dict, pins: crypto_v2.Pins, refuse
         # Without a current one handed over, a yes would change nothing.
         if here is not None and theirs is not None and here not in offered:
             # The approving computer has never seen what is pinned here.
-            if refused(Conflict("identity", name, here, theirs)):
+            earlier = sum(
+                1 for pin in entries
+                if pin.fingerprint.hex() != theirs and f"{name}:{pin.fingerprint.hex()}" not in identities)
+            if refused(Conflict("identity", name, here, theirs, earlier=earlier)):
                 continue
         clash = _keys_clash(keys, user_id, entries)
         if clash is not None and refused(clash):

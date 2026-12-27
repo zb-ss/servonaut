@@ -1,7 +1,12 @@
 """Both computers of the newer format together, the person's questions and the recovery key."""
 from __future__ import annotations
 
+import asyncio
 import base64
+import gc
+import inspect
+import re
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -9,7 +14,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from servonaut.services.vault import device_flow2, pins_blob
+from servonaut.services.vault.device_approval import Joining
+
 from servonaut.config.schema import AppConfig
+from servonaut.services.api_client import APIError
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault import crypto
 from servonaut.services.vault.ca_pins import CaPinStore
@@ -17,6 +26,7 @@ from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.device_approval import DeviceRefused
 from servonaut.services.vault.device_approver import Approver
 from servonaut.services.vault.errors import RECOVERY_KEY_NOT_THIS_IDENTITY, VaultUserError
+from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.services.vault.identity_store import IdentityStore, LocalDevice, LocalIdentity
 from servonaut.services.vault.local_state import VaultLocalState
 
@@ -358,3 +368,183 @@ async def test_a_recovered_computer_that_cannot_be_stored_is_removed(
             recovery_key=_recovery(service, b"r" * 32), device_name="laptop", platform="linux")
 
     assert service.sent[-1] == ("DELETE", "/own") and not commands.new_computer.active
+
+
+@pytest.mark.parametrize("claimed", ["\x1b]0;x\x07 3", 7], ids=["text", "number"])
+@pytest.mark.asyncio
+async def test_the_number_of_left_out_identities_is_never_the_services(claimed: Any, pair: Pair) -> None:
+    original = pair.service.request_signed
+
+    async def claiming(method: str, path: str, **kwargs: Any) -> Any:
+        answer = await original(method, path, **kwargs)
+        return {**answer, "pins_left_out": claimed} if path.endswith("/approve") else answer
+
+    pair.service.request_signed = claiming
+    await pair.register()
+
+    assert "pins_left_out" not in await pair.approve()
+
+
+@pytest.mark.asyncio
+async def test_two_approvals_started_together_challenge_once(pair: Pair) -> None:
+    await pair.register()
+    pair.service.sent.clear()
+
+    both = await asyncio.gather(pair.approve(), pair.approve(), return_exceptions=True)
+
+    assert [isinstance(answer, DeviceRefused) for answer in both] == [False, True]
+    assert pair.service.sent.count(("POST", "/own/approval/challenge")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_failed_before_the_challenge_can_be_approved_later(pair: Pair) -> None:
+    await pair.register()
+    pair.service.answers[("GET", "/own/approval")] = [VaultUserError("offline")]
+    original = pair.service.request_signed
+
+    async def failing_once(method: str, path: str, **kwargs: Any) -> Any:
+        if pair.service.answers.get(("GET", "/own/approval")) and path.endswith("/approval"):
+            raise pair.service.answers[("GET", "/own/approval")].pop()
+        return await original(method, path, **kwargs)
+
+    pair.service.request_signed = failing_once
+    with pytest.raises(VaultUserError, match="offline"):
+        await pair.approve()
+
+    await pair.approve()
+
+    assert pair.service.approval["pins_blob"]
+
+
+@pytest.mark.parametrize("refusal", [(403, "mfa_required"), (503, "feature_disabled")], ids=["mfa", "off"])
+@pytest.mark.asyncio
+async def test_a_refused_activation_is_withdrawn(refusal: tuple, tmp_path: Path) -> None:
+    service = Both()
+    commands = command_service(tmp_path, service)
+    service.answers[("POST", "/me/activate")] = [APIError(code=refusal[1], message="no", status=refusal[0])]
+
+    with pytest.raises((APIError, VaultUserError)):
+        await commands.recover(
+            recovery_key=_recovery(service, b"r" * 32), device_name="laptop", platform="linux")
+
+    assert service.sent[-2:] == [("POST", "/me/activate"), ("POST", "/own/reject")]
+    assert not commands.store.has_persisted_identity()
+
+
+@pytest.mark.asyncio
+async def test_a_recovered_identity_that_cannot_be_saved_is_zeroed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = Both()
+    commands = command_service(tmp_path, service)
+    kept: list[LocalIdentity] = []
+
+    def full(identity: LocalIdentity) -> None:
+        kept.append(identity)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(commands.store, "save", full)
+    with pytest.raises(VaultUserError):
+        await commands.recover(
+            recovery_key=_recovery(service, b"r" * 32), device_name="laptop", platform="linux")
+
+    identity = kept[0]
+    for secret in (identity.signing_seed, identity.encryption_secret_key,
+                   identity.device.signing_seed, identity.device.encryption_secret_key):
+        assert not any(secret)
+
+
+@pytest.mark.asyncio
+async def test_the_handed_over_identity_is_gone_while_the_person_answers(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _contradict(pair.new)
+    await pair.register()
+    await pair.approve()
+    handed: list = []
+    receive = Joining.receive
+
+    def noted(self: Joining, *args: Any, **kwargs: Any) -> Any:
+        received = receive(self, *args, **kwargs)
+        handed.append(weakref.ref(received))
+        return received
+
+    monkeypatch.setattr(Joining, "receive", noted)
+
+    async def resolve(conflicts: tuple) -> list:
+        gc.collect()
+        assert handed[0]() is None
+        return []
+
+    assert (await pair.finish(resolve))["entries_left_out"]
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_fails_half_way_reports_what_is_still_different(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _contradict(pair.new)
+    await pair.register()
+    await pair.approve()
+
+    async def resolve(conflicts: tuple) -> list:
+        def broken(_merge: Any) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(pair.new.ca, "merge_teams", broken)
+        return list(conflicts)
+
+    answer = await pair.finish(resolve)
+
+    said = " | ".join(answer["conflicts"])
+    assert "certificate authority of team web" in said and "identity of member 9" not in said
+
+
+def test_every_kind_of_conflict_has_a_subject() -> None:
+    kinds = set(re.findall(r'Conflict\(\s*"(\w+)"', inspect.getsource(pins_blob)))
+
+    assert kinds >= {"identity", "keys", "vault", "ca", "ca_host"}
+    for kind in kinds:
+        assert not conflict_words(pins_blob.Conflict(kind, "web", "a", "b")).startswith("an entry of")
+
+
+def test_a_long_value_is_cut_and_earlier_identities_are_counted() -> None:
+    fingerprint = "ab" * 32
+    words = conflict_words(pins_blob.Conflict("identity", "9", fingerprint, "x" * 100_000, earlier=2))
+
+    assert fingerprint in words and len(words) < 400 and "…" in words
+    assert "2 earlier identities of this member come along" in words
+    one = pins_blob.Conflict("identity", "9", "a", "b", earlier=1)
+    assert conflict_words(one).endswith("1 earlier identity of this member comes along")
+
+
+def test_the_command_service_says_that_a_request_is_challenged_once(pair: Pair, tmp_path: Path) -> None:
+    commands = command_service(tmp_path, pair.service)
+    assert commands.approves_once is True  # the real attribute the screen reads
+
+    commands.approver = None
+    assert commands.approves_once is False
+
+
+@pytest.mark.parametrize("answer", [APIError(code="mfa_required", message="no", status=403),
+                                    VaultUserError("lost")], ids=["refused", "lost"])
+@pytest.mark.asyncio
+async def test_an_identity_that_was_not_activated_is_zeroed(
+    answer: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = Both()
+    commands = command_service(tmp_path, service)
+    service.answers[("POST", "/me/activate")] = [answer]
+    made: list[LocalIdentity] = []
+
+    def kept(*args: Any) -> LocalIdentity:
+        made.append(LocalIdentity(*args))
+        return made[-1]
+
+    monkeypatch.setattr(device_flow2, "LocalIdentity", kept)
+    with pytest.raises((APIError, VaultUserError)):
+        await commands.recover(
+            recovery_key=_recovery(service, b"r" * 32), device_name="laptop", platform="linux")
+
+    assert not any(made[0].signing_seed) and not any(made[0].encryption_secret_key)
+    assert not any(made[0].device.signing_seed) and not any(made[0].device.encryption_secret_key)

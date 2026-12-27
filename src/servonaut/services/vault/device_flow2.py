@@ -51,16 +51,37 @@ _CONFLICT_SUBJECTS = {
     "keys": "the newer keys of member {name}",
     "vault": "the state of vault {name}",
     "ca": "the SSH certificate authority of team {name}",
+    "ca_host": "the SSH host certificate authority of team {name}",
 }
+#: Longer than anything a question shows; handed-over text is cut here.
+_VALUE_MAX = 160
 
 
 def conflict_words(conflict: pins_blob.Conflict) -> str:
     """One contradicting entry, with both values, for a person."""
-    subject = _CONFLICT_SUBJECTS.get(conflict.kind, "an entry of {name}").format(name=conflict.name)
-    words = f"{subject}: here {conflict.here}, handed over {conflict.handed_over}"
+    subject = _CONFLICT_SUBJECTS.get(conflict.kind, "an entry of {name}").format(name=_cut(conflict.name))
+    words = f"{subject}: here {_cut(conflict.here)}, handed over {_cut(conflict.handed_over)}"
     if conflict.host_here is not None:
-        words += f"; host CA here {conflict.host_here}, handed over {conflict.host_handed_over}"
+        words += f"; host CA here {_cut(conflict.host_here)}, handed over {_cut(conflict.host_handed_over)}"
+    if conflict.earlier:
+        come = "identity of this member comes" if conflict.earlier == 1 else "identities of this member come"
+        words += f"; {conflict.earlier} earlier {come} along"
     return terminal_safe(words)
+
+
+def _cut(value: object) -> str:
+    text = str(value)
+    return text if len(text) <= _VALUE_MAX else text[:_VALUE_MAX] + "…"
+
+
+def _zero(identity: LocalIdentity | None) -> None:
+    """Zero the secrets of an identity that was not kept."""
+    if identity is None:
+        return
+    for secret in (identity.signing_seed, identity.encryption_secret_key,
+                   identity.device.signing_seed, identity.device.encryption_secret_key):
+        if isinstance(secret, bytearray):
+            secure_zero(secret)
 
 
 class NewComputer:
@@ -183,7 +204,8 @@ class NewComputer:
         self._joining = joining
         self._device = LocalDevice(
             joining.keys.device_id, joining.keys.signing_seed, joining.keys.encryption_secret_key)
-        activated = False
+        activated = sent = False
+        identity: LocalIdentity | None = None
         try:
             registered = await self._signed(
                 "POST", _DEVICES, json=joining.registration(name=name, platform=platform, client=client))
@@ -199,6 +221,7 @@ class NewComputer:
                 joining.keys.device_id, bytearray(joining.keys.signing_seed),
                 bytearray(joining.keys.encryption_secret_key))
             identity = LocalIdentity(own.identity_id, own.user_id, seeds[0], seeds[1], device)
+            sent = True
             result = await self._signed("POST", _DEVICES + "/me/activate", json=body)
             activated = True
             self._state.learn_exposed(identity.fingerprint_raw, wire, signing_key=identity.signing_public_key)
@@ -209,10 +232,17 @@ class NewComputer:
                     self._store.wipe_device(joining.keys.device_id)
                 await self._retire()
                 self._drop()
+                _zero(identity)
                 if isinstance(exc, OSError):
                     raise VaultUserError(
                         f"this computer's vault keys could not be saved: {exc.strerror or type(exc).__name__}"
                     ) from exc
+            elif sent:  # refused, or the answer lost: a waiting computer may only reject itself
+                _zero(identity)
+                try:
+                    await self._withdraw()
+                finally:
+                    self._drop()
             else:
                 await self.cancel()
             raise
@@ -322,24 +352,39 @@ class NewComputer:
         if outcome is not Confirmation.CONFIRMED:
             answer["next_step"] = self._stop_asking or NOT_CONFIRMED_YET
         if conflicts and resolve is not None:
-            conflicts = await self._ask_person(identity, received, conflicts, resolve)
+            pins, mine = received.pins, identity.fingerprint_raw
+            del received  # the handed-over identity has no use while the person answers
+            conflicts = await self._ask_person(mine, user_id, pins, conflicts, resolve)
         if conflicts:
             answer["entries_left_out"] = len(conflicts)
             answer["conflicts"] = [conflict_words(conflict) for conflict in conflicts]
         return answer
 
     async def _ask_person(
-        self, identity: LocalIdentity, received: Received, conflicts: list[pins_blob.Conflict],
+        self, mine: bytes, user_id: int, pins: Any, conflicts: list[pins_blob.Conflict],
         resolve: Callable[[tuple[pins_blob.Conflict, ...]], Awaitable[Collection[pins_blob.Conflict]]],
     ) -> list[pins_blob.Conflict]:
         """Take over what the person accepts; the computer is added whatever happens here."""
         try:
             accepted = [conflict for conflict in await resolve(tuple(conflicts)) if conflict.askable]
             if accepted:
-                return self._merge_pins(identity, received, accepted=accepted)
+                return self._merge_pins(mine, user_id, pins, accepted=accepted)
         except Exception as exc:
             logger.debug("Contradicting entries stay as they are: %s", type(exc).__name__)
+            return self._still_differing(mine, pins, conflicts)
         return conflicts
+
+    def _still_differing(
+        self, mine: bytes, pins: Any, conflicts: list[pins_blob.Conflict],
+    ) -> list[pins_blob.Conflict]:
+        """What is still different from what is stored, which a store that failed half way changed."""
+        try:
+            here = replace(self._state.local_anchors(mine),
+                           ca_teams=(self._ca_pins or CaPinStore()).teams())
+            return list(pins_blob.merge_pins(here, pins, bundle_fingerprint=mine).conflicts)
+        except Exception as exc:
+            logger.debug("Could not compare the stored entries again: %s", type(exc).__name__)
+            return conflicts
 
     async def _store_patiently(self, identity: LocalIdentity, received: Received) -> list[pins_blob.Conflict]:
         """:meth:`_store_all`, tried again while another copy is writing; repeating it does no harm."""
@@ -355,19 +400,19 @@ class NewComputer:
         with self._storing():
             if received.exposed:
                 self._state.mark_exposed(identity.fingerprint_raw, signing_key=identity.signing_public_key)
-            conflicts = self._merge_pins(identity, received, note=identity.device.device_id)
+            conflicts = self._merge_pins(
+                identity.fingerprint_raw, identity.user_id, received.pins, note=identity.device.device_id)
             self._store.save(identity)
         return conflicts
 
     def _merge_pins(
-        self, identity: LocalIdentity, received: Received, *,
+        self, mine: bytes, user_id: int, pins: Any, *,
         note: str | None = None, accepted: Collection[pins_blob.Conflict] = (),
     ) -> list[pins_blob.Conflict]:
-        pins, mine = received.pins, identity.fingerprint_raw
         merged = self._state.store_handover(
             lambda here: pins_blob.merge_pins(
                 here, replace(pins, ca_pins=()), bundle_fingerprint=mine, accepted=accepted),
-            identity_fingerprint=mine, user_id=identity.user_id, device_id=note,
+            identity_fingerprint=mine, user_id=user_id, device_id=note,
         )
         conflicts = list(merged.conflicts)
         if pins.ca_pins:
@@ -389,10 +434,7 @@ class NewComputer:
         """Nothing is left of this computer: the note first, so that nothing confirms it."""
         with contextlib.suppress(Exception):
             self._state.forget_device_confirmation(identity.device.device_id, user_id=identity.user_id)
-        for secret in (identity.signing_seed, identity.encryption_secret_key,
-                       identity.device.signing_seed, identity.device.encryption_secret_key):
-            if isinstance(secret, bytearray):
-                secure_zero(secret)
+        _zero(identity)
         joining.storing_failed()
         try:  # in case the failure came after the file was written
             self._store.wipe_device(identity.device.device_id)

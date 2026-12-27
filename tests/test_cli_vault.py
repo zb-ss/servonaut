@@ -2900,3 +2900,18 @@ def test_a_contradicting_entry_needs_an_explicit_yes(monkeypatch, capsys, reply,
 
     assert vault._ask_about_conflicts(conflicts) == conflicts[:accepted]
     assert "stays as it is here" in capsys.readouterr().err
+
+
+def test_an_interrupted_question_after_the_confirmation_says_the_computer_was_added(capsys) -> None:
+    class Service(_Adding):
+        computer_keys_saved = "added"
+        result = KeyboardInterrupt()
+
+    vault.set_vault_service_factory(Service)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            vault.handle_vault_command(_parser().parse_args(["vault", "devices", "add"]))
+    finally:
+        vault.set_vault_service_factory(None)
+
+    assert "This computer is now a vault device." in capsys.readouterr().err
