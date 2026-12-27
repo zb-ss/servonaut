@@ -123,13 +123,17 @@ async def assess(service: Any, reason: Optional[str] = None) -> ResetImpact:
 async def _list_vaults(service: Any) -> tuple[Optional[list[Any]], bool]:
     """The vault list, and whether it failed only because this computer has no vault identity."""
     try:
-        return await service.vaults.list_vaults(), False
+        rows = await service.vaults.list_vaults()
     except IdentityStoreError as exc:
         logger.info("Could not list the vaults (%s)", loggable_failure(exc))
         return None, not service.store.has_persisted_identity()
     except Exception as exc:  # noqa: BLE001 - the caller words what is not known
         logger.info("Could not read what a reset would lose (%s)", loggable_failure(exc))
         return None, False
+    if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
+        logger.info("The list of vaults cannot be read")
+        return None, False
+    return rows, False
 
 
 def _revoking(status: object, reason: Optional[str]) -> Optional[str]:
@@ -156,9 +160,14 @@ async def _read(call: Any) -> Any:
 
 def _worked_out(vault: Mapping[str, Any], user_id: int, revoking: Optional[str]) -> Optional[VaultAtStake]:
     """The vault when the reset may take it away, else None; raises when that is unclear."""
+    roster = vault["roster"]
+    if not all(_is_clear(entry) for entry in roster):
+        raise ValueError("a member's entry cannot be read")
     if not vault.get("my_grant"):
+        if any(entry["user_id"] == user_id and _holds_key(entry) for entry in roster):
+            raise ValueError("the answer says two things about our own access")
         return None
-    others = [entry for entry in vault["roster"] if entry["user_id"] != user_id and _holds_key(entry)]
+    others = [entry for entry in roster if entry["user_id"] != user_id and _holds_key(entry)]
     recovery, at_risk = _recovery(vault, revoking)
     if any(entry.get("status") != _REPORTED for entry in others) or recovery == _WAY_BACK:
         return None
@@ -178,8 +187,9 @@ def _recovery(vault: Mapping[str, Any], revoking: Optional[str]) -> tuple[Option
     at_risk = len(kept) < len(live)
     if not kept:
         return None, at_risk
-    holds = any(current is not None and isinstance(entry, Mapping) and entry.get("granted_version") == current
-                for entry in kept)
+    # A revocation that cannot be read is no proof that the key still works.
+    holds = any(current is not None and isinstance(entry, Mapping) and entry.get("revoked_at") is None
+                and entry.get("granted_version") == current for entry in kept)
     return (_WAY_BACK if holds else _UNSURE), at_risk
 
 
@@ -189,6 +199,14 @@ def _may_be_revoked(entry: object, revoking: Optional[str]) -> bool:
     owner = entry.get("owner_identity_id") if isinstance(entry, Mapping) else None
     # A key without a readable owner may be one of them.
     return not revoking or not owner or str(owner) == revoking
+
+
+def _is_clear(entry: object) -> bool:
+    """Whether a member's entry says whose it is, and whether that person has a grant."""
+    if not isinstance(entry, Mapping) or type(entry.get("user_id")) is not int:
+        return False
+    grant = entry.get("grant")
+    return grant is None or (isinstance(grant, Mapping) and bool(grant))
 
 
 def _holds_key(entry: Mapping[str, Any]) -> bool:

@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from servonaut.services.api_client import APIClient, APIError
+from servonaut.services.api_client import APIClient, APIError, VaultFormatRequiredError
 from servonaut.services.memory.key_custody import MemoryKeyCustody
 from servonaut.services.vault import crypto, removal
 from servonaut.services.vault.command_service import VaultCommandService
@@ -564,6 +564,18 @@ def _note(user_id=USER, vault_id=VAULT_ID, age=0):
 async def test_a_note_about_a_vault_that_is_still_there_is_kept_for_a_day(tmp_path, age, kept):
     world = World(tmp_path)
     world.state.set_start_over_note(_note(age=age))
+    assert await world.flow.finish_pending() is None
+    assert (world.state.start_over_note(USER) is not None) is kept
+    assert world.posted == [] and world.forgotten == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age, kept", [(0, True), (25 * 3600, False)])
+async def test_a_vault_in_a_format_this_version_cannot_read_is_still_there(tmp_path, age, kept):
+    world = World(tmp_path)
+    world.state.set_start_over_note(_note(age=age))
+    world.service.vaults.fetch_vault.side_effect = VaultFormatRequiredError(
+        code="upgrade_required", message="", status=426)
     assert await world.flow.finish_pending() is None
     assert (world.state.start_over_note(USER) is not None) is kept
     assert world.posted == [] and world.forgotten == []

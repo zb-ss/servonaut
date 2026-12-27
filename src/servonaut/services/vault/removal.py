@@ -17,7 +17,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
-from servonaut.services.api_client import APIError
+from servonaut.services.api_client import APIError, VaultFormatRequiredError
 from servonaut.utils.validation import ValidationError
 
 from . import crypto
@@ -448,6 +448,8 @@ class StartOverFlow:
             try:
                 await vaults.fetch_vault(vault_id)
                 return False
+            except VaultFormatRequiredError:
+                return False  # there, in a format this version cannot read
             except APIError as exc:
                 if exc.status != 404:
                     raise
