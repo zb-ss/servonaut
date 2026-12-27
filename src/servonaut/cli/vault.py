@@ -34,6 +34,7 @@ from servonaut.services.vault.display import (
     KeyWithheld,
     TEAM_VAULT_KEY_NOTE,
     approval_question,
+    command_word,
     grant_summary,
     key_change_required_line,
     member_approval_lines,
@@ -99,7 +100,8 @@ def _report_exposure_resolution(rotation: Mapping[str, Any], vault_id: str) -> b
         exposure_id = entry.get("exposure_id")
         target = f"exposure {exposure_id}" if exposure_id else "the exposure"
         how = (
-            f"`servonaut vault exposures --vault {vault_id} --resolve {exposure_id} --resolution rotated`"
+            f"`servonaut vault exposures --vault {command_word(vault_id)} --resolve {command_word(exposure_id)} "
+            "--resolution rotated`"
             if exposure_id else f"`servonaut vault exposures --vault {vault_id}`"
         )
         print(
@@ -854,7 +856,7 @@ def _say_refused_removals(services: Any, vaults: Any) -> None:
         print(
             f"A recovery key of {called} is still to be removed (id {key}): the removal was refused on "
             f"{terminal_safe(day)}. Try again with `servonaut vault escrow remove --vault "
-            f"{terminal_safe(vault_id)} --key {key}`.", file=sys.stderr)
+            f"{command_word(vault_id)} --key {command_word(key)}`.", file=sys.stderr)
     kept = getattr(services, "kept_removals", None)
     rows = kept() if callable(kept) else []
     for vault_id, escrow_id, day in rows if isinstance(rows, list) else []:

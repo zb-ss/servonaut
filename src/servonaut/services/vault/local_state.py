@@ -245,8 +245,8 @@ class VaultLocalState(Format2State):
         """Remember that the person let this identity in; only a marked vault keeps track."""
         def confirm(state: dict[str, Any]) -> None:
             mark = _access_mark(state, vault_id)
-            if mark is None:
-                return
+            if mark is None or mark.get("user_id") not in (None, user_id):
+                return  # another account's mark says nothing about this one
             known = mark["confirmed"] if mark.get("user_id") == user_id else []
             _put(state, "ask_before_access", vault_id,
                  {"user_id": user_id, "confirmed": sorted({*known, fingerprint})})

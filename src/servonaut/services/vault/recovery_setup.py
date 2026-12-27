@@ -37,7 +37,7 @@ from .recovery_key_v2 import (
 )
 from .recovery_keys import check_label
 from .recovery_line import current_line
-from .removed_keys import excluded_ids, live_keys, short_id
+from .removed_keys import command_key, excluded_ids, live_keys, short_id
 from .team_vault_client import VaultStateError, current_identity, require_current_grant
 
 logger = logging.getLogger(__name__)
@@ -403,7 +403,7 @@ async def keep_without(client: Any, vault_id: str) -> None:
         half = [key for key in listed if key in client._state.registered_recovery_keys(vault_id) and key not in proven]
         said = _FINISH_FIRST if half else _REMOVE_FIRST
         raise VaultUserError(said.format(
-            key=terminal_safe(short_id((half or listed)[0])), vault=terminal_safe(vault_id)))
+            key=command_key((half or listed)[0]), vault=terminal_safe(vault_id)))
     client._state.record_had_recovery_key(vault_id, False)
     client._state.mark_recovery_key_unwanted(vault_id, True)
 

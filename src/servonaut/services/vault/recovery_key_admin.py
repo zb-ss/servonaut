@@ -13,7 +13,7 @@ from .display import shown_text, terminal_safe
 from .errors import VaultUserError, vault_failure_reason
 from .format2_state import removal_refused
 from .removed_keys import (
-    Revocation, excluded_ids, listed_rows, live_keys, may_remove, revocation, short_id,
+    Revocation, command_key, excluded_ids, listed_rows, live_keys, may_remove, quoted_label, revocation, short_id,
 )
 from .state_note import disk_failed, removal_not_noted
 from .team_vault_client import current_identity
@@ -84,7 +84,7 @@ async def list_keys(vaults: Any, vault_id: str) -> dict[str, Any]:
         elif escrow_id in refused:
             state = (f"removal was refused on {terminal_safe(refused[escrow_id])}; try again with "
                      f"`servonaut vault escrow remove --vault {terminal_safe(vault_id)} "
-                     f"--key {terminal_safe(short_id(escrow_id))}`")
+                     f"--key {command_key(escrow_id)}`")
         elif escrow_id in kept:
             state = f"kept after a removal, on {terminal_safe(kept[escrow_id])}"
             if escrow_id in gone:
@@ -135,7 +135,7 @@ async def remove_key(
         raise VaultUserError(_NOT_OWNER)
     row = _named(vault, key)
     escrow_id = str(row["escrow_id"])
-    label = shown_text(row.get("label") or "")
+    label = quoted_label(row.get("label"))
     left_out = excluded_ids(vaults, vault_id) | {escrow_id}
     others = any(str(other.get("escrow_id")) not in left_out for other in live_keys(vault))
     answer = confirm(label, short_id(escrow_id), others)
@@ -214,7 +214,7 @@ def _refused(vault_id: str, escrow_id: str, exc: APIError) -> RemovalRefused:
     reason = vault_failure_reason(exc).rstrip(".")
     return RemovalRefused(_REFUSED.format(
         reason=f"{reason[:1].upper()}{reason[1:]}", later=later, vault=terminal_safe(vault_id),
-        key=terminal_safe(short_id(escrow_id))))
+        key=command_key(escrow_id)))
 
 
 def _newer_chain(vaults: Any, vault_id: str) -> VerifiedChain | None:
@@ -226,4 +226,4 @@ def _newer_chain(vaults: Any, vault_id: str) -> VerifiedChain | None:
 
 def _not_confirmed(vaults: Any, vault_id: str, escrow_id: str) -> VaultUserError:
     vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
-    return VaultUserError(_NOT_CONFIRMED.format(vault=terminal_safe(vault_id), key=short_id(escrow_id)))
+    return VaultUserError(_NOT_CONFIRMED.format(vault=terminal_safe(vault_id), key=command_key(escrow_id)))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 import unicodedata
 from collections.abc import Mapping
 from typing import Any
@@ -58,6 +59,11 @@ def shown_text(value: object, fallback: str = "", *, limit: int = SHOWN_LENGTH) 
     if len(line) > limit:
         line = f"{line[:limit - 3]}..."
     return line or fallback
+
+
+def command_word(value: object) -> str:
+    """*value* as one word of a command to type: an id of the service's may be any text."""
+    return shlex.quote(terminal_safe(value))
 
 
 def compared(shown: str) -> str:

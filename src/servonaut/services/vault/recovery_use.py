@@ -32,7 +32,7 @@ from .recovery_key_v2 import (
     typed_key,
     uncheckable_keys,
 )
-from .removed_keys import excluded_ids, short_id
+from .removed_keys import excluded_ids, quoted_label, short_id
 from .roster_pins import IdentityPinChangedError, decode_b64
 from .rotation import _live_rows, _ReadWaits
 from .team_vault_client import VaultRotationBlockedError, VaultStateError, require_current_grant
@@ -183,7 +183,7 @@ def _require_not_replaced(client: Any, vault_id: str, secret: bytes) -> None:
         if escrow_id in thrown_away or TWO.recovery_keys_digest_of(secret, escrow_id) != digest:
             continue
         what = f"replaced on {day}" if day else "which was removed"
-        raise VaultUserError(_REPLACED.format(label=terminal_safe(label), what=what))
+        raise VaultUserError(_REPLACED.format(label=quoted_label(label), what=what))
 
 
 async def _find(client: Any, case: recovery_setup.Case, printed: str) -> FoundRecoveryKey:
@@ -328,9 +328,9 @@ async def _change_key(
         vault_id=vault_id, escrow_id=found.escrow_id, label=label, recovered=True, vault_key_changed=False)
     notes = []
     if found.problem == "owner_compromised":
-        notes.append(_FOUND_REPORTED.format(label=f'"{terminal_safe(label)}"'))
+        notes.append(_FOUND_REPORTED.format(label=f'"{quoted_label(label)}"'))
     elif not found.recovery.owner_verified and found.problem is None:
-        notes.append(_UNKNOWN_OWNER.format(label=f'"{terminal_safe(label)}"'))
+        notes.append(_UNKNOWN_OWNER.format(label=f'"{quoted_label(label)}"'))
     try:
         await _require_an_item_opens(service, vault_id, ask)
 

@@ -8,7 +8,7 @@ from typing import Any
 
 from .display import terminal_safe
 from .recovery_key_v2 import RecoveryKeyQuestion
-from .removed_keys import short_id
+from .removed_keys import quoted_label, short_id
 from .rewrap_rule import Question
 
 
@@ -89,16 +89,16 @@ _SOUND = frozenset({None, "grant_proof_invalid", "owner_compromised"})
 
 def about_recovery_key(
     question: RecoveryKeyQuestion, said: str | None = None, *, may_remove: bool = True,
-    opens_now: bool = False, thrown_away: bool = False, type_to_keep: bool = False,
+    opens_now: bool = False, thrown_away: bool = False, type_to_keep: bool = False, may_keep: bool = True,
 ) -> KeyChangeQuestion:
     """A live recovery key somebody has to decide about; *said* replaces the usual reason.
 
     *opens_now*: no key change is being made; a yes gives it the current key.
     """
     name = question.label if question.label is not None else question.known_label
-    label = f'"{terminal_safe(name)}"' if name else "without a checked label"
+    label = f'"{quoted_label(name)}"' if name else "without a checked label"
     seen = "" if question.known_label is not None else ", never seen on this computer"
-    keep = question.problem in _SOUND
+    keep = may_keep and question.problem in _SOUND
     lines = (
         f"Vault recovery key {label} ({short_id(question.escrow_id)}){seen}.",
         said if said is not None else _PROBLEMS.get(question.problem, _PROBLEMS["recovery_record_invalid"]),
