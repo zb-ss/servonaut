@@ -389,6 +389,15 @@ def test_the_request_marks_the_local_users_own_identity() -> None:
     assert review.request_for(scenario.vault, pending).is_own_account is True
 
 
+def test_the_request_says_whether_the_service_lists_a_report() -> None:
+    scenario = _closed_vault(extra_identities=(_ADMIN_OLD_ID,), admin_pin="new")
+    review = IdentityReview(scenario.client)
+    pending = _pending(scenario, _ADMIN_OLD_ID)
+    assert review.request_for(scenario.vault, pending).reported is False
+    scenario.vault["identities"][_ADMIN_OLD_ID]["compromised_at"] = "2026-01-01T00:00:00+00:00"
+    assert review.request_for(scenario.vault, pending).reported is True
+
+
 @pytest.mark.asyncio
 async def test_secret_lookup_skips_a_closed_vault_and_raises_the_approval_error_when_nothing_is_found() -> None:
     scenario = _closed()

@@ -160,28 +160,43 @@ def member_label(entry: Mapping[str, Any]) -> str:
     return name or email or f"user {entry.get('user_id')}"
 
 
+def reported_as_lost_or_stolen(identity: Mapping[str, Any]) -> bool:
+    """Whether the service lists *identity* as reported; it keeps the time of an earlier report."""
+    return identity.get("trust_status") == "compromised" or bool(identity.get("compromised_at"))
+
+
+def member_reported(entry: Mapping[str, Any]) -> bool:
+    """Whether a member's row lists the identity in it as reported."""
+    identity = entry.get("identity")
+    return entry.get("status") == "identity_compromised" or (
+        isinstance(identity, Mapping) and reported_as_lost_or_stolen(identity))
+
+
 class IdentityApprovalRequest(dict):
     """A vault identity this computer is asked to approve, as the approval callback receives it.
 
     Built by the client only: a roster entry from the service is a plain dict
     and can never be an instance, so roster data cannot choose the wording or
     the kind of the prompt.  ``retired`` marks an earlier identity of the user,
-    ``blocks_vault`` one that keeps the vault closed on this computer.
+    ``blocks_vault`` one that keeps the vault closed on this computer,
+    ``reported`` one that the service lists as reported lost or stolen.
     """
 
     retired: bool = False
     blocks_vault: bool = False
     is_own_account: bool = False
+    reported: bool = False
 
     def __init__(
         self, *args: Any, retired: bool = False, blocks_vault: bool = False, is_own_account: bool = False,
-        **kwargs: Any,
+        reported: bool = False, **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.retired = retired
         self.blocks_vault = blocks_vault
         # Set by the client from this computer's own identity, never from service data.
         self.is_own_account = is_own_account
+        self.reported = reported
 
 
 def approval_title(entry: Mapping[str, Any], changed: bool) -> str:
@@ -198,6 +213,10 @@ def approval_question(entry: Mapping[str, Any]) -> str:
     return "Approve this member? [y/N] "
 
 
+#: Said in an approval prompt, before anything else that speaks for or against it.
+_REPORTED_LINE = "The Servonaut service lists this vault identity as reported lost or stolen."
+
+
 def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) -> list[str]:
     named = any(str(entry.get(key) or "").strip() for key in ("display_name", "name", "email"))
     label = member_label(entry) if named else f"a former member (user {entry.get('user_id')})"
@@ -207,6 +226,8 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
         lines = [f"An earlier vault identity of {label} was never approved on this computer."]
     else:
         lines = [f"{'Your own account' if entry.is_own_account else label} has a changed vault identity that needs your approval."]
+    if entry.reported:
+        lines.append(_REPORTED_LINE)
     if entry.blocks_vault:
         lines.append(
             "Until you approve it, this vault cannot be opened on this computer: this identity "
@@ -263,6 +284,8 @@ def member_approval_lines(entry: Mapping[str, Any], safety_number: str, changed:
         lines = [f"{label} has a changed vault identity that needs your approval."]
     else:
         lines = [f"{label} is waiting for access to this vault."]
+    if member_reported(entry):
+        lines.append(_REPORTED_LINE)
     if changed:
         lines.append(
             "Their vault identity changed since this computer last saw it. Approve only if they "
@@ -299,7 +322,7 @@ def grant_summary(results: Any) -> str:
     reported = [
         sentence for run in runs
         if (sentence := reported_recovery_keys_sentence(
-            run.get("reported_recovery_keys"), vault_owner_label(run) if len(runs) > 1 else "the vault"))
+            run.get("reported_recovery_keys"), _quoted_vault(run) if len(runs) > 1 else "the vault"))
     ]
     failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
     if not (granted or skipped or unsupported or pending or identity_sentences):
@@ -477,6 +500,15 @@ def vault_owner_label(run: Mapping[str, Any]) -> str:
     if team:
         return f"{team}'s vault"
     name = terminal_safe(vault.get("name") or "").strip()
+    return f'the vault "{name}"' if name else "the vault"
+
+
+def _quoted_vault(run: Mapping[str, Any]) -> str:
+    """The same vault inside a sentence that its name cannot continue or turn around."""
+    vault = run.get("vault") if isinstance(run.get("vault"), Mapping) else {}
+    if team := unquoted(shown_text(vault.get("team_name") or "")):
+        return f'the vault of "{team}"'
+    name = unquoted(shown_text(vault.get("name") or ""))
     return f'the vault "{name}"' if name else "the vault"
 
 

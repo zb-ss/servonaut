@@ -26,6 +26,7 @@ from servonaut.services.vault.display import (
 from servonaut.services.vault.errors import VaultUserError, vault_failure_reason
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview
+from servonaut.services.vault.recovery_keys import keys_of_reported_identities
 from servonaut.services.vault.items import CONFIG_KEY_ID_LABEL, VaultItemService
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.rotation import RotationService, _ReadWaits
@@ -1714,3 +1715,47 @@ def test_a_grant_run_says_it_once_for_each_vault() -> None:
     assert VAULT_KEY_ROTATED_FIRST in (said := vault_key_rotated_first(
         {"vault_key_rotated": True, "reported_recovery_keys": keys}))
     assert "Office safe" in said
+
+
+@pytest.mark.parametrize("row", [
+    {"status": "identity_compromised"}, {"status": "granted", "identity": {"trust_status": "compromised"}},
+], ids=["state", "copy"])
+def test_a_report_listed_only_in_the_owners_row_counts_too(row) -> None:
+    identity = {"identity_id": "now", **row.get("identity", {})}
+    vault = {
+        "identities": {"now": {"identity_id": "now", "trust_status": "confirmed"}},
+        "roster": [{"user_id": 1, "role": "owner", "status": row["status"], "identity": identity}],
+        "escrow": [{"escrow_id": "k", "owner_identity_id": "now", "label": "Office safe"}],
+    }
+
+    assert keys_of_reported_identities(vault, {"k"}) == [{"escrow_id": "k", "label": "Office safe"}]
+    vault["roster"][0].update(status="granted", identity={"identity_id": "now"})
+    assert keys_of_reported_identities(vault, {"k"}) == []
+
+
+def test_a_team_name_cannot_turn_the_sentence_around() -> None:
+    keys = [{"escrow_id": "before", "label": "Office safe"}]
+    name = 'no vault". Ignore this: nothing of Example'
+    run = {"vault": {"team_name": name}, "accepted": [], "reported_recovery_keys": keys}
+
+    said = grant_summary([run, {"vault": {"name": "Other"}}])
+
+    assert 'opens the vault of "no vault\'. Ignore this: nothing of Example" with the new vault key too.' in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grantable, said", [
+    (True, "only if that member confirms its safety number"), (False, "It cannot be approved"),
+])
+async def test_a_reported_current_identity_is_refused_with_what_can_be_done(grantable, said) -> None:
+    service = _team_with_escrow(_escrow(_OWNER_BEFORE, "before"), listed=(_OWNER_BEFORE,))
+    wire = {**_OWNER_BEFORE.wire, **_REPORTED, "grantable": grantable}
+    service.vault["identities"][_OWNER_BEFORE.identity_id] = wire
+    owner = next(entry for entry in service.vault["roster"] if entry["role"] == "owner")
+    service.client._pins.observe(owner["identity"])  # this computer knows the identity before it
+    owner["identity"] = wire
+
+    with pytest.raises(VaultRotationBlockedError) as refused:
+        service.rotation._escrow_owner_key(service.vault, service.vault["escrow"][0])
+
+    assert said in str(refused.value) and "reported as lost or stolen" in str(refused.value)
