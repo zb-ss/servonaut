@@ -23,6 +23,7 @@ from . import key_change_items, newer_grants, newer_items, recovery_key_admin
 from . import left_out as left_out_holders
 from .chain import FORMAT_TWO, OwnIdentity, TrustedIdentity, VaultRefused, VerifiedChain, VerifiedVersion
 from .crypto import VaultCryptoError
+from .formats import recovery_keys_digest
 from .display import member_label, terminal_safe
 from .formats import TWO
 from .identity_map import identities_of
@@ -178,8 +179,11 @@ async def rotate_once(
 def _forget_kept(client: Any, vault_id: str, sealed: Any) -> str | None:
     """A kept key that was sealed to is finished; a sentence if that could not be noted."""
     try:
+        noted = client._state.registered_recovery_keys(vault_id)
         for key in sealed:
-            client._state.forget_registered_recovery_key(vault_id, key.escrow_id)
+            # Only the key made here is finished: a yes to another one under its id is not.
+            if noted.get(key.escrow_id) == recovery_keys_digest(key.public_key, key.proof_public_key):
+                client._state.forget_registered_recovery_key(vault_id, key.escrow_id)
     except Exception as exc:  # noqa: BLE001 - the change was made
         return not_noted(exc)
     return None
@@ -371,7 +375,9 @@ async def _decide(run: _Run, question: RecoveryKeyQuestion) -> bool:
     said = None
     if question.problem == "owner_compromised":
         said = compromised_key_question(question, _owner_name(run))
-    shown = about_recovery_key(question, said, may_remove=may_remove(run.vault))
+    shown = about_recovery_key(
+        question, said, may_remove=may_remove(run.vault),
+        thrown_away=question.escrow_id in run.client._state.thrown_away_recovery_keys(run.vault_id))
     if run.ask is None:
         raise VaultRotationBlockedError(
             f"{_NOT_CHANGED}somebody has to say what happens to {shown.lines[0]} Run {run.command()} in a "

@@ -158,10 +158,13 @@ async def test_a_lost_answer_of_the_registration_is_settled_at_the_next_run(tmp_
 
     said = await recovery_setup.finish_noted(maker.client, VAULT)
 
-    assert maker.noted() == []
     if applied:
+        assert maker.noted() == []
         assert said == {"recovery_keys_granted": 1} and maker.keys()[0]["granted_version"] == 1
     else:
+        # One read without the key does not take its note, and it is said once.
+        assert len(maker.noted()) == 1
+        assert await recovery_setup.finish_noted(maker.client, VAULT) == {}
         assert said["recovery_key_notes"][0].startswith("The service does not list the vault recovery key")
 
 
@@ -215,7 +218,7 @@ async def test_a_stop_at_every_write_of_the_state_loses_no_kept_key(tmp_path: Pa
 
         # Registered keys are all finished; before the registration there is nothing to keep.
         assert [row["granted_version"] for row in maker.keys()] in ([], [1]), at
-        assert maker.noted() == [], at
+        assert not set(maker.noted()) & {row["escrow_id"] for row in maker.keys()}, at
 
 
 @pytest.mark.asyncio
@@ -300,8 +303,16 @@ async def test_a_key_listed_after_not_wanted_is_a_warning_with_the_command_that_
     assert line.startswith("Warning:")
     assert f"`servonaut vault escrow remove --vault {VAULT} --key {key[:8]}`" in line
     assert "the service lists one" in line
-    # Said once: the listed key ends the note.
-    assert maker.state.recovery_key_unwanted(VAULT) is False and await maker.reminders() == []
+    # Once per key: hidden and listed again says nothing, another key is warned about.
+    assert await maker.reminders() == []
+    hidden = maker.keys().pop()
+    assert await maker.reminders() == []
+    maker.keys().append(hidden)
+    assert await maker.reminders() == []
+    other = maker.recovery_key("another")
+    (second,) = await maker.reminders()
+    assert other[:8] in second and maker.state.recovery_key_unwanted(VAULT) is True
+    maker.keys().pop()
     removed = await recovery_key_admin.remove_key(maker.client, VAULT, key[:8], confirm=lambda *_: True)
     assert removed["id"] == key[:8] and await maker.reminders() == []
 

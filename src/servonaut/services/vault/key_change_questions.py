@@ -84,7 +84,7 @@ _SOUND = frozenset({None, "grant_proof_invalid", "owner_compromised"})
 
 def about_recovery_key(
     question: RecoveryKeyQuestion, said: str | None = None, *, may_remove: bool = True,
-    opens_now: bool = False,
+    opens_now: bool = False, thrown_away: bool = False,
 ) -> KeyChangeQuestion:
     """A live recovery key somebody has to decide about; *said* replaces the usual reason.
 
@@ -98,6 +98,8 @@ def about_recovery_key(
         f"Vault recovery key {label} ({short_id(question.escrow_id)}){seen}.",
         said if said is not None else _PROBLEMS.get(question.problem, _PROBLEMS["recovery_record_invalid"]),
     )
+    if thrown_away:  # the registration was refused here: nobody has the paper
+        lines += ("You were told to throw its paper away.",)
     if opens_now:
         prompt = "Keep it and let it open the vault, or remove it?" if keep else "Remove it?"
     elif not may_remove:

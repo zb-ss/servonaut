@@ -555,7 +555,8 @@ async def _catch_up_recovery_keys(
         return {}
     # The service refuses a request of recovery keys only from such an identity.
     if _own_reported(service, vault):
-        return {}
+        kept = recovery_setup.waiting_for_identity(service.vaults, str(vault["vault_id"])) if newer else []
+        return {"recovery_key_notes": kept} if kept else {}
     # Said by the key change that is due; nothing is sealed with the old key.
     if service.vaults.key_change_due(str(vault["vault_id"])) is True:
         return {}

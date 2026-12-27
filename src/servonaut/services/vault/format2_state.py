@@ -78,11 +78,13 @@ _KEPT = "kept_after_removal"
 _UNWANTED = "recovery_key_not_wanted"
 # Label and public-key digest of a removed key this computer had verified, to name its paper later.
 _REPLACED = "replaced_recovery_keys"
+# Recovery keys whose registration was refused: the person was told to throw the paper away.
+_THROWN = "thrown_away_recovery_keys"
 #: Everything kept about one vault, which goes when it is discarded.
 _PER_VAULT = (
     _HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _REFUSED,
     _CONFIRMED, _AGAIN, _KEPT, _SENT, _FIRST_READS,
-    _UNWANTED, _REPLACED)
+    _UNWANTED, _REPLACED, _THROWN)
 
 #: The answers with status 503 that say the service did nothing.
 _SWITCHED_OFF = frozenset({"feature_disabled", "vault_read_only"})
@@ -943,7 +945,7 @@ class Format2State:
         entries = _record(_table(self.load(), _REGISTERED), _name(vault_id))
         return {escrow_id: _registered(entry) for escrow_id, entry in entries.items()}
 
-    def remember_registered_recovery_key(self, key: VerifiedRecoveryKey) -> None:
+    def remember_registered_recovery_key(self, key: VerifiedRecoveryKey, *, version: int | None = None) -> None:
         """For a key made here (``MadeRecoveryKey.facts``), before its grant is sent."""
         require(isinstance(key, VerifiedRecoveryKey) and key.owner_verified, "unverified")
         vault_id, escrow_id = key.vault_id, key.escrow_id
@@ -955,11 +957,50 @@ class Format2State:
             table = _table(state, _REGISTERED)
             entries = _record(table, vault_id)
             if _entry(entries, escrow_id) is None:
-                entries[escrow_id] = {"keys_digest": digest.hex()}
+                entries[escrow_id] = {"keys_digest": digest.hex(), **({} if version is None else {"version": version})}
                 table[vault_id] = entries
                 state[_REGISTERED] = table
 
         self.update(record)
+
+    def unlisted_recovery_key_note(self, vault_id: str, escrow_id: str) -> tuple[int | None, bool]:
+        """Of a kept key: the vault version it was made at, and whether "not listed" was said."""
+        entries = _record(_table(self.load(), _REGISTERED), _name(vault_id))
+        entry = _record(entries, _name(escrow_id))
+        version, said = entry.get("version"), entry.get("unlisted_said", False)
+        _check(version is None or type(version) is int)
+        _check(isinstance(said, bool))
+        return version, said
+
+    def note_unlisted_said(self, vault_id: str, escrow_id: str) -> None:
+        _name(vault_id)
+        _name(escrow_id)
+
+        def record(state: dict[str, Any]) -> None:
+            table = _table(state, _REGISTERED)
+            entries = _record(table, vault_id)
+            entry = _entry(entries, escrow_id)
+            if entry is not None:
+                entries[escrow_id] = {**entry, "unlisted_said": True}
+                table[vault_id] = entries
+                state[_REGISTERED] = table
+
+        self.update(record)
+
+    def throw_away_recovery_key(self, vault_id: str, escrow_id: str) -> None:
+        """The registration was refused: the kept note goes, and that the paper was to go is kept."""
+        _name(vault_id)
+        _name(escrow_id)
+
+        def record(state: dict[str, Any]) -> None:
+            if not _discarded(state, vault_id):
+                _add_to(state, _THROWN, vault_id, [escrow_id])
+            _drop_entry(state, _REGISTERED, vault_id, escrow_id)
+
+        self.update(record)
+
+    def thrown_away_recovery_keys(self, vault_id: str) -> frozenset[str]:
+        return frozenset(_strings(_table(self.load(), _THROWN).get(_name(vault_id), [])))
 
     def forget_registered_recovery_key(self, vault_id: str, escrow_id: str) -> None:
         """Once its grant is proven."""
@@ -979,8 +1020,25 @@ class Format2State:
 
     def recovery_key_unwanted(self, vault_id: str) -> bool:
         value = _entry(_table(self.load(), _UNWANTED), _name(vault_id))
-        _check(value is None or value is True)
-        return value is True
+        return value is not None and _strings(value) is not None
+
+    def unwanted_warned(self, vault_id: str) -> frozenset[str]:
+        """The listed keys already warned about since the person said they want none."""
+        value = _entry(_table(self.load(), _UNWANTED), _name(vault_id))
+        return frozenset(() if value is None else _strings(value))
+
+    def note_unwanted_warned(self, vault_id: str, escrow_ids: Collection[str]) -> None:
+        _name(vault_id)
+        ids = [_name(escrow_id) for escrow_id in escrow_ids]
+
+        def record(state: dict[str, Any]) -> None:
+            table = _table(state, _UNWANTED)
+            stored = _entry(table, vault_id)
+            if stored is not None:
+                table[vault_id] = sorted({*_strings(stored), *ids})
+                state[_UNWANTED] = table
+
+        self.update(record)
 
     def mark_recovery_key_unwanted(self, vault_id: str, unwanted: bool) -> None:
         """The person's word that this vault stays without a recovery key, or its end."""
@@ -993,7 +1051,7 @@ class Format2State:
                 return
             table = _table(state, _UNWANTED)
             if unwanted:
-                table[vault_id] = True
+                table[vault_id] = []  # said anew: what was warned about before counts again
             else:
                 table.pop(vault_id, None)
             state[_UNWANTED] = table
@@ -1389,6 +1447,12 @@ def _keep_trace(state: dict[str, Any], vault_id: str, escrow_id: str, day: str) 
     entries[escrow_id] = {"label": label, "keys_digest": digest, "removed": day}
     table[vault_id] = entries
     state[_REPLACED] = table
+
+
+def _add_to(state: dict[str, Any], key: str, vault_id: str, values: list[str]) -> None:
+    table = _table(state, key)
+    _add(table, vault_id, values)
+    state[key] = table
 
 
 def _drop_entry(state: dict[str, Any], key: str, vault_id: str, name: str) -> None:

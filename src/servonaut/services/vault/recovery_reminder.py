@@ -9,7 +9,7 @@ import logging
 from typing import Any
 
 from .display import shown_text, terminal_safe, unquoted
-from .recovery_setup import Case, read_case
+from .recovery_setup import Case, finished_keys, kept_as_made, read_case
 from .removed_keys import live_keys, short_id
 
 logger = logging.getLogger(__name__)
@@ -23,9 +23,17 @@ _HALF = (
     "A recovery key of {vault} that was kept on this computer is not shown to open it yet (id {key}). "
     "`servonaut vault grants process --vault {id}` finishes it."
 )
+_CHANGED = (
+    "A recovery key of {vault} that was kept on this computer is listed otherwise than it was made (id {key}). "
+    "`servonaut vault rotate --vault {id}` asks about it."
+)
+_WAITS = (
+    "A recovery key of {vault} that was kept on this computer waits (id {key}): the service lists your vault "
+    "identity as one that may not be given a key."
+)
 _UNFINISHED = (
     "The service lists a recovery key of {vault} that nothing shows was ever given the vault key (id {key}). "
-    "`servonaut vault escrow setup --vault {id} --label \"Recovery key\"` asks about it."
+    "`servonaut vault escrow setup --vault {id} --label \"Recovery key\"` asks about it, then makes a new one."
 )
 _LISTED = (
     "Warning: you said that {vault} stays without a recovery key, but the service lists one (id {key}). If you "
@@ -44,6 +52,13 @@ async def lines(client: Any) -> list[str]:
     return said
 
 
+def _half(case: Case, escrow_id: str) -> str:
+    """The command that finishes a half-made key, only where it does."""
+    if case.me.identity_id in case.client.roster.gone(case.vault):
+        return _WAITS
+    return _HALF if escrow_id in kept_as_made(case) else _CHANGED
+
+
 def _about(case: Case) -> list[str]:
     if not case.is_owner:
         return []
@@ -56,12 +71,14 @@ def _about(case: Case) -> list[str]:
     rows = {str(row.get("escrow_id")): row for row in live_keys(case.vault)}
     listed = sorted(rows)
     if state.recovery_key_unwanted(vault_id):
-        if listed:  # said once: a key that is listed all the same ends the note
-            state.mark_recovery_key_unwanted(vault_id, False)
-        return [_LISTED.format(key=terminal_safe(short_id(key)), **names) for key in listed]
+        new = sorted(set(listed) - state.unwanted_warned(vault_id))  # each key is warned about once
+        if new:
+            state.note_unwanted_warned(vault_id, new)
+        return [_LISTED.format(key=terminal_safe(short_id(key)), **names) for key in new]
     proven = {key.escrow_id for key in case.proven()}
-    half = [key for key in sorted(state.registered_recovery_keys(vault_id)) if key in listed and key not in proven]
-    said = [_HALF.format(key=terminal_safe(short_id(key)), **names) for key in half]
+    noted = state.registered_recovery_keys(vault_id)
+    half = [key for key in sorted(noted) if key in listed and key not in finished_keys(case)]
+    said = [_half(case, key).format(key=terminal_safe(short_id(key)), **names) for key in half]
     said += [
         _UNFINISHED.format(key=terminal_safe(short_id(key)), **names) for key in listed
         if key not in half and rows[key].get("granted_version", 0) is None]
