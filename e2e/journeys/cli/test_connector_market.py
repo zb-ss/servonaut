@@ -156,10 +156,11 @@ def test_a_block_stops_it_and_its_servers_stay_as_last_seen(world):
     assert "Warning: the Journey Cloud inventory could not be refreshed" in text, text
     assert "was blocked on" in text, text
     with world.talk() as app:  # the server list of the app itself
-        app.expect("Journey Cloud · stale:")
-        app.expect("was blocked on")
+        app.expect("Journey Cloud stopped: this version was blocked.")
+        app.expect("web-1")
         app.press(b"\x11")
         app.finish()
+        assert "Journey Cloud · stale:" not in app.text, app.text  # said once, by the line
     refused = world.ask("server_reboot", identifier="lab/web-1")
     assert "was blocked on" in refused and BLOCK_REASON in refused, refused
     assert len(world.providers.requests("contract")) == calls, "the connector still ran"
