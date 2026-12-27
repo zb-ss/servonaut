@@ -585,8 +585,11 @@ class VaultCloud:
         with self._lock:
             self._devices[device_id].status = "revoked"
 
-    def retire_identity(self, user_id: int) -> str:
+    def retire_identity(self, user_id: int, *, reported: bool = False) -> str:
         """Control: the user's identity is reset, so a fresh ``vault setup`` creates a replacement.
+
+        With *reported* the identity is given up as lost or stolen, and its
+        recovery keys stay, as the real service keeps those older than the report.
 
         The identity moves to the retired list; the user's devices, recovery
         wrap and grants (in every vault) go with it. What the retired identity
@@ -610,7 +613,8 @@ class VaultCloud:
                 if not any(int(member["user_id"]) == user_id for member in members):
                     raise ValueError(f"user {user_id} has a static roster entry that would keep the old identity")
                 vault["roster"] = [entry for entry in vault["roster"] if entry["user_id"] != user_id]
-            self._retired_identities.append({**identity, "status": "retired", "grantable": False})
+            report = {"trust_status": "compromised", "compromised_at": _now()} if reported else {}
+            self._retired_identities.append({**identity, "status": "retired", "grantable": False, **report})
             del self._identities[user_id]
             self._fixture_keys.pop(user_id, None)
             self._recovery_wraps.pop(user_id, None)

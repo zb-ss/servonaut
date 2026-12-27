@@ -50,6 +50,26 @@ def check_label(label: Any) -> None:
         raise VaultUserError(LABEL_REFUSED)
 
 
+def reported_as_lost_or_stolen(identity: Mapping[str, Any]) -> bool:
+    """Whether the service lists *identity* as reported; it keeps the time of an earlier report."""
+    return identity.get("trust_status") == "compromised" or bool(identity.get("compromised_at"))
+
+
+def keys_of_reported_identities(vault: Mapping[str, Any], escrow_ids: Collection[str]) -> list[dict[str, str]]:
+    """Which of the recovery keys in *escrow_ids* a reported identity registered."""
+    identities = vault.get("identities")
+    if not isinstance(identities, Mapping):
+        return []
+    found: list[dict[str, str]] = []
+    for row in vault.get("escrow") or []:
+        if not isinstance(row, Mapping) or str(row.get("escrow_id")) not in escrow_ids:
+            continue
+        owner = identities.get(str(row.get("owner_identity_id")))
+        if isinstance(owner, Mapping) and reported_as_lost_or_stolen(owner):
+            found.append({"escrow_id": str(row["escrow_id"]), "label": str(row.get("label", ""))})
+    return found
+
+
 def signature_valid(vault_id: str, row: Mapping[str, Any], owner_public: bytes) -> bool:
     """Whether the registration of *row* was signed with *owner_public*'s identity."""
     message = crypto.escrow_message(

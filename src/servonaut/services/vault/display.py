@@ -1,6 +1,7 @@
 """Showing text another user or the service chose, safely, in a terminal."""
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
@@ -14,6 +15,54 @@ def terminal_safe(value: object) -> str:
         char for char in str(value)
         if not (ord(char) < 32 or 127 <= ord(char) <= 159 or char in _BIDI_CONTROLS)
     )
+
+
+#: How much of a name or an id somebody else chose is shown.
+SHOWN_LENGTH = 60
+
+#: The two joiners some scripts need; every other format character is invisible.
+_JOINERS = ("\u200c", "\u200d")
+#: Code points without a visible form: ``Default_Ignorable_Code_Point`` of the
+#: Unicode Character Database (DerivedCoreProperties.txt).  Many are not format
+#: characters: letters that fill, marks that select a variant.
+_IGNORABLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+    (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
+    (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+)
+#: A symbol that is drawn as a space.
+_BLANK = "\u2800"
+#: Marks that close or look like a double quotation mark, beside the Unicode
+#: categories of opening and closing quotes.
+_QUOTE_ALIKES = frozenset('"\u02ba\u2033\u3003\uff02\u275d\u275e\u201c\u201d\u201e\u201f\u301d\u301e\u301f')
+
+
+def _unseen(char: str) -> bool:
+    if char.isspace() or char in _JOINERS:
+        return False
+    return unicodedata.category(char) == "Cf" or any(low <= ord(char) <= high for low, high in _IGNORABLE)
+
+
+def shown_text(value: object, fallback: str = "", *, limit: int = SHOWN_LENGTH) -> str:
+    """A name or an id somebody else chose, as one short line of visible text."""
+    visible = "".join(" " if char == _BLANK else char for char in str(value) if not _unseen(char))
+    line = terminal_safe(" ".join(visible.split()))
+    if len(line) > limit:
+        line = f"{line[:limit - 3]}..."
+    return line or fallback
+
+
+def compared(shown: str) -> str:
+    """What two shown names have in common when a person cannot tell them apart."""
+    folded = unicodedata.normalize("NFKC", shown).casefold()
+    return " ".join("".join(char for char in folded if char not in _JOINERS).split())
+
+
+def unquoted(text: str) -> str:
+    """*text* with every quotation mark shown as an apostrophe."""
+    return "".join(
+        "'" if char in _QUOTE_ALIKES or unicodedata.category(char) in ("Pi", "Pf") else char for char in text)
 
 
 def strip_terminal_controls(value: object) -> str:
@@ -247,11 +296,16 @@ def grant_summary(results: Any) -> str:
     ]
     standing += [terminal_safe(run["rotation_blocked"]) for run in runs if run.get("rotation_blocked")]
     identity_sentences = _identity_sentences(runs)
+    reported = [
+        sentence for run in runs
+        if (sentence := reported_recovery_keys_sentence(
+            run.get("reported_recovery_keys"), vault_owner_label(run) if len(runs) > 1 else "the vault"))
+    ]
     failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
     if not (granted or skipped or unsupported or pending or identity_sentences):
         if failures and len(_failure_sentences(runs)) == len(runs):
-            return " ".join(failures)
-        return " ".join(["No one is waiting for access.", *standing, *failures])
+            return " ".join([*failures, *reported])
+        return " ".join(["No one is waiting for access.", *standing, *failures, *reported])
     sentences = []
     if granted:
         sentences.append(f"Granted access to {_count(granted, 'member', 'members')}.")
@@ -270,7 +324,7 @@ def grant_summary(results: Any) -> str:
         sentences.append(f"{_count(skipped, 'grant was', 'grants were')} not applied.")
     if unsupported:
         sentences.append(_unsupported_sentence(unsupported))
-    return " ".join([*sentences, *identity_sentences, *standing, *failures])
+    return " ".join([*sentences, *identity_sentences, *standing, *failures, *reported])
 
 
 def _recovery_key_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
@@ -324,6 +378,32 @@ def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
     return sentences
 
 
+def reported_recovery_keys_sentence(keys: Any, vault: str = "the vault") -> str:
+    """That recovery keys of a reported identity got the new vault key too, or "" for none.
+
+    *keys* are ``keys_of_reported_identities``' rows.  A label is a name somebody
+    chose: it is shown short and cannot close the quotation marks around it.
+    """
+    labels = [
+        f'"{unquoted(shown_text(key.get("label"), "unnamed"))}"'
+        for key in keys or () if isinstance(key, Mapping)
+    ]
+    if not labels:
+        return ""
+    if len(labels) == 1:
+        return (
+            f"The recovery key {labels[0]} opens {vault} with the new vault key too. It was registered "
+            "with a vault identity that was reported as lost or stolen; the Servonaut service keeps "
+            "such a key when it is older than the report."
+        )
+    among = "among them " if len(labels) > 3 else ""
+    return (
+        f"{len(labels)} recovery keys ({among}{', '.join(labels[:3])}) open {vault} with the new vault key "
+        "too. They were registered with a vault identity that was reported as lost or stolen; the "
+        "Servonaut service keeps such keys when they are older than the report."
+    )
+
+
 def rotation_summary(result: Any) -> str:
     """What a vault key rotation did, in one or two sentences for people.
 
@@ -343,6 +423,8 @@ def rotation_summary(result: Any) -> str:
             sentences.append(f"{_count(waiting, 'person is', 'people are')} still waiting for it.")
     if unsupported := _unsupported(answer.get("skipped")):
         sentences.append(_unsupported_sentence(unsupported))
+    if reported := reported_recovery_keys_sentence(answer.get("reported_recovery_keys")):
+        sentences.append(reported)
     return " ".join(sentences)
 
 
@@ -442,7 +524,12 @@ def vault_key_rotated_first(outcome: Mapping[str, Any]) -> str:
     if outcome.get("vault_key_rotated") is not True:
         return ""
     left_out = _unsupported(outcome.get("members_skipped"))
-    return f"{VAULT_KEY_ROTATED_FIRST} {_unsupported_sentence(left_out)}" if left_out else VAULT_KEY_ROTATED_FIRST
+    said = [VAULT_KEY_ROTATED_FIRST]
+    if left_out:
+        said.append(_unsupported_sentence(left_out))
+    if reported := reported_recovery_keys_sentence(outcome.get("reported_recovery_keys")):
+        said.append(reported)
+    return " ".join(said)
 
 
 def ssh_rotation_failure(result: Any, *, retry: str) -> str:

@@ -59,9 +59,13 @@ def _confirm_groups(text: str, given: int) -> str | None:
     return key.group(1).split("-")[int(prompts[given]) - 1]
 
 
+_REPORTED = 'The recovery key "Office safe" opens the vault with the new vault key too.'
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reported", [False, True], ids=["reset", "reported-as-stolen"])
 async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
-    journey, fake_cloud, cli, servonaut_cmd,
+    journey, fake_cloud, cli, servonaut_cmd, reported,
 ):
     cast = await start_team(journey, fake_cloud, cli, servonaut_cmd, invited={})
     vault_id, item_id = cast.vault_id, cast.item_ids[0]
@@ -77,11 +81,12 @@ async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
     # A changed vault key goes to the recovery key too, in the same step.
     rotated = cli(cast.owner, "vault", "rotate", "--vault", vault_id, "--yes")
     assert rotated.returncode == 0, rotated.describe()
+    assert "recovery key" not in rotated.stdout, rotated.describe()
     processed = cli(cast.owner, "vault", "grants", "process", "--vault", vault_id)
     assert processed.returncode == 0 and "recovery key" not in processed.stdout, processed.describe()
 
     # Every computer and the identity are gone; a new one is set up.
-    cast.cloud.retire_identity(OWNER_ID)
+    cast.cloud.retire_identity(OWNER_ID, reported=reported)
     new_home = cast.home("n", signed_in=True)
     cast.setup(new_home)
     assert cast.names(new_home).returncode != 0
@@ -112,6 +117,12 @@ async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
     # The vault key can be changed again, and the printed recovery key gets the new one too.
     rotated = cli(new_home, "vault", "rotate", "--vault", vault_id, "--yes")
     assert rotated.returncode == 0, rotated.describe()
+    # A key made with an identity that was reported is named; a plain reset says nothing.
+    assert (_REPORTED in rotated.stdout) is reported, rotated.describe()
     assert cast.version() == 3
     assert [key["grant"]["version"] for key in cast.cloud._vaults[vault_id]["escrow"].values()] == [3]
     assert cast.reveal(new_home, item_id).returncode == 0
+
+    answer = _json(cli(new_home, "vault", "rotate", "--vault", vault_id, "--yes", "--json"))
+    labels = [key["label"] for key in answer.get("reported_recovery_keys", [])]
+    assert labels == (["Office safe"] if reported else []), answer

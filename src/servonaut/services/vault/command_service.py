@@ -397,11 +397,13 @@ async def _process_vault_grants(
     waiting = outcome["pending"]
     rotation = vault.get("rotation", {})
     left_out: list[Any] = []
+    reported_keys: list[Any] = []
     rotated_now = False
     if is_administrator and isinstance(rotation, Mapping) and rotation.get("required") is True:
         try:
             rotated = await service.rotation.rotate(str(vault["vault_id"]))
             left_out = (rotated or {}).get("skipped") or []
+            reported_keys = (rotated or {}).get("reported_recovery_keys") or []
             rotated_now = True
         except VaultRotationBlockedError as exc:
             exc.vault_id = str(vault["vault_id"])
@@ -416,6 +418,9 @@ async def _process_vault_grants(
     run.update(recovery)
     # Set here, never taken from a service response, so what people are told is this client's own finding.
     run.pop("vault_failed", None)
+    run.pop("reported_recovery_keys", None)
+    if reported_keys:
+        run["reported_recovery_keys"] = reported_keys
     run["identity_approvals"] = {"approved": approved, "pending": waiting}
     run["vault_blocked"] = False
     run["grants_processed"] = bool(grant_flow)
@@ -497,7 +502,7 @@ async def _retry_blocked_rotations(
     """Retry refused rotations after an approval; approving a changed identity can clear a refusal."""
     for blocked_id in list(blocked):
         try:
-            await service.rotation.rotate(blocked_id)
+            rotated = await service.rotation.rotate(blocked_id)
         except VaultRotationBlockedError as exc:
             exc.vault_id = blocked_id
             blocked[blocked_id] = exc
@@ -510,6 +515,14 @@ async def _retry_blocked_rotations(
                 break
         else:
             del blocked[blocked_id]
+            _say_reported_keys(runs, blocked_id, rotated)
+
+
+def _say_reported_keys(runs: list[dict[str, Any]], vault_id: str, rotated: Any) -> None:
+    keys = (rotated or {}).get("reported_recovery_keys")
+    for run in runs:
+        if keys and str((run.get("vault") or {}).get("vault_id")) == vault_id:
+            run["reported_recovery_keys"] = keys
 
 
 def _mark_failed(runs: list[dict[str, Any]], vault_id: str, exc: Exception) -> None:
@@ -2271,8 +2284,9 @@ class VaultCommandService:
         item = await self.items.get_item(vault_id, item_id)
         if item.get("type") not in {"ssh_key", "break_glass"}:
             raise VaultStateError("only an SSH vault item can be rotated on hosts")
-        members_skipped = await self._rotate_due_vault_key(vault_id, vault)
-        vault_key_rotated = members_skipped is not None
+        key_change = await self._rotate_due_vault_key(vault_id, vault)
+        vault_key_rotated = key_change is not None
+        members_skipped = (key_change or {}).get("skipped")
         if vault_key_rotated:
             # The rotation re-wrapped every item key under the new version.
             vault = await self.vaults.get_vault(vault_id)
@@ -2297,6 +2311,8 @@ class VaultCommandService:
                 "vault_key_rotated": vault_key_rotated, "item_written": False,
                 "members_skipped": members_skipped or [],
             }
+            if reported := (key_change or {}).get("reported_recovery_keys"):
+                result["reported_recovery_keys"] = reported
             outcomes: list[dict[str, Any]] = result["hosts"]
             try:
                 await self._prepare_rotation_hosts(team, targets, new_public_key, new_private, prepared, outcomes)
@@ -2332,10 +2348,10 @@ class VaultCommandService:
             for index in range(len(new_private)):
                 new_private[index] = 0
 
-    async def _rotate_due_vault_key(self, vault_id: str, vault: Mapping[str, Any]) -> list[Any] | None:
+    async def _rotate_due_vault_key(self, vault_id: str, vault: Mapping[str, Any]) -> dict[str, Any] | None:
         """Rotate the vault key first when the service says it is due.
 
-        ``None`` when it was not; otherwise whom the rotation left out.
+        ``None`` when it was not; otherwise what the rotation answered.
 
         Refuses, before any server is touched, when this user may not rotate
         it or the rotation fails.
@@ -2351,7 +2367,7 @@ class VaultCommandService:
             if isinstance(exc, APIError) and exc.status == 403:
                 raise VaultUserError(VAULT_ROTATION_NOT_PERMITTED.format(vault_id=vault_id)) from exc
             raise VaultUserError(VAULT_ROTATION_FAILED.format(reason=vault_failure_reason(exc))) from exc
-        return (rotated or {}).get("skipped") or []
+        return rotated or {}
 
     async def _prepare_rotation_hosts(
         self, team: str, targets: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
