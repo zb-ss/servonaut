@@ -203,7 +203,7 @@ def _no_longer_reported(vault, *, usable):
 
 
 @pytest.mark.asyncio
-async def test_the_reported_member_gets_no_new_key_even_if_the_roster_stops_saying_so(tmp_path):
+async def test_the_accepted_report_counts_until_the_key_was_changed(tmp_path):
     computer, vault = base._Computer(tmp_path), base._vault()
     base._approve(computer, vault)
     pins = dict(computer.pins)
@@ -337,7 +337,7 @@ def _approved_by_the_reported(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_an_approval_by_a_reported_identity_lets_nobody_in_by_itself(tmp_path):
+async def test_members_are_confirmed_again_after_a_report(tmp_path):
     computer, vault = _approved_by_the_reported(tmp_path)
 
     run, _asked = await _grant_run(computer, vault)
@@ -347,7 +347,7 @@ async def test_an_approval_by_a_reported_identity_lets_nobody_in_by_itself(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_a_key_change_leaves_out_who_only_a_reported_identity_approved(tmp_path):
+async def test_a_key_change_waits_for_members_to_be_confirmed_again(tmp_path):
     computer, vault = _approved_by_the_reported(tmp_path)
 
     sent = await _rotate(computer, vault)
@@ -387,7 +387,7 @@ def _admin_of_a_reported_owner(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_key_change_covers_the_recovery_key_of_a_reported_owner(tmp_path):
+async def test_a_key_change_covers_every_live_recovery_key(tmp_path):
     computer, vault, escrow_id = _admin_of_a_reported_owner(tmp_path)
     vault["my_grant"] = base._grant(granter_id=base.FORMER_ID, seed=base.FORMER_SEED)
 
@@ -397,7 +397,7 @@ async def test_a_key_change_covers_the_recovery_key_of_a_reported_owner(tmp_path
     assert [grant["escrow_id"] for grant in sent["escrow_grants"]] == [escrow_id]
 
 
-def test_after_taking_the_key_back_a_reported_owners_recovery_key_is_left_out(tmp_path):
+def test_after_taking_the_key_back_only_confirmed_recovery_keys_are_covered(tmp_path):
     computer, vault = base._Computer(tmp_path), base._vault()
     # Only the owner can take a key back, so the note comes before the roles change.
     base._approve(computer, vault)
@@ -455,7 +455,7 @@ def test_after_taking_the_key_back_an_unapproved_earlier_recovery_key_is_left_ou
 # -- H4: nothing the reading path refuses is signed --------------------------
 
 
-def _left_behind():
+def _unconfirmed_item():
     """An item of somebody never approved here, wrapped again by the reported identity."""
     return base._wrapped_by(base._item(_stranger(), STRANGER_SEED), base.SAM, base.SAM_SEED)
 
@@ -466,7 +466,7 @@ def test_the_key_change_signs_nothing_that_only_that_identity_vouches_for(tmp_pa
     base._approve(computer, vault)
 
     with pytest.raises(VaultStateError):
-        VaultItemService(None, computer.client).verify_for_rewrap(vault, _left_behind())
+        VaultItemService(None, computer.client).verify_for_rewrap(vault, _unconfirmed_item())
 
 
 def test_the_item_list_names_what_that_identity_saved_or_wrapped():

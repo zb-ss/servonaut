@@ -946,7 +946,10 @@ class VaultCloud(VaultFormat2, VaultRecovery):
         if vault["kind"] == "personal":
             return "owner" if vault["owner_user_id"] == user_id else None
         for entry in self._roster(vault):
-            if entry["user_id"] == user_id and entry["status"] not in {"removed", "revoked", "identity_compromised"}:
+            if entry["user_id"] != user_id or entry["status"] in {"removed", "revoked"}:
+                continue
+            # A reported identity keeps reading and writing what it holds a key to.
+            if entry["status"] != "identity_compromised" or user_id in vault["grants"]:
                 return entry["role"]
         return None
 

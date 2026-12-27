@@ -24,7 +24,7 @@ _HOSTILE = "[bold red]Mallory[/bold red] [link=https://example.invalid]x"
 
 _VIEW_BUTTONS = ("vault_vaults", "vault_items", "vault_devices", "vault_roster", "vault_exposures")
 _DANGER_BUTTONS = (
-    "vault_rotate", "vault_recovery_rotate", "vault_reset", "vault_delete_keys",
+    "vault_start_over", "vault_rotate", "vault_recovery_rotate", "vault_reset", "vault_delete_keys",
 )
 
 

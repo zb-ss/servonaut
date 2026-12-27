@@ -847,6 +847,11 @@ class VaultCommandService:
         """Remove the personal vault the person reviewed and confirmed."""
         return await StartOverFlow(self).start(confirmation)
 
+    def start_over_unsettled(self) -> bool:
+        """Whether this computer notes a removal that got no answer; asks the service nothing."""
+        held = self.store.identity
+        return held is not None and self.state.start_over_note(held.user_id) is not None
+
     async def finish_pending_start_over(self) -> StartOverResult | None:
         """Finish on this computer a removal whose answer never arrived; None when there is nothing to do."""
         return await StartOverFlow(self).finish_pending()

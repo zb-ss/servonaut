@@ -28,6 +28,7 @@ from .auto_bind import is_personal_server
 from .personal_targets import instance_target
 from .team_vault_client import identity_encryption_public, identity_encryption_secret
 from .start_over import (
+    is_closed,
     ESCROW,
     RECOVERY_KEY_EXISTS,
     STILL_OPENABLE,
@@ -504,12 +505,22 @@ class StartOverFlow:
         return await self.add_new_vault(result)
 
     async def add_new_vault(self, result: StartOverResult) -> StartOverResult:
-        """Create the empty vault that takes the removed one's place, when the plan allows."""
+        """Create the empty vault that takes the removed one's place, when the plan allows.
+
+        An account has one personal vault: one made elsewhere since the removal
+        is returned as ``exists`` instead.
+        """
+        existing = await self._existing_personal_vault(result.vault_id)
+        if existing is not None:
+            return self._with_existing(result, existing)
         if not self._service.can_create_personal_vault():
             return replace(result, new_vault="not_in_plan")
         try:
             created = await self._service.create_vault(team=None, name=PERSONAL_VAULT_NAME, grant_policy="auto")
         except Exception as exc:  # noqa: BLE001 - the old vault is gone either way
+            existing = await self._existing_personal_vault(result.vault_id)  # made while this one was tried
+            if existing is not None:
+                return self._with_existing(result, existing)
             logger.warning("The new vault was not created (%s)", loggable_failure(exc))
             reported = isinstance(exc, APIError) and exc.code == "identity_compromised"
             return replace(
@@ -517,3 +528,23 @@ class StartOverFlow:
                 new_vault_error=vault_failure_reason(exc),
             )
         return replace(result, new_vault="created", new_vault_id=str(created.get("vault_id")))
+
+    async def _existing_personal_vault(self, removed_id: str) -> Optional[Mapping[str, Any]]:
+        """The account's own personal vault; None when there is none, or that cannot be read."""
+        try:
+            for row in await self._service.vaults.list_vaults():
+                if (row.get("vault_id") != removed_id and row.get("kind") == "personal"
+                        and self._service.items.is_own_personal_vault(row)):
+                    return row
+        except Exception as exc:  # noqa: BLE001 - creating then says what is there
+            logger.info("Could not read whether there is a personal vault (%s)", loggable_failure(exc))
+        return None
+
+    @staticmethod
+    def _with_existing(result: StartOverResult, vault: Mapping[str, Any]) -> StartOverResult:
+        name = vault.get("name")
+        return replace(
+            result, new_vault="exists", new_vault_id=str(vault.get("vault_id")),
+            new_vault_name=name if isinstance(name, str) and name else PERSONAL_VAULT_NAME,
+            new_vault_closed=is_closed(vault), new_vault_error=None,
+        )

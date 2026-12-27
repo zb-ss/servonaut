@@ -249,6 +249,9 @@ over with an empty one.
 4. Import your SSH keys again, and remove the old public keys from
    `authorized_keys` on your servers.
 
+In the app, the Vault screen offers **I lost every device** for step 2 and, in
+its vault list, **Start over** (`N`) for step 3.
+
 If you still have a recovery key that starts with `SVRK1-`, do not reset: run
 `servonaut vault recover`. See
 [Starting over](cli-reference.md#starting-over-with-an-empty-personal-vault).

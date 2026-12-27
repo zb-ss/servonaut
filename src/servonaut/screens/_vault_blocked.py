@@ -7,7 +7,7 @@ from typing import Any, Optional
 from servonaut.i18n import tr, trc, trn
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.onboarding import HOLDER_NEEDS_SUPPORT, escrow_recover_command
-from servonaut.services.vault.start_over import holder_names
+from servonaut.services.vault.start_over import can_discard, holder_names
 
 Show = Callable[[object], str]
 
@@ -23,8 +23,8 @@ _PERSONAL_SENTENCES = {
     "start_over": tr(
         "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device "
         "and no recovery key holds its key. "
-        "To start over with an empty vault, run `servonaut vault start-over` in a terminal; the items "
-        "in the old one are lost."
+        "To start over with an empty vault, choose Start over on the Vault screen; the items in the old one "
+        "are lost."
     ),
     "keep_vault_recovery_key": tr(
         "Your personal vault can only be opened with its own recovery key (it starts with SVTR1-). "
@@ -63,6 +63,18 @@ def state_word(state: str) -> str:
 
 def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show) -> str:
     """The sentence for a ``vault_problem`` code; *show* makes service names safe to display."""
+    if code == "keep_vault_recovery_key" and can_discard(vault):
+        return tr(
+            "Your personal vault can only be opened with its own recovery key (it starts with SVTR1-). "
+            "The key still works, but Servonaut cannot yet open a personal vault with it after an identity "
+            "reset. Keep the key and the vault if you want to wait until it can. If you no longer have the "
+            "key, you can start over with an empty vault: choose Start over on the Vault screen.")
+    if code == "start_over" and vault.get("my_grant") is not None:
+        return tr(
+            "Your personal vault cannot be opened by this version of Servonaut: your vault identity holds a "
+            "recovered key to it that this version cannot use. Keep the vault if you want to wait for one that "
+            "can. To start over with an empty vault instead, choose Start over on the Vault screen; the items "
+            "in the old one are lost.")
     if code in _PERSONAL_SENTENCES:
         return _PERSONAL_SENTENCES[code]
     name = show(vault.get("name") or tr("Unnamed vault"))

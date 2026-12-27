@@ -767,3 +767,19 @@ def test_an_interrupt_while_closing_does_not_replace_the_answer(monkeypatch, cap
         pytest.fail("the interrupt left the command")
     assert status == 0 and one_object(out)["outcome"] == "removed"
     assert "Nothing was removed" not in err
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["open", "closed"])
+def test_a_personal_vault_made_meanwhile_is_named_instead_of_a_create_command(monkeypatch, capsys, closed):
+    service = Service()
+    service.finish_pending_start_over.return_value = removed(
+        outcome="already_removed", removed=None, new_vault="not_asked", new_vault_id=None)
+    service.second = {"new_vault": "exists", "new_vault_id": NEW_ID, "new_vault_name": "Made elsewhere",
+                      "new_vault_closed": closed}
+
+    status, out, _err = run(service, monkeypatch, capsys)
+
+    assert status == 0 and 'You already have a new personal vault: "Made elsewhere".' in out
+    assert "vault create" not in out and "was not created" not in out
+    assert (f"vault import ssh --vault {NEW_ID}" in out) is not closed
+    assert ("servonaut vault status" in out) is closed
