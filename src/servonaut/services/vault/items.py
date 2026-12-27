@@ -521,7 +521,7 @@ class VaultItemService:
         key_version = _positive_int(item.get("key_version"), "item.key_version")
         current_version = _positive_int(vault.get("current_version"), "vault.current_version")
         if key_version > current_version:
-            raise VaultChangedMeanwhileError()
+            raise VaultChangedMeanwhileError(item_id=item_id, ahead=newer_items.switched_on(self._vaults))
         if key_version < current_version:
             raise VaultItemNotTrustedError("item is left at an older vault key version")
         author_id, wrapper_id = str(item["author_identity_id"]), str(item["wrapper_identity_id"])

@@ -1164,7 +1164,7 @@ async def test_a_reported_member_never_seen_here_is_asked_about_and_does_not_sto
 
     result = await upgraded(here, vault_id, ask=keep)
 
-    assert "reported as lost or stolen" in "\n".join(asked)
+    assert "reported lost or stolen" in "\n".join(asked)
     assert is_newer(world, vault_id)
     assert len(result["recipients"]) == 1
     assert stored(world, vault_id)["grants"].get(MEMBER, {}).get("version") != 2

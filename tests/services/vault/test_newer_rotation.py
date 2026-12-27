@@ -179,6 +179,22 @@ async def test_a_member_without_published_keys_is_left_out_and_named(tmp_path: P
 
 
 @pytest.mark.asyncio
+async def test_one_question_names_everybody_who_gets_no_new_key(tmp_path: Path) -> None:
+    owner = Owner(tmp_path, (BOB, "granted", True))
+    row = next(row for row in owner.service.answer["roster"] if row["user_id"] == BOB.user_id)
+    row["identity"] = {**row["identity"], "trust_status": "compromised"}
+    asked: list = []
+
+    with pytest.raises(VaultRotationBlockedError, match="was not confirmed"):
+        await owner.rotate(ask=lambda question: asked.append(question) or False)
+
+    [question] = asked
+    assert question.lines[0] == "These people have access now and get no key of the new version:"
+    assert question.lines[1].endswith("the service lists their vault identity as reported lost or stolen.")
+    assert ("POST", "/rotate") not in owner.service.requests()
+
+
+@pytest.mark.asyncio
 async def test_a_recovery_key_without_a_proof_is_asked_about_before_anything_is_sent(tmp_path: Path) -> None:
     owner = Owner(tmp_path)
     owner.recovery_key(proven=False)

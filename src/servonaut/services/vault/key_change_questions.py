@@ -19,6 +19,8 @@ class ItemQuestion:
     question: Question
     item_name: str
     author_name: str
+    #: Why the person is asked, as sentences; what only the service says is said as that.
+    reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -49,8 +51,8 @@ KeyChangeAnswer = Callable[[KeyChangeQuestion], "bool | None | Awaitable[bool | 
 def about_items(entries: tuple[ItemQuestion, ...], *, reported: bool) -> KeyChangeQuestion:
     """One set of items; a yes counts for all of them."""
     lines = [
-        "These items were written, or last given a new vault key, by a vault identity reported as lost or stolen:"
-        if reported else "The people who wrote these items may no longer write to this vault:"
+        "These items are kept only if you say so. A report of a lost or stolen vault identity touches them:"
+        if reported else "These items are kept only if you say so:"
     ]
     for entry in entries:
         question = entry.question
@@ -63,10 +65,11 @@ def about_items(entries: tuple[ItemQuestion, ...], *, reported: bool) -> KeyChan
             lines.append("    This computer knows that person under another identity: the name is not confirmed.")
         if question.author_compromised is None and not reported:
             lines.append("    Whether that identity was ever reported is not known.")
+        lines.extend(f"    {reason}" for reason in entry.reasons)
         lines.append(f'    "{entry.item_name}"')
     return KeyChangeQuestion(
         tuple(lines), "Keep them in the vault?", items=entries,
-        about=("items", *(entry.question for entry in entries)))
+        about=("items", *((entry.question, entry.reasons) for entry in entries)))
 
 
 _PROBLEMS = {

@@ -66,9 +66,13 @@ class VaultRotationBlockedError(VaultStateError, VaultUserError):
 class VaultChangedMeanwhileError(VaultStateError, VaultUserError):
     """The vault changed while its key was being rotated, so the rotation did not run."""
 
-    def __init__(self, message: str | None = None, *, item_id: str | None = None, differed: str = "") -> None:
+    def __init__(
+        self, message: str | None = None, *, item_id: str | None = None, differed: str = "", ahead: bool = False,
+    ) -> None:
         #: The item a refusal was about, and what differed between the two reads of the vault.
         self.item_id, self.differed = item_id, differed
+        #: That item is listed with a newer vault key than the vault itself.
+        self.ahead = ahead
         super().__init__(message or (
             "the vault changed at the same moment, for example because another computer rotated its key. "
             "Look at the vault again, and rotate if it is still needed"

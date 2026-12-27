@@ -17,6 +17,7 @@ from servonaut.services.api_client import APIError
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
 from . import crypto, key_change_items, rotation2
+from . import left_out as left_out_holders
 from .identity_map import identities_of
 from .display import (
     UNKNOWN_STATUS_REASON,
@@ -36,7 +37,7 @@ from .reported_holder import (
     saved_under_sentence,
 )
 from .items import APP_KEY_TYPES
-from .key_change_questions import KeyChangeAnswer
+from .key_change_questions import KeyChangeAnswer, answer_of
 from .held_back import NOT_ELIGIBLE, REPORTED, UNCONFIRMED, held_back, holds_key
 from .recovery_keys import recovery_key_grant, signature_valid
 from .state_note import disk_failed, not_noted
@@ -132,6 +133,13 @@ def listed_member_name(vault: Mapping[str, Any], identity: Mapping[str, Any]) ->
             if name:
                 return terminal_safe(name)[:_NAME_MAX]
     return None
+
+
+def _twice_ahead(first: BaseException, second: BaseException) -> str | None:
+    """Names the item that both attempts found listed with a newer vault key than the vault."""
+    if not (getattr(second, "ahead", False) and getattr(first, "ahead", False) and first.item_id == second.item_id):
+        return None
+    return f"The vault key was not changed: {key_change_items.ahead_of_the_vault(second.item_id)}"
 
 
 def _twice_differed(exc: BaseException) -> str | None:
@@ -290,12 +298,13 @@ class RotationService:
         except Exception as exc:
             if not _changed_meanwhile(exc):
                 raise
+            first = exc
         try:
             return self._with_earlier(vault_id, await self._rotate_once(
                 vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits))
         except Exception as exc:
             if _changed_meanwhile(exc):
-                raise VaultChangedMeanwhileError(_twice_differed(exc)) from exc
+                raise VaultChangedMeanwhileError(_twice_ahead(first, exc) or _twice_differed(exc)) from exc
             raise
 
     def _with_earlier(self, vault_id: str, result: dict[str, Any]) -> dict[str, Any]:
@@ -345,12 +354,17 @@ class RotationService:
             items = await key_change_items.items_for_change(
                 self, vault, _live_rows(metadata), old_key=old_key, waits=waits, ask=ask, said=said,
             ) if newer_rule else await self._trusted_items(vault, vault_id, metadata, waits)
+            named = await self._name_left_out(vault, identity, ask) if newer_rule and ask else None
             # Checked before anything is asked or sent; the grants are made after the approvals.
             self._checked_escrows(vault, identity)
             waiting: list[str] = []
             left_out: list[dict[str, Any]] = []
             grants = await self._recipient_grants(
                 vault, new_version, new_public, new_key, identity, approval, waiting, left_out)
+            if named is not None and not {
+                row.get("user_id") for row in left_out if row.get("reason") in left_out_holders.NAMED_REASONS
+            } <= named:
+                raise VaultChangedMeanwhileError()  # not named before the yes
             escrow_grants = self._escrow_grants(vault, new_version, new_public, new_key, identity)
         except VaultRotationBlockedError as exc:
             self._refusals[vault_id] = (digest, time.monotonic(), str(exc), exc.item_id)
@@ -412,6 +426,15 @@ class RotationService:
         if left_out:
             result["skipped"] = [*(result.get("skipped") or []), *left_out]
         return result
+
+    async def _name_left_out(self, vault: Mapping[str, Any], identity: Any, ask: KeyChangeAnswer) -> set[Any]:
+        """Ask about everybody with access who gets no new key; their user ids."""
+        held = left_out_holders.holders(self._vaults, vault, str(identity.identity_id))
+        if held:
+            question = left_out_holders.question([], held, key_change_items.named_person)
+            if await answer_of(ask, question) is not True:
+                raise VaultRotationBlockedError("The vault key was not changed: it was not confirmed.")
+        return {entry.get("user_id") for entry, _reason, _words in held}
 
     async def _settle_note(self, vault_id: str) -> str | None:
         """Read the changed vault once, so that a note asking for this change is dropped."""
@@ -636,7 +659,10 @@ class RotationService:
             if reported or recipient.get("grantable") is not True:
                 had_access = holds_key(entry) or (reported and entry.get("status") in ACCESS_STATUSES)
                 if left_out is not None and had_access:
-                    left_out.append(held_back(entry, REPORTED if reported else UNCONFIRMED))
+                    reason = REPORTED if reported else UNCONFIRMED
+                    if reported and key_change_items.switched_on(self._vaults):
+                        reason = left_out_holders.why_barred(self._vaults, vault, entry)[0]
+                    left_out.append(held_back(entry, reason))
                 continue
             if self._vaults.roster.waits(recipient):
                 continue

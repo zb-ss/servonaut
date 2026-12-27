@@ -11,7 +11,7 @@ import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from . import crypto, newer_grants, newer_items
+from . import crypto, listed_identity, newer_grants, newer_items
 from .chain import FORMAT_TWO, VaultRefused, VerifiedChain, offered_identity
 from .display import quoted_person, shown_text, terminal_safe, unquoted
 from .errors import CONTACT_URL
@@ -37,6 +37,10 @@ _SIGNED_FIELDS = (
 )
 _NOT_CHANGED = "The vault key was not changed: "
 _HELD = " Until somebody has answered, the vault takes no item changes and no new members."
+_AHEAD = (
+    "item {item} is listed with a newer vault key than the vault itself, twice. Please send this message "
+    "with Report a bug."
+)
 
 
 def switched_on(client: Any) -> bool:
@@ -46,6 +50,11 @@ def switched_on(client: Any) -> bool:
 def chain_for(client: TeamVaultClient, vault: Mapping[str, Any]) -> VerifiedChain:
     vault_id = str(vault["vault_id"])
     return client.newer_chain(vault_id) or client._verified_chain(vault, vault_id)
+
+
+def ahead_of_the_vault(item_id: Any) -> str:
+    """For an item listed with a newer vault key than the vault has, found so twice."""
+    return _AHEAD.format(item=terminal_safe(item_id))
 
 
 def shown_name(name: str) -> str:
@@ -134,6 +143,8 @@ class _Change:
         self.vault_id, self.old_key, self.waits = str(vault["vault_id"]), old_key, waits
         self.chain = chain_for(self.client, vault)
         self.signers = signers_for_change(self.client, vault)
+        #: The identity that last wrapped the key of an item somebody is asked about.
+        self.wrappers: dict[str, str] = {}
 
     async def complete(self, row: Mapping[str, Any]) -> dict[str, Any]:
         """The item the service holds under this row, at the row's revision."""
@@ -175,7 +186,7 @@ class _Change:
         except (KeyError, TypeError, ValueError, crypto.VaultCryptoError) as exc:
             raise self.service._blocked(self.unverified(item, item), item_id) from exc
         if newer_key:  # outside: this is no fault of the item
-            raise VaultChangedMeanwhileError()
+            raise VaultChangedMeanwhileError(item_id=item_id, ahead=True)
 
     def both_verify(self, item: Mapping[str, Any]) -> bool:
         """Both signatures, each by an identity the vault lists: stricter than the rule for reading."""
@@ -197,6 +208,33 @@ class _Change:
             if isinstance(entry, Mapping) and entry.get("user_id") == user_id:
                 return named_person(entry)
         return f"user {user_id}"
+
+    def listed_about(self, identity_id: str, what: str) -> listed_identity.Listed | None:
+        """What the service lists against an identity of this vault."""
+        wire = (identities_of(self.vault) or {}).get(identity_id)
+        user_id = wire.get("user_id") if isinstance(wire, Mapping) else None
+        return listed_identity.about(self.client, self.vault, identity_id, user_id, what=what)
+
+    def reasons(self, question: Question) -> tuple[str, ...]:
+        """Why a person is asked about an item, one sentence each."""
+        said = []
+        own = self.signers.me is not None and question.author_identity_id == self.signers.me.identity_id
+        author = listed_identity.about(
+            self.client, self.vault, question.author_identity_id, question.author_user_id,
+            what="your vault identity" if own else "the vault identity it was saved with")
+        if own:
+            found = f", and {author.words}" if author else ""
+            said.append(
+                f"It was saved with your own vault identity{found}. Look at your identity first "
+                "(`servonaut vault status`).")
+        elif author is not None:
+            said.append(f"{author.words[0].upper()}{author.words[1:]}.")
+        if question.wrapper_compromised and (author is None or author.code != "reported"):
+            wrapper_id = self.wrappers.get(question.item_id, "")
+            wrapper = self.listed_about(wrapper_id, "the vault identity that last gave it a vault key")
+            if wrapper is not None and wrapper_id != question.author_identity_id:
+                said.append(f"{wrapper.words[0].upper()}{wrapper.words[1:]}.")
+        return tuple(said)
 
     def item_name(self, item: Mapping[str, Any]) -> str:
         """The decrypted name, for the question only; raises what says that the key does not open it."""
@@ -223,9 +261,13 @@ class _Change:
 
     async def reported_note(self, items: list[dict[str, Any]]) -> str | None:
         """To be said after the change: whose author is reported, by count and a few names; None without any."""
-        reported = self.signers.compromised() | self.client.roster.reported(
-            self.vault, identities_of(self.vault) or {})
         listed = identities_of(self.vault) or {}
+        # Only of an identity itself: a report on another row of its user is not said of it.
+        reported = {
+            identity_id for identity_id in self.signers.compromised() | self.client.roster.reported(self.vault, listed)
+            if identity_id not in listed
+            or (found := self.listed_about(identity_id, "")) is None or found.code != "twice"
+        }
         # Without a known author, a reported identity's word is all there is about an item.
         unknown = {
             str(item["item_id"]) for item in items
@@ -302,7 +344,7 @@ class _Change:
         The item list is read after the vault: somebody may have joined, or a
         role or the key changed, in between.
         """
-        differed = _differed(self.vault, await self.client.fetch_vault(self.vault_id), item)
+        differed = _differed(self.client, self.vault, await self.client.fetch_vault(self.vault_id), item)
         if differed:
             raise VaultChangedMeanwhileError(item_id=str(item["item_id"]), differed=differed)
         return self.service._blocked(self.refusal(item, verdict), str(item["item_id"]))
@@ -323,7 +365,9 @@ class _Change:
         for item, question in asked:
             full = item if "ciphertext" in item else await self.complete(item)
             self.refuse_as_before(full)
-            shown.append(ItemQuestion(question, self.item_name(full), self.person_name(question.author_user_id)))
+            self.wrappers[question.item_id] = str(full.get("wrapper_identity_id"))
+            shown.append(ItemQuestion(
+                question, self.item_name(full), self.person_name(question.author_user_id), self.reasons(question)))
         named = ", ".join(
             f'{terminal_safe(entry.question.item_id)} "{entry.item_name}"' for entry in shown[:_NAMED])
         if len(shown) > _NAMED:
@@ -342,7 +386,7 @@ class _Change:
         return tuple(question for _item, question in asked)
 
 
-def _differed(read: Mapping[str, Any], now: Mapping[str, Any], item: Mapping[str, Any]) -> str:
+def _differed(client: Any, read: Mapping[str, Any], now: Mapping[str, Any], item: Mapping[str, Any]) -> str:
     """What differs between two reads of a vault among what decides about *item*; empty when nothing does.
 
     Only that: a service whose answers differ elsewhere must not hide the item.
@@ -368,6 +412,9 @@ def _differed(read: Mapping[str, Any], now: Mapping[str, Any], item: Mapping[str
         "the version of the vault key": (read.get("current_version"), now.get("current_version")),
         "the list of identities": tuple(sorted(ids & set(map(str, identities))) for identities in listed),
         "the entry in the member list of who saved it": (rows(read), rows(now)),
+        "what is listed about that vault identity": tuple(
+            sorted((key, state) for key, state in client.roster.gone(vault).items() if key in ids)
+            for vault in (read, now)),
     }
     return " and ".join(name for name, (before, after) in pairs.items() if before != after)
 
@@ -401,14 +448,16 @@ async def why_it_may_go(service: Any, vault: Mapping[str, Any], item: Mapping[st
             return None
         if verdict.outcome is Outcome.ALARM:
             why = "it differs from what this computer accepted under the same revision"
-        elif verdict.outcome is Outcome.ASK and _reported(verdict.question):
-            why = "it was saved with a vault identity reported as lost or stolen"
         elif verdict.outcome is Outcome.ASK:
-            why = (f"it was saved by {change.person_name(verdict.question.author_user_id)}, who may no longer "
-                   "write, and this computer has not accepted it before")
+            question = verdict.question
+            change.wrappers[question.item_id] = str(item.get("wrapper_identity_id"))
+            why = " ".join(change.reasons(question)).rstrip(".") or "a key change asks about it"
+            why = why[0].lower() + why[1:]
+            if not _reported(question):
+                why += ", and this computer has not accepted it before"
         else:
             why = "its signatures do not check out"
-    if _differed(vault, await change.client.fetch_vault(change.vault_id), item):
+    if _differed(change.client, vault, await change.client.fetch_vault(change.vault_id), item):
         raise VaultChangedMeanwhileError()
     return why
 

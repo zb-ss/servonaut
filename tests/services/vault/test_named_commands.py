@@ -58,7 +58,7 @@ async def test_after_a_no_the_named_removal_is_accepted_and_so_is_the_rotation(t
     said = await stopped(service, ask=lambda _question: False)
 
     assert f"To leave it out, delete it with {DELETE}" in said
-    assert "who may no longer write" in await removal_reason(service)
+    assert "no longer lists the person who saved it" in await removal_reason(service)
     await commands(service)._unverified_record(VAULT_ID, ITEM_ID)
 
 
@@ -91,7 +91,7 @@ async def test_a_reported_writers_item_that_is_asked_about_can_be_removed(tmp_pa
     service = switched_on(_Service([_item(MEMBER)]), tmp_path)
     report(service, MEMBER)
 
-    assert "reported as lost or stolen" in await removal_reason(service)
+    assert "lists the vault identity it was saved with as reported lost or stolen" in await removal_reason(service)
 
 
 @pytest.mark.asyncio
@@ -123,6 +123,7 @@ def test_every_command_these_sentences_name_is_walked_somewhere() -> None:
         "grants process",  # the approval journeys
         "escrow setup",  # test_recovery_setup
         "escrow remove",  # test_recovery_setup
+        "status",  # reads only, works in every state
     }
     named = set()
     for module in (key_change_items, rotation2, upgrade, recovery_setup, recovery_reminder, recovery_line):
@@ -154,7 +155,7 @@ async def test_the_same_question_about_one_vault_is_asked_once(tmp_path) -> None
             await service.rotation.rotate(VAULT_ID, **approvals.rotating(VAULT_ID))
 
     assert len(asked) == 1 and service.rotations == []
-    assert asked[0].lines[0].startswith("The people who wrote")  # one vault: nothing to tell apart
+    assert asked[0].lines[0].startswith("These items are kept only if you say so")  # one vault: nothing to tell apart
     assert command_service._ApprovalCounter(None).rotating(VAULT_ID) == {}
 
 

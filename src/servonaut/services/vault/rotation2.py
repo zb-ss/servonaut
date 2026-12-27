@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from servonaut.services.api_client import APIError
 
 from . import key_change_items, newer_grants, newer_items, recovery_key_admin
+from . import left_out as left_out_holders
 from .chain import FORMAT_TWO, OwnIdentity, TrustedIdentity, VaultRefused, VerifiedChain, VerifiedVersion
 from .crypto import VaultCryptoError
 from .display import member_label, terminal_safe
@@ -27,7 +28,6 @@ from .formats import TWO
 from .identity_map import identities_of
 from .key_change_questions import (
     KeyChangeAnswer,
-    KeyChangeQuestion,
     about_recovery_key,
     about_returned_key,
     answer_of,
@@ -79,6 +79,8 @@ class _Run:
     ask: KeyChangeAnswer | None
     #: The users without published keys that were named before anything was asked.
     named: set[Any] = field(default_factory=set)
+    #: The users with access who were named as getting no new key.
+    named_held: set[Any] = field(default_factory=set)
     #: What to say about a removal this computer could not note.
     unnoted: list[str] = field(default_factory=list)
 
@@ -241,12 +243,14 @@ async def _name_left_out(run: _Run) -> None:
     """Somebody at the screen is told who gets no new key, and can still stop."""
     without = _never_had_keys(run)
     run.named = {entry.get("user_id") for entry in without}
-    if not without or run.ask is None:
+    if run.ask is None:
         return
-    names = tuple(f"  {key_change_items.named_person(entry)}" for entry in without)
-    question = KeyChangeQuestion(
-        ("These people get no access to the new vault key until they update Servonaut:", *names),
-        "Change the vault key?", about=("no access yet", *sorted(map(str, run.named))))
+    held = left_out_holders.holders(run.client, run.vault, run.me.identity_id)
+    run.named_held = {entry.get("user_id") for entry, _reason, _words in held}
+    if not without and not held:
+        return
+    names = [f"  {key_change_items.named_person(entry)}" for entry in without]
+    question = left_out_holders.question(names, held, key_change_items.named_person)
     if await answer_of(run.ask, question) is not True:
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}it was not confirmed.")
 
@@ -421,6 +425,9 @@ async def _grants(
             newer_grants.approval(client, run.chain, to))
 
     recipients = await run.service._recipients(chosen, identity, approval, waiting, left_out, approve)
+    skipped = {row.get("user_id") for row in left_out if row.get("reason") in left_out_holders.NAMED_REASONS}
+    if run.ask is not None and not skipped - {entry.get("user_id") for entry in without} <= run.named_held:
+        raise VaultChangedMeanwhileError()  # not named before the yes
     entries = {
         str((entry.get("identity") or {}).get("identity_id")): entry for entry in chosen["roster"]
     }

@@ -121,6 +121,10 @@ _HELD_BACK = {
     REPORTED_REASON: "their vault identity was reported as lost or stolen",
     UNCONFIRMED_REASON: "their vault identity is not confirmed yet",
     NOT_ELIGIBLE_REASON: "they may no longer have access to this vault",
+    # Only given with the newer protection on: each is what the service lists.
+    "identity_retired": "the service lists their vault identity as retired",
+    "identity_erased": "the service lists their vault identity as erased",
+    "listed_twice": "the service lists this person twice",
 }
 
 _ROLE_LABELS = {"owner": "Owner", "admin": "Admin", "member": "Member", "viewer": "Viewer"}

@@ -243,7 +243,7 @@ async def test_an_identity_nobody_can_approve_never_stops_the_change(status: str
 
     said = await asked_then_kept(service)
 
-    assert ("reported as lost or stolen" in said) is (status == "compromised")
+    assert ("reported lost or stolen" in said) is (status == "compromised")
     assert [grant["recipient_user_id"] for grant in service.rotations[0]["grants"]] == [1, 2]
 
 
@@ -255,7 +255,7 @@ async def test_a_report_this_computer_only_remembers_does_not_stop_the_change(tm
     service.vault["identities"][MEMBER.identity_id] = {**MEMBER.wire, "grantable": False}
     service.vault["roster"][2].update(identity=service.vault["identities"][MEMBER.identity_id], status="granted")
 
-    assert "reported as lost or stolen" in await asked_then_kept(service)
+    assert "reported lost or stolen" in await asked_then_kept(service)
 
 
 @pytest.mark.asyncio
@@ -372,7 +372,7 @@ async def test_one_copy_that_says_an_identity_is_gone_is_enough(status, copy_of,
 
     said = await asked_then_kept(service)
 
-    assert ("reported as lost or stolen" in said) is (status == "compromised")
+    assert ("reported lost or stolen" in said) is (status == "compromised")
     assert MEMBER.identity_id not in [grant["recipient_identity_id"] for grant in service.rotations[0]["grants"]]
 
 

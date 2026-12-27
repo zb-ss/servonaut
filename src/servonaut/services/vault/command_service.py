@@ -130,6 +130,7 @@ from .provider import ServonautVaultProvider
 from .ssh_agent import PrivateSshAgent
 from .team_vault_client import (
     TeamVaultClient,
+    VaultChangedMeanwhileError,
     VaultIdentityApprovalNeeded,
     VaultRotationBlockedError,
     VaultIdentityMissingError,
@@ -2511,6 +2512,22 @@ class VaultCommandService:
             raise VaultUserError(KEY_ASSIGNMENTS_CHANGED)
 
     async def _unverified_record(
+        self, vault_id: str, item_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+        """As ``_read_unverified``; an item listed ahead of its vault is read once more, then named."""
+        try:
+            return await self._read_unverified(vault_id, item_id)
+        except VaultChangedMeanwhileError as exc:
+            if not exc.ahead:
+                raise
+        try:
+            return await self._read_unverified(vault_id, item_id)
+        except VaultChangedMeanwhileError as exc:
+            if not exc.ahead:
+                raise
+            raise VaultUserError(f"Not removed: {key_change_items.ahead_of_the_vault(item_id)}") from exc
+
+    async def _read_unverified(
         self, vault_id: str, item_id: str,
     ) -> tuple[dict[str, Any], dict[str, Any], str | None]:
         """The vault, an item of it that this user may remove this way, and why where the item verifies.
