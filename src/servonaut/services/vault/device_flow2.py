@@ -155,7 +155,7 @@ class NewComputer:
         settings = await self._format2_settings()
         ttl = settings.get("device_approval_ttl_seconds") if isinstance(settings, Mapping) else None
         if settings is None or type(ttl) not in (int, float) or ttl <= 0:
-            raise DeviceRefused("approval_unavailable")
+            raise DeviceRefused("approval_not_offered")
         self._drop()
         self._saved = None
         self._stop_asking = None  # the person may have signed in again meanwhile

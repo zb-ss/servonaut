@@ -56,7 +56,7 @@ class Approver:
         status = await self._identity_client.status()
         settings = status.get("settings") if isinstance(status, Mapping) else None
         if not isinstance(settings, Mapping) or not isinstance(settings.get("format2"), Mapping):
-            raise DeviceRefused("approval_unavailable")
+            raise DeviceRefused("handover_not_offered")
         signer = self._store.signer()
         local = self._store.identity
         own = OwnIdentity(

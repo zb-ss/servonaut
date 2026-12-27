@@ -3516,6 +3516,7 @@ class VaultCommandService:
         if refusal is not None:
             raise VaultUserError(refusal)
         vault = await self.vaults.get_vault(vault_id)
+        getattr(self.vaults, "require_openable", lambda _vault: None)(vault)
         identity = current_identity(self.store)
         self.vaults.require_own_not_reported(vault, identity)
         raw_key = bytearray(crypto.parse_recovery_key(escrow_key, prefix="SVTR1"))

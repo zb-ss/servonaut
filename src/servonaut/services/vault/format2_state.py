@@ -59,6 +59,10 @@ _CONFIRMATION = "device_confirmation_owed"
 _PIN_NAMES = "pin_names"
 # The day a teammate's identity was first pinned here; none for pins from before this was noted.
 _PIN_DAYS = "pin_days"
+# Name and address of a pinned teammate, apart.
+_PIN_PARTS = "pin_parts"
+# The day of the first verified read of a vault here, and whom it showed.
+_FIRST_READS = "first_vault_reads"
 # The pins that signed something over an identity id: proof that they claim it.
 _ID_PROOFS = "identity_id_proofs"
 _KNOWN = "known_recovery_keys"
@@ -73,7 +77,7 @@ _KEPT = "kept_after_removal"
 #: Everything kept about one vault, which goes when it is discarded.
 _PER_VAULT = (
     _HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _REFUSED,
-    _CONFIRMED, _AGAIN, _KEPT, _SENT)
+    _CONFIRMED, _AGAIN, _KEPT, _SENT, _FIRST_READS)
 
 #: The answers with status 503 that say the service did nothing.
 _SWITCHED_OFF = frozenset({"feature_disabled", "vault_read_only"})
@@ -472,18 +476,56 @@ class Format2State:
         _check(day is None or (isinstance(day, str) and _DAY.fullmatch(day) is not None))
         return None if day is None else date.fromisoformat(day)
 
+    def pin_parts(self) -> dict[int, tuple[str, str]]:
+        table = _table(self.load(), _PIN_PARTS)
+        _check(all(key.isdigit() and len(_strings(value)) == 2 for key, value in table.items()))
+        return {int(key): (value[0], value[1]) for key, value in table.items()}
+
+    def has_seen_vault(self, vault_id: str) -> bool:
+        """Whether a head of this vault is stored; says nothing about the head."""
+        state = self.load()
+        return any(_entry(_table(state, key), _name(vault_id)) is not None for key in (_HEADS_V1, _HEADS))
+
+    def first_read(self, vault_id: str) -> tuple[date, frozenset[int]] | None:
+        """The day of the first read of this vault and whom it showed; ``None``: known from before."""
+        entry = _entry(_table(self.load(), _FIRST_READS), _name(vault_id))
+        if entry is None:
+            return None
+        _check(isinstance(entry, dict))
+        day, user_ids = entry.get("day"), entry.get("user_ids")
+        _check(isinstance(day, str) and _DAY.fullmatch(day) is not None and isinstance(user_ids, list)
+               and all(type(user_id) is int for user_id in user_ids))
+        return date.fromisoformat(day), frozenset(user_ids)
+
+    def note_first_read(self, vault_id: str, *, day: str, user_ids: Collection[int]) -> None:
+        _name(vault_id)
+        _name(day)
+
+        def record(state: dict[str, Any]) -> None:
+            table = _table(state, _FIRST_READS)
+            if vault_id not in table and not _discarded(state, vault_id):
+                table[vault_id] = {"day": day, "user_ids": sorted(user_ids)}
+                state[_FIRST_READS] = table
+
+        self.update(record)
+
     def remember_names(
         self, names: Mapping[int, str], *, first_pinned: Iterable[int] = (), day: str = "",
+        parts: Mapping[int, tuple[str, str]] | None = None,
     ) -> None:
         """Note the names of pinned teammates, and the day of those pinned just now.  The first one stays."""
         new = {_account(user_id): _name(name) for user_id, name in names.items()}
         days = {_account(user_id): day for user_id in first_pinned}
+        apart = {_account(user_id): list(value) for user_id, value in (parts or {}).items()}
 
         def record(state: dict[str, Any]) -> None:
             table = _table(state, _PIN_NAMES)
             added = {account: name for account, name in new.items() if account not in table}
             if added:
                 state[_PIN_NAMES] = {**table, **added}
+            split = {account: apart[account] for account in added if account in apart}
+            if split:  # only with the name they belong to
+                state[_PIN_PARTS] = {**_table(state, _PIN_PARTS), **split}
             noted = _table(state, _PIN_DAYS)
             fresh = {account: value for account, value in days.items() if account not in noted}
             if fresh:
@@ -729,6 +771,7 @@ class Format2State:
             state[_REMOVED] = removed
             _drop_mark(state, _AGAIN, vault_id, escrow_id)
             _drop_mark(state, _CONFIRMED, vault_id, escrow_id)
+            _drop_gone(state, vault_id, escrow_id)  # or the next change would ask a second time
             _set_mark(state, _KEPT, vault_id, escrow_id, day)
             # No change of the vault key is owed for a key that is kept.
             table = _table(state, _REMOVAL)

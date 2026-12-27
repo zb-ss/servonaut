@@ -368,6 +368,9 @@ class VaultItemService:
         if newer_items.switched_on(self._vaults):
             vault = self._vaults.last_verified(vault_id) or await self._vaults.get_vault(vault_id)
             self._vaults.require_may_write(vault, writes_with_key=False)
+        elif (require := getattr(self._vaults, "require_openable", None)) is not None:
+            # The service takes a removal from any app; one that cannot read the vault must not send it.
+            require(await self._vaults.fetch_vault(vault_id))
         identity = current_identity(self._vaults._identity_store)
         next_revision = revision + 1
         signature = crypto.sign(

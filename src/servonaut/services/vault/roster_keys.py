@@ -280,13 +280,16 @@ class RosterKeys:
         }
 
     def _note_names(self, vault: Mapping[str, Any], pinned: set[int], first_pinned: set[int]) -> None:
-        names = {}
+        names, parts = {}, {}
         for entry in vault.get("roster") or ():
             if not isinstance(entry, Mapping) or entry.get("user_id") not in pinned:
                 continue
             if any(str(entry.get(key) or "").strip() for key in ("display_name", "name", "email")):
                 names[entry["user_id"]] = member_label(entry)
-        self._state.remember_names(names, first_pinned=first_pinned, day=date.today().isoformat())
+                if self._switch.ready:
+                    parts[entry["user_id"]] = (
+                        str(entry.get("display_name") or entry.get("name") or ""), str(entry.get("email") or ""))
+        self._state.remember_names(names, first_pinned=first_pinned, day=date.today().isoformat(), parts=parts)
 
     def _pin_keys(self, wire: Mapping[str, Any], trusted: TrustedIdentity, listed: Mapping[str, Any]) -> None:
         pinned = self._state.pinned_keys(trusted.user_id, trusted.fingerprint)

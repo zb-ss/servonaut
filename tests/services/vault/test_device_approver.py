@@ -250,11 +250,13 @@ async def test_no_approval_without_the_newer_protection(case: str, pair: Pair) -
     else:
         pair.service.settings = {}
     pair.service.sent.clear()
+    said = ("this install cannot add a computer" if case == "no_library"
+            else "this service cannot approve a new device from this version yet")
 
-    with pytest.raises(DeviceRefused, match="use the recovery key"):
+    with pytest.raises(DeviceRefused, match=said) as caught:
         await pair.approve()
 
-    assert pair.service.sent == []
+    assert "use the recovery key" in str(caught.value) and pair.service.sent == []
 
 
 @pytest.mark.asyncio

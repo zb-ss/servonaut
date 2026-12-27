@@ -49,6 +49,9 @@ class Action(enum.Enum):
 
 _TEXTS = {
     "approval_unavailable": "this install cannot add a computer in this vault format; use the recovery key",
+    "approval_not_offered": "this service cannot add a device from this version yet; use the recovery key",
+    "handover_not_offered": (
+        "this service cannot approve a new device from this version yet; use the recovery key on the new one"),
     "format1_approval": "one of the two computers would hand over without the newer protection; update it",
     "identity_exposed": "your identity was handed over without the newer protection; make a new identity first",
     "registration_invalid": "the new computer's request cannot be verified",

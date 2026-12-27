@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import unicodedata
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -19,14 +18,15 @@ from typing import TYPE_CHECKING, Any
 
 from servonaut.services.api_client import LONG_TIMEOUT_SECONDS, APIError
 
-from . import crypto_v2, key_change_items, newer_grants, review_code, rotation2
+from . import crypto_v2, key_change_items, name_marks, newer_grants, review_code, rotation2
 from .chain import OwnIdentity, VaultRefused, VerifiedRecoveryKey
 from .crypto import VaultCryptoError
 from .display import (
-    NAME_LENGTH,
     key_change_not_allowed,
     key_change_required,
     member_label,
+    quoted_person,
+    unquoted,
     role_label,
     shown_text,
     terminal_safe,
@@ -96,6 +96,10 @@ class Overview:
     reported_items_note: str | None = None
     personal: bool = False
     vault_name: str = ""
+    #: Name and address inside quotation marks, by user id.
+    quoted: Mapping[int, str] = field(default_factory=dict)
+    #: Since when this computer knows the vault, while that is too short to tell who is new.
+    known_since: str = ""
     #: What a person should look at before they trust a name, by user id.
     marks: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
     #: Names as they came, before anything was cut: of the vault, people and devices.
@@ -110,10 +114,8 @@ class Overview:
         return f"{called} ({terminal_safe(self.review.vault_id)})"
 
     def name(self, user_id: int) -> str:
-        """The name with the user id behind it: two people can be called the same."""
-        number = f"user {user_id}"
-        name = self.names.get(user_id) or number
-        return name if name == number else f"{name} ({number})"
+        """The user id first, then what somebody else chose, in quotation marks."""
+        return _numbered(user_id, self.quoted.get(user_id, ""))
 
     def reviewed(self) -> tuple[Any, ...]:
         """Everything a review code is made of."""
@@ -135,6 +137,15 @@ class Overview:
             "safety_number": crypto_v2.safety_number(entry.identity.fingerprint, entry.identity.keys_fingerprint),
             "marks": list(self.marks.get(entry.user_id, ())),
         } for entry in self.review.recipients]
+
+
+def _numbered(user_id: int, quoted: str) -> str:
+    return f"user {user_id} {quoted}" if quoted else f"user {user_id}"
+
+
+def _person(entry: Mapping[str, Any]) -> str:
+    """The one way an upgrade names somebody of the member list."""
+    return _numbered(entry["user_id"], quoted_person(_full_name(entry), str(entry.get("email") or "")))
 
 
 @dataclass
@@ -256,6 +267,8 @@ async def _read(
 
     client = service._vaults
     if not (client._switch.ready and client._switch.usable()):
+        if not client._switch.ready:  # a vault that is upgraded already asks for a newer app, not another library
+            client.require_openable(await client.fetch_vault(vault_id))
         raise StepRefused("kem_unavailable")
     vault = await client.get_vault(vault_id)
     vault_id = str(vault["vault_id"])
@@ -273,7 +286,9 @@ async def _read(
     run = rotation2._Run(service, client, vault, chain, me, ask)
 
     waits = _ReadWaits()
-    rows = rotation2._live(await service._all_item_metadata(vault_id, waits))
+    # In our own order everywhere: the code of a review must not depend on the order of an answer.
+    rows = sorted(
+        rotation2._live(await service._all_item_metadata(vault_id, waits)), key=lambda row: str(row.get("item_id")))
     said: list[str] = []
     items: list[dict[str, Any]] = []
     problem = None
@@ -291,14 +306,16 @@ async def _read(
     found = _reviewed(
         vault, chain,
         caller=Caller(me, _my_role(vault, me), record, exposed),
-        people=people,
+        people=sorted(people, key=lambda person: person.user_id),
         item_types=[str(row.get("type")) for row in rows],
         listed_recovery_keys=[str(row.get("escrow_id")) for row in live_keys(vault)],
         verified_recovery_keys=_verified_recovery_keys(run),
         own_devices_outdated=owned,
         service_hint=vault.get("format_upgrade"),
     )
-    rows = [entry for entry in _roster(vault) if type(entry.get("user_id")) is int]
+    rows = sorted(
+        (entry for entry in _roster(vault) if type(entry.get("user_id")) is int), key=lambda entry: entry["user_id"])
+    first = None if is_personal_scope(vault) else client._state.first_read(vault_id)
     names = {entry["user_id"]: member_label(entry) for entry in rows}
     hint = vault.get("format_upgrade")
     hinted = (hint.get("members_without_keys") or ()) if isinstance(hint, Mapping) else ()
@@ -306,9 +323,11 @@ async def _read(
         found, names, device_names,
         tuple(sorted(user_id for user_id in hinted if type(user_id) is int and user_id not in names)),
         problem, said[0] if said else None, is_personal_scope(vault),
-        shown_text(vault.get("name") or ""),
-        _marks(client, rows, me.user_id),
-        {
+        unquoted(shown_text(vault.get("name") or "")),
+        quoted={entry["user_id"]: quoted_person(_full_name(entry), str(entry.get("email") or "")) for entry in rows},
+        known_since=_day(first[0]) if first is not None and _today() - first[0] < _NEW_FOR else "",
+        marks=_marks(client, rows, me.user_id, frozenset() if first is None else first[1]),
+        in_full={
             "vault": str(vault.get("name") or ""), "devices": device_full,
             "people": [[entry["user_id"], _full_name(entry), str(entry.get("email") or "")] for entry in rows],
         },
@@ -324,7 +343,7 @@ def _reviewed(vault: Mapping[str, Any], chain: Any, **facts: Any) -> UpgradeRevi
         if refused.code != "access_unaccounted":
             raise
         entry = next((row for row in _roster(vault) if row.get("user_id") == refused.user_id), {})
-        who = f"{member_label(entry)} (user {refused.user_id}, {role_label(entry.get('role'))})"
+        who = f"{_person({**entry, 'user_id': refused.user_id})} ({shown_text(role_label(entry.get('role')))})"
         raise VaultUserError(
             f"{_NOT_UPGRADED}{who} can open this vault now and would be missing from the review. Change the vault "
             f"key first with `servonaut vault rotate --vault {terminal_safe(vault.get('vault_id'))}`, which leaves "
@@ -335,36 +354,30 @@ def _full_name(entry: Mapping[str, Any]) -> str:
     return str(entry.get("display_name") or entry.get("name") or "")
 
 
-def _same_as(name: str) -> str:
-    """What two names have in common when a person cannot tell them apart."""
-    visible = "".join(char for char in name if unicodedata.category(char) != "Cf")
-    return " ".join(unicodedata.normalize("NFKC", visible).casefold().split())
+def _day(day: date) -> str:
+    return f"{day.day} {day:%b}"
 
 
-def _marks(client: Any, rows: list[Mapping[str, Any]], own_id: int) -> dict[int, tuple[str, ...]]:
-    """New on this computer, or called like somebody else: said in front of the name."""
-    listed: dict[int, str] = {}
-    for entry in rows:
-        name = _full_name(entry) or str(entry.get("email") or "")
-        listed[entry["user_id"]] = _same_as(shown_text(name, limit=NAME_LENGTH))
-    known: dict[int, str] = {}
-    for user_id, label in client._state.pin_names().items():
-        name = label.rsplit(" <", 1)[0] if label.endswith(">") else label
-        known[user_id] = _same_as(shown_text(name, limit=NAME_LENGTH))
+def _marks(
+    client: Any, rows: list[Mapping[str, Any]], own_id: int, first_shown: frozenset[int],
+) -> dict[int, tuple[str, ...]]:
+    """New on this computer, or reading like somebody else: said in front of the person.
+
+    Who the first read of this vault showed here was not added since then, as
+    far as this computer can say.
+    """
+    listed = [(entry["user_id"], name_marks.forms(_full_name(entry), str(entry.get("email") or "")))
+              for entry in rows]
+    known = name_marks.known_people(client._state.pin_names(), client._state.pin_parts())
     marks: dict[int, tuple[str, ...]] = {}
-    for user_id, name in listed.items():
+    for user_id, person in listed:
         if user_id == own_id:
             continue
         said = []
         first = client._state.first_seen(user_id)
-        if first is not None and _today() - first < _NEW_FOR:
-            said.append(f"new on this computer since {first.day} {first:%b}")
-        others = sorted({
-            other for names in (listed, known) for other, theirs in names.items()
-            if name and theirs == name and other != user_id
-        })
-        if others:
-            said.append(f"same name as user {', '.join(map(str, others))}")
+        if user_id not in first_shown and first is not None and _today() - first < _NEW_FOR:
+            said.append(f"new on this computer since {_day(first)}")
+        said.extend(name_marks.alike(user_id, person, [*listed, *known]))
         if said:
             marks[user_id] = tuple(said)
     return marks
@@ -590,11 +603,11 @@ async def _send(service: RotationService, read: _Read, send: UpgradeSend, sent: 
     except VaultUserError as refused:
         cause = refused.__cause__
         if isinstance(cause, APIError) and clearly_refused(cause.status, cause.code):
-            client._state.restore_had_recovery_key(vault_id, had)
+            _put_back(client, vault_id, had, str(refused), cause)
         raise
     except APIError as exc:
         if clearly_refused(exc.status, exc.code):  # a clear no: nothing was upgraded
-            client._state.restore_had_recovery_key(vault_id, had)
+            _put_back(client, vault_id, had, _NOT_UPGRADED + vault_failure_reason(exc), exc)
         raise
     unnoted = await rotation2._settle_after(run, made.facts, [])
     try:
@@ -605,6 +618,18 @@ async def _send(service: RotationService, read: _Read, send: UpgradeSend, sent: 
     if unnoted:
         result["state_note"] = unnoted
     return result
+
+
+def _put_back(client: Any, vault_id: str, had: bool | None, refusal: str, cause: APIError) -> None:
+    """Take back what was noted before a refused upgrade; if that fails, the refusal is still what is said."""
+    try:
+        client._state.restore_had_recovery_key(vault_id, had)
+    except Exception as exc:  # noqa: BLE001 - only a failing disk is answered here
+        if not disk_failed(exc):
+            raise
+        raise VaultUserError(
+            f"{refusal.rstrip('.')}. This computer could not put its note about the vault recovery key back "
+            f"({vault_failure_reason(exc).rstrip('.')}): free the space or repair the file.") from cause
 
 
 async def _post(
@@ -658,7 +683,7 @@ def _behind(found: UpgradeReview) -> tuple[int, ...]:
 def _recovery_key_name(entry: Any) -> str:
     if entry.label is None:
         return f"one without a readable name (id {short_id(entry.escrow_id)})"
-    return f'"{shown_text(entry.label)}"'
+    return f'"{unquoted(shown_text(entry.label))}"'
 
 
 # --- Sentences -------------------------------------------------------------------
@@ -709,6 +734,10 @@ def describe(overview: Overview) -> list[str]:
             *overview.marks.get(entry.user_id, ()), *(["cannot open it today"] if entry.first_access else [])))
         + name(entry.user_id)
         for entry in found.recipients])
+    if overview.known_since:
+        lines.append(
+            f"This computer has known this vault only since {overview.known_since}, so it cannot say who was added "
+            "before that.")
     listed("No access until they update Servonaut, also if they can open it today:",
            [name(user_id) for user_id in found.without_keys])
     listed("Also named by the service and not in the member list:",
