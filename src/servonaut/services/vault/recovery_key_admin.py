@@ -73,6 +73,7 @@ async def list_keys(vaults: Any, vault_id: str) -> dict[str, Any]:
     removed = vaults._state.removed_recovery_keys(vault_id)
     gone = vaults._state.gone_recovery_keys(vault_id)
     refused = vaults._state.refused_recovery_removals(vault_id)
+    kept = vaults._state.recovery_keys_kept_after_removal(vault_id)
     keys = []
     for row in _standing(vault):
         escrow_id = str(row.get("escrow_id"))
@@ -82,6 +83,8 @@ async def list_keys(vaults: Any, vault_id: str) -> dict[str, Any]:
             state = (f"removal was refused on {terminal_safe(refused[escrow_id])}; try again with "
                      f"`servonaut vault escrow remove --vault {terminal_safe(vault_id)} "
                      f"--key {terminal_safe(short_id(escrow_id))}`")
+        elif escrow_id in kept:
+            state = f"kept after a removal, on {terminal_safe(kept[escrow_id])}"
         elif escrow_id in gone:
             state = "was no longer listed, and now is again"
         else:
@@ -155,12 +158,14 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> str | None
     user_id = None
     if chain is not None:
         user_id = int(current_identity(vaults._identity_store).user_id)
+        owed = vaults._state.removal_rotation_owed(vault_id, user_id)
+        earlier = owed is not None and escrow_id in owed.escrow_ids  # an accepted removal still owes its change
         vaults._state.owe_removal_rotation(vault_id, escrow_id, version=chain.head.version, user_id=user_id)
     try:
         await vaults._signed("DELETE", path)
     except APIError as exc:
         if removal_refused(exc.status, exc.code):
-            if chain is not None:
+            if chain is not None and not earlier:
                 vaults._state.forget_removal_rotation(
                     vault_id, escrow_id, user_id=user_id, status=exc.status, code=exc.code)
             vaults._state.mark_removal_refused(vault_id, escrow_id, day=date.today().isoformat())
@@ -174,7 +179,7 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> str | None
         vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
         raise
     try:
-        vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
+        vaults._state.remember_removed_recovery_key(vault_id, escrow_id, confirmed_on=date.today().isoformat())
     except Exception as exc:  # noqa: BLE001 - the key is removed; only the note is missing
         if not disk_failed(exc):
             raise

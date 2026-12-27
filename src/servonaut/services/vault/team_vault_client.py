@@ -24,6 +24,7 @@ from .errors import NO_LOCAL_IDENTITY, OWN_IDENTITY_REPORTED, VaultUserError, va
 from .local_state import VaultHeadMovedError
 from . import newer_grants
 from .chain import FORMAT_ONE, FORMAT_TWO, VerifiedChain
+from .format2_state import clearly_refused
 from .newer_vault import own_identity, read_newer, refusal, takes_newer_path
 from .roster_keys import RosterKeys
 from .removed_keys import note_listed
@@ -369,7 +370,7 @@ class TeamVaultClient:
             try:
                 answer = await send()
             except APIError as exc:
-                if 400 <= exc.status < 500:
+                if clearly_refused(exc.status, exc.code):
                     self._forget_sent_change(vault_id, user_id)
                     raise
                 return await self._after_lost_answer(vault_id, user_id, version, sent, exc)

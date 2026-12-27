@@ -424,6 +424,11 @@ def _rewrap(
 async def _send(run: _Run, body: dict[str, Any], record_hash: bytes) -> None:
     from .rotation import _coverage_refusal
 
+    if (removal := run.client._state.removal_rotation_owed(run.vault_id, run.me.user_id)) is not None:
+        run.client._state.note_removal_change(
+            run.vault_id, user_id=removal.user_id, version=body["version"]["version"],
+            record_hash=base64.b64encode(record_hash).decode(),
+            sealed_ids=[row["escrow_id"] for row in body["escrow_grants"]])
     try:
         await run.client.send_key_change(
             run.vault_id, body["version"]["version"], record_hash,

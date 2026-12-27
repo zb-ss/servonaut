@@ -1598,6 +1598,13 @@ class VaultCommandService:
             for vault_id in self.state.refused_removal_vaults()
             for escrow_id, day in sorted(self.state.refused_recovery_removals(vault_id).items())]
 
+    def kept_removals(self) -> list[tuple[str, str, str]]:
+        """Recovery keys that were removed here and then kept: vault, key and the day."""
+        return [
+            (vault_id, escrow_id, day)
+            for vault_id in self.state.vaults_with_kept_removals()
+            for escrow_id, day in sorted(self.state.recovery_keys_kept_after_removal(vault_id).items())]
+
     async def list_vaults(self) -> list[dict[str, Any]]:
         return await self.vaults.list_vaults()
 

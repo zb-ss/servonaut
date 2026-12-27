@@ -9,6 +9,7 @@ access; for the rest :func:`refusal` says that it is not built yet.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,8 @@ _NOT_YET = (
     "this vault uses the new vault format: this version of Servonaut cannot change its vault key, "
     "upgrade it or use a recovery key for it yet"
 )
+
+logger = logging.getLogger(__name__)
 
 
 def takes_newer_path(vault: Mapping[str, Any], *, switch: Format2Switch, state: Any) -> bool:
@@ -102,7 +105,19 @@ def read_newer(
         client._settle_key_change(vault, [
             {"version": row.version, "creator_identity_id": row.creator_identity_id} for row in chain.versions
         ])
+        _settle_removal_note(client, vault, chain)
     return chain
+
+
+def _settle_removal_note(client: TeamVaultClient, vault: Mapping[str, Any], chain: Any) -> None:
+    """A change whose answer, or the read after it, got lost is found here. Never stops the read."""
+    user_id = client._signed_in_user()
+    if user_id is None:
+        return
+    try:
+        client._state.settle_noted_removal(chain, user_id=user_id, records=vault.get("escrow"))
+    except Exception as exc:  # noqa: BLE001 - the next reading settles it
+        logger.warning("A change of the vault key was not noted: %s", type(exc).__name__)
 
 
 def _say_who_signed(

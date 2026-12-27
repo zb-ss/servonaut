@@ -8,6 +8,7 @@ that key; nothing else is affected.
 """
 from __future__ import annotations
 
+import base64
 import enum
 import logging
 import re
@@ -65,8 +66,14 @@ _KNOWN = "known_recovery_keys"
 _LISTED, _GONE = "listed_recovery_keys", "gone_recovery_keys"
 # Why a key among the gone ones is there although it never vanished: its removal was refused, with the day.
 _REFUSED = "refused_removals"
+# Of the removed keys: the day the service accepted a removal, and the day it refused to repeat one.
+_CONFIRMED, _AGAIN = "confirmed_removals", "removals_refused_again"
+# A key the person gave a new vault key although it had been removed, with the day they said so.
+_KEPT = "kept_after_removal"
 #: Everything kept about one vault, which goes when it is discarded.
-_PER_VAULT = (_HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _REFUSED, _SENT)
+_PER_VAULT = (
+    _HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _REFUSED,
+    _CONFIRMED, _AGAIN, _KEPT, _SENT)
 
 #: The answers with status 503 that say the service did nothing.
 _SWITCHED_OFF = frozenset({"feature_disabled", "vault_read_only"})
@@ -77,16 +84,22 @@ _HEX32 = re.compile(r"[0-9a-f]{64}")
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
-def removal_refused(status: int, code: str) -> bool:
-    """Whether the answer to a removal clearly says that nothing was done: the key stands.
+def clearly_refused(status: int, code: str) -> bool:
+    """Whether an answer to a change clearly says that nothing was done.
 
-    "Not found" does not say so, nor does a request that timed out.
+    A request that timed out does not say so, nor does a failing server,
+    unless it says that the feature is switched off.
     """
     if not isinstance(status, int):
         return False
     if status == 503:
         return code in _SWITCHED_OFF
-    return 400 <= status < 500 and status not in (404, 408)
+    return 400 <= status < 500 and status != 408
+
+
+def removal_refused(status: int, code: str) -> bool:
+    """The same for a removal, which "not found" does not settle: the key may stand."""
+    return clearly_refused(status, code) and status != 404
 
 
 class SeenWrite(enum.Enum):
@@ -183,6 +196,45 @@ def _removal_owed(vault_id: str, user_id: int, entry: object) -> RemovalOwed:
     removed_at = _entry(entry, "removed_at")
     _check(removed_at is None or (type(removed_at) is int and removed_at >= 1))
     return RemovalOwed(vault_id, version, user_id, frozenset(escrow_ids), removed_at)
+
+
+#: No version of this computer to settle with, and nothing known that one was sealed to.
+_NOTHING_MADE: tuple[int | None, frozenset[str]] = (None, frozenset())
+
+
+def _noted_change(chain: VerifiedChain, stored: Mapping[str, Any]) -> tuple[int, frozenset[str]] | None:
+    """The noted change of a removal note, if *chain* holds that very version."""
+    made = stored.get("made")
+    if made is None:
+        return None
+    _check(isinstance(made, dict))
+    wanted = (made.get("version"), made.get("record_hash"))
+    if not any((version.version, base64.b64encode(version.record_hash).decode()) == wanted
+               for version in chain.versions):
+        return None
+    return int(made["version"]), frozenset(_strings(made.get("sealed_ids")))
+
+
+def _settle_removal(
+    state: dict[str, Any], chain: VerifiedChain, user_id: int, listed: Collection[str] | None,
+    made: tuple[int | None, frozenset[str]],
+) -> None:
+    account = _account(user_id)
+    notes = _record(_table(state, _REMOVAL), chain.vault_id)
+    stored = _entry(notes, account)
+    if stored is None:
+        return
+    version, sealed_ids = made if made != _NOTHING_MADE else (_noted_change(chain, stored) or _NOTHING_MADE)
+    note = _removal_owed(chain.vault_id, user_id, stored)
+    gone = listed is not None and not note.escrow_ids & set(listed)
+    if note.removed_at is None:
+        if gone:
+            stored["removed_at"] = chain.head.version
+        return
+    if note.escrow_ids & sealed_ids:
+        return
+    if version is not None and version > max(note.version, note.removed_at):
+        del notes[account]
 
 
 def _account(user_id: object) -> str:
@@ -628,7 +680,8 @@ class Format2State:
     def removed_recovery_keys(self, vault_id: str) -> frozenset[str]:
         return frozenset(_strings(_table(self.load(), _REMOVED).get(_name(vault_id), [])))
 
-    def remember_removed_recovery_key(self, vault_id: str, escrow_id: str) -> None:
+    def remember_removed_recovery_key(self, vault_id: str, escrow_id: str, *, confirmed_on: str = "") -> None:
+        """Never seal to this key again; *confirmed_on* is the day the service accepted the removal."""
         _name(vault_id)
         _name(escrow_id)
 
@@ -641,6 +694,52 @@ class Format2State:
                 _drop_entry(state, _KNOWN, vault_id, escrow_id)
                 _drop_entry(state, _LISTED, vault_id, escrow_id)
                 _drop_gone(state, vault_id, escrow_id)
+                _drop_mark(state, _AGAIN, vault_id, escrow_id)
+                _drop_mark(state, _KEPT, vault_id, escrow_id)
+                if confirmed_on:
+                    _set_mark(state, _CONFIRMED, vault_id, escrow_id, confirmed_on)
+
+        self.update(record)
+
+    def removal_confirmed_on(self, vault_id: str, escrow_id: str) -> str:
+        """The day the service accepted the removal; empty when this computer does not know."""
+        return str(_record(_table(self.load(), _CONFIRMED), _name(vault_id)).get(_name(escrow_id), ""))
+
+    def removals_refused_again(self, vault_id: str) -> frozenset[str]:
+        """Removed keys that are listed and that the service refused to remove once more."""
+        return frozenset(_record(_table(self.load(), _AGAIN), _name(vault_id)))
+
+    def recovery_keys_kept_after_removal(self, vault_id: str) -> dict[str, str]:
+        return {key: str(day) for key, day in _record(_table(self.load(), _KEPT), _name(vault_id)).items()}
+
+    def vaults_with_kept_removals(self) -> list[str]:
+        return sorted(vault_id for vault_id, entries in _table(self.load(), _KEPT).items() if entries)
+
+    def keep_removed_recovery_key(self, vault_id: str, escrow_id: str, *, day: str) -> None:
+        """The person wants a removed key to have the new vault key after all."""
+        _name(vault_id)
+        _name(escrow_id)
+        _name(day)
+
+        def record(state: dict[str, Any]) -> None:
+            if _discarded(state, vault_id):
+                return
+            removed = _table(state, _REMOVED)
+            removed[vault_id] = [entry for entry in _strings(removed.get(vault_id, [])) if entry != escrow_id]
+            state[_REMOVED] = removed
+            _drop_mark(state, _AGAIN, vault_id, escrow_id)
+            _drop_mark(state, _CONFIRMED, vault_id, escrow_id)
+            _set_mark(state, _KEPT, vault_id, escrow_id, day)
+            # No change of the vault key is owed for a key that is kept.
+            table = _table(state, _REMOVAL)
+            notes = _record(table, vault_id)
+            for account, stored in list(notes.items()):
+                _check(isinstance(stored, dict))
+                left = [entry for entry in _strings(stored.get("escrow_ids")) if entry != escrow_id]
+                if left:
+                    stored["escrow_ids"] = left
+                else:
+                    del notes[account]
 
         self.update(record)
 
@@ -663,9 +762,10 @@ class Format2State:
             vanished = [escrow_id for escrow_id, then in before.items() if escrow_id not in now and then == vault_format]
             return kept, [*gone, *vanished]
 
-        def ended(state: dict[str, Any]) -> list[str]:
-            """Removals that need no second try: the key is not listed as usable any more."""
-            return [escrow_id for escrow_id in _record(_table(state, _REFUSED), vault_id) if escrow_id not in now]
+        def ended(state: dict[str, Any]) -> list[tuple[str, str]]:
+            """Marks about keys that are not listed as usable any more."""
+            return [(key, escrow_id) for key in (_REFUSED, _AGAIN, _KEPT)
+                    for escrow_id in _record(_table(state, key), vault_id) if escrow_id not in now]
 
         def differs(state: dict[str, Any]) -> bool:
             kept, gone = settled(state)
@@ -678,8 +778,8 @@ class Format2State:
         def record(state: dict[str, Any]) -> None:
             if not _discarded(state, vault_id):
                 kept, gone = settled(state)
-                for escrow_id in ended(state):
-                    _drop_entry(state, _REFUSED, vault_id, escrow_id)
+                for key, escrow_id in ended(state):
+                    _drop_mark(state, key, vault_id, escrow_id)
                 for key, value in ((_LISTED, kept), (_GONE, gone)):
                     table = _table(state, key)
                     table[vault_id] = value
@@ -703,7 +803,8 @@ class Format2State:
         """The person wanted this key removed and the service said no.
 
         It no longer counts as removed; like a key that vanished and came back,
-        it gets no new vault key before somebody said to keep it.
+        it gets no new vault key before somebody said to keep it.  A key that
+        already counted as removed stays so: only the refusal is noted.
         """
         _name(vault_id)
         _name(escrow_id)
@@ -711,9 +812,9 @@ class Format2State:
         def record(state: dict[str, Any]) -> None:
             if _discarded(state, vault_id):
                 return
-            removed = _table(state, _REMOVED)
-            if escrow_id in _strings(removed.get(vault_id, [])):
-                removed[vault_id] = [entry for entry in removed[vault_id] if entry != escrow_id]
+            if escrow_id in _strings(_table(state, _REMOVED).get(vault_id, [])):
+                _set_mark(state, _AGAIN, vault_id, escrow_id, day)
+                return
             _drop_entry(state, _LISTED, vault_id, escrow_id)
             for key, value in ((_GONE, None), (_REFUSED, day)):
                 table = _table(state, key)
@@ -726,9 +827,13 @@ class Format2State:
         self.update(record)
 
     def end_refused_removals(self, vault_id: str) -> None:
-        """An upgrade removes every recovery key: nothing is left to ask about."""
+        """An upgrade removes every recovery key: nothing is left to ask or say about them."""
         for escrow_id in self.refused_recovery_removals(vault_id):
             self.accept_gone_recovery_key(vault_id, escrow_id)
+        marked = [(_AGAIN, key) for key in self.removals_refused_again(vault_id)]
+        marked += [(_KEPT, key) for key in self.recovery_keys_kept_after_removal(vault_id)]
+        if marked:
+            self.update(lambda state: [_drop_mark(state, key, vault_id, escrow_id) for key, escrow_id in marked])
 
     def known_recovery_keys(self, vault_id: str) -> dict[str, KnownRecoveryKey]:
         """The recovery keys this computer verified, by id: ``known`` of the rules."""
@@ -939,7 +1044,7 @@ class Format2State:
             before = None if stored is None else _removal_owed(vault_id, user_id, stored)
             ids = {escrow_id} if before is None else {escrow_id, *before.escrow_ids}
             # What was seen gone before says nothing about this removal.
-            later = {name: value for name, value in (stored or {}).items() if name != "removed_at"}
+            later = {name: value for name, value in (stored or {}).items() if name not in ("removed_at", "made")}
             notes[account] = {
                 **later, "escrow_ids": sorted(ids),
                 "version": version if before is None else max(version, before.version),
@@ -976,6 +1081,39 @@ class Format2State:
 
         self.update(forget)
 
+    def note_removal_change(
+        self, vault_id: str, *, user_id: int, version: int, record_hash: str, sealed_ids: Collection[str],
+    ) -> None:
+        """Keep with a removal note what the change about to be sent is sealed to.
+
+        A later read that finds this version can then settle the note, also
+        when the answer or the read after it got lost.
+        """
+        _name(vault_id)
+        _name(record_hash)
+        require(type(version) is int and version >= 1, "unverified")
+        account = _account(user_id)
+        sealed = sorted(_name(escrow_id) for escrow_id in sealed_ids)
+        if _entry(_record(_table(self.load(), _REMOVAL), vault_id), account) is None:
+            return
+
+        def record(state: dict[str, Any]) -> None:
+            stored = _entry(_record(_table(state, _REMOVAL), vault_id), account)
+            if stored is not None:
+                stored["made"] = {"version": version, "record_hash": record_hash, "sealed_ids": sealed}
+
+        self.update(record)
+
+    def settle_noted_removal(self, chain: VerifiedChain, *, user_id: int, records: Iterable[Any] | None) -> None:
+        """Settle a removal note whose change is in *chain*, by the same rule as in the run that sent it."""
+        require(isinstance(chain, VerifiedChain), "unverified")
+        account = _account(user_id)
+        stored = _entry(_record(_table(self.load(), _REMOVAL), chain.vault_id), account)
+        if stored is None or _noted_change(chain, stored) is None:
+            return
+        listed = None if records is None else listed_recovery_keys(records)
+        self.update(lambda state: _settle_removal(state, chain, user_id, listed, _NOTHING_MADE))
+
     def settle_rotation(
         self, chain: VerifiedChain, *, me: OwnIdentity, records: Iterable[Any] | None,
         made_here: VerifiedVersion | None = None, sealed_ids: Collection[str] | None = None,
@@ -993,10 +1131,14 @@ class Format2State:
         require(isinstance(chain, VerifiedChain) and isinstance(me, OwnIdentity), "unverified")
         require(made_here is None or isinstance(made_here, VerifiedVersion), "unverified")
         require(made_here is None or sealed_ids is not None, "unverified")
-        ours = made_here is not None and any(
+        made = _NOTHING_MADE
+        if made_here is not None and any(
             (version.version, version.record_hash) == (made_here.version, made_here.record_hash)
             for version in chain.versions
-        )
+        ):
+            made = (made_here.version, frozenset(sealed_ids or ()))
+        elif sealed_ids is not None:
+            made = (None, frozenset(sealed_ids))
         listed = None if records is None else listed_recovery_keys(records)
         account = _account(me.user_id)
 
@@ -1006,20 +1148,7 @@ class Format2State:
                 _check(name.isdigit())
                 if chain.head.version > _rotation_owed(chain.vault_id, int(name), _entry(notes, name)).version:
                     del notes[name]
-            notes = _record(_table(state, _REMOVAL), chain.vault_id)
-            stored = _entry(notes, account)
-            if stored is None:
-                return
-            note = _removal_owed(chain.vault_id, me.user_id, stored)
-            gone = listed is not None and not note.escrow_ids & listed
-            if note.removed_at is None:
-                if gone:
-                    stored["removed_at"] = chain.head.version
-                return
-            if sealed_ids is not None and note.escrow_ids.intersection(sealed_ids):
-                return
-            if ours and made_here.version > max(note.version, note.removed_at):
-                del notes[account]
+            _settle_removal(state, chain, me.user_id, listed, made)
 
         self.update(settle)
 
@@ -1154,11 +1283,25 @@ def _drop_entry(state: dict[str, Any], key: str, vault_id: str, name: str) -> No
 
 
 def _drop_gone(state: dict[str, Any], vault_id: str, escrow_id: str) -> None:
-    _drop_entry(state, _REFUSED, vault_id, escrow_id)
+    _drop_mark(state, _REFUSED, vault_id, escrow_id)
     table = _table(state, _GONE)
     stored = _strings(table.get(vault_id, []))
     if escrow_id in stored:
         table[vault_id] = [entry for entry in stored if entry != escrow_id]
+
+
+def _set_mark(state: dict[str, Any], key: str, vault_id: str, name: str, day: str) -> None:
+    table = _table(state, key)
+    table[vault_id] = {**_record(table, vault_id), name: day}
+    state[key] = table
+
+
+def _drop_mark(state: dict[str, Any], key: str, vault_id: str, name: str) -> None:
+    """Like ``_drop_entry``, and no empty entry stays for the vault."""
+    _drop_entry(state, key, vault_id, name)
+    table = _table(state, key)
+    if table.get(vault_id) == {}:
+        del table[vault_id]
 
 
 def _add(container: dict[str, Any], key: str, values: list[str]) -> None:

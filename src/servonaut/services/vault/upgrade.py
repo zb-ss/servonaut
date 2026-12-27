@@ -32,7 +32,7 @@ from .display import (
     terminal_safe,
 )
 from .errors import vault_failure_reason
-from .format2_state import removal_refused
+from .format2_state import clearly_refused
 from .format_upgrade import (
     Caller,
     Person,
@@ -589,11 +589,11 @@ async def _send(service: RotationService, read: _Read, send: UpgradeSend, sent: 
         }, sent)
     except VaultUserError as refused:
         cause = refused.__cause__
-        if isinstance(cause, APIError) and removal_refused(cause.status, cause.code):
+        if isinstance(cause, APIError) and clearly_refused(cause.status, cause.code):
             client._state.restore_had_recovery_key(vault_id, had)
         raise
     except APIError as exc:
-        if removal_refused(exc.status, exc.code):  # a clear no: nothing was upgraded
+        if clearly_refused(exc.status, exc.code):  # a clear no: nothing was upgraded
             client._state.restore_had_recovery_key(vault_id, had)
         raise
     unnoted = await rotation2._settle_after(run, made.facts, [])

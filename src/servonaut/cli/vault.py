@@ -31,7 +31,16 @@ from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
-    TEAM_VAULT_KEY_NOTE, approval_question, grant_summary, key_change_required_line, member_approval_lines, rotation_summary, shown_text, ssh_rotation_failure, terminal_safe, vault_key_rotated_first,
+    TEAM_VAULT_KEY_NOTE,
+    approval_question,
+    grant_summary,
+    key_change_required_line,
+    member_approval_lines,
+    rotation_summary,
+    shown_text,
+    ssh_rotation_failure,
+    terminal_safe,
+    vault_key_rotated_first,
 )
 from servonaut.services.vault.errors import (
     UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultDuplicateKey, VaultKeyInUse, VaultUserError,
@@ -708,6 +717,13 @@ def _say_refused_removals(services: Any, vaults: Any) -> None:
             f"A recovery key of {called} is still to be removed (id {key}): the removal was refused on "
             f"{terminal_safe(day)}. Try again with `servonaut vault escrow remove --vault "
             f"{terminal_safe(vault_id)} --key {key}`.", file=sys.stderr)
+    kept = getattr(services, "kept_removals", None)
+    rows = kept() if callable(kept) else []
+    for vault_id, escrow_id, day in rows if isinstance(rows, list) else []:
+        called = f'"{terminal_safe(names[vault_id])}"' if names.get(vault_id) else "a vault"
+        print(
+            f"A recovery key of {called} was kept after a removal, on {terminal_safe(day)} "
+            f"(id {terminal_safe(short_id(escrow_id))}).", file=sys.stderr)
 
 
 def _say_lost_answers(services: Any) -> None:

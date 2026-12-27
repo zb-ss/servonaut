@@ -4,6 +4,7 @@ from __future__ import annotations
 import enum
 import inspect
 import logging
+from datetime import date
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -107,7 +108,9 @@ def excluded_ids(vaults: Any, vault_id: str) -> frozenset[str]:
 
 def still_listed(vaults: Any, vault: Mapping[str, Any]) -> str | None:
     """The sentence that stops a key change while a removed key is listed; None without one."""
-    removed = _ids(vaults, "removed_recovery_keys", str(vault["vault_id"]))
+    vault_id = str(vault["vault_id"])
+    # A removal the service refused to repeat is asked about instead, in ``returned_keys``.
+    removed = _ids(vaults, "removed_recovery_keys", vault_id) - _ids(vaults, "removals_refused_again", vault_id)
     for row in listed_rows(vault):
         escrow_id = str(row.get("escrow_id"))
         # Listed with its removal date the service agrees: it is never sealed to, and nothing stops.
@@ -154,27 +157,58 @@ def _returned_refusal(vault: Mapping[str, Any], row: Mapping[str, Any], *, refus
     return f"{_NOT_CHANGED}{what} {how}"
 
 
+def removed_question(row: Mapping[str, Any], *, confirmed_on: str) -> tuple[tuple[str, ...], str]:
+    """What is asked about a removed key that is listed and cannot be removed again."""
+    if confirmed_on:
+        said = (f"The service confirmed on {terminal_safe(confirmed_on)} that {describe(row)} was removed. Now it "
+                "lists the key again and refuses to remove it. That should not happen.")
+    else:
+        said = f"This computer noted {describe(row)} as removed, and the service lists it."
+    return ((said,), "Give this key the new vault key anyway? Only say yes if you know where it is and nobody "
+                     "else had it.")
+
+
+def _removed_refusal(vault: Mapping[str, Any], row: Mapping[str, Any], said: str) -> str:
+    remove = remove_command(vault, str(row.get("escrow_id")))
+    rotate = f"`servonaut vault rotate --vault {terminal_safe(vault.get('vault_id'))}`"
+    who = f"Remove it with {remove}" if may_remove(vault) else "Ask the team's owner to remove it"
+    return f"{_NOT_CHANGED}{said} {who}, or run {rotate} in a terminal and say there what happens to it."
+
+
+async def _yes(ask: RecoveryKeyAnswer | None, question: tuple[tuple[str, ...], str]) -> bool:
+    if ask is None:
+        return False
+    answer: Any = ask(*question)
+    if inspect.isawaitable(answer):
+        answer = await answer
+    return answer is True
+
+
 async def returned_keys(vaults: Any, vault: Mapping[str, Any], ask: RecoveryKeyAnswer | None) -> str | None:
     """Ask about every key that gets no new key unasked; the sentence that stops the change on a no.
 
-    These vanished and are listed again, or their removal was refused.  Without
-    somebody to ask nothing is changed either.  Someone who may not remove a
+    These vanished and are listed again, or their removal was refused, also
+    once more for a key that already counted as removed.  Without somebody to
+    ask nothing is changed either.  Someone who may not remove a
     key is asked to have the owner's word first.
     """
     vault_id = str(vault["vault_id"])
     gone = _ids(vaults, "gone_recovery_keys", vault_id)
     marked = _ids(vaults, "refused_recovery_removals", vault_id)
+    again = _ids(vaults, "removals_refused_again", vault_id)
     for row in listed_rows(vault):
         escrow_id = str(row.get("escrow_id"))
-        if escrow_id not in gone or revocation(row) is Revocation.REMOVED:
+        if escrow_id not in gone | again or revocation(row) is Revocation.REMOVED:
+            continue
+        if escrow_id in again:
+            day = vaults._state.removal_confirmed_on(vault_id, escrow_id)
+            question = removed_question(row, confirmed_on=day)
+            if not await _yes(ask, question):
+                return _removed_refusal(vault, row, question[0][0])
+            vaults._state.keep_removed_recovery_key(vault_id, escrow_id, day=date.today().isoformat())
             continue
         refused = escrow_id in marked
-        answer: Any = False
-        if ask is not None:
-            answer = ask(*returned_question(row, refused=refused, owner=may_remove(vault)))
-            if inspect.isawaitable(answer):
-                answer = await answer
-        if answer is not True:
+        if not await _yes(ask, returned_question(row, refused=refused, owner=may_remove(vault))):
             return _returned_refusal(vault, row, refused=refused)
         vaults._state.accept_gone_recovery_key(vault_id, escrow_id)
     return None

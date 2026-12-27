@@ -483,7 +483,8 @@ def _held_sentences(rows: Any) -> list[str]:
     """Who got no vault key and why, by name."""
     sentences = []
     for reason, why in _HELD_BACK.items():
-        names = [shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH) for row in rows or () if _named_as_held(row) and row["reason"] == reason]
+        names = [shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH)
+                 for row in rows or () if _named_as_held(row) and row["reason"] == reason]
         if names:
             sentences.append(f"No vault key for {', '.join(names)}: {why}.")
     return sentences

@@ -710,6 +710,31 @@ async def test_a_clear_no_puts_back_what_was_noted_about_a_recovery_key(fake_clo
     assert here.vaults._state.had_recovery_key(vault_id) is before
 
 
+@pytest.mark.parametrize("status, code, said, clear", [
+    (503, "feature_disabled", "The vault was not upgraded", True),
+    (503, "vault_read_only", "", True),
+    (408, "timeout", "not known yet whether it went through", False),
+], ids=["switched-off", "read-only", "timed-out"])
+@pytest.mark.asyncio
+async def test_an_upgrade_tells_a_clear_no_from_a_lost_answer(fake_cloud, monkeypatch, status, code, said, clear):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    signed = here.vaults._signed
+
+    async def answered(method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+        if not path.endswith("/rotate"):
+            return await signed(method, path, *args, **kwargs)
+        raise APIError(status=status, code=code, message="not now")
+
+    monkeypatch.setattr(here.vaults, "_signed", answered)
+    with pytest.raises((VaultUserError, APIError), match=said) as caught:
+        await upgraded(here, vault_id)
+
+    assert ("lost" in str(caught.value)) is not clear
+    sent = here.vaults._state.sent_key_change(vault_id, OWNER)
+    assert (sent is None) is clear
+
+
 def test_the_grave_lines_stand_next_to_the_question_and_long_lists_are_cut():
     lines = upgrade.describe_done({
         "vault": "v", "version": 2, "recipients": [f"p{number}" for number in range(9)], "lost_access": [],

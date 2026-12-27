@@ -125,8 +125,9 @@ class GrantProcessor:
             status = str(entry.get("status", ""))
             recipient = entry.get("identity")
             # Before anything is pinned or asked about them.
-            if isinstance(recipient, Mapping) and str(recipient.get("identity_id")) != str(getattr(identity, "identity_id", None)) \
-                    and (status == REPORTED or not may(recipient)):
+            own_id = str(getattr(identity, "identity_id", None))
+            if (isinstance(recipient, Mapping) and str(recipient.get("identity_id")) != own_id
+                    and (status == REPORTED or not may(recipient))):
                 if status in ACCESS_STATUSES - {"granted"} or (chain is not None and status == "awaiting_update"):
                     unsupported.append(held_back(entry, REPORTED))
                 continue

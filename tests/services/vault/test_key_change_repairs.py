@@ -27,7 +27,7 @@ NO = APIError(status=403, code="forbidden", message="not you")
 
 
 @pytest.mark.asyncio
-async def test_a_clear_no_to_the_repeated_removal_stops_the_change_and_is_asked_about_next(tmp_path: Path) -> None:
+async def test_a_clear_no_after_an_unclear_answer_leaves_the_key_removed(tmp_path: Path) -> None:
     owner = Owner(tmp_path)
     key = owner.recovery_key()
     owner.service.fail[("DELETE", "escrow")] = (UNSURE, False)
@@ -37,18 +37,17 @@ async def test_a_clear_no_to_the_repeated_removal_stops_the_change_and_is_asked_
     with pytest.raises(VaultUserError, match="was not removed"):
         await removed(owner, key)
 
-    assert owner.removal_owed() is None and key not in owner.state.removed_recovery_keys(VAULT)
-    await owner.here.save()  # the mark stops no writing
+    assert key in owner.state.removed_recovery_keys(VAULT)
     owner.service.sent.clear()
-    await owner.refused("the service refused that")
-    await owner.refused("the service refused that", ask=owner.answering(False))
+    await owner.refused("This computer noted the vault recovery key")
+    await owner.refused("This computer noted", ask=owner.answering(False))
     assert owner.service.requests() == []
-    assert owner.asked[0].prompt == "Keep it after all?"
+    assert owner.asked[0].prompt.startswith("Give this key the new vault key anyway?")
 
     await owner.rotate(ask=owner.answering(True))
 
     assert [row["escrow_id"] for row in owner.body()["escrow_grants"]] == [key]
-    assert owner.state.refused_recovery_removals(VAULT) == {}
+    assert owner.state.removals_refused_again(VAULT) == frozenset()
 
 
 @pytest.mark.parametrize("headers, said", [(None, "Try again later."), ({"Retry-After": "30"}, "in 30 seconds.")],
