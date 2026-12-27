@@ -190,6 +190,48 @@ class SignInEndedError(APIError):
     """401 after the API refused the stored sign-in for good: sign in again."""
 
 
+# Why the service refused something about the vault format; the first one stands for any other.
+VAULT_FORMAT_REASONS = ("vault_format_2", "header_required", "approver_outdated", "new_device_outdated")
+
+
+class VaultFormatRequiredError(APIError):
+    """426 about the vault format: one vault or one step, not a client below the minimum version.
+
+    Deliberately no :class:`ClientUpdateRequiredError`, which stops whole services.
+    """
+
+    def __init__(
+        self,
+        *,
+        code: str = "client_update_required",
+        message: str = "",
+        status: int = 426,
+        details: Optional[Dict[str, Any]] = None,
+        response_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        super().__init__(
+            code=code, message=message, status=status, details=details, response_headers=response_headers,
+        )
+        reason = (details or {}).get("reason")
+        #: A reason this version does not know means what ``vault_format_2`` means.
+        self.reason = reason if reason in VAULT_FORMAT_REASONS else VAULT_FORMAT_REASONS[0]
+        from servonaut.services.vault.errors import vault_format_message
+
+        self.message = vault_format_message(
+            self.reason, minimum_version=normalize_public_version((details or {}).get("minimum_version")),
+        )
+        self.args = (self.message,)
+
+    @property
+    def is_retryable(self) -> bool:
+        return False
+
+
+def _is_vault_format_refusal(status: int, details: Any) -> bool:
+    # The one mark of such a refusal; ``reason`` only chooses the wording.
+    return status == 426 and isinstance(details, Mapping) and type(details.get("required_vault_format")) is int
+
+
 class ClientUpdateRequiredError(APIError):
     """426 client_update_required — running client is below the minimum version."""
 
@@ -417,6 +459,11 @@ class APIClient(APIClientInterface):
                 message = text[:200] or f"HTTP {status}"
             code, details = "unknown", None
 
+        if _is_vault_format_refusal(status, details):
+            return VaultFormatRequiredError(
+                code="client_update_required", message=message, status=status, details=details,
+                response_headers=headers_dict,
+            )
         if (status == 426 or code == "client_update_required") and response_is_update_required(response):
             exc_class = ClientUpdateRequiredError
             code = "client_update_required"

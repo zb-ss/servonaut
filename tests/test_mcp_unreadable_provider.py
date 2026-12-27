@@ -237,3 +237,114 @@ def test_team_memories_are_still_listed(hetzner):
     ))
     entries = json.loads(run(tools.list_server_memories()))
     assert [entry["name"] for entry in entries] == ["batch-1"]
+
+
+def _opted_out_tools(inventory, *names, own_rows=()):
+    """Tools whose user opted *names* out of memory; a team shares ``batch-1``."""
+    memory = _make_memory_service(get_all_modules_return={"os": {"distro": "debian"}})
+    memory.list_all = MagicMock(return_value=[])
+    memory.recall_findings = MagicMock(return_value=[{"id": "f1", "title": "Quirk", "body": "Text"}])
+    memory.store_finding = MagicMock()
+    memory.build_report = AsyncMock()
+    tools = _team_tools(inventory, memory)
+    config = tools._config_manager.get()
+    config.memory.per_server_overrides = {name: {"memory_disabled": True} for name in names}
+    tools._ovh_service.get_cached_instances.return_value = [dict(row) for row in own_rows]
+    listing = MagicMock(modules=("os",), last_probe_at="")
+    tools.shared_memory_lookup.team_listings = AsyncMock(return_value=MagicMock(
+        listings={("team-a", "4242"): listing}, state=MagicMock(),
+    ))
+    return tools
+
+
+MEMORY_CALLS = {
+    "get_server_memory": {},
+    "build_server_memory": {},
+    "refresh_server_memory": {},
+    "recall_server_findings": {},
+    "remember_server_finding": {"title": "Quirk", "body": "Text"},
+}
+UNCHECKED = "A memory opt-out fits no server that could be read, so it may belong to this one."
+
+
+@pytest.mark.parametrize("tool", MEMORY_CALLS)
+def test_a_team_copy_is_refused_while_an_opt_out_cannot_be_matched(hetzner, tool):
+    """The opt-out ``my-batch`` may name the user's own row of the team's ``batch-1``."""
+    inventory, reason = hetzner
+    tools = _opted_out_tools(inventory, "my-batch")
+
+    answer = json.loads(run(getattr(tools, tool)("team-a/batch-1", **MEMORY_CALLS[tool])))
+
+    assert answer["error"]["code"] == "opt_out_unchecked"
+    assert answer["error"]["message"] == f"{UNCHECKED} {NOTHING_SAVED.format(reason=reason)}"
+    assert "my-batch" not in answer["error"]["message"]
+    memory = tools._memory_service
+    for untouched in (
+        memory.get_all_modules, memory.recall_findings, memory.store_finding, memory.build_report,
+    ):
+        untouched.assert_not_called()
+    logged = tools._audit.log.call_args
+    assert logged.args[0] == tool
+    assert logged.args[3:5] == (False, "opt_out_unchecked")
+
+
+def test_the_listing_marks_a_team_entry_whose_opt_out_cannot_be_matched(hetzner):
+    inventory, reason = hetzner
+    tools = _opted_out_tools(inventory, "my-batch")
+
+    [entry] = json.loads(run(tools.list_server_memories()))
+
+    assert entry["name"] == "batch-1"
+    assert entry["opt_out_unchecked"] == f"{UNCHECKED} {NOTHING_SAVED.format(reason=reason)}"
+
+
+@pytest.mark.parametrize("team_lists_it", [True, False])
+@pytest.mark.parametrize("stale_only", [True, False])
+def test_the_listing_marks_memory_collected_here_about_a_team_copy(hetzner, team_lists_it, stale_only):
+    inventory, _reason = hetzner
+    tools = _opted_out_tools(inventory, "my-batch")
+    saved = [
+        {"instance_id": TEAM_ONLY["id"], "name": "batch-1", "provider": "shared", "modules": ["os"]},
+        {"instance_id": AWS_ROW["id"], "name": "web-1", "provider": "aws", "modules": ["os"]},
+    ]
+    tools._memory_service.list_all = MagicMock(return_value=saved)
+    tools._memory_service.stale_modules = MagicMock(return_value=["os"])
+    if not team_lists_it:
+        tools.shared_memory_lookup.team_listings.return_value.listings = {}
+
+    copy, own = json.loads(run(tools.list_server_memories(stale_only=stale_only)))
+
+    assert copy["opt_out_unchecked"].startswith(UNCHECKED)
+    assert "opt_out_unchecked" not in own
+    assert "opt_out_unchecked" not in saved[0]
+
+
+@pytest.mark.parametrize("names", [(), ("web-1",), (AWS_ROW["id"],)], ids=["none", "by-name", "by-id"])
+def test_opt_outs_of_known_servers_leave_team_copies_alone(hetzner, names):
+    tools = _opted_out_tools(hetzner[0], *names)
+
+    [entry] = json.loads(run(tools.list_server_memories()))
+    recalled = json.loads(run(tools.recall_server_findings("team-a/batch-1")))
+
+    assert "opt_out_unchecked" not in entry
+    assert recalled["count"] == 1
+
+
+def test_an_unmatched_opt_out_changes_nothing_when_every_provider_was_read():
+    service = _refusing_service()
+    service.fetch_instances = AsyncMock(return_value=[])
+    tools = _opted_out_tools(service, "server-deleted-long-ago")
+
+    [entry] = json.loads(run(tools.list_server_memories()))
+    recalled = json.loads(run(tools.recall_server_findings("team-a/batch-1")))
+
+    assert "opt_out_unchecked" not in entry
+    assert recalled["count"] == 1
+
+
+def test_an_own_server_is_never_refused_for_an_unmatched_opt_out(hetzner):
+    tools = _opted_out_tools(hetzner[0], "my-batch")
+
+    recalled = json.loads(run(tools.recall_server_findings("web-1")))
+
+    assert recalled["count"] == 1

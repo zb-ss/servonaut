@@ -298,13 +298,27 @@ async def test_a_changed_member_identity_is_asked_about_exactly_once_with_automa
 
 
 @pytest.mark.asyncio
-async def test_a_non_approval_failure_stops_the_run() -> None:
+async def test_a_vault_that_does_not_verify_is_reported_and_left_alone() -> None:
     scenario = _closed()
     scenario.vault["versions"][0]["signature"] = scenario.vault["versions"][1]["signature"]
+    scenario.client._signed = AsyncMock()
     service = _service(scenario.client, [scenario.vault])
+    asked: list = []
 
+    [run] = await VaultCommandService.process_grants(service, approval=lambda *a: asked.append(a) or True)
+
+    assert run["vault_failed"]["kind"] == "IntegrityError"
+    assert (run["grants_processed"], run["accepted"], asked) == (False, [], [])
+    scenario.client._signed.assert_not_awaited()
+    said = grant_summary([run])
+    assert "was not processed: the data could not be verified on this computer; if this stays so, contact" in said
+    assert "Run this again" not in said
+
+    scenario.client.fetch_vault = AsyncMock(return_value=scenario.vault)
     with pytest.raises(crypto.IntegrityError, match="signature is invalid"):
-        await VaultCommandService.process_grants(service, approval=lambda *_a: True)
+        await VaultCommandService.process_grants(
+            service, vault_id=scenario.vault["vault_id"], approval=lambda *_a: True,
+        )
 
 
 # --- read-side companions -----------------------------------------------------------------------------------
@@ -373,6 +387,15 @@ def test_the_request_marks_the_local_users_own_identity() -> None:
     assert review.request_for(scenario.vault, pending).is_own_account is False
     scenario.client._identity_store.identity.user_id = 3
     assert review.request_for(scenario.vault, pending).is_own_account is True
+
+
+def test_the_request_says_whether_the_service_lists_a_report() -> None:
+    scenario = _closed_vault(extra_identities=(_ADMIN_OLD_ID,), admin_pin="new")
+    review = IdentityReview(scenario.client)
+    pending = _pending(scenario, _ADMIN_OLD_ID)
+    assert review.request_for(scenario.vault, pending).reported is False
+    scenario.vault["identities"][_ADMIN_OLD_ID]["compromised_at"] = "2026-01-01T00:00:00+00:00"
+    assert review.request_for(scenario.vault, pending).reported is True
 
 
 @pytest.mark.asyncio

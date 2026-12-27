@@ -250,6 +250,8 @@ def _host_row(fake_cloud: Any) -> dict:
 # ---------------------------------------------------------------------------
 
 
+# Many commands and real SSH logins in a row: over a minute on a busy machine.
+@pytest.mark.timeout(180)
 def test_a_user_ca_rollover_is_carried_through_by_ca_refresh(journey, fake_cloud, cli, servonaut_cmd, server_1):
     fake_cloud.account.configure(teams=[_VAULT_TEAM])
     fake_cloud.account.place_shared_server(TEAM_SLUG, SERVER_ID, hostname=LOOPBACK, port=server_1.port)

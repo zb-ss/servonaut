@@ -7,7 +7,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from servonaut.services.api_client import APIClient
+from servonaut.services.api_client import APIError, APIClient
 from servonaut.services.memory.crypto import secure_zero
 
 from .crypto import (
@@ -69,6 +69,12 @@ class ApprovalPin:
     commitment: bytes
 
 
+async def account_has_identity(api_client: APIClient, *, timeout: float) -> bool:
+    """Whether the account has a vault identity, asked without any local custody."""
+    remote = await api_client.get("/api/v1/vault/identity/me", timeout=timeout)
+    return isinstance(remote, Mapping) and isinstance(remote.get("identity"), Mapping)
+
+
 class IdentityClient:
     """Perform device identity APIs while keeping UI confirmation outside it."""
 
@@ -79,6 +85,7 @@ class IdentityClient:
         self._pending: PendingDevice | None = None
         self._revealed_to_approver_nonce: bytes | None = None
         self._pending_state: str | None = None
+        self._approved_content: tuple[Any, Any] | None = None
 
     async def status(self) -> dict[str, Any]:
         """Fetch untrusted identity status; callers verify before acting on it."""
@@ -407,7 +414,7 @@ class IdentityClient:
 
     async def fetch_recovery_wrap(self) -> dict[str, Any]:
         return await self._api.request_signed(
-            "GET", "/api/v1/vault/identity/me/recovery-wrap", device=self._identity_or_pending_signer(),
+            "GET", "/api/v1/vault/identity/me/recovery-wrap", device=self._recovering_signer(),
             timeout=self._timeout,
         )
 
@@ -517,9 +524,10 @@ class IdentityClient:
         return recovered
 
     def _required_identity(self) -> LocalIdentity:
-        if self._store.identity is None:
+        identity = self._store.identity
+        if identity is None:
             raise NoLocalIdentityError("A local Team Vault identity is required")
-        return self._store.identity
+        return identity
 
     def _required_pending(self) -> PendingDevice:
         if self._pending is None:
@@ -527,7 +535,12 @@ class IdentityClient:
         return self._pending
 
     def _identity_or_pending_signer(self) -> LocalDevice:
-        return self._store.identity.device if self._store.identity else self._required_pending().device
+        identity = self._store.identity
+        return identity.device if identity else self._required_pending().device
+
+    def _recovering_signer(self) -> LocalDevice:
+        """A device being added signs for itself: the one stored here may have been removed."""
+        return self._pending.device if self._pending else self._required_identity().device
 
     def _discard_pending(self) -> None:
         if self._pending is not None:
@@ -535,13 +548,15 @@ class IdentityClient:
         self._pending = None
         self._revealed_to_approver_nonce = None
         self._pending_state = None
+        self._approved_content = None
 
     async def withdraw_pending_device(self) -> None:
-        """Cancel this computer's unapproved device at the service, then destroy its keys.
+        """Take this computer's unsaved device back from the service, then destroy its keys.
 
         The request is signed by the pending device itself, which the service
-        accepts for its own registration. The keys are destroyed even when the
-        service cannot be reached; the request then expires on its own. Only
+        accepts for its own registration, also just after it was approved. The
+        keys are destroyed even when the service cannot be reached; an
+        unapproved request then expires on its own. Only
         the registration current at the call is touched, so a newer one started
         meanwhile keeps its keys.
         """
@@ -549,15 +564,31 @@ class IdentityClient:
         if pending is None:
             return
         try:
-            await self._api.request_signed(
-                "POST", f"/api/v1/vault/devices/{pending.device.device_id}/reject", device=pending.device,
-                timeout=self._timeout, json={"reason": "cancelled"},
-            )
+            await self._withdraw(pending.device)
         finally:
             if self._pending is pending:
                 self._discard_pending()
             else:
                 _destroy_pending(pending)
+
+    async def _withdraw(self, device: LocalDevice) -> None:
+        """Cancel the device, or remove it when it has been active for too long to cancel."""
+        path = f"/api/v1/vault/devices/{device.device_id}"
+        try:
+            try:
+                await self._api.request_signed(
+                    "POST", f"{path}/reject", device=device, timeout=self._timeout,
+                    json={"reason": "cancelled"},
+                )
+            except APIError as exc:
+                if exc.status not in (404, 409):
+                    raise
+                await self._api.request_signed(
+                    "DELETE", path, device=device, timeout=self._timeout, json={"reason": "retired"},
+                )
+        except APIError as exc:
+            if exc.code != "device_not_active":  # already removed: nothing left to do
+                raise
 
     def _hand_pending_to_identity(self) -> None:
         """Forget the pending state once its device belongs to the saved identity.
@@ -570,6 +601,7 @@ class IdentityClient:
         self._pending = None
         self._revealed_to_approver_nonce = None
         self._pending_state = None
+        self._approved_content = None
 
     def discard_pending_device(self) -> None:
         """Destroy an unapproved device after cancellation or a terminal error."""
@@ -585,10 +617,20 @@ class IdentityClient:
             "pending": {"pending", "challenged"},
             "challenged": {"challenged", "revealed"},
             "revealed": {"revealed", "approved"},
+            "approved": {"approved"},
         }
+        if self._revealed_to_approver_nonce is not None and self._pending_state == "challenged":
+            # The answer to the reveal was lost and the other device has approved since.
+            allowed["challenged"].add("approved")
         if not isinstance(state, str) or state not in allowed.get(self._pending_state, set()):
             self._discard_pending()
             raise IdentityProtocolError("Pending approval entered an invalid or backward state")
+        if state == "approved":
+            content = (approval.get("sealed_bundle"), approval.get("endorsement_signature"))
+            if self._approved_content not in (None, content):
+                self._discard_pending()
+                raise IdentityProtocolError("Pending approval changed after it was given")
+            self._approved_content = content
         self._pending_state = state
 
     @staticmethod

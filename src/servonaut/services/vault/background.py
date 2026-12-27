@@ -21,16 +21,17 @@ _LOGGED_BLOCKED_ROTATIONS: set[str | None] = set()
 def log_blocked_rotation(vault_id: str | None) -> None:
     """Log a refused key rotation once per vault; nobody is at a prompt to read it.
 
-    The message is fixed: the refusal text names a teammate and a vault item.
+    The message is fixed: the refusal text can name a teammate and a vault item.
     """
     if vault_id in _LOGGED_BLOCKED_ROTATIONS:
         return
     _LOGGED_BLOCKED_ROTATIONS.add(vault_id)
-    logger.warning("Key rotation did not run for vault %s: an item signer's changed identity is not approved.", vault_id)
+    logger.warning("Key rotation did not run for vault %s: an item in it could not be verified on this computer.", vault_id)
 
 
 # Vault ids already reported as waiting for an identity approval (T9: ids only).
 _LOGGED_BLOCKED_VAULTS: set[str] = set()
+_LOGGED_CLOSED_VAULTS: set[str] = set()
 
 
 def _is_canonical_uuid(value: Any) -> bool:
@@ -53,6 +54,14 @@ def log_blocked_vault(vault_id: Any) -> None:
     logger.warning("Vault %s cannot be opened on this computer until a vault identity is approved.", label)
 
 
+def log_closed_vault(vault_id: str, reason: str) -> None:
+    """Say once per personal vault why it cannot be opened; *reason* is fixed text."""
+    if vault_id in _LOGGED_CLOSED_VAULTS or not _is_canonical_uuid(vault_id):
+        return
+    _LOGGED_CLOSED_VAULTS.add(vault_id)
+    logger.warning("%s", reason)
+
+
 def log_blocked_vaults(results: Any) -> None:
     """Log the closed vaults a ``process_grants`` result list reports."""
     if not isinstance(results, list):
@@ -62,6 +71,30 @@ def log_blocked_vaults(results: Any) -> None:
             vault = run.get("vault")
             vault_id = vault.get("vault_id") if isinstance(vault, dict) else None
             log_blocked_vault(None if vault_id is None else str(vault_id))
+
+
+# (vault id, kind) already reported, so a poll loop reports one failure once.
+_LOGGED_FAILED_VAULTS: set[tuple[str, str]] = set()
+
+
+def log_failed_vaults(results: Any) -> None:
+    """Log the vaults a run could not process; a vault that succeeds again is reported anew."""
+    if not isinstance(results, list):
+        return
+    for run in results:
+        if not isinstance(run, dict):
+            continue
+        vault = run.get("vault")
+        vault_id = vault.get("vault_id") if isinstance(vault, dict) else None
+        label = str(vault_id) if _is_canonical_uuid(vault_id) else "a vault"
+        failure = run.get("vault_failed")
+        if not isinstance(failure, dict):
+            _LOGGED_FAILED_VAULTS.difference_update({seen for seen in _LOGGED_FAILED_VAULTS if seen[0] == label})
+            continue
+        key = (label, str(failure.get("kind")))
+        if key not in _LOGGED_FAILED_VAULTS:
+            _LOGGED_FAILED_VAULTS.add(key)
+            logger.warning("Vault %s was not processed (%s); the next run tries it again.", *key)
 
 
 def log_blocked_rotations(results: Any) -> None:
@@ -100,6 +133,7 @@ async def poll_vault(
                 results = await service.process_grants(interactive=False)
                 log_blocked_rotations(results)
                 log_blocked_vaults(results)
+                log_failed_vaults(results)
                 if on_results is not None:
                     reported = on_results(results)
                     if inspect.isawaitable(reported):

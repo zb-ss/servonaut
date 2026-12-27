@@ -25,6 +25,7 @@ from servonaut.screens.vault import (
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError, FeatureDisabledError
 from servonaut.services.vault.errors import SSH_CA_SWITCHED_OFF
 from servonaut.styles import CSS_FILES
+from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.widgets.action_button import ActionButton
 from tests._async_bounds import wait_for_layout, wait_until
 
@@ -196,6 +197,24 @@ async def test_locked_or_foreign_custody_does_not_become_a_first_user() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_vault_unlocked_by_the_refresh_is_not_described_as_locked() -> None:
+    class _LockedAtFirst(_VaultStatusService):
+        def unlock_existing_identity(self):
+            self._status = {**self._status, "local_identity": "local-fingerprint"}
+            return True
+
+    service = _LockedAtFirst(remote_identity={"identity_id": "remote", "trust_status": "confirmed"})
+    app = _VaultHost(service)
+    async with app.run_test() as pilot:
+        await wait_until(lambda: service.list_calls and "fingerprint" in app.screen._status_raw)
+        await app.workers.wait_for_complete()
+
+        text = app.screen._status_raw
+        assert "local-fingerprint" in text
+        assert "another device" not in text and "not enrolled" not in text
+
+
+@pytest.mark.asyncio
 async def test_unlocked_local_identity_is_the_only_state_that_reads_vaults() -> None:
     service = _VaultStatusService(remote_identity={"identity_id": "remote"}, local_identity="local-fingerprint")
     app = _VaultHost(service)
@@ -279,6 +298,9 @@ async def test_import_refreshes_selected_vault_counts_before_bitwarden_binding_o
             self.refresh_requested = asyncio.Event()
             self.release_refresh = asyncio.Event()
 
+        async def others_can_read(self, vault_id):
+            return True
+
         async def list_vaults(self):
             self.list_calls += 1
             if self.list_calls == 1:
@@ -307,6 +329,7 @@ async def test_import_refreshes_selected_vault_counts_before_bitwarden_binding_o
         modal_callback = {}
         app.push_screen = lambda _modal, callback: modal_callback.setdefault("imported", callback)
         screen.action_import()
+        await wait_until(lambda: "imported" in modal_callback and not screen._busy_work)
         modal_callback["imported"]({
             "imported": 2,
             "failed": 0,
@@ -758,6 +781,9 @@ class _OnboardingService:
 
     def can_create_personal_vault(self):
         return self.can_create
+
+    async def reset_impact(self, reason=None):
+        return ResetImpact()
 
     async def confirm_identity(self):
         if self.confirm_state == "confirmed":

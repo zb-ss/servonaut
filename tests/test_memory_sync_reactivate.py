@@ -1471,7 +1471,9 @@ class TestVaultUnlockListener:
     def _app(self, *, unlocked: bool) -> tuple[SimpleNamespace, MagicMock]:
         vault = MagicMock()
         vault.is_unlocked = unlocked
-        app = SimpleNamespace(run_worker=MagicMock(), _reactivate_memory_sync=MagicMock())
+        app = SimpleNamespace(
+            run_worker=MagicMock(), _reactivate_memory_sync=MagicMock(), _forget_memory_vault_key=MagicMock(),
+        )
         app._start_memory_unlock_after_vault_unlock = types.MethodType(
             ServonautApp._start_memory_unlock_after_vault_unlock, app
         )
@@ -1480,6 +1482,7 @@ class TestVaultUnlockListener:
     def test_listener_starts_the_unlock_in_its_own_exclusive_group(self) -> None:
         app, vault = self._app(unlocked=False)
         ServonautApp._watch_vault_unlock_for_memory(app, vault)  # type: ignore[arg-type]
+        vault.add_vault_removed_listener.assert_called_once_with(app._forget_memory_vault_key)
         listener = vault.add_unlock_listener.call_args.args[0]
         app.run_worker.assert_not_called()
         listener()
@@ -1744,3 +1747,41 @@ class TestDisableHolds:
         await _run_prompt(stub)
         stub.bootstrap_memory_cloud.assert_not_called()
         stub._try_silent_memory_unlock.assert_not_called()
+
+
+class TestSectionOpenNeverEnrols:
+    """A marker can outlive its key; opening a memory section must not replace it."""
+
+    @pytest.mark.asyncio
+    async def test_a_key_that_no_longer_exists_does_not_apply(self) -> None:
+        stub = _vault_stub(marker_says_vault=True, vault_unlocked=True, resolution_kind="not_enrolled")
+        assert await stub._memory_unlock_applies() is False
+        stub.memory_key_custody.resolve.assert_awaited_once_with(quiet=False)
+
+    @pytest.mark.asyncio
+    async def test_a_locked_vault_still_applies_so_the_reason_is_told(self) -> None:
+        stub = _vault_stub(marker_says_vault=True, resolution_kind="vault_locked")
+        assert await stub._memory_unlock_applies() is True
+
+    @pytest.mark.asyncio
+    async def test_a_failed_lookup_still_applies(self) -> None:
+        stub = _vault_stub(marker_says_vault=True)
+        stub.memory_key_custody.resolve = AsyncMock(side_effect=OSError("offline"))
+        assert await stub._memory_unlock_applies() is True
+
+    @pytest.mark.asyncio
+    async def test_a_start_with_the_service_unreachable_asks_nothing_and_enrols_nothing(
+        self, tmp_path,
+    ) -> None:
+        import httpx
+        from tests.test_memory_key_custody import Env
+
+        env = Env(tmp_path)  # open vault, no key item
+        env.write_marker("vault", "a" * 64, checked_at="2026-01-01T00:00:00+00:00")
+        env.api.get = AsyncMock(side_effect=httpx.ConnectError("offline"))
+        stub = _vault_stub(marker_says_vault=True, vault_unlocked=True)
+        stub.memory_key_custody = env.custody
+        await _run_reactivate(stub)
+        env.api.get.assert_not_called()
+        stub.bootstrap_memory_cloud.assert_not_called()
+        assert env.items.created == [] and env.marker_path.exists()
