@@ -19,20 +19,22 @@ def terminal_safe(value: object) -> str:
 
 #: How much of a name or an id somebody else chose is shown.
 SHOWN_LENGTH = 60
+#: A person's name is cut shorter, so that it cannot push the e-mail address out.
+NAME_LENGTH = 40
 
 #: The two joiners some scripts need; every other format character is invisible.
 _JOINERS = ("\u200c", "\u200d")
 
 
-def shown_text(value: object, fallback: str = "") -> str:
+def shown_text(value: object, fallback: str = "", *, limit: int = SHOWN_LENGTH) -> str:
     """A name or an id somebody else chose, as one short line of visible text."""
     visible = "".join(
         char for char in str(value)
         if char.isspace() or char in _JOINERS or unicodedata.category(char) != "Cf"
     )
     line = terminal_safe(" ".join(visible.split()))
-    if len(line) > SHOWN_LENGTH:
-        line = f"{line[:SHOWN_LENGTH - 3]}..."
+    if len(line) > limit:
+        line = f"{line[:limit - 3]}..."
     return line or fallback
 
 
@@ -159,9 +161,10 @@ def member_label(entry: Mapping[str, Any]) -> str:
     """A vault roster member as people know them: name and e-mail, else the user id."""
     name = str(entry.get("display_name") or entry.get("name") or "").strip()
     email = str(entry.get("email") or "").strip()
-    if name and email and email != name:
-        return f"{name} <{email}>"
-    return name or email or f"user {entry.get('user_id')}"
+    shown, address = shown_text(name, limit=NAME_LENGTH), shown_text(email)
+    if shown and address and email != name:
+        return f"{shown} <{address}>"
+    return shown or address or f"user {shown_text(entry.get('user_id'))}"
 
 
 class IdentityApprovalRequest(dict):
@@ -461,7 +464,7 @@ def _unlisted_sentence(number: int) -> str:
 def _update_sentence(rows: Any) -> str:
     """Who got no access because their app is too old, by name; empty if nobody."""
     names = [
-        terminal_safe(row.get("name") or f"user {row.get('user_id')}")
+        shown_text(row.get("name") or "", f"user {row.get('user_id')}")
         for row in rows or () if isinstance(row, Mapping) and row.get("reason") == APP_UPDATE_REASON
     ]
     if not names:
@@ -480,7 +483,7 @@ def _held_sentences(rows: Any) -> list[str]:
     """Who got no vault key and why, by name."""
     sentences = []
     for reason, why in _HELD_BACK.items():
-        names = [terminal_safe(row["name"]) for row in rows or () if _named_as_held(row) and row["reason"] == reason]
+        names = [shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH) for row in rows or () if _named_as_held(row) and row["reason"] == reason]
         if names:
             sentences.append(f"No vault key for {', '.join(names)}: {why}.")
     return sentences
@@ -517,7 +520,7 @@ def rotation_summary(result: Any) -> str:
     """
     answer = result if isinstance(result, Mapping) else {}
     vault = answer.get("vault") if isinstance(answer.get("vault"), Mapping) else {}
-    name = f'"{terminal_safe(vault["name"])}"' if vault.get("name") else "the vault"
+    name = f'"{shown_text(vault["name"])}"' if vault.get("name") else "the vault"
     version = vault.get("current_version")
     sentences = [f"The key of {name} was replaced{f' (now version {version})' if type(version) is int else ''}."]
     if vault.get("kind") == "team":
@@ -590,7 +593,7 @@ def vault_owner_label(run: Mapping[str, Any]) -> str:
     team = terminal_safe(vault.get("team_name") or "").strip()
     if team:
         return f"{team}'s vault"
-    name = terminal_safe(vault.get("name") or "").strip()
+    name = shown_text(vault.get("name") or "")
     return f'the vault "{name}"' if name else "the vault"
 
 
@@ -731,7 +734,7 @@ def key_change_refusal(vault: Mapping[str, Any], *, reported: bool) -> str:
 
 def key_change_not_allowed(vault: Mapping[str, Any], *, reported: bool) -> str:
     """Why the vault key is not changed here, and who can change it."""
-    name = terminal_safe(vault.get("name") or "Unnamed vault")
+    name = shown_text(vault.get("name") or "", "Unnamed vault")
     due = key_change_required(vault)
     reason = key_change_refusal(vault, reported=reported)
     if reason == "unknown":
@@ -752,7 +755,7 @@ def key_change_required_line(vault: Mapping[str, Any], user_id: object = None) -
     """What to do about it, by what this user may do; None when nothing is due."""
     if not key_change_required(vault):
         return None
-    name = terminal_safe(vault.get("name") or "Unnamed vault")
+    name = shown_text(vault.get("name") or "", "Unnamed vault")
     if vault.get("my_role") not in {"owner", "admin"}:
         return f'The key of "{name}" must be changed: ask an owner or admin to do it.'
     if not may_change_vault_key(vault):

@@ -58,7 +58,7 @@ def remove_command(vault: Mapping[str, Any], escrow_id: str) -> str:
 
 
 def describe(row: Mapping[str, Any]) -> str:
-    label = terminal_safe(row.get("label") or "")
+    label = shown_text(row.get("label") or "")
     named = f'the vault recovery key "{label}"' if label else "a vault recovery key"
     return f"{named} (id {terminal_safe(short_id(str(row.get('escrow_id'))))})"
 
@@ -123,7 +123,7 @@ def still_listed(vaults: Any, vault: Mapping[str, Any]) -> str | None:
 
 def returned_question(row: Mapping[str, Any], *, refused: bool, owner: bool) -> tuple[tuple[str, ...], str]:
     """What is asked about a key whose removal was refused, or that vanished and is listed again."""
-    label = terminal_safe(row.get("label") or "")
+    label = shown_text(row.get("label") or "")
     named = f'"{label}" ' if label else ""
     named = f"{named}(id {terminal_safe(short_id(str(row.get('escrow_id'))))})"
     if refused:

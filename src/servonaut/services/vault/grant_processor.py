@@ -118,6 +118,7 @@ class GrantProcessor:
         pending: list[dict[str, Any]] = []
         confirmed = self._vaults.confirmed_access(str(vault["vault_id"]))
         unsupported: list[dict[str, Any]] = []
+        may = self._vaults.roster.gate(vault)
         for entry in vault.get("roster", []):
             if not isinstance(entry, Mapping):
                 continue
@@ -125,7 +126,7 @@ class GrantProcessor:
             recipient = entry.get("identity")
             # Before anything is pinned or asked about them.
             if isinstance(recipient, Mapping) and str(recipient.get("identity_id")) != str(getattr(identity, "identity_id", None)) \
-                    and (status == REPORTED or not self._vaults.roster.may_be_given_a_key(vault, recipient)):
+                    and (status == REPORTED or not may(recipient)):
                 if status in ACCESS_STATUSES - {"granted"} or (chain is not None and status == "awaiting_update"):
                     unsupported.append(held_back(entry, REPORTED))
                 continue

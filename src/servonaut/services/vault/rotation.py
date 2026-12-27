@@ -300,6 +300,8 @@ class RotationService:
     ) -> dict[str, Any]:
         vault = await self._vaults.get_vault(vault_id)
         if not may_change_vault_key(vault):
+            # Such a vault allows nothing, and the reason is this app, not the person.
+            getattr(self._vaults, "require_openable", lambda _vault: None)(vault)
             local = getattr(self._vaults._identity_store, "identity", None)
             reported = own_identity_reported(vault, getattr(local, "user_id", None))
             raise VaultRotationBlockedError(key_change_not_allowed(vault, reported=reported))
@@ -604,6 +606,7 @@ class RotationService:
         # the roster's word about them is what that identity could have shaped.
         taken_back = self._vaults.key_change_due(vault_id)
         confirmed = self._vaults.confirmed_access(vault_id)
+        may = self._vaults.roster.gate(vault)
         for entry in roster:
             if not isinstance(entry, Mapping):
                 continue
@@ -617,8 +620,7 @@ class RotationService:
             if not isinstance(recipient, Mapping):
                 continue
             # Before anything is pinned or asked about them.
-            reported = not self._vaults.roster.may_be_given_a_key(vault, recipient) \
-                or entry.get("status") == REPORTED
+            reported = not may(recipient) or entry.get("status") == REPORTED
             if reported or recipient.get("grantable") is not True:
                 had_access = holds_key(entry) or (reported and entry.get("status") in ACCESS_STATUSES)
                 if left_out is not None and had_access:

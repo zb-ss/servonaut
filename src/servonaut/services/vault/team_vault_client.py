@@ -20,10 +20,10 @@ from ..format2_switch import switch_of
 from . import before_create, crypto
 from .identity_map import identities_of
 from .display import own_identity_reported
-from .errors import NO_LOCAL_IDENTITY, OWN_IDENTITY_REPORTED, VaultUserError
+from .errors import NO_LOCAL_IDENTITY, OWN_IDENTITY_REPORTED, VaultUserError, vault_format_message
 from .local_state import VaultHeadMovedError
 from . import newer_grants
-from .chain import FORMAT_TWO, VerifiedChain
+from .chain import FORMAT_ONE, FORMAT_TWO, VerifiedChain
 from .newer_vault import own_identity, read_newer, refusal, takes_newer_path
 from .roster_keys import RosterKeys
 from .removed_keys import note_listed
@@ -241,6 +241,15 @@ def _made_and_newest(vault: Mapping[str, Any], record_hash: str) -> tuple[bool, 
     rows = [row for row in vault.get("versions") or () if isinstance(row, Mapping)]
     return (any(row.get("record_hash") == record_hash for row in rows),
             max((int(row.get("version", 0)) for row in rows), default=0))
+
+
+def require_readable(vault: Mapping[str, Any]) -> None:
+    """A vault the service hands on reduced, to an app that cannot read it, opens nothing: update."""
+    grant = vault.get("my_grant")
+    asked = isinstance(grant, Mapping) and grant.get("update_required") not in (None, False)
+    newer = grant is None and type(vault.get("format")) is int and vault["format"] > FORMAT_ONE
+    if asked or newer:
+        raise VaultUserError(vault_format_message("vault_format_2", missing_library=False))
 
 
 def require_current_grant(vault: Mapping[str, Any]) -> None:
@@ -825,6 +834,7 @@ class TeamVaultClient:
         if personal:
             identities = {}  # The unlocked identity is its only signer: nothing listed is used or pinned.
         # Asked before this read pins anything.
+        users_before = {str(name).partition(":")[0] for name in self._state.load().get("identity_pins", {})}
         pinned_before = {
             str(identity_id): identity for identity_id, identity in identities.items()
             if isinstance(identity, Mapping) and str(identity_id) != local_id and self._pins.is_pinned(identity)
@@ -911,6 +921,7 @@ class TeamVaultClient:
         }
         for held_back in self.roster.see(
             vault, personal=personal, pinned_before=frozenset(pinned_before), signed=signed,
+            users_before=frozenset(users_before),
         ):
             signing_keys.pop(held_back, None)
         if local_identity is not None and (personal or local_id in identities):
@@ -1039,6 +1050,11 @@ class TeamVaultClient:
         except (AttributeError, KeyError, TypeError):
             return False
 
+    def require_openable(self, vault: Mapping[str, Any]) -> None:
+        """Say "update Servonaut" where the service hands this app a vault it cannot read."""
+        if not self._switch.ready:  # an app that reads the newer format judges such an answer itself
+            require_readable(vault)
+
     def open_my_grant(
         self, vault: Mapping[str, Any], identity: Any | None = None, *, for_newer: bool = False,
     ) -> bytes:
@@ -1047,6 +1063,7 @@ class TeamVaultClient:
         The key of a vault of the newer format is only handed out to a caller
         that says it can use it there (*for_newer*).
         """
+        self.require_openable(vault)
         identity = current_identity(self._identity_store) if identity is None else identity
         # Bind the grant to the same complete, verified vault state used by
         # item reads.  In particular, personal-vault responses omit identity

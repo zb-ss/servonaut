@@ -38,7 +38,14 @@ class StepRefused(VaultRefused):
         "upgrades_unavailable": "this service does not offer the upgrade",
         "cannot_upgrade": "only an owner or admin can upgrade this vault",
         "kem_unavailable": "this install cannot use the newer keys",
-        "own_keys_missing": "your keys are not published yet",
+        "own_keys_missing": (
+            "your keys are not published yet: run `servonaut vault status` on an approved computer with your vault "
+            "identity confirmed, then try again"
+        ),
+        "own_keys_damaged": (
+            "your published keys are damaged at the service: run `servonaut vault status` to publish them again, "
+            "then try again"
+        ),
         "identity_exposed": "your identity was handed over without the newer protection; make a new identity first",
         "recovery_key_owner_only": "this vault has a recovery key, so only its owner can upgrade it",
         "review_changed": "something changed since you looked at it; review the upgrade again",
@@ -269,7 +276,6 @@ def review_upgrade(
         ("members_not_grantable", barred),
         ("members_lose_access", losing),
         ("members_get_first_access", any(entry.first_access for entry in others)),
-        ("members_keys_first_seen", any(entry.first_sight for entry in others)),
         ("own_devices_outdated", outdated),
         ("members_devices_outdated", member_devices),
         ("holds_secrets_or_emergency_keys", secrets or emergency),
@@ -295,7 +301,8 @@ def _blockers(
         ("upgrades_unavailable", hint.get("enabled") is not True),
         ("cannot_upgrade", caller.role not in _MANAGER_ROLES),
         ("kem_unavailable", not hybrid_kem.is_usable()),
-        ("own_keys_missing", caller.own_record is not OwnRecord.PUBLISHED),
+        ("own_keys_missing", caller.own_record is OwnRecord.NOT_PUBLISHED),
+        ("own_keys_damaged", caller.own_record is OwnRecord.DAMAGED),
         ("identity_exposed", caller.exposed is not False),
         ("recovery_key_owner_only", removed and caller.role != "owner"),
     ) if applies)

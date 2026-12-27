@@ -21,7 +21,7 @@ from servonaut.services.api_client import APIError
 from servonaut.utils.validation import ValidationError
 
 from . import crypto, newer_items
-from .display import terminal_safe
+from .display import shown_text, terminal_safe
 from .errors import EarlierRemovalFinished, StartOverRefused, loggable_failure, vault_failure_reason
 from .newer_vault import takes_newer_path
 from .own_bindings import servers_using_vault
@@ -143,7 +143,7 @@ def recovery_key_labels(vault: Mapping[str, Any]) -> tuple[str, ...]:
         raise StartOverRefused("unreadable_answer")
     readable = [entry if isinstance(entry, Mapping) else {} for entry in entries]
     return tuple(
-        terminal_safe(entry.get("label") or "") for entry in readable if not is_revoked(entry)
+        shown_text(entry.get("label") or "") for entry in readable if not is_revoked(entry)
     )
 
 

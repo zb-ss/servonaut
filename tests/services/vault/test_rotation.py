@@ -47,7 +47,7 @@ async def test_awaiting_approval_recipient_is_never_sealed_without_approval() ->
 
     roster = SimpleNamespace(
         waits=lambda _identity: False, unlisted=lambda _vault, _identity: False,
-        may_be_given_a_key=lambda _vault, _identity: True)
+        gate=lambda _vault: lambda _identity: True)
     vaults = SimpleNamespace(
         _pins=Pins(), roster=roster, key_change_due=lambda _vault: False, confirmed_access=lambda _vault: None)
     service = RotationService(vaults, None, strict_verification=False)
@@ -66,7 +66,7 @@ async def test_a_roster_identity_the_vault_does_not_list_is_not_sealed_to(monkey
     vaults = SimpleNamespace(
         _pins=None, roster=SimpleNamespace(
         waits=lambda _identity: False, unlisted=lambda _vault, _identity: True,
-        may_be_given_a_key=lambda _vault, _identity: True),
+        gate=lambda _vault: lambda _identity: True),
         key_change_due=lambda _vault: False, confirmed_access=lambda _vault: None)
     left_out: list = []
     grants = await RotationService(vaults, None, strict_verification=False)._recipient_grants(
@@ -88,7 +88,7 @@ async def test_a_roster_identity_the_vault_does_not_list_is_not_granted_to(monke
         verify_vault=lambda _vault: None, open_my_grant=lambda _vault: b"f" * 32, _identity_store=None, _pins=None,
         roster=SimpleNamespace(
         waits=lambda _identity: False, unlisted=lambda _vault, _identity: True,
-        may_be_given_a_key=lambda _vault, _identity: True),
+        gate=lambda _vault: lambda _identity: True),
         key_change_due=lambda _vault: False, confirmed_access=lambda _vault: None)
     result = await grant_processor.GrantProcessor(vaults).process_auto_grants({
         "vault_id": "v", "scope": "team:t", "current_version": 1,
@@ -105,7 +105,7 @@ async def test_a_waiting_member_is_not_sealed_to_at_a_rotation() -> None:
     vaults = SimpleNamespace(
         _pins=None, roster=SimpleNamespace(
         waits=lambda _identity: True, unlisted=lambda _vault, _identity: False,
-        may_be_given_a_key=lambda _vault, _identity: True),
+        gate=lambda _vault: lambda _identity: True),
         key_change_due=lambda _vault: False, confirmed_access=lambda _vault: None)
     left_out: list = []
     grants = await RotationService(vaults, None, strict_verification=False)._recipient_grants(

@@ -161,6 +161,7 @@ class FakeVaults:
         self.sent: list[tuple[str, str, dict[str, Any]]] = []
         self.response: dict[str, Any] = {}
         self._pins = SimpleNamespace(snapshot=dict)
+        self.roster = SimpleNamespace(gate=lambda _vault: lambda _identity: True)
         self._state = SimpleNamespace(load=dict, record_item_revision=lambda *args: None)
 
     async def get_vault(self, vault_id: str) -> dict[str, Any]:

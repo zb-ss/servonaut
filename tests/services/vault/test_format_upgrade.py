@@ -147,7 +147,7 @@ def test_the_recovery_keys_that_go_are_named() -> None:
     ({"service_hint": {"enabled": "yes"}}, "upgrades_unavailable"),
     ({"caller": caller("member")}, "cannot_upgrade"),
     ({"caller": caller(record=OwnRecord.NOT_PUBLISHED)}, "own_keys_missing"),
-    ({"caller": caller(record=OwnRecord.DAMAGED)}, "own_keys_missing"),
+    ({"caller": caller(record=OwnRecord.DAMAGED)}, "own_keys_damaged"),
     ({"caller": caller(exposed=True)}, "identity_exposed"),
     ({"caller": caller(exposed=None)}, "identity_exposed"),
     ({"caller": caller("admin"), "listed_recovery_keys": ["e1"]}, "recovery_key_owner_only"),
@@ -256,7 +256,7 @@ def test_first_access_and_first_sight_are_said() -> None:
         person(ALICE, has_access=False), person(CAROL, state=PeerState.FIRST_SIGHT)])
     flags = {entry.user_id: (entry.first_access, entry.first_sight) for entry in result.recipients}
     assert flags == {ALICE.user_id: (True, False), CAROL.user_id: (False, True), BOB.user_id: (False, False)}
-    assert result.warnings == ("members_get_first_access", "members_keys_first_seen")
+    assert result.warnings == ("members_get_first_access",)
 
 
 def test_the_service_can_only_raise_the_secrets_warning() -> None:

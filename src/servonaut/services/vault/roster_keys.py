@@ -7,7 +7,8 @@ format.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
+from datetime import date
 from typing import Any
 
 from ..format2_switch import Format2Switch
@@ -113,7 +114,7 @@ class RosterKeys:
 
     def see(
         self, vault: Mapping[str, Any], *, personal: bool,
-        pinned_before: Collection[str] = (), signed: Collection[str] = (),
+        pinned_before: Collection[str] = (), signed: Collection[str] = (), users_before: Collection[str] = (),
     ) -> frozenset[str]:
         """Take in one verified read; return the ids that must not be used yet.
 
@@ -153,7 +154,8 @@ class RosterKeys:
             current, proven=proven, held_back=self._held_back(vault, identities, current))
         self._waiting -= {self._name(wire) for wire, _ in people}
         self._waiting |= {self._name(wire) for wire, trusted in people if trusted.identity_id in waiting}
-        self._note_names(vault, {trusted.user_id for _, trusted in people})
+        known = {trusted.user_id for _, trusted in people}
+        self._note_names(vault, known, {user_id for user_id in known if str(user_id) not in users_before})
         if self._switch.usable():
             listed = self._listed(vault)
             for wire, trusted in people:
@@ -182,22 +184,28 @@ class RosterKeys:
                 [bytes.fromhex(wire["fingerprint"]) for wire in seen],
                 signing_keys=[decode_b64(wire["sig_public_key"], "sig_public_key") for wire in seen])
 
-    def reported(self, vault: Mapping[str, Any], identities: Mapping[str, Any]) -> set[str]:
+    def _marks(self, vault: Mapping[str, Any]) -> tuple[set[str], frozenset[bytes]]:
+        """What this computer noted about reports: fingerprints and signing keys, from one read of its file."""
+        vault_id = str(vault.get("vault_id"))
+        if self._switch.ready:  # reports are only kept with the newer protection on
+            fingerprints, signing, note = self._state.report_marks(vault_id)
+            marked = {mark.hex() for mark in fingerprints}
+        else:
+            marked, signing, note = set(), frozenset(), self._state.reported_grant_note(vault_id)
+        # A note written for another account on this computer is not about this one.
+        user_id = getattr(getattr(self._store, "identity", None), "user_id", None)
+        if note is not None and (user_id is None or note.get("user_id", user_id) == user_id):
+            marked.add(str(note.get("fingerprint")))
+        return marked, signing
+
+    def reported(
+        self, vault: Mapping[str, Any], identities: Mapping[str, Any], marks: tuple | None = None,
+    ) -> set[str]:
         """The listed ids that count as reported: now, or ever seen so under these keys.
 
         Their signatures prove nothing and they are given no key.
         """
-        marked: set[str] = set()
-        signing: frozenset[bytes] = frozenset()
-        if self._switch.ready:  # reports are only kept with the newer protection on
-            marked = {mark.hex() for mark in self._state.compromised_identities()}
-            signing = self._state.compromised_signing_keys()
-        note = self._state.reported_grant_note(str(vault.get("vault_id")))
-        local = getattr(self._store, "identity", None)
-        # A note written for another account on this computer is not about this one.
-        user_id = getattr(local, "user_id", None)
-        if note is not None and (user_id is None or note.get("user_id", user_id) == user_id):
-            marked.add(str(note.get("fingerprint")))
+        marked, signing = self._marks(vault) if marks is None else marks
         return reported_identity_ids(vault) | {
             str(key) for key, wire in identities.items()
             if isinstance(wire, Mapping)
@@ -211,12 +219,21 @@ class RosterKeys:
         *wire* is the identity as the roster or the identity list shows it.  Both
         are asked, so that one cannot hide what the other says.
         """
-        identity_id = str(wire.get("identity_id"))
+        return self.gate(vault)(wire)
+
+    def gate(self, vault: Mapping[str, Any]) -> Callable[[Mapping[str, Any]], bool]:
+        """``may_be_given_a_key`` for a run over many people: the noted reports are read once."""
+        marks = self._marks(vault)
         identities = identities_of(vault)
-        record = identities.get(identity_id) if isinstance(identities, Mapping) else None
-        return all(
-            identity_id not in self.reported(vault, {identity_id: shown})
-            for shown in (wire, record) if isinstance(shown, Mapping))
+
+        def may(wire: Mapping[str, Any]) -> bool:
+            identity_id = str(wire.get("identity_id"))
+            record = identities.get(identity_id) if isinstance(identities, Mapping) else None
+            return all(
+                identity_id not in self.reported(vault, {identity_id: shown}, marks)
+                for shown in (wire, record) if isinstance(shown, Mapping))
+
+        return may
 
     @staticmethod
     def _named(vault: Mapping[str, Any]) -> dict[str, tuple[Any, Any, Any]]:
@@ -262,14 +279,14 @@ class RosterKeys:
                 for wire in in_use)
         }
 
-    def _note_names(self, vault: Mapping[str, Any], pinned: set[int]) -> None:
+    def _note_names(self, vault: Mapping[str, Any], pinned: set[int], first_pinned: set[int]) -> None:
         names = {}
         for entry in vault.get("roster") or ():
             if not isinstance(entry, Mapping) or entry.get("user_id") not in pinned:
                 continue
             if any(str(entry.get(key) or "").strip() for key in ("display_name", "name", "email")):
                 names[entry["user_id"]] = member_label(entry)
-        self._state.remember_names(names)
+        self._state.remember_names(names, first_pinned=first_pinned, day=date.today().isoformat())
 
     def _pin_keys(self, wire: Mapping[str, Any], trusted: TrustedIdentity, listed: Mapping[str, Any]) -> None:
         pinned = self._state.pinned_keys(trusted.user_id, trusted.fingerprint)

@@ -31,9 +31,12 @@ def test_there_is_no_such_command_while_the_switch_is_off():
         parser().parse_args(["vault", "upgrade", "--vault", VAULT])
 
 
-def test_a_dry_run_cannot_be_given_a_yes(switched_on):
+@pytest.mark.parametrize("options", [
+    ["--dry-run", "--review", "CODE"], ["--yes"], ["--accept-only-holder"], ["--accept-lost-access"],
+], ids=["dry-run-with-a-code", "yes", "only-holder", "lost-access"])
+def test_the_only_yes_without_a_terminal_is_the_code(switched_on, options):
     with pytest.raises(SystemExit):
-        parser().parse_args(["vault", "upgrade", "--vault", VAULT, "--dry-run", "--yes"])
+        parser().parse_args(["vault", "upgrade", "--vault", VAULT, *options])
 
 
 class Terminal(io.StringIO):
@@ -43,7 +46,9 @@ class Terminal(io.StringIO):
 
 def overview(*warnings: str, blockers: tuple[str, ...] = ()) -> SimpleNamespace:
     return SimpleNamespace(
-        review=SimpleNamespace(warnings=warnings, blockers=blockers, vault_id=VAULT), items_problem=None)
+        review=SimpleNamespace(warnings=warnings, blockers=blockers, vault_id=VAULT, loses_access=()),
+        items_problem=None, code=lambda: "THE-CODE", agreed_by=lambda code: code == "THE-CODE",
+        recipients=lambda: [])
 
 
 @pytest.fixture(autouse=True)
@@ -60,33 +65,23 @@ def confirmed(shown: Any, *options: str, typed: str | None = None, monkeypatch: 
     return cli_vault._confirm_upgrade(args, shown)
 
 
-@pytest.mark.parametrize("warning, flag", [
-    ("sole_holder", "--accept-only-holder"), ("members_lose_access", "--accept-lost-access"),
-])
-def test_yes_alone_does_not_cover_a_grave_warning(switched_on, monkeypatch, capsys, warning, flag):
-    assert not confirmed(overview(warning), "--yes", monkeypatch=monkeypatch)
-    shown = capsys.readouterr().err
-    assert "THE REVIEW" in shown and f"Not upgraded: Bob: {warning}. Add {flag} if that is right." in shown
+def test_the_code_of_the_review_is_a_yes_to_all_of_it(switched_on, monkeypatch, capsys):
+    grave = overview("sole_holder", "members_lose_access")
 
-    assert confirmed(overview(warning), "--yes", flag, monkeypatch=monkeypatch)
+    assert confirmed(grave, "--review", "THE-CODE", monkeypatch=monkeypatch)
+    assert "THE REVIEW" in capsys.readouterr().err
+    assert not confirmed(grave, "--review", "ANOTHER", monkeypatch=monkeypatch)
+    assert "something changed since that review" in capsys.readouterr().err
+
+
+def test_without_a_terminal_and_without_a_code_nothing_happens(switched_on, monkeypatch, capsys):
+    assert not confirmed(overview(), monkeypatch=monkeypatch)
+    assert "--dry-run" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("typed, said", [("y\ny\n", True), ("y\nn\n", False), ("n\n", False), ("\n", False)])
 def test_at_a_terminal_a_grave_warning_has_its_own_question(switched_on, monkeypatch, typed, said):
     assert confirmed(overview("sole_holder"), typed=typed, monkeypatch=monkeypatch) is said
-
-
-def test_every_missing_flag_is_named_at_once_and_a_needless_one_is_no_error(switched_on, monkeypatch, capsys):
-    both = overview("sole_holder", "members_lose_access")
-    assert not confirmed(both, "--yes", monkeypatch=monkeypatch)
-    refused = capsys.readouterr().err
-    assert "--accept-only-holder" in refused and "--accept-lost-access" in refused
-
-    assert confirmed(overview(), "--yes", "--accept-only-holder", "--accept-lost-access", monkeypatch=monkeypatch)
-
-
-def test_without_a_terminal_and_without_yes_nothing_happens(switched_on, monkeypatch):
-    assert not confirmed(overview(), monkeypatch=monkeypatch)
 
 
 class Services:
@@ -108,15 +103,12 @@ async def test_a_dry_run_shows_the_review_and_upgrades_nothing(switched_on, caps
 
     assert await cli_vault._upgrade(services, args, False) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "THE REVIEW", "Without a terminal this upgrade needs: --yes", "Nothing was changed."]
+        "THE REVIEW", "Without a terminal, upgrade exactly this review with: --review THE-CODE",
+        "Nothing was changed."]
     assert not services.upgrades
 
-    assert await cli_vault._upgrade(Services(overview("sole_holder", "members_lose_access")), args, False) == 0
-    needed = capsys.readouterr().out
-    assert "needs: --yes --accept-only-holder --accept-lost-access" in needed
-    assert "--accept-lost-access: Bob: members_lose_access." in needed
-
     assert await cli_vault._upgrade(Services(overview(blockers=("cannot_upgrade",))), args, False) != 0
+    assert "--review" not in capsys.readouterr().out
 
 
 @pytest.mark.asyncio

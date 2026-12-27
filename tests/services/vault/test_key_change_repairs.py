@@ -175,3 +175,47 @@ async def test_a_holder_who_may_no_longer_have_access_is_named_by_the_change(tmp
 ], ids=["spaces", "format-characters", "joiners", "controls", "empty", "long"])
 def test_shown_text_is_one_short_visible_line(value: str, shown: str) -> None:
     assert shown_text(value, "nothing") == shown
+
+
+@pytest.mark.asyncio
+async def test_a_removal_that_cannot_be_noted_says_so_and_what_to_do(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key()
+    send = owner.service.request_signed
+
+    def full(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    async def then_full(method: str, path: str, **kwargs: Any) -> Any:
+        answer = await send(method, path, **kwargs)
+        if method == "DELETE":
+            owner.state.remember_removed_recovery_key = full
+        return answer
+
+    owner.service.request_signed = then_full
+
+    result = await removed(owner, key)
+
+    assert result["state_note"].startswith("The vault recovery key was removed; this computer could not note it")
+    assert f"escrow list --vault {VAULT}" in result["state_note"]
+
+
+def test_the_log_line_names_no_command_without_a_vault(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING):
+        log_blocked_rotation(None)
+
+    assert "needs somebody" in caplog.text and "--vault" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_noted_reports_are_read_once_for_a_run_over_many_people(tmp_path: Path) -> None:
+    owner = Owner(tmp_path, (BOB, "granted", True))
+    vault = await owner.here.vaults.get_vault(VAULT)
+    reads: list = []
+    marks = owner.state.report_marks
+    owner.state.report_marks = lambda vault_id: reads.append(vault_id) or marks(vault_id)
+
+    may = owner.here.vaults.roster.gate(vault)
+
+    assert [may(row["identity"]) for row in vault["roster"]] == [True, True]
+    assert reads == [VAULT]

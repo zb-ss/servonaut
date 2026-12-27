@@ -181,9 +181,14 @@ class _Change:
             self.vault, identities_of(self.vault) or {})
         listed = identities_of(self.vault) or {}
         # Without a known author, a reported identity's word is all there is about an item.
-        unknown = [item for item in items if str(item.get("author_identity_id")) not in listed
-                   and str(item.get("wrapper_identity_id")) in reported]
-        theirs = [item for item in items if str(item.get("author_identity_id")) in reported or item in unknown]
+        unknown = {
+            str(item["item_id"]) for item in items
+            if str(item.get("author_identity_id")) not in listed and str(item.get("wrapper_identity_id")) in reported
+        }
+        theirs = [
+            item for item in items
+            if str(item.get("author_identity_id")) in reported or str(item["item_id"]) in unknown
+        ]
         if not theirs:
             return None
         names = []

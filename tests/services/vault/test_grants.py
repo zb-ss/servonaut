@@ -26,7 +26,7 @@ async def test_a_member_who_is_not_to_be_used_gets_no_grant(
     monkeypatch.setattr(module, "current_identity", lambda _store: SimpleNamespace())
     roster = SimpleNamespace(
         waits=lambda _identity: waits, unlisted=lambda _vault, _identity: unlisted,
-        may_be_given_a_key=lambda _vault, _identity: True)
+        gate=lambda _vault: lambda _identity: True)
     vaults = SimpleNamespace(
         roster=roster, verify_vault=lambda _vault: None, open_my_grant=lambda _vault: b"k" * 32,
         _identity_store=None, _signed=AsyncMock(), key_change_due=lambda _vault: False,

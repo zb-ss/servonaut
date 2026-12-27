@@ -61,7 +61,7 @@ from servonaut.services.vault.display import (
     key_change_required, markup_literal, may_change_vault_key, member_approval_lines, own_identity_reported,
     registered_question_who, role_label, roster_status_label,
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
-    strip_terminal_controls, terminal_safe,
+    shown_text, strip_terminal_controls, terminal_safe,
 )
 from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
 from servonaut.services.vault.errors import (
@@ -490,7 +490,7 @@ class VaultPendingDeviceModal(ButtonKeysMixin, ModalScreen[bool]):
         self._device = device
 
     def compose(self) -> ComposeResult:
-        name = str(self._device.get("device_name") or self._device.get("name") or tr("New device"))
+        name = shown_text(self._device.get("device_name") or self._device.get("name") or "", tr("New device"))
         platform = str(self._device.get("platform") or tr("unknown platform"))
         yield SafeHeader()
         yield DialogNotificationSpace()

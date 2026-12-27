@@ -6,7 +6,9 @@ import ast
 import copy
 import errno
 import inspect
+import re
 import time
+from datetime import date, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,6 +17,8 @@ import pytest
 from e2e.journeys.vault.test_fake_vault_format2 import MEMBER, OWNER, World
 from e2e.journeys.vault.test_fake_vault_reported_owner_app import admin_computer, own, reset_identity
 from servonaut.services.api_client import APIError
+from servonaut.services.format2_switch import Format2Switch
+from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault import key_change_items, recovery_key_admin, rotation, upgrade
 from servonaut.services.vault.format_upgrade import StepRefused
 from servonaut.services.vault.formats import ONE
@@ -524,18 +528,186 @@ async def test_an_old_recovery_key_that_stops_the_owed_change_is_no_circle(fake_
 
 
 @pytest.mark.asyncio
-async def test_somebody_never_seen_here_is_marked_and_the_vault_is_named(fake_cloud):
+async def test_somebody_new_on_this_computer_stays_marked_however_often_it_reads(fake_cloud, monkeypatch):
     world = World(fake_cloud)
     vault_id, here = await team(world)
-    fresh = computer(world, "fresh")
+    today = date.today()
+    mark = f"[new on this computer since {today.day} {today:%b}] "
 
-    first = await upgrade.review(fresh.service, vault_id, devices=no_devices)
-    known = await upgrade.review(here.service, vault_id, devices=no_devices)
+    for _read in range(3):
+        overview = await upgrade.review(here.service, vault_id, devices=no_devices)
+        line = next(line for line in upgrade.describe(overview) if f"(user {MEMBER})" in line)
+        assert line.startswith(f"  {mark}")
+    assert OWNER not in overview.marks
+    assert overview.vault == f'"{stored(world, vault_id)["name"]}" ({vault_id})'
 
-    assert first.unseen == {MEMBER} and not known.unseen
-    assert "never seen on this computer before" in "\n".join(upgrade.describe(first))
-    assert "never seen" not in "\n".join(upgrade.describe(known))
-    assert first.vault == f'"{stored(world, vault_id)["name"]}" ({vault_id})'
+    monkeypatch.setattr(upgrade, "_today", lambda: today + timedelta(days=30))
+    later = await upgrade.review(here.service, vault_id, devices=no_devices)
+    assert later.marks == {}
+
+
+@pytest.mark.asyncio
+async def test_a_person_pinned_before_the_day_was_noted_has_no_mark(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    here.vaults._state.update(lambda state: state.pop("pin_days", None))
+
+    overview = await upgrade.review(here.service, vault_id, devices=no_devices)
+
+    assert overview.marks == {}
+
+
+def rows_of(world: World, vault_id: str) -> dict[int, dict[str, Any]]:
+    return {row["user_id"]: row for row in stored(world, vault_id)["roster"]}
+
+
+@pytest.mark.parametrize("copied", ["", " ", "\u200b", "capitals"], ids=["same", "spaces", "invisible", "capitals"])
+@pytest.mark.asyncio
+async def test_two_people_under_one_name_are_both_marked(fake_cloud, copied):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    rows = rows_of(world, vault_id)
+    name = "Grace Example"
+    rows[OWNER]["display_name"] = name
+    rows[MEMBER]["display_name"] = name.upper() if copied == "capitals" else f"{name[:2]}{copied.strip()}{name[2:]}{copied}"
+
+    overview = await upgrade.review(here.service, vault_id, devices=no_devices)
+
+    assert f"same name as user {OWNER}" in overview.marks[MEMBER]
+
+
+@pytest.mark.asyncio
+async def test_a_name_this_computer_noted_for_another_user_is_marked(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    here.vaults._state.remember_names({999: "Grace Example <grace@example.com>"})
+    rows_of(world, vault_id)[MEMBER]["display_name"] = "Grace Example"
+
+    overview = await upgrade.review(here.service, vault_id, devices=no_devices)
+
+    assert "same name as user 999" in overview.marks[MEMBER]
+
+
+@pytest.mark.asyncio
+async def test_a_name_cannot_stand_for_lines_of_the_review_and_no_id_of_the_hint_is_shown(
+    fake_cloud, monkeypatch,
+):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    padded = "Old" + " " * 90 + "No access until they update Servonaut:" + "\u2003" * 90 + "Intern"
+    rows_of(world, vault_id)[MEMBER]["display_name"] = padded
+    read = here.vaults.get_vault
+
+    async def with_a_hint(wanted: str) -> Any:
+        vault = await read(wanted)
+        vault["format_upgrade"] = {"enabled": True, "own_devices_outdated": ["\x1b[2J\nevil"]}
+        return vault
+
+    monkeypatch.setattr(here.vaults, "get_vault", with_a_hint)
+
+    async def hinted(*_args: Any) -> list[dict[str, Any]]:
+        return []
+
+    overview = await upgrade.review(here.service, vault_id, devices=hinted)
+    lines = upgrade.describe(overview)
+
+    assert not any("\x1b" in line or "\n" in line or "evil" in line for line in lines)
+    assert "  one more device the service names" in lines
+    line = next(line for line in lines if f"(user {MEMBER})" in line)
+    assert "  " not in line.strip() and len(line) < 220
+
+
+@pytest.mark.asyncio
+async def test_the_code_of_a_review_is_good_for_exactly_that_review(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    recovery_key(world, vault_id, "safe")
+    shown = await upgrade.review(here.service, vault_id, devices=no_devices)
+    code, other_code = shown.code(), shown.code()
+
+    again = await upgrade.review(here.service, vault_id, devices=no_devices)
+    assert again.agreed_by(code) and again.agreed_by(code.lower()) and code != other_code
+    assert not again.agreed_by("") and not again.agreed_by("AAAAAAAA-AAAAAAAA-AAAAAAAA-AAAAAAAA")
+    assert re.fullmatch(r"(?:[A-Z2-7]{8}-){3}[A-Z2-7]{8}", code)
+
+    # A change of a name past the point where it is cut shows nowhere and still counts.
+    row = rows_of(world, vault_id)[MEMBER]
+    row["display_name"] = "Long " * 20
+    long = await upgrade.review(here.service, vault_id, devices=no_devices)
+    code = long.code()
+    row["display_name"] = "Long " * 20 + "tail"
+    changed = await upgrade.review(here.service, vault_id, devices=no_devices)
+    assert upgrade.describe(changed) == upgrade.describe(long) and not changed.agreed_by(code)
+
+    result = await upgraded(here, vault_id, confirm=lambda overview: overview.agreed_by(changed.code()))
+    assert result["lost_access_user_ids"] == []
+    assert [person["user_id"] for person in result["recipient_details"]] == sorted([OWNER, MEMBER])
+    assert all(len(person["safety_number"].split()) == 12 for person in result["recipient_details"])
+
+
+@pytest.mark.asyncio
+async def test_somebody_who_holds_the_key_and_would_drop_out_is_named_with_a_way_out(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    world.cloud.set_member_role(vault_id, MEMBER, "viewer")
+    rows_of(world, vault_id)[MEMBER].update(status="granted", grant_status="granted")
+
+    with pytest.raises(VaultUserError) as caught:
+        await upgraded(here, vault_id)
+    assert f"(user {MEMBER}, " in str(caught.value) and "servonaut vault rotate" in str(caught.value)
+
+    await here.service.rotate(vault_id)
+    held = stored(world, vault_id)
+    assert held["grants"].get(MEMBER, {}).get("version") != held["current_version"]
+    # What the service says of somebody without a grant who may hold none.
+    rows_of(world, vault_id)[MEMBER].update(status="not_eligible", grant_status="not_eligible")
+    result = await upgraded(here, vault_id)
+
+    assert [person["user_id"] for person in result["recipient_details"]] == [OWNER]
+
+
+@pytest.mark.parametrize("when", ["looking", "before-the-request"])
+@pytest.mark.asyncio
+async def test_notes_that_cannot_be_written_send_nothing_and_say_so(fake_cloud, monkeypatch, when):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    state = here.vaults._state
+
+    def full(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def yes(_overview: Any) -> bool:
+        monkeypatch.setattr(state, "_write", full)
+        return True
+
+    if when == "looking":
+        monkeypatch.setattr(state, "_write", full)
+    with pytest.raises(VaultUserError, match="Nothing was sent"):
+        await upgraded(here, vault_id, confirm=yes)
+
+    assert not is_newer(world, vault_id)
+
+
+@pytest.mark.parametrize("before", [None, True], ids=["nothing-noted", "noted"])
+@pytest.mark.asyncio
+async def test_a_clear_no_puts_back_what_was_noted_about_a_recovery_key(fake_cloud, monkeypatch, before):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    if before is not None:
+        here.vaults._state.record_had_recovery_key(vault_id, before)
+
+    signed = here.vaults._signed
+
+    async def refused(method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+        if not path.endswith("/rotate"):
+            return await signed(method, path, *args, **kwargs)
+        raise APIError(status=409, code="stale_version", message="changed")
+
+    monkeypatch.setattr(here.vaults, "_signed", refused)
+    with pytest.raises((VaultUserError, APIError)):
+        await upgraded(here, vault_id)
+
+    assert here.vaults._state.had_recovery_key(vault_id) is before
 
 
 def test_the_grave_lines_stand_next_to_the_question_and_long_lists_are_cut():
@@ -624,3 +796,63 @@ async def test_an_upgrade_this_computer_cannot_note_is_made_and_says_so(fake_clo
     assert result["state_note"].startswith("The key was changed; this computer could not note it")
     assert result["state_note"] in upgrade.describe_done(result)
 
+
+
+def older_computer(world: World, name: str) -> SimpleNamespace:
+    """The owner's other computer, its app without the newer format."""
+    here = computer(world, name)
+    api = here.api
+    api.format2 = Format2Switch(False)
+
+    async def request_signed(method: str, path: str, *, json: dict, device: Any) -> dict:
+        response = world.call(method, path, None if method == "GET" else json, header=None)
+        answer = response.json()
+        if response.status_code >= 400:
+            error = answer.get("error") if isinstance(answer.get("error"), dict) else answer
+            raise APIError(code=str(error.get("code")), message="refused", status=response.status_code,
+                           details=error.get("details"))
+        return answer
+
+    async def get(path: str) -> dict[str, Any]:
+        return world.call("GET", path, header=None).json()
+
+    api.request_signed, api.get = request_signed, get
+    here.vaults._switch = Format2Switch(False)
+    return here
+
+
+#: Sharing, custody, import and a new recovery key open the grant first, as "open" does below.
+DOORS = {
+    "write": lambda here, vault_id: here.items.write_item(
+        vault_id, ITEM, "secret", {"name": "db", "value": "old"}, expected_revision=1),
+    "key-change": lambda here, vault_id: here.service.rotate(vault_id),
+}
+
+
+@pytest.mark.parametrize("secret", [True, False], ids=["with-a-secret", "without"])
+@pytest.mark.asyncio
+async def test_the_app_without_the_newer_format_says_update_at_every_door(fake_cloud, secret):
+    world = World(fake_cloud)
+    vault_id = world.team()
+    world.publish(OWNER)
+    world.publish(MEMBER)
+    here = computer(world, "here")
+    if secret:
+        await here.items.write_item(vault_id, ITEM, "secret", {"name": "db", "value": "kept"}, expected_revision=0)
+    await upgraded(here, vault_id)
+    old = older_computer(world, "old")
+
+    async def open_grant() -> None:
+        old.vaults.open_my_grant(await old.vaults.get_vault(vault_id))
+
+    async def grant_run() -> None:
+        await GrantProcessor(old.vaults).process_auto_grants(await old.vaults.get_vault(vault_id))
+
+    for name, door in (("open", open_grant), ("grant-run", grant_run)):
+        with pytest.raises(Exception) as caught:
+            await door()
+        assert "update Servonaut" in str(caught.value), (name, repr(caught.value))
+    for name, call in DOORS.items():
+        with pytest.raises(Exception) as caught:
+            await call(old, vault_id)
+        assert "update Servonaut" in str(caught.value), (name, repr(caught.value))

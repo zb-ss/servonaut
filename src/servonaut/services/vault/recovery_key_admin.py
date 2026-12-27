@@ -9,12 +9,13 @@ from typing import Any
 from servonaut.services.api_client import APIError
 
 from .chain import FORMAT_TWO, VerifiedChain
-from .display import terminal_safe
+from .display import shown_text, terminal_safe
 from .errors import VaultUserError, vault_failure_reason
 from .format2_state import removal_refused
 from .removed_keys import (
     Revocation, excluded_ids, listed_rows, live_keys, may_remove, revocation, short_id,
 )
+from .state_note import disk_failed, removal_not_noted
 from .team_vault_client import current_identity
 
 #: Shown the label and short id of the key, and whether another one stays to open the vault.
@@ -126,7 +127,7 @@ async def remove_key(
         raise VaultUserError(_NOT_OWNER)
     row = _named(vault, key)
     escrow_id = str(row["escrow_id"])
-    label = terminal_safe(row.get("label") or "")
+    label = shown_text(row.get("label") or "")
     left_out = excluded_ids(vaults, vault_id) | {escrow_id}
     others = any(str(other.get("escrow_id")) not in left_out for other in live_keys(vault))
     answer = confirm(label, short_id(escrow_id), others)
@@ -134,12 +135,15 @@ async def remove_key(
         answer = await answer
     if answer is not True:
         return None
-    await send_removal(vaults, vault_id, escrow_id)
-    return {"removed": label, "id": short_id(escrow_id), "vault_id": vault_id}
+    unnoted = await send_removal(vaults, vault_id, escrow_id)
+    removed = {"removed": label, "id": short_id(escrow_id), "vault_id": vault_id}
+    if unnoted:
+        removed["state_note"] = unnoted
+    return removed
 
 
-async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> None:
-    """Send the removal and remember it.
+async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> str | None:
+    """Send the removal and remember it; a sentence if it went through and could not be noted.
 
     For a vault of the newer format the change of its key is noted first, so
     that it is made also when this run stops.  A clear refusal drops that note
@@ -169,7 +173,13 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> None:
     except BaseException:  # stopped while the request was out
         vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
         raise
-    vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
+    try:
+        vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
+    except Exception as exc:  # noqa: BLE001 - the key is removed; only the note is missing
+        if not disk_failed(exc):
+            raise
+        return removal_not_noted(exc, vault_id)
+    return None
 
 
 async def _still_stands(vaults: Any, vault_id: str, escrow_id: str) -> bool:

@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
-from .display import terminal_safe
+from .display import shown_text, terminal_safe
 from .reset_impact import ResetImpact, VaultAtStake
 from .start_over import (
     ESCROW,
@@ -284,7 +284,7 @@ def problem_step(code: str, vault: Mapping[str, Any]) -> NextStep:
         )
     if code in _PERSONAL_STEPS:
         return _PERSONAL_STEPS[code]
-    name = terminal_safe(vault.get("name") or "Unnamed vault")
+    name = shown_text(vault.get("name") or "", "Unnamed vault")
     if code == "held_by_member":
         return NextStep(code, _held_message(name, vault))
     if code == HOLDER_NEEDS_SUPPORT:

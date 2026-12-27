@@ -1360,7 +1360,7 @@ async def test_nothing_is_written_under_a_placeholder_grant() -> None:
     service = _Service([])
     _placeholder_grant(service)
 
-    with pytest.raises((KeyError, VaultStateError)):
+    with pytest.raises(VaultUserError, match="update Servonaut"):
         await service.item_service.write_item(VAULT_ID, ITEM_ID, "secret", SECRET, expected_revision=0)
     assert service.posts == []
 

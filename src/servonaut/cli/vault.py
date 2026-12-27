@@ -31,15 +31,7 @@ from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
-    TEAM_VAULT_KEY_NOTE,
-    approval_question,
-    grant_summary,
-    member_approval_lines,
-    key_change_required_line,
-    rotation_summary,
-    vault_key_rotated_first,
-    ssh_rotation_failure,
-    terminal_safe,
+    TEAM_VAULT_KEY_NOTE, approval_question, grant_summary, key_change_required_line, member_approval_lines, rotation_summary, shown_text, ssh_rotation_failure, terminal_safe, vault_key_rotated_first,
 )
 from servonaut.services.vault.errors import (
     UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultDuplicateKey, VaultKeyInUse, VaultUserError,
@@ -141,13 +133,9 @@ def _add_upgrade_parser(commands: Any) -> None:
     upgrade.add_argument("--vault", required=True, help=_VAULT_HELP)
     mode = upgrade.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Show what the upgrade would do and change nothing.")
-    mode.add_argument("--yes", action="store_true", help="Upgrade without asking, after showing the same review.")
-    upgrade.add_argument(
-        "--accept-only-holder", action="store_true",
-        help="Upgrade even though you would be the only person who can open the vault.")
-    upgrade.add_argument(
-        "--accept-lost-access", action="store_true",
-        help="Upgrade even though somebody who can open the vault today cannot afterwards.")
+    mode.add_argument(
+        "--review", metavar="CODE",
+        help="Upgrade without asking if the review is still the one a dry run printed this code with.")
 
 
 def add_vault_parser(subparsers: Any) -> None:
@@ -552,7 +540,7 @@ def _print_vaults(vaults: Any, user_id: Any = None) -> None:
     for vault in rows:
         counts = vault.get("counts") if isinstance(vault.get("counts"), Mapping) else {}
         table.append((
-            terminal_safe(vault.get("name") or "Unnamed vault"), _vault_kind(vault),
+            shown_text(vault.get("name") or "", "Unnamed vault"), _vault_kind(vault),
             _VAULT_STATE_WORDS[vault_state(vault)],
             str(counts.get("items", 0)), str(counts.get("open_exposures", 0)),
             terminal_safe(vault.get("vault_id") or ""),
@@ -568,7 +556,7 @@ def _print_created_vault(vault: Any) -> None:
     if not isinstance(vault, Mapping):
         _print(vault, json_output=False)
         return
-    name = terminal_safe(vault.get("name") or "Unnamed vault")
+    name = shown_text(vault.get("name") or "", "Unnamed vault")
     vault_id = terminal_safe(vault.get("vault_id") or "")
     kind = _vault_kind(vault)
     if kind.startswith("team "):
@@ -635,33 +623,27 @@ def _rotation_questions(output: bool) -> dict[str, Any]:
     return {"recovery_key": _ask_about_returned_key, "ask": _ask_about_key_change}
 
 
-#: The flag for each warning of an upgrade that one yes does not cover.
-_OWN_YES = {
-    "sole_holder": ("--accept-only-holder", "accept_only_holder"),
-    "members_lose_access": ("--accept-lost-access", "accept_lost_access"),
-}
-
-
-def _flag_lines(overview: Any) -> list[str]:
-    """What an upgrade of this vault needs from somebody without a terminal."""
-    grave = upgrade_rules.grave(overview)
-    lines = [f"Without a terminal this upgrade needs: {' '.join(['--yes', *(_OWN_YES[code][0] for code, _ in grave)])}"]
-    lines.extend(f"  {_OWN_YES[code][0]}: {accepted}" for code, accepted in grave)
-    return lines
-
-
 def _confirm_upgrade(args: argparse.Namespace, overview: Any) -> bool:
-    """Show the review on standard error and ask; each grave warning needs its own yes."""
+    """Show the review on standard error and ask; each grave warning needs its own yes.
+
+    The code of a dry run is the yes to exactly the review it was printed with,
+    and the only yes there is without a terminal.
+    """
     print("\n".join(upgrade_rules.describe(overview)), file=sys.stderr)
-    missing = [
-        (*_OWN_YES[code], accepted) for code, accepted in upgrade_rules.grave(overview)
-        if not getattr(args, _OWN_YES[code][1])
-    ]
-    if missing and (args.yes or not sys.stdin.isatty()):
-        for flag, _given, accepted in missing:
-            print(f"Not upgraded: {accepted} Add {flag} if that is right.", file=sys.stderr)
+    look_again = f"`servonaut vault upgrade --vault {terminal_safe(args.vault)} --dry-run`"
+    if args.review is not None:
+        if overview.agreed_by(args.review):
+            return True
+        print(
+            "Not upgraded: something changed since that review, or the code is not its code. Look again with "
+            f"{look_again} and pass the new code.", file=sys.stderr)
         return False
-    for _flag, _given, accepted in missing:
+    if not sys.stdin.isatty():
+        print(
+            f"Not upgraded: there is nobody to ask. Look at the review with {look_again} and pass its code with "
+            "`--review`.", file=sys.stderr)
+        return False
+    for _code, accepted in upgrade_rules.grave(overview):
         if not _confirm(args, f"{accepted} Go on anyway?"):
             return False
     return _confirm(args, "Upgrade this vault")
@@ -672,15 +654,20 @@ async def _upgrade(services: Any, args: argparse.Namespace, output: bool) -> int
         overview = await _invoke(services, "review_upgrade", vault_id=args.vault)
         lines = upgrade_rules.describe(overview)
         blocked = bool(overview.review.blockers or overview.items_problem)
-        flags = [] if blocked else _flag_lines(overview)
+        code = None if blocked else overview.code()
         if output:
             _print({"vault_id": overview.review.vault_id, "dry_run": True, "can_upgrade": not blocked,
                     "warnings": list(overview.review.warnings), "review": lines,
-                    "needs_without_terminal": flags}, json_output=True)
+                    "recipient_details": overview.recipients(),
+                    "lost_access_user_ids": list(overview.review.loses_access),
+                    "review_code": code}, json_output=True)
         else:
-            print("\n".join([*lines, *flags, "Nothing was changed."]))
+            if code is not None:
+                lines.append(f"Without a terminal, upgrade exactly this review with: --review {code}")
+            print("\n".join([*lines, "Nothing was changed."]))
         return _EXIT_ERROR if blocked else _EXIT_OK
-    asking = {} if output or not sys.stdin.isatty() else {"ask": _ask_about_key_change}
+    # With a code nothing is asked: it is the yes to what the dry run showed.
+    asking = {} if output or args.review is not None or not sys.stdin.isatty() else {"ask": _ask_about_key_change}
     result = await _invoke(
         services, "upgrade_vault", vault_id=args.vault,
         confirm=lambda overview: _confirm_upgrade(args, overview), **asking)
@@ -742,7 +729,7 @@ def _say_recovery_keys(listed: Mapping[str, Any], output: bool) -> None:
     if not keys:
         print("This vault has no vault recovery key.")
     for key in keys:
-        line = f'{terminal_safe(key["id"])}  "{terminal_safe(key["label"] or "")}"'
+        line = f'{terminal_safe(key["id"])}  "{shown_text(key["label"] or "")}"'
         if key["added"]:
             line += f"  added {terminal_safe(key['added'])}"
         if key["opens_current_vault_key"] is False:
@@ -766,6 +753,8 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
     vault_id = terminal_safe(args.vault)
     if not output:
         print(f'Removed the vault recovery key "{removed["removed"]}".', flush=True)
+    if removed.get("state_note"):
+        print(removed["state_note"], file=sys.stderr, flush=True)
     still_old = "The vault recovery key is removed, but the vault key is still the old one"
     repeat = f"Repeat with `servonaut vault rotate --vault {vault_id}`."
     try:

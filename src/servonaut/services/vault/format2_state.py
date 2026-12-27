@@ -12,6 +12,7 @@ import enum
 import logging
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
+from datetime import date
 from typing import Any
 
 from . import crypto, crypto_v2
@@ -55,6 +56,8 @@ _SENT = "sent_key_changes"
 _CONFIRMATION = "device_confirmation_owed"
 # The name a teammate had when their identity was first seen here.
 _PIN_NAMES = "pin_names"
+# The day a teammate's identity was first pinned here; none for pins from before this was noted.
+_PIN_DAYS = "pin_days"
 # The pins that signed something over an identity id: proof that they claim it.
 _ID_PROOFS = "identity_id_proofs"
 _KNOWN = "known_recovery_keys"
@@ -71,6 +74,7 @@ _SWITCHED_OFF = frozenset({"feature_disabled", "vault_read_only"})
 _MAX_DEVICE_NOTES = 16
 
 _HEX32 = re.compile(r"[0-9a-f]{64}")
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def removal_refused(status: int, code: str) -> bool:
@@ -405,17 +409,35 @@ class Format2State:
         _check(name is None or (isinstance(name, str) and bool(name)))
         return name
 
-    def remember_names(self, names: Mapping[int, str]) -> None:
-        """Note the names of pinned teammates.  The first one stays."""
+    def pin_names(self) -> dict[int, str]:
+        table = _table(self.load(), _PIN_NAMES)
+        _check(all(key.isdigit() and isinstance(name, str) for key, name in table.items()))
+        return {int(key): name for key, name in table.items()}
+
+    def first_seen(self, user_id: int) -> date | None:
+        """The day this computer first pinned them; ``None``: not noted."""
+        day = _entry(_table(self.load(), _PIN_DAYS), _account(user_id))
+        _check(day is None or (isinstance(day, str) and _DAY.fullmatch(day) is not None))
+        return None if day is None else date.fromisoformat(day)
+
+    def remember_names(
+        self, names: Mapping[int, str], *, first_pinned: Iterable[int] = (), day: str = "",
+    ) -> None:
+        """Note the names of pinned teammates, and the day of those pinned just now.  The first one stays."""
         new = {_account(user_id): _name(name) for user_id, name in names.items()}
+        days = {_account(user_id): day for user_id in first_pinned}
 
         def record(state: dict[str, Any]) -> None:
             table = _table(state, _PIN_NAMES)
             added = {account: name for account, name in new.items() if account not in table}
             if added:
                 state[_PIN_NAMES] = {**table, **added}
+            noted = _table(state, _PIN_DAYS)
+            fresh = {account: value for account, value in days.items() if account not in noted}
+            if fresh:
+                state[_PIN_DAYS] = {**noted, **fresh}
 
-        if new:
+        if new or days:
             self.update(record)
 
     # --- our own keys ------------------------------------------------------
@@ -779,6 +801,31 @@ class Format2State:
         value = _entry(_table(self.load(), _HAD_KEY), _name(vault_id))
         _check(value is None or isinstance(value, bool))
         return value
+
+    def restore_had_recovery_key(self, vault_id: str, had: bool | None) -> None:
+        """Put back what was noted before an upgrade that the service refused."""
+        if had is not None:
+            self.record_had_recovery_key(vault_id, had)
+            return
+        _name(vault_id)
+
+        def forget(state: dict[str, Any]) -> None:
+            table = _table(state, _HAD_KEY)
+            table.pop(vault_id, None)
+            state[_HAD_KEY] = table
+
+        self.update(forget)
+
+    def report_marks(self, vault_id: str) -> tuple[frozenset[bytes], frozenset[bytes], Any]:
+        """Everything noted about reports, from one reading of the file."""
+        state = self.load()
+        fingerprints, keys = (
+            frozenset(_strings(state.get(table, []))) | unstored
+            for table, unstored in zip((_COMPROMISED, _COMPROMISED_SIGNING), self._unstored_reports))
+        return (
+            frozenset(map(_bytes32, fingerprints)), frozenset(map(_bytes32, keys)),
+            self.reported_grant_note(vault_id, state),
+        )
 
     def record_had_recovery_key(self, vault_id: str, had: bool) -> None:
         """Noted at an upgrade, or a person's answer; the last one said counts."""

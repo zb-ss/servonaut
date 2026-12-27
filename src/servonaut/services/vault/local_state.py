@@ -193,13 +193,13 @@ class VaultLocalState(Format2State):
 
         self.update(clear)
 
-    def reported_grant_note(self, vault_id: str) -> dict[str, Any] | None:
+    def reported_grant_note(self, vault_id: str, state: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """The approval of a reported identity's grant that is not settled by a key change yet.
 
         A note that cannot be read is ``{"damaged": True}``: it approves
         nothing, and the key change it stands for is still due.
         """
-        return _reported_note(self.load(), vault_id)
+        return _reported_note(self.load() if state is None else state, vault_id)
 
     def reported_grant_vault_ids(self) -> list[str]:
         notes = self.load().get("reported_grants")

@@ -78,6 +78,8 @@ class _Run:
     ask: KeyChangeAnswer | None
     #: The users without published keys that were named before anything was asked.
     named: set[Any] = field(default_factory=set)
+    #: What to say about a removal this computer could not note.
+    unnoted: list[str] = field(default_factory=list)
 
     @property
     def vault_id(self) -> str:
@@ -156,8 +158,9 @@ async def rotate_once(
         unnoted = not_noted(exc)
     unnoted = await _settle_after(run, made.facts, [key.escrow_id for key in recovery.seal]) or unnoted
     result: dict[str, Any] = {"vault_id": run.vault_id, "version": made.facts.version}
-    if unnoted:
-        result["state_note"] = unnoted
+    notes = [*run.unnoted, *([unnoted] if unnoted else [])]
+    if notes:
+        result["state_note"] = " ".join(dict.fromkeys(notes))
     if waiting:
         result["pending"] = waiting
     if left_out:
@@ -349,13 +352,15 @@ async def _decide(run: _Run, question: RecoveryKeyQuestion) -> bool:
 
 async def _remove(run: _Run, escrow_id: str) -> None:
     try:
-        await recovery_key_admin.send_removal(run.client, run.vault_id, escrow_id)
+        unnoted = await recovery_key_admin.send_removal(run.client, run.vault_id, escrow_id)
     except recovery_key_admin.RemovalRefused as exc:
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}{exc}") from exc
     except APIError as exc:
         raise VaultRotationBlockedError(
             f"{_NOT_CHANGED}a recovery key could not be removed. Remove it with "
             f"{remove_command(run.vault, escrow_id)}.") from exc
+    if unnoted:
+        run.unnoted.append(unnoted)
 
 
 # --- The new version ------------------------------------------------------------
