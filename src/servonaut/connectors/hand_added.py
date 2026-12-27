@@ -198,7 +198,14 @@ def _matched_field(custom: Row, row: Row) -> Optional[str]:
 
 
 def hidden_custom_ids(rows: Sequence[Row], section: "ConnectorsConfig") -> Set[str]:
-    """The ids of the hand-added servers in *rows* that a listing leaves out.
+    """The ids of :func:`hidden_twins`."""
+    return set(hidden_twins(rows, section))
+
+
+def hidden_twins(rows: Sequence[Row], section: "ConnectorsConfig") -> Dict[str, str]:
+    """``{hand-added id: id of the connector's server listed in its place}``.
+
+    The keys are the ids of the hand-added servers in *rows* that a listing leaves out.
 
     One is left out only while the connector's server it was hidden for is in
     *rows* too, its connector is switched on, and the two still match. A
@@ -208,18 +215,18 @@ def hidden_custom_ids(rows: Sequence[Row], section: "ConnectorsConfig") -> Set[s
     entries = getattr(section, "hidden_custom_servers", None)
     families = _families(section)
     if not isinstance(entries, list) or not entries or not families:
-        return set()
+        return {}
     hidden: Dict[str, List[Tuple[str, str]]] = {}
     for entry in entries:
         hidden.setdefault(entry.name, []).append((entry.family, entry.server_id))
     twins = {key: row for row in rows if (key := _connector_key(row, families))}
-    found: Set[str] = set()
+    found: Dict[str, str] = {}
     for row in rows:
         if not _is_own_custom(row):
             continue
         for key in hidden.get(_text(row.get("name"), _NAME_MAX), ()):
             if key in twins and _matched_field(row, twins[key]):
-                found.add(str(row.get("id")))
+                found[str(row.get("id"))] = key[1]
     return found
 
 

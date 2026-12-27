@@ -17,10 +17,12 @@ from textual.css.query import NoMatches
 from textual.containers import Container, Grid, Vertical, VerticalScroll, Horizontal
 from textual.screen import ModalScreen
 from textual.timer import Timer
+from textual.message import Message
 from textual.widgets import Button, Footer, Input, Label, Static, TextArea
 from textual.worker import Worker, WorkerState
 
-from servonaut.connectors.hand_added import drop_hidden, hidden_custom_ids
+from servonaut.connectors import registration
+from servonaut.connectors.hand_added import drop_hidden, hidden_twins
 from servonaut.i18n import tr, trc, trn
 from servonaut.providers.asked import asked_by_user
 from servonaut.providers.descriptors import registered, title_for
@@ -48,7 +50,12 @@ from servonaut.screens._fleet_filter import (
     summary,
 )
 from servonaut.screens._fleet_load import FleetLoad, format_ago, render_load
-from servonaut.screens._fleet_notes import current_notes, inventory_note
+from servonaut.screens._fleet_notes import (
+    current_notes,
+    inventory_note,
+    sync_listed_twice,
+    sync_stopped,
+)
 from servonaut.screens.fleet_notes_dialog import REFRESH, FleetNotesModal
 from servonaut.screens._footer_fit import fit_footer
 from servonaut.widgets._layout_refit import LayoutRefitMixin
@@ -76,7 +83,14 @@ from servonaut.screens._demo_resolve import (
     team_rows,
 )
 from servonaut.services.memory.provider import instance_provider
-from servonaut.utils.lasting_notes import INCOMPLETE, LastingNote, LastingNotes, NoteTarget
+from servonaut.utils.lasting_notes import (
+    INCOMPLETE,
+    LISTED_TWICE,
+    STOPPED,
+    LastingNote,
+    LastingNotes,
+    NoteTarget,
+)
 from servonaut.utils.instance_resolver import display_name, is_aws_row, row_identity
 from servonaut.utils.markup import literal
 if TYPE_CHECKING:
@@ -485,6 +499,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     # Debounce delay for search input (seconds)
     _SEARCH_DEBOUNCE = 0.15
 
+    class ConnectorsChanged(Message):
+        """What keeps a connector from being started has changed."""
+
     # How long a refresh marks the servers it added or changed (seconds).
     _MARK_SECONDS = 6.0
 
@@ -831,6 +848,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         if self.is_being_dismantled():
             return
         self._notes().subscribe(self._render_notes)
+        registration.subscribe(self._connectors_changed)
         self._expect_team_memory_load("startup")
         try:
             self._load_on_mount()
@@ -842,6 +860,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def on_unmount(self) -> None:
         self._notes().unsubscribe(self._render_notes)
+        registration.unsubscribe(self._connectors_changed)
 
     def on_screen_suspend(self) -> None:
         # The vault key dialog now covers the list: the note announcing it is done.
@@ -855,6 +874,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._updated_timer is None:
             self._updated_timer = self.set_interval(1.0, self._sync_updated)
         self._sync_from_app_instances()
+        # A choice made on the review screen or in Settings changes what is listed.
+        if getattr(self.app, "listed_twice_generation", 0) != getattr(self, "_seen_review", 0):
+            if self.query(InstanceTable):
+                self._update_table()
 
     def _sync_from_app_instances(self) -> None:
         if self.is_being_dismantled() or not self.is_attached or not self.query(InstanceTable):
@@ -917,6 +940,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
         # What a saved list left out is said from the first drawing on.
         self._notes().replace_kind(INCOMPLETE, current_notes(self.app))
+        self._sync_lasting_states()
         self._render_notes()
 
         # The teams' shared servers are never cached: listed on every start.
@@ -1109,8 +1133,11 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             self._release_team_memory_hold()
             return
         provider = title_for(family)
+        stopped = self._is_stopped(family)
         if worker.error:
             self._release_team_memory_hold()
+            if stopped:
+                return  # the line above the list says it
             self.app.notify(
                 _refresh_error(provider, str(worker.error) or type(worker.error).__name__),
                 severity="error",
@@ -1125,7 +1152,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         self._reconcile_or_release()
         inventory = self.app.provider_inventory(family)
         fetch_error = getattr(inventory, "last_fetch_error", None)
-        if getattr(inventory, "left_out", False) is True:
+        if stopped or getattr(inventory, "left_out", False) is True:
             return  # a lasting state: the line above the list says it
         if isinstance(fetch_error, str) and fetch_error:
             if getattr(inventory, "last_fetch_partial", False) is True:
@@ -1575,7 +1602,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             lambda row: self._filter.matches(row, shared_ids=table._shared_by),
         )
         table.set_marks(self._marks, redraw=False)
-        table.populate(self._listed_instances())
+        listed = self._listed_instances()
+        table.set_also_known(self._hidden_names(listed))
+        table.populate(listed)
+        self._sync_lasting_states()
         self._sync_empty_fleet()
         self._sync_memory_banner()
         self._update_detail_panel()
@@ -1590,12 +1620,44 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             return self._instances
         # The real records decide: demo mode's stand-ins match nothing.
         real = real_fleet_rows(self.app) if getattr(self.app, "demo_mode", False) else None
-        hidden = hidden_custom_ids(real or self._instances, manager.get().connectors)
+        self._twins = hidden_twins(real or self._instances, manager.get().connectors)
+        hidden = set(self._twins)
         if not hidden:
             return self._instances
         return drop_hidden(
             self._instances, hidden, lambda shown: real_instance_id(self.app, shown),
         )
+
+    def _hidden_names(self, listed: List[dict]) -> Dict[str, List[str]]:
+        """The names of hidden entries, for the search to find their twins by."""
+        twins = getattr(self, "_twins", None)
+        if not twins:
+            return {}
+        identities = {
+            str(real_instance_id(self.app, row.get("id"))): row_identity(row) for row in listed
+        }
+        names: Dict[str, List[str]] = {}
+        for row in self._instances:
+            twin = twins.get(str(real_instance_id(self.app, row.get("id"))))
+            if twin and identities.get(twin):
+                names.setdefault(identities[twin], []).append(str(row.get("name") or ""))
+        return names
+
+    def _sync_lasting_states(self) -> None:
+        """The notes that follow from the rows and the connectors, not from a refresh."""
+        sync_stopped(self.app)
+        if getattr(self.app, "instances", None) is not None:
+            sync_listed_twice(self.app)
+        self._seen_review = getattr(self.app, "listed_twice_generation", 0)
+
+    def _connectors_changed(self) -> None:
+        """A sync found something else wrong; it may run on another thread."""
+        self.post_message(self.ConnectorsChanged())
+
+    def on_instance_list_screen_connectors_changed(self, event: Message) -> None:
+        if self.is_being_dismantled() or not self.query(InstanceTable):
+            return
+        sync_stopped(self.app)
 
     def _sync_empty_fleet(self) -> None:
         """Show the onboarding card only when providers are idle and no servers exist."""
@@ -1666,6 +1728,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 NoteRow(
                     self._shown_note(note, full=False),
                     note.target.label if note.target is not None and note.target.in_line else "",
+                    info=note.kind == LISTED_TWICE,
                 )
                 for note in self._notes().all()
             ],
@@ -1678,7 +1741,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         notes = self._notes().all()
         if notes:
             self.app.push_screen(
-                FleetNotesModal([(self._shown_note(note, full=True), note.target) for note in notes]),
+                FleetNotesModal(
+                    [(self._shown_note(note, full=True), note.target) for note in notes],
+                    warning=any(note.kind != LISTED_TWICE for note in notes),
+                ),
                 self._notes_answered,
             )
 
@@ -1978,11 +2044,20 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         else:
             error = self._load_error(key, event.worker)
             count = sum(1 for row in self._instances if row_source(row) == key)
-            left_out = not event.worker.error and self._note_left_out(key)
-            self._load.finish(key, count=count, error=error, left_out=left_out)
+            if self._is_stopped(key):
+                # The line says why there is nothing new; the report stays quiet.
+                self._notes().discard(key, INCOMPLETE)
+                self._load.drop(key)
+            else:
+                left_out = not event.worker.error and self._note_left_out(key)
+                self._load.finish(key, count=count, error=error, left_out=left_out)
         if not self._load.active:
             self._cycle_ended()
         self._render_load()
+
+    def _is_stopped(self, key: str) -> bool:
+        sync_stopped(self.app)
+        return any(note.key == (key, STOPPED) for note in self._notes().all())
 
     def _note_left_out(self, key: str) -> bool:
         """Keep the lasting note of *key* in step with the refresh that just ended.

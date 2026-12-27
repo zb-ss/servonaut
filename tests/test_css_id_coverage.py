@@ -66,6 +66,13 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         # The lasting notes above the server list are styled by their own
         # class (FleetNotes.DEFAULT_CSS); the id is a stable name for them.
         "fleet_notes",
+        # listed_twice.py: the text takes the shared screen-description class,
+        # the buttons sit in an action row and take the shared button styles.
+        "listed_twice_about",
+        "listed_twice_close",
+        "listed_twice_hide",
+        "listed_twice_keep",
+        "listed_twice_show",
         # files_dialogs.py ConflictDialog: the four action buttons sit in the
         # dialog's button row and take the shared Button/dialog defaults; the
         # ids exist only for the dialog's handlers and for tests.

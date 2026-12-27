@@ -74,6 +74,7 @@ _SCREEN_TO_NAV: dict[str, str] = {
     "TeamManagementScreen": "nav_teams",
     "AgentActivityScreen": "nav_agent_activity",
     "BugReportScreen": "nav_bug_report",
+    "ListedTwiceScreen": "nav_list",
     "ConnectorsScreen": "nav_connectors",
     "ConnectorDetailsScreen": "nav_connectors",
     "ConnectorAskScreen": "nav_connectors",

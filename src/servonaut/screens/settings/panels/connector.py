@@ -19,6 +19,7 @@ from servonaut.i18n import tr
 from servonaut.screens.settings.accounts import demo_redaction
 from servonaut.screens.settings.base import SettingsPanel
 from servonaut.screens.settings.connector_accounts import ConnectorAccountsSection
+from servonaut.screens.settings.connector_hidden import HiddenServersSection
 from servonaut.screens.settings.forms import setting_row
 from servonaut.utils.markup import literal
 
@@ -154,6 +155,7 @@ class ConnectorPanel(SettingsPanel):
             self._entry.record.family, self._shown_name, self._entry.manifest,
             can_start=self._can_start(), heading_classes="settings-group-title",
         )
+        yield HiddenServersSection(self._entry.record.family)
 
     @property
     def _switch_id(self) -> str:

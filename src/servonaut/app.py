@@ -437,6 +437,10 @@ class ServonautApp(NoticeStartApp):
         self.workspace_state = WorkspaceState()
         # States that last, drawn above the server list (see utils/lasting_notes).
         self.lasting_notes = LastingNotes()
+        # Pairs of servers listed twice whose review was closed without a choice.
+        self.listed_twice_waved: set = set()
+        # The connectors the list currently says are stopped.
+        self.stopped_note_sources: set = set()
         self.memory_first_connect_seen = set()
         self.memory_annotations_pulled_seen = set()
         self._initial_screen = initial_screen

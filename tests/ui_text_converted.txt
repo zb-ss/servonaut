@@ -219,3 +219,5 @@ widgets/transfer_queue_panel.py
 widgets/upsell_modal.py
 widgets/workspace/controls.py
 widgets/workspace/screen.py
+screens/listed_twice.py
+screens/settings/connector_hidden.py

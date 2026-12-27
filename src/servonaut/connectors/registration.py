@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, TYPE_CHECKING, Tuple
 
 from servonaut.connectors import rules
 from servonaut.connectors.store import (
@@ -79,6 +79,9 @@ _ours: Dict[str, tuple] = {}
 _records: List[Record] = []
 _problems: List[RegistrationProblem] = []
 _seen: Optional[tuple] = None
+# ``_problems`` as the last finished sync left them, for readers that must not wait.
+_published: Tuple[RegistrationProblem, ...] = ()
+_listeners: List[Callable[[], None]] = []
 
 
 def sync(config: "AppConfig") -> List[RegistrationProblem]:
@@ -86,12 +89,38 @@ def sync(config: "AppConfig") -> List[RegistrationProblem]:
 
     Only looks at the files' dates when nothing changed since the last call.
     """
+    global _published
     with _lock:
         try:
             _sync(config)
         except Exception as exc:  # noqa: BLE001 - connectors never stop the app
             logger.warning("The connectors could not be set up: %s", type(exc).__name__)
-        return list(_problems)
+        found = list(_problems)
+        changed = tuple(found) != _published
+        _published = tuple(found)
+    if changed:
+        for listener in list(_listeners):
+            try:
+                listener()
+            except Exception as exc:  # noqa: BLE001 - a listener never stops a sync
+                logger.debug("A connector listener failed: %s", type(exc).__name__)
+    return found
+
+
+def problems() -> Tuple[RegistrationProblem, ...]:
+    """What the last :func:`sync` found wrong. Reads nothing and never waits."""
+    return _published
+
+
+def subscribe(listener: Callable[[], None]) -> None:
+    """Call *listener*, from the syncing thread, when :func:`problems` changes."""
+    if listener not in _listeners:
+        _listeners.append(listener)
+
+
+def unsubscribe(listener: Callable[[], None]) -> None:
+    if listener in _listeners:
+        _listeners.remove(listener)
 
 
 def usable() -> List[Tuple[Record, "Manifest"]]:
