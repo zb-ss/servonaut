@@ -27,7 +27,7 @@ class _World:
         self.base = _Service([], kind=kind)
         self.grant_requests: list[dict] = []
         self.answers: list[object] = []  # one per grant request; empty means "accepted"
-        self.secret = b""
+        self.recovery_private = b""
         real = self.base.client._signed
 
         async def signed(method, path, body=None, *args, **kwargs):
@@ -53,7 +53,7 @@ class _World:
 
     async def set_up(self, label: str = "Office safe", confirm=None) -> dict:
         def keep(recovery_key: str) -> bool:
-            self.secret = crypto.parse_recovery_key(recovery_key, prefix="SVTR1")
+            self.recovery_private = crypto.parse_recovery_key(recovery_key, prefix="SVTR1")
             return True
 
         return await self.service.setup_escrow(vault_id=VAULT_ID, label=label, recovery_confirmation=confirm or keep)
@@ -84,9 +84,9 @@ async def test_a_new_recovery_key_can_open_the_vault_right_away(kind) -> None:
     (request,) = world.grant_requests
     (grant,) = request["escrow_grants"]
     assert request["version"] == 1 and request["grants"] == [] and grant["escrow_id"] == result["escrow_id"]
-    public = crypto.x25519_public(world.secret)
+    public = crypto.x25519_public(world.recovery_private)
     sealed = base64.b64decode(grant["sealed_private_key"])
-    assert crypto.open_sealed(sealed, public, world.secret) == VAULT_KEY
+    assert crypto.open_sealed(sealed, public, world.recovery_private) == VAULT_KEY
 
 
 @pytest.mark.asyncio
