@@ -52,6 +52,8 @@ MAX_PINS_BLOB_BYTES = 262_144
 MAX_PINS_PLAIN_BYTES = MAX_PINS_BLOB_BYTES - (MIN_PINS_BLOB_BYTES - 1)
 CHALLENGE_BYTES = 40
 RECOVERY_KEY_PREFIX = "SVTR2"
+#: The fixed first group of every kind of recovery key: no proof that somebody kept one.
+RECOVERY_KEY_PREFIXES = ("SVRK1", "SVTR1", RECOVERY_KEY_PREFIX)
 _PREFIX = b"\x02"
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 

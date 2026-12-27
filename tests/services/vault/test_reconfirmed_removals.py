@@ -161,3 +161,49 @@ async def test_a_yes_also_ends_that_the_key_had_vanished(tmp_path: Path) -> None
     assert key not in owner.state.removed_recovery_keys(VAULT)
     await owner.rotate()
     assert [entry["escrow_id"] for entry in owner.body()["escrow_grants"]] == [key]
+
+
+@pytest.mark.parametrize("read_in_between", [True, False], ids=["read-while-kept", "vanished-at-once"])
+@pytest.mark.asyncio
+async def test_a_key_kept_after_removal_that_vanishes_and_returns_is_asked_about_strictly(
+    tmp_path: Path, read_in_between: bool,
+) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key()
+    await listed_again(owner, key)
+    await owner.rotate(ask=owner.answering(True))
+    if read_in_between:
+        await owner.here.vaults.get_vault(VAULT)
+    listed = owner.service.answer["escrow"]
+    row, = listed
+    listed.clear()
+    await owner.here.vaults.get_vault(VAULT)
+    assert owner.state.vaults_with_kept_removals() == [VAULT]
+    listed.append(row)
+    shown, = (await list_keys(owner.here.vaults, VAULT))["recovery_keys"]
+    assert shown["state"] == f"kept after a removal, on {TODAY}; was no longer listed, and now is again"
+    owner.asked.clear()
+
+    said = await owner.refused(f"It was kept by you on {TODAY}, was not listed since", ask=owner.answering(False))
+
+    assert f"The service confirmed on {TODAY} that" in said and owner.asked[0].prompt == QUESTION
+    await owner.rotate(ask=owner.answering(True))
+    assert [grant["escrow_id"] for grant in owner.body()["escrow_grants"]] == [key]
+    assert owner.state.vaults_with_kept_removals() == [VAULT]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_key_whose_new_removal_is_refused_is_not_said_to_have_been_unlisted(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key()
+    await listed_again(owner, key)
+    await owner.rotate(ask=owner.answering(True))
+    owner.service.fail[("DELETE", "escrow")] = (FORBIDDEN, False)
+    with pytest.raises(RemovalRefused):
+        await removed(owner, key)
+    owner.asked.clear()
+
+    said = await owner.refused(f"It was kept by you on {TODAY}, and removing it again was refused since",
+                               ask=owner.answering(False))
+
+    assert "not listed" not in said and owner.asked[0].prompt == QUESTION

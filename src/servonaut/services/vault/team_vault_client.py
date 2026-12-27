@@ -69,11 +69,13 @@ class VaultRotationBlockedError(VaultStateError, VaultUserError):
 class VaultChangedMeanwhileError(VaultStateError, VaultUserError):
     """The vault changed while its key was being rotated, so the rotation did not run."""
 
-    def __init__(self) -> None:
-        super().__init__(
+    def __init__(self, message: str | None = None, *, item_id: str | None = None, differed: str = "") -> None:
+        #: The item a refusal was about, and what differed between the two reads of the vault.
+        self.item_id, self.differed = item_id, differed
+        super().__init__(message or (
             "the vault changed at the same moment, for example because another computer rotated its key. "
             "Look at the vault again, and rotate if it is still needed"
-        )
+        ))
 
 
 @dataclass(frozen=True)
@@ -337,7 +339,7 @@ class TeamVaultClient:
         if method == "DELETE" and len(parts) == 7 and parts[5] in ("items", "escrow") and chain is not None:
             return
         uses_key = (method == "PUT" and len(parts) == 7 and parts[5] == "items") or method == "POST" and (
-            parts[5:] == ["grants"] or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve"))
+            parts[5:] in (["grants"], ["escrow"]) or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve"))
         changes_key = (
             method == "POST" and parts[5:] == ["rotate"] and chain is not None and chain.format == FORMAT_TWO)
         if not ((uses_key or changes_key) and chain is not None and not chain.update_needed and self._switch.usable()):

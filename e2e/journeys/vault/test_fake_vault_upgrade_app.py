@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ast
+import base64
 import copy
 import errno
 import inspect
 import re
 import time
 from datetime import date, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,10 +18,18 @@ import pytest
 
 from e2e.journeys.vault.test_fake_vault_format2 import MEMBER, OWNER, World
 from e2e.journeys.vault.test_fake_vault_reported_owner_app import admin_computer, own, reset_identity
+from e2e.journeys.vault.test_reported_holder_cli import _write_item
 from servonaut.services.api_client import APIError
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault.grant_processor import GrantProcessor
-from servonaut.services.vault import key_change_items, recovery_key_admin, rotation, upgrade
+from servonaut.services.vault import (
+    key_change_items,
+    recovery_key_admin,
+    recovery_reminder,
+    recovery_setup,
+    rotation,
+    upgrade,
+)
 from servonaut.services.vault.format_upgrade import StepRefused
 from servonaut.services.vault.formats import ONE
 from servonaut.services.vault.items import VaultItemService
@@ -1063,3 +1073,156 @@ async def test_an_app_without_the_newer_format_says_to_update(fake_cloud, door):
 
 def stored_item(world: World, vault_id: str) -> dict[str, Any]:
     return world.cloud._items[vault_id][ITEM]
+
+
+def changed_rows(here: SimpleNamespace, monkeypatch, change: Any, *, attempts: int = 99) -> list[int]:
+    """The item list goes through *change* for the first *attempts* listings; returns their count."""
+    listing = here.items.list_items
+    listed: list[int] = []
+
+    async def changed(*args: Any, **more: Any) -> Any:
+        page = await listing(*args, **more)
+        listed.append(1)
+        if len(listed) > attempts:
+            return page
+        return {**page, "data": [change(dict(row)) for row in page["data"]]}
+
+    monkeypatch.setattr(here.items, "list_items", changed)
+    return listed
+
+
+@pytest.mark.parametrize("attempts, done", [(1, True), (99, False)], ids=["once", "again-and-again"])
+@pytest.mark.asyncio
+async def test_a_vault_that_changed_while_it_was_read_is_read_once_more(fake_cloud, monkeypatch, attempts, done):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    changed_rows(here, monkeypatch, lambda row: {**row, "key_version": row["key_version"] + 1}, attempts=attempts)
+
+    if done:
+        assert await upgraded(here, vault_id)
+    else:
+        with pytest.raises(VaultUserError, match="changed the vault meanwhile") as caught:
+            await upgraded(here, vault_id)
+        assert ITEM not in str(caught.value) and "delete" not in str(caught.value)
+    assert is_newer(world, vault_id) is done
+
+
+@pytest.mark.asyncio
+async def test_an_answer_about_another_item_never_advises_removal(fake_cloud, monkeypatch):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    changed_rows(here, monkeypatch, lambda row: {key: value for key, value in row.items() if key != "wrap_signature"})
+    fetch = here.items.get_item
+
+    async def another(*args: Any) -> Any:
+        return {**await fetch(*args), "item_id": ITEM.replace("6", "7")}
+
+    monkeypatch.setattr(here.items, "get_item", another)
+
+    with pytest.raises(VaultUserError, match="not upgraded.*Report a bug") as caught:
+        await upgraded(here, vault_id)
+
+    assert "vault delete" not in str(caught.value) and not is_newer(world, vault_id)
+
+
+@pytest.mark.asyncio
+async def test_a_listed_row_that_does_not_check_out_is_decided_by_the_item(fake_cloud, monkeypatch):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+
+    def stale(row: dict[str, Any]) -> dict[str, Any]:
+        row.pop("ciphertext", None)  # a listed row carries no content; the fake's does
+        return {**row, "wrap_signature": base64.b64encode(bytes(64)).decode()}
+
+    changed_rows(here, monkeypatch, stale)
+
+    assert await upgraded(here, vault_id)
+    assert is_newer(world, vault_id)
+
+
+@pytest.mark.asyncio
+async def test_a_reported_member_never_seen_here_is_asked_about_and_does_not_stop_the_upgrade(fake_cloud):
+    world = World(fake_cloud)
+    vault_id = world.team()
+    world.publish(OWNER)
+    world.publish(MEMBER)
+    theirs = "99999999-9999-4999-8999-999999999999"  # leak-guard:allow, an invented id
+    world.cloud.set_member_role(vault_id, MEMBER, "admin")
+    _write_item(world.cloud, vault_id, world.member, theirs)
+    world.cloud.report_identity_compromised(MEMBER)
+    stored(world, vault_id)["rotation"] = {**stored(world, vault_id)["rotation"], "required": False}  # already changed
+    here = computer(world, "here")  # it never held the reported identity
+    asked: list[str] = []
+
+    with pytest.raises(VaultUserError, match="somebody has to say whether to keep") as stopped:
+        await upgraded(here, vault_id)
+    assert "approve" not in str(stopped.value) and not is_newer(world, vault_id)
+
+    def keep(question: KeyChangeQuestion) -> bool:
+        asked.append("\n".join(question.lines))
+        return True
+
+    result = await upgraded(here, vault_id, ask=keep)
+
+    assert "reported as lost or stolen" in "\n".join(asked)
+    assert is_newer(world, vault_id)
+    assert len(result["recipients"]) == 1
+    assert stored(world, vault_id)["grants"].get(MEMBER, {}).get("version") != 2
+
+
+async def made_recovery_key(here: SimpleNamespace, vault_id: str, label: str) -> tuple[dict[str, Any], str]:
+    shown: list[str] = []
+
+    def keep(printed: str) -> bool:
+        shown.append(printed)
+        return True
+
+    result = await recovery_setup.make(
+        here.vaults, vault_id, label, confirm=keep, ask=None, terminal=True,
+        key_change=lambda: here.service.rotate(vault_id))
+    return result, shown[0]
+
+
+@pytest.mark.asyncio
+async def test_after_an_upgrade_a_new_recovery_key_is_made_named_and_kept_through_a_key_change(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    recovery_key(world, vault_id, "old sheet")
+    result = await upgraded(here, vault_id)
+    assert result["recovery_key_owed"] is True
+    assert result["recovery_keys_line"] == "No recovery key opens this vault."
+    (owed,) = await recovery_reminder.lines(here.vaults)
+    assert f"`servonaut vault escrow setup --vault {vault_id}" in owed
+
+    made, printed = await made_recovery_key(here, vault_id, "new sheet")
+
+    assert made["can_open_vault"] is True and printed.startswith("SVTR2-")
+    assert made["recovery_keys_line"] == 'Recovery keys that open this vault now: "new sheet".'
+    assert await recovery_reminder.lines(here.vaults) == []
+    rotated = await here.service.rotate(vault_id)
+    assert rotated["recovery_keys_line"] == made["recovery_keys_line"]
+    state = Path(here.vaults._state._path).read_text(encoding="utf-8")
+    assert printed not in state and printed not in str(made) and printed not in str(rotated)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_before_the_grant_is_finished_by_the_next_run(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    await upgraded(here, vault_id)
+    send = here.vaults._signed
+
+    async def stopping(method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+        if path.endswith("/grants"):
+            raise KeyboardInterrupt
+        return await send(method, path, *args, **kwargs)
+
+    here.vaults._signed = stopping
+    with pytest.raises(KeyboardInterrupt):
+        await made_recovery_key(here, vault_id, "sheet")
+    here.vaults._signed = send
+    (half,) = await recovery_reminder.lines(here.vaults)
+    assert f"`servonaut vault grants process --vault {vault_id}`" in half
+
+    assert await recovery_setup.finish_noted(here.vaults, vault_id) == {"recovery_keys_granted": 1}
+    assert await recovery_reminder.lines(here.vaults) == []

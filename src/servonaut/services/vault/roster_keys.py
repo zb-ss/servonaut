@@ -213,6 +213,36 @@ class RosterKeys:
                  or (signing and _signing_key(wire) in signing))
         }
 
+    def gone(self, vault: Mapping[str, Any], marks: tuple | None = None) -> dict[str, str]:
+        """The identity ids no approval brings back: ``compromised``, ``retired`` or ``erased``.
+
+        The copy on a member's row, the copy in the identity list and what this
+        computer remembers are all asked; if one says so, it counts.  Of two rows
+        for one user the stricter one counts for both.
+        """
+        identities = identities_of(vault)
+        rows = [entry for entry in vault.get("roster") or () if isinstance(entry, Mapping)
+                and isinstance(entry.get("identity"), Mapping)]
+        copies = [(str(key), wire) for key, wire in (identities or {}).items() if isinstance(wire, Mapping)]
+        copies += [(str(entry["identity"].get("identity_id")), entry["identity"]) for entry in rows]
+        marks = self._marks(vault) if marks is None else marks
+        found: dict[str, str] = {}
+        for identity_id, wire in copies:
+            if identity_id in self.reported(vault, {identity_id: wire}, marks):
+                found[identity_id] = "compromised"
+            elif wire.get("trust_status") in ("retired", "erased"):
+                found.setdefault(identity_id, wire["trust_status"])
+        for identity_id in reported_identity_ids(vault):
+            found[identity_id] = "compromised"
+        by_user: dict[str, list[str]] = {}
+        for entry in rows:
+            by_user.setdefault(str(entry.get("user_id")), []).append(str(entry["identity"].get("identity_id")))
+        for identity_ids in by_user.values():
+            states = sorted({found[key] for key in identity_ids if key in found}, key="compromised".__ne__)
+            if states:
+                found.update({key: found.get(key, states[0]) for key in identity_ids})
+        return found
+
     def may_be_given_a_key(self, vault: Mapping[str, Any], wire: Mapping[str, Any]) -> bool:
         """The one rule for sealing a vault key to a person: nobody reported gets one.
 
@@ -226,8 +256,13 @@ class RosterKeys:
         marks = self._marks(vault)
         identities = identities_of(vault)
 
+        # With the newer format on, retired and erased count too, and every copy of a row.
+        barred = self.gone(vault, marks) if self._switch.ready else {}
+
         def may(wire: Mapping[str, Any]) -> bool:
             identity_id = str(wire.get("identity_id"))
+            if identity_id in barred:
+                return False
             record = identities.get(identity_id) if isinstance(identities, Mapping) else None
             return all(
                 identity_id not in self.reported(vault, {identity_id: shown}, marks)
