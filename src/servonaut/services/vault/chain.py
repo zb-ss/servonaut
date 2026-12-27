@@ -449,6 +449,7 @@ class UnpinnedChain:
     version: int
     format: int
     creator_identity_ids: tuple[str, ...]
+    update_needed: bool = False
 
 
 @dataclass(frozen=True)
@@ -551,7 +552,8 @@ def check_unpinned_chain(
     keys = _creator_keys(candidates, OfferedIdentity)
     chain = _checked_chain(vault, vault_id, keys, known, sent_header, me)
     creators = tuple(dict.fromkeys(version.creator_identity_id for version in chain.versions))
-    return UnpinnedChain(chain.vault_id, chain.scope, chain.head.version, chain.format, creators)
+    return UnpinnedChain(
+        chain.vault_id, chain.scope, chain.head.version, chain.format, creators, chain.update_needed)
 
 
 def _verify_chain(
