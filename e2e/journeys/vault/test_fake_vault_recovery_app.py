@@ -99,7 +99,7 @@ def test_the_app_accepts_the_proof_the_fake_shows(fake_cloud):
 
 @pytest.mark.parametrize("field, value", [
     ("version", 2), ("granter_identity_id", str(uuid.uuid4())), ("proof", None),
-])
+], ids=["version", "granter", "proof"])
 def test_a_proof_that_says_nothing_about_this_grant_proves_nothing(fake_cloud, field, value):
     owner = Owner(fake_cloud)
     owner.add_key()
