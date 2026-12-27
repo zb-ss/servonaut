@@ -10,6 +10,10 @@ is plain data; :func:`render_load` turns it into the text the screen shows:
 * refresh (a list is already on screen): one line, so the list stays the
   focus, naming the age of the cached rows it replaces.
 
+Once a cycle ends, why a provider could not be read is said by the lasting
+note above the list (see ``_fleet_notes``); only what the user cancelled
+stays here, on one row.
+
 Providers that are still answering show a spinner; the screen advances
 ``FleetLoad.frame`` on a timer and asks for a new rendering.
 """
@@ -90,12 +94,9 @@ class FleetLoad:
         ]
 
     @property
-    def notes(self) -> List[ProviderLoad]:
-        """Every provider whose line stays after the cycle: problems and cancels."""
-        return [
-            p for p in self.providers.values()
-            if p.phase in (Phase.STALE, Phase.FAILED, Phase.CANCELLED)
-        ]
+    def cancelled(self) -> List[ProviderLoad]:
+        """The providers the user stopped: their line stays after the cycle."""
+        return [p for p in self.providers.values() if p.phase is Phase.CANCELLED]
 
     def start(self, key: str, *, accounts: int = 1, has_rows: bool, cached_age: str = "") -> None:
         """A provider began fetching. The first one after a quiet period opens a cycle."""
@@ -126,11 +127,15 @@ class FleetLoad:
         """Stop reporting a provider that has nothing to say (no team plan, say)."""
         self.providers.pop(key, None)
 
-    def finish(self, key: str, *, count: int, error: str = "", left_out: bool = False) -> None:
+    def finish(
+        self, key: str, *, count: int, error: str = "", left_out: bool = False,
+        read: Optional[bool] = None,
+    ) -> None:
         """A provider answered with *count* servers.
 
         *error* says its answer is cached, or with *left_out* that it is fresh
-        but misses servers; the screen says why on the lasting line.
+        but misses servers; the screen says why on the lasting line. *read* says
+        whether anything fresh was read, where the two do not already tell.
         """
         load = self.providers.get(key)
         if load is None:
@@ -139,12 +144,14 @@ class FleetLoad:
         load.reason = error
         if left_out:
             load.phase = Phase.INCOMPLETE
-            self.delivered = True
         elif not error:
             load.phase = Phase.DONE
-            self.delivered = True
         else:
             load.phase = Phase.STALE if count else Phase.FAILED
+        if read is None:
+            read = left_out or not error
+        if read:
+            self.delivered = True
 
 
 _PENDING = (Phase.LOADING,)
@@ -227,6 +234,21 @@ def _cancelled_line(load: ProviderLoad, name: str) -> Content:
     return Content.assemble(literal("○", "$text-muted"), " ", literal(cancelled))
 
 
+def _cancelled_row(loads: List[ProviderLoad]) -> Content:
+    """What the user cancelled, on one row."""
+    stale = [load for load in loads if load.count]
+    empty = [load for load in loads if not load.count]
+    parts = []
+    if stale:
+        count = sum(load.count for load in stale)
+        names = ", ".join(_name(load) for load in stale)
+        parts.append(_cancelled_line(ProviderLoad(key="", count=count), names))
+    if empty:
+        names = ", ".join(_name(load) for load in empty)
+        parts.append(_cancelled_line(ProviderLoad(key=""), names))
+    return Content("  ").join(parts)
+
+
 def _marked(load: ProviderLoad) -> str:
     """A provider's name followed by where it stands, for the one-line summary."""
     name = _name(load)
@@ -256,8 +278,8 @@ def _pill(tracker: FleetLoad, redact: Callable[[str], str]) -> Content:
         pieces += ["  ", literal(cached, "dim")]
     if tracker.active:
         pieces += ["  ", literal(STOP_HINT, "dim")]
-    for note in tracker.notes:
-        pieces += ["\n", _line(note, redact)]
+    if tracker.cancelled:
+        pieces += ["\n", _cancelled_row(tracker.cancelled)]
     return Content.assemble(*pieces)
 
 
@@ -290,6 +312,6 @@ def render_load(
         return None
     if tracker.active:
         return _block(tracker, redact) if tracker.first_run else _pill(tracker, redact)
-    if tracker.notes:
-        return Content("\n").join(_line(load, redact) for load in tracker.notes)
+    if tracker.cancelled:
+        return _cancelled_row(tracker.cancelled)
     return None

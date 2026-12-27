@@ -10,6 +10,7 @@ from textual.widgets import Static
 from servonaut.connectors import registration
 from servonaut.connectors.registration import RegistrationProblem
 from servonaut.screens.fleet_notes_dialog import FleetNotesModal
+from servonaut.utils.lasting_notes import STOPPED
 from servonaut.widgets.fleet_notes import FleetNotes
 
 from .connectors.test_registration import _clean, _codes, _install  # noqa: F401
@@ -108,6 +109,7 @@ async def test_a_stopped_connector_is_said_by_the_line_alone(
         app.screen.action_refresh()
         await _until(pilot, lambda: not app.screen._load.active and not app.screen._load_workers)
         assert TITLE not in _status(app)
+        assert [note.key for note in app.lasting_notes.all()] == [(FAMILY, STOPPED)]
         assert not any(TITLE in toast for toast in app.toasts)
 
 

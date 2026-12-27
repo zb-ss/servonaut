@@ -34,14 +34,23 @@ def _joined(errors: List[str]) -> str:
     return "; ".join([*(error.removesuffix(".") for error in errors[:-1]), *errors[-1:]])
 
 
+# What a problem of a refresh means for the servers it concerns.
+LEFT_OUT = "left_out"  # the list is fresh, but they are not in it
+KEPT = "kept"  # they are shown as the cache has them
+PARTIAL = "partial"  # the account answered in part; the reason says what
+UNREAD = "unread"  # nothing could be read and nothing is shown
+UNAVAILABLE = "unavailable"  # the account cannot connect at all
+
+
 class ListingGap(NamedTuple):
-    """One thing a fresh list is missing."""
+    """One thing a list is missing, or could not refresh."""
 
     # The account's label when the provider has several, else empty.
     account: str
     # What of the account (a project, say); may be empty.
     scope: str
     reason: str
+    kind: str = LEFT_OUT
 
 
 @dataclass
@@ -122,6 +131,10 @@ class AccountFleet:
         self.left_out: bool = False
         # What is missing then, one entry per problem.
         self.gaps: List[ListingGap] = []
+        # Every problem of the last refresh, whatever it did to the servers,
+        # and whether any account answered it with fresh servers.
+        self.problems: List[ListingGap] = []
+        self.read_anything: bool = False
         # The same messages by account key, for a listing of one account.
         self._account_errors: Dict[str, str] = {}
         # Accounts whose servers were already listed by an earlier account
@@ -223,11 +236,13 @@ class AccountFleet:
             found.extend(self._as_gaps(binding, read() if callable(read) else []))
         return found
 
-    def _as_gaps(self, binding: AccountBinding, pairs: object) -> List[ListingGap]:
+    def _as_gaps(
+        self, binding: AccountBinding, pairs: object, kind: str = LEFT_OUT,
+    ) -> List[ListingGap]:
         account = binding.ref.label if self.multi else ""
         if not isinstance(pairs, list):
             return []
-        return [ListingGap(account, scope, reason) for scope, reason in pairs]
+        return [ListingGap(account, scope, reason, kind) for scope, reason in pairs]
 
     async def fetch_instances_cached(self, force_refresh: bool = False) -> List[dict]:
         """Refresh (or read the cache of) every account concurrently.
@@ -253,6 +268,11 @@ class AccountFleet:
         fell_back = bool(errors)
         self._account_errors = {}
         gaps: List[ListingGap] = []
+        problems = [
+            ListingGap(label if self.multi else "", "", reason, UNAVAILABLE)
+            for label, reason in self.unavailable.items()
+        ]
+        answered = False
         clean = 0
         raised: List[BaseException] = []
         for binding, result in zip(self.bindings, results):
@@ -264,6 +284,8 @@ class AccountFleet:
                     binding, str(result) or type(result).__name__)
                 fell_back = True
                 errors.append(self._account_errors[binding.ref.key])
+                problems.extend(self._as_gaps(
+                    binding, [("", str(result) or type(result).__name__)], UNREAD))
                 continue
             rows.extend(result)
             error = getattr(binding.service, "last_fetch_error", None)
@@ -272,16 +294,29 @@ class AccountFleet:
                 errors.append(self._account_errors[binding.ref.key])
                 if getattr(binding.service, "last_fetch_left_out", False) is not True:
                     fell_back = True
+                    failed = getattr(binding.service, "last_fetch_exception", None)
+                    if not isinstance(failed, BaseException):
+                        kind, answered = PARTIAL, True
+                    else:
+                        kind = KEPT if result else UNREAD
+                    problems.extend(self._as_gaps(binding, [("", error)], kind))
                 else:
+                    answered = True
                     pairs = getattr(binding.service, "last_fetch_gaps", None)
-                    gaps.extend(self._as_gaps(binding, pairs) or self._as_gaps(binding, [("", error)]))
+                    found = self._as_gaps(binding, pairs) or self._as_gaps(binding, [("", error)])
+                    gaps.extend(found)
+                    problems.extend(found)
             else:
                 clean += 1
+                if getattr(binding.service, "credentials_missing", False) is not True:
+                    answered = True
             if getattr(binding.service, "last_fetch_partial", False) is True:
                 partial = True
 
         self.last_fetch_error = _joined(errors) if errors else None
         self.left_out = False
+        self.problems = problems
+        self.read_anything = answered
         if raised and len(raised) == len(self.bindings):
             self.last_fetch_partial = False
             raise raised[0]
@@ -296,6 +331,7 @@ class AccountFleet:
             self.last_fetch_partial = True
         self.left_out = bool(errors) and not fell_back
         self.gaps = gaps + self._repeat_gaps() if self.left_out else []
+        self.problems = problems + self._repeat_gaps()
         return kept
 
     def account_fetch_status(self, account: str) -> Tuple[Optional[str], bool]:

@@ -15,6 +15,7 @@ from textual.widgets import Button, Static
 from servonaut.config.schema import AppConfig
 from servonaut.providers.contract import ErrorCode, ListingProblem, ProviderError
 from servonaut.screens.fleet_notes_dialog import FleetNotesModal
+from servonaut.screens.instance_list import InstanceListScreen
 from servonaut.services.accounts import AccountRegistry
 from servonaut.utils.lasting_notes import (
     INCOMPLETE,
@@ -36,6 +37,7 @@ from .contract_fakes import (
 )
 from .test_instance_list_contract_providers import (
     BOTH,
+    FakeAws,
     _app,
     _idle,
     _names,
@@ -184,33 +186,176 @@ async def test_many_problems_scroll_in_details_and_keep_the_buttons(
             assert region.height and app.screen.region.contains_region(region)
 
 
-async def test_a_failed_refresh_is_said_by_the_load_report_alone(
-    tmp_path: Path, registered_fake,  # noqa: F811
+def _refused() -> ProviderError:
+    return ProviderError(ErrorCode.AUTH_FAILED, "The key was refused.")
+
+
+def _updated(app) -> str:
+    return str(app.screen.query_one("#fleet_updated", Static).render())
+
+
+async def _details(pilot, app) -> str:
+    await pilot.press("i")
+    await _until(pilot, lambda: isinstance(app.screen, FleetNotesModal))
+    text = str(app.screen.query_one(".fleet_note", Static).render())
+    await pilot.press("escape")
+    await _until(pilot, lambda: not isinstance(app.screen, FleetNotesModal))
+    return text
+
+
+@pytest.mark.parametrize("size", [SHORT, TALL])
+async def test_a_failed_refresh_keeps_the_rows_and_says_so_on_one_line(
+    tmp_path: Path, registered_fake, size,  # noqa: F811
 ) -> None:
-    registered_fake.backends["lab"].problems = [PROBLEM]
     app = _app(tmp_path)
-    async with _running(app, SHORT) as pilot:
-        assert "incomplete" in _line(app)
+    async with _running(app, size) as pilot:
+        table = app.screen.query_one(InstanceTable)
+        table.move_cursor(row=1)
         for backend in registered_fake.backends.values():
-            backend.fail_with = ProviderError(ErrorCode.AUTH_FAILED, "The key was refused.")
+            backend.fail_with = _refused()
         app.screen.action_refresh()
-        await _until(pilot, lambda: _idle(app) and "stale" in _status(app))
-        assert _line(app) == ""
+        await _until(pilot, lambda: _idle(app) and bool(_line(app)))
+        assert f"{TITLE} · not refreshed: 2 of 2 accounts" in _line(app)
+        assert app.screen.query_one(FleetNotes).size.height == 1
+        assert _status(app) == ""
+        assert _names(app) == BOTH and table.cursor_row == 1
+        assert any("Showing cached instances." in toast for toast in app.toasts)
+        text = await _details(pilot, app)
+        for account in ("prod", "lab"):
+            assert f"• {account}: The key was refused; its servers are shown as they" in text
+        target = app.lasting_notes.all()[0].target
+        assert target is None or target.label
+
+        for backend in registered_fake.backends.values():
+            backend.fail_with = None
+        app.screen.action_refresh()
+        await _until(pilot, lambda: _idle(app) and not _line(app))
 
 
-async def test_one_account_failing_beside_a_gap_in_another_is_stale(
+async def test_a_failed_account_and_a_gap_in_another_are_both_in_details(
     tmp_path: Path, registered_fake,  # noqa: F811
 ) -> None:
     await _save_lists_async()
-    registered_fake.backends["prod"].fail_with = ProviderError(
-        ErrorCode.AUTH_FAILED, "The key was refused.",
-    )
+    registered_fake.backends["prod"].fail_with = _refused()
     registered_fake.backends["lab"].problems = [PROBLEM]
     app = _app(tmp_path)
+    async with _running(app, SHORT) as pilot:
+        app.screen.action_refresh()
+        await _until(pilot, lambda: _idle(app) and "not refreshed" in _line(app))
+        assert "2 of 2 accounts" in _line(app)
+        text = await _details(pilot, app)
+        assert "• prod: The key was refused; its servers are shown as they were last seen" in text
+        assert f"• lab, analytics: {REFUSED[:-1]}; left out of the list" in text
+        # The other account was read, so the list was updated.
+        assert "Refresh failed" not in _updated(app)
+
+
+async def test_the_line_is_replaced_when_the_problem_changes(
+    tmp_path: Path, registered_fake,  # noqa: F811
+) -> None:
+    lab = registered_fake.backends["lab"]
+    lab.problems = [PROBLEM]
+    app = _app(tmp_path)
+    async with _running(app, SHORT) as pilot:
+        assert f"{TITLE} · incomplete (lab, analytics)" in _line(app)
+        lab.problems, lab.fail_with = [], _refused()
+        app.screen.action_refresh()
+        await _until(pilot, lambda: _idle(app) and "not refreshed" in _line(app))
+        assert "incomplete" not in _line(app) and "\n" not in _line(app)
+        assert len(app.lasting_notes.all()) == 1
+
+
+@pytest.mark.parametrize("size", [SHORT, TALL])
+async def test_a_provider_with_nothing_to_show_says_so_on_the_line(
+    tmp_path: Path, registered_fake, size,  # noqa: F811
+) -> None:
+    for backend in registered_fake.backends.values():
+        backend.fail_with = _refused()
+    app = _app(tmp_path)
+    async with _running(app, size) as pilot:
+        assert f"{TITLE} · could not be listed: 2 of 2 accounts failed" in _line(app)
+        assert _status(app) == ""
+        assert app.toasts == []
+        assert "Updated" not in _updated(app)
+        text = await _details(pilot, app)
+        assert "• lab: The key was refused; none of its servers are listed" in text
+
+
+async def test_the_line_survives_a_new_server_list(
+    tmp_path: Path, registered_fake,  # noqa: F811
+) -> None:
+    for backend in registered_fake.backends.values():
+        backend.fail_with = _refused()
+    app = _app(tmp_path)
+    async with _running(app, SHORT) as pilot:
+        app.switch_screen(InstanceListScreen())
+        await pilot.pause()
+        await _until(pilot, lambda: _idle(app))
+        assert "could not be listed" in _line(app)
+
+
+async def test_nothing_read_keeps_the_time_of_the_last_answer(
+    tmp_path: Path, registered_fake,  # noqa: F811
+) -> None:
+    app = _app(tmp_path)
+    async with _running(app, TALL) as pilot:
+        answered = app.screen._last_updated
+        assert answered is not None
+        for backend in registered_fake.backends.values():
+            backend.fail_with = _refused()
+        app.screen.action_refresh()
+        await _until(pilot, lambda: _idle(app) and bool(_line(app)))
+        assert app.screen._last_updated == answered
+        assert "Updated" not in _updated(app)
+
+
+async def test_a_provider_without_credentials_does_not_count_as_read(
+    tmp_path: Path, registered_fake,  # noqa: F811
+) -> None:
+    aws = FakeAws()
+    aws.credentials_missing = True
+    for backend in registered_fake.backends.values():
+        backend.fail_with = _refused()
+    app = _app(tmp_path, aws=aws)
     async with _running(app, TALL) as pilot:
         app.screen.action_refresh()
-        await _until(pilot, lambda: _idle(app) and "stale" in _status(app))
-        assert _line(app) == ""
+        await _until(pilot, lambda: aws.calls and _idle(app))
+        assert app.screen._last_updated is None
+
+
+async def test_demo_mode_hides_why_a_refresh_failed(
+    tmp_path: Path, registered_fake,  # noqa: F811
+) -> None:
+    for backend in registered_fake.backends.values():
+        backend.fail_with = _refused()
+    app = _app(tmp_path)
+    async with _running(app, TALL) as pilot:
+        await app.run_action("toggle_demo")
+        await _until(pilot, lambda: "hidden in demo mode" in _line(app))
+        assert "refused" not in _line(app) and "lab" not in _line(app)
+        text = await _details(pilot, app)
+        assert "refused" not in text and "lab" not in text
+
+
+async def test_an_account_that_cannot_connect_is_on_the_line_without_a_notice(
+    tmp_path: Path, registered_fake, monkeypatch,  # noqa: F811
+) -> None:
+    app = _app(tmp_path)
+    async with _running(app, SHORT) as pilot:
+        refs = app.accounts.configured_accounts(FAMILY)
+        monkeypatch.setattr(app.accounts, "fleet", lambda provider: None)
+        monkeypatch.setattr(
+            app.accounts, "unavailable_reason",
+            lambda ref: "No key is set" if ref.provider == FAMILY else None,
+        )
+        app.toasts.clear()
+        app.switch_screen(InstanceListScreen())
+        await pilot.pause()
+        await _until(pilot, lambda: _idle(app) and bool(_line(app)))
+        assert f"{TITLE} · could not be listed: {len(refs)} of {len(refs)}" in _line(app)
+        assert not any("not available" in toast for toast in app.toasts)
+        app.screen.action_refresh()
+        await _until(pilot, lambda: any("not available" in toast for toast in app.toasts))
 
 
 async def test_a_short_terminal_has_one_row_and_the_tip_gives_way(

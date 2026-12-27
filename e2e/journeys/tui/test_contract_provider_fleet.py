@@ -137,8 +137,10 @@ async def test_list_filter_connect_and_reboot_then_the_provider_stops_answering(
         assert len(_listings(providers)) == answered, "the rows came from the cache"
 
         release.set()
-        message = await t.wait_for_toast(FELL_BACK, severity="warning")
-        assert f"{contract.SECOND_ACCOUNT}: " in message, message
+        # Nobody asked for this refresh: the line says it, no notice does.
+        await t.wait_for_text("ExampleCloud · not refreshed:")
+        assert f"{contract.SECOND_ACCOUNT}: " in _note(t), _note(t)
+        assert not any("refresh failed" in text for _, text in t.toasts())
         await t.settle()
         assert _names(t) == ROWS
 

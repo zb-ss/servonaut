@@ -160,7 +160,7 @@ def test_a_block_stops_it_and_its_servers_stay_as_last_seen(world):
         app.expect("web-1")
         app.press(b"\x11")
         app.finish()
-        assert "Journey Cloud · stale:" not in app.text, app.text  # said once, by the line
+        assert "Journey Cloud · " not in app.text, app.text  # said once, by the line
     refused = world.ask("server_reboot", identifier="lab/web-1")
     assert "was blocked on" in refused and BLOCK_REASON in refused, refused
     assert len(world.providers.requests("contract")) == calls, "the connector still ran"

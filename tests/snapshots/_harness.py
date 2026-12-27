@@ -528,6 +528,8 @@ class GatedProvider:
 
     def fail(self, error: BaseException) -> None:
         self.failure = error
+        # An account inventory records why before it raises.
+        self.last_fetch_error = str(error)
         self.gate.set()
 
     def _tagged(self) -> List[dict]:
