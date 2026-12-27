@@ -10,6 +10,7 @@ import inspect
 import re
 import time
 from datetime import date, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,7 +22,14 @@ from e2e.journeys.vault.test_reported_holder_cli import _write_item
 from servonaut.services.api_client import APIError
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault.grant_processor import GrantProcessor
-from servonaut.services.vault import key_change_items, recovery_key_admin, rotation, upgrade
+from servonaut.services.vault import (
+    key_change_items,
+    recovery_key_admin,
+    recovery_reminder,
+    recovery_setup,
+    rotation,
+    upgrade,
+)
 from servonaut.services.vault.format_upgrade import StepRefused
 from servonaut.services.vault.formats import ONE
 from servonaut.services.vault.items import VaultItemService
@@ -1160,3 +1168,61 @@ async def test_a_reported_member_never_seen_here_is_asked_about_and_does_not_sto
     assert is_newer(world, vault_id)
     assert len(result["recipients"]) == 1
     assert stored(world, vault_id)["grants"].get(MEMBER, {}).get("version") != 2
+
+
+async def made_recovery_key(here: SimpleNamespace, vault_id: str, label: str) -> tuple[dict[str, Any], str]:
+    shown: list[str] = []
+
+    def keep(printed: str) -> bool:
+        shown.append(printed)
+        return True
+
+    result = await recovery_setup.make(
+        here.vaults, vault_id, label, confirm=keep, ask=None, terminal=True,
+        key_change=lambda: here.service.rotate(vault_id))
+    return result, shown[0]
+
+
+@pytest.mark.asyncio
+async def test_after_an_upgrade_a_new_recovery_key_is_made_named_and_kept_through_a_key_change(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    recovery_key(world, vault_id, "old sheet")
+    result = await upgraded(here, vault_id)
+    assert result["recovery_key_owed"] is True
+    assert result["recovery_keys_line"] == "No recovery key opens this vault."
+    (owed,) = await recovery_reminder.lines(here.vaults)
+    assert f"`servonaut vault escrow setup --vault {vault_id}" in owed
+
+    made, printed = await made_recovery_key(here, vault_id, "new sheet")
+
+    assert made["can_open_vault"] is True and printed.startswith("SVTR2-")
+    assert made["recovery_keys_line"] == 'Recovery keys that open this vault now: "new sheet".'
+    assert await recovery_reminder.lines(here.vaults) == []
+    rotated = await here.service.rotate(vault_id)
+    assert rotated["recovery_keys_line"] == made["recovery_keys_line"]
+    state = Path(here.vaults._state._path).read_text(encoding="utf-8")
+    assert printed not in state and printed not in str(made) and printed not in str(rotated)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_before_the_grant_is_finished_by_the_next_run(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    await upgraded(here, vault_id)
+    send = here.vaults._signed
+
+    async def stopping(method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+        if path.endswith("/grants"):
+            raise KeyboardInterrupt
+        return await send(method, path, *args, **kwargs)
+
+    here.vaults._signed = stopping
+    with pytest.raises(KeyboardInterrupt):
+        await made_recovery_key(here, vault_id, "sheet")
+    here.vaults._signed = send
+    (half,) = await recovery_reminder.lines(here.vaults)
+    assert f"`servonaut vault grants process --vault {vault_id}`" in half
+
+    assert await recovery_setup.finish_noted(here.vaults, vault_id) == {"recovery_keys_granted": 1}
+    assert await recovery_reminder.lines(here.vaults) == []

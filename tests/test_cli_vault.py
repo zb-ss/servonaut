@@ -2968,7 +2968,8 @@ def test_escrow_remove_changes_the_vault_key_in_the_same_run(capsys, monkeypatch
 
     shown = capsys.readouterr()
     assert 'Removed the vault recovery key "safe".' in shown.out
-    assert f"`servonaut vault escrow setup --vault {VAULT_ID}`" in shown.err
+    # With the label: without it the command is refused.
+    assert f'`servonaut vault escrow setup --vault {VAULT_ID} --label "Recovery key"`' in shown.err
 
 
 @pytest.mark.parametrize("others", [True, False], ids=["another_stays", "the_last"])

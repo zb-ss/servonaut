@@ -8,7 +8,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from servonaut.services.vault import command_service, key_change_items, newer_items, rotation2, upgrade
+from servonaut.services.vault import (
+    command_service,
+    key_change_items,
+    newer_items,
+    recovery_line,
+    recovery_reminder,
+    recovery_setup,
+    rotation2,
+    upgrade,
+)
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.key_change_questions import KeyChangeQuestion
 from servonaut.services.vault.team_vault_client import VaultRotationBlockedError, VaultUserError
@@ -109,15 +118,17 @@ def test_every_command_these_sentences_name_is_walked_somewhere() -> None:
     """A new command in one of these files needs a case that runs it."""
     walked = {
         "delete",  # above
-        "rotate",  # the upgrade journeys and test_rotation_items
+        "rotate",  # the upgrade journeys, test_rotation_items and test_recovery_setup
         "upgrade",  # the upgrade journeys, also with --dry-run
         "grants process",  # the approval journeys
+        "escrow setup",  # test_recovery_setup
+        "escrow remove",  # test_recovery_setup
     }
     named = set()
-    for module in (key_change_items, rotation2, upgrade):
+    for module in (key_change_items, rotation2, upgrade, recovery_setup, recovery_reminder, recovery_line):
         for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding="utf-8"))):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                named.update(re.findall(r"`servonaut vault (grants process|[a-z-]+)", node.value))
+                named.update(re.findall(r"`servonaut vault (grants process|escrow [a-z]+|[a-z-]+)", node.value))
     assert named == walked
 
 

@@ -42,6 +42,7 @@ from .device_flow2 import NewComputer
 from .auto_bind import is_personal_server
 from .binding_reads import BindingReadsPaused, PersonalBindingReads
 from .bindings import BindingDestinationChangedError, VaultBindingService
+from .chain import FORMAT_TWO, VerifiedChain
 from .ca_certificates import certificate_entry, is_revocable, login_labels, member_names, server_names
 from .ca_client import CertificateAuthorityClient
 from .ca_pins import CaPinMismatchError, CaPins
@@ -92,6 +93,7 @@ from .identity_review import IdentityReview, RunAnswers
 from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform, platform_value
 from .identity_store import IDENTITY_EXISTS, IdentityStore
 from . import recovery_key_admin
+from . import recovery_reminder, recovery_setup
 from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
 from .removed_keys import RecoveryKeyAnswer
 from . import key_change_items, newer_items
@@ -473,7 +475,7 @@ async def _process_vault_grants(
     outcome = await service.identity_review.review(vault, rest, ask, approvals.answers)
     approved += outcome["approved"]
     waiting = outcome["pending"]
-    reported_items = earlier_change = None
+    reported_items = earlier_change = keys_line = None
     rotation = vault.get("rotation", {})
     left_out: list[Any] = []
     rotated_now = False
@@ -489,6 +491,7 @@ async def _process_vault_grants(
             rotated_now = True
             reported_items = (rotated or {}).get("reported_items_note")
             earlier_change = (rotated or {}).get("earlier_change")
+            keys_line = (rotated or {}).get("recovery_keys_line")
             if taken:
                 # The rest of this run must not use the key that was just replaced.
                 vault = await service.vaults.fetch_vault(str(vault["vault_id"]))
@@ -508,6 +511,9 @@ async def _process_vault_grants(
     run.pop("reported_items_note", None)
     run.pop("earlier_change", None)
     run.pop("rotation_not_allowed", None)
+    run.pop("recovery_keys_line", None)
+    if keys_line:
+        run["recovery_keys_line"] = keys_line
     if is_administrator and key_change_required(vault) and not may_change_vault_key(vault):
         run["rotation_not_allowed"] = key_change_not_allowed(vault, reported=_own_reported(service, vault))
     if reported_items:
@@ -528,6 +534,13 @@ def _own_reported(service: Any, vault: Mapping[str, Any]) -> bool:
     return own_identity_reported(vault, getattr(local, "user_id", None))
 
 
+def _verified_newer(vaults: Any, vault_id: str) -> bool:
+    """Whether the last read of this vault verified it as one of the newer format."""
+    read = getattr(vaults, "newer_chain", None)
+    chain = None if read is None else read(vault_id)
+    return isinstance(chain, VerifiedChain) and chain.format == FORMAT_TWO
+
+
 async def _catch_up_recovery_keys(
     service: Any, vault: Mapping[str, Any], approvals: _ApprovalCounter, *, reread: bool,
 ) -> dict[str, Any]:
@@ -536,7 +549,8 @@ async def _catch_up_recovery_keys(
     Returns what the run has to say about it: nothing unless a key got access
     now or still cannot open the vault.
     """
-    if not vault.get("escrow") or approvals.recovery_refusal is not None:
+    newer = _verified_newer(service.vaults, str(vault.get("vault_id")))
+    if not (vault.get("escrow") or newer) or approvals.recovery_refusal is not None:
         return {}
     # The service refuses a request of recovery keys only from such an identity.
     if _own_reported(service, vault):
@@ -545,6 +559,8 @@ async def _catch_up_recovery_keys(
     if service.vaults.key_change_due(str(vault["vault_id"])) is True:
         return {}
     try:
+        if newer:  # only the keys made and kept on this computer
+            return await recovery_setup.finish_noted(service.vaults, str(vault["vault_id"]))
         if reread:
             vault = await service.vaults.get_vault(str(vault["vault_id"]))
         identity = current_identity(service.store)
@@ -622,7 +638,11 @@ async def _retry_blocked_rotations(
     """Retry refused rotations after an approval; approving a changed identity can clear a refusal."""
     for blocked_id in list(blocked):
         try:
-            await service.rotation.rotate(blocked_id, **rotating(blocked_id))
+            rotated = await service.rotation.rotate(blocked_id, **rotating(blocked_id))
+            if line := (rotated or {}).get("recovery_keys_line"):
+                for run in runs:
+                    if str((run.get("vault") or {}).get("vault_id")) == blocked_id:
+                        run["recovery_keys_line"] = line
         except VaultRotationBlockedError as exc:
             exc.vault_id = blocked_id
             blocked[blocked_id] = exc
@@ -2712,6 +2732,16 @@ class VaultCommandService:
         return await upgrade.upgrade(
             self.rotation, vault_id, devices=self.identity.list_devices, confirm=confirm, ask=ask)
 
+    async def recovery_reminders(self) -> list[str]:
+        """What to say about vault recovery keys after a command; nothing is asked or removed."""
+        if self.store.identity is None:
+            return []
+        return await recovery_reminder.lines(self.vaults)
+
+    async def keep_without_recovery_key(self, *, vault_id: str) -> None:
+        """Note here that this vault stays without a recovery key; see ``recovery_setup.keep_without``."""
+        await recovery_setup.keep_without(self.vaults, vault_id)
+
     async def list_recovery_keys(self, *, vault_id: str) -> dict[str, Any]:
         return await recovery_key_admin.list_keys(self.vaults, vault_id)
 
@@ -3521,14 +3551,22 @@ class VaultCommandService:
     async def setup_escrow(
         self, *, vault_id: str, label: str,
         recovery_confirmation: Callable[[str], bool | Awaitable[bool]] | None = None,
+        ask: KeyChangeAnswer | None = None, terminal: bool = False,
     ) -> dict[str, Any]:
         """Register an offline escrow recipient, give it the vault key and return the one-time key.
+
+        For a vault of the newer format see ``recovery_setup.make``: it needs a
+        *terminal*, may *ask* about unfinished keys and does not return the key.
 
         ``can_open_vault`` is ``False`` when the key was registered but the
         vault key could not be given to it; a grant run repeats that.
         """
         check_label(label)
         vault = await self.vaults.get_vault(vault_id)
+        if _verified_newer(self.vaults, vault_id):
+            return await recovery_setup.make(
+                self.vaults, vault_id, label, confirm=recovery_confirmation, ask=ask, terminal=terminal,
+                key_change=lambda: self.rotate(vault_id=vault_id, ask=ask))
         identity = current_identity(self.store)
         # A key made for a vault that cannot be opened here would open nothing.
         self.vaults.open_my_grant(vault)

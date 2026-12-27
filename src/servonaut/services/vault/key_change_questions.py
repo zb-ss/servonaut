@@ -81,8 +81,12 @@ _SOUND = frozenset({None, "grant_proof_invalid", "owner_compromised"})
 
 def about_recovery_key(
     question: RecoveryKeyQuestion, said: str | None = None, *, may_remove: bool = True,
+    opens_now: bool = False,
 ) -> KeyChangeQuestion:
-    """A live recovery key somebody has to decide about; *said* replaces the usual reason."""
+    """A live recovery key somebody has to decide about; *said* replaces the usual reason.
+
+    *opens_now*: no key change is being made; a yes gives it the current key.
+    """
     name = question.label if question.label is not None else question.known_label
     label = f'"{terminal_safe(name)}"' if name else "without a checked label"
     seen = "" if question.known_label is not None else ", never seen on this computer"
@@ -91,7 +95,9 @@ def about_recovery_key(
         f"Vault recovery key {label} ({short_id(question.escrow_id)}){seen}.",
         said if said is not None else _PROBLEMS.get(question.problem, _PROBLEMS["recovery_record_invalid"]),
     )
-    if not may_remove:
+    if opens_now:
+        prompt = "Keep it and let it open the vault, or remove it?" if keep else "Remove it?"
+    elif not may_remove:
         prompt = "Keep it and give it the new vault key?"
     else:
         prompt = "Keep it and give it the new vault key, or remove it?" if keep else "Remove it?"

@@ -443,6 +443,8 @@ def grant_summary(results: Any) -> str:
     ]
     identity_sentences = _identity_sentences(runs)
     failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
+    failures += [terminal_safe(note) for run in runs for note in run.get("recovery_key_notes") or ()]
+    failures += _recovery_key_lines(runs)
     if not (granted or skipped or unsupported or unlisted or outdated or held or pending or identity_sentences):
         if failures and len(_failure_sentences(runs)) == len(runs):
             return " ".join(failures)
@@ -472,6 +474,18 @@ def grant_summary(results: Any) -> str:
         sentences.append(outdated)
     sentences += held
     return " ".join([*sentences, *identity_sentences, *standing, *failures])
+
+
+def _recovery_key_lines(runs: list[Mapping[str, Any]]) -> list[str]:
+    """Which recovery keys open the vaults whose key was changed in this run."""
+    lines = []
+    for run in runs:
+        if not run.get("recovery_keys_line"):
+            continue
+        name = (run.get("vault") or {}).get("name")
+        about = f'In "{shown_text(name)}": ' if len(runs) > 1 and name else ""
+        lines.append(about + str(run["recovery_keys_line"]))
+    return lines
 
 
 def _recovery_key_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
@@ -577,7 +591,7 @@ def rotation_summary(result: Any) -> str:
         waiting = counts.get("pending_recipients")
         if type(waiting) is int and waiting > 0:
             sentences.append(f"{_count(waiting, 'person is', 'people are')} still waiting for it.")
-    for key in ("reported_items_note", "others_wait_note"):
+    for key in ("recovery_keys_line", "reported_items_note", "others_wait_note"):
         if answer.get(key):
             sentences.append(str(answer[key]))
     if unsupported := _unsupported(answer.get("skipped")):

@@ -157,7 +157,9 @@ async def test_the_key_is_changed_and_the_items_stay_readable(tmp_path: Path) ->
 
     result = await owner.rotate()
 
-    assert result == {"vault_id": VAULT, "version": 2}
+    assert result == {
+        "vault_id": VAULT, "version": 2,
+        "recovery_keys_line": 'Recovery keys that open this vault now: "paper".'}
     body = owner.body()
     assert body["version"]["format"] == 2 and body["expected_version"] == 1
     assert sorted(row["recipient_user_id"] for row in body["grants"]) == sorted([ALICE.user_id, BOB.user_id])

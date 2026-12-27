@@ -49,6 +49,7 @@ from .identity_keys import OwnRecord, check_own_record, peer_keys
 from .identity_map import identities_of
 from .key_change_questions import KeyChangeAnswer, KeyChangeQuestion, answer_of
 from .newer_vault import own_identity
+from .recovery_line import NONE_OPENS
 from .removed_keys import live_keys, short_id, still_listed
 from .reported_holder import approval_stands
 from .roster_pins import IdentityPinChangedError
@@ -641,6 +642,8 @@ async def _send(service: RotationService, read: _Read, send: UpgradeSend, sent: 
     except Exception as exc:  # noqa: BLE001 - the upgrade was made
         unnoted = not_noted(exc)
     result = _done(read, made.facts.version)
+    result["recovery_keys_line"] = NONE_OPENS  # an upgrade removes every recovery key
+    result["recovery_key_owed"] = read.overview.review.makes_recovery_key
     if unnoted:
         result["state_note"] = unnoted
     return result
@@ -796,6 +799,10 @@ def describe(overview: Overview) -> list[str]:
             f"or admin has updated Servonaut. {_NO_RECOVERY_KEY}")
     listed("These vault recovery keys will be removed and will no longer open the vault:",
            [_recovery_key_name(entry) for entry in found.removed_recovery_keys])
+    if found.makes_recovery_key:
+        lines.append(
+            "No recovery key opens the vault after this until a new one is made, with `servonaut vault escrow "
+            f'setup --vault {terminal_safe(found.vault_id)} --label "Recovery key"`.')
     if "sole_holder" not in found.warnings:
         lines.append(_NO_RECOVERY_KEY)
     if overview.items_problem:

@@ -74,10 +74,15 @@ _REFUSED = "refused_removals"
 _CONFIRMED, _AGAIN = "confirmed_removals", "removals_refused_again"
 # A key the person gave a new vault key although it had been removed, with the day they said so.
 _KEPT = "kept_after_removal"
+# The person said this vault stays without a recovery key.
+_UNWANTED = "recovery_key_not_wanted"
+# Label and public-key digest of a removed key this computer had verified, to name its paper later.
+_REPLACED = "replaced_recovery_keys"
 #: Everything kept about one vault, which goes when it is discarded.
 _PER_VAULT = (
     _HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _REFUSED,
-    _CONFIRMED, _AGAIN, _KEPT, _SENT, _FIRST_READS)
+    _CONFIRMED, _AGAIN, _KEPT, _SENT, _FIRST_READS,
+    _UNWANTED, _REPLACED)
 
 #: The answers with status 503 that say the service did nothing.
 _SWITCHED_OFF = frozenset({"feature_disabled", "vault_read_only"})
@@ -732,6 +737,7 @@ class Format2State:
                 table = _table(state, _REMOVED)
                 _add(table, vault_id, [escrow_id])
                 state[_REMOVED] = table
+                _keep_trace(state, vault_id, escrow_id, confirmed_on)
                 _drop_entry(state, _REGISTERED, vault_id, escrow_id)
                 _drop_entry(state, _KNOWN, vault_id, escrow_id)
                 _drop_entry(state, _LISTED, vault_id, escrow_id)
@@ -742,6 +748,17 @@ class Format2State:
                     _set_mark(state, _CONFIRMED, vault_id, escrow_id, confirmed_on)
 
         self.update(record)
+
+    def replaced_recovery_keys(self, vault_id: str) -> dict[str, tuple[str, bytes, str]]:
+        """Removed keys this computer had verified: label, public-key digest and the day, if known."""
+        entries = _record(_table(self.load(), _REPLACED), _name(vault_id))
+        said: dict[str, tuple[str, bytes, str]] = {}
+        for escrow_id, entry in entries.items():
+            _check(isinstance(entry, dict))
+            label, day = entry.get("label"), entry.get("removed")
+            _check(isinstance(label, str) and isinstance(day, str))
+            said[escrow_id] = (label, _bytes32(entry.get("keys_digest")), day)
+        return said
 
     def removal_confirmed_on(self, vault_id: str, escrow_id: str) -> str:
         """The day the service accepted the removal; empty when this computer does not know."""
@@ -959,6 +976,36 @@ class Format2State:
         value = _entry(_table(self.load(), _HAD_KEY), _name(vault_id))
         _check(value is None or isinstance(value, bool))
         return value
+
+    def recovery_key_unwanted(self, vault_id: str) -> bool:
+        value = _entry(_table(self.load(), _UNWANTED), _name(vault_id))
+        _check(value is None or value is True)
+        return value is True
+
+    def mark_recovery_key_unwanted(self, vault_id: str, unwanted: bool) -> None:
+        """The person's word that this vault stays without a recovery key, or its end."""
+        _name(vault_id)
+        if not unwanted and not self.recovery_key_unwanted(vault_id):
+            return
+
+        def record(state: dict[str, Any]) -> None:
+            if _discarded(state, vault_id):
+                return
+            table = _table(state, _UNWANTED)
+            if unwanted:
+                table[vault_id] = True
+            else:
+                table.pop(vault_id, None)
+            state[_UNWANTED] = table
+
+        self.update(record)
+
+    def recovery_reminder_vaults(self) -> list[str]:
+        """Vaults with a note that may be worth a line about their recovery key."""
+        state = self.load()
+        owed = [vault_id for vault_id, had in _table(state, _HAD_KEY).items() if had is True]
+        half = [vault_id for vault_id, entries in _table(state, _REGISTERED).items() if entries]
+        return sorted({*owed, *half, *_table(state, _UNWANTED)})
 
     def restore_had_recovery_key(self, vault_id: str, had: bool | None) -> None:
         """Put back what was noted before an upgrade that the service refused."""
@@ -1325,6 +1372,23 @@ def _known_key(entry: object) -> KnownRecoveryKey:
 def _registered(entry: object) -> bytes:
     _check(isinstance(entry, dict))
     return _bytes32(entry.get("keys_digest"))
+
+
+def _keep_trace(state: dict[str, Any], vault_id: str, escrow_id: str, day: str) -> None:
+    """Before the notes of a removed key go: what its paper can be recognised by."""
+    known = _record(_table(state, _KNOWN), vault_id).get(escrow_id)
+    table = _table(state, _REPLACED)
+    entries = _record(table, vault_id)
+    before = entries.get(escrow_id)
+    if isinstance(known, dict):
+        label, digest = known.get("label"), known.get("keys_digest")
+    elif isinstance(before, dict) and day:  # a removal confirmed after it was first noted
+        label, digest = before.get("label"), before.get("keys_digest")
+    else:
+        return
+    entries[escrow_id] = {"label": label, "keys_digest": digest, "removed": day}
+    table[vault_id] = entries
+    state[_REPLACED] = table
 
 
 def _drop_entry(state: dict[str, Any], key: str, vault_id: str, name: str) -> None:

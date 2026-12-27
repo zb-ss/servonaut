@@ -33,6 +33,7 @@ from .key_change_questions import (
     answer_of,
 )
 from .newer_vault import own_identity
+from .recovery_line import line_for
 from .recovery_key_v2 import (
     RecoveryKeyQuestion,
     RecoveryRotation,
@@ -157,7 +158,9 @@ async def rotate_once(
     except Exception as exc:  # noqa: BLE001 - the change was made
         unnoted = not_noted(exc)
     unnoted = await _settle_after(run, made.facts, [key.escrow_id for key in recovery.seal]) or unnoted
-    result: dict[str, Any] = {"vault_id": run.vault_id, "version": made.facts.version}
+    unnoted = _forget_kept(client, run.vault_id, recovery.seal) or unnoted
+    result: dict[str, Any] = {
+        "vault_id": run.vault_id, "version": made.facts.version, "recovery_keys_line": line_for(recovery.seal)}
     notes = [*run.unnoted, *([unnoted] if unnoted else [])]
     if notes:
         result["state_note"] = " ".join(dict.fromkeys(notes))
@@ -168,6 +171,16 @@ async def rotate_once(
     if said:
         result["reported_items_note"] = said[0]
     return result
+
+
+def _forget_kept(client: Any, vault_id: str, sealed: Any) -> str | None:
+    """A kept key that was sealed to is finished; a sentence if that could not be noted."""
+    try:
+        for key in sealed:
+            client._state.forget_registered_recovery_key(vault_id, key.escrow_id)
+    except Exception as exc:  # noqa: BLE001 - the change was made
+        return not_noted(exc)
+    return None
 
 
 def _now() -> float:
@@ -292,7 +305,27 @@ def _plan(run: _Run, answers: Mapping[RecoveryKeyQuestion, bool]) -> RecoveryRot
         run.chain, records=run.vault.get("escrow") or (), owners=_owners(run),
         signers=key_change_items.signers_for_change(run.client, run.vault), may_remove=may_remove(run.vault),
         removed_ids=removed, known=state.known_recovery_keys(vault_id), answers=answers,
-        note=state.rotation_owed(vault_id, run.me.user_id))
+        note=state.rotation_owed(vault_id, run.me.user_id),
+        registered_here=kept_unasked(run.client, run.vault, run.me), own_identity_id=run.me.identity_id)
+
+
+def kept_unasked(client: Any, vault: Mapping[str, Any], me: OwnIdentity) -> dict[str, bytes]:
+    """The keys noted as kept here that may get the vault key without a question.
+
+    None of them once the own identity is reported, and none whose removal was
+    asked for.
+    """
+    state, vault_id = client._state, str(vault["vault_id"])
+    if me.identity_id in client.roster.gone(vault):
+        return {}
+    removal = state.removal_rotation_owed(vault_id, me.user_id)
+    asked = excluded_ids(client, vault_id) | frozenset(state.refused_recovery_removals(vault_id))
+    asked |= state.removals_refused_again(vault_id)
+    if removal is not None:
+        asked |= removal.escrow_ids
+    return {
+        escrow_id: digest for escrow_id, digest in state.registered_recovery_keys(vault_id).items()
+        if escrow_id not in asked}
 
 
 async def _recovery_keys(run: _Run) -> RecoveryRotation:
