@@ -169,6 +169,15 @@ class FakeVaults:
     async def fetch_vault(self, vault_id: str) -> dict[str, Any]:
         return self.vault
 
+    def verify_vault(self, _vault: Any) -> None:
+        pass
+
+    def newer_chain(self, _vault_id: str) -> None:
+        return None
+
+    def require_may_write(self, _vault: Any) -> None:
+        pass
+
     def open_my_grant(self, vault: dict[str, Any]) -> bytes:
         return self.key
 

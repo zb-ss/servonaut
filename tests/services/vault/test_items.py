@@ -84,8 +84,17 @@ async def test_fresh_item_write_includes_current_wrapper_identity() -> None:
         async def get_vault(self, _vault_id):
             return vault
 
+        def verify_vault(self, _vault):
+            pass
+
+        def newer_chain(self, _vault_id):
+            return None
+
         def open_my_grant(self, _vault):
             return b"c" * 32
+
+        def require_may_write(self, _vault):
+            pass
 
         def require_no_key_change_due(self, _vault_id):
             pass

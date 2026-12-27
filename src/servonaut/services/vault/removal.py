@@ -20,9 +20,10 @@ from typing import Any, Optional
 from servonaut.services.api_client import APIError
 from servonaut.utils.validation import ValidationError
 
-from . import crypto
+from . import crypto, newer_items
 from .display import terminal_safe
 from .errors import EarlierRemovalFinished, StartOverRefused, loggable_failure, vault_failure_reason
+from .newer_vault import takes_newer_path
 from .own_bindings import servers_using_vault
 from .auto_bind import is_personal_server
 from .personal_targets import instance_target
@@ -256,6 +257,9 @@ class StartOverFlow:
         decision = offer(vault, status)
         if decision.kind == "not_offered":
             raise StartOverRefused(_OFFER_CODES.get(decision.reason, decision.reason))
+        if newer_items.switched_on(service.vaults) and takes_newer_path(
+                vault, switch=service.vaults._switch, state=service.vaults._state):
+            raise StartOverRefused("newer_format")
         stored = service.state.load().get("vault_heads", {}).get(vault_id)
         head = check_chain(vault, stored)
         identity = service.store.identity

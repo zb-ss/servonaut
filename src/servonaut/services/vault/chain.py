@@ -39,7 +39,10 @@ _MESSAGES = {
     "signature": "a signature in the vault data does not verify",
     "record_hash": "a vault version does not match its own record",
     "format_label": "the Servonaut service describes this vault differently from its signed records",
-    "format_step_back": "the vault's history returns to an older format",
+    "format_step_back": (
+        "the vault's history returns to an older format: nothing was opened or changed; "
+        "tell the vault's owner and do not use this vault"
+    ),
     "rolled_back": "the vault's history is older than, or differs from, what this computer has seen",
     "head_moved": "another Servonaut window has a newer state of this vault; read the vault again",
     "vault_removed": "this vault was removed for good, but the Servonaut service shows it again",

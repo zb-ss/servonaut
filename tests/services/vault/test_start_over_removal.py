@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from servonaut.services.api_client import APIClient, APIError
+from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.memory.key_custody import MemoryKeyCustody
 from servonaut.services.vault import crypto, removal
 from servonaut.services.vault.command_service import VaultCommandService
@@ -1183,3 +1184,13 @@ async def test_an_unreadable_list_leaves_the_new_vault_to_be_tried(tmp_path):
 
     assert result.new_vault == "created"
     world.service.create_vault.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_vault_of_the_newer_format_is_refused_in_words(tmp_path):
+    world = World(tmp_path, locked_vault(format=2))
+    world.service.vaults._switch = Format2Switch(True)
+
+    said = await refused(world, "newer_format")
+
+    assert "cannot start over" in said and world.posted == []

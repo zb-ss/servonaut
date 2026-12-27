@@ -66,7 +66,7 @@ def open_key(
         from .team_vault_client import VaultStateError
 
         raise VaultStateError("your access is for an earlier vault key; try again")
-    granter = me.public if granter_wire is None else _trusted(client, granter_wire)
+    granter = me.public if granter_wire is None else trusted(client, granter_wire)
     try:
         return format_for(head).open_grant(grant, head, granter, me)
     except VaultRefused:
@@ -79,15 +79,17 @@ def open_key(
 # --- Giving access -------------------------------------------------------------
 
 
-def require_write(client: TeamVaultClient, vault: Mapping[str, Any], chain: VerifiedChain) -> None:
+def require_write(client: TeamVaultClient, vault: Mapping[str, Any], chain: VerifiedChain, *, writes_with_key: bool = True,
+) -> None:
     """The one check before anything is sealed to the vault key or written under it."""
     me = _me(client)
     user_id, vault_id = me.user_id, chain.vault_id
     require_may_write(
-        chain, _signers(client, vault, me),
+        chain, signers(client, vault, me),
         note=client._state.rotation_owed(vault_id, user_id),
         removal=client._state.removal_rotation_owed(vault_id, user_id),
-        exposed=_exposed(client, me), writes_with_key=True, value_format=chain.format,
+        exposed=_exposed(client, me), writes_with_key=writes_with_key,
+        value_format=chain.format if writes_with_key else None,
     )
 
 
@@ -104,7 +106,7 @@ def recipient(client: TeamVaultClient, vault: Mapping[str, Any], entry: Mapping[
     if not isinstance(listed, Mapping) or client.roster.waits(listed):
         return None
     try:
-        plain = _trusted(client, listed)
+        plain = trusted(client, listed)
     except IdentityPinChangedError:
         return None
     if plain.user_id != entry.get("user_id"):
@@ -175,7 +177,7 @@ def _me(client: TeamVaultClient) -> OwnIdentity:
     return me
 
 
-def _trusted(client: TeamVaultClient, wire: Mapping[str, Any]) -> TrustedIdentity:
+def trusted(client: TeamVaultClient, wire: Mapping[str, Any]) -> TrustedIdentity:
     return trust_identity(
         wire, user_id=wire.get("user_id"), pinned=client._pins.verify_identity(wire), bound_ids=frozenset())
 
@@ -191,7 +193,7 @@ def _check_own_keys(client: TeamVaultClient, vault: Mapping[str, Any], me: OwnId
         check_own_record(me, listed, published=client._state.published_keys(me.fingerprint))
 
 
-def _signers(client: TeamVaultClient, vault: Mapping[str, Any], me: OwnIdentity) -> Signers:
+def signers(client: TeamVaultClient, vault: Mapping[str, Any], me: OwnIdentity) -> Signers:
     """The current members this computer trusts, from the roster of a verified read."""
     members: dict[str, Member] = {}
     identities = vault.get("identities") or {}
@@ -204,13 +206,13 @@ def _signers(client: TeamVaultClient, vault: Mapping[str, Any], me: OwnIdentity)
         identity_id = str(shown.get("identity_id"))
         listed = identities.get(identity_id)
         if identity_id == me.identity_id:
-            trusted = me.public
+            identity = me.public
         elif isinstance(listed, Mapping) and client._pins.is_pinned(listed) and not client.roster.waits(listed):
-            trusted = _trusted(client, listed)
+            identity = trusted(client, listed)
         else:
             continue
         members[identity_id] = Member(
-            trusted, str(entry.get("role")),
+            identity, str(entry.get("role")),
             compromised=identity_id in reported or entry.get("status") == "identity_compromised")
     return Signers(
         members=tuple(members.values()), me=me.public,

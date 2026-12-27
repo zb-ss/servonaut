@@ -277,6 +277,8 @@ class TeamVaultClient:
         # Vaults whose last read was of the newer format: the verified chain,
         # None while that read has not passed.
         self._newer: dict[str, VerifiedChain | None] = {}
+        # The last answer that verified, kept only while the newer format is on.
+        self._verified: dict[str, Mapping[str, Any]] = {}
         self._api = api
         self._identity_store = identity_store
         self._pins = pins
@@ -286,24 +288,37 @@ class TeamVaultClient:
         return self._identity_store.signer()
 
     def refuse_change(self, method: str, path: str) -> None:
-        """Of a vault read the newer way only access is changed."""
+        """Of a vault read the newer way the vault key is not changed here."""
         if method == "GET" or not path.startswith("/api/v1/vaults/"):
             return
         parts = path.split("/")
         if parts[4] not in self._newer:
             return
         chain = self._newer[parts[4]]
-        gives_access = method == "POST" and (
+        # Looking up who uses an item changes nothing, and deleting one needs no key.
+        if parts[5:] == ["items", "usage"]:
+            return
+        if method == "DELETE" and len(parts) == 7 and parts[5] == "items" and chain is not None:
+            return
+        uses_key = (method == "PUT" and len(parts) == 7 and parts[5] == "items") or method == "POST" and (
             parts[5:] == ["grants"] or (len(parts) == 8 and parts[5] == "recipients" and parts[7] == "approve"))
-        if not (gives_access and chain is not None and not chain.update_needed and self._switch.usable()):
+        if not (uses_key and chain is not None and not chain.update_needed and self._switch.usable()):
             raise refusal(self._switch)
+
+    def last_verified(self, vault_id: str) -> Mapping[str, Any] | None:
+        """The answer this vault was last verified with, while the newer format is on."""
+        return self._verified.get(vault_id)
+
+    def _keep_verified(self, vault: Mapping[str, Any]) -> None:
+        if self._switch.ready:
+            self._verified[str(vault.get("vault_id"))] = vault
 
     def newer_chain(self, vault_id: str) -> VerifiedChain | None:
         """The verified chain, if the last read of this vault was of the newer format."""
         return self._newer.get(vault_id)
 
-    def require_may_write(self, vault: Mapping[str, Any]) -> None:
-        """Call after the vault was verified, before anything is sealed to its key.
+    def require_may_write(self, vault: Mapping[str, Any], *, writes_with_key: bool = True) -> None:
+        """Call after the vault was verified, before anything is written to it.
 
         Refuses while the key was last changed by someone who may no longer do
         that, while a change of the key is owed, and for an exposed identity.
@@ -316,7 +331,7 @@ class TeamVaultClient:
             chain = self._verified_chain(vault, vault_id)
         if chain is None:
             raise refusal(self._switch)
-        newer_grants.require_write(self, vault, chain)
+        newer_grants.require_write(self, vault, chain, writes_with_key=writes_with_key)
 
     def _verified_chain(self, vault: Mapping[str, Any], vault_id: str) -> VerifiedChain:
         """The chain of a vault of the first format, for the check before a write."""
@@ -614,7 +629,7 @@ class TeamVaultClient:
             return list(exc.identities)
         if isinstance(vault.get("my_grant"), Mapping):
             try:
-                self.open_my_grant(vault, to_give_access=True)
+                self.open_my_grant(vault, for_newer=True)
             except VaultIdentityApprovalNeeded as exc:
                 return list(exc.identities)
             except Exception as exc:  # the operation that needs the key reports it
@@ -711,6 +726,7 @@ class TeamVaultClient:
             chain = self._newer[vault_id] = read_newer(
                 self, vault, vault_id=vault_id, identities=identities, pinned_before=pinned_before,
                 trusted=signing_keys)
+            self._keep_verified(vault)
             return chain.head.version, chain.head.record_hash
         self._newer.pop(vault_id, None)
         records: list[dict[str, Any]] = []
@@ -770,6 +786,7 @@ class TeamVaultClient:
                 continue
             break
         self._settle_key_change(vault, records)
+        self._keep_verified(vault)
         return head
 
     @staticmethod
@@ -862,12 +879,12 @@ class TeamVaultClient:
             return False
 
     def open_my_grant(
-        self, vault: Mapping[str, Any], identity: Any | None = None, *, to_give_access: bool = False,
+        self, vault: Mapping[str, Any], identity: Any | None = None, *, for_newer: bool = False,
     ) -> bytes:
         """Verify and decrypt this client's grant for the current vault version.
 
         The key of a vault of the newer format is only handed out to a caller
-        that says it can use it there (*to_give_access*).
+        that says it can use it there (*for_newer*).
         """
         identity = current_identity(self._identity_store) if identity is None else identity
         # Bind the grant to the same complete, verified vault state used by
@@ -878,7 +895,7 @@ class TeamVaultClient:
         newer = str(vault.get("vault_id")) in self._newer
         chain = self._newer.get(str(vault.get("vault_id")))
         if newer and not (
-            to_give_access and chain is not None and chain.format == FORMAT_TWO
+            for_newer and chain is not None and chain.format == FORMAT_TWO
             and not chain.update_needed and self._switch.usable()
         ):
             raise refusal(self._switch)

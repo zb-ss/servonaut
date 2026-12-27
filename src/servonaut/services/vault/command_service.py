@@ -109,6 +109,7 @@ from .reset_impact import ResetImpact
 from .roster_pins import RosterPins
 from .reported_holder import saved_under
 from .state_lock import StateLockError
+from .newer_items import VaultItemRefused
 from .own_keys import OwnKeys, OwnKeysResult
 from .rotation import RotationService, listed_member_name, signer_advice
 from ..format2_switch import switch_of
@@ -2832,7 +2833,7 @@ class VaultCommandService:
         # A native secret name is encrypted.  Discover it only by reading
         # items for vaults where this identity has a usable verified grant;
         # retain just its opaque identifiers, never the plaintext value.
-        closed: VaultIdentityApprovalNeeded | None = None
+        closed: Exception | None = None
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
             if not isinstance(vault_id, str) or is_closed_personal(summary):
@@ -2846,6 +2847,7 @@ class VaultCommandService:
                 continue
             cursor: str | None = None
             seen: set[str] = set()
+            refused: VaultItemRefused | None = None
             while True:
                 page = await self.items.list_items(vault_id, cursor=cursor)
                 rows = page.get("data", [])
@@ -2858,7 +2860,11 @@ class VaultCommandService:
                     if not isinstance(item_id, str):
                         raise VaultStateError("secret item metadata has no canonical id")
                     item = await self.items.get_item(vault_id, item_id)
-                    payload = self.items.read_item(vault, item)
+                    try:
+                        payload = self.items.read_item(vault, item)
+                    except VaultItemRefused as exc:
+                        refused = refused or exc  # said only if no other item has the name
+                        continue
                     if payload.get("name") == name:
                         self._cache_verified_secret_item(vault_id, item_id, payload)
                         return dict(self._secret_references[name])
@@ -2870,6 +2876,7 @@ class VaultCommandService:
                     raise VaultStateError("vault item list cursor is invalid")
                 seen.add(next_cursor)
                 cursor = next_cursor
+            closed = closed or refused
         if closed is not None:
             raise closed
         return None

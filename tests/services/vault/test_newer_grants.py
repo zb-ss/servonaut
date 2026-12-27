@@ -100,8 +100,8 @@ def granted_to(api: Api) -> list[int]:
 def test_the_key_is_opened_only_for_the_one_who_can_use_it(tmp_path: Path) -> None:
     team, reading = Team(), client(tmp_path, Api())
 
-    assert reading.open_my_grant(team.answer, to_give_access=True) == team.made.vault_key
-    with pytest.raises(Exception, match="cannot show, add or change"):
+    assert reading.open_my_grant(team.answer, for_newer=True) == team.made.vault_key
+    with pytest.raises(Exception, match="cannot change its vault key"):
         reading.open_my_grant(team.answer)
 
 
@@ -115,7 +115,7 @@ def test_a_key_that_is_not_the_one_of_the_version_is_refused(tmp_path: Path) -> 
     before = reading._state.load()
 
     with pytest.raises(VaultRefused) as caught:
-        reading.open_my_grant(team.answer, to_give_access=True)
+        reading.open_my_grant(team.answer, for_newer=True)
 
     assert caught.value.code == "key_mismatch"
     assert reading._state.load() == before
@@ -236,7 +236,7 @@ def test_access_stays_when_who_gave_it_left_or_has_another_role(tmp_path: Path, 
     else:
         team.answer["roster"][0]["role"] = later.split()[1]
 
-    assert reading.open_my_grant(team.answer, to_give_access=True) == team.made.vault_key
+    assert reading.open_my_grant(team.answer, for_newer=True) == team.made.vault_key
 
 
 def test_access_from_somebody_who_left_and_was_never_seen_here_is_not_used(tmp_path: Path) -> None:
@@ -245,7 +245,7 @@ def test_access_from_somebody_who_left_and_was_never_seen_here_is_not_used(tmp_p
     del team.answer["roster"][0]
 
     with pytest.raises(VaultIdentityApprovalNeeded):
-        reading.open_my_grant(team.answer, to_give_access=True)
+        reading.open_my_grant(team.answer, for_newer=True)
 
 
 def test_access_from_somebody_seen_as_reported_before_is_not_used(tmp_path: Path) -> None:
@@ -254,8 +254,8 @@ def test_access_from_somebody_seen_as_reported_before_is_not_used(tmp_path: Path
     reading._pins.observe(keyed(ALICE))
     reading._state.remember_compromised([ALICE.public.fingerprint], signing_keys=[ALICE.sig_public_key])
 
-    with pytest.raises(Exception, match="cannot show, add or change"):
-        reading.open_my_grant(team.answer, to_give_access=True)
+    with pytest.raises(Exception, match="cannot change its vault key"):
+        reading.open_my_grant(team.answer, for_newer=True)
 
 
 def test_a_creator_who_left_has_to_be_followed_by_a_new_key(tmp_path: Path) -> None:

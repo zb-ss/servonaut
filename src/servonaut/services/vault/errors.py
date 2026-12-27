@@ -274,6 +274,9 @@ def recovery_needs_second_factor(details: object) -> str:
 
 # Refusals the user can act on; keyed by the server's machine-readable code.
 _ACTIONABLE_CODES = {
+    "vault_format_downgrade": (
+        "nothing was saved: this vault uses the new format and the request did not. Update Servonaut and try again"
+    ),
     "revision_conflict": "this item changed since it was read; reload and try again",
     "concurrent_change": "another change got in the way, so nothing was changed; try again",
     "identity_unconfirmed": (
@@ -344,6 +347,7 @@ PERSONAL_RECOVERY_KEY_NOT_YET = (
 )
 PERSONAL_HAS_NO_RECOVERY_KEY = "This vault has no recovery key in use, so there is nothing to recover it with."
 _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
+    "newer_format": "your vault uses the new vault format, and this version of Servonaut cannot start over with it yet",
     "vault_still_openable": (
         "the Servonaut service says your vault identity can still open this vault; refresh and open it, "
         f"and if it still does not open, contact support at {CONTACT_URL}"
@@ -469,6 +473,51 @@ _PLAN_FEATURES = {
     "team_vault": "a team vault",
     "ssh_ca": "SSH certificates",
 }
+
+
+# One damaged answer must not cost a good item: deleting is never the first step.
+_TRY_AGAIN_FIRST = (
+    "Try again; only if it stays, delete it and store the value again, or ask the vault's owner"
+)
+# Why an item is not used.  Each says what to do; none holds anything of the item.
+_ITEM_REFUSALS = {
+    "older_format": (
+        "it is in the older format although this vault was changed to the new one. Do not use it. "
+        + _TRY_AGAIN_FIRST
+    ),
+    "newer_item": (
+        "it is in the new format but the service shows its vault in the older one. Do not change this vault; "
+        "update Servonaut and tell the vault's owner"
+    ),
+    "older_revision": (
+        "the service shows an older copy than this computer has already read. Do not use it; try again, and "
+        "if it stays, tell the vault's owner"
+    ),
+    "other_content": (
+        "its content or author differs from what this computer read under the same revision. Do not use it; "
+        "tell the vault's owner"
+    ),
+    "key_version": (
+        "it is still under an earlier vault key. Ask an owner or admin of the vault to store it again"
+    ),
+    "no_key": "the service sent no key for it. " + _TRY_AGAIN_FIRST,
+    "unreadable": "it cannot be opened with the key of this vault. " + _TRY_AGAIN_FIRST,
+    "untrusted": (
+        "nobody who may save items in this vault signed it. Ask an owner or admin of the vault to check it "
+        "and store it again"
+    ),
+}
+_NO_ACCESS_TO_WRITE = (
+    "nothing was saved: you have no access under the current vault key. Ask an owner or admin of this vault to "
+    "run `servonaut vault grants process`"
+)
+
+
+def item_refusal(item_id: str, code: str) -> str:
+    """The sentence for an item that is not used, or for a write without access."""
+    if code == "no_access":
+        return _NO_ACCESS_TO_WRITE
+    return f"vault item {terminal_safe(item_id)} was not used: {_ITEM_REFUSALS[code]}."
 
 
 def is_feature_disabled(exc: BaseException, feature: str) -> bool:

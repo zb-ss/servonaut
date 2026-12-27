@@ -95,7 +95,7 @@ class GrantProcessor:
         chain = None if newer_chain is None else newer_chain(str(vault.get("vault_id")))
         vault_key = (
             self._vaults.open_my_grant(vault) if chain is None
-            else self._vaults.open_my_grant(vault, to_give_access=True)
+            else self._vaults.open_my_grant(vault, for_newer=True)
         )
         if is_personal_scope(vault):
             # A personal vault is only ever shared with its owner.

@@ -3,8 +3,8 @@
 :func:`takes_newer_path` is the one place that says which of the two reads an
 answer gets; without the switch, and for a vault that never showed anything of
 the newer format, the read stays the one of the first format.  A vault read the
-newer way can be verified here and members can be given access to it; for the
-rest :func:`refusal` says that it is not built yet.
+newer way can be verified here, its items read and written and members given
+access; for the rest :func:`refusal` says that it is not built yet.
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ if TYPE_CHECKING:
     from .team_vault_client import TeamVaultClient
 
 _NOT_YET = (
-    "this vault uses the new vault format: this version of Servonaut can check it and give members access, "
-    "but cannot show, add or change items in it or change its vault key yet"
+    "this vault uses the new vault format: this version of Servonaut cannot change its vault key, "
+    "upgrade it or use a recovery key for it yet"
 )
 
 

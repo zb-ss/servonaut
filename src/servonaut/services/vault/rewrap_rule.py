@@ -361,6 +361,11 @@ def _judge_departed(
     return _verdict(item.item_id, Outcome.ASK, question=question)
 
 
+def contradicts_seen(item: Mapping[str, Any], seen: Seen | None) -> str | None:
+    """:func:`_against_seen` for one complete or listed item."""
+    return None if seen is None else _against_seen(_parse(item), seen)
+
+
 def _recorded(item: _Item, record: Seen | None) -> bool:
     """Whether exactly this revision and content of the item was accepted here before."""
     return (

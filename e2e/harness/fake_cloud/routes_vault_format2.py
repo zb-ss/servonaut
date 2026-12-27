@@ -28,6 +28,7 @@ Controls (Python only): :meth:`~VaultFormat2.set_format2`,
 
 from __future__ import annotations
 
+import json
 import contextvars
 import copy
 import hashlib
@@ -1648,6 +1649,17 @@ class VaultFormat2:
         if identity["identity_id"] in self._bundle_sent:
             return _exposed()
         return None
+
+    def register_recovery_key(self, vault_id: str, body: dict[str, Any], user_id: int) -> tuple[int, Any]:
+        """A test control: register a format 1 recovery key as *user_id*, with the checks of the route."""
+        with self._lock:
+            response = self._format1_recovery_key_add(None, self._vaults[vault_id], user_id, None, body)
+        return response.status, json.loads(response.body)
+
+    def recovery_keys_without_grant(self, vault_id: str) -> list[bool]:
+        """A test read: for each live recovery key of the vault, whether it has no copy of the vault key."""
+        with self._lock:
+            return [self._recovery_records[i]["_grant"] is None for i in self._live_recovery_keys(vault_id)]
 
     def _format1_recovery_key_add(self, request: web.Request, vault: dict[str, Any], user_id: int,
                                   header: Optional[str], body: dict[str, Any]) -> web.Response:
