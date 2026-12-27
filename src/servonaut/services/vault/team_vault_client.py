@@ -916,9 +916,10 @@ class TeamVaultClient:
                     and note.get("fingerprint") == self._pins.verify_identity(granter).hex():
                 # Its grant was accepted as a reported one; the answer no longer says so.
                 raise VaultChangedMeanwhileError()
-            if newer and verdict is not None:
-                # Accepting it asks for a change of the key, which is not built.
-                raise VaultHolderReportedError(verdict.refusal) if verdict.refusal else refusal(self._switch)
+            if newer and (verdict is not None or granter_id in self.roster.reported(vault, identities)):
+                # Reported now, or seen so before: accepting it asks for a change of the key, which is not built.
+                raise VaultHolderReportedError(verdict.refusal) if verdict and verdict.refusal \
+                    else refusal(self._switch)
             if verdict is not None and verdict.refusal is None:
                 # A pin from before is not enough: only the approval noted for this grant is.
                 needs_approval = not verdict.approved

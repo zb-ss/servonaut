@@ -248,6 +248,16 @@ def test_access_from_somebody_who_left_and_was_never_seen_here_is_not_used(tmp_p
         reading.open_my_grant(team.answer, to_give_access=True)
 
 
+def test_access_from_somebody_seen_as_reported_before_is_not_used(tmp_path: Path) -> None:
+    team = Team((BOB, "granted", True))
+    reading = let_in_by_alice(team, tmp_path)
+    reading._pins.observe(keyed(ALICE))
+    reading._state.remember_compromised([ALICE.public.fingerprint], signing_keys=[ALICE.sig_public_key])
+
+    with pytest.raises(Exception, match="cannot show, add or change"):
+        reading.open_my_grant(team.answer, to_give_access=True)
+
+
 def test_a_creator_who_left_has_to_be_followed_by_a_new_key(tmp_path: Path) -> None:
     team = Team((BOB, "granted", True))
     reading = client(tmp_path, Api(), me=BOB)
