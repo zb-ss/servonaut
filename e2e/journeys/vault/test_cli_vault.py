@@ -23,6 +23,7 @@ from e2e.harness.fake_cloud.routes_vault import TEAM_ROW
 from e2e.harness.interactive import InteractiveCli
 from e2e.harness.processes import require_armed
 from e2e.harness.terminal import _PlainText, _read_until, _start_on_pty
+from tests.format2_position import SWITCHED_ON
 
 
 pytestmark = [pytest.mark.e2e_pr]
@@ -135,6 +136,9 @@ _HEADERS_AS_RELEASED = {
 def test_vault_cli_default_factory_setup_device_add_items_binding_and_ca(
     journey, fake_cloud, cli, account_home, servonaut_cmd
 ):
+    if SWITCHED_ON:
+        # The service knows the newer format before any app with it is released.
+        fake_cloud.vault.set_format2()
     # This team is needed only for the Vault journey.  The general account
     # fixture remains intentionally minimal so unrelated account journeys do
     # not acquire a synthetic team.
@@ -230,6 +234,6 @@ def test_vault_cli_default_factory_setup_device_add_items_binding_and_ca(
     assert "policy.role_logins.member.1: deploy" in updated.stdout
     assert "policy.interactive_ttl_seconds: 3600" in updated.stdout
     fake_cloud.assert_no_unexpected_errors(("PUT", r"/api/v1/teams/example-team/ssh-ca/policy", 422))
-    # The whole journey, with the switch of vault format 2 off.
+    # The whole journey: the format header is sent with the switch of vault format 2 on, and only then.
     seen = {name for entry in fake_cloud.requests() for name in entry["servonaut_headers"]}
-    assert seen == _HEADERS_AS_RELEASED
+    assert seen == _HEADERS_AS_RELEASED | ({"x-servonaut-vault-format"} if SWITCHED_ON else set())

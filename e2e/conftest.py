@@ -552,9 +552,18 @@ def tui(journey: Journey, fake_cloud: Any) -> Callable[..., Any]:
 
 
 @pytest.fixture
-def servonaut_cmd() -> list[str]:
+def format2_cmd() -> list[str]:
+    """How to start a child with the newer vault format switched on."""
+    return [sys.executable, str(Path(__file__).parent / "harness" / "format2_main.py")]
+
+
+@pytest.fixture
+def servonaut_cmd(format2_cmd: list[str]) -> list[str]:
     """How to start Servonaut as a child process (source checkout)."""
-    return [sys.executable, "-m", "servonaut.main"]
+    from tests.format2_position import SWITCHED_ON
+
+    # A child follows the test run: it does not inherit a switch set in this process.
+    return format2_cmd if SWITCHED_ON else [sys.executable, "-m", "servonaut.main"]
 
 
 @pytest.fixture

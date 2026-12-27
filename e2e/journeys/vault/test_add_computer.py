@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from e2e.harness.interactive import InteractiveCli
+from tests.format2_position import SWITCHED_ON
 
 from .test_cli_vault import (
     _approve_device_with_sas,
@@ -19,6 +20,9 @@ pytestmark = [pytest.mark.e2e_pr]
 def test_a_lost_approval_answer_does_not_cost_the_new_computer_its_keys(
     journey, fake_cloud, cli, account_home, servonaut_cmd,
 ):
+    if SWITCHED_ON:
+        # The service knows the newer format before any app with it is released.
+        fake_cloud.vault.set_format2()
     _configure_test_custody(journey)
     primary = account_home("vault-primary")
     setup, _ = _setup_with_recovery_confirmation(journey, primary, servonaut_cmd)
