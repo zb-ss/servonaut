@@ -370,7 +370,7 @@ The first field that is wrong is reported by its name.
 | `[runtime]` `python` | `>=3.N`, for example `>=3.11` |
 | `[runtime]` `module` | the package's name: a lower-case letter, then lower-case letters, digits and `_` |
 | `[[settings]]` | at most 32. `key` (like `module`, at most 32 characters), `label` (at most 64), `kind`, `env`; optional `required`, `help` (at most 200) and, for `choice` only, `choices` |
-| `[[tools]]` | at most 64. `name` and `effect`: `read` or `write` |
+| `[[tools]]` | at most 64. `name` and `effect`: [`read` or `write`](#read-or-write) |
 
 A title, label, summary or help text is one line without control characters,
 without a space at either end and without two spaces in a row.
@@ -390,6 +390,25 @@ does not begin with `servonaut_`.
 
 Servonaut offers a tool to agents as `<family>_<name>`. It is not offered
 when that is longer than 48 characters or is the name of a tool of Servonaut.
+
+### `read` or `write`
+
+`effect` says whether a tool changes anything. Servonaut asks before an agent
+runs a `write` tool. A `read` tool of a **reviewed** version runs without a
+question, so reviewers check the mark. In a version nobody reviewed, both are
+treated as `write`.
+
+Mark a tool `read` only when it does nothing but ask the provider for facts
+about the account and its servers, whatever its arguments are. It is `write`
+when it can
+
+- change, create, start, stop or delete something, or cost money;
+- return a secret, a sign-in link or a link that gives access;
+- return the content of files, logs, databases or stored objects;
+- send a request to an address, or of a kind, that an argument chooses;
+- write a file or start a program on the user's computer.
+
+In doubt, use `write`: the tool still works, with one question more.
 
 ## End the programs you start
 
