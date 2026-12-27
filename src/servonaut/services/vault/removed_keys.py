@@ -169,13 +169,13 @@ def removed_question(row: Mapping[str, Any], *, confirmed_on: str) -> tuple[tupl
 
 
 def kept_and_back_question(
-    row: Mapping[str, Any], *, confirmed_on: str, kept_on: str,
+    row: Mapping[str, Any], *, confirmed_on: str, kept_on: str, refused: bool,
 ) -> tuple[tuple[str, ...], str]:
-    """What is asked about a key kept after its removal that was then not listed, and is again."""
+    """What is asked about a key kept after its removal that is not simply listed any more."""
     removal = (f"The service confirmed on {terminal_safe(confirmed_on)} that {describe(row)} was removed."
                if confirmed_on else f"This computer noted {describe(row)} as removed.")
-    said = (f"{removal} It was kept by you on {terminal_safe(kept_on)}, was not listed since, and is again. "
-            "That should not happen.")
+    since = ("and removing it again was refused since" if refused else "was not listed since, and is again")
+    said = f"{removal} It was kept by you on {terminal_safe(kept_on)}, {since}. That should not happen."
     return (said,), removed_question(row, confirmed_on=confirmed_on)[1]
 
 
@@ -222,7 +222,8 @@ async def returned_keys(vaults: Any, vault: Mapping[str, Any], ask: RecoveryKeyA
             continue
         if escrow_id in kept:  # never the mild question: its removal was once asked for
             question = kept_and_back_question(
-                row, confirmed_on=vaults._state.removal_confirmed_on(vault_id, escrow_id), kept_on=kept[escrow_id])
+                row, confirmed_on=vaults._state.removal_confirmed_on(vault_id, escrow_id), kept_on=kept[escrow_id],
+                refused=escrow_id in marked)  # a removal can only be refused for a key that is listed
             if not await _yes(ask, question):
                 return _removed_refusal(vault, row, question[0][0])
             vaults._state.accept_gone_recovery_key(vault_id, escrow_id)

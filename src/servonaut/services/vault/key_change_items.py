@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from . import crypto, newer_grants, newer_items
 from .chain import FORMAT_TWO, VaultRefused, VerifiedChain, offered_identity
 from .display import quoted_person, shown_text, terminal_safe, unquoted
+from .errors import CONTACT_URL
 from .identity_map import identities_of
 from .items import APP_KEY_TYPES
 from .key_change_questions import ItemQuestion, KeyChangeAnswer, about_items, answer_of
@@ -59,11 +60,11 @@ def signers_for_change(client: TeamVaultClient, vault: Mapping[str, Any]) -> Sig
         raise crypto.UnknownSignerError("vault version creator is not pinned")
     current = newer_grants.signers(client, vault, me)
     held = {member.identity.identity_id for member in current.members} | {me.identity_id}
-    former, offered = [], []
+    former, offered, gone, marked = [], [], client.roster.gone(vault), set()
     for identity_id, wire in (identities_of(vault) or {}).items():
         if str(identity_id) in held or not isinstance(wire, Mapping):
             continue
-        status = wire.get("trust_status")
+        status = gone.get(str(identity_id))
         try:
             if client._pins.is_pinned(wire) and not client.roster.waits(wire):
                 former.append(Former(
@@ -71,21 +72,21 @@ def signers_for_change(client: TeamVaultClient, vault: Mapping[str, Any]) -> Sig
                     retired=status == "retired", erased=status == "erased"))
             else:
                 offered.append(offered_identity(wire))
+                if status == "compromised":
+                    marked.add(offered[-1].fingerprint)
         except (VaultRefused, IdentityPinChangedError, crypto.VaultCryptoError, ValueError):
             continue  # nothing it signed can be checked, which stops its items
-    waiting = _awaiting_approval(client, vault, held)
+    waiting = _awaiting_approval(client, vault, held, gone)
     return Signers(
         members=current.members, former=tuple(former), offered=tuple(offered),
         awaiting_approval=waiting, me=current.me,
-        compromised_fingerprints=current.compromised_fingerprints,
+        compromised_fingerprints=current.compromised_fingerprints | marked,
         compromised_signing_keys=current.compromised_signing_keys)
 
 
-#: Listed states of an identity that no approval brings back.
-_GONE_FOR_GOOD = frozenset({"compromised", "retired", "erased"})
-
-
-def _awaiting_approval(client: TeamVaultClient, vault: Mapping[str, Any], held: set[str]) -> frozenset[int]:
+def _awaiting_approval(
+    client: TeamVaultClient, vault: Mapping[str, Any], held: set[str], gone: Mapping[str, str],
+) -> frozenset[int]:
     """The users whose shown identity can still be approved: only for them does the change wait.
 
     An identity that is not held but cannot be approved either (reported now or
@@ -94,27 +95,35 @@ def _awaiting_approval(client: TeamVaultClient, vault: Mapping[str, Any], held: 
     """
     if is_personal_scope(vault):
         return frozenset()
-    identities, may = identities_of(vault) or {}, client.roster.gate(vault)
+    identities = identities_of(vault) or {}
     waiting = set()
     for entry in vault.get("roster") or ():
         shown = entry.get("identity") if isinstance(entry, Mapping) else None
         if not isinstance(shown, Mapping) or str(shown.get("identity_id")) in held:
             continue
-        listed = identities.get(str(shown.get("identity_id")))
-        if not isinstance(listed, Mapping) or not may(shown) or any(
-            wire.get("trust_status") in _GONE_FOR_GOOD for wire in (shown, listed)
-        ):
+        identity_id = str(shown.get("identity_id"))
+        listed = identities.get(identity_id)
+        if not isinstance(listed, Mapping) or identity_id in gone:
             continue
         try:
             client._pins.verify_identity(listed)
         except (VaultRefused, crypto.VaultCryptoError, ValueError):
             continue
-        waiting.add(int(entry["user_id"]))
+        if type(entry.get("user_id")) is not int:
+            raise VaultRefused("server_fault")
+        waiting.add(entry["user_id"])
     return frozenset(waiting)
 
 
 #: How many items a sentence names; the question itself lists all.
 _NAMED = 5
+
+
+def named_person(entry: Mapping[str, Any]) -> str:
+    """A roster entry in a question: the number first, the name unable to read as our words."""
+    quoted = quoted_person(
+        str(entry.get("display_name") or entry.get("name") or ""), str(entry.get("email") or ""))
+    return f"user {terminal_safe(entry.get('user_id'))} {quoted}".rstrip()
 
 
 class _Change:
@@ -186,9 +195,7 @@ class _Change:
     def person_name(self, user_id: int) -> str:
         for entry in self.vault.get("roster") or ():
             if isinstance(entry, Mapping) and entry.get("user_id") == user_id:
-                quoted = quoted_person(
-                    str(entry.get("display_name") or entry.get("name") or ""), str(entry.get("email") or ""))
-                return f"user {user_id} {quoted}".rstrip()
+                return named_person(entry)
         return f"user {user_id}"
 
     def item_name(self, item: Mapping[str, Any]) -> str:
@@ -282,6 +289,11 @@ class _Change:
             said = f"Key rotation did not run: {advice}"
         if not waits:
             return said
+        owner = isinstance(author, Mapping) and any(
+            isinstance(entry, Mapping) and entry.get("role") == "owner" and entry.get("user_id") == author.get("user_id")
+            for entry in self.vault.get("roster") or ())
+        if owner:  # the owner cannot be removed from their own team
+            return f"{said} If they cannot confirm now, ask support: {CONTACT_URL}"
         return f"{said} If they cannot confirm now, remove them from the team instead, then change the vault key."
 
     async def refused(self, item: Mapping[str, Any], verdict: Verdict) -> VaultRotationBlockedError:
@@ -290,9 +302,20 @@ class _Change:
         The item list is read after the vault: somebody may have joined, or a
         role or the key changed, in between.
         """
-        if _moment(await self.client.fetch_vault(self.vault_id)) != _moment(self.vault):
-            raise VaultChangedMeanwhileError()
+        differed = _differed(self.vault, await self.client.fetch_vault(self.vault_id), item)
+        if differed:
+            raise VaultChangedMeanwhileError(item_id=str(item["item_id"]), differed=differed)
         return self.service._blocked(self.refusal(item, verdict), str(item["item_id"]))
+
+    def way_to_leave_out(self, entries: list[ItemQuestion]) -> str:
+        """What to run for the items a person said no to."""
+        commands = ", ".join(
+            f"`servonaut vault delete {terminal_safe(entry.question.item_id)} --vault "
+            f"{terminal_safe(self.vault_id)} --unverified`" for entry in entries[:_NAMED])
+        if len(entries) == 1:
+            return f"To leave it out, delete it with {commands}, then change the vault key again."
+        rest = f" and the other {len(entries) - _NAMED} the same way" if len(entries) > _NAMED else ""
+        return f"To leave them out, delete each with {commands}{rest}, then change the vault key again."
 
     async def questions(self, asked: list[tuple[dict[str, Any], Question]], ask: KeyChangeAnswer | None) -> tuple:
         """The questions a person said yes to; raises unless every one was answered with yes."""
@@ -315,22 +338,79 @@ class _Change:
                 continue
             if await answer_of(ask, about_items(tuple(entries), reported=reported)) is not True:
                 raise VaultRotationBlockedError(
-                    f"{_NOT_CHANGED}{named} was not confirmed. Delete what should not stay, then change the "
-                    f"vault key again.{_HELD}")
+                    f"{_NOT_CHANGED}{named} was not confirmed. {self.way_to_leave_out(entries)}{_HELD}")
         return tuple(question for _item, question in asked)
 
 
-def _moment(vault: Mapping[str, Any]) -> tuple:
-    """What of a vault decides whether an item counts."""
-    roster = sorted(
-        (str(entry.get("user_id")), str(entry.get("role")), str((entry.get("identity") or {}).get("identity_id")))
-        for entry in vault.get("roster") or () if isinstance(entry, Mapping))
-    return vault.get("current_version"), sorted(map(str, identities_of(vault) or {})), roster
+def _differed(read: Mapping[str, Any], now: Mapping[str, Any], item: Mapping[str, Any]) -> str:
+    """What differs between two reads of a vault among what decides about *item*; empty when nothing does.
+
+    Only that: a service whose answers differ elsewhere must not hide the item.
+    """
+    ids = {str(item.get(field)) for field in ("author_identity_id", "wrapper_identity_id")}
+    listed = [identities_of(vault) or {} for vault in (read, now)]
+    users = {
+        identities[key].get("user_id") for identities in listed for key in ids
+        if isinstance(identities.get(key), Mapping)
+    }
+
+    def rows(vault: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+        found = []
+        for entry in vault.get("roster") or ():
+            if not isinstance(entry, Mapping):
+                continue
+            identity_id = str((entry.get("identity") or {}).get("identity_id"))
+            if identity_id in ids or entry.get("user_id") in users:
+                found.append((str(entry.get("user_id")), str(entry.get("role")), identity_id))
+        return sorted(found)
+
+    pairs = {
+        "the version of the vault key": (read.get("current_version"), now.get("current_version")),
+        "the list of identities": tuple(sorted(ids & set(map(str, identities))) for identities in listed),
+        "the entry in the member list of who saved it": (rows(read), rows(now)),
+    }
+    return " and ".join(name for name, (before, after) in pairs.items() if before != after)
 
 
 def _reported(question: Question) -> bool:
     """A yes for such an item is never one with ordinary items."""
     return question.author_compromised is True or question.wrapper_compromised
+
+
+async def why_it_may_go(service: Any, vault: Mapping[str, Any], item: Mapping[str, Any]) -> str | None:
+    """Why the next key change would stop at *item* for its own sake, or ask about it; None when neither.
+
+    Such an item may be removed by hand.  One that only waits for an approval may
+    not.  *service* is the rotation service; *vault* and *item* were just read.
+
+    Raises:
+        VaultChangedMeanwhileError: The vault moved meanwhile.
+    """
+    change = _Change(service, vault, b"", None)
+    try:
+        change.refuse_as_before(item)
+    except VaultRotationBlockedError:
+        why = "it does not check out against what the vault lists"
+    else:
+        [verdict] = change.judge([dict(item)])
+        if verdict.outcome is Outcome.REWRAP and change.both_verify(item):
+            return None
+        if verdict.outcome is Outcome.RELOAD:
+            raise VaultChangedMeanwhileError()
+        if verdict.reason == "approval_needed":
+            return None
+        if verdict.outcome is Outcome.ALARM:
+            why = "it differs from what this computer accepted under the same revision"
+        elif verdict.outcome is Outcome.ASK and _reported(verdict.question):
+            why = "it was saved with a vault identity reported as lost or stolen"
+        elif verdict.outcome is Outcome.ASK:
+            why = (f"it was saved by {change.person_name(verdict.question.author_user_id)}, who may no longer "
+                   "write, and this computer has not accepted it before")
+        else:
+            why = "its signatures do not check out"
+    if _differed(vault, await change.client.fetch_vault(change.vault_id), item):
+        raise VaultChangedMeanwhileError()
+    return why
 
 
 async def items_for_change(

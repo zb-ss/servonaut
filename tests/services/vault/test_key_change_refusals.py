@@ -5,6 +5,8 @@ and no removal is advised for an item that may be sound.
 """
 from __future__ import annotations
 
+import copy
+
 from types import SimpleNamespace
 
 import pytest
@@ -312,3 +314,91 @@ async def test_a_broken_item_of_a_reported_identity_never_advises_approving_it(t
         await service.rotation.rotate(VAULT_ID)
 
     assert "approve" not in str(stopped.value).lower() and "vault delete" in str(stopped.value)
+
+
+def second_read_differs(service: _Service, change) -> None:
+    """Every second answer about the vault is changed by *change*."""
+    answer, reads = service.request_signed, []
+
+    async def varying(method, path, **kwargs):
+        result = await answer(method, path, **kwargs)
+        if method == "GET" and path.split("?")[0].endswith(f"/vaults/{VAULT_ID}"):
+            reads.append(1)
+            if not len(reads) % 2:
+                result = copy.deepcopy(result)
+                change(result)
+        return result
+
+    service.request_signed = varying
+
+
+@pytest.mark.parametrize("change", [
+    lambda vault: vault["roster"][0].update(role="admin"),
+    lambda vault: vault["roster"].append({"user_id": 777, "role": "viewer"}),
+], ids=["another-role", "another-row"])
+@pytest.mark.asyncio
+async def test_a_change_that_is_nothing_to_the_item_does_not_hide_it(change, tmp_path) -> None:
+    service = switched_on(_Service([{**_item(MEMBER), "content_signature": _b64(b"\x01" * 64)}]), tmp_path)
+    second_read_differs(service, change)
+
+    with pytest.raises(VaultRotationBlockedError, match=ITEM_ID):
+        await service.rotation.rotate(VAULT_ID)
+
+
+@pytest.mark.asyncio
+async def test_twice_a_difference_about_the_item_names_it_and_advises_no_removal(tmp_path) -> None:
+    service = switched_on(_Service([{**_item(MEMBER), "content_signature": _b64(b"\x01" * 64)}]), tmp_path)
+    second_read_differs(service, lambda vault: vault["roster"][2].update(role="viewer"))
+
+    with pytest.raises(VaultChangedMeanwhileError) as stopped:
+        await service.rotation.rotate(VAULT_ID)
+
+    said = str(stopped.value)
+    assert ITEM_ID in said and "entry in the member list" in said and "vault delete" not in said
+
+
+@pytest.mark.parametrize("copy_of", ["row", "list"])
+@pytest.mark.parametrize("status", ["compromised", "retired", "erased"])
+@pytest.mark.asyncio
+async def test_one_copy_that_says_an_identity_is_gone_is_enough(status, copy_of, tmp_path) -> None:
+    service = switched_on(_Service([_item(MEMBER)]), tmp_path)
+    wire = {**MEMBER.wire, "grantable": False}
+    service.vault["identities"][MEMBER.identity_id] = wire
+    service.vault["roster"][2].update(identity=wire)
+    if copy_of == "row":
+        service.vault["roster"][2]["identity"] = {**wire, "trust_status": status}
+    else:
+        service.vault["identities"][MEMBER.identity_id] = {**wire, "trust_status": status}
+
+    said = await asked_then_kept(service)
+
+    assert ("reported as lost or stolen" in said) is (status == "compromised")
+    assert MEMBER.identity_id not in [grant["recipient_identity_id"] for grant in service.rotations[0]["grants"]]
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_owner_is_not_to_be_removed_from_the_team(tmp_path) -> None:
+    service = switched_on(_Service([_item(MEMBER)]), tmp_path)
+    service.client._pins.observe(_Person(3, "g", OTHER_ITEM_ID).wire)
+    wire = {**MEMBER.wire, "grantable": False}
+    service.vault["identities"][MEMBER.identity_id] = wire
+    service.vault["roster"][2].update(identity=wire, role="owner")
+
+    with pytest.raises(VaultRotationBlockedError) as stopped:
+        await service.rotation.rotate(VAULT_ID)
+
+    assert "ask support: https://" in str(stopped.value) and "remove them" not in str(stopped.value)
+
+
+@pytest.mark.asyncio
+async def test_a_user_id_that_is_no_number_is_an_answer_that_does_not_fit(tmp_path) -> None:
+    service = switched_on(_Service([_item(MEMBER)]), tmp_path)
+    service.client._pins.observe(_Person(3, "g", OTHER_ITEM_ID).wire)
+    wire = {**MEMBER.wire, "grantable": False}
+    service.vault["identities"][MEMBER.identity_id] = wire
+    service.vault["roster"][2].update(identity=wire, user_id="three")
+
+    with pytest.raises(Exception) as stopped:
+        await service.rotation.rotate(VAULT_ID)
+
+    assert "int()" not in str(stopped.value) and "does not fit" in str(stopped.value)

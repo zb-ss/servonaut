@@ -261,7 +261,7 @@ def _plain(refused: VaultRefused) -> VaultUserError:
 
 async def _read(service: RotationService, vault_id: str, **how: Any) -> _Read:
     """The vault judged; read once more when it changed meanwhile, as for a key change."""
-    from .rotation import _changed_meanwhile
+    from .rotation import _changed_meanwhile, _twice_differed
 
     try:
         return await _read_once(service, vault_id, **how)
@@ -273,7 +273,10 @@ async def _read(service: RotationService, vault_id: str, **how: Any) -> _Read:
     except Exception as exc:
         if not _changed_meanwhile(exc):
             raise
-        raise _moved(vault_id) from exc
+        said = _twice_differed(exc)
+        if said is None:
+            raise _moved(vault_id) from exc
+        raise VaultUserError(_NOT_UPGRADED + _reworded(said)) from exc
 
 
 def _moved(vault_id: str) -> VaultUserError:

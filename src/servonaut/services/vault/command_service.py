@@ -21,7 +21,7 @@ import shlex
 import stat
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, MutableMapping, Sequence
 
@@ -53,6 +53,7 @@ from .display import (
     may_change_vault_key,
     own_identity_reported,
     terminal_safe,
+    vault_owner_label,
 )
 from .errors import (
     PERSONAL_HAS_NO_RECOVERY_KEY,
@@ -93,6 +94,7 @@ from .identity_store import IDENTITY_EXISTS, IdentityStore
 from . import recovery_key_admin
 from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
 from .removed_keys import RecoveryKeyAnswer
+from . import key_change_items, newer_items
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name, one_run_of_removals
 from .key_change_questions import KeyChangeAnswer
 from .local_state import LocalStateError, VaultLocalState
@@ -345,6 +347,39 @@ class KeyDeletion:
     error: Exception | None = None  # why it was kept: VaultKeyInUse, VaultUserError or another failure
 
 
+class _KeyChangeAnswers:
+    """What the key changes of one run ask, and the answers, each for one vault and one thing."""
+
+    def __init__(self, ask: Callable[[Any], Any]) -> None:
+        self._ask = ask
+        self._answers: dict[tuple[str, tuple[object, ...]], Any] = {}
+        self._labels: dict[str, str] = {}
+        #: Set where the run goes over several vaults: every question then names its vault.
+        self.name_the_vault = False
+
+    def seen(self, vault: Mapping[str, Any]) -> None:
+        vault_id = str(vault.get("vault_id"))
+        self._labels[vault_id] = (
+            f"In {vault_owner_label({'vault': vault})} (id {terminal_safe(vault_id)}):")
+
+    def for_vault(self, vault_id: str) -> Callable[[Any], Any]:
+        """The callback for a key change of this vault; a change tried again asks no answered thing twice."""
+        async def ask(question: Any) -> Any:
+            key = (vault_id, question.about)
+            if question.about and key in self._answers:
+                return self._answers[key]
+            if self.name_the_vault:
+                line = self._labels.get(vault_id, f"In the vault {terminal_safe(vault_id)}:")
+                question = replace(question, lines=(line, *question.lines))
+            answered = self._ask(question)
+            answer = await answered if inspect.isawaitable(answered) else answered
+            if question.about:
+                self._answers[key] = answer
+            return answer
+
+        return ask
+
+
 class _ApprovalCounter:
     """Wrap an approval callback, count the identities it approved and share this run's answers.
 
@@ -358,13 +393,19 @@ class _ApprovalCounter:
 
     _REVIEW_COVERS = frozenset({"granted", "identity_changed"})
 
-    def __init__(self, selected: Any) -> None:
+    def __init__(self, selected: Any, key_change: Any = None) -> None:
         self._selected = selected
+        #: What a key change of this run is handed; empty where nobody is asked about items.
+        self.key_change = None if key_change is None else _KeyChangeAnswers(key_change)
         self.changed_approved = 0
         self.answers = RunAnswers()
         self.vault_id = ""
         # Why the service refuses this identity's recovery key grants, once it did.
         self.recovery_refusal: str | None = None
+
+    def rotating(self, vault_id: str) -> dict[str, Any]:
+        """What a key change of this vault is handed; nothing where nobody is asked about items."""
+        return {} if self.key_change is None else {"ask": self.key_change.for_vault(vault_id)}
 
     async def __call__(self, entry: Mapping[str, Any], safety_number: str, changed: bool) -> Any:
         recipient = None if isinstance(entry, IdentityApprovalRequest) or not isinstance(entry, Mapping) else entry.get("identity")
@@ -397,6 +438,8 @@ async def _process_vault_grants(
     blocked: dict[str, VaultRotationBlockedError],
 ) -> dict[str, Any]:
     approvals.vault_id = str(vault.get("vault_id"))
+    if approvals.key_change is not None:
+        approvals.key_change.seen(vault)
     approved: list[dict[str, Any]] = []
     waiting: list[dict[str, Any]] = []
     blockers = service.vaults.access_blockers(vault)
@@ -441,7 +484,7 @@ async def _process_vault_grants(
     ):
         try:
             taken = service.vaults.key_change_due(str(vault["vault_id"])) is True
-            rotated = await service.rotation.rotate(str(vault["vault_id"]))
+            rotated = await service.rotation.rotate(str(vault["vault_id"]), **approvals.rotating(str(vault["vault_id"])))
             left_out = (rotated or {}).get("skipped") or []
             rotated_now = True
             reported_items = (rotated or {}).get("reported_items_note")
@@ -574,11 +617,12 @@ async def _owes_removal_change(service: Any, vault: Mapping[str, Any]) -> bool:
 async def _retry_blocked_rotations(
     service: Any, runs: list[dict[str, Any]], blocked: dict[str, VaultRotationBlockedError],
     *, every_vault: bool,
+    rotating: Callable[[str], Mapping[str, Any]],
 ) -> None:
     """Retry refused rotations after an approval; approving a changed identity can clear a refusal."""
     for blocked_id in list(blocked):
         try:
-            await service.rotation.rotate(blocked_id)
+            await service.rotation.rotate(blocked_id, **rotating(blocked_id))
         except VaultRotationBlockedError as exc:
             exc.vault_id = blocked_id
             blocked[blocked_id] = exc
@@ -2446,8 +2490,13 @@ class VaultCommandService:
         if not now_teams <= shown_teams or not now_own <= shown_own or now_others > shown_others:
             raise VaultUserError(KEY_ASSIGNMENTS_CHANGED)
 
-    async def _unverified_record(self, vault_id: str, item_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        """The vault and an item of it that this user may remove because it does not verify."""
+    async def _unverified_record(
+        self, vault_id: str, item_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+        """The vault, an item of it that this user may remove this way, and why where the item verifies.
+
+        It does not verify here, or the next key change would stop at it or ask about it.
+        """
         vault = await self.vaults.get_vault(vault_id)
         if not self.items.is_own_personal_vault(vault) and vault.get("my_role") not in {"owner", "admin"}:
             raise VaultUserError("only the vault's owner or an admin can remove an unverified item")
@@ -2464,29 +2513,41 @@ class VaultCommandService:
         try:
             self.items.verify_for_rewrap(vault, item)
         except VaultItemSignerNotApproved as exc:
+            why = await self._why_the_key_change_stops(vault, item)
+            if why is not None:  # a reported writer, say: no approval brings that one back
+                return vault, item, why
             # It waits for an approval, not for removal.
             advice = signer_advice(self.vaults, vault, item_id, item)
             raise VaultUserError(f"Not removed: {advice}") from exc
         except VaultItemNotTrustedError:
-            return vault, item
+            return vault, item, None
+        why = await self._why_the_key_change_stops(vault, item)
+        if why is not None:
+            return vault, item, why
         hint = ""
         if item_type in {"ssh_key", "break_glass"}:
             flag = " --break-glass" if item_type == "break_glass" else ""
             hint = f". Use `servonaut vault delete {item_id} --vault {vault_id}{flag}` instead"
         raise VaultUserError(f"this item can be verified on this computer, so it is not removed this way{hint}")
 
+    async def _why_the_key_change_stops(self, vault: Mapping[str, Any], item: Mapping[str, Any]) -> str | None:
+        if not newer_items.switched_on(self.vaults):
+            return None
+        return await key_change_items.why_it_may_go(RotationService(self.vaults, self.items), vault, item)
+
     async def unverified_item(self, vault_id: str, item_id: str) -> dict[str, Any]:
         """What to show before removing an item that does not verify.
 
         ``author`` is the name listed for the item's author; None when there is none.
         """
-        vault, item = await self._unverified_record(vault_id, item_id)
+        vault, item, why = await self._unverified_record(vault_id, item_id)
         author = self._identity_in_vault(vault, str(item.get("author_identity_id")))
         item_type = str(item.get("type"))
         return {
             "item_id": item_id,
             "type": item_type if item_type in ITEM_TYPES else "unknown type",
             "author": None if author is None else listed_member_name(vault, author),
+            **({} if why is None else {"why": why}),
         }
 
     async def delete_unverified_item(
@@ -2498,7 +2559,7 @@ class VaultCommandService:
         The item is checked again now. Exposures are not consulted; the
         service's own refusal of a key in use stands.
         """
-        _vault, item = await self._unverified_record(vault_id, item_id)
+        _vault, item, _why = await self._unverified_record(vault_id, item_id)
         checks = await self._key_checks(vault_id, fail_closed=True)
         if unbind and not checks.can_unbind:
             raise VaultUserError(UNBIND_NOT_AVAILABLE)
@@ -2570,6 +2631,7 @@ class VaultCommandService:
     async def process_grants(
         self, *, vault_id: str | None = None, interactive: bool = False,
         approval: Callable[[Mapping[str, Any], str, bool], Any] | None = None,
+        key_change: Callable[[Any], Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Approve waiting vault identities, rotate when required and grant access, vault by vault.
 
@@ -2593,7 +2655,9 @@ class VaultCommandService:
         async def no_prompt(_entry: Mapping[str, Any], _sas: str, _changed: bool) -> bool:
             return False
         selected = approval if approval is not None else (no_prompt if interactive else None)
-        approvals = _ApprovalCounter(selected)
+        approvals = _ApprovalCounter(selected, key_change)
+        if approvals.key_change is not None:
+            approvals.key_change.name_the_vault = len(rows) > 1
         ask = approvals if selected else None
         # A rotation refused for an untrusted item signer must not stop the
         # approval step: approving that signer is how the refusal is cleared.
@@ -2604,7 +2668,8 @@ class VaultCommandService:
         else:
             runs, stopped = await _run_vaults(self, list(rows.values()), ask, approvals, blocked)
         if approvals.changed_approved and stopped is None:
-            await _retry_blocked_rotations(self, runs, blocked, every_vault=not vault_id)
+            await _retry_blocked_rotations(
+                self, runs, blocked, every_vault=not vault_id, rotating=approvals.rotating)
         for run in runs:
             # Only a refusal produced here is shown; a key in the service response is ignored.
             run.pop("rotation_blocked", None)

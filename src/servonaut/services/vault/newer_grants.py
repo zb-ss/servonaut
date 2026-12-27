@@ -226,7 +226,7 @@ def signers(client: TeamVaultClient, vault: Mapping[str, Any], me: OwnIdentity) 
     """The current members this computer trusts, from the roster of a verified read."""
     members: dict[str, Member] = {}
     identities = identities_of(vault) or {}
-    reported = client.roster.reported(vault, identities)
+    gone = client.roster.gone(vault)
     personal = str(vault.get("scope", "")).startswith("user:")
     for entry in () if personal else vault.get("roster") or ():
         shown = entry.get("identity") if isinstance(entry, Mapping) else None
@@ -236,13 +236,15 @@ def signers(client: TeamVaultClient, vault: Mapping[str, Any], me: OwnIdentity) 
         listed = identities.get(identity_id)
         if identity_id == me.identity_id:
             identity = me.public
+        elif gone.get(identity_id) in ("retired", "erased"):
+            continue  # nothing it signs counts as a current member's
         elif isinstance(listed, Mapping) and client._pins.is_pinned(listed) and not client.roster.waits(listed):
             identity = trusted(client, listed)
         else:
             continue
         members[identity_id] = Member(
             identity, str(entry.get("role")),
-            compromised=identity_id in reported or entry.get("status") == "identity_compromised")
+            compromised=gone.get(identity_id) == "compromised")
     return Signers(
         members=tuple(members.values()), me=me.public,
         compromised_fingerprints=client._state.compromised_identities(),

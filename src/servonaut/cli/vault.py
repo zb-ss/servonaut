@@ -1534,7 +1534,9 @@ async def _delete_unverified(services: Any, args: argparse.Namespace, output: bo
     """Remove an item that does not verify, after saying what is lost."""
     found = await _invoke(services, "unverified_item", vault_id=args.vault, item_id=args.item_id)
     author = f" and its author {terminal_safe(found['author'])}" if found.get("author") else ""
-    print(f"Vault item {terminal_safe(found['item_id'])} could not be verified on this computer. "
+    said = ("could not be verified on this computer." if not found.get("why")
+            else f"stops the next change of the vault key, or is asked about there: {found['why']}.")
+    print(f"Vault item {terminal_safe(found['item_id'])} {said} "
           f"As listed in the vault, its type is {terminal_safe(found['type'])}{author}. "
           "Deleting it removes it from the vault, and its content is lost for everybody.", file=sys.stderr)
     if not _confirm(args, "Delete this item for everybody"):
@@ -1948,6 +1950,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 # Members who need a local approval are asked about one by one.
                 processed = await _invoke(
                     services, "process_grants", vault_id=args.vault, approval=_confirm_member_sas,
+                    **({"key_change": _ask_about_key_change} if release_switch().ready and not output else {}),
                 )
             else:
                 # Nobody to ask (or --yes): they stay pending, never approved.

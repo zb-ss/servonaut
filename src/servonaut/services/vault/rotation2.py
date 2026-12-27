@@ -230,10 +230,10 @@ async def _name_left_out(run: _Run) -> None:
     run.named = {entry.get("user_id") for entry in without}
     if not without or run.ask is None:
         return
-    names = tuple(f"  {terminal_safe(member_label(entry))}" for entry in without)
+    names = tuple(f"  {key_change_items.named_person(entry)}" for entry in without)
     question = KeyChangeQuestion(
         ("These people get no access to the new vault key until they update Servonaut:", *names),
-        "Change the vault key?")
+        "Change the vault key?", about=("no access yet", *sorted(map(str, run.named))))
     if await answer_of(run.ask, question) is not True:
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}it was not confirmed.")
 

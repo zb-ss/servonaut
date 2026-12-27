@@ -38,6 +38,9 @@ class KeyChangeQuestion:
     may_remove: bool = True
     items: tuple[ItemQuestion, ...] = ()
     recovery: RecoveryKeyQuestion | None = None
+    #: Exactly what an answer is for, so that it can stand for the same thing
+    #: asked again in the same vault; empty: it is asked again every time.
+    about: tuple[object, ...] = ()
 
 
 KeyChangeAnswer = Callable[[KeyChangeQuestion], "bool | None | Awaitable[bool | None]"]
@@ -61,7 +64,9 @@ def about_items(entries: tuple[ItemQuestion, ...], *, reported: bool) -> KeyChan
         if question.author_compromised is None and not reported:
             lines.append("    Whether that identity was ever reported is not known.")
         lines.append(f'    "{entry.item_name}"')
-    return KeyChangeQuestion(tuple(lines), "Keep them in the vault?", items=entries)
+    return KeyChangeQuestion(
+        tuple(lines), "Keep them in the vault?", items=entries,
+        about=("items", *(entry.question for entry in entries)))
 
 
 _PROBLEMS = {
@@ -91,7 +96,8 @@ def about_recovery_key(
     else:
         prompt = "Keep it and give it the new vault key, or remove it?" if keep else "Remove it?"
     return KeyChangeQuestion(
-        lines, prompt, removes_on_no=True, may_keep=keep, may_remove=may_remove, recovery=question)
+        lines, prompt, removes_on_no=True, may_keep=keep, may_remove=may_remove, recovery=question,
+        about=("recovery key", question))
 
 
 def about_returned_key(lines: tuple[str, ...], prompt: str) -> KeyChangeQuestion:

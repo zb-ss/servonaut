@@ -134,6 +134,16 @@ def listed_member_name(vault: Mapping[str, Any], identity: Mapping[str, Any]) ->
     return None
 
 
+def _twice_differed(exc: BaseException) -> str | None:
+    """Names the item when a second read of the vault differed about it too; no removal is advised."""
+    if not getattr(exc, "differed", ""):
+        return None
+    return (
+        f"The vault key was not changed: vault item {terminal_safe(exc.item_id)} could not be judged, because "
+        f"{exc.differed} differed between two reads of the vault, twice. Look at the vault again; if this stays, "
+        "send this message with Report a bug.")
+
+
 def signer_advice(
     vaults: TeamVaultClient, vault: Mapping[str, Any], item_id: str, item: Mapping[str, Any]
 ) -> str | None:
@@ -285,7 +295,7 @@ class RotationService:
                 vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits))
         except Exception as exc:
             if _changed_meanwhile(exc):
-                raise VaultChangedMeanwhileError() from exc
+                raise VaultChangedMeanwhileError(_twice_differed(exc)) from exc
             raise
 
     def _with_earlier(self, vault_id: str, result: dict[str, Any]) -> dict[str, Any]:
