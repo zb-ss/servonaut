@@ -1374,6 +1374,10 @@ selected account's SSH defaults. **Details** shows network information and
 queries the server's reset capabilities. Provisioning can be **ready** while
 runtime is **stopped** or **unknown**.
 
+Commands that arrive over the [relay](cloud-account.md#mcp-relay) reach Robot
+servers too, by name, ID or `account/name`. When another server has the same
+name, the command is refused and the answer lists the references to use.
+
 Robot per-server SSH keys, host-key trust and memory follow the web-service
 endpoint and login. A label rename or password change preserves that identity.
 Refresh the inventory after changing credentials. A different endpoint or login
