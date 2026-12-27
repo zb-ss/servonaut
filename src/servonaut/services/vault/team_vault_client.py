@@ -15,7 +15,8 @@ from typing import Any
 from urllib.parse import urlencode
 
 from . import crypto
-from .errors import NO_LOCAL_IDENTITY, VaultUserError
+from .app_update import needs_app_update
+from .errors import NO_LOCAL_IDENTITY, VaultAppUpdateNeeded, VaultUserError, vault_format_message
 from .local_state import VaultHeadMovedError
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
 
@@ -139,6 +140,12 @@ class VaultChainAheadError(VaultStateError):
 def is_personal_scope(vault: Mapping[str, Any]) -> bool:
     """Whether the vault belongs to one user, by its signed scope."""
     return str(vault.get("scope", "")).startswith("user:")
+
+
+def require_readable(vault: Mapping[str, Any]) -> None:
+    """A vault the service hands on reduced, to an app that cannot read it, opens nothing: update."""
+    if needs_app_update(vault):
+        raise VaultAppUpdateNeeded(vault_format_message("vault_format_2"))
 
 
 def require_current_grant(vault: Mapping[str, Any]) -> None:
@@ -542,6 +549,9 @@ class TeamVaultClient:
 
     def open_my_grant(self, vault: Mapping[str, Any], identity: Any | None = None) -> bytes:
         """Verify and decrypt this client's grant for the current vault version."""
+        # The key of a vault of a newer format is never opened here, whatever else the answer says.
+        if vault.get("format") not in (None, 1):
+            require_readable(vault)
         identity = current_identity(self._identity_store) if identity is None else identity
         # Bind the grant to the same complete, verified vault state used by
         # item reads.  In particular, personal-vault responses omit identity

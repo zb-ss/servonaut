@@ -95,7 +95,9 @@ from servonaut.services.team_rules import (
     credential_rules_row,
     guard_for_target_from,
 )
+from servonaut.services.vault.app_update import find_app_update
 from servonaut.services.vault.display import terminal_safe
+from servonaut.services.vault.errors import vault_failure_reason
 from servonaut.utils.hetzner_network_actions import (
     network_action_receipt,
     network_receipt_project,
@@ -173,6 +175,8 @@ _SHARED_SERVERS_MEMO_TTL_SECONDS = 60.0
 
 # The exit status OpenSSH uses for its own failures (not the remote command's).
 _SSH_OWN_FAILURE_EXIT_CODE = 255
+# Audit reason of a call refused because its vault takes a newer version of Servonaut to open.
+_VAULT_NEEDS_UPDATE_REASON = 'vault_needs_update'
 
 # Said when ssh failed and its own last lines are not fit to quote.
 _CONNECTION_FAILURE_WORDS = {
@@ -1156,9 +1160,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                         "Native Vault shared-target lookup failed for %s (%s)",
                         instance_id, type(exc).__name__,
                     )
-                    if update := find_client_update_required(exc):
-                        self._audit.log(tool_name, args, '', False, 'client_update_required')
-                        return None, f"Error: {self._vault_update_message(update)}"
+                    if refusal := self._update_refusal(exc):
+                        self._audit.log(tool_name, args, '', False, refusal[0])
+                        return None, f"Error: {refusal[1]}"
                     self._audit.log(
                         tool_name, args, audit_result, False,
                         'shared_target_resolution_failed',
@@ -1204,9 +1208,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             rules_row = await self._credential_rules_row(instance)
         except Exception as exc:  # noqa: BLE001 — refuse rather than guess the key
-            if update := find_client_update_required(exc):
-                self._audit.log(tool_name, args, '', False, 'client_update_required')
-                return None, f"Error: {self._vault_update_message(update)}"
+            if refusal := self._update_refusal(exc):
+                self._audit.log(tool_name, args, '', False, refusal[0])
+                return None, f"Error: {refusal[1]}"
             logger.warning(
                 "Could not check the vault key of %s (%s)",
                 instance.get('id') or instance.get('name'), type(exc).__name__,
@@ -1218,6 +1222,14 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
     @staticmethod
     def _vault_update_message(error: ClientUpdateRequiredError) -> str:
         return format_update_required_message(error, client_kind=get_client_identity().kind)
+
+    def _update_refusal(self, exc: BaseException) -> Optional[tuple[str, str]]:
+        """``(audit reason, sentence)`` when an update of Servonaut is what helps; else None."""
+        if update := find_client_update_required(exc):
+            return 'client_update_required', self._vault_update_message(update)
+        if newer := find_app_update(exc):
+            return _VAULT_NEEDS_UPDATE_REASON, vault_failure_reason(newer)
+        return None
 
     async def _credential_rules_row(self, instance: Dict) -> Optional[Dict]:
         """The team row whose rules apply to *instance*, an own server reached
@@ -1780,9 +1792,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             conn, cleanup = await self._resolve_connection_with_vault(instance)
         except Exception as exc:
-            if update := find_client_update_required(exc):
-                message = f"Error: {self._vault_update_message(update)}"
-                return (message, False, False, 'client_update_required', None)
+            if refusal := self._update_refusal(exc):
+                return (f"Error: {refusal[1]}", False, False, refusal[0], None)
             raise
         if audit_meta is not None:
             audit_meta['target'] = _target_audit_info(instance, conn)
@@ -1986,8 +1997,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             conn, cleanup = await self._resolve_connection_with_vault(instance)
         except Exception as exc:
-            if find_client_update_required(exc) is not None:
-                self._audit.log('get_server_info', args, '', False, 'client_update_required')
+            if refusal := self._update_refusal(exc):
+                self._audit.log('get_server_info', args, '', False, refusal[0])
             raise
         key_extras = (
             {'key_source': conn['key_source']} if conn.get('key_source') else {}
@@ -2085,8 +2096,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             conn, cleanup = await self._resolve_connection_with_vault(instance)
         except Exception as exc:
-            if find_client_update_required(exc) is not None:
-                self._audit.log('transfer_file', args, '', False, 'client_update_required')
+            if refusal := self._update_refusal(exc):
+                self._audit.log('transfer_file', args, '', False, refusal[0])
             raise
         # Everything after the vault key hits disk runs INSIDE the try so the
         # finally deletes the temp key even when a conn read, the proxy-jump
@@ -7017,6 +7028,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 # an integrity/authentication failure with a local key.
                 if update := find_client_update_required(exc):
                     raise KnownToolError(self._vault_update_message(update)) from exc
+                if newer := find_app_update(exc):
+                    raise KnownToolError(vault_failure_reason(newer)) from exc
                 if failure := code_load_failure(exc):
                     raise KnownToolError(code_load_failure_message(failure)) from exc
                 raise KnownToolError("Native Vault SSH credential could not be verified") from exc
@@ -8567,6 +8580,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         """Keep typed refusals distinct from ordinary SSH failures in the audit log."""
         if find_client_update_required(error) is not None:
             return 'client_update_required'
+        if find_app_update(error) is not None:
+            return _VAULT_NEEDS_UPDATE_REASON
         if isinstance(error, SSHOptionRefused):
             return 'team_option_refused'
         return f"ssh_error: {audit_detail(error)}"

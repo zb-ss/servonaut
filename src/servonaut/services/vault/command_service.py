@@ -34,7 +34,8 @@ from servonaut.services.team_service import TeamService
 from servonaut.utils.validation import ValidationError
 
 from . import crypto
-from .app_keys import AppKeyItems
+from .app_keys import AppKeyItems, PersonalVaultNeedsUpdate
+from .app_update import needs_app_update, update_needed_message, vault_called
 from .auto_bind import is_personal_server
 from .binding_reads import BindingReadsPaused, PersonalBindingReads
 from .bindings import BindingDestinationChangedError, VaultBindingService
@@ -42,8 +43,9 @@ from .ca_certificates import certificate_entry, is_revocable, login_labels, memb
 from .ca_client import CertificateAuthorityClient
 from .ca_pins import CaPinMismatchError, CaPins
 from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, enrollment_error_code
-from .display import IdentityApprovalRequest, terminal_safe
+from .display import IdentityApprovalRequest, shown_text, terminal_safe
 from .errors import (
+    VaultAppUpdateNeeded,
     APP_KEY_NOT_SHOWN,
     DeviceReportError,
     NO_LOCAL_IDENTITY,
@@ -460,6 +462,19 @@ async def _catch_up_recovery_keys(
     if outcome.failed:
         said["recovery_keys_failed"] = len(outcome.failed)
     return said
+
+
+def _update_needed(vault: Mapping[str, Any]) -> VaultAppUpdateNeeded:
+    name = shown_text(vault.get("name") or "", "Unnamed vault")
+    return VaultAppUpdateNeeded(update_needed_message(vault_called(vault, name)))
+
+
+def _left_out_for_update(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The run entry of a vault this version does not open: nothing is asked about or changed."""
+    return {
+        "vault": dict(row), "accepted": [], "skipped": [], "pending_confirmation": [],
+        "grants_processed": False, "needs_update": True,
+    }
 
 
 async def _run_vaults(
@@ -1426,9 +1441,14 @@ class VaultCommandService:
         ``own_server_key_refusal`` excludes them.
         """
         choices: list[tuple[int, dict[str, str]]] = []
+        newer: VaultUserError | None = None
         for vault in await self.list_vaults():
             vault_id = vault.get("vault_id")
             owner = vault.get("team") if isinstance(vault.get("team"), Mapping) else {}
+            if isinstance(vault_id, str) and needs_app_update(vault):
+                if team is None or owner.get("slug") == team:
+                    newer = newer or _update_needed(vault)
+                continue
             if not isinstance(vault_id, str) or vault.get("my_grant") is None:
                 continue
             if team is not None and owner.get("slug") != team:
@@ -1455,6 +1475,8 @@ class VaultCommandService:
             choices.append((0 if personal else 1, {
                 "vault_id": vault_id, "label": label, "kind": "personal" if personal else "team",
             }))
+        if newer is not None and not choices:
+            raise newer
         return [choice for _, choice in sorted(choices, key=lambda pair: (pair[0], pair[1]["label"]))]
 
     async def _check_personal_row(self, row: Mapping[str, Any]) -> None:
@@ -1462,6 +1484,8 @@ class VaultCommandService:
 
         Decided by the verified vault's scope and owner.
         """
+        if needs_app_update(row) and self.items.is_own_personal_vault(row):
+            raise PersonalVaultNeedsUpdate()
         vault = await self.vaults.get_vault(str(row.get("vault_id")))
         if not self.items.is_own_personal_vault(vault):
             raise VaultUserError("the vault listed as personal is not your personal vault")
@@ -1491,7 +1515,9 @@ class VaultCommandService:
     async def others_can_read(self, vault_id: str) -> bool:
         """Whether people other than the user can read the vault; True when that cannot be checked."""
         try:
-            return not is_personal_scope(await self.vaults.get_vault(vault_id))
+            vault = await self.vaults.get_vault(vault_id)
+            # A vault of a newer format is refused next; no remark comes before that.
+            return needs_app_update(vault) or not is_personal_scope(vault)
         except Exception as exc:  # a note about who can read must never stop an import
             logger.debug("Could not check who can read the vault: %s", type(exc).__name__)
             return True
@@ -2226,10 +2252,15 @@ class VaultCommandService:
         """
         if self.store.identity is None:
             return []
-        rows = {} if vault_id else {
-            row["vault_id"]: row for row in await self.vaults.list_vaults()
-            if isinstance(row.get("vault_id"), str)
-        }
+        rows: dict[str, dict[str, Any]] = {}
+        left_out: list[dict[str, Any]] = []
+        for row in [] if vault_id else await self.vaults.list_vaults():
+            if not isinstance(row.get("vault_id"), str):
+                continue
+            if needs_app_update(row):
+                left_out.append(_left_out_for_update(row))
+            else:
+                rows[row["vault_id"]] = row
 
         async def no_prompt(_entry: Mapping[str, Any], _sas: str, _changed: bool) -> bool:
             return False
@@ -2241,6 +2272,8 @@ class VaultCommandService:
         blocked: dict[str, VaultRotationBlockedError] = {}
         if vault_id:
             vault = await self.vaults.fetch_vault(vault_id)
+            if needs_app_update(vault):
+                raise _update_needed(vault)
             runs, stopped = [await _process_vault_grants(self, vault, ask, approvals, blocked)], None
         else:
             runs, stopped = await _run_vaults(self, list(rows.values()), ask, approvals, blocked)
@@ -2254,7 +2287,7 @@ class VaultCommandService:
                 run["rotation_blocked"] = str(blocked.pop(run_vault_id))
         if blocked:
             raise next(iter(blocked.values()))
-        return runs
+        return runs + left_out
 
     async def rotate(self, *, vault_id: str) -> dict[str, Any]:
         return await self.rotation.rotate(vault_id)
@@ -2601,6 +2634,9 @@ class VaultCommandService:
         closed: VaultIdentityApprovalNeeded | None = None
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
+            if isinstance(vault_id, str) and needs_app_update(summary):
+                closed = closed or _update_needed(summary)
+                continue
             if not isinstance(vault_id, str):
                 continue
             try:
@@ -3114,6 +3150,8 @@ class VaultCommandService:
     async def recover_escrow(self, *, vault_id: str, escrow_key: str) -> dict[str, Any]:
         """Use an offline escrow key for the two-step, server-bound recovery."""
         vault = await self.vaults.get_vault(vault_id)
+        if needs_app_update(vault):
+            raise _update_needed(vault)
         identity = current_identity(self.store)
         raw_key = bytearray(crypto.parse_recovery_key(escrow_key, prefix="SVTR1"))
         try:
