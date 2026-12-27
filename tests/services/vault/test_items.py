@@ -75,6 +75,7 @@ async def test_fresh_item_write_includes_current_wrapper_identity() -> None:
     vault = {
         "vault_id": vault_id, "current_version": 1,
         "versions": [{"version": 1, "public_key": base64.b64encode(version_key).decode()}],
+        "my_grant": {"version": 1},
     }
 
     class Vaults:

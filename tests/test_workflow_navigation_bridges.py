@@ -978,6 +978,9 @@ async def test_vault_command_service_readable_vaults_and_get_ssh_public_key_veri
         {"vault_id": "v-pending", "name": "Pending", "kind": "team", "team": {"slug": "eng"}, "my_grant": None},
     ])
     svc.own_server_key_refusal = lambda v: "team key refused on own servers" if v.get("kind") == "team" else None
+    # A row listed as personal is read and checked before it is offered.
+    svc.vaults = SimpleNamespace(get_vault=AsyncMock(return_value={"vault_id": "v-personal"}))
+    svc.items = SimpleNamespace(is_own_personal_vault=lambda _vault: True)
 
     own_only = await svc.vault_choices()
     assert [c["vault_id"] for c in own_only] == ["v-personal"]
@@ -2021,15 +2024,18 @@ async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> N
         # Row 1 (team member) and Row 2 (personal) pass allow_break_glass=False;
         # missing ssh_ca also forces allow_break_glass=False for team owner.
         table = vs.query_one("#vault_table", DataTable)
-        table.move_cursor(row=0)
-        vs.action_import()
-        table.move_cursor(row=1)
-        vs.action_import()
-        table.move_cursor(row=2)
-        vs.action_import()
+        vault_svc.others_can_read = AsyncMock(side_effect=lambda vault_id: vault_id != "v-personal")
+
+        async def open_import(row: int) -> None:
+            expected = len(pushed) + 1
+            table.move_cursor(row=row)
+            vs.action_import()
+            await wait_until(lambda: len(pushed) == expected and not vs._busy_work)
+
+        for row in (0, 1, 2):
+            await open_import(row)
         app.auth_service = SimpleNamespace(is_authenticated=True, has_feature=lambda _f: False)
-        table.move_cursor(row=0)
-        vs.action_import()
+        await open_import(0)
         assert len(pushed) == 4
         assert [call[0]._allow_break_glass for call in pushed] == [True, False, False, False]
         # Rows 0, 1 and 3 are team vaults; row 2 is personal.

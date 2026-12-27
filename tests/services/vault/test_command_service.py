@@ -2677,6 +2677,10 @@ async def test_vault_choices_offer_readable_vaults_personal_first_and_by_team() 
         {"vault_id": "v-wait", "kind": "team", "name": "Other", "team": {"slug": "other"}, "my_grant": None},
         {"vault_id": "v-me", "kind": "personal", "name": "Mine\x1b[2K", "team": None, "my_grant": {"version": 1}},
     ])
+    service.store = SimpleNamespace(identity=SimpleNamespace(user_id=1))
+    service.vaults._identity_store = service.store
+    service.vaults.get_vault = AsyncMock(  # type: ignore[method-assign]
+        return_value={"vault_id": "v-me", "kind": "personal", "scope": "user:1", "owner_user_id": 1})
 
     every = await service.vault_choices()
     for_team = await service.vault_choices(team="plain")

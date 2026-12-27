@@ -441,6 +441,11 @@ class VaultCloud:
             else:
                 self._mark_rotation_due(self._vaults[vault_id])
 
+    def break_item_signature(self, vault_id: str, item_id: str) -> None:
+        """Control: keep the item with a content signature that no identity made."""
+        with self._lock:
+            self._items[vault_id][item_id]["content_signature"] = _b64(b"\x01" * SIG_BYTES)
+
     @staticmethod
     def _mark_rotation_due(vault: dict[str, Any]) -> None:
         last = vault["rotation"].get("last_rotated_at")

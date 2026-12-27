@@ -16,6 +16,7 @@ from textual.widgets import Button, DataTable, Input
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.vault import VaultMemberApprovalModal
 from servonaut.screens.vault_import_modal import VaultImportModal
+from servonaut.services.vault.team_vault_client import VaultRotationBlockedError
 from tests._async_bounds import wait_until
 from tests._vault_target_harness import (
     VAULT_A, VAULT_B, FakeVaultService, VaultHost, move_cursor, press, ready, settle, short,
@@ -189,3 +190,40 @@ async def test_vault_actions_without_a_selected_vault_ask_for_one() -> None:
     targets, screen_name, notices = await _run(steps)
     assert targets == [] and screen_name == "VaultScreen"
     assert notices.count("Select a vault first.") == 4
+
+
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_the_reason_of_a_refused_rotation_stays_on_the_screen(size: tuple[int, int]) -> None:
+    command = "servonaut vault delete item-1 --vault vault-1 --unverified"
+
+    class Refusing(FakeVaultService):
+        async def rotate(self, *, vault_id: str, **kw: Any) -> str:
+            raise VaultRotationBlockedError(f"Key rotation did not run: nothing was changed. Remove it with `{command}`.")
+
+    app = VaultHost(Refusing())
+    async with app.run_test(size=size) as pilot:
+        await ready(app, pilot)
+        await _rotate(app, pilot)
+        status = vault_screen(app).query_one("#vault_status")
+
+        assert command in str(status.render()).replace("\n", " ")
+        assert status.region.height == status.virtual_region.height
+        assert vault_screen(app).region.contains_region(status.region)
+        notice = [note.message for note in app._notifications]
+        assert not any(command in message for message in notice)
+        assert any("not rotated" in message for message in notice)
+
+
+async def test_a_finished_rotation_is_said_in_one_sentence() -> None:
+    class Rotating(FakeVaultService):
+        async def rotate(self, *, vault_id: str, **kw: Any) -> dict:
+            return {"vault": {"kind": "team", "name": "Deploy keys", "current_version": 3}, "accepted": [{}, {}]}
+
+    app = VaultHost(Rotating())
+    async with app.run_test(size=(100, 30)) as pilot:
+        await ready(app, pilot)
+        await _rotate(app, pilot)
+
+        assert vault_screen(app)._status_raw == (
+            'The key of "Deploy keys" was replaced (now version 3). 2 people have access.'
+        )

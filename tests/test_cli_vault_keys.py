@@ -376,3 +376,45 @@ def test_the_retry_after_a_refusal_confirms_what_the_refusal_showed(service) -> 
     confirmed = service.delete_ssh_key.await_args_list[1].kwargs["confirmed_usage"]
     assert confirmed["team_server_ids"] == ["s1"] and confirmed["own_targets"] == [["aws", "i-1"]]
     assert confirmed["other_members"] == {"members": 1, "servers": 2}
+
+
+ITEM_ID = "77777777-7777-4777-8777-777777777777"  # synthetic fixture  leak-guard:allow
+
+
+@pytest.fixture
+def unverified(service):
+    service.unverified_item = AsyncMock(return_value={"item_id": ITEM_ID, "type": "secret", "author": "Sam\u202e"})
+    service.delete_unverified_item = AsyncMock(return_value={"item_id": ITEM_ID, "deleted": True})
+    return service
+
+
+@pytest.mark.parametrize("interactive, answer, expected", [(True, "y\n", 0), (True, "n\n", 3), (False, "", 3)])
+def test_delete_unverified_asks_first(unverified, monkeypatch, capsys, interactive, answer, expected) -> None:
+    monkeypatch.setattr(vault.sys.stdin, "isatty", lambda: interactive)
+    monkeypatch.setattr(vault.sys.stdin, "readline", lambda: answer)
+
+    code = _run("delete", ITEM_ID, "--vault", VAULT_ID, "--unverified")
+
+    assert code == (0 if expected == 0 else vault._EXIT_ABORTED)
+    assert unverified.delete_unverified_item.await_count == (1 if expected == 0 else 0)
+    shown = capsys.readouterr().err
+    assert ITEM_ID in shown and "secret" in shown and "Sam" in shown and "\u202e" not in shown
+    assert "lost for everybody" in shown and "As listed in the vault" in shown
+    unverified.ssh_key_usage.assert_not_awaited()
+
+
+def test_delete_unverified_with_yes_passes_the_unbind_flag(unverified, capsys) -> None:
+    assert _run("delete", ITEM_ID, "--vault", VAULT_ID, "--unverified", "--unbind", "--yes", "--json") == 0
+
+    assert unverified.delete_unverified_item.await_args.kwargs == {
+        "vault_id": VAULT_ID, "item_id": ITEM_ID, "unbind": True, "servers": [{"id": "i-1", "name": "web-1"}],
+    }
+    assert json.loads(capsys.readouterr().out) == {"item_id": ITEM_ID, "deleted": True}
+
+
+def test_delete_unverified_reports_a_refusal(unverified, capsys) -> None:
+    unverified.unverified_item.side_effect = VaultUserError("this item can be verified, so it is not removed")
+
+    assert _run("delete", ITEM_ID, "--vault", VAULT_ID, "--unverified", "--yes") == vault._EXIT_ERROR
+    assert "can be verified" in capsys.readouterr().err
+    unverified.delete_unverified_item.assert_not_awaited()

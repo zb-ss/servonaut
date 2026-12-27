@@ -43,6 +43,10 @@ class RosterPins:
         self._load = load
         self._save = save
 
+    def snapshot(self) -> dict[str, str]:
+        """The stored pins, to tell whether they changed."""
+        return dict(self._load())
+
     def verify_identity(self, identity: Mapping[str, Any]) -> bytes:
         """Verify an identity's self signature and return its raw fingerprint."""
         try:

@@ -405,7 +405,7 @@ async def test_personal_vault_id_ignores_a_relabelled_vault(changes) -> None:
 async def test_reading_from_a_team_vault_is_refused_before_it_is_opened() -> None:
     world = _World()
     ref = await world.keys.create(MEMORY_KEY, memory_payload())
-    team = {**world.vault, "kind": "team"}
+    team = {**world.vault, "kind": "team", "scope": "team:5"}
     world.vaults.verify_vault = MagicMock(side_effect=AssertionError("vault must not be opened"))
 
     with pytest.raises(VaultStateError, match="personal vault"):

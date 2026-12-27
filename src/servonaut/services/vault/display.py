@@ -263,6 +263,26 @@ def grant_summary(results: Any) -> str:
     return " ".join([*sentences, *identity_sentences, *standing])
 
 
+def rotation_summary(result: Any) -> str:
+    """What a vault key rotation did, in one or two sentences for people.
+
+    *result* is the service's answer: the vault with its new version, and the
+    members the new key was sealed for (``accepted``).
+    """
+    answer = result if isinstance(result, Mapping) else {}
+    vault = answer.get("vault") if isinstance(answer.get("vault"), Mapping) else {}
+    name = f'"{terminal_safe(vault["name"])}"' if vault.get("name") else "the vault"
+    version = vault.get("current_version")
+    sentences = [f"The key of {name} was replaced{f' (now version {version})' if type(version) is int else ''}."]
+    if vault.get("kind") == "team":
+        counts = vault.get("counts") if isinstance(vault.get("counts"), Mapping) else {}
+        sentences.append(f"{_count(len(answer.get('accepted') or []), 'person has', 'people have')} access.")
+        waiting = counts.get("pending_recipients")
+        if type(waiting) is int and waiting > 0:
+            sentences.append(f"{_count(waiting, 'person is', 'people are')} still waiting for it.")
+    return " ".join(sentences)
+
+
 def _identity_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
     """What the identity review of a grant run did: approved, kept waiting, or a vault left closed.
 

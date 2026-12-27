@@ -40,6 +40,18 @@ class VaultRotationBlockedError(VaultStateError, VaultUserError):
     """
 
     vault_id: str | None = None
+    # The item that was fetched and refused, when one was.
+    item_id: str | None = None
+
+
+class VaultChangedMeanwhileError(VaultStateError, VaultUserError):
+    """The vault changed while its key was being rotated, so the rotation did not run."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "the vault changed at the same moment, for example because another computer rotated its key. "
+            "Look at the vault again, and rotate if it is still needed"
+        )
 
 
 @dataclass(frozen=True)
@@ -115,6 +127,22 @@ def _positive_int(value: Any, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise VaultStateError(f"{field} must be a positive integer")
     return value
+
+
+class VaultChainAheadError(VaultStateError):
+    """The signed chain is longer than the answer's ``current_version``."""
+
+
+def is_personal_scope(vault: Mapping[str, Any]) -> bool:
+    """Whether the vault belongs to one user, by its signed scope."""
+    return str(vault.get("scope", "")).startswith("user:")
+
+
+def require_current_grant(vault: Mapping[str, Any]) -> None:
+    """Call after ``open_my_grant``, before the key it gave is used to seal anything."""
+    grant = vault.get("my_grant")
+    if not isinstance(grant, Mapping) or grant.get("version") != vault.get("current_version"):
+        raise VaultStateError("your access is for an earlier vault key; try again")
 
 
 def _value(identity: Any, name: str) -> Any:
@@ -200,14 +228,19 @@ class TeamVaultClient:
         self, vault_id: str, *, confirm_changed_identities: bool = False
     ) -> dict[str, Any]:
         vault = await self.fetch_vault(vault_id)
-        self.verify_vault(vault, confirm_changed_identities=confirm_changed_identities)
+        try:
+            self.verify_vault(vault, confirm_changed_identities=confirm_changed_identities)
+        except VaultChainAheadError:
+            # A read that overlaps a rotation looks like this; the next one is settled.
+            vault = await self.fetch_vault(vault_id)
+            self.verify_vault(vault, confirm_changed_identities=confirm_changed_identities)
         return vault
 
     def _active_identity_ids(self, vault: Mapping[str, Any]) -> set[str]:
         """Identity ids of the current roster plus the unlocked local identity."""
         active = {
             str(entry.get("identity", {}).get("identity_id"))
-            for entry in vault.get("roster", [])
+            for entry in ([] if is_personal_scope(vault) else vault.get("roster", []))
             if isinstance(entry, Mapping) and isinstance(entry.get("identity"), Mapping)
         }
         local_identity = getattr(self._identity_store, "identity", None)
@@ -218,7 +251,8 @@ class TeamVaultClient:
     def _candidates(self, vault: Mapping[str, Any]) -> dict[str, tuple[PendingIdentity, Mapping[str, Any]]]:
         """Identities that may be offered for approval.  Pure: writes no pin, records nothing."""
         identities = vault.get("identities", {})
-        if not isinstance(identities, Mapping):
+        # A personal vault never offers an identity for approval.
+        if is_personal_scope(vault) or not isinstance(identities, Mapping):
             return {}
         active = self._active_identity_ids(vault)
         local_identity = getattr(self._identity_store, "identity", None)
@@ -342,8 +376,17 @@ class TeamVaultClient:
         identities = vault.get("identities", {})
         if not vault_id or not scope or not isinstance(versions, list) or not isinstance(identities, Mapping):
             raise VaultStateError("vault is missing its verifiable state")
+        personal = is_personal_scope(vault)
+        # A team answer may leave the label out; a personal one may not.
+        if personal != (vault.get("kind") == "personal"):
+            raise VaultStateError("vault kind does not match its signed scope")
         active_identity_ids = self._active_identity_ids(vault)
         local_identity = getattr(self._identity_store, "identity", None)
+        local_id = str(_value(local_identity, "identity_id")) if local_identity is not None else None
+        # Checked before the loop below, so that no pin is written for a refused vault.
+        self._check_local_entry(identities, local_identity, local_id)
+        if personal:
+            identities = {}  # The unlocked identity is its only signer: nothing listed is used or pinned.
         signing_keys: dict[str, bytes] = {}
         for identity_id, identity in identities.items():
             if not isinstance(identity, Mapping):
@@ -387,16 +430,11 @@ class TeamVaultClient:
                 # for everyone else.
                 continue
             signing_keys[str(identity_id)] = decode_b64(identity["sig_public_key"], "sig_public_key")
-        if vault.get("kind") == "personal" and local_identity is not None:
-            # Personal responses deliberately omit their roster and identity
-            # map.  The unlocked local identity is the only safe trust anchor
-            # available for its current signed chain; a reset whose historical
-            # signing key is unavailable fails closed rather than trusting a
-            # key supplied by the server.
-            signing_keys.setdefault(
-                str(_value(local_identity, "identity_id")),
-                crypto.public_from_seed(identity_signing_seed(local_identity)),
-            )
+        if local_identity is not None and (personal or local_id in identities):
+            # The unlocked identity's key comes from this computer. For a
+            # personal vault it is the only trust anchor; a reset whose
+            # historical signing key is unavailable fails closed.
+            signing_keys[local_id] = crypto.public_from_seed(identity_signing_seed(local_identity))
         records: list[dict[str, Any]] = []
         for wire in versions:
             if not isinstance(wire, Mapping):
@@ -421,10 +459,24 @@ class TeamVaultClient:
         if missing:
             self._raise_approval_needed(vault, vault_id, records, signing_keys, highest, missing)
         head = crypto.verify_version_chain(records, signing_keys, highest)
-        if _positive_int(vault.get("current_version"), "vault.current_version") != head[0]:
-            raise VaultStateError("vault current version does not match its signed chain")
+        current_version = _positive_int(vault.get("current_version"), "vault.current_version")
+        if current_version != head[0]:
+            fault = VaultChainAheadError if head[0] > current_version else VaultStateError
+            raise fault("vault current version does not match its signed chain")
         self._state.record_vault_head(vault_id, head[0], head[1].hex())
         return head
+
+    def _check_local_entry(
+        self, identities: Mapping[str, Any], local_identity: Any, local_id: str | None
+    ) -> None:
+        """Refuse a listed identity that carries the local identity's id but is not that identity."""
+        for identity_id, identity in identities.items():
+            if local_id is None or not isinstance(identity, Mapping):
+                continue
+            if local_id not in (str(identity_id), str(identity.get("identity_id"))):
+                continue
+            if str(identity_id) != local_id or not self._matches_local_identity(identity, local_identity):
+                raise VaultStateError("vault lists another key or user for the local identity")
 
     def _raise_approval_needed(
         self,
@@ -502,7 +554,7 @@ class TeamVaultClient:
         granter_id = str(grant["granter_identity_id"])
         granter = identities.get(granter_id)
         needs_approval = False
-        if vault.get("kind") == "personal":
+        if is_personal_scope(vault):
             local_identity = current_identity(self._identity_store)
             if granter_id != str(_value(local_identity, "identity_id")):
                 raise VaultStateError("personal vault grant signer is not the local identity")

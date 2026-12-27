@@ -46,7 +46,7 @@ from servonaut.services.client_identity import format_update_required_message
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.display import (
     VAULT_KEY_ROTATED_FIRST, approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
-    ssh_rotation_failure,
+    rotation_summary, ssh_rotation_failure,
     strip_terminal_controls, terminal_safe,
 )
 from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
@@ -3798,8 +3798,6 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if service is None or not vault_id:
             self.app.notify(tr("Vault services are unavailable in this session."), severity="warning", markup=False)
             return
-        from servonaut.screens.vault_import_modal import VaultImportModal
-
         def imported(summary: Optional[Mapping[str, Any]]) -> None:
             if summary is None:
                 return
@@ -3817,14 +3815,28 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 )
             )
         )
+        self.run_worker(
+            self._open_import(service, vault_id, self._vault_label(selected), can_break_glass, imported),
+            group="vault", exclusive=True,
+        )
+
+    async def _open_import(
+        self, service: Any, vault_id: str, vault_name: str, allow_break_glass: bool,
+        imported: Callable[[Optional[Mapping[str, Any]]], None],
+    ) -> None:
+        from servonaut.screens.vault_import_modal import VaultImportModal
+
+        # Who can read the key comes from the verified vault, not from the list row.
+        async with self._busy(tr("Checking the vault…")):
+            shared = await service.others_can_read(vault_id)
         self.app.push_screen(
             VaultImportModal(
                 service,
                 vault_id,
                 session_service=getattr(self.app, "bw_session_service", None),
-                vault_name=self._vault_label(selected),
-                allow_break_glass=can_break_glass,
-                team_vault=selected.get("kind") == "team",
+                vault_name=vault_name,
+                allow_break_glass=allow_break_glass,
+                team_vault=shared,
             ),
             imported,
         )
@@ -4130,6 +4142,12 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             async with self._busy(tr('Rotating the vault key…'), holds_screen=True):
                 result = await _invoke(service, "rotate", vault_id=vault_id)
         except Exception as exc:
-            self.app.notify(tr("Vault rotation failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            # The reason can be long and name a command: it stays on the screen, a notice would cut it.
+            self._status(tr("Vault rotation failed ({reason}).", reason=vault_failure_reason(exc)))
+            self.query_one("#vault_status").scroll_visible(immediate=True)
+            self.app.notify(
+                tr("The vault key was not rotated. The reason is at the top of this screen."),
+                severity="error", markup=False,
+            )
             return
-        self._status(tr("Vault rotation finished: {result}", result=result))
+        self._status(rotation_summary(result))

@@ -21,12 +21,12 @@ _LOGGED_BLOCKED_ROTATIONS: set[str | None] = set()
 def log_blocked_rotation(vault_id: str | None) -> None:
     """Log a refused key rotation once per vault; nobody is at a prompt to read it.
 
-    The message is fixed: the refusal text names a teammate and a vault item.
+    The message is fixed: the refusal text can name a teammate and a vault item.
     """
     if vault_id in _LOGGED_BLOCKED_ROTATIONS:
         return
     _LOGGED_BLOCKED_ROTATIONS.add(vault_id)
-    logger.warning("Key rotation did not run for vault %s: an item signer's changed identity is not approved.", vault_id)
+    logger.warning("Key rotation did not run for vault %s: an item in it could not be verified on this computer.", vault_id)
 
 
 # Vault ids already reported as waiting for an identity approval (T9: ids only).

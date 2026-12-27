@@ -29,6 +29,7 @@ from servonaut.services.vault.display import (
     approval_question,
     grant_summary,
     member_approval_lines,
+    rotation_summary,
     ssh_rotation_failure,
     terminal_safe,
 )
@@ -175,7 +176,9 @@ def add_vault_parser(subparsers: Any) -> None:
     rename.add_argument("item_id")
     rename.add_argument("--vault", required=True, help=_VAULT_HELP)
     rename.add_argument("--name", required=True, help="New SSH key name (1 to 200 characters).")
-    delete = commands.add_parser("delete", help="Remove an unused SSH key from the vault only.")
+    delete = commands.add_parser(
+        "delete", help="Remove an unused SSH key, or with --unverified an item that cannot be verified, from the vault only.",
+    )
     delete.add_argument("item_id")
     delete.add_argument("--vault", required=True, help=_VAULT_HELP)
     delete.add_argument(
@@ -185,6 +188,11 @@ def add_vault_parser(subparsers: Any) -> None:
     delete.add_argument(
         "--break-glass", action="store_true",
         help="Allow deleting a team vault's emergency root break-glass key (owner or admin).",
+    )
+    delete.add_argument(
+        "--unverified", action="store_true",
+        help="Remove an item of any type that cannot be verified on this computer, such as one that stops a "
+             "key rotation (vault owner or admin). Its content is lost for everybody.",
     )
     delete.add_argument("--yes", action="store_true")
 
@@ -845,14 +853,11 @@ async def _auto_bind(services: Any, args: argparse.Namespace, output: bool) -> i
                 return _EXIT_ERROR
             vault_id = str(team_vault["vault_id"])
         else:
-            personal = [
-                choice for choice in vaults
-                if isinstance(choice, Mapping) and choice.get("kind") == "personal"
-            ]
-            if not personal:
+            personal_id = await _invoke(services, "own_personal_vault_id", vaults=vaults)
+            if personal_id is None:
                 print("You have no personal vault yet: run `servonaut vault create` and import your SSH keys.", file=sys.stderr)
                 return _EXIT_ERROR
-            vault_id = str(personal[0]["vault_id"])
+            vault_id = personal_id
 
     keys = await _invoke(services, "ssh_key_choices", vault_id=vault_id, name_limit=None)
     rows = await plan_auto_bind(services, servers, keys, team=team)
@@ -956,18 +961,16 @@ def _print_key_usage(exc: VaultKeyInUse) -> None:
 async def _warn_if_team_vault(services: Any, vault_id: str) -> None:
     """Tell the importer, on stderr, that members of a team vault can copy the key.
 
-    The kind comes from the vault list the command already reads. When it cannot
-    be read the import goes on without the note: the import itself would fail
-    on the same problem, and a note must never block an import.
+    The verified vault says who it belongs to. The note is left out only for
+    your personal vault; when that cannot be checked it is shown, and the
+    import goes on either way.
     """
     try:
-        vaults = await _invoke(services, "list_vaults")
+        shared = await _invoke(services, "others_can_read", vault_id=vault_id)
     except Exception:
-        logger.debug("Could not read the vault list for the team-vault note", exc_info=True)
-        return
-    if not isinstance(vaults, (list, tuple)):
-        return
-    if any(isinstance(v, Mapping) and v.get("vault_id") == vault_id and v.get("kind") == "team" for v in vaults):
+        logger.debug("Could not check who can read the vault", exc_info=True)
+        shared = True
+    if shared:
         print(TEAM_VAULT_KEY_NOTE, file=sys.stderr)
 
 
@@ -990,6 +993,23 @@ async def _import_key(services: Any, args: argparse.Namespace, output: bool, sou
     logger.info("Vault key import (%s) into vault %s: %d imported, %d already in the vault, %d failed",
                 source, args.vault, 1, 0, 0)
     _print({**result, "imported": True} if isinstance(result, Mapping) else result, json_output=output)
+    return _EXIT_OK
+
+
+async def _delete_unverified(services: Any, args: argparse.Namespace, output: bool) -> int:
+    """Remove an item that does not verify, after saying what is lost."""
+    found = await _invoke(services, "unverified_item", vault_id=args.vault, item_id=args.item_id)
+    author = f" and its author {terminal_safe(found['author'])}" if found.get("author") else ""
+    print(f"Vault item {terminal_safe(found['item_id'])} could not be verified on this computer. "
+          f"As listed in the vault, its type is {terminal_safe(found['type'])}{author}. "
+          "Deleting it removes it from the vault, and its content is lost for everybody.", file=sys.stderr)
+    if not _confirm(args, "Delete this item for everybody"):
+        return _EXIT_ABORTED
+    deleted = await _invoke(
+        services, "delete_unverified_item", vault_id=args.vault, item_id=args.item_id,
+        unbind=bool(args.unbind), servers=_auto_bind_servers(),
+    )
+    _print(deleted, json_output=output)
     return _EXIT_OK
 
 
@@ -1199,6 +1219,8 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 print(f"Renamed the key to {terminal_safe(renamed['name'])}.")
         elif command == "delete":
+            if args.unverified:
+                return await _delete_unverified(services, args, output)
             return await _delete_ssh_key(services, args, output)
         elif command == "import":
             await _warn_if_team_vault(services, args.vault)
@@ -1271,7 +1293,11 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "rotate":
             if not _confirm(args, "Rotate the vault key version"):
                 return _EXIT_ABORTED
-            _print(await _invoke(services, "rotate", vault_id=args.vault), json_output=output)
+            rotated = await _invoke(services, "rotate", vault_id=args.vault)
+            if output:
+                _print(rotated, json_output=True)
+            else:
+                print(rotation_summary(rotated))
         elif command == "exposures":
             if args.rotate_ssh:
                 if not args.team or not args.server:
