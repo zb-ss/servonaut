@@ -1,0 +1,207 @@
+"""With the newer protection on, a key change refuses no less carefully than without it.
+
+A vault that changed while it was being judged is never taken for a bad item,
+and no removal is advised for an item that may be sound.
+"""
+from __future__ import annotations
+
+import base64
+import copy
+from types import SimpleNamespace
+
+import pytest
+
+from servonaut.services.format2_switch import Format2Switch
+from servonaut.services.vault import key_change_items
+from servonaut.services.vault.items import VaultItemService, one_run_of_removals
+from servonaut.services.vault.local_state import VaultLocalState
+from servonaut.services.vault.rewrap_rule import Outcome
+from servonaut.services.vault.roster_pins import RosterPins
+from servonaut.services.vault.rotation import RotationService, _ReadWaits
+from servonaut.services.vault.team_vault_client import (
+    TeamVaultClient,
+    VaultChangedMeanwhileError,
+    VaultRotationBlockedError,
+)
+
+from test_rotation_items import (
+    ITEM_ID,
+    MEMBER,
+    OTHER_ITEM_ID,
+    OWNER,
+    VAULT_ID,
+    VAULT_KEY,
+    _item,
+    _Service,
+)
+
+
+def switched_on(service: _Service, tmp_path) -> _Service:
+    service.format2 = Format2Switch(True, usable=lambda: True)
+    state = VaultLocalState(tmp_path / "state.json")
+
+    def update_pins(change) -> None:
+        state.update(lambda held: change(held.setdefault("identity_pins", {})))
+
+    async def get(_path: str) -> dict:
+        return {}
+
+    service.get = get
+    store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
+    pins = RosterPins(lambda: state.load().get("identity_pins", {}), update=update_pins)
+    service.client = TeamVaultClient(service, store, pins, state)
+    service.item_service = VaultItemService(service, service.client)
+    service.rotation = RotationService(service.client, service.item_service)
+    return service
+
+
+def first_time_only(service: _Service, change) -> None:
+    """Every answer of the first attempt goes through *change*."""
+    answer = service.request_signed
+
+    async def changed(method, path, **kwargs):
+        route = path.split("?")[0]
+        result = await answer(method, path, **kwargs)
+        return change(route, result) if service.listed <= 1 else result
+
+    service.request_signed = changed
+
+
+async def change_of(service: _Service) -> key_change_items._Change:
+    vault = await service.client.get_vault(VAULT_ID)
+    return key_change_items._Change(service.rotation, vault, VAULT_KEY, _ReadWaits())
+
+
+@pytest.mark.asyncio
+async def test_a_key_changed_meanwhile_is_tried_again_and_names_no_item(tmp_path) -> None:
+    service = switched_on(_Service([_item(MEMBER)]), tmp_path)
+
+    def newer_key(route, result):
+        if route.endswith("/items"):
+            return {**result, "data": [{**row, "key_version": 2} for row in result["data"]]}
+        return {**result, "key_version": 2} if "/items/" in route else result
+
+    first_time_only(service, newer_key)
+
+    await service.rotation.rotate(VAULT_ID)
+
+    assert len(service.rotations) == 1 and service.listed == 2
+
+
+@pytest.mark.asyncio
+async def test_an_author_the_vault_did_not_list_yet_is_not_taken_for_a_bad_item(tmp_path) -> None:
+    """The item list can be newer than the vault: somebody joined and saved in between."""
+    service = switched_on(_Service([_item(MEMBER)]), tmp_path)
+    answer = service.request_signed
+    vault_reads = []
+
+    async def late(method, path, **kwargs):
+        result = await answer(method, path, **kwargs)
+        if path.split("?")[0].endswith(f"/vaults/{VAULT_ID}"):
+            vault_reads.append(1)
+            if len(vault_reads) == 1:
+                result["identities"].pop(MEMBER.identity_id)
+                result["roster"] = [row for row in result["roster"] if row["user_id"] != MEMBER.user_id]
+        return result
+
+    service.request_signed = late
+
+    await service.rotation.rotate(VAULT_ID)
+
+    assert len(service.rotations) == 1 and service.listed == 2
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_cannot_be_read_because_the_vault_moved_is_not_left_out_silently() -> None:
+    async def moved(_item):
+        raise VaultChangedMeanwhileError()
+
+    change = SimpleNamespace(
+        signers=SimpleNamespace(compromised=lambda: frozenset({"gone"})), vault={}, complete=moved, item_name=str,
+        client=SimpleNamespace(roster=SimpleNamespace(reported=lambda *_: frozenset())))
+
+    with pytest.raises(VaultChangedMeanwhileError):
+        await key_change_items._Change.reported_note(change, [{"item_id": ITEM_ID, "author_identity_id": "gone"}])
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_refusal_is_not_repeated_about_a_vault_that_moved(tmp_path) -> None:
+    service = switched_on(_Service([{**_item(MEMBER), "key_version": 2}]), tmp_path)
+    vault = await service.client.get_vault(VAULT_ID)
+
+    with pytest.raises(VaultChangedMeanwhileError):
+        await service.rotation._verifies_now(vault, VAULT_ID, ITEM_ID, _ReadWaits())
+
+
+@pytest.mark.parametrize("kind, item_type, advised, asked", [
+    ("team", "secret", True, True), ("personal", "secret", True, False), ("personal", "memory_key", False, False),
+], ids=["team", "personal", "app-key"])
+@pytest.mark.asyncio
+async def test_other_content_under_one_revision_advises_removal_only_where_it_works(
+    kind, item_type, advised, asked, tmp_path,
+) -> None:
+    item = _item(MEMBER if kind == "team" else OWNER, item_type=item_type)
+    service = switched_on(_Service([item], kind=kind), tmp_path)
+    change = await change_of(service)
+
+    said = change.refusal(item, SimpleNamespace(outcome=Outcome.ALARM, reason="other_content"))
+
+    assert ("vault delete" in said) is advised and ("Ask your team" in said) is asked
+    assert said.startswith("Key rotation did not run: " if not advised else "The vault key was not changed: ")
+
+
+@pytest.mark.asyncio
+async def test_a_question_names_a_person_with_the_number_first(tmp_path) -> None:
+    service = switched_on(_Service([_item(MEMBER)]), tmp_path)
+    service.vault["roster"][2].update(display_name='Eve" [ok] “x', email="eve@example.com")
+
+    change = await change_of(service)
+
+    assert change.person_name(3) == """user 3 "Eve' [ok] 'x <eve@example.com>\""""
+    assert change.person_name(44) == "user 44"
+    assert key_change_items.shown_name("a “b” \"c\"") == "a 'b' 'c'"
+
+
+
+@pytest.mark.asyncio
+async def test_an_item_that_does_not_open_advises_no_removal(tmp_path) -> None:
+    """Its signatures hold, so the removal command would refuse it."""
+    service = switched_on(_Service([_item(MEMBER)]), tmp_path)
+    change = await change_of(service)
+    change.old_key = b"w" * 32
+
+    with pytest.raises(VaultRotationBlockedError) as stopped:
+        change.item_name(service.items[ITEM_ID])
+
+    assert "Report a bug" in str(stopped.value) and "vault delete" not in str(stopped.value)
+
+
+@pytest.mark.asyncio
+async def test_one_run_of_removals_reads_each_vault_once() -> None:
+    reads: list[str] = []
+    client = TeamVaultClient(SimpleNamespace(), SimpleNamespace(identity=OWNER), RosterPins(dict, lambda _pins: None),
+                             SimpleNamespace(reported_grant_note=lambda _vault: None, load=dict))
+    client.key_change_due = lambda _vault: False
+
+    async def fetch(vault_id: str) -> dict:
+        reads.append(vault_id)
+        return {"vault_id": vault_id, "versions": [{"version": 1}]}
+
+    async def signed(*_args, **_kwargs) -> dict:
+        return {}
+
+    client.fetch_vault = fetch
+    items = VaultItemService(SimpleNamespace(), client)
+    items._signed = signed
+
+    async def remove_two() -> None:
+        for item_id in (ITEM_ID, OTHER_ITEM_ID):
+            await items.delete_item(VAULT_ID, item_id, 1)
+
+    with one_run_of_removals():
+        await remove_two()
+    assert reads == [VAULT_ID]
+    with one_run_of_removals():
+        await remove_two()
+    await remove_two()  # outside a run every removal reads
+    assert reads == [VAULT_ID] * 4

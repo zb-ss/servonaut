@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import base64
 import copy
 import errno
 import inspect
@@ -1063,3 +1064,68 @@ async def test_an_app_without_the_newer_format_says_to_update(fake_cloud, door):
 
 def stored_item(world: World, vault_id: str) -> dict[str, Any]:
     return world.cloud._items[vault_id][ITEM]
+
+
+def changed_rows(here: SimpleNamespace, monkeypatch, change: Any, *, attempts: int = 99) -> list[int]:
+    """The item list goes through *change* for the first *attempts* listings; returns their count."""
+    listing = here.items.list_items
+    listed: list[int] = []
+
+    async def changed(*args: Any, **more: Any) -> Any:
+        page = await listing(*args, **more)
+        listed.append(1)
+        if len(listed) > attempts:
+            return page
+        return {**page, "data": [change(dict(row)) for row in page["data"]]}
+
+    monkeypatch.setattr(here.items, "list_items", changed)
+    return listed
+
+
+@pytest.mark.parametrize("attempts, done", [(1, True), (99, False)], ids=["once", "again-and-again"])
+@pytest.mark.asyncio
+async def test_a_vault_that_changed_while_it_was_read_is_read_once_more(fake_cloud, monkeypatch, attempts, done):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    changed_rows(here, monkeypatch, lambda row: {**row, "key_version": row["key_version"] + 1}, attempts=attempts)
+
+    if done:
+        assert await upgraded(here, vault_id)
+    else:
+        with pytest.raises(VaultUserError, match="changed the vault meanwhile") as caught:
+            await upgraded(here, vault_id)
+        assert ITEM not in str(caught.value) and "delete" not in str(caught.value)
+    assert is_newer(world, vault_id) is done
+
+
+@pytest.mark.asyncio
+async def test_an_answer_about_another_item_never_advises_removal(fake_cloud, monkeypatch):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    changed_rows(here, monkeypatch, lambda row: {key: value for key, value in row.items() if key != "wrap_signature"})
+    fetch = here.items.get_item
+
+    async def another(*args: Any) -> Any:
+        return {**await fetch(*args), "item_id": ITEM.replace("6", "7")}
+
+    monkeypatch.setattr(here.items, "get_item", another)
+
+    with pytest.raises(VaultUserError, match="not upgraded.*Report a bug") as caught:
+        await upgraded(here, vault_id)
+
+    assert "vault delete" not in str(caught.value) and not is_newer(world, vault_id)
+
+
+@pytest.mark.asyncio
+async def test_a_listed_row_that_does_not_check_out_is_decided_by_the_item(fake_cloud, monkeypatch):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+
+    def stale(row: dict[str, Any]) -> dict[str, Any]:
+        row.pop("ciphertext", None)  # a listed row carries no content; the fake's does
+        return {**row, "wrap_signature": base64.b64encode(bytes(64)).decode()}
+
+    changed_rows(here, monkeypatch, stale)
+
+    assert await upgraded(here, vault_id)
+    assert is_newer(world, vault_id)

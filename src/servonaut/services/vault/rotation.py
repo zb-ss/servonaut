@@ -449,6 +449,8 @@ class RotationService:
             if str(item.get("item_id")) != item_id:
                 return False
             self._items.verify_for_rewrap(vault, item)
+        except VaultChangedMeanwhileError:
+            raise  # says nothing about the item: the change is tried again
         except VaultStateError:
             return False
         return True

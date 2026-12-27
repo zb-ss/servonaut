@@ -87,6 +87,8 @@ async def list_keys(vaults: Any, vault_id: str) -> dict[str, Any]:
                      f"--key {terminal_safe(short_id(escrow_id))}`")
         elif escrow_id in kept:
             state = f"kept after a removal, on {terminal_safe(kept[escrow_id])}"
+            if escrow_id in gone:
+                state += "; was no longer listed, and now is again"
         elif escrow_id in gone:
             state = "was no longer listed, and now is again"
         else:

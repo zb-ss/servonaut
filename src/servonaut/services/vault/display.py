@@ -1,6 +1,7 @@
 """Showing text another user or the service chose, safely, in a terminal."""
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Mapping
 from typing import Any
@@ -35,9 +36,13 @@ _IGNORABLE = (
 )
 #: A symbol that is drawn as a space.
 _BLANK = "\u2800"
-#: Marks that close or look like a double quotation mark, beside the Unicode
-#: categories of opening and closing quotes.
-_QUOTE_ALIKES = frozenset('"\u02ba\u2033\u3003\uff02\u275d\u275e\u201c\u201d\u201e\u201f\u301d\u301e\u301f')
+#: Marks that look like an apostrophe or a quotation mark, single, double or
+#: triple, beside the Unicode categories of opening and closing quotes.
+_QUOTE_ALIKES = frozenset(
+    '"\'`\u00b4\u02b9\u02ba\u02bb\u02bc\u02bd\u02c8\u02ca\u02cb\u02dd\u02ee\u02f4\u02f5\u02f6\u030b\u0374'
+    '\u055a\u05f3\u05f4\u07f4\u07f5\u1cd3\u1fbd\u1fbf\u1fef\u1ffd\u1ffe\u2018\u2019\u201a\u201b\u201c\u201d'
+    '\u201e\u201f\u2032\u2033\u2034\u2035\u2036\u2037\u2057\u275b\u275c\u275d\u275e\u2e42\u3003\u301d\u301e'
+    '\u301f\uff02\uff07\uff40\ua78c')
 
 
 def _unseen(char: str) -> bool:
@@ -74,9 +79,10 @@ def quoted_person(name: str, email: str) -> str:
 
 
 def unquoted(text: str) -> str:
-    """*text* with every quotation mark shown as an apostrophe."""
-    return "".join(
+    """*text* with every quotation mark shown as an apostrophe, and several in a row as one."""
+    plain = "".join(
         "'" if char in _QUOTE_ALIKES or unicodedata.category(char) in ("Pi", "Pf") else char for char in text)
+    return re.sub("'{2,}", "'", plain)
 
 
 def strip_terminal_controls(value: object) -> str:

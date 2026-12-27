@@ -64,3 +64,15 @@ def test_long_names_that_are_shown_alike_count_as_the_same() -> None:
     one, other = (name_marks.forms("N" * 45 + end, "") for end in ("one", "two"))
 
     assert name_marks.alike(9, one, [(7, other)]) == ["same name as user 7"]
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("a''b", "a'b"), ("a\u2018\u2019b", "a'b"), ("a`\u00b4b", "a'b"), ("a\u02eeb", "a'b"), ("a\u2057b", "a'b"),
+    ("a\u05f4\u2e42b", "a'b"), ("a'b'c", "a'b'c"),
+], ids=["apostrophes", "curly-singles", "grave-acute", "double-apostrophe", "quadruple", "hebrew", "apart"])
+def test_marks_that_could_pass_for_a_quotation_mark_become_one_apostrophe(text: str, shown: str) -> None:
+    assert display.unquoted(text) == shown
+
+
+def test_text_outside_our_quotation_marks_keeps_its_marks() -> None:
+    assert shown_text("l\u2019\u00e9t\u00e9 ''x''") == "l\u2019\u00e9t\u00e9 ''x''"

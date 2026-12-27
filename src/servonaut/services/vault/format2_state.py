@@ -770,7 +770,6 @@ class Format2State:
             removed[vault_id] = [entry for entry in _strings(removed.get(vault_id, [])) if entry != escrow_id]
             state[_REMOVED] = removed
             _drop_mark(state, _AGAIN, vault_id, escrow_id)
-            _drop_mark(state, _CONFIRMED, vault_id, escrow_id)
             _drop_gone(state, vault_id, escrow_id)  # or the next change would ask a second time
             _set_mark(state, _KEPT, vault_id, escrow_id, day)
             # No change of the vault key is owed for a key that is kept.
@@ -803,12 +802,23 @@ class Format2State:
             before = _record(_table(state, _LISTED), vault_id)
             kept = {escrow_id: vault_format for escrow_id in sorted(now - set(gone))}
             vanished = [escrow_id for escrow_id, then in before.items() if escrow_id not in now and then == vault_format]
-            return kept, [*gone, *vanished]
+            # A key kept after a removal has vanished too, also without a read in between.
+            vanished += [
+                escrow_id for escrow_id in _record(_table(state, _KEPT), vault_id)
+                if escrow_id not in now and before.get(escrow_id, vault_format) == vault_format]
+            return kept, list(dict.fromkeys([*gone, *vanished]))
 
         def ended(state: dict[str, Any]) -> list[tuple[str, str]]:
-            """Marks about keys that are not listed as usable any more."""
-            return [(key, escrow_id) for key in (_REFUSED, _AGAIN, _KEPT)
-                    for escrow_id in _record(_table(state, key), vault_id) if escrow_id not in now]
+            """Marks about keys that are not listed as usable any more.
+
+            That a key was kept after a removal outlasts a read without it; it ends
+            where the key went with an upgrade.
+            """
+            before = _record(_table(state, _LISTED), vault_id)
+            upgraded = [(_KEPT, escrow_id) for escrow_id in _record(_table(state, _KEPT), vault_id)
+                        if escrow_id not in now and before.get(escrow_id, vault_format) != vault_format]
+            return upgraded + [(key, escrow_id) for key in (_REFUSED, _AGAIN)
+                               for escrow_id in _record(_table(state, key), vault_id) if escrow_id not in now]
 
         def differs(state: dict[str, Any]) -> bool:
             kept, gone = settled(state)

@@ -168,6 +168,17 @@ def removed_question(row: Mapping[str, Any], *, confirmed_on: str) -> tuple[tupl
                      "else had it.")
 
 
+def kept_and_back_question(
+    row: Mapping[str, Any], *, confirmed_on: str, kept_on: str,
+) -> tuple[tuple[str, ...], str]:
+    """What is asked about a key kept after its removal that was then not listed, and is again."""
+    removal = (f"The service confirmed on {terminal_safe(confirmed_on)} that {describe(row)} was removed."
+               if confirmed_on else f"This computer noted {describe(row)} as removed.")
+    said = (f"{removal} It was kept by you on {terminal_safe(kept_on)}, was not listed since, and is again. "
+            "That should not happen.")
+    return (said,), removed_question(row, confirmed_on=confirmed_on)[1]
+
+
 def _removed_refusal(vault: Mapping[str, Any], row: Mapping[str, Any], said: str) -> str:
     remove = remove_command(vault, str(row.get("escrow_id")))
     rotate = f"`servonaut vault rotate --vault {terminal_safe(vault.get('vault_id'))}`"
@@ -196,6 +207,8 @@ async def returned_keys(vaults: Any, vault: Mapping[str, Any], ask: RecoveryKeyA
     gone = _ids(vaults, "gone_recovery_keys", vault_id)
     marked = _ids(vaults, "refused_recovery_removals", vault_id)
     again = _ids(vaults, "removals_refused_again", vault_id)
+    read_kept = getattr(getattr(vaults, "_state", None), "recovery_keys_kept_after_removal", None)
+    kept = {} if read_kept is None else read_kept(vault_id)
     for row in listed_rows(vault):
         escrow_id = str(row.get("escrow_id"))
         if escrow_id not in gone | again or revocation(row) is Revocation.REMOVED:
@@ -206,6 +219,13 @@ async def returned_keys(vaults: Any, vault: Mapping[str, Any], ask: RecoveryKeyA
             if not await _yes(ask, question):
                 return _removed_refusal(vault, row, question[0][0])
             vaults._state.keep_removed_recovery_key(vault_id, escrow_id, day=date.today().isoformat())
+            continue
+        if escrow_id in kept:  # never the mild question: its removal was once asked for
+            question = kept_and_back_question(
+                row, confirmed_on=vaults._state.removal_confirmed_on(vault_id, escrow_id), kept_on=kept[escrow_id])
+            if not await _yes(ask, question):
+                return _removed_refusal(vault, row, question[0][0])
+            vaults._state.accept_gone_recovery_key(vault_id, escrow_id)
             continue
         refused = escrow_id in marked
         if not await _yes(ask, returned_question(row, refused=refused, owner=may_remove(vault))):

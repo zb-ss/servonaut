@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import crypto, newer_grants, newer_items
 from .chain import FORMAT_TWO, VaultRefused, VerifiedChain, offered_identity
-from .display import member_label, shown_text, terminal_safe
+from .display import quoted_person, shown_text, terminal_safe, unquoted
 from .identity_map import identities_of
 from .items import APP_KEY_TYPES
 from .key_change_questions import ItemQuestion, KeyChangeAnswer, about_items, answer_of
@@ -49,7 +49,7 @@ def chain_for(client: TeamVaultClient, vault: Mapping[str, Any]) -> VerifiedChai
 
 def shown_name(name: str) -> str:
     """An item's name for a question: short, and unable to close the quotes it is shown in."""
-    return shown_text(name).replace('"', "'")
+    return unquoted(shown_text(name))
 
 
 def signers_for_change(client: TeamVaultClient, vault: Mapping[str, Any]) -> Signers:
@@ -103,10 +103,15 @@ class _Change:
         item_id = str(row["item_id"])
         try:
             item = await self.waits.read(lambda: self.service._items.get_item(self.vault_id, item_id))
+        except VaultChangedMeanwhileError:
+            raise
         except crypto.IntegrityError as exc:
             raise self.service._blocked(self.unverified(row, row), item_id) from exc
         if str(item.get("item_id")) != item_id:
-            raise self.service._blocked(self.unverified(row, row), item_id)
+            # Removal is not advised: the answer says nothing about the listed item.
+            from .rotation import _NOT_VERIFIED, _REPORT  # imported here: rotation imports this module
+
+            raise self.service._blocked(_NOT_VERIFIED.format(item=item_id) + _REPORT, item_id)
         if item.get("revision") != row["revision"]:
             raise VaultChangedMeanwhileError()
         return dict(item)
@@ -129,10 +134,11 @@ class _Change:
                 raise ValueError("app key in a team vault")
             if self.service._items.is_older_copy(item_id, int(item["revision"])):
                 raise ValueError("older copy")
-            if int(item["key_version"]) > int(self.vault["current_version"]):
-                raise VaultChangedMeanwhileError()
+            newer_key = int(item["key_version"]) > int(self.vault["current_version"])
         except (KeyError, TypeError, ValueError, crypto.VaultCryptoError) as exc:
             raise self.service._blocked(self.unverified(item, item), item_id) from exc
+        if newer_key:  # outside: this is no fault of the item
+            raise VaultChangedMeanwhileError()
 
     def both_verify(self, item: Mapping[str, Any]) -> bool:
         """Both signatures, each by an identity the vault lists: stricter than the rule for reading."""
@@ -152,7 +158,9 @@ class _Change:
     def person_name(self, user_id: int) -> str:
         for entry in self.vault.get("roster") or ():
             if isinstance(entry, Mapping) and entry.get("user_id") == user_id:
-                return terminal_safe(member_label(entry))
+                quoted = quoted_person(
+                    str(entry.get("display_name") or entry.get("name") or ""), str(entry.get("email") or ""))
+                return f"user {user_id} {quoted}".rstrip()
         return f"user {user_id}"
 
     def item_name(self, item: Mapping[str, Any]) -> str:
@@ -171,8 +179,11 @@ class _Change:
                 crypto.item_aad(self.vault_id, item_id, str(item["type"]), revision))
             name = json.loads(plain.decode("utf-8")).get("name")
         except (AttributeError, KeyError, ValueError, crypto.VaultCryptoError, crypto.IntegrityError):
-            # No cause: it could hold decrypted text.
-            raise self.service._blocked(self.unverified(item, item), item_id) from None
+            # No cause: it could hold decrypted text.  Its signatures hold, so the
+            # removal command would refuse it: no removal is advised.
+            from .rotation import _NOT_VERIFIED, _REPORT
+
+            raise self.service._blocked(_NOT_VERIFIED.format(item=item_id) + _REPORT, item_id) from None
         return shown_name(name) if isinstance(name, str) else ""
 
     async def reported_note(self, items: list[dict[str, Any]]) -> str | None:
@@ -195,6 +206,8 @@ class _Change:
         for item in theirs[:_NAMED]:
             try:
                 name = self.item_name(item if "ciphertext" in item else await self.complete(item))
+            except VaultChangedMeanwhileError:
+                raise
             except (VaultStateError, VaultRotationBlockedError, crypto.IntegrityError):
                 name = ""  # only the line about it loses the name
             names.append(f'"{name}"' if name else terminal_safe(item["item_id"]))
@@ -210,12 +223,22 @@ class _Change:
     def refusal(self, item: Mapping[str, Any], verdict: Verdict) -> str:
         item_id = str(item["item_id"])
         if verdict.outcome is Outcome.ALARM:
+            # Where removing such an item is not advised otherwise, it is not here either.
+            if item.get("type") in APP_KEY_TYPES or self.service._items.is_signed_app_key(self.vault, item_id, item):
+                return self.unverified(item, item)
+            ask_team = "" if is_personal_scope(self.vault) else " Ask your team who saved it."
             return (
                 f"{_NOT_CHANGED}item {terminal_safe(item_id)} differs from what this computer accepted under "
-                "the same revision, which never happens to an honest item. It can only be deleted: "
+                f"the same revision, which never happens to an honest item.{ask_team} It can only be deleted: "
                 f"`servonaut vault delete {terminal_safe(item_id)} --vault {terminal_safe(self.vault_id)} "
                 "--unverified`."
             )
+        from .rotation import signer_advice  # imported here: rotation imports this module
+
+        # A signer who only waits to be approved: the way there, never a removal.
+        advice = signer_advice(self.client, self.vault, item_id, item)
+        if advice is not None:
+            return f"Key rotation did not run: {advice}"
         if verdict.reason == "approval_needed":
             identities = identities_of(self.vault) or {}
             author = identities.get(str(item.get("author_identity_id")))
@@ -225,6 +248,16 @@ class _Change:
                 "with `servonaut vault grants process`; then change the vault key again."
             )
         return self.unverified(item, item)
+
+    async def refused(self, item: Mapping[str, Any], verdict: Verdict) -> VaultRotationBlockedError:
+        """The refusal of an item, said only about a vault that is still the one that was read.
+
+        The item list is read after the vault: somebody may have joined, or a
+        role or the key changed, in between.
+        """
+        if _moment(await self.client.fetch_vault(self.vault_id)) != _moment(self.vault):
+            raise VaultChangedMeanwhileError()
+        return self.service._blocked(self.refusal(item, verdict), str(item["item_id"]))
 
     async def questions(self, asked: list[tuple[dict[str, Any], Question]], ask: KeyChangeAnswer | None) -> tuple:
         """The questions a person said yes to; raises unless every one was answered with yes."""
@@ -252,6 +285,14 @@ class _Change:
         return tuple(question for _item, question in asked)
 
 
+def _moment(vault: Mapping[str, Any]) -> tuple:
+    """What of a vault decides whether an item counts."""
+    roster = sorted(
+        (str(entry.get("user_id")), str(entry.get("role")), str((entry.get("identity") or {}).get("identity_id")))
+        for entry in vault.get("roster") or () if isinstance(entry, Mapping))
+    return vault.get("current_version"), sorted(map(str, identities_of(vault) or {})), roster
+
+
 def _reported(question: Question) -> bool:
     """A yes for such an item is never one with ordinary items."""
     return question.author_compromised is True or question.wrapper_compromised
@@ -271,7 +312,8 @@ async def items_for_change(
     # A list row need not carry everything: the complete item decides.
     again = [
         index for index, verdict in enumerate(verdicts)
-        if verdict.outcome is not Outcome.REWRAP and "ciphertext" not in items[index]
+        if "ciphertext" not in items[index]
+        and (verdict.outcome is not Outcome.REWRAP or not change.both_verify(items[index]))
     ]
     for index in again:
         items[index] = await change.complete(rows[index])
@@ -284,10 +326,8 @@ async def items_for_change(
             raise VaultChangedMeanwhileError()
         if verdict.outcome is Outcome.ASK:
             asked.append((item, verdict.question))
-        elif verdict.outcome is not Outcome.REWRAP:
-            raise service._blocked(change.refusal(item, verdict), str(item["item_id"]))
-        elif not change.both_verify(item):
-            raise service._blocked(change.unverified(item, item), str(item["item_id"]))
+        elif verdict.outcome is not Outcome.REWRAP or not change.both_verify(item):
+            raise await change.refused(item, verdict)
     if asked:
         confirmed = await change.questions(asked, ask)
         if any(verdict.outcome is not Outcome.REWRAP for verdict in change.judge(items, confirmed)):

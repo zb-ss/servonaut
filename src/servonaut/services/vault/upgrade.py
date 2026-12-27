@@ -259,7 +259,30 @@ def _plain(refused: VaultRefused) -> VaultUserError:
 # --- Reading -------------------------------------------------------------------
 
 
-async def _read(
+async def _read(service: RotationService, vault_id: str, **how: Any) -> _Read:
+    """The vault judged; read once more when it changed meanwhile, as for a key change."""
+    from .rotation import _changed_meanwhile
+
+    try:
+        return await _read_once(service, vault_id, **how)
+    except Exception as exc:
+        if not _changed_meanwhile(exc):
+            raise
+    try:
+        return await _read_once(service, vault_id, **how)
+    except Exception as exc:
+        if not _changed_meanwhile(exc):
+            raise
+        raise _moved(vault_id) from exc
+
+
+def _moved(vault_id: str) -> VaultUserError:
+    return VaultUserError(
+        f"{_NOT_UPGRADED}somebody else changed the vault meanwhile. Look at it again with "
+        f"`servonaut vault upgrade --vault {terminal_safe(vault_id)} --dry-run`.")
+
+
+async def _read_once(
     service: RotationService, vault_id: str, *, devices: Any, ask: KeyChangeAnswer | None,
     hold_items: bool = False,
 ) -> _Read:
@@ -645,9 +668,7 @@ async def _post(
         await client.send_key_change(vault_id, body["version"]["version"], record_hash, request)
     except APIError as exc:
         if _changed_meanwhile(exc):
-            raise VaultUserError(
-                f"{_NOT_UPGRADED}somebody else changed the vault meanwhile. Look at it again with "
-                f"`servonaut vault upgrade --vault {terminal_safe(vault_id)} --dry-run`.") from exc
+            raise _moved(vault_id) from exc
         if exc.code == "feature_disabled":
             raise VaultUserError(f"{_NOT_UPGRADED}{StepRefused.texts['upgrades_unavailable']}.") from exc
         refusal = _coverage_refusal(run.vault, exc)

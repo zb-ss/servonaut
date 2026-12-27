@@ -93,7 +93,7 @@ from .identity_store import IDENTITY_EXISTS, IdentityStore
 from . import recovery_key_admin
 from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
 from .removed_keys import RecoveryKeyAnswer
-from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
+from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name, one_run_of_removals
 from .key_change_questions import KeyChangeAnswer
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
@@ -2541,29 +2541,30 @@ class VaultCommandService:
                     on_progress(index, len(ids), result)
             return failed
         results: list[KeyDeletion] = []
-        for index, item_id in enumerate(ids, start=1):
-            try:
-                item = await self._ssh_key_record(vault_id, item_id)
-                targets = None if skip_reads else approved.get(item_id)
-                if service_usage is not None:
-                    usage = _lookup(service_usage, item_id)
-                    if usage is None:
-                        raise VaultUserError(KEY_USAGE_MISSING)
-                else:
-                    usage = self._usage_from(vault_id, item_id, item, states)
-                self._check_deletable(
-                    item_id, {**usage, "can_unbind": checks.can_unbind}, exposures,
-                    allow_unchecked=targets is not None, unchecked_targets=targets,
-                )
-                await self._delete_key_item(
-                    vault_id, item_id, item["revision"], unbind=False, checks=checks, servers=servers,
-                )
-                result = KeyDeletion(item_id, True)
-            except Exception as exc:  # noqa: BLE001 - reported on its key, the others go on
-                result = KeyDeletion(item_id, False, exc)
-            results.append(result)
-            if on_progress is not None:
-                on_progress(index, len(ids), result)
+        with one_run_of_removals():
+            for index, item_id in enumerate(ids, start=1):
+                try:
+                    item = await self._ssh_key_record(vault_id, item_id)
+                    targets = None if skip_reads else approved.get(item_id)
+                    if service_usage is not None:
+                        usage = _lookup(service_usage, item_id)
+                        if usage is None:
+                            raise VaultUserError(KEY_USAGE_MISSING)
+                    else:
+                        usage = self._usage_from(vault_id, item_id, item, states)
+                    self._check_deletable(
+                        item_id, {**usage, "can_unbind": checks.can_unbind}, exposures,
+                        allow_unchecked=targets is not None, unchecked_targets=targets,
+                    )
+                    await self._delete_key_item(
+                        vault_id, item_id, item["revision"], unbind=False, checks=checks, servers=servers,
+                    )
+                    result = KeyDeletion(item_id, True)
+                except Exception as exc:  # noqa: BLE001 - reported on its key, the others go on
+                    result = KeyDeletion(item_id, False, exc)
+                results.append(result)
+                if on_progress is not None:
+                    on_progress(index, len(ids), result)
         return results
 
     async def process_grants(

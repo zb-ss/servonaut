@@ -12,7 +12,9 @@ import re
 import secrets
 from datetime import datetime
 from urllib.parse import urlencode
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -73,6 +75,20 @@ class _RewrapSigner:
     approved: bool
     # Its user is an owner or admin of the vault now.
     manages: bool
+
+
+#: The vaults one run of removals has already found readable.
+_FORMAT_CHECKED: ContextVar[set[str] | None] = ContextVar("vault_format_checked", default=None)
+
+
+@contextmanager
+def one_run_of_removals() -> Iterator[None]:
+    """For as long as this lasts, a vault's format is checked once, not once per item."""
+    token = _FORMAT_CHECKED.set(set())
+    try:
+        yield
+    finally:
+        _FORMAT_CHECKED.reset(token)
 
 
 class VaultItemService:
@@ -370,7 +386,11 @@ class VaultItemService:
             self._vaults.require_may_write(vault, writes_with_key=False)
         elif (require := getattr(self._vaults, "require_openable", None)) is not None:
             # The service takes a removal from any app; one that cannot read the vault must not send it.
-            require(await self._vaults.fetch_vault(vault_id))
+            checked = _FORMAT_CHECKED.get()
+            if checked is None or vault_id not in checked:
+                require(await self._vaults.fetch_vault(vault_id))
+                if checked is not None:
+                    checked.add(vault_id)
         identity = current_identity(self._vaults._identity_store)
         next_revision = revision + 1
         signature = crypto.sign(
