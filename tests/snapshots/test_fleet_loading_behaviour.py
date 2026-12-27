@@ -201,7 +201,7 @@ def test_escape_cancels_the_slow_providers_and_keeps_the_others() -> None:
         assert [row["name"] for row in _table(pilot)._all_instances] == ["cache-1"]
         assert not _skeleton(pilot).display
         text = _status(pilot)
-        assert "AWS · cancelled" in text and "OVH · cancelled" in text
+        assert "○ AWS, OVH · cancelled" in text and "\n" not in text
 
     _run(scenario)
 

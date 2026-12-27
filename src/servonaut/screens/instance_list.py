@@ -7,7 +7,6 @@ import time
 from datetime import timedelta
 import logging
 from typing import Any, Dict, List, Optional, Tuple
-from weakref import WeakKeyDictionary
 
 from rich.cells import cell_len
 from textual.app import App, ComposeResult
@@ -46,7 +45,7 @@ from servonaut.screens._fleet_filter import (
     summary,
 )
 from servonaut.screens._fleet_load import FleetLoad, format_ago, render_load
-from servonaut.screens._fleet_notes import current_notes, inventory_note
+from servonaut.screens._fleet_notes import current_notes, provider_note
 from servonaut.screens.fleet_notes_dialog import REFRESH, FleetNotesModal
 from servonaut.screens._footer_fit import fit_footer
 from servonaut.widgets._layout_refit import LayoutRefitMixin
@@ -91,11 +90,6 @@ def _sentence(text: str) -> str:
 
 # A registered provider's load worker is named after its family.
 _PROVIDER_WORKER_PREFIX = "provider_refresh:"
-
-# The (provider, account, reason) of each unusable account an app session has
-# been told about: the screen is rebuilt on every visit, the notice is not.
-_REPORTED_UNAVAILABLE: WeakKeyDictionary[App, set[tuple[str, str, str]]] = WeakKeyDictionary()
-
 
 def _refresh_error(provider: str, reason: str) -> str:
     return tr("{provider} refresh error: {reason}", provider=provider, reason=reason)
@@ -661,6 +655,8 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         self._load_workers: Dict[str, Worker] = {}
         self._last_updated: Optional[float] = None
         self._refresh_failed = False
+        # Whether the failures of a refresh get a notice (see _tell_failure).
+        self._asked_refresh = True
         self._cache_written_at: Optional[float] = None
         self._updated_shown: Optional[str] = None
         self._fresh_inline = False
@@ -912,8 +908,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                             len(stale_data), self.app.cache_service.get_age())
         self._seen_fleet_generation = getattr(self.app, "_fleet_generation", None)
 
+        # Nobody asked for what starts here: the lasting line says what fails.
+        self._asked_refresh = False
         # What a saved list left out is said from the first drawing on.
-        self._notes().replace_kind(INCOMPLETE, current_notes(self.app))
+        self._sync_notes()
         self._render_notes()
 
         # The teams' shared servers are never cached: listed on every start.
@@ -1082,16 +1080,14 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     def _report_unavailable_accounts(self, family: str, *, asked: bool) -> None:
         """Say why a registered provider with no usable account lists nothing.
 
-        Said once per app session unless the user asked for the refresh.
+        A notice only for a refresh the user asked for; the lasting line says it.
         """
-        reported = _REPORTED_UNAVAILABLE.setdefault(self.app, set())
         accounts = getattr(self.app, "accounts", None)
         if accounts is None:
             return
         for ref in accounts.configured_accounts(family):
             reason = accounts.unavailable_reason(ref)
-            if reason and (asked or (family, ref.label, reason) not in reported):
-                reported.add((family, ref.label, reason))
+            if reason and asked:
                 self.app.notify(
                     _account_unavailable(title_for(family), ref.label, reason),
                     severity="warning",
@@ -1107,10 +1103,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         provider = title_for(family)
         if worker.error:
             self._release_team_memory_hold()
-            self.app.notify(
+            self._tell_failure(
                 _refresh_error(provider, str(worker.error) or type(worker.error).__name__),
                 severity="error",
-                markup=False,
             )
             return
         rows = worker.result or []
@@ -1128,7 +1123,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 message = _refresh_incomplete(provider, fetch_error)
             else:
                 message = _refresh_fell_back(provider, fetch_error)
-            self.app.notify(message, severity="warning", markup=False)
+            self._tell_failure(message)
         elif rows:
             self.app.notify(
                 _refreshed(provider, len(rows)), severity="information", markup=False,
@@ -1298,10 +1293,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         if event.worker.name == "ovh_refresh" and event.worker.is_finished:
             if event.worker.error:
                 self._release_team_memory_hold()
-                self.app.notify(
+                self._tell_failure(
                     _refresh_error("OVH", event.worker.error),
                     severity="error",
-                    markup=False,
                 )
             else:
                 new_ovh = event.worker.result or []
@@ -1315,10 +1309,8 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     self.app.provider_inventory("ovh"), "last_fetch_error", None
                 )
                 if isinstance(fetch_error, str) and fetch_error:
-                    self.app.notify(
+                    self._tell_failure(
                         self._ovh_refresh_warning(fetch_error),
-                        severity="warning",
-                        markup=False,
                     )
                 elif new_ovh:
                     self.app.notify(
@@ -1330,14 +1322,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         if event.worker.name == "hetzner_refresh" and event.worker.is_finished:
             if event.worker.error:
                 self._release_team_memory_hold()
-                # markup=False because the worker error message can
-                # include server-controlled text (Hetzner names, label
-                # values, error strings). The project mandates the flag
-                # for any notify with server-controlled interpolation.
-                self.app.notify(
+                self._tell_failure(
                     _refresh_error("Hetzner", event.worker.error),  # not-ui: product name
                     severity="error",
-                    markup=False,
                 )
             else:
                 new_hetzner = event.worker.result or []
@@ -1356,7 +1343,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                         message = _refresh_incomplete("Hetzner", fetch_error)  # not-ui: product name
                     else:
                         message = _refresh_fell_back("Hetzner", fetch_error)  # not-ui: product name
-                    self.app.notify(message, severity="warning", markup=False)
+                    self._tell_failure(message)
                 elif new_hetzner:
                     self.app.notify(
                         _refreshed("Hetzner", len(new_hetzner)),  # not-ui: product name
@@ -1418,7 +1405,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                                 "{provider} refresh failed: {reason}.",
                                 provider="AWS", reason=_sentence(fetch_error),
                             )
-                        self.app.notify(message, severity="warning", markup=False)
+                        self._tell_failure(message)
                     elif not new_instances and not getattr(aws, "credentials_missing", False):
                         self.app.notify(
                             tr("No EC2 instances found in any region."),
@@ -1480,7 +1467,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if worker.error:
             self._release_team_memory_hold()
-            self.app.notify(tr("Could not refresh Hetzner Robot servers."), severity="error")
+            self._tell_failure(tr("Could not refresh Hetzner Robot servers."), severity="error")
             return
         self._replace_fleet("hetzner-robot", worker.result or [])
         self._update_table()
@@ -1501,6 +1488,14 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         # every other OVH row is fresh.
         return _refresh_incomplete("OVH", fetch_error)
 
+    def _tell_failure(self, message: str, severity: str = "warning") -> None:
+        """A notice of a failed refresh, when the user asked for that refresh.
+
+        Never markup: the reason can hold text of a provider.
+        """
+        if self._asked_refresh:
+            self.app.notify(message, severity=severity, markup=False)
+
     def _handle_fetch_error(self, error: BaseException, is_background: bool) -> None:
         """Handle AWS fetch errors with user-friendly messages.
 
@@ -1514,25 +1509,24 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
         error_msg = str(error)
         if "NoCredentialsError" in error_msg or "credentials" in error_msg.lower():
-            self.app.notify(
+            self._tell_failure(
                 tr("AWS credentials not found. Please configure AWS credentials."),
                 severity="error"
             )
         elif "EndpointConnectionError" in error_msg or "timed out" in error_msg.lower():
-            self.app.notify(
+            self._tell_failure(
                 tr("Network error: Unable to connect to AWS. Check your connection."),
                 severity="error"
             )
         elif "AccessDenied" in error_msg or "UnauthorizedOperation" in error_msg:
-            self.app.notify(
+            self._tell_failure(
                 tr("Access denied: Check your AWS IAM permissions for EC2."),
                 severity="error"
             )
         else:
-            self.app.notify(
+            self._tell_failure(
                 tr("Error loading instances: {error}", error=error_msg),
                 severity="error",
-                markup=False,
             )
 
         # Only clear data if foreground fetch with no existing data
@@ -1957,26 +1951,45 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         else:
             error = self._load_error(key, event.worker)
             count = sum(1 for row in self._instances if row_source(row) == key)
-            left_out = not event.worker.error and self._note_left_out(key)
-            self._load.finish(key, count=count, error=error, left_out=left_out)
+            left_out, read = self._read_outcome(key, event.worker)
+            self._load.finish(key, count=count, error=error, left_out=left_out, read=read)
+            self._note_outcome(key, count, block_says=bool(error) and not left_out)
         if not self._load.active:
             self._cycle_ended()
         self._render_load()
 
-    def _note_left_out(self, key: str) -> bool:
-        """Keep the lasting note of *key* in step with the refresh that just ended.
+    def _read_outcome(self, key: str, worker: Worker) -> Tuple[bool, Optional[bool]]:
+        """Whether the list is fresh but misses servers, and whether any was read.
 
-        True when its list is fresh but misses servers. A list that could not
-        be refreshed is said by the load report, so it has no note here.
+        None for the second when the first and the error already tell.
         """
         inventory = self.app.provider_inventory(key)
-        if getattr(inventory, "left_out", False) is True and (
-            note := inventory_note(key, inventory)
-        ) is not None:
+        left_out = not worker.error and getattr(inventory, "left_out", False) is True
+        if worker.error:
+            return left_out, False
+        if getattr(inventory, "credentials_missing", False) is True:
+            return left_out, False
+        return left_out, True if getattr(inventory, "read_anything", False) is True else None
+
+    def _note_outcome(self, key: str, count: int, *, block_says: bool) -> None:
+        """Keep the lasting note of *key* in step with the refresh that just ended.
+
+        While the first-run block is up it says why *key* failed, so that note
+        waits for the end of the cycle.
+        """
+        note = provider_note(self.app, key, count)
+        if note is None or (block_says and self._load.active and self._load.first_run):
+            self._notes().discard(key, INCOMPLETE)
+        else:
             self._notes().put(note)
-            return True
-        self._notes().discard(key, INCOMPLETE)
-        return False
+
+    def _sync_notes(self) -> None:
+        """Make the lasting notes say what every provider's list is missing now."""
+        shown: Dict[str, int] = {}
+        for row in self._instances:
+            source = row_source(row)
+            shown[source] = shown.get(source, 0) + 1
+        self._notes().replace_kind(INCOMPLETE, current_notes(self.app, shown))
 
     def _record_cancelled(self, key: str) -> None:
         """A provider's worker was cancelled: its cached rows stay, marked stale."""
@@ -2006,6 +2019,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 state.fleet_updated_at = self._last_updated
         elif self._load.problems:
             self._refresh_failed = True
+        self._sync_notes()
         self._sync_updated()
 
     def _load_error(self, key: str, worker: Worker) -> str:
@@ -2028,6 +2042,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         content = render_load(self._load, lambda text: display_text(self.app, text))
         status.display = content is not None
+        # A cancel is one row, cut at the edge; what loads may use more.
+        settled = not self._load.active
+        status.styles.text_wrap = "nowrap" if settled else "wrap"
+        status.styles.text_overflow = "ellipsis" if settled else "fold"
         if content is not None:
             status.update(content)
         self._sync_load_timer()
@@ -2308,6 +2326,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def action_refresh(self) -> None:
         """Force-refresh the instance list from every provider and the teams."""
+        self._asked_refresh = True
         self._fetch_instances(force_refresh=True)
         self._fetch_ovh_instances()
         self._fetch_hetzner_instances()

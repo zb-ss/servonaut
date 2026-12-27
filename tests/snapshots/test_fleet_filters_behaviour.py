@@ -18,6 +18,7 @@ from textual.worker import WorkerState
 from servonaut.screens._demo_resolve import replace_instances
 from servonaut.screens.instance_list import FleetChip, InstanceListScreen
 from servonaut.utils.instance_resolver import row_identity
+from servonaut.widgets.fleet_notes import FleetNotes
 from servonaut.widgets.instance_table import InstanceTable
 
 from . import _harness
@@ -422,11 +423,9 @@ def test_a_failing_provider_keeps_its_cached_rows_and_says_they_are_stale() -> N
         await _harness.wait_until(pilot, lambda: not screen._load.active, "the refresh to end")
         await pilot.pause()
         assert len(_names(pilot)) == 7
-        status = screen.query_one("#fleet_load_status", Static)
-        assert status.display
-        text = status.visual.plain
-        assert "OVH · stale: request timed out [ @click=app.quit]" in text
-        assert "✓" not in text
+        assert not screen.query_one("#fleet_load_status", Static).display
+        text = str(screen.query_one(FleetNotes).render())
+        assert "OVH · not refreshed: request timed out [ @click=app.quit]" in text
 
     _run(scenario)
 
@@ -441,28 +440,26 @@ def test_a_provider_that_fails_with_no_rows_reads_failed() -> None:
         gates["hetzner"].release()
         gates["ovh"].fail(RuntimeError("token refused"))
         await _harness.wait_until(pilot, lambda: not screen._load.active, "the load to end")
-        text = screen.query_one("#fleet_load_status", Static).visual.plain
-        assert "✗ OVH · failed: token refused" in text
+        text = str(screen.query_one(FleetNotes).render())
+        assert "OVH · could not be listed: token refused" in text
 
     _run(scenario)
 
 
-def test_demo_mode_redacts_a_provider_failure_reason() -> None:
+def test_demo_mode_hides_a_provider_failure_reason() -> None:
     async def scenario(pilot: Any) -> None:
         screen = _screen(pilot)
         gates = _harness.gate_providers(pilot.app)
-        redacted = []
-        real = pilot.app.redact_display_text
-        pilot.app.redact_display_text = lambda text: (redacted.append(text) or real(text))
         screen.action_refresh()
         gates["aws"].release()
         gates["ovh"].release()
         gates["hetzner"].release(error="cannot reach vps-00000001.example.test")
         await _harness.wait_until(pilot, lambda: not screen._load.active, "the refresh to end")
         await pilot.pause()
-        text = screen.query_one("#fleet_load_status", Static).visual.plain
-        assert any("vps-00000001.example.test" in item for item in redacted)
-        assert "vps-00000001.example.test" not in text
+        text = str(screen.query_one(FleetNotes).render())
+        assert "Hetzner · not refreshed (details hidden in demo mode)" in text
+        full = pilot.app.lasting_notes.all()[0]
+        assert "vps-00000001.example.test" not in text + full.demo_short + full.demo_full
 
     _run(scenario, demo=True)
 
@@ -481,9 +478,9 @@ def test_demo_mode_hides_ovh_failure_details_that_name_a_project() -> None:
         )
         await _harness.wait_until(pilot, lambda: not screen._load.active, "the refresh to end")
         await pilot.pause()
-        text = screen.query_one("#fleet_load_status", Static).visual.plain
+        text = str(screen.query_one(FleetNotes).render())
         assert project not in text
-        assert "OVH · stale: could not refresh" in text
+        assert "OVH · not refreshed (details hidden in demo mode)" in text
 
     _run(scenario, demo=True)
 

@@ -273,12 +273,16 @@ async def test_a_provider_with_no_usable_account_says_why(tmp_path) -> None:
     )
     try:
         app = _app(tmp_path)
-        async with _running(app):
-            assert any(
+        async with _running(app) as pilot:
+            assert f"{TITLE} · not available: " in _notes(app)
+            assert "no settings file" in app.lasting_notes.all()[0].full
+            assert app.toasts == []
+            app.screen.action_refresh()
+            await _until(pilot, lambda: any(
                 toast.startswith(f"{TITLE} account prod is not available:")
                 and "no settings file" in toast
                 for toast in app.toasts
-            )
+            ))
     finally:
         unregister_provider(FAMILY)
 
@@ -317,7 +321,8 @@ async def test_a_failed_listing_keeps_the_cached_rows_and_says_why(
             f"{TITLE} refresh failed: prod: The key was refused.; "
             "lab: The key was refused. Showing cached instances."
         ) in app.toasts
-        assert f"{TITLE} · stale: prod: The key was refused." in _status(app)
+        assert f"{TITLE} · not refreshed: 2 of 2 accounts could not be fully read" in _notes(app)
+        assert _status(app) == ""  # one line per problem
 
 
 @pytest.mark.asyncio
@@ -327,10 +332,16 @@ async def test_a_failed_first_listing_is_reported(
     for backend in registered_fake.backends.values():
         backend.fail_with = ProviderError(ErrorCode.AUTH_FAILED, "The key was refused.")
     app = _app(tmp_path)
-    async with _running(app):
+    async with _running(app) as pilot:
         assert _listed(app) == []
-        assert f"{TITLE} refresh error: The key was refused." in app.toasts
-        assert f"{TITLE} · failed: The key was refused." in _status(app)
+        assert f"{TITLE} · could not be listed: 2 of 2 accounts failed" in _notes(app)
+        assert _status(app) == ""
+        # Nobody asked for the first listing: the line says it, no notice does.
+        assert not any("refresh" in toast for toast in app.toasts)
+        app.screen.action_refresh()
+        await _until(
+            pilot, lambda: f"{TITLE} refresh error: The key was refused." in app.toasts,
+        )
 
 
 @pytest.mark.asyncio
@@ -631,7 +642,7 @@ def test_only_a_registered_providers_row_lists_a_hostname(registered_fake) -> No
 
 
 @pytest.mark.asyncio
-async def test_an_unusable_account_is_reported_once_until_asked_again(tmp_path) -> None:
+async def test_an_unusable_account_is_a_notice_only_when_asked(tmp_path) -> None:
     register_provider(
         ProviderDescriptor(FAMILY, TITLE, CAPABILITIES),
         accounts=lambda _config: [ProviderAccount("prod", _broken_backend)],
@@ -646,16 +657,16 @@ async def test_an_unusable_account_is_reported_once_until_asked_again(tmp_path) 
             )
 
         async with _running(app) as pilot:
-            assert warnings() == 1
             for _ in range(2):
                 previous = app.screen
                 app.switch_screen(InstanceListScreen())
                 await _until(pilot, lambda: app.screen is not previous and _idle(app))
                 await pilot.pause()
-            assert warnings() == 1
+            assert warnings() == 0
+            assert "not available" in _notes(app)
 
             app.screen.action_refresh()
             await _until(pilot, lambda: _idle(app))
-            assert warnings() == 2
+            assert warnings() == 1
     finally:
         unregister_provider(FAMILY)

@@ -241,6 +241,28 @@ def test_a_cancelled_provider_with_cached_rows_is_stale() -> None:
     assert render_load(load).plain == "⚠ AWS · stale: cancelled, showing 3 servers from the cache"
 
 
+def test_several_cancelled_providers_share_one_row() -> None:
+    load = FleetLoad()
+    for key in ("aws", "ovh", "hetzner"):
+        load.start(key, has_rows=True)
+    load.cancel("aws", count=3)
+    load.cancel("ovh", count=1)
+    load.cancel("hetzner", count=0)
+    assert render_load(load).plain == (
+        "⚠ AWS, OVH · stale: cancelled, showing 4 servers from the cache  ○ Hetzner · cancelled"
+    )
+
+
+def test_a_failure_is_left_to_the_lasting_line_once_the_cycle_ends() -> None:
+    load = FleetLoad()
+    load.start("aws", has_rows=True)
+    load.start("ovh", has_rows=True)
+    load.finish("aws", count=3, error="offline")
+    assert "offline" not in render_load(load).plain
+    load.finish("ovh", count=0, error="denied")
+    assert render_load(load) is None
+
+
 def test_cancelling_a_provider_that_answered_changes_nothing() -> None:
     load = _tracker("aws", "ovh")
     load.finish("ovh", count=2)
