@@ -129,3 +129,11 @@ async def test_looking_up_a_secret_and_recovering_ask_for_the_update_first() -> 
     with pytest.raises(VaultAppUpdateNeeded):
         await command.recover_escrow(vault_id="v-team", escrow_key="not read")
     command.items.list_items.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["personal", "team"])
+async def test_nothing_is_said_about_who_can_read_a_vault_that_is_refused_next(kind: str) -> None:
+    command = _commands({**_row(kind), "scope": f"{'user' if kind == 'personal' else 'team'}:1"})
+
+    assert await command.others_can_read(f"v-{kind}") is False
