@@ -143,7 +143,7 @@ def _confirmation(severity: str) -> ConfirmActionScreen:
 def _confirm_copy(app: _Host, screen: ConfirmActionScreen) -> list[dict[str, Any]]:
     consequence = screen.query_one('.consequence_item', Static)
     rows = [_observe(app, screen.query_one('#modal_title', Static), 'Review server'),
-            _observe(app, consequence, '  • Remove stored files.')]
+            _observe(app, consequence, 'Remove stored files.')]
     warning = ('This action CANNOT be undone.' if screen._severity == 'danger'
                else 'Please review carefully before proceeding.')
     rows.append(_observe(app, screen.query_one('#severity_message', Static), warning))

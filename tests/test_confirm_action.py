@@ -203,7 +203,8 @@ async def test_description_and_consequences_keep_trusted_markup() -> None:
         description = screen.query_one("#modal_description", Static).render()
         consequence = screen.query_one(".consequence_item", Static).render()
         assert description.plain == "Review web-1."
-        assert consequence.plain.strip() == "• Remove stored files."
+        assert consequence.plain == "Remove stored files."
+        assert screen.query_one(".consequence-bullet", Static).render().plain == "  • "
         assert any(
             str(span.style) == "bold" and description.plain[span.start:span.end] == "web-1"
             for span in description.spans
