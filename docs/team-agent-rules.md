@@ -174,6 +174,9 @@ why:
   person approves are not under these rules. People are limited by their SSH
   access: with team [SSH certificates](cli-reference.md#servonaut-ca), owners
   set which server logins each role gets.
+- **Tools of connectors.** A team's agent rules do not cover the tools that a
+  [connector](connectors.md#tools-for-ai-agents) offers; they run under your own
+  guard level.
 - **Agents that bypass Servonaut.** A coding agent that runs `ssh` in its own
   shell with a member's own key is not stopped by these rules; only SSH access
   limits it. For full control, members hold no personal keys to the team's

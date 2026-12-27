@@ -206,6 +206,18 @@ def test_a_blocked_connector_is_not_called_up_to_date(cli, argv):
     assert text.NO_UPDATES not in out
 
 
+@pytest.mark.parametrize("newer", [(), ("1.0.1",)])
+def test_a_warning_is_repeated_when_updates_are_looked_for(cli, newer):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    _publish("1.0.0", *newer, blocked=("1.0.0",), action="warn")
+
+    code, out, _ = cli("update", "--check")
+
+    assert code == 0 and "has a warning about Made Cloud 1.0.0: Made-up reason." in out
+    assert ("1.0.0 -> 1.0.1" if newer else text.NO_UPDATES) in out
+
+
 @pytest.mark.parametrize("listed", ["another version", "another connector"])
 @pytest.mark.parametrize("argv", [("update", "--check"), ("update", _FAMILY), ("update",)])
 def test_a_connector_that_left_the_list_is_not_called_up_to_date(cli, argv, listed):

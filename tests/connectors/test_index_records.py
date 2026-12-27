@@ -39,7 +39,7 @@ from servonaut.connectors.tools import ConnectorTool
 from servonaut.providers import registered
 from servonaut.services.accounts.registry import AccountRegistry
 
-from .session_setup import HOSTILE, _HOSTILE_MODULE, child_environment, hostile_environment
+from .session_setup import child_environment, hostile_environment
 
 _WHEEL, _LOCK, _TREE = "a" * 64, "b" * 64, "c" * 64
 _RELEASE = f"1.0.0-{_WHEEL[:8]}{_LOCK[:8]}"
@@ -104,19 +104,20 @@ def _record(manifest: str, install: IndexInstall = None) -> Record:
     )
 
 
-def _release(record: Record, manifest: str, **said) -> Path:
-    """The files an install leaves, with the hostile connector in them."""
+def _release(record: Record, manifest: str, case: str = "good", **said) -> Path:
+    """The files an install leaves, with the hostile connector in them.
+
+    The environment's module ``hostile`` is what runs, as *case*; the folder of
+    that name holds the manifest only.
+    """
     folder = releases.release_path(default_root(), "hostile", record.install.release)
     folder.parent.mkdir(parents=True, exist_ok=True)
     for level in (default_root().parent, default_root(), folder.parents[1], folder.parent):
         level.chmod(0o700)
-    hostile_environment(folder / "venv")
+    hostile_environment(folder / "venv", case)
     module = Path(record.path)
     module.mkdir(parents=True)
     (module / "connector.toml").write_text(manifest)
-    (module / "__main__.py").write_text(
-        _HOSTILE_MODULE.format(starts="", script=str(HOSTILE), case="good"),
-    )
     releases.write_record(folder, {
         "id": record.id, "version": record.version, "python": record.install.python,
         "wheel_sha256": record.install.wheel_sha256,

@@ -722,6 +722,10 @@ class CommandGuard:
             'recall_server_findings',
             # What a connector says about one of its tools; changes nothing.
             'connector_tool_info',
+            # Pseudo-tool for a connector's tool that the signed list of
+            # connectors marks as reading only. Which tools those are is decided
+            # by the connector tools themselves, at each use.
+            'connector_tool_read',
             # Hetzner — readonly catalogue / inventory queries.
             'hetzner_list_servers', 'hetzner_list_server_types',
             'hetzner_list_ssh_keys',

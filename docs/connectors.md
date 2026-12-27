@@ -85,6 +85,29 @@ version you have stays in use until the new one is installed and has started.
 
 The first connector on a computer also downloads an installer and Python.
 
+## Tools for AI agents
+
+A connector can offer tools of its own to AI agents that use the local agent
+server (`servonaut --mcp`). The AI chat never has them.
+
+Such a tool needs the `dangerous` [guard level](mcp-tools.md#guard-levels), and
+every call has to be confirmed. A tool that the review of its version marked as
+only reading runs at every guard level without a confirmation. Servonaut does
+not check that when the tool runs. All of this has to hold at the moment you use
+it:
+
+- the connector was installed from the list, has the label **Reviewed** and the
+  list on your computer is still valid;
+- the list marks that tool, in exactly the version you have, as only reading;
+- the list has no block or warning for that version.
+
+After a warning the agent server asks for a confirmation at once, and after a
+block it no longer runs the tool; an agent's client may show the old description
+until it lists the tools again.
+
+A connector added from a folder always needs the `dangerous` level and a
+confirmation, whatever it says about itself.
+
 ## Servers you added by hand
 
 When a connector lists a server that you also added by hand, the server list

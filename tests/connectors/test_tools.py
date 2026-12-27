@@ -507,9 +507,15 @@ async def test_info_is_read_at_every_level_and_is_data(tmp_path, level):
 # -- the other ways in -------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["hostile_resize", "connector_tool_info"])
+@pytest.mark.parametrize("name, only_reads", [
+    ("hostile_resize", False), ("hostile_resize", True), ("connector_tool_info", False),
+])
 @pytest.mark.asyncio
-async def test_hosted_chat_relay_and_own_chat_can_not_reach_them(tmp_path, name):
+async def test_hosted_chat_relay_and_own_chat_can_not_reach_them(
+    tmp_path, monkeypatch, name, only_reads,
+):
+    # Also a tool that the local server would run at every level without asking.
+    monkeypatch.setattr(tools_module, "_only_reads", lambda tool: only_reads)
     session = _Session(tmp_path)  # installed, and the guard would admit it
     tools = MagicMock()
     bridge_audit = MagicMock()

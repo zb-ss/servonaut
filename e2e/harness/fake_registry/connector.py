@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 
 from e2e.harness import fake_connector
 from e2e.harness.fake_package_index import WHEELS, zipped
@@ -100,13 +101,24 @@ async def delete_snapshot(id: str) -> str:
 '''
 
 
-def _code(version: str) -> str:
+def _source(version: str) -> str:
     source = (fake_connector.FOLDER / f"{MODULE}.py").read_text(encoding="utf-8")
     source = source.replace(f'VERSION = "{OLD}"', f"VERSION = {version!r}")
+    extra = _READ_TOOL + (_DELETE_TOOL if version == NEW else "")
+    return source.replace("\nif __name__", f"{extra}\nif __name__")
+
+
+def _code(version: str) -> str:
     # The lock file's requirements have to be there, or the connector fails.
     needs = "".join(f"import {wheel.name.replace('-', '_')}\n" for wheel in WHEELS)
-    extra = _READ_TOOL + (_DELETE_TOOL if version == NEW else "")
-    return source.replace("\nif __name__", f"{extra}\n{needs}\nif __name__")
+    return _source(version).replace("\nif __name__", f"\n{needs}\nif __name__")
+
+
+def write_folder_copy(folder: Path) -> None:
+    """The first version as a folder of source, as somebody would add it by hand."""
+    folder.mkdir(parents=True)
+    (folder / "connector.toml").write_text(manifest_of(OLD), encoding="utf-8")
+    (folder / f"{MODULE}.py").write_text(_source(OLD), encoding="utf-8")
 
 
 def wheel_of(version: str) -> bytes:

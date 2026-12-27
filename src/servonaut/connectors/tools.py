@@ -1,9 +1,11 @@
 """The tools a connector offers to a local agent.
 
 Only the local MCP server uses this. A connector tool is third-party code that
-may change anything, so every one needs the dangerous guard level and, for each
-call, a second call with a token. Neither a manifest nor a connector's answer
-can change that: nothing they say is read to decide it.
+may change anything, so it needs the dangerous guard level and, for each call, a
+second call with a token. The one exception is a tool that only reads: the
+signed list of connectors has to say so for exactly the installed version (see
+:func:`_only_reads`). Such a tool runs at every guard level without a token.
+Neither a manifest nor a connector's answer can lower anything on its own.
 
 Nothing a connector wrote is in the tool list but the names, which the manifest
 rules restrict to a few characters. All other text of a connector reaches an
@@ -15,9 +17,10 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import (
     TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple,
 )
@@ -34,23 +37,33 @@ from servonaut.connectors.launch import LaunchError, LaunchSpec
 from servonaut.connectors.limits import HostLimits, limits_from
 from servonaut.connectors.manifest import Manifest
 from servonaut.connectors.rules import AGENT_TOOL_NAME_MAX, FORBIDDEN_IN_TEXT
-from servonaut.connectors.rules import ORIGIN_FOLDER
-from servonaut.connectors.store import StoreError
+from servonaut.connectors.rules import ORIGIN_FOLDER, ORIGIN_INDEX
+from servonaut.connectors.store import Record, StoreError, default_root
 from servonaut.connectors.text import outside_text
 from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 from servonaut.providers.contract import ProviderError
 from servonaut.providers.scrub import REDACTED
+from servonaut.utils.code_load import code_load_failure
 
 if TYPE_CHECKING:
     from servonaut.config.schema import AppConfig, ConnectorAccount
+    from servonaut.connectors.market.gate import Verdict
     from servonaut.mcp.audit import AuditTrail
     from servonaut.mcp.guards import CommandGuard
 
+logger = logging.getLogger(__name__)
+
 INFO_TOOL = "connector_tool_info"
-# The guard's name for "a connector tool": it is in the dangerous set only.
+# The guard's names for "a connector tool": the first is in the dangerous set
+# only, the second also in the readonly set.
 _WRITE_GUARD = "connector_tool_write"
+_READ_GUARD = "connector_tool_read"
 _PARAMETERS = frozenset(("arguments", "account", "confirm"))
 _SHOWN = 200  # characters of one text in a message of the app
+_LIST_UNUSABLE = (
+    "The list of connectors on this computer is too old or can't be read. A person "
+    "can fetch it with `servonaut connector update --check`."
+)
 
 
 def full_name(family: str, tool: str) -> str:
@@ -83,6 +96,11 @@ class ConnectorTool:
     tool: str  # what the connector calls it
     version: str
     origin: str
+    # What the tool was declared by, to look its tier up with.
+    record: Optional[Record] = field(default=None, repr=False, compare=False)
+    manifest: Optional[Manifest] = field(default=None, repr=False, compare=False)
+    # Set for one listing only; a call looks it up again.
+    only_reads: bool = False
 
     def named(self) -> str:
         """The connector as the texts name it, with the mark where it applies."""
@@ -92,31 +110,154 @@ class ConnectorTool:
 
     def description(self) -> str:
         """Written by the app; holds no words of the connector's author."""
+        effect = (
+            "Its review marked it as only reading; Servonaut does not check that "
+            "when it runs." if self.only_reads
+            else "It can change things at the provider."
+        )
         return (
-            f'Tool "{self.tool}" of {self.named()}. '
-            "It can change things at the provider. Third-party code: call "
+            f'Tool "{self.tool}" of {self.named()}. {effect} Third-party code: call '
             f"{INFO_TOOL} first to read its own description."
         )
 
     def schema(self) -> Dict[str, Any]:
-        return {
-            "type": "object",
-            "properties": {
-                "arguments": {
-                    "type": "object",
-                    "description": f"The tool's own arguments; see {INFO_TOOL}.",
-                },
-                "account": {
-                    "type": "string",
-                    "description": "Needed when the connector has several accounts.",
-                },
-                "confirm": {
-                    "type": "string",
-                    "description": "Single-use token from the first call. Omit at first.",
-                },
+        properties = {
+            "arguments": {
+                "type": "object",
+                "description": f"The tool's own arguments; see {INFO_TOOL}.",
             },
-            "additionalProperties": False,
+            "account": {
+                "type": "string",
+                "description": "Needed when the connector has several accounts.",
+            },
         }
+        if not self.only_reads:
+            properties["confirm"] = {
+                "type": "string",
+                "description": "Single-use token from the first call. Omit at first.",
+            }
+        return {"type": "object", "properties": properties, "additionalProperties": False}
+
+
+def _marked_read(declared: Sequence[Any], name: str) -> bool:
+    return any(item.name == name and item.effect == "read" for item in declared)
+
+
+def _vouched(record: Record) -> Optional["Verdict"]:
+    """The verdict on *record* if its tools may be read-only at this moment.
+
+    The installed copy came from the signed list, the list on this computer is
+    usable now and names exactly this id and version with no block or warning,
+    its label says that the source code was read, and it holds the details of
+    this version for this module. Every doubt or error says no.
+    """
+    if record.origin != ORIGIN_INDEX or record.install is None:
+        return None
+    try:
+        from servonaut.connectors.market import gate
+
+        verdict = gate.verdict_of(default_root(), record, int(time.time()))
+        if (
+            verdict.code == gate.LISTED
+            and verdict.label in gate.SOURCE_READ_LABELS
+            and verdict.release is not None
+            and verdict.release.module == record.module
+        ):
+            return verdict
+    except Exception as exc:  # noqa: BLE001 - a doubt is no permission
+        logger.warning("A tool's mark could not be looked up: %s", type(exc).__name__)
+    return None
+
+
+def _only_reads(
+    tool: ConnectorTool, judged: Optional[Dict[str, Optional["Verdict"]]] = None,
+) -> Optional["Verdict"]:
+    """The verdict that lets *tool* be used as one that only reads; else None.
+
+    The list has to vouch for the installed version (:func:`_vouched`), and both
+    its entry and the installed manifest have to mark this tool as ``read``.
+
+    Args:
+        judged: Verdicts of one listing, by family, so that a record with many
+            tools is judged once. Nothing is kept beyond that: without it the
+            list is asked.
+    """
+    record, manifest = tool.record, tool.manifest
+    if record is None or manifest is None or not _marked_read(manifest.tools, tool.tool):
+        return None
+    judged = {} if judged is None else judged
+    if record.family not in judged:
+        judged[record.family] = _vouched(record)
+    verdict = judged[record.family]
+    if verdict is None or not _marked_read(verdict.release.tools, tool.tool):
+        return None
+    return verdict
+
+
+def _denied(tool: ConnectorTool) -> str:
+    """Why the guard refuses *tool*.
+
+    A tool that only read until the list warned about its version, stopped it
+    or ran out says that too: a higher level would not bring back a version that
+    was stopped.
+    """
+    needs = "Blocked: this connector tool needs the dangerous guard level."
+    record, manifest = tool.record, tool.manifest
+    if (
+        record is None or record.origin != ORIGIN_INDEX or manifest is None
+        or not _marked_read(manifest.tools, tool.tool)
+    ):
+        return needs
+    try:
+        from servonaut.connectors.market import gate
+
+        verdict = gate.verdict_of(default_root(), record, int(time.time()))
+        problem = verdict.problem(record)
+        if verdict.code == gate.UNANSWERED:
+            return f"{needs} {_LIST_UNUSABLE}"
+    except Exception as exc:  # noqa: BLE001 - the refusal stands without it
+        logger.warning("A tool's refusal could not be explained: %s", type(exc).__name__)
+        return needs
+    if problem is None:
+        return needs
+    return f"Blocked: {problem[1]}" if verdict.stops else f"{needs} {problem[1]}"
+
+
+def _judged_copy(tool: ConnectorTool, spec: LaunchSpec) -> bool:
+    """Whether *spec* starts the very files that :func:`_only_reads` judged."""
+    return (
+        spec.release is not None
+        and spec.release.name == tool.record.install.release
+        and spec.manifest.sha256 == tool.manifest.sha256
+    )
+
+
+def _tier(vouched: Optional["Verdict"], prefix: str = "") -> Dict[str, Any]:
+    """What an audit row says of a tool's effect and of who said so.
+
+    Args:
+        vouched: What :func:`_only_reads` answered.
+        prefix: For a row that is about a tool and is not a call of it.
+    """
+    said = {
+        f"{prefix}effect": "read" if vouched else "write",
+        f"{prefix}effect_source": "signed_list" if vouched else "default",
+    }
+    if vouched:
+        said["list_sequence"] = vouched.sequence
+    return said
+
+
+def _unexpected(error: BaseException) -> str:
+    """The reason code of an error nobody expected, as the server words it.
+
+    Code that can no longer be read, after an update under a running server,
+    keeps a name of its own.
+    """
+    failure = code_load_failure(error)
+    if failure is not None:
+        return f"code_load_failed:{type(failure).__name__}"
+    return f"exception:{type(error).__name__}"
 
 
 class _Refused(Exception):
@@ -183,6 +324,7 @@ class ConnectorTools:
                 if name not in TOOL_SCHEMAS and len(name) <= AGENT_TOOL_NAME_MAX:
                     found[name] = ConnectorTool(
                         name, record.family, declared.name, manifest.version, record.origin,
+                        record, manifest,
                     )
         return found
 
@@ -209,10 +351,17 @@ class ConnectorTools:
         return bool(self._with_an_account())
 
     def offered(self) -> List[ConnectorTool]:
-        """What the tool list holds; starts no process."""
-        if not self._guard.check_tool(_WRITE_GUARD)[0]:
-            return []
-        return self._with_an_account()
+        """What the tool list holds: what may run now. Starts no process."""
+        may_read, may_write = (
+            self._guard.check_tool(name)[0] for name in (_READ_GUARD, _WRITE_GUARD)
+        )
+        found = []
+        judged: Dict[str, Optional["Verdict"]] = {}
+        for tool in self._with_an_account():
+            tool = replace(tool, only_reads=bool(_only_reads(tool, judged)))
+            if may_read if tool.only_reads else may_write:
+                found.append(tool)
+        return found
 
     # -- calls -------------------------------------------------------------
 
@@ -237,12 +386,15 @@ class ConnectorTools:
         try:
             if tool is None:
                 raise _Refused("connector_tool_unknown", f"There is no tool {name!r}.")
+            vouched = _only_reads(tool)
             record.extras.update(
                 family=tool.family, connector_version=tool.version,
                 # Not ``origin``: in a row that is where the call came from.
-                connector_origin=tool.origin, effect="write",
+                connector_origin=tool.origin, **_tier(vouched),
             )
-            return await self._checked_call(tool, parameters, record)
+            return await self._checked_call(
+                replace(tool, only_reads=bool(vouched)), parameters, record,
+            )
         except _Refused as exc:
             record.refused(exc.reason)
             return str(exc)
@@ -250,28 +402,44 @@ class ConnectorTools:
             # A request already sent is carried to its end without this call.
             record.refused("cancelled")
             raise
+        except Exception as exc:
+            # The row is written here, where the tool and its effect are known.
+            record.refused(_unexpected(exc))
+            raise
 
     async def _checked_call(
         self, tool: ConnectorTool, parameters: Dict[str, Any], record: _Record,
     ) -> str:
-        if not self._guard.check_tool(_WRITE_GUARD)[0]:
-            raise _Refused(
-                "guard_denied", "Blocked: connector tools need the dangerous guard level.",
-            )
+        guard_name = _READ_GUARD if tool.only_reads else _WRITE_GUARD
+        if not self._guard.check_tool(guard_name)[0]:
+            raise _Refused("guard_denied", _denied(tool))
         config = self._config()
         limits = limits_from(config)
         arguments, wanted, token = _parameters(parameters, limits)
+        if tool.only_reads and token:
+            raise _Refused(
+                "invalid_arguments",
+                "Error: this tool only reads and takes no confirm. Call again without it.",
+            )
         account = self._account(config, tool.family, wanted)
         record.extras["account"] = account.label
         spec = _spec(tool.family, account.uid)
         shown = _shown_arguments(arguments, spec.secrets)
         record.args = {"arguments": shown}
-        binding = (tool.name, account.uid, _canonical(arguments), spec.fingerprint)
-        if not token:
-            summary = self._stage(tool, account.label, shown, binding, limits)
-            record.refused("confirmation_required")
-            return summary
-        self._take(token, binding)
+        if tool.only_reads:
+            # The list is asked again: the start of the call looked at it too.
+            if not (_judged_copy(tool, spec) and _only_reads(tool)):
+                raise _Refused(
+                    "connector_changed",
+                    "Error: the connector changed while the call was prepared. Call again.",
+                )
+        else:
+            binding = (tool.name, account.uid, _canonical(arguments), spec.fingerprint)
+            if not token:
+                summary = self._stage(tool, account.label, shown, binding, limits)
+                record.refused("confirmation_required")
+                return summary
+            self._take(token, binding)
         output = await self._run(tool, spec, arguments, limits)
         record.done(output)
         return output
@@ -381,6 +549,12 @@ class ConnectorTools:
         except _Refused as exc:
             record.refused(exc.reason)
             return str(exc)
+        except asyncio.CancelledError:
+            record.refused("cancelled")
+            raise
+        except Exception as exc:
+            record.refused(_unexpected(exc))
+            raise
 
     async def _described(self, name: str, record: _Record) -> str:
         if not self._guard.check_tool(INFO_TOOL)[0]:
@@ -389,8 +563,9 @@ class ConnectorTools:
         tool = self._declared().get(name)
         if tool is None:
             raise _Refused("connector_tool_unknown", "There is no such connector tool.")
+        vouched = _only_reads(tool)
         record.extras.update(family=tool.family, connector_version=tool.version,
-                             connector_origin=tool.origin)
+                             connector_origin=tool.origin, **_tier(vouched, "tool_"))
         ready = self._ready_accounts(config, tool.family)
         if not ready:
             raise _Refused(
@@ -411,7 +586,14 @@ class ConnectorTools:
                 _code(exc), "Error: it could not be read.\n"
                 + _enveloped(tool, str(exc.message)),
             ) from None
-        output = _enveloped(tool, *_cut(body, limits.tool_info_max_chars))
+        body, notes = _cut(body, limits.tool_info_max_chars)
+        notes.append(
+            "[A call of this tool needs no confirmation: the review of this version "
+            "marked it as only reading.]"
+            if vouched else
+            "[A call of this tool has to be confirmed and needs the dangerous guard level.]"
+        )
+        output = _enveloped(tool, body, notes)
         record.done(output)
         return output
 

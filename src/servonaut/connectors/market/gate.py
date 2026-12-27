@@ -33,6 +33,7 @@ from servonaut.connectors.market.model import (
     Block,
     InstalledVersion,
     ReaderSettings,
+    Release,
     Stored,
 )
 from servonaut.connectors.market.reader import recheck
@@ -55,6 +56,9 @@ UNCHECKED = "unchecked"  # what is blocked can't be said: nothing is started
 #: sentence may promise no more than what was done for that label.
 LABEL_WORDS = {"official": "Official", "reviewed": "Reviewed", "verified": "Verified provider"}
 LABEL_SENTENCES = {"reviewed": "Its source code was read before this version was listed."}
+#: The labels that say somebody read the source code. Only under one of these
+#: may the signed entry of a version lower what a tool of it needs.
+SOURCE_READ_LABELS = frozenset(("reviewed",))
 
 _REASON_MAX = 300
 _UNKNOWN_BECAUSE = {
@@ -79,6 +83,9 @@ class Verdict:
         reason: Why it is blocked, warned or unchecked.
         since: When the block began.
         checked_at: When the last list was accepted, "" if never.
+        release: The signed details of exactly this version, when the usable
+            list has them and blocks nothing of it.
+        sequence: The number of the usable list this is judged from, or 0.
     """
 
     code: str
@@ -87,6 +94,8 @@ class Verdict:
     reason: str = ""
     since: str = ""
     checked_at: str = ""
+    release: Optional[Release] = None
+    sequence: int = 0
 
     @property
     def starts(self) -> bool:
@@ -166,18 +175,27 @@ def judge(
         return Verdict(UNANSWERED, checked_at=checked_at)
     if view.out_of_date:  # it releases nothing and vouches for nothing
         return Verdict(UNANSWERED, checked_at=checked_at)
-    label, title = "", ""
+    label, title, release = "", "", None
     for connector in view.connectors:
-        if connector.id == installed.id and any(
-            InstalledVersion(connector.id, item.version, item.wheel_sha256, item.lock_sha256)
-            == installed for item in connector.versions
-        ):
-            label, title = connector.label, connector.title
+        if connector.id != installed.id:
+            continue
+        for item in connector.versions:
+            if InstalledVersion(
+                connector.id, item.version, item.wheel_sha256, item.lock_sha256,
+            ) == installed:
+                label, title, release = connector.label, connector.title, item.release
     if applying:  # only warnings are left
         return Verdict(
             WARNED, label, title, applying[0].reason, applying[0].since, checked_at,
         )
-    return Verdict(LISTED, label, title, checked_at=checked_at)
+    # The stored blocks decide what runs; a block in the list itself is one
+    # more reason to vouch for no details of the version.
+    if recheck(view, installed).blocked:
+        release = None
+    return Verdict(
+        LISTED, label, title, checked_at=checked_at, release=release,
+        sequence=view.sequence,
+    )
 
 
 @dataclass(frozen=True)
@@ -229,7 +247,18 @@ def _keep(root: Path, read: _Read, store: IndexStore) -> None:
 
 
 def _read(root: Path, now: int) -> _Read:
-    """Raises BlocksUnknown."""
+    """The store as it was last verified.
+
+    A verified reading is kept while ``state.json`` is unchanged and neither the
+    list nor its key list has run out. A list or key file damaged or removed
+    meanwhile is therefore noticed only at the next change of ``state.json`` or
+    the next start. That is safe: what is kept passed the signature checks when
+    it was read, every accepted list, block and "not listed" verdict is written
+    to ``state.json``, and nothing kept outlasts its expiry.
+
+    Raises:
+        BlocksUnknown: As :meth:`IndexStore.blocks` does.
+    """
     stamp, settings = _stamp(root), reader_settings()
     kept = _reads.get(root)
     if (

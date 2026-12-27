@@ -296,6 +296,15 @@ def _say_stopped(args: argparse.Namespace, offers: List[Offer]) -> bool:
     return said
 
 
+def _say_warned(args: argparse.Namespace) -> None:
+    """Repeat the registry's warning about an installed version that keeps running."""
+    wanted = args.connector.rsplit("/", 1)[-1] if args.connector else ""
+    for record in _from_list():
+        verdict = _verdict(record)
+        if wanted in ("", record.family) and verdict.code == gate.WARNED:
+            print(verdict.problem(record)[1])
+
+
 def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
     if not args.connector and not _from_list():
         print(text.NO_INSTALLS)
@@ -303,6 +312,7 @@ def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
     failed: List[str] = []
     offers = _offers(args, market, failed)
     stopped = _say_stopped(args, offers)
+    _say_warned(args)
     if not offers:
         if failed:
             return _FAILED
