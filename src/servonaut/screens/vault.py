@@ -55,7 +55,7 @@ from servonaut.screens._vault_blocked import blocked_sentence, state_word
 from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.app_update import needs_app_update
-from servonaut.services.vault.start_over import offer, vault_state
+from servonaut.services.vault.start_over import is_closed_personal, offer, vault_state
 from servonaut.services.vault.display import (
     approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, may_change_vault_key, key_change_refusal, own_identity_reported, role_label, roster_status_label,
     key_change_required,
@@ -2053,7 +2053,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _required_key_change_line(self, vault: Mapping[str, Any], name: object) -> Optional[str]:
         """Said while the service says the vault key has to be changed."""
-        if not key_change_required(vault):
+        # Nobody can change the key of a personal vault that nobody can open.
+        if not key_change_required(vault) or is_closed_personal(vault):
             return None
         if vault.get("my_role") in {"owner", "admin"}:
             if not may_change_vault_key(vault):
@@ -3960,15 +3961,16 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if service is None:
             return
         async with self._busy(tr("Checking what a reset would lose…")):
-            impact = await self._reset_impact(service)
+            impact = await self._reset_impact(service, reason)
         devices = self._reported_devices() if reason == "lost_all_devices" else ()
         if await confirm_reset(self.app, impact, self.scrub_text, devices=devices):
             await self._reset_identity(confirm_recovery, reason)
 
     @staticmethod
-    async def _reset_impact(service: Any) -> ResetImpact:
+    async def _reset_impact(service: Any, reason: Optional[str] = None) -> ResetImpact:
+        given = {} if reason is None else {"reason": reason}
         try:
-            return await _invoke(service, "reset_impact")
+            return await _invoke(service, "reset_impact", **given)
         except Exception as exc:  # noqa: BLE001 - not knowing is said, not hidden
             _log_identity_failure("reset check", exc)  # not-ui: log field
             return ResetImpact(complete=False)

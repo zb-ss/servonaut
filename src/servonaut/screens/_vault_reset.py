@@ -58,7 +58,7 @@ def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
     if vault.others_reported:
         lines.append(tr("{vault}: after the reset only {who} could still open it, and that vault identity was "
                         "reported compromised.", vault=name, who=_holders(vault, scrub)))
-    elif vault.recovery_key_unsure:
+    elif vault.recovery_key_unsure or vault.recovery_keys_at_risk:
         lines.append(tr("{vault}: no other member can open it.", vault=name))
     else:
         lines.append(tr("{vault}: you are the only one who can open it. After the reset its items are lost for "
@@ -66,6 +66,8 @@ def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
     if vault.recovery_key_unsure:
         lines.append(tr("Its recovery key may not open it: it gets the vault's key only when that key is next "
                         "changed."))
+    if vault.recovery_keys_at_risk:
+        lines.append(tr("This reset can also remove the recovery keys you made."))
     lines.append(tr("Waiting for access: {names}", names=_waiting(vault, scrub)))
     return lines
 

@@ -1069,6 +1069,7 @@ async def test_a_locked_key_store_still_says_that_a_request_is_open(tmp_path):
     world = World(tmp_path)
     world.state.set_start_over_note(_note(age=60))
     world.service.store.identity = None
+    world.service.store.has_persisted_identity = lambda: True  # locked, not missing
     message = await refused(world, "identity_not_ready")
     assert "may still be carried out" in message and "nothing was removed" not in message
 

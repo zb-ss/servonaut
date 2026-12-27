@@ -28,7 +28,7 @@ from servonaut.services.vault.team_vault_client import key_change_note
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.app_update import NEEDS_UPDATE, needs_app_update
-from servonaut.services.vault.start_over import vault_state
+from servonaut.services.vault.start_over import is_closed_personal, vault_state
 from servonaut.services.vault.display import (
     TEAM_VAULT_KEY_NOTE,
     approval_question,
@@ -513,7 +513,9 @@ def _own_user_id(services: Any) -> Any:
 
 def _print_key_changes_required(vaults: Any, user_id: Any) -> None:
     for vault in vaults if isinstance(vaults, list) else []:
-        line = key_change_required_line(vault, user_id) if isinstance(vault, Mapping) else None
+        # Nobody can change the key of a personal vault that nobody can open.
+        line = (key_change_required_line(vault, user_id)
+                if isinstance(vault, Mapping) and not is_closed_personal(vault) else None)
         if line:
             print(line)
 
@@ -609,6 +611,8 @@ def _vault_lines(vault: Any) -> list[str]:
     if vault.recovery_key_unsure:
         lines.append("    Its recovery key may not open it: it gets the vault's key only when that key is "
                      "next changed.")
+    if vault.recovery_keys_at_risk:
+        lines.append("    This reset can also remove the recovery keys you made.")
     lines.append(f"    Waiting for access: {_quoted(vault.waiting) or 'nobody'}")
     return lines
 
@@ -617,7 +621,7 @@ def _reset_warning(impact: Any) -> list[str]:
     """What the person loses with this reset, one line each; names are escaped already."""
     lines: list[str] = []
     lost = [vault for vault in impact.team_vaults
-            if not (vault.others_reported or vault.recovery_key_unsure)]
+            if not (vault.others_reported or vault.recovery_key_unsure or vault.recovery_keys_at_risk)]
     if lost:
         lines.append("You are the only one who can open these team vaults. After the reset their items are "
                      "lost for the whole team:")
@@ -683,6 +687,48 @@ async def _request_reset(services: Any, reason: str) -> Any:
         if any(shown):
             print(spent_recovery_key_note(exc), file=sys.stderr)
         raise
+
+
+_RESET_WAITING = (
+    "Open the link in the e-mail and confirm it there. Leave this command running until then."
+)
+_RESET_CLOSED = (
+    "If this command was closed, confirm the e-mail anyway, then run `servonaut vault recover` with the "
+    "recovery key shown above."
+)
+
+
+async def _finish_reset(services: Any, output: bool) -> None:
+    """Wait for the e-mail to be confirmed; the new keys exist only in this process until then."""
+    # On stderr, so that --json output stays clean.
+    print(f"{_RESET_WAITING}\n{_RESET_CLOSED}", file=sys.stderr, flush=True)
+    attempt = 0
+    try:
+        while True:
+            status = await _invoke(services, "poll_reset_identity")
+            if isinstance(status, Mapping) and status.get("state") == "confirmed":
+                break
+            await asyncio.sleep(_approval_poll_delay(services, attempt))
+            attempt += 1
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        print(f"\n{_RESET_CLOSED}", file=sys.stderr, flush=True)
+        raise
+    await _print_reset_done(services, status, output)
+
+
+async def _print_reset_done(services: Any, confirmed: Mapping[str, Any], output: bool) -> None:
+    """The result, and the next step as `vault status` words it."""
+    try:
+        step = await _next_step(services, await _invoke(services, "status"))
+    except Exception as exc:  # the reset is done whatever this says
+        logger.debug("Could not work out the next step: %s", type(exc).__name__)
+        step = None
+    if output:
+        _print(confirmed if step is None else {**confirmed, "next_step": step}, json_output=True)
+        return
+    _print(confirmed, json_output=False)
+    if step is not None:
+        _print_next_step(step)
 
 
 async def _accepts_recovery_key_limit(services: Any, vault_id: str) -> bool:
@@ -1449,19 +1495,12 @@ async def _handle(args: argparse.Namespace) -> int:
             if not output:
                 _print_confirmation(result, after_setup=False)
         elif command == "reset-identity":
-            if not _confirm_reset(args, await _invoke(services, "reset_impact")):
+            if not _confirm_reset(args, await _invoke(services, "reset_impact", reason=args.reason)):
                 return _EXIT_ABORTED
             reset = await _request_reset(services, args.reason)
             if not output:
                 _print(reset, json_output=False)
-            attempt = 0
-            while True:
-                status = await _invoke(services, "poll_reset_identity")
-                if isinstance(status, Mapping) and status.get("state") == "confirmed":
-                    _print(status, json_output=output)
-                    break
-                await asyncio.sleep(_approval_poll_delay(services, attempt))
-                attempt += 1
+            await _finish_reset(services, output)
         elif command == "recovery-key":
             _print(
                 await _invoke(

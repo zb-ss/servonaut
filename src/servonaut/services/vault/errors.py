@@ -373,6 +373,11 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     "feature_disabled": "this is switched off on the Servonaut service right now; try again later",
     "rate_limited": "too many requests; wait a minute and try again",
     "not_personal": "only your own personal vault can be removed",
+    "no_local_identity": (
+        "this computer has no vault identity yet. If no other computer has it either and your recovery key is "
+        "lost, run `servonaut vault reset-identity --reason lost_all_devices`; otherwise add this computer "
+        "(`servonaut vault devices add`) or run `servonaut vault recover`"
+    ),
     "needs_update": "your personal vault uses the new vault format; update Servonaut on this computer to open it",
     "state_unknown": (
         "the Servonaut service does not say whether anything else can still open this vault; "

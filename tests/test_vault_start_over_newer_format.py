@@ -139,7 +139,7 @@ class _Lost(_OnboardingService):
         remote = {"identity": {"identity_id": "i", "trust_status": "confirmed"}, "devices": []}
         return {"remote": remote, "local_identity": None, "fingerprint": None}
 
-    async def reset_impact(self) -> ResetImpact:
+    async def reset_impact(self, reason=None) -> ResetImpact:
         return self.impact
 
 

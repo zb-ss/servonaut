@@ -223,7 +223,7 @@ def test_unread_server_names_are_not_shown_as_none(monkeypatch, capsys):
     service = Service(servers=None)
     _status, out, _err = run(service, monkeypatch, capsys, typed="Personal\n")
     assert "their names could not be read" in out
-    assert "On the servers that used a key from this vault" in out
+    assert "On your servers: remove the old public keys" in out
 
 
 def test_a_lost_answer_says_the_numbers_are_unknown(monkeypatch, capsys):

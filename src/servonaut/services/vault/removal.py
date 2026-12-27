@@ -23,7 +23,10 @@ from servonaut.utils.validation import ValidationError
 from . import crypto
 from .app_update import needs_app_update
 from .display import terminal_safe
-from .errors import EarlierRemovalFinished, StartOverRefused, loggable_failure, vault_failure_reason
+from .errors import (
+    NO_LOCAL_IDENTITY, EarlierRemovalFinished, StartOverRefused, loggable_failure, vault_failure_reason,
+)
+from .identity_store import IdentityStoreError
 from .own_bindings import servers_using_vault
 from .auto_bind import is_personal_server
 from .personal_targets import instance_target
@@ -87,6 +90,8 @@ class _Checked:
 
 def _refusal(exc: BaseException) -> StartOverRefused:
     """Why a read before the request stops it."""
+    if isinstance(exc, IdentityStoreError) and str(exc) == NO_LOCAL_IDENTITY:
+        return StartOverRefused("no_local_identity")
     if isinstance(exc, APIError) and exc.code in _SERVICE_CODES:
         return StartOverRefused(_SERVICE_CODES[exc.code])
     return StartOverRefused("could_not_check", vault_failure_reason(exc))
@@ -281,6 +286,8 @@ class StartOverFlow:
     def _require_own_identity(self, status: Mapping[str, Any], user_id: int) -> None:
         """This computer holds the identity the account has now, and it is the signed-in account's."""
         identity = self._service.store.identity
+        if identity is None and not self._service.store.has_persisted_identity():
+            raise StartOverRefused("no_local_identity")
         if identity is None or identity.user_id != user_id:
             raise StartOverRefused("identity_not_ready")
         remote = status.get("remote")

@@ -1559,9 +1559,9 @@ class VaultCommandService:
         has_feature = getattr(self.auth, "has_feature", None)
         return bool(callable(has_feature) and has_feature("personal_vault"))
 
-    async def reset_impact(self) -> ResetImpact:
+    async def reset_impact(self, reason: str | None = None) -> ResetImpact:
         """What an identity reset would lose; never raises."""
-        return await reset_impact.assess(self)
+        return await reset_impact.assess(self, reason)
 
     async def next_step(self, status: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """What this user should do next with their vault (fixed text, safe to show)."""
