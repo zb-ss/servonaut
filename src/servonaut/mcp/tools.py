@@ -95,7 +95,9 @@ from servonaut.services.team_rules import (
     credential_rules_row,
     guard_for_target_from,
 )
+from servonaut.services.vault.app_update import find_app_update
 from servonaut.services.vault.display import terminal_safe
+from servonaut.services.vault.errors import vault_failure_reason
 from servonaut.utils.hetzner_network_actions import (
     network_action_receipt,
     network_receipt_project,
@@ -173,6 +175,17 @@ _SHARED_SERVERS_MEMO_TTL_SECONDS = 60.0
 
 # The exit status OpenSSH uses for its own failures (not the remote command's).
 _SSH_OWN_FAILURE_EXIT_CODE = 255
+# Audit reason of a call refused because its vault takes a newer version of Servonaut to open.
+_VAULT_NEEDS_UPDATE_REASON = 'vault_needs_update'
+
+# Said when ssh failed and its own last lines are not fit to quote.
+_CONNECTION_FAILURE_WORDS = {
+    "ssh_auth_failed": "the server refused the login",
+    "ssh_unreachable": "the server could not be reached",
+}
+
+# How long the read-only database settings scan of one server may take.
+_DB_SCAN_TIMEOUT_SECONDS = 30
 
 
 class SharedRowsUnavailable(Exception):
@@ -192,9 +205,15 @@ class _SharedRows(list):
 
 
 class _StderrText(str):
-    """A probe's stderr; ``bw_hint`` is the Bitwarden notice for a refused login."""
+    """A probe's stderr with what :meth:`ServonautTools._exec_ssh` learned about the run.
+
+    ``bw_hint`` is the Bitwarden notice for a refused login.
+    ``connection_failure`` is set when ssh itself failed, so the command never
+    ran on the server; it holds ssh's own last lines.
+    """
 
     bw_hint: Optional[str] = None
+    connection_failure: Optional[str] = None
 
 
 def _bw_hint_of(stderr: str) -> Optional[str]:
@@ -203,6 +222,11 @@ def _bw_hint_of(stderr: str) -> Optional[str]:
     Shown after the (capped) stderr, so the cap cannot cut it off.
     """
     return getattr(stderr, "bw_hint", None)
+
+
+def _connection_failure_of(stderr: str) -> Optional[str]:
+    """Why ssh could not run the command behind *stderr*, or None when it ran."""
+    return getattr(stderr, "connection_failure", None)
 
 
 def _own_row_key(instance: Dict) -> tuple:
@@ -1136,9 +1160,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                         "Native Vault shared-target lookup failed for %s (%s)",
                         instance_id, type(exc).__name__,
                     )
-                    if update := find_client_update_required(exc):
-                        self._audit.log(tool_name, args, '', False, 'client_update_required')
-                        return None, f"Error: {self._vault_update_message(update)}"
+                    if refusal := self._update_refusal(exc):
+                        self._audit.log(tool_name, args, '', False, refusal[0])
+                        return None, f"Error: {refusal[1]}"
                     self._audit.log(
                         tool_name, args, audit_result, False,
                         'shared_target_resolution_failed',
@@ -1184,9 +1208,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             rules_row = await self._credential_rules_row(instance)
         except Exception as exc:  # noqa: BLE001 — refuse rather than guess the key
-            if update := find_client_update_required(exc):
-                self._audit.log(tool_name, args, '', False, 'client_update_required')
-                return None, f"Error: {self._vault_update_message(update)}"
+            if refusal := self._update_refusal(exc):
+                self._audit.log(tool_name, args, '', False, refusal[0])
+                return None, f"Error: {refusal[1]}"
             logger.warning(
                 "Could not check the vault key of %s (%s)",
                 instance.get('id') or instance.get('name'), type(exc).__name__,
@@ -1198,6 +1222,14 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
     @staticmethod
     def _vault_update_message(error: ClientUpdateRequiredError) -> str:
         return format_update_required_message(error, client_kind=get_client_identity().kind)
+
+    def _update_refusal(self, exc: BaseException) -> Optional[tuple[str, str]]:
+        """``(audit reason, sentence)`` when an update of Servonaut is what helps; else None."""
+        if update := find_client_update_required(exc):
+            return 'client_update_required', self._vault_update_message(update)
+        if newer := find_app_update(exc):
+            return _VAULT_NEEDS_UPDATE_REASON, vault_failure_reason(newer)
+        return None
 
     async def _credential_rules_row(self, instance: Dict) -> Optional[Dict]:
         """The team row whose rules apply to *instance*, an own server reached
@@ -1760,9 +1792,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             conn, cleanup = await self._resolve_connection_with_vault(instance)
         except Exception as exc:
-            if update := find_client_update_required(exc):
-                message = f"Error: {self._vault_update_message(update)}"
-                return (message, False, False, 'client_update_required', None)
+            if refusal := self._update_refusal(exc):
+                return (f"Error: {refusal[1]}", False, False, refusal[0], None)
             raise
         if audit_meta is not None:
             audit_meta['target'] = _target_audit_info(instance, conn)
@@ -1966,8 +1997,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             conn, cleanup = await self._resolve_connection_with_vault(instance)
         except Exception as exc:
-            if find_client_update_required(exc) is not None:
-                self._audit.log('get_server_info', args, '', False, 'client_update_required')
+            if refusal := self._update_refusal(exc):
+                self._audit.log('get_server_info', args, '', False, refusal[0])
             raise
         key_extras = (
             {'key_source': conn['key_source']} if conn.get('key_source') else {}
@@ -2065,8 +2096,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             conn, cleanup = await self._resolve_connection_with_vault(instance)
         except Exception as exc:
-            if find_client_update_required(exc) is not None:
-                self._audit.log('transfer_file', args, '', False, 'client_update_required')
+            if refusal := self._update_refusal(exc):
+                self._audit.log('transfer_file', args, '', False, refusal[0])
             raise
         # Everything after the vault key hits disk runs INSIDE the try so the
         # finally deletes the temp key even when a conn read, the proxy-jump
@@ -6997,6 +7028,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 # an integrity/authentication failure with a local key.
                 if update := find_client_update_required(exc):
                     raise KnownToolError(self._vault_update_message(update)) from exc
+                if newer := find_app_update(exc):
+                    raise KnownToolError(vault_failure_reason(newer)) from exc
                 if failure := code_load_failure(exc):
                     raise KnownToolError(code_load_failure_message(failure)) from exc
                 raise KnownToolError("Native Vault SSH credential could not be verified") from exc
@@ -8547,6 +8580,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         """Keep typed refusals distinct from ordinary SSH failures in the audit log."""
         if find_client_update_required(error) is not None:
             return 'client_update_required'
+        if find_app_update(error) is not None:
+            return _VAULT_NEEDS_UPDATE_REASON
         if isinstance(error, SSHOptionRefused):
             return 'team_option_refused'
         return f"ssh_error: {audit_detail(error)}"
@@ -8564,7 +8599,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         Returns ``(stdout_str, stderr_str)``. When ssh itself refused the
         login, ``stderr_str.bw_hint`` holds the Bitwarden notice (see
         :func:`_bw_hint_of`); it is kept out of the text so a caller that
-        shows a capped stderr can add it after the cap.
+        shows a capped stderr can add it after the cap. When ssh itself failed
+        (server unreachable, login refused) nothing is raised: stdout is empty
+        and ``stderr_str.connection_failure`` says why (see
+        :func:`_connection_failure_of`), so a caller for which empty output is
+        an answer can tell the two apart.
 
         ``audit_extras``: optional dict the helper populates with
         ``key_source`` when the key came from a Bitwarden ref, so callers can
@@ -8600,11 +8639,16 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             # Every caller turns an exception into "Error: <message>".
             raise HostKeyVerificationError(host_key_problem, for_agent=True)
         stdout_text = stdout.decode('utf-8', errors='replace')
-        stderr_text = stderr.decode('utf-8', errors='replace')
+        stderr_text = _StderrText(stderr.decode('utf-8', errors='replace'))
+        failure = ssh_connection_failure(rc, stdout, ssh_diagnostics(output))
+        if failure is not None:
+            stderr_text.connection_failure = (
+                self._ssh_failure_tail(output)
+                or _CONNECTION_FAILURE_WORDS.get(failure, "ssh could not connect")
+            )
         # Only ssh itself (exit 255) can have refused the login; a remote
         # command printing the same words must not get the hint.
         if self._is_ssh_authentication_failure(stderr_text):
-            stderr_text = _StderrText(stderr_text)
             stderr_text.bw_hint = self._bw_auth_hint(
                 conn, ssh_failed=ssh_returncode(output) == _SSH_OWN_FAILURE_EXIT_CODE,
             )
@@ -9964,38 +10008,52 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         ``(token, DBCandidate)`` (plaintext held only in the staging store
         — *staging* when given, else ``self._db_staging`` — keyed by token)
         and ``err`` is ``None`` or a
-        ``(kind, message)`` tuple. An ordinary ``auto`` SSH miss falls
-        through to the local branch. A typed refusal stops the scan.
+        ``(kind, message)`` tuple. With ``auto``, a server that could not be
+        reached falls through to the local branch; without a local file to
+        read it is an ``ssh_error``, never an empty result. A typed refusal
+        stops the scan.
         """
         from servonaut.services.db_credential_scanner import DBCredentialScanner
         scanner = DBCredentialScanner()
         src = (source or "auto").strip().lower()
 
         candidates = []
+        ssh_error: Optional[str] = None
         if src in ("auto", "ssh"):
             command = scanner.build_scan_command(search_path)
             try:
-                stdout, _ = await self._exec_ssh(
-                    instance, command, timeout=30, audit_extras=audit_extras,
+                stdout, stderr = await self._exec_ssh(
+                    instance, command, timeout=_DB_SCAN_TIMEOUT_SECONDS,
+                    audit_extras=audit_extras,
                 )
                 candidates = scanner.parse(stdout)
+                ssh_error = _connection_failure_of(stderr)
+                if ssh_error is not None and (hint := _bw_hint_of(stderr)):
+                    ssh_error = f"{ssh_error}. {hint}"
             except SSHOptionRefused as e:
                 # Never a quiet "nothing found": the member must learn why, and how to allow it.
                 return [], ("team_option_refused", str(e))
             except Exception as e:  # noqa: BLE001
                 if update := find_client_update_required(e):
                     return [], ('client_update_required', self._vault_update_message(update))
-                if src == "ssh":
-                    return [], ("ssh_error", tool_failure(e, 'db_setup_scan').text)
+                if isinstance(e, asyncio.TimeoutError):
+                    ssh_error = f"no answer within {_DB_SCAN_TIMEOUT_SECONDS} seconds"
+                else:
+                    # The pages show this sentence too, so it does not name the tool.
+                    ssh_error = tool_failure(e, "The scan").text
         if not candidates and src in ("auto", "local") and search_path:
             import os
             if os.path.isfile(os.path.expanduser(search_path)):
+                # The named file was read, so its content is the answer.
+                ssh_error = None
                 try:
                     with open(os.path.expanduser(search_path), "r",
                               encoding="utf-8", errors="replace") as fh:
                         candidates = scanner.parse_text(fh.read(), search_path)
                 except OSError as e:
                     return [], ("local_read", str(e))
+        if ssh_error is not None:
+            return [], ("ssh_error", ssh_error)
 
         store = staging if staging is not None else self._db_staging
         staged = []

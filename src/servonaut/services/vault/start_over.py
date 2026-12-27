@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
 
+from .app_update import NEEDS_UPDATE, needs_app_update
 from .display import terminal_safe
 
 # Who can still open the vault, the most useful answer first. A personal vault
@@ -156,6 +157,9 @@ def needs_holder_names(vault: Mapping[str, Any]) -> bool:
 def _refusal(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Optional[str]:
     if vault.get("kind") != "personal":
         return "not_personal"
+    # A newer Servonaut can still open it: it is never removed from here.
+    if needs_app_update(vault):
+        return NEEDS_UPDATE
     if not is_closed(vault):
         return "has_grant"
     if personal_state(vault) is None:
@@ -181,8 +185,10 @@ def vault_state(vault: Mapping[str, Any]) -> str:
     """One word code for whether this user can open *vault*.
 
     ``open``, ``cannot_open``, ``recovery_key``, ``held_by_member``,
-    ``waiting`` or ``no_access``.
+    ``waiting``, ``no_access`` or ``needs_update``.
     """
+    if needs_app_update(vault):
+        return NEEDS_UPDATE
     if not is_closed(vault):
         return "open"
     if vault.get("kind") == "personal":

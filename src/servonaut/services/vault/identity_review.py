@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from .display import IdentityApprovalRequest
+from .reported_holder import reported_identity_ids
 from .roster_pins import IdentityPinChangedError
 from .team_vault_client import PendingIdentity, TeamVaultClient
 
@@ -68,7 +69,8 @@ class IdentityReview:
         """The prompt subject: the roster's name for the same user id, else only the user id."""
         request = IdentityApprovalRequest(
             user_id=pending.user_id, retired=pending.retired, blocks_vault=pending.blocks_vault,
-            is_own_account=self._own_user_id() == pending.user_id, reported=pending.reported,
+            is_own_account=self._own_user_id() == pending.user_id,
+            reported=pending.identity_id in reported_identity_ids(vault), reported_grant=pending.reported,
         )
         entry = next(
             (

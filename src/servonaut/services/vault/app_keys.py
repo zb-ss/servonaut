@@ -12,7 +12,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .errors import VaultUserError
+from servonaut.services.api_client import VaultFormatRequiredError
+
+from .app_update import NEEDS_UPDATE, needs_app_update, update_needed_message
+from .errors import VaultAppUpdateNeeded, VaultUserError
 from .items import APP_KEY_TYPES, VaultItemService
 from .start_over import is_closed
 from .team_vault_client import TeamVaultClient, VaultStateError, _positive_int
@@ -33,6 +36,15 @@ class PersonalVaultUnopenable(VaultUserError):
     def __init__(self, problem: str | None = None, message: str | None = None) -> None:
         super().__init__(message or "your personal vault cannot be opened with your vault identity")
         self.problem = problem
+
+
+class PersonalVaultNeedsUpdate(PersonalVaultUnopenable, VaultAppUpdateNeeded):
+    """The caller's personal vault is in a format this version does not open; nothing is lost."""
+
+    code = "personal_vault_needs_update"
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(NEEDS_UPDATE, message or update_needed_message("Your personal vault"))
 
 
 @dataclass(frozen=True)
@@ -74,6 +86,9 @@ class AppKeyItems:
         for row in await self._vaults.list_vaults():
             if row.get("kind") != "personal" or not row.get("vault_id"):
                 continue
+            # Asked first: what a newer format shows of grants says nothing about them.
+            if needs_app_update(row) and self._items.is_own_personal_vault(row):
+                raise PersonalVaultNeedsUpdate()
             if is_closed(row) and self._items.is_own_personal_vault(row):
                 unopenable = True
                 continue
@@ -85,7 +100,10 @@ class AppKeyItems:
             raise PersonalVaultUnopenable()
         if not create or not self._can_create_personal_vault():
             return None
-        created = await self._vaults.create_personal(PERSONAL_VAULT_NAME)
+        try:
+            created = await self._vaults.create_personal(PERSONAL_VAULT_NAME)
+        except VaultFormatRequiredError as exc:  # it exists, and the list leaves it out
+            raise PersonalVaultNeedsUpdate() from exc
         vault_id = created.get("vault_id") if isinstance(created, Mapping) else None
         if not vault_id:
             raise VaultStateError("the personal vault was created without an id")

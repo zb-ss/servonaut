@@ -16,7 +16,8 @@ from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.identity_client import IdentityClient, IdentityProtocolError
 from servonaut.services.vault.identity_store import IdentityStore
 
-_LATER = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+# Set when the file is imported: a slow run of the whole suite must not reach it.
+_LATER = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
 
 
 def _b64(value: bytes) -> str:

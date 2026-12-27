@@ -592,7 +592,8 @@ def response_is_update_required(response: Any) -> bool:
     A genuine signal is either an error envelope with code
     ``client_update_required`` (nested or flat), or HTTP 426 carrying an
     ``Upgrade: servonaut/<version>`` header. A bare or proxy HTTP 426 without
-    either marker returns ``False``.
+    either marker returns ``False``, and so does a refusal about the vault format,
+    which concerns one vault or one step and not this client as a whole.
     """
     status = getattr(response, "status_code", None)
     if not isinstance(status, int) or status < 400:
@@ -603,6 +604,9 @@ def response_is_update_required(response: Any) -> bool:
         body = None
     if isinstance(body, Mapping):
         err_obj = body.get("error")
+        details = err_obj.get("details") if isinstance(err_obj, Mapping) else None
+        if status == 426 and isinstance(details, Mapping) and type(details.get("required_vault_format")) is int:
+            return False
         if isinstance(err_obj, Mapping) and err_obj.get("code") == "client_update_required":
             return True
         if isinstance(err_obj, str) and err_obj == "client_update_required":

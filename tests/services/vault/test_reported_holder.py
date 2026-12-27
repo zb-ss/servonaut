@@ -232,7 +232,7 @@ async def test_only_a_plain_yes_to_the_shown_number_writes_the_note(tmp_path, an
     computer, vault, asked = _Computer(tmp_path), _vault(), []
 
     def approval(entry, safety_number, changed):
-        asked.append((entry.reported, entry["display_name"], safety_number))
+        asked.append((entry.reported_grant, entry["display_name"], safety_number))
         return answer
 
     await IdentityReview(computer.client).review(vault, computer.client.access_blockers(vault), approval)
@@ -419,7 +419,7 @@ def test_without_a_terminal_nothing_is_accepted(monkeypatch):
     from servonaut.services.vault.display import IdentityApprovalRequest
 
     monkeypatch.setattr(cli_vault.sys, "stdin", SimpleNamespace(isatty=lambda: False, readline=lambda: "y\n"))
-    request = IdentityApprovalRequest(user_id=2, reported=True)
+    request = IdentityApprovalRequest(user_id=2, reported_grant=True)
 
     assert cli_vault._confirm_member_sas(request, "1234", True) is False
 
@@ -441,7 +441,7 @@ def test_the_items_of_that_identity_are_counted_and_at_most_five_named():
 def test_the_warning_says_the_items_cannot_be_vouched_for():
     from servonaut.services.vault.display import IdentityApprovalRequest, member_approval_lines
 
-    request = IdentityApprovalRequest(user_id=2, reported=True, display_name="Sam")
+    request = IdentityApprovalRequest(user_id=2, reported_grant=True, display_name="Sam")
     lines = " ".join(member_approval_lines(request, "1234", True))
 
     assert "this computer can't tell whether Sam saved them. Check them before you use them." in lines

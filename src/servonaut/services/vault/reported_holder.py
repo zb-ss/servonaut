@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Optional
 
-from .display import terminal_safe
+from .display import member_reported, reported_as_lost_or_stolen, terminal_safe
 from .errors import CONTACT_URL
 
 REPORTED_STATUS = "identity_compromised"
@@ -101,12 +101,15 @@ def reported_grant(
 
 
 def reported_identity_ids(vault: Mapping[str, Any]) -> set[str]:
-    """The identities the roster lists as reported."""
+    """The identities a report is listed for: with the identity itself, or in the row of its member."""
+    identities = vault.get("identities")
+    listed = identities.items() if isinstance(identities, Mapping) else ()
+    rows = [entry for entry in vault.get("roster") or [] if isinstance(entry, Mapping) and member_reported(entry)]
+    in_rows = {_identity_id(entry) or entry.get("identity_id") for entry in rows}
     return {
-        str(_identity_id(entry) or entry.get("identity_id"))
-        for entry in vault.get("roster") or []
-        if isinstance(entry, Mapping) and entry.get("status") == REPORTED_STATUS
-    }
+        str(identity_id) for identity_id, identity in listed
+        if isinstance(identity, Mapping) and reported_as_lost_or_stolen(identity)
+    } | {str(identity_id) for identity_id in in_rows if identity_id}
 
 
 def approval_stands(vault: Mapping[str, Any], approval: Any) -> bool:

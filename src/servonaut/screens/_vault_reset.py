@@ -78,7 +78,10 @@ def _general_lines(impact: ResetImpact, scrub: Scrub) -> list[str]:
     if not impact.complete:
         lines.append(tr("Could not check all your team vaults. Where you are the only one who can open one, its "
                         "items are lost for the whole team."))
-    if impact.has_personal_vault is not False:
+    if impact.personal_vault_needs_update:
+        lines.append(tr("Your personal vault uses the new vault format. Update Servonaut on this computer before "
+                        "you reset: a newer version may still open it."))
+    elif impact.has_personal_vault is not False:
         lines.append(tr("Your personal vault: its items cannot be opened after the reset. Choose Start over on "
                         "the Vault screen to get a new, empty one."))
     return lines

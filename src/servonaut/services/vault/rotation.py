@@ -34,7 +34,7 @@ from .reported_holder import (
     saved_under_sentence,
 )
 from .items import APP_KEY_TYPES
-from .recovery_keys import recovery_key_grant, signature_valid
+from .recovery_keys import keys_of_reported_identities, recovery_key_grant, signature_valid
 from .roster_pins import decode_b64
 from .team_vault_client import (
     TeamVaultClient,
@@ -192,6 +192,29 @@ def _recovery_keys_left_out(vault: Mapping[str, Any], exc: APIError) -> str | No
 
 
 
+def _reported_owner_refusal(is_current: bool, grantable: bool) -> str:
+    """Why a key change stops at a recovery key of a reported identity nobody approved here."""
+    if is_current and grantable:
+        return (
+            "Key rotation did not run: an escrow key belongs to a member whose new identity was reported "
+            "as lost or stolen and is not approved on this computer. Approve it with Process grants or "
+            "`servonaut vault grants process` only if that member confirms its safety number over a channel "
+            "you trust, then rotate again."
+        )
+    if is_current:  # the service offers no approval for it
+        return (
+            "Key rotation did not run: an escrow key belongs to a member whose new identity was reported "
+            "as lost or stolen and is not approved on this computer. It cannot be approved: that member "
+            "has to set up a new vault identity first."
+        )
+    return (
+        "Key rotation did not run: an escrow key belongs to an earlier identity of the vault owner that was "
+        "reported as lost or stolen and is not approved on this computer. Approving it only lets the key "
+        "change go through: compare its safety number and approve it with Process grants or "
+        "`servonaut vault grants process`, then rotate again."
+    )
+
+
 class RotationService:
     """Rotate a vault once, preserving ciphertext and rewrapping only item keys."""
 
@@ -300,6 +323,10 @@ class RotationService:
             result["others_wait_note"] = others
         if left_out:
             result["skipped"] = [*(result.get("skipped") or []), *left_out]
+        # Set here, never taken from the service's answer: it is this client's own finding.
+        result.pop("reported_recovery_keys", None)
+        if reported := keys_of_reported_identities(vault, {grant["escrow_id"] for grant in escrow_grants}):
+            result["reported_recovery_keys"] = reported
         return result
 
     async def _settle_note(self, vault_id: str) -> None:
@@ -626,6 +653,8 @@ class RotationService:
             ):
                 return None
         if self._vaults.is_untrusted_signer(vault, owner):
+            if owner_id in reported_identity_ids(vault):
+                raise VaultRotationBlockedError(_reported_owner_refusal(is_current, owner.get("grantable") is True))
             whose = "a member whose new identity is" if is_current else "an earlier identity of the vault owner that is"
             raise VaultRotationBlockedError(
                 f"Key rotation did not run: an escrow key belongs to {whose} "

@@ -17,6 +17,7 @@ from servonaut.services.api_client import APIError
 from . import crypto
 from .display import terminal_safe
 from .errors import VaultUserError
+from .reported_holder import reported_identity_ids
 from .roster_pins import decode_b64
 from .team_vault_client import (
     TeamVaultClient,
@@ -48,6 +49,18 @@ def check_label(label: Any) -> None:
         or label != label.strip() or terminal_safe(label) != label
     ):
         raise VaultUserError(LABEL_REFUSED)
+
+
+def keys_of_reported_identities(vault: Mapping[str, Any], escrow_ids: Collection[str]) -> list[dict[str, str]]:
+    """Which of the recovery keys in *escrow_ids* a reported identity registered."""
+    reported = reported_identity_ids(vault)
+    found: list[dict[str, str]] = []
+    for row in vault.get("escrow") or []:
+        if not isinstance(row, Mapping) or str(row.get("escrow_id")) not in escrow_ids:
+            continue
+        if str(row.get("owner_identity_id")) in reported:
+            found.append({"escrow_id": str(row["escrow_id"]), "label": str(row.get("label", ""))})
+    return found
 
 
 def signature_valid(vault_id: str, row: Mapping[str, Any], owner_public: bytes) -> bool:

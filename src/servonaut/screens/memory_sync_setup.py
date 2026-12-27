@@ -69,6 +69,7 @@ STATE_SETUP_PASSPHRASE = "setup_passphrase"
 STATE_DISABLED = "disabled"  # "Disable sync" holds until the user enables it again
 STATE_VAULT_RETRY = "vault_retry"  # key kept in an unlocked vault, unlock did not finish
 STATE_VAULT_UNOPENABLE = "vault_unopenable"  # the personal vault has no grant for this identity
+STATE_VAULT_NEEDS_UPDATE = "vault_needs_update"  # the personal vault's format is newer than this version
 STATE_VAULT_KEY_MISSING = "vault_key_missing"  # the service names a key the vault does not hold
 
 _MOVE_CONFIRM_TITLE = tr("Move key to vault")
@@ -253,6 +254,9 @@ class _MemorySyncContentMixin:
         elif state == STATE_VAULT_UNOPENABLE:
             self._set_status(locked, "$warning")
             body.mount(self._build_unopenable_vault_card())
+        elif state == STATE_VAULT_NEEDS_UPDATE:
+            self._set_status(locked, "$warning")
+            body.mount(self._build_update_needed_card())
         elif state == STATE_VAULT_KEY_MISSING:
             self._set_status(locked, "$warning")
             body.mount(self._build_missing_key_card())
@@ -309,6 +313,8 @@ class _MemorySyncContentMixin:
         if custody is None:
             return STATE_SETUP_PASSPHRASE
         if self._marker_says_vault(custody, auth):
+            if getattr(custody, "vault_needs_update", False) is True:
+                return STATE_VAULT_NEEDS_UPDATE  # trying again would not help
             # An open vault may no longer hold the key the marker remembers,
             # so only a closed one is answered without looking.
             return None if self._vault_ready() else STATE_LOCKED_VAULT
@@ -374,6 +380,8 @@ class _MemorySyncContentMixin:
     def _state_when_unavailable(self, custody: Any, reason: Optional[str]) -> Optional[str]:
         if reason == "personal_vault_unopenable":
             return STATE_VAULT_UNOPENABLE
+        if reason == "personal_vault_needs_update":
+            return STATE_VAULT_NEEDS_UPDATE
         if (reason or "").startswith("keys_me"):
             return None  # "could not check", with its own Try again
         auth = getattr(self.app, "auth_service", None)
@@ -388,7 +396,8 @@ class _MemorySyncContentMixin:
             auth = getattr(self.app, "auth_service", None)
             sync = getattr(self.app, "memory_sync_service", None)
             if auth is not None and auth.is_authenticated and auth.has_feature("memory_sync"):
-                local_state = self._custody_state(auth, sync)
+                # What this computer remembers does not outrank a vault it cannot read.
+                local_state = None if state == STATE_VAULT_NEEDS_UPDATE else self._custody_state(auth, sync)
                 if local_state is not None:
                     state = local_state
             body = self.query_one("#msync_body", VerticalScroll)
@@ -655,6 +664,18 @@ class _MemorySyncContentMixin:
             tr(
                 "Your Memory Sync key is kept in your vault. Unlock or add this "
                 "device to your vault to use Memory Sync here."
+            ),
+            [Button(
+                action_label(tr("Open vault"), "v"), variant="primary", id="msync_btn_open_vault"
+            )],
+        )
+
+    def _build_update_needed_card(self) -> Container:
+        return self._build_vault_card(
+            trc("memory sync state", "Locked"),
+            tr(
+                "Your personal vault uses the new vault format, so Memory Sync cannot read its key "
+                "on this computer. Update Servonaut."
             ),
             [Button(
                 action_label(tr("Open vault"), "v"), variant="primary", id="msync_btn_open_vault"

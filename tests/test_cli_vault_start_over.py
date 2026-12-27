@@ -423,7 +423,7 @@ def test_status_names_the_command_only_when_it_can_act(row, command):
 
 def _escrow_service(*, shared: bool, refusal=None):
     return SimpleNamespace(
-        others_can_read=AsyncMock(return_value=shared),
+        others_can_read=AsyncMock(return_value=shared), waits_for_update=AsyncMock(return_value=False),
         setup_escrow=AsyncMock(return_value={"escrow_id": "e"}),
         escrow_recovery_refusal=AsyncMock(return_value=refusal),
         recover_escrow=AsyncMock(return_value={"success": True}),

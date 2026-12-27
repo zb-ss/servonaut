@@ -21,6 +21,7 @@ from servonaut.services.api_client import APIError
 from servonaut.utils.validation import ValidationError
 
 from . import crypto
+from .app_update import needs_app_update
 from .display import terminal_safe
 from .errors import EarlierRemovalFinished, StartOverRefused, loggable_failure, vault_failure_reason
 from .own_bindings import servers_using_vault
@@ -253,6 +254,8 @@ class StartOverFlow:
             raise
         if vault.get("kind") != "personal" or not service.items.is_own_personal_vault(vault):
             raise StartOverRefused("not_personal")
+        if needs_app_update(vault):
+            raise StartOverRefused("needs_update")
         decision = offer(vault, status)
         if decision.kind == "not_offered":
             raise StartOverRefused(_OFFER_CODES.get(decision.reason, decision.reason))

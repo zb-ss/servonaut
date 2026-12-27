@@ -665,6 +665,8 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
     def _refusal_text(self, exc: BaseException, otherwise: str) -> str:
         if isinstance(exc, StartOverRefused) and exc.code in _SECOND_FACTOR:
             return "\n".join(self._second_factor_lines())
+        if isinstance(exc, StartOverRefused) and exc.code == "needs_update":
+            return tr("Your personal vault uses the new vault format. Update Servonaut on this computer to open it.")
         return otherwise
 
     def _give_up_lines(self) -> list[str]:

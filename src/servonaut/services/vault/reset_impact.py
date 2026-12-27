@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from ..api_client import APIError
+from .app_update import needs_app_update
 from .display import member_label, terminal_safe
 from .errors import loggable_failure
 from .removal import is_revoked, recovery_key_labels
@@ -57,6 +58,8 @@ class ResetImpact:
     complete: bool = True
     # None when that could not be read.
     has_personal_vault: Optional[bool] = None
+    # The personal vault is in a newer format: a newer version may open it, so nothing is said about removing it.
+    personal_vault_needs_update: bool = False
 
     @property
     def fully_known(self) -> bool:
@@ -83,6 +86,7 @@ async def assess(service: Any) -> ResetImpact:
     user_id = await _read(service._user_id)
     rows = await _read(service.vaults.list_vaults)
     personal = None if rows is None else any(_is_personal(row) for row in rows)
+    newer = any(_is_personal(row) and needs_app_update(row) for row in rows or [])
     named = status.get("last_holder_vaults") if isinstance(status, Mapping) else None
     entries = [entry for entry in named if isinstance(entry, Mapping)] if isinstance(named, list) else []
     complete = not isinstance(named, list) or len(entries) == len(named)
@@ -92,7 +96,7 @@ async def assess(service: Any) -> ResetImpact:
     named_ids = {str(entry.get("vault_id")) for entry in entries}
     unchecked: list[str] = []
     if rows is None or user_id is None:
-        return ResetImpact(tuple(at_stake), (), False, personal)
+        return ResetImpact(tuple(at_stake), (), False, personal, newer)
     for row in rows:
         if _is_personal(row) or str(row.get("vault_id")) in named_ids:
             continue
@@ -104,7 +108,7 @@ async def assess(service: Any) -> ResetImpact:
             continue
         if worked_out is not None:
             at_stake.append(worked_out)
-    return ResetImpact(tuple(at_stake), tuple(unchecked), complete, personal)
+    return ResetImpact(tuple(at_stake), tuple(unchecked), complete, personal, newer)
 
 
 def _shown(name: object) -> str:

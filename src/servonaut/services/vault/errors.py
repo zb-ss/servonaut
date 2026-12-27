@@ -12,8 +12,9 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from servonaut.services.api_client import APIError, ClientUpdateRequiredError
-from servonaut.services.client_identity import format_update_required_message
+from servonaut.services.api_client import APIError, ClientUpdateRequiredError, VaultFormatRequiredError
+from servonaut.services.client_identity import format_update_required_message, get_client_identity
+from servonaut.services.version_policy import compare_versions
 
 from .crypto import IntegrityError, UnknownSignerError
 from .display import strip_terminal_controls, terminal_safe
@@ -27,6 +28,10 @@ _UUID_TEXT = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-
 
 class VaultUserError(RuntimeError):
     """A fixed, secret-free message that is safe to show the user as-is."""
+
+
+class VaultAppUpdateNeeded(VaultUserError):
+    """A vault is in a format this version of Servonaut does not open: an update helps."""
 
 
 class VaultRecoveryNotConfirmed(VaultUserError):
@@ -368,6 +373,7 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     "feature_disabled": "this is switched off on the Servonaut service right now; try again later",
     "rate_limited": "too many requests; wait a minute and try again",
     "not_personal": "only your own personal vault can be removed",
+    "needs_update": "your personal vault uses the new vault format; update Servonaut on this computer to open it",
     "state_unknown": (
         "the Servonaut service does not say whether anything else can still open this vault; "
         "try again later, or update Servonaut"
@@ -446,6 +452,27 @@ def is_feature_disabled(exc: BaseException, feature: str) -> bool:
     return details.get("feature") == feature
 
 
+_FORMAT_REASONS = {
+    "vault_format_2":
+        "this vault uses the new vault format, which this version of Servonaut cannot open; update Servonaut",
+    "header_required":
+        "this needs the new vault format, which this version of Servonaut cannot do; update Servonaut",
+    "approver_outdated":
+        "the computer that approves cannot use the new vault format; update Servonaut there, "
+        "or add the new computer with your recovery key",
+    "new_device_outdated": "the new computer cannot use the new vault format; update Servonaut on it",
+}
+
+
+def vault_format_message(reason: str, *, minimum_version: str = "") -> str:
+    """The sentence for a 426 about the vault format; an unknown reason reads as ``vault_format_2``."""
+    update = _FORMAT_REASONS.get(reason, _FORMAT_REASONS["vault_format_2"])
+    # A minimum this app already meets would only say that the update changes nothing.
+    if minimum_version and compare_versions(minimum_version, get_client_identity().version) != 1:
+        minimum_version = ""
+    return f"{update} (version {minimum_version} or newer)" if minimum_version else update
+
+
 class DeviceReportError(VaultUserError):
     """A device could not be reported; the text says whether it is still trusted.
 
@@ -517,6 +544,8 @@ def _failure_reason(exc: BaseException) -> str:
     if getattr(exc, "user_message_safe", False) is True:
         # A wrapper whose own message is written for users (no cause to look through).
         return str(exc)
+    if isinstance(exc, VaultFormatRequiredError):
+        return exc.message
     if isinstance(exc, ClientUpdateRequiredError):
         return format_update_required_message(exc)
     if isinstance(exc, APIError) and exc.code == "device_not_active":

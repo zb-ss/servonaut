@@ -179,13 +179,13 @@ _MODE_SNAPSHOTS = 100
 
 
 async def _key_refs(items: "AppKeyItems") -> list:
-    """The vault's config sync key items; an unopenable personal vault is a key problem."""
+    """The vault's config sync key items; a personal vault that cannot be opened is a key problem."""
     from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 
     try:
         return await items.list(CONFIG_KEY_ITEM)
-    except PersonalVaultUnopenable as exc:
-        raise ConfigKeyError("config_personal_vault_unopenable") from exc
+    except PersonalVaultUnopenable as exc:  # a vault that needs an update carries its own code
+        raise ConfigKeyError(f"config_{exc.code}") from exc
 
 
 _UNKNOWN_KEY_TEXT = (

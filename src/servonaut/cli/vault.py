@@ -27,6 +27,7 @@ from servonaut.services.vault.reported_holder import saved_under_sentence
 from servonaut.services.vault.team_vault_client import key_change_note
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.items import APP_KEY_LABELS
+from servonaut.services.vault.app_update import NEEDS_UPDATE, needs_app_update
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
     TEAM_VAULT_KEY_NOTE,
@@ -40,7 +41,8 @@ from servonaut.services.vault.display import (
     terminal_safe,
 )
 from servonaut.services.vault.errors import (
-    UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultDuplicateKey, VaultKeyInUse, VaultUserError,
+    UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultAppUpdateNeeded, VaultDuplicateKey, VaultKeyInUse,
+    VaultUserError,
     vault_failure_reason,
 )
 from servonaut.services.vault.reset_impact import spent_recovery_key_note
@@ -501,6 +503,7 @@ def _vault_kind(vault: Mapping[str, Any]) -> str:
 _VAULT_STATE_WORDS = {
     "open": "open", "cannot_open": "cannot be opened", "recovery_key": "recovery key only",
     "held_by_member": "held by a member", "waiting": "waiting for access", "no_access": "no access",
+    "needs_update": "needs an update",
 }
 
 
@@ -513,6 +516,16 @@ def _print_key_changes_required(vaults: Any, user_id: Any) -> None:
         line = key_change_required_line(vault, user_id) if isinstance(vault, Mapping) else None
         if line:
             print(line)
+
+
+def _vault_records(vaults: Any) -> Any:
+    """``vault list --json``: the rows, marking those whose vault takes a newer Servonaut to open."""
+    if not isinstance(vaults, list):
+        return vaults
+    return [
+        {**vault, "needs_app_update": True} if isinstance(vault, Mapping) and needs_app_update(vault) else vault
+        for vault in vaults
+    ]
 
 
 def _print_vaults(vaults: Any, user_id: Any = None) -> None:
@@ -533,6 +546,9 @@ def _print_vaults(vaults: Any, user_id: Any = None) -> None:
     widths = [max(len(row[column]) for row in table) for column in range(len(table[0]))]
     for row in table:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
+    for vault in rows:
+        if needs_app_update(vault):
+            print(onboarding.problem_step(NEEDS_UPDATE, vault).message)
     _print_key_changes_required(rows, user_id)
 
 
@@ -620,7 +636,10 @@ def _reset_warning(impact: Any) -> list[str]:
     if not impact.complete:
         lines.append("Could not check all your team vaults. Where you are the only one who can open one, its "
                      "items are lost for the whole team.")
-    if impact.has_personal_vault is not False:
+    if impact.personal_vault_needs_update:
+        lines.append("Your personal vault uses the new vault format. Update Servonaut on this computer before "
+                     "you reset: a newer version may still open it.")
+    elif impact.has_personal_vault is not False:
         lines.append("Your personal vault: its items cannot be opened after the reset. "
                      "`servonaut vault start-over` then makes a new, empty one.")
     return lines
@@ -670,6 +689,8 @@ async def _accepts_recovery_key_limit(services: Any, vault_id: str) -> bool:
     """Say what a personal vault's recovery key cannot do yet, before it is made."""
     if await _invoke(services, "others_can_read", vault_id=vault_id):
         return True
+    if await _invoke(services, "waits_for_update", vault_id=vault_id):
+        return True  # refused next, and nothing is said about such a vault before that
     print(_RECOVERY_KEY_LIMIT, file=sys.stderr)
     if not sys.stdin.isatty():
         return True
@@ -901,7 +922,7 @@ def _print_member(member: Mapping[str, Any]) -> None:
 
 def _confirm_member_sas(entry: Mapping[str, Any], safety_number: str, changed: bool) -> bool:
     """Ask on the terminal whether to let one team member's vault identity in; never by default."""
-    if getattr(entry, "reported", False) and not sys.stdin.isatty():
+    if getattr(entry, "reported_grant", False) and not sys.stdin.isatty():
         return False
     for line in member_approval_lines(entry, safety_number, changed):
         print(terminal_safe(line), file=sys.stderr)
@@ -1103,6 +1124,9 @@ async def _auto_bind(services: Any, args: argparse.Namespace, output: bool) -> i
                     file=sys.stderr,
                 )
                 return _EXIT_ERROR
+            if needs_app_update(target):
+                print(onboarding.problem_step(NEEDS_UPDATE, target).message, file=sys.stderr)
+                return _EXIT_ERROR
     else:
         if team:
             team_vault = None
@@ -1116,6 +1140,9 @@ async def _auto_bind(services: Any, args: argparse.Namespace, output: bool) -> i
             if not team_vault:
                 team_name = terminal_safe(str((team_rec.get("name") if team_rec else None) or team))
                 print(f"You have no team vault for {team_name} yet: run `servonaut vault create --team {terminal_safe(team)}`.", file=sys.stderr)
+                return _EXIT_ERROR
+            if needs_app_update(team_vault):
+                print(onboarding.problem_step(NEEDS_UPDATE, team_vault).message, file=sys.stderr)
                 return _EXIT_ERROR
             if team_vault.get("my_grant") is None:
                 team_name = terminal_safe(str((team_rec.get("name") if team_rec else None) or team))
@@ -1505,7 +1532,7 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "list":
             vaults = await _invoke(services, "list_vaults")
             if output:
-                _print(vaults, json_output=True)
+                _print(_vault_records(vaults), json_output=True)
             else:
                 _print_vaults(vaults, _own_user_id(services))
         elif command == "items":
@@ -1712,6 +1739,10 @@ async def _handle(args: argparse.Namespace) -> int:
         return _EXIT_ERROR
     except PersonalVaultUnopenable as exc:
         print(str(exc), file=sys.stderr)
+        return _EXIT_ERROR
+    except VaultAppUpdateNeeded as exc:
+        reason = str(exc)  # a sentence of its own stands alone
+        print(reason if reason.endswith(".") else f"Vault operation failed ({reason}).", file=sys.stderr)
         return _EXIT_ERROR
     except DeviceReportError as exc:
         if output:
