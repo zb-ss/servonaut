@@ -18,6 +18,7 @@ from .start_over import (
     HELD_BY_MEMBER,
     LOCKED_OUT,
     OWNER_ESCROW,
+    VIA_OWNER,
     can_discard,
     holder_names,
     holders_need_support,
@@ -142,6 +143,7 @@ _REFUSAL_CODES = {"reset_pending": "vault_reset_pending", "capability_missing": 
 _TEAM_CODES = {
     ESCROW: "team_escrow", OWNER_ESCROW: "team_owner_escrow",
     HELD_BY_MEMBER: "held_by_member", LOCKED_OUT: "team_locked_out",
+    VIA_OWNER: "team_via_owner",
 }
 HOLDER_NEEDS_SUPPORT = "holder_needs_support"
 # Which vault to explain first when several cannot be opened.
@@ -293,6 +295,14 @@ def problem_step(code: str, vault: Mapping[str, Any]) -> NextStep:
             f'You cannot open the team vault "{name}" with your new vault identity. The team\'s owner can '
             "recover it with the vault's recovery key and then approve your new identity. Ask them to do "
             "that. Nothing is lost.",
+        )
+    if code == "team_via_owner":
+        return NextStep(
+            code,
+            f'You cannot open the team vault "{name}" with your new vault identity. Only an admin whose vault '
+            "identity was reported compromised can help: they give the team's owner access first, then the "
+            "owner changes the vault key and approves you. That admin must not reset their identity before "
+            "the owner has access. Nothing is lost.",
         )
     if code == "team_locked_out":
         return NextStep(code, f'Nobody holds the key of the team vault "{name}" any more. Its items cannot be read.')

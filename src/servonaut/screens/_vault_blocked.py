@@ -77,6 +77,14 @@ def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show) -> str:
             "that. Nothing is lost.",
             vault=name,
         )
+    if code == "team_via_owner":
+        return tr(
+            'You cannot open the team vault "{vault}" with your new vault identity. Only an admin whose vault '
+            "identity was reported compromised can help: they give the team's owner access first, then the "
+            "owner changes the vault key and approves you. That admin mustn't reset their identity before "
+            "the owner has access. Nothing is lost.",
+            vault=name,
+        )
     if code == "team_locked_out":
         return tr('Nobody holds the key of the team vault "{vault}" any more. Its items cannot be read.', vault=name)
     return tr(

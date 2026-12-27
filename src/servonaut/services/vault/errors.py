@@ -255,6 +255,23 @@ NOT_VERIFIED = (
     f"the data could not be verified on this computer; if this stays so, contact support at {CONTACT_URL}"
 )
 
+def recovery_needs_second_factor(details: object) -> str:
+    """For the service's refusal to hand out recovery data without a recent second factor."""
+    given = details if isinstance(details, Mapping) else {}
+    then = "then run `servonaut vault recover` again with the same recovery key"
+    if given.get("reason") == "mfa_not_enrolled":
+        url = strip_terminal_controls(str(given.get("enroll_url") or ""))
+        where = f"at {url}" if url.startswith("https://") else "on your account's security page"
+        return (
+            f"recovering this computer needs two-factor authentication: set it up {where}, sign in with "
+            f"`servonaut login --force`, {then}"
+        )
+    return (
+        "recovering this computer needs a second factor confirmed recently: run `servonaut login --force` "
+        f"and confirm it there, {then}"
+    )
+
+
 # Refusals the user can act on; keyed by the server's machine-readable code.
 _ACTIONABLE_CODES = {
     "revision_conflict": "this item changed since it was read; reload and try again",

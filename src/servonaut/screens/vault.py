@@ -50,7 +50,7 @@ from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.start_over import vault_state
 from servonaut.services.vault.display import (
-    approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
+    approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, may_change_vault_key, key_change_refusal, own_identity_reported, role_label, roster_status_label,
     key_change_required,
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
     strip_terminal_controls, terminal_safe,
@@ -1731,7 +1731,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         table.clear(columns=True); table.add_columns(tr("Member"), tr("Role"), tr("Status"), tr("Fingerprint"))
         for member in self._roster:
             identity = member.get("identity") if isinstance(member.get("identity"), Mapping) else {}
-            table.add_row(cell(self.scrub_text(member.get("display_name") or member.get("user_id") or "")), cell(self.scrub_text(role_label(member.get("role")))), cell(self.scrub_text(member_status_label(member.get("status")))), cell(self.scrub_text(identity.get("fingerprint") or "")))
+            table.add_row(cell(self.scrub_text(member.get("display_name") or member.get("user_id") or "")), cell(self.scrub_text(role_label(member.get("role")))), cell(self.scrub_text(roster_status_label(member))), cell(self.scrub_text(identity.get("fingerprint") or "")))
 
     def _records_heading(self, view: str, count: int, *, scoped: bool = False) -> None:
         """Frame the current native table without changing its rows or selection."""
@@ -1923,6 +1923,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._facts_timer = None
         with contextlib.suppress(NoMatches):  # the screen is closing
             self._sync_facts()
+            # Whether the key can be changed differs from vault to vault.
+            self._apply_action_state()
 
     def _apply_roles(self) -> None:
         """Make the suggested next step primary; destructive actions keep their own role."""
@@ -1995,6 +1997,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._fact(tr("Items"), counts.get("items", 0)),
             self._fact(tr("Open exposures"), counts.get("open_exposures", 0)),
             self._fact(tr("Vault ID"), row.get("vault_id")),
+            *([] if may_change_vault_key(row) else [literal(self._no_key_change_sentence(row))]),
             *self._blocked_facts(row),
         ]
 
@@ -2020,9 +2023,26 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if not key_change_required(vault):
             return None
         if vault.get("my_role") in {"owner", "admin"}:
+            if not may_change_vault_key(vault):
+                return tr("{vault}: the vault key must be changed. {why}",
+                          vault=self.scrub_text(name), why=self._no_key_change_sentence(vault))
             return tr("{vault}: the vault key must be changed (Rotate vault key).", vault=self.scrub_text(name))
         return tr("{vault}: the vault key must be changed. Ask an owner or admin to do it.",
                   vault=self.scrub_text(name))
+
+    def _no_key_change_sentence(self, vault: Mapping[str, Any]) -> str:
+        """Why Rotate vault key is off for this vault."""
+        remote = self._identity_status.get("remote")
+        identity = remote.get("identity") if isinstance(remote, Mapping) else None
+        identity = identity if isinstance(identity, Mapping) else {}
+        reported = own_identity_reported(vault, identity.get("user_id"), identity.get("trust_status"))
+        reason = key_change_refusal(vault, reported=reported)
+        if reason == "reported":
+            return tr("This vault identity can't change the vault key. An owner or admin whose vault identity "
+                      "was not reported can.")
+        if reason == "role":
+            return tr("Only an owner or admin can change the vault key.")
+        return tr("The vault key can't be changed from this computer now.")
 
     def _blocked_explanation(self, vault: Mapping[str, Any]) -> Optional[str]:
         code = onboarding.vault_problem(vault, self._identity_status)
@@ -2053,7 +2073,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _member_facts(self, row: Mapping[str, Any]) -> list[Content]:
         identity = row.get("identity") if isinstance(row.get("identity"), Mapping) else {}
         return [
-            self._title_fact(row.get("display_name") or row.get("user_id"), row.get("status"), member_status_label(row.get("status"))),
+            self._title_fact(row.get("display_name") or row.get("user_id"), row.get("status"), roster_status_label(row)),
             self._fact(tr("Role"), role_label(row.get("role"))),
             self._fact(tr("Fingerprint"), identity.get("fingerprint")),
         ]
@@ -2100,6 +2120,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             for button_id in self._READY_ACTIONS:
                 self.query_one(f"#{button_id}", Button).disabled = not (idle and state == "ready")
+            selected = self._selected_vault()
+            if selected is not None and not may_change_vault_key(selected):
+                self.query_one("#vault_rotate", Button).disabled = True
             self.query_one("#vault_setup", Button).disabled = not (idle and state == "first_user")
             needs_device = idle and state in _NEEDS_THIS_DEVICE
             self.query_one("#vault_recover", Button).disabled = not needs_device

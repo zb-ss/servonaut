@@ -1047,6 +1047,7 @@ class VaultCloud(VaultRecovery):
                 for entry in roster
             ]
             answer["identities"] = self._referenced_identities(vault, roster)
+        self._narrow_for_reported(answer, vault, user_id)
         return answer
 
     def create_personal(self, user_id: int, body: dict[str, Any], *, team_slug: Optional[str] = None) -> tuple[int, dict[str, Any]]:
@@ -2147,6 +2148,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
         identity = vault._identity(device.user_id)
         if not wrap or not identity:
             return _not_found()
+        refusal = vault.recovery_data_refusal(device.user_id) if device.status != "active" else None
+        if refusal is not None:
+            return web.json_response(refusal[1], status=refusal[0])
         wrap["last_fetched_at"] = _now()
         return web.json_response({"identity_id": identity["identity_id"], "fingerprint": identity["fingerprint"],
                                   "blob": _b64(wrap["blob"]), "created_at": wrap["created_at"]})
@@ -2282,6 +2286,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     async def device_activate(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
         identity = vault._identity(device.user_id)
+        refusal = vault.recovery_data_refusal(device.user_id)
+        if refusal is not None:
+            return web.json_response(refusal[1], status=refusal[0])
         endorsement = _decode((await json_body(request)).get("endorsement_signature"), SIG_BYTES)
         if identity is None or endorsement is None:
             return _error("invalid_signature", "Activation endorsement is required", 422)

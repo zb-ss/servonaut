@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from . import crypto
-from .display import UNKNOWN_STATUS_REASON
+from .display import UNKNOWN_STATUS_REASON, roster_status
 from .reported_holder import approval_stands
 from .roster_pins import IdentityPinChangedError
 from .team_vault_client import (
@@ -45,7 +45,7 @@ def describe_run(result: dict[str, Any], vault: Mapping[str, Any]) -> dict[str, 
     roster = [entry for entry in vault.get("roster") or [] if isinstance(entry, Mapping)]
     counts: dict[str, int] = {}
     for entry in roster:
-        status = "granted" if entry.get("user_id") in accepted else str(entry.get("status") or "unknown")
+        status = "granted" if entry.get("user_id") in accepted else roster_status(entry) or "unknown"
         counts[status] = counts.get(status, 0) + 1
     team = vault.get("team") if isinstance(vault.get("team"), Mapping) else {}
     result["vault"] = {

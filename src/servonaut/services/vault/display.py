@@ -43,7 +43,13 @@ UNKNOWN_STATUS_REASON = "unsupported_member_status"
 
 _ROLE_LABELS = {"owner": "Owner", "admin": "Admin", "member": "Member", "viewer": "Viewer"}
 
+# Roster states that wait for somebody to let the member in.
+_WAITING_STATUSES = frozenset({"awaiting_grant", "awaiting_approval", "identity_changed"})
+# Not a service state: a member this vault identity may not let in at the moment.
+_CANNOT_BE_LET_IN = "cannot_be_let_in"
+
 _MEMBER_STATUS_LABELS = {
+    _CANNOT_BE_LET_IN: "Can't be let in now",
     "awaiting_identity": "Needs Vault setup",
     "awaiting_confirmation": "Waiting for e-mail confirmation",
     "awaiting_grant": "Waiting for access",
@@ -72,6 +78,20 @@ def member_status_label(value: object) -> str:
     if value is None:
         return ""
     return _MEMBER_STATUS_LABELS.get(str(value).strip().lower()) or _readable(value)
+
+
+def roster_status(entry: Mapping[str, Any]) -> str:
+    """The entry's status, or that nobody here can let this member in now."""
+    status = str(entry.get("status", ""))
+    identity = entry.get("identity")
+    if status in _WAITING_STATUSES and isinstance(identity, Mapping) and identity.get("grantable") is False:
+        return _CANNOT_BE_LET_IN
+    return status
+
+
+def roster_status_label(entry: Mapping[str, Any]) -> str:
+    """:func:`member_status_label` of a roster entry, as this vault identity sees it."""
+    return member_status_label(roster_status(entry) or None)
 
 
 def device_status_label(value: object) -> str:
@@ -260,7 +280,10 @@ def grant_summary(results: Any) -> str:
     standing = [
         sentence for run in runs if run.get("grants_processed") is not False and (sentence := access_standing(run))
     ]
-    standing += [terminal_safe(run["rotation_blocked"]) for run in runs if run.get("rotation_blocked")]
+    standing += [
+        terminal_safe(run[key])
+        for run in runs for key in ("rotation_blocked", "rotation_not_allowed") if run.get(key)
+    ]
     identity_sentences = _identity_sentences(runs)
     failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
     if not (granted or skipped or unsupported or pending or identity_sentences):
@@ -404,6 +427,7 @@ _STANDING = (
     (("awaiting_grant", "awaiting_approval", "identity_changed"), "is waiting for access", "are waiting for access"),
     (("not_eligible",), "is a viewer", "are viewers"),
     (("identity_compromised",), "needs a new vault identity", "need a new vault identity"),
+    ((_CANNOT_BE_LET_IN,), "can't be let in now", "can't be let in now"),
 )
 
 
@@ -510,17 +534,67 @@ TEAM_VAULT_KEY_NOTE = (
 
 
 def key_change_required(vault: Mapping[str, Any]) -> bool:
-    """Whether the service says this vault's key has to be changed."""
+    """Whether the service says this vault's key has to be changed, by this user or somebody else."""
     rotation = vault.get("rotation")
-    return isinstance(rotation, Mapping) and rotation.get("required") is True
+    return isinstance(rotation, Mapping) and (
+        rotation.get("required") is True or rotation.get("vault_required") is True
+    )
 
 
-def key_change_required_line(vault: Mapping[str, Any]) -> Optional[str]:
+def may_change_vault_key(vault: Mapping[str, Any]) -> bool:
+    """False only when the service says this vault identity can't; an older service says nothing."""
+    permissions = vault.get("permissions")
+    return not isinstance(permissions, Mapping) or permissions.get("rotate") is not False
+
+
+def own_identity_reported(vault: Mapping[str, Any], user_id: object, trust_status: object = None) -> bool:
+    """Whether the reader's own identity is known to be reported; False when nothing says so."""
+    if trust_status == "compromised":
+        return True
+    return user_id is not None and any(
+        isinstance(entry, Mapping) and entry.get("user_id") == user_id
+        and entry.get("status") == "identity_compromised"
+        for entry in vault.get("roster") or []
+    )
+
+
+def key_change_refusal(vault: Mapping[str, Any], *, reported: bool) -> str:
+    """Why this reader can't change the vault key: ``reported``, ``role`` or ``unknown``.
+
+    ``unknown``: the service says no and nothing tells why, so no reason is given.
+    """
+    if reported:
+        return "reported"
+    return "role" if vault.get("my_role") not in {"owner", "admin"} else "unknown"
+
+
+def key_change_not_allowed(vault: Mapping[str, Any], *, reported: bool) -> str:
+    """Why the vault key is not changed here, and who can change it."""
+    name = terminal_safe(vault.get("name") or "Unnamed vault")
+    due = key_change_required(vault)
+    reason = key_change_refusal(vault, reported=reported)
+    if reason == "unknown":
+        lead = f'The key of "{name}" must be changed, but it' if due else f'The key of "{name}"'
+        return f"{lead} can't be changed from this computer now."
+    if reason == "role":
+        lead = f'The key of "{name}" must be changed: only' if due else "Only"
+        what = "can do that" if due else f'can change the key of "{name}"'
+        return f"{lead} an owner or admin {what}."
+    lead = (
+        f'The key of "{name}" must be changed, but this vault identity can\'t do it'
+        if due else f'This vault identity can\'t change the key of "{name}"'
+    )
+    return f"{lead}: an owner or admin whose vault identity was not reported can."
+
+
+def key_change_required_line(vault: Mapping[str, Any], user_id: object = None) -> Optional[str]:
     """What to do about it, by what this user may do; None when nothing is due."""
     if not key_change_required(vault):
         return None
     name = terminal_safe(vault.get("name") or "Unnamed vault")
     if vault.get("my_role") not in {"owner", "admin"}:
         return f'The key of "{name}" must be changed: ask an owner or admin to do it.'
+    if not may_change_vault_key(vault):
+        return key_change_not_allowed(vault, reported=own_identity_reported(vault, user_id))
     vault_id = terminal_safe(vault.get("vault_id") or "")
     return f'The key of "{name}" must be changed: run `servonaut vault rotate --vault {vault_id} --yes`.'

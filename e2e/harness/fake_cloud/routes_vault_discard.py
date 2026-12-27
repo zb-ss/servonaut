@@ -102,6 +102,7 @@ class VaultRecovery:
         # vault_id -> the value a journey forces for ``access_recovery``.
         self._access_overrides: dict[str, Any] = {}
         self._announce_access_recovery = True
+        self._narrows_reported = True
         self._refusals: dict[str, tuple[int, str]] = {}
         self._lose_discard_answer = False
         self._unreadable_after_lost_answer = False
@@ -125,6 +126,44 @@ class VaultRecovery:
         """Control: behave like a service whose vaults carry no ``access_recovery``."""
         with self._lock:
             self._announce_access_recovery = False
+
+    def omit_reported_identity_fields(self) -> None:
+        """Control: behave like a service that does not narrow answers for a reported identity."""
+        with self._lock:
+            self._narrows_reported = False
+
+    def _narrow_for_reported(self, answer: dict[str, Any], vault: dict[str, Any], user_id: int) -> None:
+        """What a team vault's answer says to a member whose own identity is reported."""
+        if not self._narrows_reported or vault["kind"] != "team":
+            return
+        rotation = answer["rotation"]
+        rotation["vault_required"] = bool(rotation.get("required"))
+        if not self._is_compromised(user_id):
+            return
+        rotation.update({"required": False, "required_since": None, "reasons": []})
+        admissible = self._admissible_by(vault, user_id)
+        answer["permissions"].update({"rotate": False, "grant": bool(admissible)})
+        for entry in answer.get("roster", []):
+            if entry["user_id"] not in admissible and entry.get("identity"):
+                entry["identity"]["grantable"] = False
+
+    def _admissible_by(self, vault: dict[str, Any], user_id: int) -> set[int]:
+        """Whom a reported identity may still let in, so that the vault is not lost."""
+        sound = {holder for holder in vault["grants"] if not self._is_compromised(holder)}
+        roles = {entry["user_id"]: self._role(vault, entry["user_id"]) for entry in vault.get("roster", [])}
+        if self._role(vault, user_id) == "owner":
+            return set() if sound else {member for member, role in roles.items() if role == "admin"}
+        if {"owner", "admin"} & {roles.get(holder) for holder in sound}:
+            return set()
+        return {member for member, role in roles.items() if role == "owner"}
+
+    def recovery_data_refusal(self, user_id: int) -> Optional[tuple[int, dict[str, Any]]]:
+        """A pending device of a reported identity needs a recent second factor."""
+        with self._lock:
+            if not (self._second_factor_stale and self._is_compromised(user_id)):
+                return None
+        return _refusal(403, "mfa_required", "Sign in again with your second factor",
+                        reason="mfa_stale", max_age_seconds=SECOND_FACTOR_MAX_AGE)
 
     def refuse_once(self, route: str, code: str, status: int = 409) -> None:
         """Control: answer the next *route* request (see REFUSABLE) with *code*; nothing changes."""
@@ -258,9 +297,17 @@ class VaultRecovery:
             escrow_ids = self._escrow_ids(vault["vault_id"])
             return access_state("escrow" if escrow_ids else "locked_out", escrow_ids=escrow_ids)
         holders = {holder: self._role(vault, holder) for holder in vault["grants"]}
-        if {"owner", "admin"} & set(holders.values()):
+        sound = {holder: held for holder, held in holders.items() if not self._is_compromised(holder)}
+        if {"owner", "admin"} & set(sound.values()):
             return access_state("another_admin")
         escrow_ids = self._escrow_ids(vault["vault_id"])
+        if role == "admin" and "owner" in holders.values():
+            # The reported owner may admit this admin, unless a sound member can do more.
+            members = sorted(holder for holder, held in sound.items() if held == "member")
+            return (access_state("held_by_member", member_user_ids=members) if members
+                    else access_state("another_admin"))
+        if not escrow_ids and "member" not in sound.values() and "admin" in holders.values():
+            return access_state("another_admin" if role == "owner" else "via_owner")
         if escrow_ids:
             # Only the owner holds the recovery key; an admin asks them.
             return access_state("escrow", escrow_ids=escrow_ids) if role == "owner" else access_state("owner_escrow")

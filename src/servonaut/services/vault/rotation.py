@@ -13,10 +13,18 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlencode
 
+from servonaut.services.api_client import APIError
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
 from . import crypto
-from .display import UNKNOWN_STATUS_REASON, terminal_safe
+from .display import (
+    UNKNOWN_STATUS_REASON,
+    key_change_not_allowed,
+    may_change_vault_key,
+    own_identity_reported,
+    terminal_safe,
+)
+from .errors import CONTACT_URL
 from .grant_processor import ACCESS_STATUSES, NO_ACCESS_STATUSES, Approval
 from .reported_holder import (
     approval_stands,
@@ -163,6 +171,26 @@ def _live_rows(metadata: list[dict[str, Any]]) -> list[dict[str, Any]]:
             raise VaultRotationBlockedError(_UNREADABLE_LIST)
     return live
 
+def _recovery_keys_left_out(vault: Mapping[str, Any], exc: APIError) -> str | None:
+    """What to say when the service refuses a key change that leaves recovery keys out; else None."""
+    details = exc.details if isinstance(exc.details, Mapping) else {}
+    missing = details.get("missing_escrow_ids")
+    if not isinstance(missing, list) or not missing:
+        return None
+    labels = {
+        str(row.get("escrow_id")): terminal_safe(row.get("label") or "")
+        for row in vault.get("escrow") or [] if isinstance(row, Mapping)
+    }
+    named = [f'"{labels[str(item)]}"' for item in missing if labels.get(str(item))]
+    what = f"the recovery key {', '.join(named)}" if named else "a recovery key that is not listed here"
+    remover = "you" if is_personal_scope(vault) or vault.get("my_role") == "owner" else "the team's owner"
+    return (
+        f"The vault key was not changed: the new key has to be sealed to {what} too, and this computer "
+        f"does not seal it. Only {remover} can remove that recovery key; if there is no way to, contact "
+        f"support at {CONTACT_URL}."
+    )
+
+
 
 class RotationService:
     """Rotate a vault once, preserving ciphertext and rewrapping only item keys."""
@@ -197,6 +225,10 @@ class RotationService:
         self, vault_id: str, *, approval: Approval | None, waits: _ReadWaits
     ) -> dict[str, Any]:
         vault = await self._vaults.get_vault(vault_id)
+        if not may_change_vault_key(vault):
+            local = getattr(self._vaults._identity_store, "identity", None)
+            reported = own_identity_reported(vault, getattr(local, "user_id", None))
+            raise VaultRotationBlockedError(key_change_not_allowed(vault, reported=reported))
         old_key = self._vaults.open_my_grant(vault)
         require_current_grant(vault)
         identity = current_identity(self._vaults._identity_store)
@@ -235,21 +267,28 @@ class RotationService:
         reported_items = None if note is None else saved_under_sentence(
             saved_under(items, str(note.get("identity_id"))),
         )
-        result = await self._vaults._signed(
-            "POST", f"/api/v1/vaults/{vault_id}/rotate",
-            {
-                "expected_version": old_version,
-                "version": {
-                    "version": new_version,
-                    "public_key": base64.b64encode(new_public).decode(),
-                    "prev_hash": base64.b64encode(previous_hash).decode(),
-                    "signature": base64.b64encode(version_signature).decode(),
+        try:
+            result = await self._vaults._signed(
+                "POST", f"/api/v1/vaults/{vault_id}/rotate",
+                {
+                    "expected_version": old_version,
+                    "version": {
+                        "version": new_version,
+                        "public_key": base64.b64encode(new_public).decode(),
+                        "prev_hash": base64.b64encode(previous_hash).decode(),
+                        "signature": base64.b64encode(version_signature).decode(),
+                    },
+                    "grants": grants,
+                    "escrow_grants": escrow_grants,
+                    "item_rewraps": item_rewraps,
                 },
-                "grants": grants,
-                "escrow_grants": escrow_grants,
-                "item_rewraps": item_rewraps,
-            },
-        )
+            )
+        except APIError as exc:
+            refusal = _recovery_keys_left_out(vault, exc)
+            if refusal is None:
+                raise
+            raise VaultRotationBlockedError(refusal) from exc
+
         await self._settle_note(vault_id)
         # This client's own finding: nothing of that name is taken from the service.
         result.pop("reported_items_note", None)

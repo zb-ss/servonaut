@@ -504,14 +504,18 @@ _VAULT_STATE_WORDS = {
 }
 
 
-def _print_key_changes_required(vaults: Any) -> None:
+def _own_user_id(services: Any) -> Any:
+    return getattr(getattr(getattr(services, "store", None), "identity", None), "user_id", None)
+
+
+def _print_key_changes_required(vaults: Any, user_id: Any) -> None:
     for vault in vaults if isinstance(vaults, list) else []:
-        line = key_change_required_line(vault) if isinstance(vault, Mapping) else None
+        line = key_change_required_line(vault, user_id) if isinstance(vault, Mapping) else None
         if line:
             print(line)
 
 
-def _print_vaults(vaults: Any) -> None:
+def _print_vaults(vaults: Any, user_id: Any = None) -> None:
     """``vault list`` for people: one line per vault, the columns the Vault screen shows."""
     rows = [vault for vault in vaults if isinstance(vault, Mapping)] if isinstance(vaults, list) else []
     if not rows:
@@ -529,7 +533,7 @@ def _print_vaults(vaults: Any) -> None:
     widths = [max(len(row[column]) for row in table) for column in range(len(table[0]))]
     for row in table:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
-    _print_key_changes_required(rows)
+    _print_key_changes_required(rows, user_id)
 
 
 def _print_created_vault(vault: Any) -> None:
@@ -1397,7 +1401,7 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 _print(status, json_output=False)
                 _print_next_step(step)
-                _print_key_changes_required(await _listed_vaults(services))
+                _print_key_changes_required(await _listed_vaults(services), _own_user_id(services))
         elif command == "setup":
             result = await _invoke(
                 services,
@@ -1503,7 +1507,7 @@ async def _handle(args: argparse.Namespace) -> int:
             if output:
                 _print(vaults, json_output=True)
             else:
-                _print_vaults(vaults)
+                _print_vaults(vaults, _own_user_id(services))
         elif command == "items":
             listed = await _items_with_names(services, args)
             _say_reported_items(services, args.vault, listed.get("data") or [])

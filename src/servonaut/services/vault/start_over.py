@@ -24,7 +24,8 @@ ESCROW = "escrow"
 OWNER_ESCROW = "owner_escrow"
 HELD_BY_MEMBER = "held_by_member"
 LOCKED_OUT = "locked_out"
-_STATES = frozenset({ANOTHER_ADMIN, ESCROW, OWNER_ESCROW, HELD_BY_MEMBER, LOCKED_OUT})
+VIA_OWNER = "via_owner"
+_STATES = frozenset({ANOTHER_ADMIN, ESCROW, OWNER_ESCROW, HELD_BY_MEMBER, LOCKED_OUT, VIA_OWNER})
 _PERSONAL_STATES = frozenset({ESCROW, LOCKED_OUT})
 # The roles the service tells who can still open a team vault.
 _MANAGER_ROLES = frozenset({"owner", "admin"})
@@ -139,7 +140,7 @@ def team_state(vault: Mapping[str, Any]) -> Optional[str]:
     if recovery is None or role not in _MANAGER_ROLES:
         return None
     # An owner is never sent to the owner.
-    if recovery.state == OWNER_ESCROW and role == "owner":
+    if recovery.state in {OWNER_ESCROW, VIA_OWNER} and role == "owner":
         return None
     return recovery.state
 
@@ -188,7 +189,7 @@ def vault_state(vault: Mapping[str, Any]) -> str:
         return "recovery_key" if personal_state(vault) == ESCROW else "cannot_open"
     words = {
         LOCKED_OUT: "cannot_open", ESCROW: "recovery_key", OWNER_ESCROW: "recovery_key",
-        HELD_BY_MEMBER: "held_by_member",
+        HELD_BY_MEMBER: "held_by_member", VIA_OWNER: "cannot_open",
     }
     word = words.get(team_state(vault) or "")
     if word is not None:

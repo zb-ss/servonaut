@@ -42,11 +42,19 @@ from .ca_certificates import certificate_entry, is_revocable, login_labels, memb
 from .ca_client import CertificateAuthorityClient
 from .ca_pins import CaPinMismatchError, CaPins
 from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, enrollment_error_code
-from .display import IdentityApprovalRequest, terminal_safe
+from .display import (
+    IdentityApprovalRequest,
+    key_change_not_allowed,
+    key_change_required,
+    may_change_vault_key,
+    own_identity_reported,
+    terminal_safe,
+)
 from .errors import (
     PERSONAL_HAS_NO_RECOVERY_KEY,
     PERSONAL_RECOVERY_KEY_NOT_YET,
     StartOverRefused,
+    recovery_needs_second_factor,
     APP_KEY_NOT_SHOWN,
     DeviceReportError,
     NO_LOCAL_IDENTITY,
@@ -414,7 +422,10 @@ async def _process_vault_grants(
     rotation = vault.get("rotation", {})
     left_out: list[Any] = []
     rotated_now = False
-    if is_administrator and isinstance(rotation, Mapping) and rotation.get("required") is True:
+    if (
+        is_administrator and isinstance(rotation, Mapping) and rotation.get("required") is True
+        and may_change_vault_key(vault)
+    ):
         try:
             taken = service.vaults.key_change_due(str(vault["vault_id"])) is True
             rotated = await service.rotation.rotate(str(vault["vault_id"]))
@@ -438,12 +449,20 @@ async def _process_vault_grants(
     # Set here, never taken from a service response, so what people are told is this client's own finding.
     run.pop("vault_failed", None)
     run.pop("reported_items_note", None)
+    run.pop("rotation_not_allowed", None)
+    if is_administrator and key_change_required(vault) and not may_change_vault_key(vault):
+        run["rotation_not_allowed"] = key_change_not_allowed(vault, reported=_own_reported(service, vault))
     if reported_items:
         run["reported_items_note"] = reported_items
     run["identity_approvals"] = {"approved": approved, "pending": waiting}
     run["vault_blocked"] = False
     run["grants_processed"] = bool(grant_flow)
     return run
+
+
+def _own_reported(service: Any, vault: Mapping[str, Any]) -> bool:
+    local = getattr(service.store, "identity", None)
+    return own_identity_reported(vault, getattr(local, "user_id", None))
 
 
 async def _catch_up_recovery_keys(
@@ -455,6 +474,9 @@ async def _catch_up_recovery_keys(
     now or still cannot open the vault.
     """
     if not vault.get("escrow") or approvals.recovery_refusal is not None:
+        return {}
+    # The service refuses a request of recovery keys only from such an identity.
+    if _own_reported(service, vault):
         return {}
     # Said by the key change that is due; nothing is sealed with the old key.
     if service.vaults.key_change_due(str(vault["vault_id"])) is True:
@@ -1230,6 +1252,8 @@ class VaultCommandService:
             await self.cancel_pending_device()
             if isinstance(exc, RecoveryKeyMismatchError):
                 raise VaultUserError(RECOVERY_KEY_NOT_THIS_IDENTITY) from exc
+            if isinstance(exc, APIError) and exc.code == "mfa_required":
+                raise VaultUserError(recovery_needs_second_factor(exc.details)) from exc
             raise
         self._remember_local_custody()
         local = self.store.identity
