@@ -446,6 +446,7 @@ def grant_summary(results: Any) -> str:
         terminal_safe(run[key])
         for run in runs for key in ("rotation_blocked", "rotation_not_allowed") if run.get(key)
     ]
+    standing += [str(run["unnamed_holders_note"]) for run in runs if run.get("unnamed_holders_note")]
     identity_sentences = _identity_sentences(runs)
     failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
     failures += [terminal_safe(note) for run in runs for note in run.get("recovery_key_notes") or ()]
@@ -552,17 +553,22 @@ class KeyWithheld(dict):
         self.words = words
 
 
+class ServiceSaid(KeyWithheld):
+    """A row of the service's answer: *words* are its reason, said as the service's and no more."""
+
+
 def _named_as_held(row: Any) -> bool:
     return isinstance(row, Mapping) and row.get("reason") in _HELD_BACK and bool(row.get("name"))
 
 
 def _held_sentences(rows: Any) -> list[str]:
     """Who got no vault key and why, by name."""
-    said: dict[str, list[str]] = {}
+    said: dict[tuple[str, str], list[str]] = {}
     for row in rows or ():
         if isinstance(row, KeyWithheld):
-            said.setdefault(row.words, []).append(shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH))
-    sentences = [f"No vault key for {', '.join(names)}: {why}." for why, names in said.items()]
+            lead = "The service says it made no grant for" if isinstance(row, ServiceSaid) else "No vault key for"
+            said.setdefault((lead, row.words), []).append(shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH))
+    sentences = [f"{lead} {', '.join(names)}: {why}." for (lead, why), names in said.items()]
     for reason, why in _HELD_BACK.items():
         names = [shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH) for row in rows or ()
                  if not isinstance(row, KeyWithheld) and _named_as_held(row) and row["reason"] == reason]
@@ -612,7 +618,7 @@ def rotation_summary(result: Any) -> str:
         waiting = counts.get("pending_recipients")
         if type(waiting) is int and waiting > 0:
             sentences.append(f"{_count(waiting, 'person is', 'people are')} still waiting for it.")
-    for key in ("recovery_keys_line", "reported_items_note", "others_wait_note"):
+    for key in ("recovery_keys_line", "reported_items_note", "others_wait_note", "unnamed_holders_note"):
         if answer.get(key):
             sentences.append(str(answer[key]))
     if unsupported := _unsupported(answer.get("skipped")):

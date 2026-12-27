@@ -25,6 +25,7 @@ from test_rotation_items import ADMIN, MEMBER, OTHER_ITEM_ID, OWNER, VAULT_ID, _
 
 OWN = "00000000-0000-4000-8000-000000000001"  # leak-guard:allow, an invented id
 THEIRS = "00000000-0000-4000-8000-000000000002"  # leak-guard:allow, an invented id
+NEW_ONE = "00000000-0000-4000-8000-000000000003"  # leak-guard:allow, an invented id
 
 
 def row(user_id: int, identity_id: str | None, **changes: Any) -> dict[str, Any]:
@@ -271,7 +272,8 @@ async def test_rows_of_the_answer_are_said_as_the_services_word_under_listed_nam
     result = await service.rotation.rotate(VAULT_ID)
 
     said = rotation_summary(result)
-    assert "Ada: the service says it made no grant for them, because their vault identity is reported" in said
+    assert "The service says it made no grant for Ada: their vault identity is reported." in said
+    assert "No vault key for" not in said
     assert "Mallory" not in said and "pay up" not in said
 
 
@@ -379,3 +381,73 @@ async def test_a_version_without_a_creator_is_refused_as_there_is_nobody_to_chec
 
     with pytest.raises(crypto.IntegrityError):
         await service.client.get_vault(VAULT_ID)
+
+
+@pytest.mark.parametrize("user_id", ["3", True, 1.0, None, [3], {"a": 1}],
+                         ids=["text", "a truth value", "a fraction", "missing", "a list", "a map"])
+@pytest.mark.asyncio
+async def test_a_row_that_stands_for_nobody_is_in_no_callers_member_list(tmp_path: Path, user_id: Any) -> None:
+    service = team(tmp_path)
+    before = len(service.vault["roster"])
+    service.vault["roster"].append(
+        {"user_id": user_id, "status": "not_eligible", "role": "viewer", "identity": None, "grant": None})
+
+    vault = await service.client.get_vault(VAULT_ID)
+
+    assert len(vault["roster"]) == before
+    await service.rotation.rotate(VAULT_ID, ask=lambda question: True)
+
+
+@pytest.mark.parametrize("answered", [5, True, "abc", {"user_id": 3}], ids=["a number", "true", "text", "a map"])
+@pytest.mark.parametrize("on", [True, False], ids=["switch on", "switch off"])
+@pytest.mark.asyncio
+async def test_an_answer_that_is_no_list_is_not_read(tmp_path: Path, answered: Any, on: bool) -> None:
+    service = team(tmp_path) if on else _Service([_item(OWNER, item_id=OTHER_ITEM_ID)])
+    rotate = service._rotate
+    service._rotate = lambda body: {**rotate(body), "skipped": answered}
+
+    result = await service.rotation.rotate(VAULT_ID)
+
+    assert len(service.rotations) == 1
+    assert ("skipped" not in result) if on else (result["skipped"] == answered)
+
+
+@pytest.mark.asyncio
+async def test_a_long_reason_of_the_service_is_cut(tmp_path: Path) -> None:
+    service = team(tmp_path)
+    rotate = service._rotate
+    service._rotate = lambda body: {**rotate(body), "skipped": [{"user_id": 999, "reason": "x" * 300}]}
+
+    (kept,) = (await service.rotation.rotate(VAULT_ID))["skipped"]
+
+    assert kept["reason"] == "x" * 200
+
+
+@pytest.mark.parametrize("identities, said", [
+    ([THEIRS], "1 more vault identity with access is listed"),
+    ([THEIRS, NEW_ONE], "2 more vault identities with access are listed"),
+], ids=["one", "two"])
+def test_a_holder_listed_under_a_named_account_is_counted(identities: list[str], said: str) -> None:
+    rows = [row(1, OWN, role="owner"), *(row(1, identity) for identity in identities)]
+    vault = {"scope": "team:1", "current_version": 1, "roster": rows}
+    grants = [grant_to(1, OWN)]
+    unkeyed = left_out.unkeyed(client(), vault, grants)
+
+    line = left_out.unnamed_line(left_out.unnamed_holders(vault, grants, unkeyed))
+
+    assert line is not None and line.startswith(said)
+    question = left_out.question("v", [], unkeyed, lambda entry: "x", nobody_else=True, unnamed=line)
+    assert line in question.lines and question.lines[0].startswith("Nobody but your own vault identity")
+
+
+@pytest.mark.asyncio
+async def test_the_unnamed_holder_is_asked_about_and_said(tmp_path: Path) -> None:
+    service = team(tmp_path)
+    member_row(service, MEMBER).update(user_id=OWNER.user_id, grant={"version": 1})
+    asked: list[Any] = []
+
+    result = await service.rotation.rotate(VAULT_ID, ask=lambda question: asked.append(question) or True)
+
+    line = "1 more vault identity with access is listed under an account that is already named. It gets no key."
+    assert line in asked[-1].lines and line in rotation_summary(result)
+    assert line in grant_summary([{"unnamed_holders_note": result["unnamed_holders_note"]}])

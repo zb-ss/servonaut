@@ -480,7 +480,8 @@ async def _process_vault_grants(
     outcome = await service.identity_review.review(vault, rest, ask, approvals.answers)
     approved += outcome["approved"]
     waiting = outcome["pending"]
-    reported_items = earlier_change = keys_line = None
+    reported_items = earlier_change = keys_line = unnamed = None
+    held = False
     rotation = vault.get("rotation", {})
     left_out: list[Any] = []
     rotated_now = False
@@ -498,19 +499,22 @@ async def _process_vault_grants(
             reported_items = (rotated or {}).get("reported_items_note")
             earlier_change = (rotated or {}).get("earlier_change")
             keys_line = (rotated or {}).get("recovery_keys_line")
+            unnamed = (rotated or {}).get("unnamed_holders_note")
             if taken:
                 # The rest of this run must not use the key that was just replaced.
                 vault = await service.vaults.fetch_vault(str(vault["vault_id"]))
         except VaultRotationBlockedError as exc:
             exc.vault_id = str(vault["vault_id"])
             blocked[exc.vault_id] = exc
+            if isinstance(exc, recovery_use.VaultNoItemOpensError):  # nobody is given that key
+                grant_flow, held = False, True
     if grant_flow:
         run = await service.grants.process_auto_grants(vault, approval=ask)
     else:
         run = describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
     # A rotation of this run says whom it left out, also when no grants were processed.
     run["skipped"] = [*(run.get("skipped") or []), *(row for row in left_out if row not in (run.get("skipped") or []))]
-    recovery = await _catch_up_recovery_keys(service, vault, approvals, reread=rotated_now)
+    recovery = {} if held else await _catch_up_recovery_keys(service, vault, approvals, reread=rotated_now)
     run.update(recovery)
     # Set here, never taken from a service response, so what people are told is this client's own finding.
     run.pop("vault_failed", None)
@@ -518,6 +522,9 @@ async def _process_vault_grants(
     run.pop("earlier_change", None)
     run.pop("rotation_not_allowed", None)
     run.pop("recovery_keys_line", None)
+    run.pop("unnamed_holders_note", None)
+    if unnamed:
+        run["unnamed_holders_note"] = unnamed
     if keys_line:
         run["recovery_keys_line"] = keys_line
     if is_administrator and key_change_required(vault) and not may_change_vault_key(vault):
@@ -648,10 +655,10 @@ async def _retry_blocked_rotations(
     for blocked_id in list(blocked):
         try:
             rotated = await service.rotation.rotate(blocked_id, **rotating(blocked_id))
-            if line := (rotated or {}).get("recovery_keys_line"):
-                for run in runs:
-                    if str((run.get("vault") or {}).get("vault_id")) == blocked_id:
-                        run["recovery_keys_line"] = line
+            said = {key: (rotated or {}).get(key) for key in ("recovery_keys_line", "unnamed_holders_note")}
+            for run in runs:
+                if str((run.get("vault") or {}).get("vault_id")) == blocked_id:
+                    run.update({key: line for key, line in said.items() if line})
         except VaultRotationBlockedError as exc:
             exc.vault_id = blocked_id
             blocked[blocked_id] = exc

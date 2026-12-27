@@ -3021,3 +3021,24 @@ def test_rotate_asks_about_a_returned_recovery_key_only_at_a_terminal(monkeypatc
         vault.set_vault_service_factory(None)
 
     assert ("recovery_key" in rotate.await_args.kwargs) is asked
+
+
+def test_recovery_of_an_older_answer_is_printed_as_it_came(monkeypatch, capsys) -> None:
+    answer = {"recovered": True, "vault_key_changed": False, "reason": "as sent", "next": "as sent too"}
+
+    class Service:
+        async def escrow_recovery_refusal(self, **_kwargs):
+            return None
+
+        async def recover_escrow(self, **_kwargs):
+            return dict(answer)
+
+        async def recovery_reminders(self):
+            return []
+
+    monkeypatch.setattr(vault, "_read_secret", lambda _prompt: "SVTR1-ABCDE")
+
+    assert _run_vault(Service, ["vault", "escrow", "recover", "--vault", "22222222-2222-4222-8222-222222222222", "--yes"]) == 0
+
+    out = capsys.readouterr().out
+    assert "as sent too" in out and "Recovered, " not in out

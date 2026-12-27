@@ -132,6 +132,7 @@ async def rotate_once(
     digest = service._refusal_digest(run.vault, metadata, identity)
     if ask is None:  # somebody who can answer is not told what was refused before
         await service._repeat_refusal(run.vault, run.vault_id, digest, waits)
+    await _require_what_was_saved_opens(run, metadata, old_key, waits)
     said: list[str] = []
     try:
         items = await key_change_items.items_for_change(
@@ -157,7 +158,9 @@ async def rotate_once(
         rewraps.append(_rewrap(run, item, old_key, made.vault_key, made.facts))
     found = left_out_holders.unkeyed(
         client, run.vault, grants, held_for_approval=held_for_approval, named_apart=without)
-    await _confirm_left_out(run, without, found, grants, approved)
+    unnamed = left_out_holders.unnamed_line(
+        left_out_holders.unnamed_holders(run.vault, grants, found, named_apart=without))
+    await _confirm_left_out(run, without, found, grants, approved, unnamed)
     left_out = left_out_holders.replace_rows(left_out, found)
     await _send(run, {
         "expected_version": run.chain.head.version, "version": made.record, "grants": grants,
@@ -180,6 +183,8 @@ async def rotate_once(
         result["pending"] = waiting
     if left_out:
         result["skipped"] = left_out
+    if unnamed:
+        result["unnamed_holders_note"] = unnamed
     if said:
         result["reported_items_note"] = said[0]
     return result
@@ -254,15 +259,15 @@ def _never_had_keys(run: _Run) -> list[Mapping[str, Any]]:
 
 async def _confirm_left_out(
     run: _Run, without: list[Mapping[str, Any]], found: list[left_out_holders.Unkeyed],
-    grants: list[dict[str, Any]], approved: list[Any],
+    grants: list[dict[str, Any]], approved: list[Any], unnamed: str | None,
 ) -> None:
     """The last question before the request: who gets no new key, from what is about to be sent."""
-    if run.ask is None or not (without or found):
+    if run.ask is None or not (without or found or unnamed):
         return
     names = [f"  {key_change_items.named_person(entry)}" for entry in without]
     nobody_else = all(grant.get("recipient_identity_id") == run.me.identity_id for grant in grants)
     question = left_out_holders.question(
-        run.vault_id, names, found, key_change_items.named_person, nobody_else=nobody_else)
+        run.vault_id, names, found, key_change_items.named_person, nobody_else=nobody_else, unnamed=unnamed)
     if await answer_of(run.ask, question) is not True:
         raise VaultRotationBlockedError(left_out_holders.refusal(approved))
 
@@ -434,6 +439,17 @@ async def _remove(run: _Run, escrow_id: str) -> None:
 
 
 # --- The new version ------------------------------------------------------------
+
+
+async def _require_what_was_saved_opens(
+    run: _Run, metadata: list[dict[str, Any]], old_key: bytes, waits: Any,
+) -> None:
+    """After a recovery: the key it gave must open something before it is carried into a new one."""
+    from . import recovery_use  # it reaches back into the key change
+
+    if recovery_use.key_change_owed(run.client, run.vault):
+        await recovery_use.require_one_opens(
+            run.service, run.chain, old_key, _live(metadata), waits, lead=_NOT_CHANGED)
 
 
 async def _grants(

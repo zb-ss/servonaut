@@ -48,6 +48,7 @@ from servonaut.services.vault.errors import (
     vault_failure_reason,
     NOT_CONFIRMED_YET,
 )
+from servonaut.services.vault.recovery_use import Recovered
 from servonaut.services.vault.reset_impact import spent_recovery_key_note
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
 from servonaut.services.format2_switch import release_switch
@@ -403,7 +404,7 @@ def _structured(value: Any) -> Any:
     if is_dataclass(value):
         return _structured(asdict(value))
     if isinstance(value, KeyWithheld):  # its words are not a field of the row
-        return KeyWithheld(value.words, **{key: _structured(item) for key, item in value.items()})
+        return type(value)(value.words, **{key: _structured(item) for key, item in value.items()})
     if isinstance(value, Mapping):
         return {str(key): _structured(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -417,7 +418,7 @@ def _plain(value: Any) -> Any:
     if isinstance(value, str):
         return "".join(char for char in value if unicodedata.category(char) != "Cc")
     if isinstance(value, KeyWithheld):
-        return KeyWithheld(_plain(value.words), **{key: _plain(item) for key, item in value.items()})
+        return type(value)(_plain(value.words), **{key: _plain(item) for key, item in value.items()})
     if isinstance(value, Mapping):
         return {str(key): _plain(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -685,7 +686,7 @@ async def _recover(services: Any, args: argparse.Namespace, output: bool) -> int
     escrow_key = _read_secret("Escrow recovery key: ")
     asking = {"ask": _setup_questions()["ask"]} if newer else {}
     done = await _invoke(services, "recover_escrow", vault_id=args.vault, escrow_key=escrow_key, **asking)
-    if not isinstance(done, Mapping) or done.get("recovered") is not True:
+    if not isinstance(done, Recovered):  # an older answer is printed as it came
         _print(done, json_output=output)
         return _EXIT_OK
     changed = done.get("vault_key_changed") is True
@@ -705,7 +706,8 @@ def _say_recovered(done: Mapping[str, Any]) -> None:
     if done.get("vault_key_changed") is not True:
         print("Recovered, but the vault key could not be changed yet.")
         print(f"{terminal_safe(done.get('reason'))}", file=sys.stderr)
-        print(f"Change it with `{done.get('next')}`.", file=sys.stderr)
+        if done.get("next"):
+            print(f"Change it with `{done['next']}`.", file=sys.stderr)
         return
     print("Recovered, and the vault key was changed.")
     rotated = done.get("rotation")

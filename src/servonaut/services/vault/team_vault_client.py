@@ -269,6 +269,16 @@ def require_current_grant(vault: Mapping[str, Any]) -> None:
         raise VaultStateError("your access is for an earlier vault key; try again")
 
 
+def _usable_user_id(value: Any) -> bool:
+    return type(value) is int and value > 0
+
+
+def _stands_for_nobody(row: Mapping[str, Any]) -> bool:
+    """A row with no usable user id and nothing anybody could be given access by."""
+    return not _usable_user_id(row.get("user_id")) and row.get("status") == NOT_ELIGIBLE_REASON \
+        and row.get("identity") is None and row.get("grant") is None
+
+
 def _value(identity: Any, name: str) -> Any:
     if isinstance(identity, Mapping):
         return identity[name]
@@ -537,7 +547,16 @@ class TeamVaultClient:
         vault = await self._signed("GET", f"/api/v1/vaults/{vault_id}")
         if str(vault.get("vault_id")) != vault_id:
             raise VaultStateError("vault response names another vault")
+        self._leave_out_rows_for_nobody(vault)
         return vault
+
+    def _leave_out_rows_for_nobody(self, vault: dict[str, Any]) -> None:
+        """Take out of the member list what stands for nobody with access, so that nothing reads it."""
+        roster = vault.get("roster")
+        if self._switch.ready and isinstance(roster, list):
+            kept = [row for row in roster if not (isinstance(row, Mapping) and _stands_for_nobody(row))]
+            if len(kept) != len(roster):
+                vault["roster"] = kept
 
     async def discard_preview(self, vault_id: str) -> DiscardPreview:
         """What removing the personal vault would take; nothing changes."""
@@ -681,12 +700,11 @@ class TeamVaultClient:
         if found is None or found[0].fingerprint != pending.fingerprint:
             raise VaultStateError("identity is not waiting for approval")
         current, identity = found
-        if current.registered_again:
-            self.roster.approve(identity)
-        elif current.retired:
+        if current.retired and not current.registered_again:
             self._pins.approve_retired(identity)
-        else:
+        elif not current.registered_again:
             self._pins.observe(identity, confirm_changed=True, shown=pending.replaces)
+        self.roster.approve(identity)  # one yes: the pin and the id it came under
 
     def _judge_reported_grant(self, vault: Mapping[str, Any], user_id: int) -> ReportedGrant | None:
         note = self.reported_grant_note(str(vault.get("vault_id")))
@@ -849,16 +867,11 @@ class TeamVaultClient:
         identities = identities_of(vault, {})
         if not vault_id or not scope or not isinstance(versions, list) or not isinstance(identities, Mapping):
             raise VaultStateError("vault is missing its verifiable state")
+        self._leave_out_rows_for_nobody(vault)
         if self._switch.ready:  # every later rule compares user ids in this one form
             for entry in vault.get("roster") or ():
-                if isinstance(entry, Mapping):
-                    user_id = entry.get("user_id")
-                    if type(user_id) is not int or user_id < 1:
-                        # A row that stands for nobody with access is left unread, as if not listed.
-                        if entry.get("status") == NOT_ELIGIBLE_REASON and entry.get("identity") is None \
-                                and entry.get("grant") is None:
-                            continue
-                        raise VaultRefused("server_fault")
+                if isinstance(entry, Mapping) and not _usable_user_id(entry.get("user_id")):
+                    raise VaultRefused("server_fault")
         personal = is_personal_scope(vault)
         # A team answer may leave the label out; a personal one may not.
         if personal != (vault.get("kind") == "personal"):

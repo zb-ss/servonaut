@@ -17,7 +17,7 @@ from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
 from . import crypto, key_change_items, rotation2
 from . import left_out as left_out_holders
-from .identity_approval import approve_if_accepted
+from .identity_approval import approve_if_accepted, given_already, keeping_a_no
 from .identity_map import identities_of
 from .display import (
     UNKNOWN_STATUS_REASON,
@@ -238,6 +238,23 @@ _COVERAGE = {
 }
 
 
+def _add_left_out(
+    result: dict[str, Any], vault: Mapping[str, Any], left_out: list[dict[str, Any]], *, newer_rule: bool,
+) -> None:
+    """Put who this app gave no key to into the answer's ``skipped``; only a list of the service's is read."""
+    answered = result.get("skipped")
+    if not isinstance(answered, list):
+        if left_out:
+            result["skipped"] = list(left_out)
+        elif newer_rule:
+            result.pop("skipped", None)  # nothing that can be said
+    elif newer_rule:  # the service's rows, under the names of the verified list
+        if answered or left_out:
+            result["skipped"] = [*left_out_holders.answered_rows(answered, vault, left_out), *left_out]
+    elif left_out:
+        result["skipped"] = [*answered, *left_out]
+
+
 def _coverage_refusal(vault: Mapping[str, Any], exc: APIError) -> str | None:
     """What to say when the service finds the new key sealed to too few or the wrong ones; else None."""
     left_out = _recovery_keys_left_out(vault, exc)
@@ -305,6 +322,8 @@ class RotationService:
         # Approvals given in either attempt: a no afterwards does not take them back.
         approved: list[Mapping[str, Any]] = []
         kept = dict(typed or {})  # and what either attempt is shown
+        if approval is not None and key_change_items.switched_on(self._vaults):
+            approval = keeping_a_no(approval)
         try:
             return self._with_earlier(vault_id, await self._rotate_once(
                 vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved,
@@ -366,6 +385,7 @@ class RotationService:
         if not (newer_rule and ask):  # who can answer now is not told what was refused before
             await self._repeat_refusal(vault, vault_id, digest, waits)
         said: list[str] = []
+        unnamed: str | None = None
         try:
             # Items first: a refusal must come before any approval is asked or sent.
             items = await key_change_items.items_for_change(
@@ -381,7 +401,8 @@ class RotationService:
                 held_for_approval=held_for_approval, approved=approved)
             escrow_grants = self._escrow_grants(vault, new_version, new_public, new_key, identity)
             if newer_rule:  # the last question, from what is about to be sent
-                left_out = await self._name_left_out(vault, grants, ask, left_out, held_for_approval, approved)
+                left_out, unnamed = await self._name_left_out(
+                    vault, grants, ask, left_out, held_for_approval, approved)
         except VaultRotationBlockedError as exc:
             self._refusals[vault_id] = (digest, time.monotonic(), str(exc), exc.item_id)
             raise
@@ -431,6 +452,7 @@ class RotationService:
         # This client's own finding: nothing of that name is taken from the service.
         result.pop("reported_items_note", None)
         result.pop("others_wait_note", None)
+        result.pop("unnamed_holders_note", None)
         result.pop("state_note", None)
         if unnoted:
             result["state_note"] = unnoted
@@ -439,28 +461,30 @@ class RotationService:
         others = others_wait_sentence(waiting)
         if others:
             result["others_wait_note"] = others
-        rows = result.get("skipped") or []
-        if newer_rule:  # the service's rows, under the names of the verified list
-            rows = left_out_holders.answered_rows(rows, vault, left_out)
-        if rows or left_out:
-            result["skipped"] = [*rows, *left_out]
+        if unnamed:
+            result["unnamed_holders_note"] = unnamed
+        _add_left_out(result, vault, left_out, newer_rule=newer_rule)
         return result
 
     async def _name_left_out(
         self, vault: Mapping[str, Any], grants: list[dict[str, Any]], ask: KeyChangeAnswer | None,
         left_out: list[dict[str, Any]], held_for_approval: list[Mapping[str, Any]],
         approved: list[Mapping[str, Any]],
-    ) -> list[dict[str, Any]]:
-        """Ask about everybody with access who gets no grant; the result rows with them in."""
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Ask about everybody with access who gets no grant.
+
+        Returns the result rows with them in, and the line about holders no row names.
+        """
         found = left_out_holders.unkeyed(self._vaults, vault, grants, held_for_approval=held_for_approval)
-        if found and ask is not None:
+        unnamed = left_out_holders.unnamed_line(left_out_holders.unnamed_holders(vault, grants, found))
+        if (found or unnamed) and ask is not None:
             own_id = str(current_identity(self._vaults._identity_store).identity_id)
             question = left_out_holders.question(
                 str(vault["vault_id"]), [], found, key_change_items.named_person,
-                nobody_else=all(grant.get("recipient_identity_id") == own_id for grant in grants))
+                nobody_else=all(grant.get("recipient_identity_id") == own_id for grant in grants), unnamed=unnamed)
             if await answer_of(ask, question) is not True:
                 raise VaultRotationBlockedError(left_out_holders.refusal(approved))
-        return left_out_holders.replace_rows(left_out, found)
+        return left_out_holders.replace_rows(left_out, found), unnamed
 
     async def _settle_note(self, vault_id: str) -> str | None:
         """Read the changed vault once, so that a note asking for this change is dropped."""
@@ -645,7 +669,7 @@ class RotationService:
 
         recipients = await self._recipients(
             vault, identity, approval, [] if waiting is None else waiting, left_out, approve,
-            held_for_approval=held_for_approval)
+            held_for_approval=held_for_approval, approved=approved)
         grants: list[dict[str, Any]] = []
         for recipient in recipients:
             fingerprint_value = recipient["fingerprint"]
@@ -662,6 +686,7 @@ class RotationService:
         self, vault: Mapping[str, Any], identity: Any, approval: Approval | None, waiting: list[str],
         left_out: list[dict[str, Any]] | None, approve: Callable[..., Awaitable[None]], *,
         held_for_approval: list[Mapping[str, Any]] | None = None,
+        approved: list[Mapping[str, Any]] | None = None,
     ) -> list[Mapping[str, Any]]:
         """Who gets the new key, oneself first; *approve* records an approval a person just gave."""
         own_id = str(identity.identity_id)
@@ -727,11 +752,14 @@ class RotationService:
             # signed server approval below; until then it is excluded entirely.
             if changed or doubtful or status == "awaiting_approval":
                 fingerprint = pins.verify_identity(recipient)
-                if approval is None or not await approve_if_accepted(
+                # A yes of an earlier attempt of this call stands while the pin does: nothing is asked or sent twice.
+                stands = key_change_items.switched_on(self._vaults) and given_already(approved or [], entry) \
+                    and not pins.differs_from_current(recipient)
+                if not stands and (approval is None or not await approve_if_accepted(
                     self._vaults, recipient,
                     lambda is_changed: approval(entry, crypto.safety_number(fingerprint), is_changed),
                     changed=changed, send=lambda: approve(vault, entry, fingerprint, identity),
-                ):
+                )):
                     if held_for_approval is not None:
                         held_for_approval.append(entry)
                     if doubtful:

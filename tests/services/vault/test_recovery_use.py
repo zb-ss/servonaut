@@ -11,8 +11,11 @@ import pytest
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import key_change_items, recovery_use
 from servonaut.services.vault.command_service import VaultCommandService
+from servonaut.services.vault.display import grant_summary
 from servonaut.services.vault.formats import TWO
-from servonaut.services.vault.team_vault_client import VaultUserError
+from servonaut.services.vault.grant_processor import GrantProcessor
+from servonaut.services.vault.identity_review import IdentityReview
+from servonaut.services.vault.team_vault_client import VaultRotationBlockedError, VaultUserError
 
 from test_formats import ALICE, BOB
 from test_newer_grants import VAULT, keyed
@@ -391,3 +394,38 @@ async def test_a_newer_key_for_an_older_vault_is_a_step_back(switch: bool, said:
         await VaultCommandService.recover_escrow(service, vault_id=VAULT, escrow_key="SVTR2-AAAA")
 
     assert (said in str(caught.value)) if said else "never goes back" not in str(caught.value)
+
+
+def command(owner: Loser) -> Any:
+    """The command facade over the fake, for a grant run of this one vault."""
+    client = owner.client
+    return SimpleNamespace(
+        store=SimpleNamespace(identity=ALICE), vaults=client, rotation=owner.rotation, items=owner.here.items,
+        grants=GrantProcessor(client), identity_review=IdentityReview(client),
+        config=SimpleNamespace(vault=SimpleNamespace(auto_grant=True)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("through", ["vault rotate", "vault grants process"])
+async def test_no_key_change_is_advised_or_made_with_a_key_that_opens_nothing(
+    tmp_path: Path, through: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+
+    def unreadable(*_args: Any) -> bytes:
+        raise recovery_use.VaultCryptoError("no")
+
+    monkeypatch.setattr(recovery_use, "newer_items", SimpleNamespace(unwrap=unreadable))
+    done = await owner.recover(ask=says_yes([]))
+    assert NOT_OPEN in done["reason"] and "next" not in done
+    owner.service.sent.clear()
+
+    if through == "vault rotate":
+        with pytest.raises(VaultRotationBlockedError, match=NOT_OPEN):
+            await owner.rotation.rotate(VAULT)
+    else:
+        said = grant_summary(await VaultCommandService.process_grants(command(owner), vault_id=VAULT))
+        assert "The vault key was not changed: " + NOT_OPEN in said
+
+    assert owner.asked_for() == [] and owner.service.answer["current_version"] == 1

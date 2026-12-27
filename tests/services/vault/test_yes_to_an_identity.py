@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from servonaut.services.api_client import APIError
+from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_approval import approve_if_accepted
+from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.team_vault_client import VaultRotationBlockedError
 
 from test_key_change_refusals import switched_on
@@ -155,6 +158,86 @@ async def test_a_yes_in_a_grant_run_keeps_the_id_only_after_the_request(tmp_path
 
     assert made.shown == [MEMBER.user_id]
     assert await made.waits() is (how is not None)
+
+
+def command(made: Team, *, may_grant: bool = False) -> Any:
+    """The command facade over the fake: a grant run with its review of identities."""
+    client = made.service.client
+
+    async def vaults() -> list[dict]:
+        return [{"vault_id": VAULT_ID}]
+
+    client.list_vaults = vaults
+    if may_grant:
+        made.service.vault["permissions"] = {"grant": True}
+    return SimpleNamespace(
+        store=SimpleNamespace(identity=OWNER), vaults=client, rotation=made.service.rotation,
+        items=made.service.item_service, grants=GrantProcessor(client), identity_review=IdentityReview(client),
+        config=SimpleNamespace(vault=SimpleNamespace(auto_grant=True)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("earlier", ["in use", "retired"])
+@pytest.mark.parametrize("grant", ["listed", "none"])
+async def test_a_yes_in_the_review_of_a_grant_run_is_the_same_act(tmp_path, earlier: str, grant: str) -> None:
+    made = team(tmp_path, earlier)
+    await made.changes()
+    if grant == "none":
+        row_of(made.service, MEMBER)["grant"] = None
+    facade = command(made)
+
+    await VaultCommandService.process_grants(facade, vault_id=VAULT_ID, approval=made.yes)
+    assert not await made.waits()
+    await VaultCommandService.process_grants(facade, vault_id=VAULT_ID, approval=made.yes)
+
+    assert made.shown == [MEMBER.user_id]
+    await made.change_key()
+    assert MEMBER.user_id in made.keyed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["awaiting_approval", "identity_changed"])
+async def test_no_safety_number_is_shown_twice_when_the_service_still_lists_the_change(tmp_path, status) -> None:
+    made = team(tmp_path)
+    await made.changes()
+    rotate, calls = made.service._rotate, []
+
+    def changed_once(body: dict) -> dict:
+        calls.append(body)
+        if len(calls) == 1:
+            row_of(made.service, MEMBER).update(status="identity_changed", approval=None)
+            raise APIError(status=409, code="version_conflict", message="again")
+        return rotate(body)
+
+    made.service._rotate = changed_once
+    row_of(made.service, MEMBER)["status"] = status
+
+    await made.change_key()
+
+    assert made.shown == [MEMBER.user_id] and len(calls) == 2
+    assert sum(1 for path in made.service.posts if path.endswith("/approve")) == 1
+    assert MEMBER.user_id in made.keyed()
+
+
+@pytest.mark.asyncio
+async def test_a_no_to_a_safety_number_stands_for_the_whole_call(tmp_path) -> None:
+    made = team(tmp_path)
+    await made.changes()
+    rotate, calls, shown = made.service._rotate, [], []
+
+    def changed_once(body: dict) -> dict:
+        calls.append(body)
+        if len(calls) == 1:
+            raise APIError(status=409, code="version_conflict", message="again")
+        return rotate(body)
+
+    made.service._rotate = changed_once
+
+    await made.service.rotation.rotate(
+        VAULT_ID, approval=lambda entry, number, changed: shown.append(number) or False,
+        ask=lambda question: True)
+
+    assert len(shown) == 1 and len(calls) == 2
 
 
 @pytest.mark.asyncio

@@ -35,7 +35,7 @@ from .recovery_key_v2 import (
 from .removed_keys import excluded_ids, short_id
 from .roster_pins import decode_b64
 from .rotation import _live_rows, _ReadWaits
-from .team_vault_client import require_current_grant
+from .team_vault_client import VaultRotationBlockedError, require_current_grant
 from .typed_recovery_key import digest_if_typed
 
 logger = logging.getLogger(__name__)
@@ -61,7 +61,7 @@ _ASK_SOMEBODY = (
 _NOT_DECIDED = "Nothing was sent: nothing was decided about the recovery key {key}."
 _NO_ITEM_OPENS = (
     "not one item of the vault opens with what the recovery key gave, so it may not be the key your items were "
-    "saved with. Try another recovery key, ask somebody else who holds the vault to let you in, or ask support"
+    "saved with. Ask another owner or admin who can open the vault to change the vault key, or ask support"
 )
 _EMPTY = (
     "This vault has no items, so nothing shows that what the recovery key opened is the vault key that was used "
@@ -82,6 +82,14 @@ _OTHERS_FIRST = {
         "you back in."
     ),
 }
+
+
+class Recovered(dict):
+    """What a recovery with a printed key did; no answer of the service is one of these."""
+
+
+class VaultNoItemOpensError(VaultRotationBlockedError):
+    """The vault key held opens nothing that was saved; no key change and no grant may be made with it."""
 
 
 async def notice(client: Any, vault_id: str) -> list[str]:
@@ -259,10 +267,8 @@ async def _change_key(
     ask: KeyChangeAnswer | None, key_change: KeyChange,
 ) -> dict[str, Any]:
     label = found.recovery.label
-    result: dict[str, Any] = {
-        "vault_id": vault_id, "escrow_id": found.escrow_id, "label": label, "recovered": True,
-        "vault_key_changed": False,
-    }
+    result = Recovered(
+        vault_id=vault_id, escrow_id=found.escrow_id, label=label, recovered=True, vault_key_changed=False)
     notes = []
     if not found.recovery.owner_verified and found.problem is None:
         notes.append(_UNKNOWN_OWNER.format(label=f'"{terminal_safe(label)}"'))
@@ -278,7 +284,8 @@ async def _change_key(
     except Exception as exc:  # the recovery stands; say what is left to do
         logger.warning("The vault key was not changed after a recovery: %s", type(exc).__name__)
         result["reason"] = vault_failure_reason(exc)
-        result["next"] = f"servonaut vault rotate --vault {terminal_safe(vault_id)}"
+        if not isinstance(exc, VaultNoItemOpensError):  # a key change would stop at the first item
+            result["next"] = f"servonaut vault rotate --vault {terminal_safe(vault_id)}"
     else:
         result["vault_key_changed"] = True
         result["rotation"] = changed
@@ -297,18 +304,29 @@ async def _require_an_item_opens(service: Any, vault_id: str, ask: KeyChangeAnsw
     require_current_grant(case.vault)
     waits = _ReadWaits()
     rows = _live_rows(await service._all_item_metadata(vault_id, waits))
+    if rows:
+        await require_one_opens(service, case.chain, vault_key, rows, waits)
+        return
+    question = KeyChangeQuestion((_EMPTY,), "Change the vault key and go on?")
+    if ask is None or await answer_of(ask, question) is not True:
+        raise VaultUserError(_EMPTY_NOT_CONFIRMED)
+
+
+async def require_one_opens(
+    service: Any, chain: Any, vault_key: bytes, rows: list[dict[str, Any]], waits: _ReadWaits, *, lead: str = "",
+) -> None:
+    """Refuse when there are items and *vault_key* opens none of them; *lead* starts the sentence."""
+    if not rows:
+        return
     for row in rows:
         try:
             if "wrapped_item_key" not in row:
-                row = await waits.read(lambda item=row["item_id"]: service._items.get_item(vault_id, item))
+                row = await waits.read(
+                    lambda item=row["item_id"]: service._items.get_item(chain.vault_id, item))
             newer_items.unwrap(
-                case.chain, vault_key, decode_b64(row["wrapped_item_key"], "item.wrapped_item_key"),
+                chain, vault_key, decode_b64(row["wrapped_item_key"], "item.wrapped_item_key"),
                 str(row["item_id"]), int(row["revision"]))
         except (VaultRefused, VaultCryptoError, IntegrityError, KeyError, ValueError):
             continue
         return
-    if rows:
-        raise VaultUserError(_NO_ITEM_OPENS)
-    question = KeyChangeQuestion((_EMPTY,), "Change the vault key and go on?")
-    if ask is None or await answer_of(ask, question) is not True:
-        raise VaultUserError(_EMPTY_NOT_CONFIRMED)
+    raise VaultNoItemOpensError(lead + _NO_ITEM_OPENS)
