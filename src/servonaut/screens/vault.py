@@ -1394,6 +1394,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._link_timer: Optional[Timer] = None
         self._link_checking = False
         self._link_fingerprint = ""
+        # Your identity fingerprint in the forms the status line shows it.
+        self._status_fingerprints: set[str] = set()
         self._facts_name_your_number = False
         # Where the vault can't work the screen only says so: no dead controls.
         self._unsupported = platform_support.vault_unsupported()
@@ -1608,7 +1610,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _status(self, message: str) -> None:
         self._status_raw = message
-        self.query_one("#vault_status", Static).update(markup_literal(self.scrub_for_display(message)))
+        shown = self.scrub_for_display(message)
+        if getattr(self.app, "demo_mode", False):
+            for fingerprint in self._status_fingerprints:
+                shown = shown.replace(fingerprint, tr("(hidden)"))
+        self.query_one("#vault_status", Static).update(markup_literal(shown))
 
     def refresh_after_demo_toggle(self) -> None:
         """Repaint cached metadata after demo mode changes without re-fetching."""
@@ -2407,6 +2413,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         fingerprint = self._link_fingerprint
         if len(fingerprint) > 20:
             fingerprint = f"{fingerprint[:8]}…{fingerprint[-8:]}"
+        if fingerprint:
+            self._status_fingerprints.add(fingerprint)
         self._status("\n".join((
             tr("Check your e-mail."),
             sent,
@@ -2589,6 +2597,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         fingerprint = getattr(status, "fingerprint", None)
         if fingerprint is None and isinstance(status, Mapping):
             fingerprint = status.get("fingerprint") or status.get("local_identity")
+        if fingerprint:
+            self._status_fingerprints.add(str(fingerprint))
         line = (
             tr("Identity fingerprint: {fingerprint}", fingerprint=fingerprint)
             if fingerprint else tr("Identity fingerprint: not enrolled")

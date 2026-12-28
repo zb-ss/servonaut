@@ -27,7 +27,7 @@ def _claimed() -> dict:
 
 
 _SAYS_OWN = [
-    lambda own: vault_words.status(_claimed(), None, own),
+    lambda own: vault_words.status({"remote": {"identity": {"identity_id": "i"}}, "local_identity": OTHER}, None, own),
     lambda own: vault_words.set_up(_claimed(), own),
     lambda own: vault_words.recovered(_claimed(), own),
     vault_words.identity_confirmed,
@@ -212,3 +212,115 @@ def test_the_next_step_does_not_ask_to_add_a_computer_that_holds_keys(has_file, 
     status = {"remote": {"identity": {"trust_status": "confirmed"}}, "local_identity": None}
 
     assert asyncio.run(service.next_step(status))["code"] == code
+
+
+def test_a_command_that_asks_without_a_terminal_says_so(capsys, monkeypatch):
+    def nothing_to_read(*_args, **_kwargs):
+        raise EOFError
+
+    class Service:
+        pass
+
+    monkeypatch.setattr(cli_vault, "read_hidden", nothing_to_read)
+    cli_vault.set_vault_service_factory(Service)
+    try:
+        assert cli_vault.handle_vault_command(_parser().parse_args(["vault", "recover"])) == 1
+    finally:
+        cli_vault.set_vault_service_factory(None)
+
+    error = capsys.readouterr().err
+    assert "A terminal is needed" in error and "EOFError" not in error
+
+
+def _store(tmp_path, *, key_file: bool):
+    from servonaut.services.vault.identity_store import IdentityStore
+
+    store = IdentityStore(tmp_path / "identity.json")
+    if key_file:
+        (tmp_path / "identity.json").write_text("{}")
+    return store
+
+
+@pytest.mark.parametrize("key_file, words", [
+    (True, "unlock your system keyring"), (False, "has no vault identity yet"),
+])
+def test_commands_that_need_the_keys_tell_a_locked_file_from_none(tmp_path, key_file, words):
+    from servonaut.services.vault.identity_store import IdentityStoreError
+    from servonaut.services.vault.team_vault_client import current_identity
+    from servonaut.services.vault.errors import VaultUserError
+
+    store = _store(tmp_path, key_file=key_file)
+
+    for ask in (store.signer, lambda: current_identity(store)):
+        with pytest.raises((IdentityStoreError, VaultUserError), match=words):
+            ask()
+
+
+def test_the_locked_step_names_the_way_out_of_a_lost_key():
+    from servonaut.services.vault import onboarding
+
+    message = onboarding.KEYS_LOCKED.message
+
+    assert "vault devices add" in message and "vault recover" in message
+
+
+@pytest.mark.parametrize("method, extra", [
+    ("add_device", {}), ("recover", {"recovery_key": "SVRK1-AAAA"}),
+])
+def test_no_device_is_asked_for_where_its_key_could_not_be_kept(tmp_path, monkeypatch, method, extra):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from servonaut.services.vault import command_service, identity_store
+
+    monkeypatch.delenv("SERVONAUT_VAULT_DEVICE_KEY", raising=False)
+    monkeypatch.setattr(identity_store, "_keyring_module", lambda: None)
+    monkeypatch.setattr(command_service, "_check_recovery_key", lambda _key: None)
+    service = command_service.VaultCommandService.__new__(command_service.VaultCommandService)
+    service.store = _store(tmp_path, key_file=True)
+    service.identity = MagicMock(register_pending_device=AsyncMock())
+    service._apply_key_store_setting = lambda: None
+    service.auth = SimpleNamespace(user_id=7)
+
+    with pytest.raises(identity_store.IdentityStoreError, match="no trusted OS keyring"):
+        asyncio.run(getattr(service, method)(device_name=None, platform=None, **extra))
+
+    service.identity.register_pending_device.assert_not_awaited()
+
+
+def test_a_key_that_is_gone_from_the_keyring_is_replaced_by_adding_the_device_again(tmp_path, monkeypatch):
+    """The way out the locked step names: saving a new identity over the unreadable file works."""
+    from types import SimpleNamespace
+
+    from servonaut.services.vault import identity_store
+
+    kept: dict = {}
+    ring = SimpleNamespace(
+        set_password=lambda service, account, value: kept.__setitem__(account, value),
+        get_password=lambda service, account: kept.get(account),
+        delete_password=lambda service, account: kept.pop(account, None),
+    )
+    monkeypatch.delenv("SERVONAUT_VAULT_DEVICE_KEY", raising=False)
+    monkeypatch.setattr(identity_store, "_keyring_module", lambda: ring)
+    path = tmp_path / "private" / "identity.json"
+    identity_id = "11111111-1111-4111-8111-111111111111"
+    first = identity_store.IdentityStore(path)
+    first.save_new(first.create(identity_id=identity_id, user_id=7))
+    kept.clear()
+
+    store = identity_store.IdentityStore(path)
+    with pytest.raises(identity_store.IdentityStoreError):
+        store.load()
+    store.check_can_keep_key(7)
+    assert not kept  # the probe leaves nothing behind
+    store.save(identity_store.IdentityStore.generate_identity(identity_id=identity_id, user_id=7))
+
+    assert identity_store.IdentityStore(path).load().user_id == 7
+
+
+def test_after_a_reset_the_replaced_number_is_not_shown_as_yours():
+    lines = vault_words.status(_claimed(), None, OWN)
+    warning = " ".join(vault_words.status_warning(_claimed(), OWN))
+
+    assert not any("safety number" in line for line in lines)
+    assert "expected after a reset" in warning and "did not reset your vault identity yourself" in warning

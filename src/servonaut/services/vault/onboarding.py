@@ -66,7 +66,8 @@ RECOVER_DEVICE = NextStep(
 )
 KEYS_LOCKED = NextStep(
     "keys_locked",
-    "Unlock your system keyring (your desktop's password store), then try again.",
+    "Unlock your system keyring (your desktop's password store), then try again. If it is unlocked "
+    "already and this stays, run `servonaut vault devices add` or `servonaut vault recover`.",
     "servonaut vault status",
 )
 REMOVED_DEVICE = NextStep(

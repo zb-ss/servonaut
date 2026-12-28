@@ -50,8 +50,8 @@ from servonaut.services.vault.display import (
     terminal_safe,
 )
 from servonaut.services.vault.errors import (
-    UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultAppUpdateNeeded, VaultDuplicateKey, VaultKeyInUse,
-    VaultUserError,
+    UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultAppUpdateNeeded, VaultDeviceRejected,
+    VaultDuplicateKey, VaultKeyInUse, VaultUserError,
     vault_failure_reason,
 )
 from servonaut.services.vault.reset_impact import spent_recovery_key_note
@@ -831,10 +831,7 @@ _RECOVERY_GROUP_TRIES = 3
 _IMPORT_CANCELLED = "Import cancelled; nothing was stored."
 _ADD_AGAIN = "start `servonaut vault devices add` on the other computer again."
 _REQUEST_REJECTED = f"Stopped. The request was rejected: {_ADD_AGAIN}"
-_REJECTION_LOST = (
-    "Stopped. The rejection did not reach the service, and this request can no longer be approved: "
-    + _ADD_AGAIN
-)
+_REJECTION_UNCONFIRMED = f"Stopped. The request was not confirmed as rejected: {_ADD_AGAIN}"
 _NOTHING_RESET = "Stopped. Nothing was reset."
 
 
@@ -1621,8 +1618,8 @@ async def _handle(args: argparse.Namespace) -> int:
                 except Exception as exc:
                     if not stops:
                         raise
-                    # This sentence is the service's answer to the rejection having arrived.
-                    return stopped(_REQUEST_REJECTED if isinstance(exc, VaultUserError) else _REJECTION_LOST)
+                    rejected = isinstance(exc, VaultDeviceRejected)
+                    return stopped(_REQUEST_REJECTED if rejected else _REJECTION_UNCONFIRMED)
                 if output:
                     _print_json(result)
                 else:
@@ -1888,6 +1885,9 @@ async def _handle(args: argparse.Namespace) -> int:
                 "device_still_trusted": {"refused": True, "removed": False}.get(exc.outcome),
             })
         print(str(exc), file=sys.stderr)
+        return _EXIT_ERROR
+    except EOFError:
+        print("A terminal is needed to answer this command's question.", file=sys.stderr)
         return _EXIT_ERROR
     except APIError as exc:
         message = await _not_found_message(services, args) if exc.status == 404 else None

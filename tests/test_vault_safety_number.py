@@ -137,3 +137,22 @@ async def test_demo_mode_hides_the_identifiers_in_the_details_panel() -> None:
 
         await _demo(app, pilot, False)
         assert _OTHER in await _facts(screen, pilot)
+
+
+@pytest.mark.asyncio
+async def test_demo_mode_hides_your_fingerprint_in_the_status_line() -> None:
+    app = _StyledVaultHost(_Waiting())
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app)
+        assert _OWN in _text(screen, "#vault_status")
+
+        await _demo(app, pilot, True)
+        await wait_until(lambda: _OWN not in _text(screen, "#vault_status"))
+        assert "Identity fingerprint: (hidden)" in _text(screen, "#vault_status")
+
+        screen._wait_for_link({"fingerprint": _OWN})
+        status = _text(screen, "#vault_status")
+        assert "Identity fingerprint (hidden)" in status and _OWN[:8] not in status
+
+        await _demo(app, pilot, False)
+        await wait_until(lambda: _OWN[:8] in _text(screen, "#vault_status"))

@@ -81,6 +81,7 @@ from .errors import (
     VaultKeyInUse,
     VaultRecoveryNotConfirmed,
     VaultAppUpdateNeeded,
+    VaultDeviceRejected,
     VaultUserError,
     is_transport_failure,
     loggable_failure,
@@ -1279,6 +1280,7 @@ class VaultCommandService:
         # A mistyped key is refused here, before a device is registered for it.
         _check_recovery_key(recovery_key)
         user_id = await self._user_id()
+        self.store.check_can_keep_key(user_id)
         self.identity.begin_pending_device()
         try:
             registered = await self.identity.register_pending_device(
@@ -1322,6 +1324,7 @@ class VaultCommandService:
         """
         self._apply_key_store_setting()
         user_id = await self._user_id()
+        self.store.check_can_keep_key(user_id)
         pending = self.identity.begin_pending_device()
         self._shown_safety_number = None
         try:
@@ -1437,7 +1440,7 @@ class VaultCommandService:
             raise
         if not await self._confirmed(confirmation, safety_number):
             await self.identity.reject_device(device_id, reason="sas_mismatch")
-            raise VaultUserError("device safety number was not confirmed; registration was rejected")
+            raise VaultDeviceRejected("device safety number was not confirmed; registration was rejected")
         return await self.identity.approve_pinned_device(
             pin, approval, approver_nonce=approver_nonce, confirmed_sas=safety_number,
         )

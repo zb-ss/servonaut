@@ -65,13 +65,18 @@ def _device(device: Mapping[str, Any]) -> str:
     return f'"{_text(device.get("name"), "unnamed")}"'
 
 
+def _replaced(answer: Any, own_fingerprint: str | None) -> bool:
+    """Whether the account has another vault identity now than the one this computer holds."""
+    named = _map(_map(_map(answer).get("remote")).get("identity")).get("fingerprint")
+    return own_fingerprint not in (None, "", KEYS_LOCKED) and bool(named) and named != own_fingerprint
+
+
 def status_warning(answer: Any, own_fingerprint: str | None) -> list[str]:
     """Said before anything else when the account's identity is not the one held here."""
-    named = _map(_map(_map(answer).get("remote")).get("identity")).get("fingerprint")
-    if own_fingerprint in (None, "", KEYS_LOCKED) or not named or named == own_fingerprint:
+    if not _replaced(answer, own_fingerprint):
         return []
-    return ["The Servonaut service names another vault identity for your account than the one this computer "
-            "holds. If you did not reset it on another computer, contact support."]
+    return ["Your account now has another vault identity than the one this computer holds. That is expected "
+            "after a reset; if you did not reset your vault identity yourself, contact support."]
 
 
 def status(answer: Any, own_device_id: str | None = None, own_fingerprint: str | None = None) -> list[str]:
@@ -79,7 +84,9 @@ def status(answer: Any, own_device_id: str | None = None, own_fingerprint: str |
     answer = _map(answer)
     remote = _map(answer.get("remote"))
     identity = _map(remote.get("identity"))
-    lines = _own_safety_line(own_fingerprint) if identity or own_fingerprint else []
+    # The number of a replaced identity is nobody's "yours" any more.
+    shown = (identity or own_fingerprint) and not _replaced(answer, own_fingerprint)
+    lines = _own_safety_line(own_fingerprint) if shown else []
     pending = _map(remote.get("pending_reset"))
     if pending:
         lines.append("A reset of your vault identity is waiting for the link in the e-mail "

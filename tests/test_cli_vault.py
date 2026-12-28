@@ -133,14 +133,27 @@ def test_declined_device_approval_says_why(capsys) -> None:
     assert "RuntimeError" not in error
 
 
-@pytest.mark.parametrize("arrives, said", [
-    (True, "The request was rejected: start `servonaut vault devices add` on the other computer again."),
-    (False, "The rejection did not reach the service, and this request can no longer be approved"),
-])
-def test_ctrl_c_at_the_device_safety_number_rejects_the_request(capsys, monkeypatch, arrives, said) -> None:
-    from servonaut.cli.prompting import StoppedAtQuestion
-    from servonaut.services.vault.errors import VaultUserError
+_NOT_CONFIRMED = "The request was not confirmed as rejected: start `servonaut vault devices add`"
 
+
+@pytest.mark.parametrize("outcome, said", [
+    ("rejected", "The request was rejected: start `servonaut vault devices add` on the other computer again."),
+    ("no_answer", _NOT_CONFIRMED),
+    ("refused", _NOT_CONFIRMED),
+    ("not_sent", _NOT_CONFIRMED),
+])
+def test_ctrl_c_at_the_device_safety_number_rejects_the_request(capsys, monkeypatch, outcome, said) -> None:
+    from servonaut.cli.prompting import StoppedAtQuestion
+    from servonaut.services.api_client import APIError
+    from servonaut.services.vault.errors import VaultDeviceRejected
+    from servonaut.services.vault.identity_store import IdentityStoreError
+
+    failures = {
+        "rejected": VaultDeviceRejected("registration was rejected"),
+        "no_answer": ConnectionError("no route"),
+        "refused": APIError(code="approval_in_progress", message="x", status=409),
+        "not_sent": IdentityStoreError("the key store failed"),
+    }
     answers: list[bool] = []
 
     def stop(_sas):
@@ -151,9 +164,7 @@ def test_ctrl_c_at_the_device_safety_number_rejects_the_request(capsys, monkeypa
 
         async def approve_device(self, *, device_id, confirmation):
             answers.append(confirmation("063 920"))
-            if not arrives:
-                raise ConnectionError("no route")
-            raise VaultUserError("device safety number was not confirmed; registration was rejected")
+            raise failures[outcome]
 
     monkeypatch.setattr(vault, "_confirm_sas", stop)
     vault.set_vault_service_factory(Service)

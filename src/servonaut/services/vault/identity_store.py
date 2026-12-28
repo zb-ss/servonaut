@@ -26,7 +26,7 @@ from .crypto import (
     wrap_aad,
     x25519_public,
 )
-from .errors import NO_LOCAL_IDENTITY, VaultUserError
+from .errors import KEYS_UNREADABLE, NO_LOCAL_IDENTITY, VaultUserError
 from .platform_support import require_vault_platform
 from .state_lock import remove_stale_temporaries, state_lock
 
@@ -38,6 +38,12 @@ IDENTITY_REPLACED = (
 KEYS_DROPPED = (
     "the vault was locked on this computer while this was running; nothing more was signed, "
     "unlock it and try again"
+)
+
+_NO_KEYRING = (
+    "no trusted OS keyring is available; turn on Settings > Vault > "
+    "Allow encrypted file key storage (`vault.allow_file_key_store` in config.json), "
+    "or provide SERVONAUT_VAULT_DEVICE_KEY"
 )
 
 logger = logging.getLogger(__name__)
@@ -212,10 +218,27 @@ class IdentityStore:
         """Whether durable custody is present without unlocking or modifying it."""
         return self._path.exists()
 
+    def missing_identity_reason(self) -> str:
+        """What to say when no identity is unlocked: a key file that was not opened is not "none"."""
+        return KEYS_UNREADABLE if self.has_persisted_identity() else NO_LOCAL_IDENTITY
+
+    def check_can_keep_key(self, user_id: int) -> None:
+        """Refuse now where :meth:`save` could not protect the key of a new device.
+
+        Asked before a device is registered at the service, which would
+        otherwise be left with a device this computer never held.
+        """
+        if self._environment_key or os.environ.get("SERVONAUT_VAULT_DEVICE_KEY") or self._allow_file_key_store:
+            return
+        probe = str(uuid.uuid4())
+        if not _set_keyring_value(user_id, probe, "probe"):
+            raise IdentityStoreError(_NO_KEYRING)
+        _delete_keyring_value(user_id, probe)
+
     def signer(self) -> DeviceSigner:
         identity = self.identity
         if identity is None:
-            raise IdentityStoreError(NO_LOCAL_IDENTITY)
+            raise IdentityStoreError(self.missing_identity_reason())
         return identity.device
 
     def get_device_ssh_private_key(self) -> bytes | None:
@@ -476,11 +499,7 @@ class IdentityStore:
             return key, "keyring"
         if self._allow_file_key_store:
             return self._load_or_create_file_kek(key, create=True), "file"
-        raise IdentityStoreError(
-            "no trusted OS keyring is available; turn on Settings > Vault > "
-            "Allow encrypted file key storage (`vault.allow_file_key_store` in config.json), "
-            "or provide SERVONAUT_VAULT_DEVICE_KEY"
-        )
+        raise IdentityStoreError(_NO_KEYRING)
 
     def _load_or_create_file_kek(self, generated: bytes, *, create: bool) -> bytes:
         key_path = self._path.with_name("device-kek")
