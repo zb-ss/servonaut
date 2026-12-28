@@ -394,7 +394,6 @@ class AppearancePanel(LayoutRefitMixin, SettingsPanel):
 
     def on_mount(self) -> None:
         self.app.theme_changed_signal.subscribe(self, self._follow_app_theme)
-        super().on_mount()
         # The size is only known after the first layout; a panel chosen the
         # moment Settings opens may never get a resize event of its own.
         self.call_after_refresh(self._apply_layout_to_size)
