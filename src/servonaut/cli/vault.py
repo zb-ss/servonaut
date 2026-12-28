@@ -799,10 +799,14 @@ def _ask_hidden(prompt: str) -> str:
         raise
 
 
+class _NothingTyped(Exception):
+    """A question for a secret got an empty answer."""
+
+
 def _read_secret(prompt: str) -> str:
     value = _ask_hidden(prompt)
     if not value:
-        raise ValueError("No value entered.")
+        raise _NothingTyped
     return value
 
 
@@ -1948,6 +1952,9 @@ async def _handle(args: argparse.Namespace) -> int:
                 "device_still_trusted": {"refused": True, "removed": False}.get(exc.outcome),
             })
         print(str(exc), file=sys.stderr)
+        return _EXIT_ERROR
+    except _NothingTyped:
+        print("Nothing was typed, so nothing was changed.", file=sys.stderr)
         return _EXIT_ERROR
     except EOFError:
         print("A terminal is needed to answer this command's question.", file=sys.stderr)

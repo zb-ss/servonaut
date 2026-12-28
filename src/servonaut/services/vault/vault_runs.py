@@ -69,6 +69,9 @@ def failed_run(vault: Mapping[str, Any], exc: Exception) -> dict[str, Any]:
     else:
         reason = NO_ANSWER if _got_no_answer(exc) else ""
     run["vault_failed"] = {"kind": loggable_failure(exc), "reason": reason, "retry_helps": not not_verified}
+    if isinstance(exc, APIError) and (exc.status == 429 or exc.status >= 500):
+        # The reason already says when to try again.
+        run["vault_failed"]["says_when"] = True
     if vault_state(vault) == "recovery_key":
         # The command that opens it for this person, or "" where only somebody else has one.
         run[RECOVERY_KEY_ONLY] = escrow_recover_command(vault) if team_state(vault) == ESCROW else ""
