@@ -28,6 +28,7 @@ from servonaut.cli.prompting import (
     read_hidden,
     read_line,
     stopped,
+    yes_no,
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.removed_keys import short_id
@@ -671,7 +672,7 @@ def _confirm(args: argparse.Namespace, prompt: str) -> bool:
     if not sys.stdin.isatty():
         print(f"Refusing in a non-interactive shell without --yes: {prompt}", file=sys.stderr)
         return False
-    return read_line(f"{prompt} [y/N] ").strip().lower() in {"y", "yes"}
+    return read_line(yes_no(prompt)).strip().lower() in {"y", "yes"}
 
 
 # Said for Ctrl+C at a question that can come after a command has already changed something.
@@ -751,7 +752,7 @@ async def _recover(services: Any, args: argparse.Namespace, output: bool) -> int
     newer = release_switch().ready
     for line in (await _invoke(services, "recovery_notice", vault_id=args.vault)) if newer else ():
         print(line, file=sys.stderr)
-    if not _confirm(args, "Recover this vault with the offline escrow key"):
+    if not _confirm(args, "Recover this vault with its recovery key"):
         return _EXIT_ABORTED
     escrow_key = _read_secret("Escrow recovery key: ")
     asking = {"ask": _setup_questions()["ask"]} if newer else {}
@@ -1099,7 +1100,7 @@ def _confirm_reset(args: argparse.Namespace, impact: Any) -> bool:
     # A team vault that could not be checked counts like one that would be lost.
     blind = bool(impact.unchecked) or not impact.complete
     if not impact.team_vaults and not blind:
-        return _confirm(args, "Resetting an identity can remove vault access")
+        return _confirm(args, "Reset your vault identity")
     if not sys.stdin.isatty():
         print("Nothing was reset: losing a team vault has to be confirmed by typing its name in a terminal, "
               "and --yes does not skip that.", file=sys.stderr)
@@ -2308,7 +2309,7 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "upgrade":
             return await _upgrade(services, args, output)
         elif command == "rotate":
-            if not _confirm(args, "Rotate the vault key version"):
+            if not _confirm(args, "Change the key of this vault"):
                 return _EXIT_ABORTED
             asking = _rotation_questions(output)
             rotated = await _invoke(services, "rotate", vault_id=args.vault, **asking)

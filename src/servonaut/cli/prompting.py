@@ -71,6 +71,11 @@ def read_line(prompt: str = "", *, stream: TextIO | None = None, limit: int = -1
         return sys.stdin.readline(limit) if limit >= 0 else sys.stdin.readline()
 
 
+def yes_no(action: str) -> str:
+    """*action*, as a refusal without a terminal names it, put as a question that defaults to no."""
+    return f"{action}{'' if action.endswith('?') else '?'} [y/N] "
+
+
 def read_hidden(prompt: str, *, stream: TextIO | None = None) -> str:
     """Like :func:`read_line` for a secret: ``getpass``, which does not show what is typed."""
     with _question():
