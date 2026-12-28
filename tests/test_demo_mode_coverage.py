@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock, patch, call
 
 import pytest
+from textual.worker import WorkerState
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.services.interfaces import BucketListing
@@ -785,7 +786,7 @@ class TestNotifyOverride:
 
         with patch.object(ServonautApp, "notify", ServonautApp.notify):
             # Patch the super() call target directly
-            with patch("textual.app.App.notify", side_effect=_super_notify):
+            with patch("servonaut.widgets.notice_start.NoticeStartApp.notify", side_effect=_super_notify):
                 ServonautApp.notify(app, "Auth failed for 10.0.0.5")
 
         assert captured, "super().notify was not called"
@@ -806,7 +807,7 @@ class TestNotifyOverride:
         def _super_notify(message, *, title="", severity="information", timeout=None, markup=True):
             captured.append({"message": message})
 
-        with patch("textual.app.App.notify", side_effect=_super_notify):
+        with patch("servonaut.widgets.notice_start.NoticeStartApp.notify", side_effect=_super_notify):
             ServonautApp.notify(app, "Auth failed for 10.0.0.5")
 
         assert captured
@@ -825,7 +826,7 @@ class TestNotifyOverride:
         def _super_notify(message, *, title="", severity="information", timeout=None, markup=True):
             captured.append({"message": message, "title": title})
 
-        with patch("textual.app.App.notify", side_effect=_super_notify):
+        with patch("servonaut.widgets.notice_start.NoticeStartApp.notify", side_effect=_super_notify):
             ServonautApp.notify(app, "Connection error", title="Server 1.2.3.4 issue")
 
         assert captured
@@ -2281,6 +2282,7 @@ class TestKeyManagementDemoMode:
 
         mock_event = MagicMock()
         mock_event.worker = mock_worker
+        mock_event.state = WorkerState.SUCCESS
 
         with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
             with patch.object(screen, "query_one", return_value=mock_static):
@@ -2316,6 +2318,7 @@ class TestKeyManagementDemoMode:
 
         mock_event = MagicMock()
         mock_event.worker = mock_worker
+        mock_event.state = WorkerState.SUCCESS
 
         with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
             with patch.object(screen, "query_one", return_value=mock_static):
@@ -2351,6 +2354,7 @@ class TestKeyManagementDemoMode:
 
         mock_event = MagicMock()
         mock_event.worker = mock_worker
+        mock_event.state = WorkerState.SUCCESS
 
         with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
             with patch.object(screen, "query_one", return_value=mock_static):

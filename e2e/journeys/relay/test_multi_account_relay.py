@@ -22,6 +22,9 @@ import pytest
 
 from e2e.harness import aws, fleet
 from e2e.harness.fake_providers import hetzner as fake_hetzner
+from e2e.harness.hetzner_robot import PRIMARY as ROBOT_PRIMARY
+from e2e.harness.hetzner_robot import STAGING as ROBOT_STAGING
+from e2e.harness.hetzner_robot import robot_account, seed_robot_settings
 from e2e.harness.relay_events import (
     command_event,
     remediation_event,
@@ -97,6 +100,46 @@ def test_commands_reach_the_server_of_the_named_project(
     listing = json.dumps(wait_for_tool_result(fake_cloud, "tc-staging", listener)["result"])
     assert f"{STAGING}/{SHARED}" in listing and f"{STAGING}/{STAGING_LB_1.name}" in listing
     assert f"{PRIMARY}/{SHARED}" not in listing
+
+    assert listener.interrupt() in (0, 130)
+    assert "Traceback" not in listener.output()
+
+
+def test_commands_reach_dedicated_servers(journey, fake_cloud, providers, account_home, relay):
+    """A Robot server is found by name or login; a name used elsewhere too is refused."""
+    fleet.seed_provider_fleet(providers, ovh=False)
+    providers.hetzner.seed_servers([fleet.HZ_WEB_1])
+    seeds = HomeSeeder(journey.new_sandbox("robot-settings").home)
+    robot = seed_robot_settings(seeds, providers, multi=True)
+    home = account_home(
+        ai_tool_auto_approve="dangerous", hetzner=HomeSeeder.hetzner_config(), hetzner_robot=robot,
+    )
+    for label in (ROBOT_PRIMARY, ROBOT_STAGING):
+        robot_account(HomeSeeder(home.home), label)  # the password file its settings name
+    journey.shims.when("ssh", r"root@192\.0\.2\.153 .*uptime", stdout=" up 30 days\n")
+    journey.shims.when("ssh", r"root@192\.0\.2\.154 .*uptime", stdout=" up 40 days\n")
+    listener = relay(home).start()
+    user_id = wait_until_connected(fake_cloud, listener)
+    publish = fake_cloud.relay.publish
+
+    publish(command_event("cmd-name", user_id, "run_command", "store-1", {"command": "uptime"}))
+    by_name = wait_for_result(fake_cloud, "cmd-name", listener)
+    assert by_name["status"] == "success", by_name
+    assert "up 30 days" in by_name["output"]
+
+    reference = f"{ROBOT_STAGING}/{SHARED}"
+    publish(command_event("cmd-login", user_id, "run_command", reference, {"command": "uptime"}))
+    by_login = wait_for_result(fake_cloud, "cmd-login", listener)
+    assert by_login["status"] == "success", by_login
+    assert "up 40 days" in by_login["output"]
+
+    calls = len(journey.shims.calls("ssh"))
+    publish(command_event("cmd-shared", user_id, "run_command", SHARED, {"command": "uptime"}))
+    shared = wait_for_result(fake_cloud, "cmd-shared", listener)
+    assert shared["status"] == "error"
+    for candidate in (f"{PRIMARY}/{SHARED}", f"{ROBOT_PRIMARY}/{SHARED}", reference):
+        assert candidate in shared["error_message"]
+    assert len(journey.shims.calls("ssh")) == calls
 
     assert listener.interrupt() in (0, 130)
     assert "Traceback" not in listener.output()

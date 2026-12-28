@@ -76,10 +76,10 @@ async def test_first_launch_with_an_empty_home(tui, seed, fake_cloud):
         assert seed.read_config()["relay"]["base_url"] == fake_cloud.url
         # No cache and no reachable AWS: the fleet stays empty, the failure
         # is reported, and the app keeps running.
-        await t.wait_for_toast(r"AWS refresh failed", severity="warning")
+        await t.wait_for_text("AWS · could not be listed:")
         assert t.table_rows("InstanceTable") == []
-        # Nothing was cached, so the warning does not promise cached rows.
-        assert not any("Showing cached instances" in message for _, message in t.toasts())
+        # The line says it; a start sends no notice for it.
+        assert not any("AWS refresh failed" in message for _, message in t.toasts())
         assert t.screen_name() == "InstanceListScreen"
         # The update check asked the (fake) package index and found nothing newer.
         await t.wait_until(
@@ -257,4 +257,5 @@ async def test_a_home_without_aws_credentials_says_nothing_about_aws(tui, seed, 
         await t.settle()
         assert t.table_rows("InstanceTable") == []
         assert not [message for _, message in t.toasts() if "AWS" in message or "EC2" in message]
+        assert t.app.lasting_notes.all() == []
         assert aws.credentials_missing

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from servonaut.app import ServonautApp
+from servonaut.utils.lasting_notes import LastingNotes
 from tests.test_memory_sync_service import _make_module_result, _make_service
 from tests.test_memory_team_merge import SHARE_ID, _own, _service, _shared
 
@@ -29,6 +30,7 @@ def _setup(tmp_path, monkeypatch):
     app.memory_sync_service = sync
     app.fleet_service = None
     app.demo_mode = False
+    app.lasting_notes = LastingNotes()
     app.notify = MagicMock()
     sync.hold_unfolded_shares()
     return app, sync, posted
