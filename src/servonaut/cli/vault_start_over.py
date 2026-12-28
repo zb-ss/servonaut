@@ -40,6 +40,7 @@ from dataclasses import replace
 from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
+from servonaut.cli.prompting import StoppedAtQuestion, read_line
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.display import terminal_safe
 from servonaut.services.vault.errors import (
@@ -146,14 +147,10 @@ class _Command:
     def ask(self, prompt: str) -> str:
         """One typed line. Enter, the end of input and Ctrl+C stop the run."""
         sys.stdout.flush()
-        _tell(prompt, end="")
-        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
         try:
-            line = sys.stdin.readline()
-        except KeyboardInterrupt:
+            line = read_line(prompt)
+        except StoppedAtQuestion:
             line = ""
-        finally:
-            signal.signal(signal.SIGINT, previous)
         answer = line.rstrip("\r\n")
         if not line.endswith("\n"):
             _tell("")

@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from servonaut.cli.prompting import StoppedAtQuestion, read_hidden, read_line
 from servonaut.utils.instance_resolver import AmbiguousInstanceError
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.memory.status import STOPPED_REASON, is_stopped_instance
@@ -1105,8 +1106,7 @@ def _init_headless_sync_services(
         from servonaut.services.memory.retrieval_service import MemoryRetrievalService
 
         async def _stdin_passphrase() -> str:  # pragma: no cover
-            import getpass as _gp
-            return _gp.getpass("Memory Sync passphrase: ")
+            return read_hidden("Memory Sync passphrase: ")
 
         retrieval_service = MemoryRetrievalService(
             api_client=api_client,
@@ -1429,7 +1429,7 @@ class _StdinLines:
     """
 
     def read(self, prompt_name: str) -> str:
-        line = sys.stdin.readline()
+        line = read_line()
         if not line:
             raise _MoveInputUnavailable(f"No {prompt_name} was given on stdin.")
         value = line.rstrip("\r\n")
@@ -1449,7 +1449,7 @@ def _move_secret_provider(prompt: str, name: str, from_stdin: bool, lines: _Stdi
                 f"A terminal is needed to type the {name}. Use the matching --*-stdin flag to pipe it."
             )
         try:
-            value = getpass.getpass(prompt, stream=sys.stderr)
+            value = read_hidden(prompt, stream=sys.stderr)
         except (EOFError, KeyboardInterrupt) as exc:
             from servonaut.services.memory.custody_move import MoveAborted
 
@@ -1478,8 +1478,7 @@ def _confirm_move(args: Any) -> bool:
     if not sys.stdin.isatty():
         raise _MoveInputUnavailable("A terminal is needed to confirm. Use --yes to skip the question.")
     print(_move_confirm_text(args), file=sys.stderr)
-    print("Continue? [y/N] ", end="", file=sys.stderr, flush=True)
-    return sys.stdin.readline().strip().lower() in {"y", "yes"}
+    return read_line("Continue? [y/N] ").strip().lower() in {"y", "yes"}
 
 
 def _build_move_services(vault: Any) -> Tuple[Any, Any, Any, Any]:
@@ -1675,7 +1674,9 @@ def _cmd_move_key_to_vault(args: Any) -> int:
         summary = _run_async(_run_move(mover, config_sync, auth, args, use_json))
     except _MoveInputUnavailable as exc:
         return _fail_move(str(exc), _EXIT_USAGE_ERROR, use_json)
-    except (MoveAborted, KeyboardInterrupt):
+    except (MoveAborted, KeyboardInterrupt) as exc:
+        if isinstance(exc, StoppedAtQuestion):
+            print(file=sys.stderr)  # the answer's line is still open
         return _fail_move("Cancelled.", _EXIT_USER_ABORT, use_json)
     except MoveStopped as exc:
         return _fail_move(exc.message, _EXIT_GENERIC_ERROR, use_json)

@@ -1,0 +1,331 @@
+"""What the ``servonaut vault`` commands tell a person.
+
+One function per result: it takes the service's answer and returns the lines to
+print. Only the fields named here are shown, so a service that sends more adds
+nothing to the output; ``--json`` carries the whole record.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from servonaut.services.vault import crypto
+from servonaut.services.vault.ca_certificates import when_label
+from servonaut.services.vault.display import device_status_label, terminal_safe
+
+_EXPOSURE_REASONS = {
+    "member_removed": "a member was removed",
+    "identity_compromised": "an identity was reported compromised",
+    "device_compromised": "a device was reported compromised",
+}
+_RESOLUTIONS = {
+    "rotated": "the key was replaced", "removed": "the key was removed", "accepted_risk": "accepted risk",
+}
+_HOST_STATES = {
+    "verified": "accepted the new key; the old one still works",
+    "rebound": "uses the new key; the old one still works",
+    "old_key_removed": "accepts the new key; the old one was removed",
+    "new_key_removed": "unchanged: the old key is still in place",
+    "new_key_left": "the new key could not be taken off again",
+    "failed": "failed",
+}
+
+
+def _map(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _rows(value: Any) -> list[Mapping[str, Any]]:
+    return [row for row in value if isinstance(row, Mapping)] if isinstance(value, list) else []
+
+
+def _text(value: Any, default: str = "") -> str:
+    return terminal_safe(value) if value not in (None, "") else default
+
+
+def _when(value: Any, default: str = "never") -> str:
+    return when_label(value) if value else default
+
+
+def safety_number(fingerprint: Any) -> str:
+    """The safety number of *fingerprint* (hex), or "" where it is not one."""
+    try:
+        raw = bytes.fromhex(fingerprint)
+        return crypto.safety_number(raw) if len(raw) == 32 else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+def _safety_line(fingerprint: Any, whose: str = "Your safety number") -> list[str]:
+    number = safety_number(fingerprint)
+    return [f"{whose}: {number}"] if number else []
+
+
+def _device(device: Mapping[str, Any]) -> str:
+    return f'"{_text(device.get("name"), "unnamed")}"'
+
+
+def status(answer: Any, own_device_id: str | None = None) -> list[str]:
+    """The details of ``vault status``, printed after the state and the next step."""
+    answer = _map(answer)
+    remote = _map(answer.get("remote"))
+    identity = _map(remote.get("identity"))
+    lines = _safety_line(answer.get("local_identity") or identity.get("fingerprint"))
+    pending = _map(remote.get("pending_reset"))
+    if pending:
+        lines.append("A reset of your vault identity is waiting for the link in the e-mail "
+                     f"(valid until {_when(pending.get('expires_at'), 'unknown')}).")
+    active = [device for device in _rows(remote.get("devices")) if device.get("status") != "revoked"]
+    if active:
+        lines.append("Devices:")
+        for device in active:
+            own = " (this computer)" if own_device_id and device.get("device_id") == own_device_id else ""
+            lines.append(f"  {_text(device.get('name'), 'unnamed')}{own}: "
+                         f"{device_status_label(device.get('status'))}, last used {_when(device.get('last_seen_at'))}")
+    wrap = _map(remote.get("recovery_wrap"))
+    if identity and wrap:
+        lines.append(f"Recovery key: made {_when(wrap.get('created_at'), 'at an unknown time')}."
+                     if wrap.get("present") else "Recovery key: none is stored.")
+    return lines
+
+
+def devices(rows: Any, own_device_id: str | None = None) -> list[str]:
+    found = _rows(rows)
+    if not found:
+        return ["You have no vault devices yet: run `servonaut vault setup`."]
+    table = [("Name", "Platform", "State", "Last used", "Device ID")]
+    for device in found:
+        own = " (this computer)" if own_device_id and device.get("device_id") == own_device_id else ""
+        table.append((
+            _text(device.get("name"), "unnamed") + own, _text(device.get("platform"), "-"),
+            device_status_label(device.get("status")), _when(device.get("last_seen_at")),
+            _text(device.get("device_id")),
+        ))
+    widths = [max(len(row[column]) for row in table) for column in range(len(table[0]))]
+    return ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in table]
+
+
+def device_requested(pending: Any) -> list[str]:
+    pending = _map(pending)
+    return [
+        "This computer asked to join your vault.",
+        "Approve it on a device where your vault is unlocked, with "
+        f"`servonaut vault devices approve {_text(pending.get('device_id'))}` or on the Vault screen. "
+        f"The request is valid until {_when(pending.get('expires_at'), 'unknown')}.",
+    ]
+
+
+def device_joined(answer: Any) -> list[str]:
+    return ["Approved: this computer can now open your vaults.",
+            *_safety_line(_map(answer).get("fingerprint"))]
+
+
+def device_approved(answer: Any) -> list[str]:
+    device = _map(_map(answer).get("device"))
+    named = f"the device {_device(device)}" if device.get("name") else "the device"
+    return [f"Approved {named}. It can now open your vaults."]
+
+
+def device_revoked(report: Any) -> list[str]:
+    device = _map(_map(report).get("device"))
+    if not device:
+        return []  # a stored report from a removed computer is said beside the answer
+    return [f"Removed {_device(device)} from your vault devices."]
+
+
+def set_up(answer: Any) -> list[str]:
+    answer = _map(answer)
+    device = _map(answer.get("device"))
+    return [f"Your vault identity was created, with this computer as the device {_device(device)}.",
+            *_safety_line(_map(answer.get("identity")).get("fingerprint"))]
+
+
+def recovered(answer: Any) -> list[str]:
+    answer = _map(answer)
+    device = _map(answer.get("device"))
+    return [f"This computer can open your vaults again, as the device {_device(device)}.",
+            *_safety_line(answer.get("fingerprint"))]
+
+
+def identity_confirmed(answer: Any) -> list[str]:
+    """Shown under the confirmation's own sentence."""
+    return _safety_line(_map(_map(answer).get("identity")).get("fingerprint"))
+
+
+def recovery_key_rotated(answer: Any) -> list[str]:
+    created = _map(_map(answer).get("recovery_wrap")).get("created_at")
+    since = f" since {when_label(created)}" if created else ""
+    return [f"Your new recovery key is in use{since}. The old recovery key no longer works."]
+
+
+def reset_requested(answer: Any) -> list[str]:
+    answer = _map(answer)
+    expires = answer.get("expires_at") or _map(answer.get("reset")).get("expires_at")
+    return ["We e-mailed you a link. The reset takes effect when you confirm it "
+            f"(valid until {_when(expires, 'unknown')})."]
+
+
+def reset_done(answer: Any) -> list[str]:
+    return ["Your vault identity was reset.",
+            *_safety_line(_map(answer).get("fingerprint"), "Your new safety number")]
+
+
+_ITEM_KINDS = {
+    "ssh_key": "SSH key", "secret": "Secret", "break_glass": "Break-glass key",
+    "connection_extra": "Connection settings", "host_pins": "Pinned host keys",
+}
+
+
+def _item_line(item: Mapping[str, Any], name: Any = None) -> str:
+    kind = _ITEM_KINDS.get(str(item.get("type")), "Item")
+    named = f' "{terminal_safe(name)}"' if name else ""
+    facts = [f"item ID {_text(item.get('item_id'), 'unknown')}"]
+    if item.get("public_fingerprint"):
+        facts.append(f"fingerprint {terminal_safe(item['public_fingerprint'])}")
+    if item.get("updated_at"):
+        facts.append(f"last changed {when_label(item['updated_at'])}")
+    return f"{kind}{named} ({', '.join(facts)})."
+
+
+def item(answer: Any) -> list[str]:
+    """``vault show`` without ``--reveal``."""
+    answer = _map(answer)
+    lines = [_item_line(answer)]
+    if answer.get("deleted_at"):
+        lines.append(f"It was deleted on {when_label(answer['deleted_at'])}.")
+    servers = [_text(row.get("name") or row.get("server_id")) for row in _rows(answer.get("bound_server_ids"))]
+    if servers:
+        lines.append(f"Assigned to: {', '.join(servers)}.")
+    lines.append("Its content stays encrypted here; --reveal shows it.")
+    return lines
+
+
+def _as_written(value: Any) -> str:
+    """A secret as stored, line by line, without characters that steer a terminal."""
+    return "\n".join(terminal_safe(line) for line in str(value).splitlines())
+
+
+def revealed_item(answer: Any) -> list[str]:
+    """``vault show --reveal``: the secret itself, with its line breaks."""
+    answer = _map(answer)
+    metadata, content = _map(answer.get("metadata")), _map(answer.get("plaintext"))
+    lines = [_item_line(metadata, content.get("name"))]
+    if content.get("notes"):
+        lines.append(f"Notes: {_as_written(content['notes'])}")
+    for key in ("private_key_openssh", "value"):
+        if content.get(key):
+            lines.append(_as_written(content[key]))
+    return lines
+
+
+def deleted(answer: Any) -> list[str]:
+    return [f"Deleted the item from the vault (item ID {_text(_map(answer).get('item_id'), 'unknown')})."]
+
+
+def bound(answer: Any) -> list[str]:
+    """``vault bind`` and ``vault bind-personal``."""
+    answer = _map(answer)
+    where = _text(answer.get("hostname"), "the server")
+    if answer.get("port"):
+        where += f" port {_text(answer['port'])}"
+    keys = answer.get("host_keys")
+    pinned = len(keys) if isinstance(keys, list) else 0
+    lines = [f"Connections to {where} now use this vault key, signing in as "
+             f"{_text(answer.get('login_user'), 'the saved user')}."]
+    if answer.get("public_fingerprint"):
+        lines.append(f"Key fingerprint: {terminal_safe(answer['public_fingerprint'])}")
+    if pinned:
+        lines.append(f"{pinned} host key{'s were' if pinned != 1 else ' was'} pinned: "
+                     "a server that shows another one is refused.")
+    return lines
+
+
+def ssh_rotation(answer: Any) -> list[str]:
+    """What happened to the key and to each server; why it stopped is said beside it."""
+    answer = _map(answer)
+    fingerprint = _text(answer.get("public_fingerprint"))
+    if answer.get("rotated") is True:
+        lines = [f"The SSH key was replaced{f' (new fingerprint {fingerprint})' if fingerprint else ''}."]
+    elif answer.get("item_written") is True:
+        lines = ["The vault holds the new SSH key, but not every server is finished."]
+    else:
+        lines = ["The SSH key was not replaced."]
+    names = {str(row.get("target", "")).rpartition(":")[2]: row.get("hostname")
+             for row in _rows(answer.get("bindings"))}
+    for host in _rows(answer.get("hosts")):
+        server = str(host.get("server_id") or "")
+        hostname = f" ({terminal_safe(names[server])})" if names.get(server) else ""
+        state = _HOST_STATES.get(str(host.get("status")), "state unknown")
+        why = f" ({terminal_safe(host['error'])})" if host.get("error") else ""
+        lines.append(f"Server {terminal_safe(server)}{hostname}: {state}{why}.")
+    return lines
+
+
+def _reason(value: Any) -> str:
+    return _EXPOSURE_REASONS.get(str(value)) or _text(value, "-").replace("_", " ")
+
+
+def exposures(listed: Any, vault_id: str) -> list[str]:
+    rows = _rows(_map(listed).get("data"))
+    if not rows:
+        return ["No exposed keys in this vault."]
+    table = [("Exposure ID", "State", "Why", "Who or what", "Since", "Item ID")]
+    for row in rows:
+        state = _text(row.get("status"), "unknown").replace("_", " ")
+        table.append((
+            _text(row.get("exposure_id")), state, _reason(row.get("reason")), _text(row.get("subject"), "-"),
+            _when(row.get("created_at"), "-"), _text(row.get("item_id")),
+        ))
+    widths = [max(len(row[column]) for row in table) for column in range(len(table[0]))]
+    lines = ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in table]
+    if any(row.get("status") == "open" for row in rows):
+        base = f"servonaut vault exposures --vault {terminal_safe(vault_id)}"
+        lines.append(f"Replace an exposed SSH key with `{base} --rotate-ssh <item ID> --team <team> "
+                     "--server <server ID>`,")
+        lines.append(f"or close an entry with `{base} --resolve <exposure ID> --resolution "
+                     "rotated|removed|accepted_risk`.")
+    return lines
+
+
+def exposure_resolved(answer: Any) -> list[str]:
+    answer = _map(answer)
+    how = _RESOLUTIONS.get(str(answer.get("resolution"))) or _text(answer.get("resolution"), "resolved")
+    return [f"Closed exposure {_text(answer.get('exposure_id'), 'unknown')}: {how}."]
+
+
+def member(answer: Any) -> list[str]:
+    answer = _map(answer)
+    name = _text(answer.get("display_name"), f"user {_text(answer.get('user_id'), 'unknown')}")
+    number = answer.get("safety_number")
+    lines: list[str] = []
+    if number:
+        lines.append(f"Safety number of {name}: {terminal_safe(number)}")
+        lines.append("Approved on this computer." if answer.get("approved_here") is True else
+                     "Not approved on this computer yet. Compare the number with the one they read "
+                     "from their own screen.")
+        if answer.get("grantable") is False:
+            lines.append(f"{name} cannot be given access to vaults at the moment.")
+    for earlier in _rows(answer.get("earlier_identities")):
+        if earlier.get("approved_here") and earlier.get("safety_number"):
+            lines.append(f"Earlier identity of {name}: safety number {terminal_safe(earlier['safety_number'])} "
+                         "(approved on this computer)")
+        else:
+            lines.append(f"Earlier identity of {name}: not approved on this computer, "
+                         "so its safety number cannot be confirmed from here.")
+    return lines
+
+
+def recovery_key_registered(answer: Any) -> list[str]:
+    answer = _map(answer)
+    label = _text(_map(answer.get("escrow")).get("label"))
+    named = f' "{label}"' if label else ""
+    if answer.get("can_open_vault") is False:
+        why = f" ({terminal_safe(answer['grant_error'])})" if answer.get("grant_error") else ""
+        return [f"Registered the recovery key{named}, but it cannot open this vault yet{why}."]
+    return [f"Registered the recovery key{named}. It can open this vault; keep it offline."]
+
+
+def vault_recovered(answer: Any) -> list[str]:
+    name = _map(answer).get("name")
+    named = f'"{terminal_safe(name)}"' if name else "the vault"
+    return [f"You have access to {named} again."]

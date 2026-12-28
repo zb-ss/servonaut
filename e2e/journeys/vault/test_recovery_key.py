@@ -75,7 +75,7 @@ async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
         "vault", "escrow", "setup", "--vault", vault_id, "--label", "Office safe")
     assert code == 0, text
     _assert_only_getpass_tty_access(journey)
-    assert "can_open_vault: True" in text, text
+    assert "It can open this vault" in text, text
     recovery_key = _KEY.search(text).group(1)
 
     # A changed vault key goes to the recovery key too, in the same step.

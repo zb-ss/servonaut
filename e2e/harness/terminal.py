@@ -159,8 +159,17 @@ def _read_until(
 _READ_SYSCALL = {"x86_64": "0", "aarch64": "63"}
 
 
+def _is_input(pid: int, descriptor: int) -> bool:
+    if descriptor == 0:
+        return True
+    try:
+        return os.readlink(f"/proc/{pid}/fd/{descriptor}") == "/dev/tty"
+    except OSError:
+        return False
+
+
 def _wait_reading_terminal(pid: int, deadline: float, what: str) -> None:
-    """Wait until *pid* is blocked reading its standard input.
+    """Wait until *pid* is blocked reading its standard input or its terminal (``getpass`` opens it).
 
     A key the terminal turns into a signal (Ctrl+C) is lost when it arrives
     after a prompt is printed but before the program starts to read: Python
@@ -179,7 +188,7 @@ def _wait_reading_terminal(pid: int, deadline: float, what: str) -> None:
         except OSError:
             return
         # "<number> <first argument, the descriptor> ...", or "running".
-        if fields[:1] == [number] and len(fields) > 1 and int(fields[1], 16) == 0:
+        if fields[:1] == [number] and len(fields) > 1 and _is_input(pid, int(fields[1], 16)):
             return
         if time.monotonic() > deadline:
             raise TerminalTimeout(f"{what}: the program never waited for input ({fields[:2]})")

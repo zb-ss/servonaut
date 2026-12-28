@@ -453,7 +453,7 @@ def test_setting_up_a_recovery_key_says_its_limit_first(
     service = _escrow_service(shared=shared)
     status, err = escrow(
         service, monkeypatch, capsys, "setup", "--label", "paper", typed=typed, terminal=terminal)
-    assert ("cannot yet open a personal vault with this key" in err) is said
+    assert ("cannot yet open a personal vault with it" in err) is said
     assert service.setup_escrow.await_count == int(made) and status == (0 if made else 5)
 
 
