@@ -1538,6 +1538,11 @@ msgstr[1] "{name} · {count} Server"
 
 #: screens/_fleet_load.py
 #, python-brace-format
+msgid "{name} · incomplete"
+msgstr "{name} · unvollständig"
+
+#: screens/_fleet_load.py
+#, python-brace-format
 msgid "{name} · stale: {reason}"
 msgstr "{name} · veraltet: {reason}"
 
@@ -1562,6 +1567,11 @@ msgstr "{name} · abgebrochen"
 #, python-brace-format
 msgid "{name} failed"
 msgstr "{name} fehlgeschlagen"
+
+#: screens/_fleet_load.py
+#, python-brace-format
+msgid "{name} incomplete"
+msgstr "{name} unvollständig"
 
 #: screens/_fleet_load.py
 #, python-brace-format
@@ -1590,6 +1600,179 @@ msgid "Loading servers from {count} provider…"
 msgid_plural "Loading servers from {count} providers…"
 msgstr[0] "Server von {count} Anbieter werden geladen…"
 msgstr[1] "Server von {count} Anbietern werden geladen…"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "Open {page} settings"
+msgstr "Einstellungen für {page} öffnen"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · incomplete: {reason}"
+msgstr "{provider} · unvollständig: {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list is incomplete. {reason}"
+msgstr "Die Serverliste von {provider} ist unvollständig. {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · incomplete ({where}): {reason}"
+msgstr "{provider} · unvollständig ({where}): {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list is incomplete ({where}). {reason}"
+msgstr "Die Serverliste von {provider} ist unvollständig ({where}). {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · incomplete: {count} of {total} accounts could not be fully read"
+msgid_plural "{provider} · incomplete: {count} of {total} accounts could not be fully read"
+msgstr[0] "{provider} · unvollständig: {count} von {total} Konten nicht vollständig gelesen"
+msgstr[1] "{provider} · unvollständig: {count} von {total} Konten nicht vollständig gelesen"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · incomplete: {count} problem"
+msgid_plural "{provider} · incomplete: {count} problems"
+msgstr[0] "{provider} · unvollständig: {count} Problem"
+msgstr[1] "{provider} · unvollständig: {count} Probleme"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list is incomplete."
+msgstr "Die Serverliste von {provider} ist unvollständig."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · incomplete (details hidden in demo mode)"
+msgstr "{provider} · unvollständig (Details im Demomodus verborgen)"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · could not be listed (details hidden in demo mode)"
+msgstr "{provider} · nicht aufgelistet (Details im Demomodus verborgen)"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not refreshed (details hidden in demo mode)"
+msgstr "{provider} · nicht aktualisiert (Details im Demomodus verborgen)"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list is incomplete. Details are hidden in demo mode."
+msgstr "Die Serverliste von {provider} ist unvollständig. Details sind im Demomodus verborgen."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list could not be refreshed. Details are hidden in demo mode."
+msgstr "Die Serverliste von {provider} konnte nicht aktualisiert werden. Details sind im Demomodus verborgen."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not available ({where}): {reason}"
+msgstr "{provider} · nicht verfügbar ({where}): {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not available: {reason}"
+msgstr "{provider} · nicht verfügbar: {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not refreshed ({where}): {reason}"
+msgstr "{provider} · nicht aktualisiert ({where}): {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not refreshed: {reason}"
+msgstr "{provider} · nicht aktualisiert: {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · could not be listed ({where}): {reason}"
+msgstr "{provider} · nicht aufgelistet ({where}): {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · could not be listed: {reason}"
+msgstr "{provider} · nicht aufgelistet: {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not refreshed: {count} of {total} accounts could not be fully read"
+msgid_plural "{provider} · not refreshed: {count} of {total} accounts could not be fully read"
+msgstr[0] "{provider} · nicht aktualisiert: {count} von {total} Konten nicht vollständig gelesen"
+msgstr[1] "{provider} · nicht aktualisiert: {count} von {total} Konten nicht vollständig gelesen"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · could not be listed: {count} of {total} accounts failed"
+msgid_plural "{provider} · could not be listed: {count} of {total} accounts failed"
+msgstr[0] "{provider} · nicht aufgelistet: {count} von {total} Konten fehlgeschlagen"
+msgstr[1] "{provider} · nicht aufgelistet: {count} von {total} Konten fehlgeschlagen"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not refreshed: {count} problem"
+msgid_plural "{provider} · not refreshed: {count} problems"
+msgstr[0] "{provider} · nicht aktualisiert: {count} Problem"
+msgstr[1] "{provider} · nicht aktualisiert: {count} Probleme"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · could not be listed: {count} problem"
+msgid_plural "{provider} · could not be listed: {count} problems"
+msgstr[0] "{provider} · nicht aufgelistet: {count} Problem"
+msgstr[1] "{provider} · nicht aufgelistet: {count} Probleme"
+
+#: screens/_fleet_notes.py
+msgid "Its servers are shown as they were last seen."
+msgstr "Die zugehörigen Server werden mit dem zuletzt bekannten Stand angezeigt."
+
+#: screens/_fleet_notes.py
+msgid "None of its servers are listed."
+msgstr "Keiner der zugehörigen Server wird aufgelistet."
+
+#: screens/_fleet_notes.py
+msgid "What could not be read is left out of the list."
+msgstr "Was nicht gelesen werden konnte, fehlt in der Liste."
+
+#: screens/_fleet_notes.py
+msgid "The list may be incomplete."
+msgstr "Die Liste ist möglicherweise unvollständig."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "not available: {reason}"
+msgstr "nicht verfügbar: {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{problem}; its servers are shown as they were last seen"
+msgstr "{problem}; die zugehörigen Server werden mit dem zuletzt bekannten Stand angezeigt"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{problem}; none of its servers are listed"
+msgstr "{problem}; keiner der zugehörigen Server wird aufgelistet"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{problem}; left out of the list"
+msgstr "{problem}; fehlt in der Liste"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{problem}; the list may be incomplete"
+msgstr "{problem}; die Liste ist möglicherweise unvollständig"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list could not be refreshed."
+msgstr "Die Serverliste von {provider} konnte nicht aktualisiert werden."
 
 #: screens/_hetzner_dns_dialogs.py
 msgid "Create primary zone"
@@ -3049,7 +3232,8 @@ msgstr "Der neue Monatspreis fehlt. Preise aktualisieren und neu prüfen."
 
 #: screens/_hetzner_storage_box_dialogs.py screens/bw_item_picker.py
 #: screens/bw_unlock_modal.py screens/console.py screens/copy_mode.py
-#: screens/files_dialogs.py screens/fleet_memory.py screens/help.py
+#: screens/files_dialogs.py screens/fleet_memory.py
+#: screens/fleet_notes_dialog.py screens/help.py
 #: screens/hetzner_image_dialogs.py screens/log_picker.py
 #: screens/memory_bulk_share.py screens/memory_drift.py
 #: screens/object_storage.py screens/vault.py screens/vault_start_over.py
@@ -4163,17 +4347,18 @@ msgstr "Zurück"
 #: screens/agent_activity.py screens/ai_conversations_screen.py
 #: screens/aws_manager.py screens/backup_restore.py screens/bw_vault_manager.py
 #: screens/ca.py screens/db_coverage_view.py screens/files.py
-#: screens/findings.py screens/fleet_memory.py screens/hetzner_dns.py
-#: screens/hetzner_firewalls.py screens/hetzner_floating_ips.py
-#: screens/hetzner_images.py screens/hetzner_load_balancers.py
-#: screens/hetzner_manager.py screens/hetzner_networks.py
-#: screens/hetzner_placement_groups.py screens/hetzner_robot.py
-#: screens/hetzner_ssh_keys.py screens/hetzner_storage_boxes.py
-#: screens/hetzner_volumes.py screens/instance_list.py screens/ip_ban.py
-#: screens/key_management.py screens/memory_drift.py
-#: screens/memory_sync_setup.py screens/object_storage.py screens/ovh_dns.py
-#: screens/ovh_manager.py screens/ovh_ssh_keys.py screens/ovh_storage.py
-#: screens/secrets.py screens/secrets_list.py screens/server_actions.py
+#: screens/findings.py screens/fleet_memory.py screens/fleet_notes_dialog.py
+#: screens/hetzner_dns.py screens/hetzner_firewalls.py
+#: screens/hetzner_floating_ips.py screens/hetzner_images.py
+#: screens/hetzner_load_balancers.py screens/hetzner_manager.py
+#: screens/hetzner_networks.py screens/hetzner_placement_groups.py
+#: screens/hetzner_robot.py screens/hetzner_ssh_keys.py
+#: screens/hetzner_storage_boxes.py screens/hetzner_volumes.py
+#: screens/instance_list.py screens/ip_ban.py screens/key_management.py
+#: screens/memory_drift.py screens/memory_sync_setup.py
+#: screens/object_storage.py screens/ovh_dns.py screens/ovh_manager.py
+#: screens/ovh_ssh_keys.py screens/ovh_storage.py screens/secrets.py
+#: screens/secrets_list.py screens/server_actions.py
 #: screens/snapshot_manager.py screens/vault.py widgets/chat_panel.py
 msgid "Refresh"
 msgstr "Aktualisieren"
@@ -10281,7 +10466,8 @@ msgid "Finding id"
 msgstr "Befund-ID"
 
 #: screens/findings.py screens/hetzner_robot.py screens/instance_list.py
-#: screens/settings/panels/ip_ban.py widgets/transfer_queue_panel.py
+#: screens/settings/panels/ip_ban.py widgets/fleet_notes.py
+#: widgets/transfer_queue_panel.py
 msgid "Details"
 msgstr "Details"
 
@@ -11050,6 +11236,10 @@ msgstr "Auto-Scan aktiviert: läuft etwa alle {hours} Std."
 #: screens/fleet_memory.py
 msgid "Auto-scan disabled."
 msgstr "Auto-Scan deaktiviert."
+
+#: screens/fleet_notes_dialog.py
+msgid "About this server list"
+msgstr "Hinweise zur Serverliste"
 
 #: screens/help.py
 msgctxt "key name"
@@ -16294,6 +16484,10 @@ msgstr "Statusfilter wechseln: alle, läuft, gestoppt, sonstige"
 #: screens/instance_list.py
 msgid "Cycle the provider filter: all, then each provider in the list"
 msgstr "Anbieterfilter wechseln: alle, dann jeder Anbieter in der Liste"
+
+#: screens/instance_list.py
+msgid "Read what the line above the server list says, in full"
+msgstr "Den Text der Zeile über der Serverliste vollständig lesen"
 
 #: screens/instance_list.py
 msgid "Open the selected server's actions"
@@ -35014,6 +35208,13 @@ msgstr "Auswahl aller angezeigten Zeilen aufheben (Ctrl+N)"
 #, python-brace-format
 msgid "Sort: {order}"
 msgstr "Sortierung: {order}"
+
+#: widgets/fleet_notes.py
+#, python-brace-format
+msgid "+{count} more"
+msgid_plural "+{count} more"
+msgstr[0] "+{count} weitere"
+msgstr[1] "+{count} weitere"
 
 #: widgets/fleet_skeleton.py
 msgid "Rows appear as each provider answers. Esc stops the providers still loading."
