@@ -92,6 +92,7 @@ from .errors import (
     VaultRecoveryNotConfirmed,
     VaultDeviceRejected,
     VaultUserError,
+    keys_of_another_account,
     is_transport_failure,
     loggable_failure,
     vault_failure_reason,
@@ -99,7 +100,7 @@ from .errors import (
 from .grant_processor import GrantProcessor, describe_run
 from .identity_review import IdentityReview, RunAnswers
 from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform, platform_value
-from .identity_store import IDENTITY_EXISTS, IdentityStore, IdentityStoreError
+from .identity_store import IDENTITY_EXISTS, IdentityStore, IdentityStoreError, home_relative
 from . import recovery_key_admin
 from . import recovery_reminder, recovery_setup
 from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
@@ -1336,6 +1337,7 @@ class VaultCommandService:
         recovery_confirmation: Callable[[str], bool | Awaitable[bool]],
     ) -> dict[str, Any]:
         self._apply_key_store_setting()
+        await self.refuse_other_account_keys()
         if self.store.identity is not None:
             raise VaultUserError("this computer is already set up; `servonaut vault status` shows how it stands")
         # A new facade starts locked. Never replace that ciphertext based on a
@@ -1472,6 +1474,7 @@ class VaultCommandService:
     ) -> dict[str, Any]:
         """Restore an identity bundle into a freshly registered local device."""
         self._apply_key_store_setting()
+        await self.refuse_other_account_keys()
         # A mistyped key is refused here, before a device is registered for it.
         _check_recovery_key(recovery_key)
         if self.new_computer is not None and await self.new_computer.can_recover():
@@ -1535,6 +1538,7 @@ class VaultCommandService:
         terminal response destroys them.
         """
         self._apply_key_store_setting()
+        await self.refuse_other_account_keys()
         started = None if self.new_computer is None else await self.new_computer.add(
             name=device_name or self.default_device_name(),
             platform=platform_value(platform or device_platform()), client="cli",
@@ -1706,6 +1710,7 @@ class VaultCommandService:
         self, *, reason: str, recovery_confirmation: Callable[[str], bool | Awaitable[bool]] | None = None,
     ) -> dict[str, Any]:
         """Create a replacement only after its recovery key has been recorded."""
+        await self.refuse_other_account_keys()
         user_id = await self._user_id()
         replacement = self.store.generate_identity(identity_id=str(uuid.uuid4()), user_id=user_id)
         try:
@@ -1843,6 +1848,22 @@ class VaultCommandService:
             logger.debug("Could not tell the signed-in account (%s)", type(exc).__name__)
             return None
 
+    async def keys_belong_to_another_account(self) -> bool:
+        """Whether the key file here names another account than the one signed in.
+
+        ``False`` when either cannot be told: saving keys checks the file again.
+        """
+        owner = _key_file_owner(self)
+        if owner is None:
+            return False
+        account = await self._account_of_keys()
+        return type(account) is int and owner != account
+
+    async def refuse_other_account_keys(self) -> None:
+        """Stop before anything is asked or sent that would end in replacing another account's keys."""
+        if await self.keys_belong_to_another_account():
+            raise VaultUserError(keys_of_another_account(home_relative(self.store.path)))
+
     async def next_step(self, status: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """What this user should do next with their vault (fixed text, safe to show)."""
         if status is None:
@@ -1851,7 +1872,7 @@ class VaultCommandService:
         owner = _key_file_owner(self)
         account = await self._account_of_keys() if owner is not None else None
         if type(account) is int and owner != account:
-            return onboarding.KEYS_OTHER_ACCOUNT.to_dict()
+            return onboarding.keys_other_account(home_relative(self.store.path)).to_dict()
         if step is onboarding.RESET_IDENTITY:
             step = onboarding.before_reset(step, await self.reset_impact())
         if step in (onboarding.ADD_DEVICE, onboarding.RECOVER_DEVICE) and self.store.has_persisted_identity():
