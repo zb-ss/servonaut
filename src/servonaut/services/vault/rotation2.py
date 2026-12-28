@@ -42,7 +42,9 @@ from .recovery_key_v2 import (
     recovery_keys_at_rotation,
 )
 from .state_note import disk_failed, not_noted
-from .removed_keys import excluded_ids, live_keys, may_remove, remove_command, returned_keys, short_id
+from .removed_keys import (
+    ReturnedKey, excluded_ids, live_keys, may_remove, remove_command, returned_keys, short_id,
+)
 from .reported_holder import reported_identity_ids
 from .roster_pins import IdentityPinChangedError, decode_b64
 from .typed_recovery_key import digest_if_typed
@@ -158,9 +160,9 @@ async def rotate_once(
         rewraps.append(_rewrap(run, item, old_key, made.vault_key, made.facts))
     found = left_out_holders.unkeyed(
         client, run.vault, grants, held_for_approval=held_for_approval, named_apart=without)
-    unnamed = left_out_holders.unnamed_line(
-        left_out_holders.unnamed_holders(run.vault, grants, found, named_apart=without))
-    await _confirm_left_out(run, without, found, grants, approved, unnamed)
+    count = left_out_holders.unnamed_holders(run.vault, grants, found, named_apart=without)
+    unnamed = left_out_holders.unnamed_line(count)
+    await _confirm_left_out(run, without, found, grants, approved, unnamed, count)
     left_out = left_out_holders.replace_rows(left_out, found)
     await _send(run, {
         "expected_version": run.chain.head.version, "version": made.record, "grants": grants,
@@ -218,8 +220,8 @@ def _live(metadata: list[dict[str, Any]]) -> list[dict[str, Any]]:
 async def _returned(run: _Run) -> None:
     """A recovery key that vanished and is listed again is asked about, as for the first format."""
 
-    async def keep(lines: tuple[str, ...], prompt: str) -> bool:
-        return run.ask is not None and await answer_of(run.ask, about_returned_key(lines, prompt)) is True
+    async def keep(question: ReturnedKey) -> bool:
+        return run.ask is not None and await answer_of(run.ask, about_returned_key(question)) is True
 
     stopped = await returned_keys(run.client, run.vault, None if run.ask is None else keep)
     if stopped is not None:
@@ -259,7 +261,7 @@ def _never_had_keys(run: _Run) -> list[Mapping[str, Any]]:
 
 async def _confirm_left_out(
     run: _Run, without: list[Mapping[str, Any]], found: list[left_out_holders.Unkeyed],
-    grants: list[dict[str, Any]], approved: list[Any], unnamed: str | None,
+    grants: list[dict[str, Any]], approved: list[Any], unnamed: str | None, unnamed_count: int,
 ) -> None:
     """The last question before the request: who gets no new key, from what is about to be sent."""
     if run.ask is None or not (without or found or unnamed):
@@ -267,7 +269,8 @@ async def _confirm_left_out(
     names = [f"  {key_change_items.named_person(entry)}" for entry in without]
     nobody_else = all(grant.get("recipient_identity_id") == run.me.identity_id for grant in grants)
     question = left_out_holders.question(
-        run.vault_id, names, found, key_change_items.named_person, nobody_else=nobody_else, unnamed=unnamed)
+        run.vault_id, names, found, key_change_items.named_person, nobody_else=nobody_else, unnamed=unnamed,
+        unnamed_count=unnamed_count)
     if await answer_of(run.ask, question) is not True:
         raise VaultRotationBlockedError(left_out_holders.refusal(approved))
 

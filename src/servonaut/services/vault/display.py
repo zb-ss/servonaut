@@ -147,6 +147,7 @@ _MEMBER_STATUS_LABELS = {
     "awaiting_identity": "Needs Vault setup",
     "awaiting_confirmation": "Waiting for e-mail confirmation",
     "awaiting_grant": "Waiting for access",
+    "awaiting_update": "Waiting for update",
     "granted": "Has access",
     "not_eligible": "No vault access (viewer)",
 }

@@ -680,12 +680,14 @@ class RotationService:
         Returns the result rows with them in, and the line about holders no row names.
         """
         found = left_out_holders.unkeyed(self._vaults, vault, grants, held_for_approval=held_for_approval)
-        unnamed = left_out_holders.unnamed_line(left_out_holders.unnamed_holders(vault, grants, found))
+        count = left_out_holders.unnamed_holders(vault, grants, found)
+        unnamed = left_out_holders.unnamed_line(count)
         if (found or unnamed) and ask is not None:
             own_id = str(current_identity(self._vaults._identity_store).identity_id)
             question = left_out_holders.question(
                 str(vault["vault_id"]), [], found, key_change_items.named_person,
-                nobody_else=all(grant.get("recipient_identity_id") == own_id for grant in grants), unnamed=unnamed)
+                nobody_else=all(grant.get("recipient_identity_id") == own_id for grant in grants), unnamed=unnamed,
+                unnamed_count=count)
             if await answer_of(ask, question) is not True:
                 raise VaultRotationBlockedError(left_out_holders.refusal(approved))
         return left_out_holders.replace_rows(left_out, found), unnamed

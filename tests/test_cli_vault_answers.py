@@ -13,6 +13,7 @@ from servonaut.cli import vault as cli_vault
 from servonaut.cli import vault_words
 from servonaut.services.memory import custody_move
 from servonaut.services.vault.display import EXPOSURE_RESOLUTIONS
+from servonaut.services.vault.removed_keys import ReturnedKey
 
 OWN = "11" * 32
 OTHER = "ab" * 32
@@ -587,3 +588,23 @@ def test_ctrl_d_at_a_hidden_question_stops_like_ctrl_c(capsys, monkeypatch):
 
     error = capsys.readouterr().err
     assert "Stopped. Nothing was changed." in error and "terminal is needed" not in error
+
+
+def test_the_command_line_prints_a_returned_key_question_as_before(monkeypatch, capsys) -> None:
+    prompts: list = []
+    monkeypatch.setattr(cli_vault, "read_line", lambda prompt: prompts.append(prompt) or "y")
+    question = ReturnedKey(("First line.", "Second line."), "Keep it?", "back", "key", "safe", "", "", True)
+
+    assert cli_vault._ask_about_returned_key(question) is True
+    assert capsys.readouterr().err == "First line.\nSecond line.\n"
+    assert prompts == ["Keep it? [y/N] "]
+
+
+def test_the_listed_recovery_keys_are_printed_without_the_added_codes(capsys) -> None:
+    key = {"id": "1", "escrow_id": "e", "label": "safe", "added": None, "opens_current_vault_key": True,
+           "state": "listed"}
+    listed = {"vault_id": "v", "recovery_keys": [{**key, "state_code": "listed", "day": None}], "may_remove": True}
+
+    cli_vault._say_recovery_keys(listed, True)
+
+    assert json.loads(capsys.readouterr().out) == {"vault_id": "v", "recovery_keys": [key]}

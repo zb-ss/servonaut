@@ -45,6 +45,19 @@ def needs_app_update(vault: Mapping[str, Any], switch: Optional[format2_switch.F
     return not switch.ready and is_reduced(vault)
 
 
+def asks_wrongly(vault: Mapping[str, Any], switch: Optional[format2_switch.Format2Switch] = None) -> bool:
+    """Whether the service asks an app that reads the newer format to update: its fault, not ours.
+
+    A vault of a format above that one is rightly asked about.
+    """
+    switch = switch or format2_switch.release_switch()
+    grant = vault.get("my_grant")
+    if _format_opened(switch) != FORMAT_TWO or not isinstance(grant, Mapping):
+        return False
+    later = type(vault.get("format")) is int and vault["format"] > FORMAT_TWO
+    return not later and grant.get("update_required") not in (None, False)
+
+
 def client_switch(client: Any) -> Optional[format2_switch.Format2Switch]:
     """The switch of a vault client, so that what is said agrees with what it reads."""
     switch = getattr(client, "_switch", None)
