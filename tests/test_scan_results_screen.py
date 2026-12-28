@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from textual.app import App
 from textual.widgets import DataTable, Static, TextArea
+from textual.worker import WorkerState
 
 from servonaut.screens.scan_results import ScanResultsScreen
 
@@ -95,4 +97,51 @@ async def test_successful_empty_scan_clears_cached_rows_and_complete_match() -> 
         assert app.screen is screen
 
     scan_server.assert_awaited_once()
+    app.keyword_store.save_results.assert_called_once_with("i-example", [])
+
+
+@pytest.mark.asyncio
+async def test_a_scan_that_ends_before_its_first_event_is_reported_once() -> None:
+    app = _ScanResultsApp([])
+    app.notify = MagicMock()
+    async with app.run_test(headless=True) as pilot:
+        await pilot.pause()
+        finished = SimpleNamespace(name="scan_server", is_finished=True, error=None, result=[])
+        for state in (WorkerState.PENDING, WorkerState.RUNNING, WorkerState.SUCCESS):
+            app.screen.on_worker_state_changed(SimpleNamespace(worker=finished, state=state))
+
+    app.notify.assert_called_once()
+    app.keyword_store.save_results.assert_called_once_with("i-example", [])
+
+
+@pytest.mark.asyncio
+async def test_a_scan_replaced_by_a_newer_one_says_nothing() -> None:
+    app = _ScanResultsApp([])
+    app.notify = MagicMock()
+    app.ssh_service = app.connection_service = object()
+    release = asyncio.Event()
+
+    async def scan_server(*_args) -> list:
+        await release.wait()
+        return []
+
+    app.scan_service = SimpleNamespace(scan_server=scan_server)
+    async with app.run_test(headless=True) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        screen._instance["state"] = "running"
+        screen.action_scan_now()
+        [first] = screen.workers
+        await pilot.pause()
+        screen.action_scan_now()
+        while not first.is_finished:
+            await asyncio.sleep(0)
+        await pilot.pause()
+        said = [str(call.args[0]) for call in app.notify.call_args_list]
+        assert said == ["Starting server scan..."] * 2
+        assert "Scanning server" in str(screen.query_one("#scan_status", Static).render())
+
+        release.set()
+        await screen.workers.wait_for_complete()
+        await pilot.pause()
     app.keyword_store.save_results.assert_called_once_with("i-example", [])

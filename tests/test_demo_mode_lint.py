@@ -59,6 +59,8 @@ class AllowlistEntry(NamedTuple):
 # ---------------------------------------------------------------------------
 
 _ALLOWLIST: List[AllowlistEntry] = [
+    AllowlistEntry("widgets/fleet_notes.py", "_draw", "update",
+                   "Draws rows the server list already redacted: demo mode gets each note's demo wording."),
     AllowlistEntry("screens/_hetzner_placement_display.py", "refresh_after_demo_toggle", "update",
                    "Rebuilds the review using redactable names and IDs for the current demo mode."),
     AllowlistEntry("screens/hetzner_create.py", "_render_placement_groups", "update",

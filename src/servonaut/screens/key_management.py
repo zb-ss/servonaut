@@ -20,7 +20,7 @@ from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from textual.widgets import Footer, Static, Input, Button, DataTable, Label, Select
-from textual.worker import Worker
+from textual.worker import Worker, WorkerState
 
 from servonaut.screens._demo_resolve import real_fleet_rows
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -606,7 +606,12 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         Args:
             event: Worker state changed event.
         """
-        if event.worker.name == "add_key" and event.worker.is_finished:
+        if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR):
+            # The event's own state: a quick worker is already finished when
+            # its first events arrive, and a cancelled one has no result.
+            return
+
+        if event.worker.name == "add_key":
             if event.worker.error:
                 self.notify(
                     tr("Error adding key: {error}", error=event.worker.error),
@@ -620,7 +625,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             else:
                 self.notify(tr("Failed to add key to SSH agent"), severity="error")
 
-        elif event.worker.name == "list_agent_keys" and event.worker.is_finished:
+        elif event.worker.name == "list_agent_keys":
             if event.worker.error:
                 self.notify(
                     tr("Error listing agent keys: {error}", error=event.worker.error),

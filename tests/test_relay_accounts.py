@@ -9,11 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from servonaut.config.schema import AppConfig, HetznerRobotConfig
 from servonaut.models.relay_messages import CommandRequest, CommandType
 from servonaut.services.relay_executors import RelayExecutors
 from servonaut.services.relay_listener import RelayListener, _resolve_account_labels
 from servonaut.services.remediation_executor import REMEDIATION_SOURCE
-from tests._account_fixtures import build_registry
+from tests._account_fixtures import FakeProvider, build_registry
 
 
 def _run(coro):
@@ -99,6 +100,55 @@ def test_ambiguous_target_is_refused_with_candidates(executors, monkeypatch):
     assert response.status == "error"
     assert "hetzner/web-1" in response.error_message
     assert "staging/web-1" in response.error_message
+    ssh.assert_not_awaited()
+
+
+DEDICATED_WEB = {"id": "hetzner-robot-v2-a-7", "name": "web-1", "public_ip": "9.9.9.10",
+                 "is_hetzner_robot": True, "username": "admin"}
+DEDICATED_DB = {"id": "hetzner-robot-v2-a-8", "name": "db-1", "public_ip": "9.9.9.11",
+                "is_hetzner_robot": True}
+
+
+@pytest.fixture
+def robot_executors(monkeypatch):
+    """One Hetzner Cloud project and one Robot login, both with a ``web-1``."""
+
+    def service(settings):
+        fake = FakeProvider("hetzner-robot", settings.label, [DEDICATED_WEB, DEDICATED_DB], settings)
+        fake.validate_connection_settings = lambda: None
+        return fake
+
+    monkeypatch.setattr("servonaut.services.hetzner_robot_service.HetznerRobotService", service)
+    config = AppConfig(hetzner_robot=HetznerRobotConfig(
+        enabled=True, label="dedicated", username="u", password="p",
+    ))
+    registry, _ = build_registry(monkeypatch, hetzner={"hetzner": [HETZNER_WEB]}, config=config)
+    executors = _executors(registry)
+    executors._ssh_service.get_key_path.return_value = "~/.ssh/dedicated"
+    return executors
+
+
+@pytest.mark.parametrize("target,host,username", [
+    ("db-1", "9.9.9.11", "root"),
+    ("hetzner-robot-v2-a-8", "9.9.9.11", "root"),
+    ("dedicated/web-1", "9.9.9.10", "admin"),
+])
+def test_dedicated_servers_can_be_targeted(robot_executors, monkeypatch, target, host, username):
+    _ssh_ok(monkeypatch)
+    response = _run(robot_executors.execute(_request(target)))
+    assert (response.status, response.error_message or "") == ("success", "")
+    kwargs = robot_executors._ssh_service.build_ssh_command.call_args.kwargs
+    assert (kwargs["host"], kwargs["username"], kwargs["key_path"]) == (
+        host, username, "~/.ssh/dedicated",
+    )
+
+
+def test_a_name_in_both_hetzner_products_is_refused_with_candidates(robot_executors, monkeypatch):
+    ssh = _ssh_ok(monkeypatch)
+    response = _run(robot_executors.execute(_request("web-1")))
+    assert response.status == "error"
+    assert "hetzner/web-1" in response.error_message
+    assert "dedicated/web-1" in response.error_message
     ssh.assert_not_awaited()
 
 
@@ -395,6 +445,18 @@ def test_no_config_in_the_servers_account_is_refused(monkeypatch, verb, slug):
     assert response.status == "error"
     assert response.error_message.startswith(f"{slug}: no IP-ban configuration with method "
                                              "'waf' acts in AWS account 'prod'")
+
+
+@pytest.mark.parametrize("server", [OVH_VPS, DEDICATED_DB])
+def test_a_ban_for_a_server_outside_aws_is_refused(monkeypatch, server):
+    listener, ip_ban = _ban_listener(
+        monkeypatch, configs=_ban_configs(), instance=server, aws_accounts=("aws",),
+    )
+    _run(listener._handle_event(_remediation("block_ip", target=server["name"])))
+    ip_ban.ban_ip.assert_not_awaited()
+    response = _posted(listener)
+    assert response.status == "error"
+    assert "block the address on the server itself" in response.error_message
 
 
 def test_unknown_target_is_refused_with_several_accounts(monkeypatch):
