@@ -375,7 +375,7 @@ async def _require_an_item_opens(service: Any, vault_id: str, ask: KeyChangeAnsw
     if rows:
         await require_one_opens(service, case.chain, vault_key, rows, waits)
         return
-    question = KeyChangeQuestion((_EMPTY,), "Change the vault key and go on?")
+    question = KeyChangeQuestion((_EMPTY,), "Change the vault key and go on?", kind="item_opens")
     if ask is None or await answer_of(ask, question) is not True:
         raise VaultUserError(_EMPTY_NOT_CONFIRMED)
 

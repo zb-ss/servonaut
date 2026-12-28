@@ -4,6 +4,7 @@ from __future__ import annotations
 import enum
 import inspect
 import logging
+from dataclasses import dataclass
 from datetime import date
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
@@ -16,8 +17,25 @@ logger = logging.getLogger(__name__)
 
 _NOT_CHANGED = "The vault key was not changed: "
 
-#: Asked about a key that is not to get a new vault key unasked: what is said about it, and the question.
-RecoveryKeyAnswer = Callable[[tuple[str, ...], str], "bool | Awaitable[bool]"]
+
+@dataclass(frozen=True)
+class ReturnedKey:
+    """A recovery key that gets no new vault key unasked: what is said, the question, and the facts."""
+
+    lines: tuple[str, ...]
+    prompt: str
+    #: ``back``, ``removal_refused``, ``removed_listed`` or ``kept_and_back``.
+    kind: str
+    escrow_id: str
+    #: Safe to show; empty without a readable label.
+    label: str
+    confirmed_on: str
+    kept_on: str
+    #: Whether this person may remove it.
+    owner: bool
+
+
+RecoveryKeyAnswer = Callable[[ReturnedKey], "bool | Awaitable[bool]"]
 
 
 class Revocation(enum.Enum):
@@ -153,21 +171,32 @@ def still_listed(vaults: Any, vault: Mapping[str, Any]) -> str | None:
     return None
 
 
-def returned_question(row: Mapping[str, Any], *, refused: bool, owner: bool) -> tuple[tuple[str, ...], str]:
+def _asked(
+    row: Mapping[str, Any], lines: tuple[str, ...], prompt: str, kind: str, *, owner: bool,
+    confirmed_on: str = "", kept_on: str = "",
+) -> ReturnedKey:
+    return ReturnedKey(
+        lines, prompt, kind, str(row.get("escrow_id")), quoted_label(row.get("label")),
+        terminal_safe(confirmed_on), terminal_safe(kept_on), owner)
+
+
+def returned_question(row: Mapping[str, Any], *, refused: bool, owner: bool) -> ReturnedKey:
     """What is asked about a key whose removal was refused, or that vanished and is listed again."""
     label = quoted_label(row.get("label"))
     named = f'"{label}" ' if label else ""
     named = f"{named}(id {terminal_safe(short_id(str(row.get('escrow_id'))))})"
     if refused:
-        return ((f"You wanted the vault recovery key {named} removed, and the service refused that.",),
-                "Keep it after all?")
+        return _asked(
+            row, (f"You wanted the vault recovery key {named} removed, and the service refused that.",),
+            "Keep it after all?", "removal_refused", owner=owner)
     said = f"The vault recovery key {named} was no longer listed for this vault, and now it is again."
     if owner:
-        return (said,), "Do you still have this key and want to keep it?"
-    return ((said, "The team's owner has to tell you two things: that they still have this recovery key, and that "
-                   "they did not remove it. If they removed it, it must not get the new key: ask them to remove "
-                   "it again."),
-            "Did the owner tell you both, and do you want to keep it?")
+        return _asked(row, (said,), "Do you still have this key and want to keep it?", "back", owner=owner)
+    return _asked(
+        row, (said, "The team's owner has to tell you two things: that they still have this recovery key, and that "
+                    "they did not remove it. If they removed it, it must not get the new key: ask them to remove "
+                    "it again."),
+        "Did the owner tell you both, and do you want to keep it?", "back", owner=owner)
 
 
 def _returned_refusal(vault: Mapping[str, Any], row: Mapping[str, Any], *, refused: bool) -> str:
@@ -186,26 +215,31 @@ def _returned_refusal(vault: Mapping[str, Any], row: Mapping[str, Any], *, refus
     return f"{_NOT_CHANGED}{what} {how}"
 
 
-def removed_question(row: Mapping[str, Any], *, confirmed_on: str) -> tuple[tuple[str, ...], str]:
+_STILL_GIVE = (
+    "Give this key the new vault key anyway? Only say yes if you know where it is and nobody else had it."
+)
+
+
+def removed_question(row: Mapping[str, Any], *, confirmed_on: str, owner: bool) -> ReturnedKey:
     """What is asked about a removed key that is listed and cannot be removed again."""
     if confirmed_on:
         said = (f"The service confirmed on {terminal_safe(confirmed_on)} that {describe(row)} was removed. Now it "
                 "lists the key again and refuses to remove it. That should not happen.")
     else:
         said = f"This computer noted {describe(row)} as removed, and the service lists it."
-    return ((said,), "Give this key the new vault key anyway? Only say yes if you know where it is and nobody "
-                     "else had it.")
+    return _asked(row, (said,), _STILL_GIVE, "removed_listed", owner=owner, confirmed_on=confirmed_on)
 
 
 def kept_and_back_question(
-    row: Mapping[str, Any], *, confirmed_on: str, kept_on: str, refused: bool,
-) -> tuple[tuple[str, ...], str]:
+    row: Mapping[str, Any], *, confirmed_on: str, kept_on: str, refused: bool, owner: bool,
+) -> ReturnedKey:
     """What is asked about a key kept after its removal that is not simply listed any more."""
     removal = (f"The service confirmed on {terminal_safe(confirmed_on)} that {describe(row)} was removed."
                if confirmed_on else f"This computer noted {describe(row)} as removed.")
     since = ("and removing it again was refused since" if refused else "was not listed since, and is again")
     said = f"{removal} It was kept by you on {terminal_safe(kept_on)}, {since}. That should not happen."
-    return (said,), removed_question(row, confirmed_on=confirmed_on)[1]
+    return _asked(
+        row, (said,), _STILL_GIVE, "kept_and_back", owner=owner, confirmed_on=confirmed_on, kept_on=kept_on)
 
 
 def _removed_refusal(vault: Mapping[str, Any], row: Mapping[str, Any], said: str) -> str:
@@ -215,10 +249,10 @@ def _removed_refusal(vault: Mapping[str, Any], row: Mapping[str, Any], said: str
     return f"{_NOT_CHANGED}{said} {who}, or run {rotate} in a terminal and say there what happens to it."
 
 
-async def _yes(ask: RecoveryKeyAnswer | None, question: tuple[tuple[str, ...], str]) -> bool:
+async def _yes(ask: RecoveryKeyAnswer | None, question: ReturnedKey) -> bool:
     if ask is None:
         return False
-    answer: Any = ask(*question)
+    answer: Any = ask(question)
     if inspect.isawaitable(answer):
         answer = await answer
     return answer is True
@@ -244,17 +278,18 @@ async def returned_keys(vaults: Any, vault: Mapping[str, Any], ask: RecoveryKeyA
             continue
         if escrow_id in again:
             day = vaults._state.removal_confirmed_on(vault_id, escrow_id)
-            question = removed_question(row, confirmed_on=day)
+            question = removed_question(row, confirmed_on=day, owner=may_remove(vault))
             if not await _yes(ask, question):
-                return _removed_refusal(vault, row, question[0][0])
+                return _removed_refusal(vault, row, question.lines[0])
             vaults._state.keep_removed_recovery_key(vault_id, escrow_id, day=date.today().isoformat())
             continue
         if escrow_id in kept:  # never the mild question: its removal was once asked for
             question = kept_and_back_question(
                 row, confirmed_on=vaults._state.removal_confirmed_on(vault_id, escrow_id), kept_on=kept[escrow_id],
-                refused=escrow_id in marked)  # a removal can only be refused for a key that is listed
+                refused=escrow_id in marked,  # a removal can only be refused for a key that is listed
+                owner=may_remove(vault))
             if not await _yes(ask, question):
-                return _removed_refusal(vault, row, question[0][0])
+                return _removed_refusal(vault, row, question.lines[0])
             vaults._state.accept_gone_recovery_key(vault_id, escrow_id)
             continue
         refused = escrow_id in marked

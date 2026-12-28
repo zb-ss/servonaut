@@ -221,6 +221,21 @@ class _Change:
         return (self.client._switch.ready and me is not None and question.author_user_id == me.user_id
                 and question.author_identity_id != me.identity_id)
 
+    def standing(self, question: Question) -> str:
+        """Where the author of an item stands now, as a code."""
+        me = self.signers.me
+        if me is not None and question.author_identity_id == me.identity_id:
+            return "own"
+        if self._earlier_own(question):
+            return "own_earlier"
+        roles = {
+            str(entry.get("role")) for entry in self.vault.get("roster") or ()
+            if isinstance(entry, Mapping) and entry.get("user_id") == question.author_user_id
+        }
+        if roles & {"member", "admin", "owner"}:
+            return "member"
+        return "viewer" if "viewer" in roles else "not_member"
+
     def reasons(self, question: Question) -> tuple[str, ...]:
         """Why a person is asked about an item, one sentence each."""
         said = []
@@ -379,7 +394,8 @@ class _Change:
             self.refuse_as_before(full)
             self.wrappers[question.item_id] = str(full.get("wrapper_identity_id"))
             shown.append(ItemQuestion(
-                question, self.item_name(full), self.person_name(question.author_user_id), self.reasons(question)))
+                question, self.item_name(full), self.person_name(question.author_user_id), self.reasons(question),
+                self.standing(question)))
         named = ", ".join(
             f'{terminal_safe(entry.question.item_id)} "{entry.item_name}"' for entry in shown[:_NAMED])
         if len(shown) > _NAMED:
@@ -392,7 +408,8 @@ class _Change:
         for reported, entries in zip((False, True), sets):
             if not entries:
                 continue
-            if await answer_of(ask, about_items(tuple(entries), reported=reported)) is not True:
+            more = not reported and bool(sets[1])
+            if await answer_of(ask, about_items(tuple(entries), reported=reported, more_follow=more)) is not True:
                 raise VaultRotationBlockedError(
                     f"{_NOT_CHANGED}{named} was not confirmed. {self.way_to_leave_out(entries)}{_HELD}")
         return tuple(question for _item, question in asked)

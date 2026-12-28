@@ -105,6 +105,8 @@ class Overview:
     marks: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
     #: Names as they came, before anything was cut: of the vault, people and devices.
     in_full: Mapping[str, Any] = field(default_factory=dict)
+    #: Team role by user id.  Not part of what is agreed to: it is not in ``reviewed()``.
+    roles: Mapping[int, str] = field(default_factory=dict)
 
     @property
     def vault(self) -> str:
@@ -285,8 +287,12 @@ async def _read(service: RotationService, vault_id: str, **how: Any) -> _Read:
         raise VaultUserError(_NOT_UPGRADED + _reworded(said)) from exc
 
 
+class ChangedMeanwhile(VaultUserError):
+    """Somebody else changed the vault while this ran."""
+
+
 def _moved(vault_id: str) -> VaultUserError:
-    return VaultUserError(
+    return ChangedMeanwhile(
         f"{_NOT_UPGRADED}somebody else changed the vault meanwhile. Look at it again with "
         f"`servonaut vault upgrade --vault {terminal_safe(vault_id)} --dry-run`.")
 
@@ -363,6 +369,7 @@ async def _read_once(
             "vault": str(vault.get("name") or ""), "devices": device_full,
             "people": [[entry["user_id"], _full_name(entry), str(entry.get("email") or "")] for entry in rows],
         },
+        roles={entry["user_id"]: str(entry.get("role") or "") for entry in rows},
     )
     return _Read(run, overview, items, old_key, wires)
 

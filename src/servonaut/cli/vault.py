@@ -31,7 +31,7 @@ from servonaut.cli.prompting import (
     yes_no,
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
-from servonaut.services.vault.removed_keys import short_id
+from servonaut.services.vault.removed_keys import ReturnedKey, short_id
 from servonaut.services.vault.ca_certificates import when_label
 from servonaut.services.vault.reported_holder import saved_under_sentence
 from servonaut.services.vault.team_vault_client import key_change_note
@@ -692,10 +692,10 @@ def _ask_midway(ask: Callable[[str], str], prompt: str) -> str:
         raise StoppedAtQuestion(_STOPPED_MIDWAY) from None
 
 
-def _ask_about_returned_key(lines: tuple[str, ...], prompt: str) -> bool:
-    for line in lines:
+def _ask_about_returned_key(question: ReturnedKey) -> bool:
+    for line in question.lines:
         print(line, file=sys.stderr)
-    return _ask_midway(read_line, f"{prompt} [y/N] ").strip().lower() in {"y", "yes"}
+    return _ask_midway(read_line, f"{question.prompt} [y/N] ").strip().lower() in {"y", "yes"}
 
 
 def _ask_about_key_change(question: Any) -> bool | str | None:
@@ -978,8 +978,13 @@ def _say_lost_answers(services: Any) -> None:
 
 
 def _say_recovery_keys(listed: Mapping[str, Any], output: bool) -> None:
-    if output:
-        _print_json(listed)
+    if output:  # without the codes a screen reads
+        shown = {name: value for name, value in listed.items() if name != "may_remove"}
+        if isinstance(shown.get("recovery_keys"), list):
+            shown["recovery_keys"] = [
+                {name: value for name, value in key.items() if name not in ("state_code", "day")}
+                for key in shown["recovery_keys"]]
+        _print_json(shown)
         return
     keys = listed.get("recovery_keys") or []
     if not keys:

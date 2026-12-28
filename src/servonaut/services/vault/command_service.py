@@ -34,7 +34,7 @@ from servonaut.services.retry_after import retry_after_seconds
 from servonaut.services.team_service import TeamService
 from servonaut.utils.validation import ValidationError
 
-from . import crypto, upgrade
+from . import crypto, newer_grants, upgrade
 from .identity_map import identities_of
 from .app_keys import AppKeyItems, PersonalVaultNeedsUpdate, PersonalVaultUnopenable
 from .app_update import client_switch, needs_app_update, update_needed_message, vault_called
@@ -2928,6 +2928,19 @@ class VaultCommandService:
         if self.store.identity is None:
             return []
         return await recovery_reminder.lines(self.vaults)
+
+    async def recovery_key_notes(self) -> list[dict[str, str]]:
+        """What :meth:`recovery_reminders` would say, as codes."""
+        if self.store.identity is None:
+            return []
+        return await recovery_reminder.notes(self.vaults)
+
+    def identity_exposed(self) -> bool:
+        """Whether this computer knows the identity was handed to an app without the newer protection."""
+        identity = self.store.identity
+        if identity is None or not self.vaults._switch.ready:
+            return False
+        return newer_grants.is_exposed(self.vaults, identity)
 
     async def keep_without_recovery_key(self, *, vault_id: str) -> None:
         """Note here that this vault stays without a recovery key; see ``recovery_setup.keep_without``."""

@@ -109,7 +109,7 @@ async def test_a_key_that_came_back_needs_a_yes(vaults: Any, answer: Any, stoppe
     note_listed(vaults._state, listing(KEPT), vault_format=1)
     note_listed(vaults._state, listing(), vault_format=1)
     asked: list = []
-    ask = None if answer is None else lambda *shown: asked.append(shown) or answer
+    ask = None if answer is None else lambda question: asked.append((question.lines, question.prompt)) or answer
 
     message = await returned_keys(vaults, listing(KEPT), ask)
 
@@ -237,9 +237,10 @@ async def test_an_admin_keeps_a_key_that_came_back_only_after_asking_the_owner(v
     asked: list = []
 
     message = await returned_keys(
-        vaults, listing(KEPT, my_role="admin"), lambda lines, prompt: asked.append((lines, prompt)) or answer)
+        vaults, listing(KEPT, my_role="admin"), lambda question: asked.append(question) or answer)
 
-    (lines, prompt), = asked
+    question, = asked
+    lines, prompt = question.lines, question.prompt
     assert '"safe" (id 33333333)' in lines[0] and "did not remove it" in lines[1]
     assert prompt == "Did the owner tell you both, and do you want to keep it?"
     assert (message is None) is answer and gone(vaults) == (frozenset() if answer else {KEPT})
@@ -292,7 +293,7 @@ async def test_a_refused_removal_is_asked_about_until_it_is_kept_or_gone(vaults:
     note_listed(vaults._state, listing(KEPT), vault_format=1)  # a read keeps the mark
     asked: list = []
 
-    stopped = await returned_keys(vaults, listing(KEPT), lambda lines, prompt: asked.append(prompt) and False)
+    stopped = await returned_keys(vaults, listing(KEPT), lambda question: asked.append(question.prompt) and False)
     assert asked == ["Keep it after all?"] and "the service refused that" in stopped
     shown, = (await recovery_key_admin.list_keys(client, VAULT_ID))["recovery_keys"]
     assert shown["state"].startswith("removal was refused on ")

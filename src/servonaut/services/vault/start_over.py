@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from servonaut.services.format2_switch import Format2Switch
 
-from .app_update import NEEDS_UPDATE, needs_app_update
+from .app_update import NEEDS_UPDATE, asks_wrongly, needs_app_update
 from .display import terminal_safe
 
 # Who can still open the vault, the most useful answer first. A personal vault
@@ -219,12 +219,17 @@ def _identity_refusal(status: Mapping[str, Any]) -> Optional[str]:
     return None if confirmed and status.get("local_identity") else "identity_not_ready"
 
 
-def vault_state(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None) -> str:
+def vault_state(
+    vault: Mapping[str, Any], switch: Optional[Format2Switch] = None, *, faults: bool = False,
+) -> str:
     """One word code for whether this user can open *vault*.
 
     ``open``, ``cannot_open``, ``recovery_key``, ``held_by_member``,
-    ``waiting``, ``no_access`` or ``needs_update``.
+    ``waiting``, ``no_access`` or ``needs_update``; with *faults* also
+    ``service_fault``, for a caller that has a word for it.
     """
+    if faults and asks_wrongly(vault, switch):
+        return "service_fault"
     if needs_app_update(vault, switch):
         return NEEDS_UPDATE
     if not is_closed(vault, switch):

@@ -14,7 +14,7 @@ from .display import (
 )
 from .grant_processor import ACCESS_STATUSES, NO_ACCESS_STATUSES
 from .held_back import holds_key
-from .key_change_questions import KeyChangeQuestion
+from .key_change_questions import KeyChangeQuestion, LeftOut
 
 _ROLES = frozenset({"member", "admin", "owner"})
 # The row reason for each thing the service lists against an identity.
@@ -212,7 +212,7 @@ def answered_rows(rows: Any, vault: Mapping[str, Any], ours: list[dict[str, Any]
 
 def question(
     vault_id: str, without: list[str], found: list[Unkeyed], names: Callable[[Mapping[str, Any]], str], *,
-    nobody_else: bool, unnamed: str | None = None,
+    nobody_else: bool, unnamed: str | None = None, unnamed_count: int = 0,
 ) -> KeyChangeQuestion:
     """One question for all of them; *without* are the lines of those with no published keys yet."""
     lines: list[str] = []
@@ -233,8 +233,11 @@ def question(
     if without:
         lines += ["These people get no access to the new vault key until they update Servonaut:", *without]
     about = sorted(f"{terminal_safe(row.entry.get('user_id'))} {row.reason} {row.holds}" for row in found)
+    people = [LeftOut(names(row.entry), row.holds, row.reason) for row in found]
+    people += [LeftOut(line.strip(), False, "no_keys") for line in without]
     return KeyChangeQuestion(
-        tuple(lines), "Change the vault key?", about=("no access", alone, unnamed, *about, *sorted(without)))
+        tuple(lines), "Change the vault key?", about=("no access", alone, unnamed, *about, *sorted(without)),
+        kind="left_out", left_out=tuple(people), alone=alone, unnamed=unnamed_count)
 
 
 def refusal(approvals: Sequence[object]) -> str:

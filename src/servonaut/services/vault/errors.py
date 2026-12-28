@@ -671,6 +671,20 @@ class DeviceReportError(VaultUserError):
         super().__init__(text)
 
 
+def refusal_code(exc: BaseException) -> str | None:
+    """The code of the first refusal of vault data behind *exc*, through intentional wrappers."""
+    from .chain import VaultRefused  # imported here: chain imports this module
+
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        if isinstance(current, VaultRefused):
+            return current.code
+        seen.add(id(current))
+        current = current.__cause__
+    return None
+
+
 def vault_failure_reason(exc: BaseException) -> str:
     """Return the short reason shown after "... failed" for *exc*, without control characters."""
     return strip_terminal_controls(_failure_reason(exc))

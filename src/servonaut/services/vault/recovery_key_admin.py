@@ -79,25 +79,31 @@ async def list_keys(vaults: Any, vault_id: str) -> dict[str, Any]:
     keys = []
     for row in _standing(vault):
         escrow_id = str(row.get("escrow_id"))
+        day = None  # the date the sentence names, where it names one
         if escrow_id in removed:
-            state = "removed here, but still listed"
+            state, code = "removed here, but still listed", "removed_listed"
         elif escrow_id in refused:
+            code, day = "removal_refused", terminal_safe(refused[escrow_id])
             state = (f"removal was refused on {terminal_safe(refused[escrow_id])}; try again with "
                      f"`servonaut vault escrow remove --vault {terminal_safe(vault_id)} "
                      f"--key {command_key(escrow_id)}`")
         elif escrow_id in kept:
-            state = f"kept after a removal, on {terminal_safe(kept[escrow_id])}"
+            code, day = "kept_after_removal", terminal_safe(kept[escrow_id])
+            state = f"kept after a removal, on {day}"
             if escrow_id in gone:
-                state += "; was no longer listed, and now is again"
+                state, code = state + "; was no longer listed, and now is again", "kept_and_back"
         elif escrow_id in gone:
-            state = "was no longer listed, and now is again"
+            state, code = "was no longer listed, and now is again", "back"
+        elif revocation(row) is Revocation.LIVE:
+            state = code = "listed"
         else:
-            state = "listed" if revocation(row) is Revocation.LIVE else "cannot be read"
+            state, code = "cannot be read", "unreadable"
         keys.append({
             "id": short_id(escrow_id), "escrow_id": escrow_id, "label": row.get("label"),
             "added": row.get("created_at"), "opens_current_vault_key": _holds_current(row, vault), "state": state,
+            "state_code": code, "day": day,
         })
-    return {"vault_id": vault_id, "recovery_keys": keys}
+    return {"vault_id": vault_id, "recovery_keys": keys, "may_remove": may_remove(vault)}
 
 
 def _named(vault: Mapping[str, Any], key: str) -> Mapping[str, Any]:
