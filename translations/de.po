@@ -128,7 +128,7 @@ msgstr "Ein Team-Tresor wartet darauf, dass Sie eine Tresor-Identität genehmige
 
 #: app.py screens/_ssh_key_sources.py screens/server_actions.py
 #: screens/settings/panels/vault.py screens/settings/registry.py
-#: screens/vault.py widgets/sidebar.py
+#: screens/vault.py screens/vault_start_over.py widgets/sidebar.py
 msgid "Vault"
 msgstr "Tresor"
 
@@ -943,7 +943,8 @@ msgstr "Prüfen"
 #: screens/text_editor_modal.py screens/theme_name_prompt.py
 #: screens/tool_confirm_modal.py screens/vault.py screens/vault_auto_bind.py
 #: screens/vault_import_modal.py screens/vault_rename_key_modal.py
-#: widgets/chat_panel.py widgets/transfer_queue_panel.py
+#: screens/vault_start_over.py widgets/chat_panel.py
+#: widgets/transfer_queue_panel.py
 msgid "Cancel"
 msgstr "Abbrechen"
 
@@ -1361,8 +1362,8 @@ msgstr "Typ"
 #: screens/_cloud_columns.py screens/_ovh_columns.py
 #: screens/hetzner_storage_boxes.py screens/instance_list.py
 #: screens/ovh_billing.py screens/settings/panels/appearance.py
-#: screens/settings/panels/connections.py widgets/fleet_values.py
-#: widgets/instance_table.py
+#: screens/settings/panels/connections.py screens/vault.py
+#: widgets/fleet_values.py widgets/instance_table.py
 msgid "State"
 msgstr "Status"
 
@@ -1688,7 +1689,7 @@ msgstr "Status prüfen"
 
 #: screens/_hetzner_dns_dialogs.py screens/_hetzner_storage_box_dialogs.py
 #: screens/bug_report_consent_modal.py screens/bw_vault_manager.py
-#: screens/server_actions.py screens/vault.py
+#: screens/server_actions.py screens/vault.py screens/vault_start_over.py
 msgid "Continue"
 msgstr "Weiter"
 
@@ -3050,8 +3051,8 @@ msgstr "Der neue Monatspreis fehlt. Preise aktualisieren und neu prüfen."
 #: screens/files_dialogs.py screens/fleet_memory.py screens/help.py
 #: screens/hetzner_image_dialogs.py screens/log_picker.py
 #: screens/memory_bulk_share.py screens/memory_drift.py
-#: screens/object_storage.py screens/vault.py widgets/relay_indicator.py
-#: widgets/upsell_modal.py
+#: screens/object_storage.py screens/vault.py screens/vault_start_over.py
+#: widgets/relay_indicator.py widgets/upsell_modal.py
 msgid "Close"
 msgstr "Schließen"
 
@@ -3544,10 +3545,73 @@ msgid "Bitwarden key resolution failed. See logs for details."
 msgstr "Der Bitwarden-Schlüssel konnte nicht aufgelöst werden. Details stehen in den Logs."
 
 #: screens/_vault_blocked.py
+msgctxt "vault state"
+msgid "open"
+msgstr "offen"
+
+#: screens/_vault_blocked.py
+msgctxt "vault state"
+msgid "cannot be opened"
+msgstr "nicht zu öffnen"
+
+#: screens/_vault_blocked.py
+msgctxt "vault state"
+msgid "recovery key only"
+msgstr "nur mit Wiederherstellungsschlüssel"
+
+#: screens/_vault_blocked.py
+msgctxt "vault state"
+msgid "held by a member"
+msgstr "ein Mitglied hat Zugang"
+
+#: screens/_vault_blocked.py
+msgctxt "vault state"
+msgid "waiting for access"
+msgstr "wartet auf Zugang"
+
+#: screens/_vault_blocked.py
+msgctxt "vault state"
+msgid "no access"
+msgstr "kein Zugang"
+
+#: screens/_vault_blocked.py
+msgctxt "vault state"
+msgid "needs a newer Servonaut"
+msgstr "braucht ein neueres Servonaut"
+
+#: screens/_vault_blocked.py screens/vault_start_over.py
 msgid "Your personal vault uses the new vault format. Update Servonaut on this computer to open it."
 msgstr "Ihr persönlicher Tresor nutzt das neue Tresorformat. Aktualisieren Sie Servonaut auf diesem Computer, um ihn zu öffnen."
 
-#: screens/_vault_blocked.py screens/vault.py
+#: screens/_vault_blocked.py
+msgid "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device and no recovery key holds its key. To start over with an empty vault, choose Start over on the Vault screen; the items in the old one are lost."
+msgstr "Ihr persönlicher Tresor kann nicht mehr geöffnet werden: Soweit der Servonaut-Dienst weiß, besitzt kein Gerät und kein Wiederherstellungsschlüssel den Schlüssel dazu. Um mit einem leeren Tresor neu zu beginnen, wählen Sie auf der Seite „Tresor“ die Aktion „Neu beginnen“; die Einträge im alten Tresor sind verloren."
+
+#: screens/_vault_blocked.py
+msgid "Your personal vault can only be opened with its own recovery key (it starts with SVTR1-). The key still works, but Servonaut cannot yet open a personal vault with it after an identity reset. Keep the key and the vault if you want to wait until it can."
+msgstr "Ihr persönlicher Tresor kann nur mit seinem eigenen Wiederherstellungsschlüssel (er beginnt mit SVTR1-) geöffnet werden. Der Schlüssel ist weiterhin gültig, aber Servonaut kann einen persönlichen Tresor nach dem Zurücksetzen der Identität noch nicht damit öffnen. Behalten Sie den Schlüssel und den Tresor, wenn Sie warten möchten, bis das möglich ist."
+
+#: screens/_vault_blocked.py
+msgid "Your personal vault cannot be opened on this computer, and the Servonaut service does not say whether anything else can still open it. Nothing was changed. Try again later, or update Servonaut."
+msgstr "Ihr persönlicher Tresor kann auf diesem Computer nicht geöffnet werden, und der Servonaut-Dienst teilt nicht mit, ob ihn noch etwas anderes öffnen kann. Nichts wurde geändert. Versuchen Sie es später erneut oder aktualisieren Sie Servonaut."
+
+#: screens/_vault_blocked.py
+msgid "Your personal vault cannot be opened any more, and this Servonaut service cannot remove a vault yet. Try again later."
+msgstr "Ihr persönlicher Tresor kann nicht mehr geöffnet werden, und dieser Servonaut-Dienst kann Tresore noch nicht entfernen. Versuchen Sie es später erneut."
+
+#: screens/_vault_blocked.py
+msgid "Your personal vault cannot be opened on this computer, and a reset of your vault identity is waiting. Finish or cancel the reset first."
+msgstr "Ihr persönlicher Tresor kann auf diesem Computer nicht geöffnet werden, und das Zurücksetzen Ihrer Tresor-Identität steht noch aus. Schließen Sie das Zurücksetzen zuerst ab oder brechen Sie es ab."
+
+#: screens/_vault_blocked.py
+msgid "Your personal vault can only be opened with its own recovery key (it starts with SVTR1-). The key still works, but Servonaut cannot yet open a personal vault with it after an identity reset. Keep the key and the vault if you want to wait until it can. If you no longer have the key, you can start over with an empty vault: choose Start over on the Vault screen."
+msgstr "Ihr persönlicher Tresor kann nur mit seinem eigenen Wiederherstellungsschlüssel (er beginnt mit SVTR1-) geöffnet werden. Der Schlüssel ist weiterhin gültig, aber Servonaut kann einen persönlichen Tresor nach dem Zurücksetzen der Identität noch nicht damit öffnen. Behalten Sie den Schlüssel und den Tresor, wenn Sie warten möchten, bis das möglich ist. Wenn Sie den Schlüssel nicht mehr haben, können Sie mit einem leeren Tresor neu beginnen: Wählen Sie auf der Seite „Tresor“ die Aktion „Neu beginnen“."
+
+#: screens/_vault_blocked.py
+msgid "Your personal vault cannot be opened by this version of Servonaut: your vault identity holds a recovered key to it that this version cannot use. Keep the vault if you want to wait for one that can. To start over with an empty vault instead, choose Start over on the Vault screen; the items in the old one are lost."
+msgstr "Ihr persönlicher Tresor kann mit dieser Version von Servonaut nicht geöffnet werden: In Ihrer Tresor-Identität liegt ein wiederhergestellter Schlüssel dazu, den diese Version nicht nutzen kann. Behalten Sie den Tresor, wenn Sie auf eine Version warten möchten, die das kann. Um stattdessen mit einem leeren Tresor neu zu beginnen, wählen Sie auf der Seite „Tresor“ die Aktion „Neu beginnen“; die Einträge im alten Tresor sind verloren."
+
+#: screens/_vault_blocked.py screens/vault.py screens/vault_start_over.py
 msgid "Unnamed vault"
 msgstr "Unbenannter Tresor"
 
@@ -3556,9 +3620,266 @@ msgstr "Unbenannter Tresor"
 msgid "The team vault \"{vault}\" uses the new vault format. Update Servonaut on this computer to open it."
 msgstr "Der Team-Tresor „{vault}“ nutzt das neue Tresorformat. Aktualisieren Sie Servonaut auf diesem Computer, um ihn zu öffnen."
 
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "You cannot open the team vault \"{vault}\" with your new vault identity. The team's owner can recover it with the vault's recovery key and then approve your new identity. Ask them to do that. Nothing is lost."
+msgstr "Sie können den Team-Tresor „{vault}“ mit Ihrer neuen Tresor-Identität nicht öffnen. Der Inhaber des Teams kann ihn mit dem Wiederherstellungsschlüssel des Tresors wiederherstellen und danach Ihre neue Identität genehmigen. Bitten Sie ihn darum. Nichts ist verloren."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "You cannot open the team vault \"{vault}\" with your new vault identity. Only an admin whose vault identity was reported compromised can help: they give the team's owner access first, then the owner changes the vault key and approves you. That admin mustn't reset their identity before the owner has access. Nothing is lost."
+msgstr "Sie können den Team-Tresor „{vault}“ mit Ihrer neuen Tresor-Identität nicht öffnen. Helfen kann nur ein Admin, dessen Tresor-Identität als kompromittiert gemeldet wurde: Dieser Admin gibt zuerst dem Inhaber des Teams Zugang, danach ändert der Inhaber den Tresorschlüssel und genehmigt Ihre Identität. Der Admin darf seine Identität nicht zurücksetzen, bevor der Inhaber Zugang hat. Nichts ist verloren."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "Nobody holds the key of the team vault \"{vault}\" any more. Its items cannot be read."
+msgstr "Niemand hat mehr den Schlüssel des Team-Tresors „{vault}“. Seine Einträge können nicht gelesen werden."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "The team vault \"{vault}\" can be opened with its recovery key (it starts with SVTR1-): run {command} in a terminal."
+msgstr "Der Team-Tresor „{vault}“ kann mit seinem Wiederherstellungsschlüssel (er beginnt mit SVTR1-) geöffnet werden: Führen Sie {command} in einem Terminal aus."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "You cannot open the team vault \"{vault}\" with your new vault identity, but a member still can. Servonaut could not read who that is. Refresh before you change anything in the team. Nothing is lost."
+msgstr "Sie können den Team-Tresor „{vault}“ mit Ihrer neuen Tresor-Identität nicht öffnen, ein anderes Mitglied kann es aber noch. Servonaut konnte nicht feststellen, wer das ist. Aktualisieren Sie die Ansicht, bevor Sie etwas am Team ändern. Nichts ist verloren."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "{name} needs a device that still works, or their own recovery key."
+msgstr "{name} braucht dafür ein Gerät, das noch funktioniert, oder den eigenen Wiederherstellungsschlüssel."
+
+#: screens/_vault_blocked.py
+msgid "Whoever becomes admin needs a device that still works, or their own recovery key."
+msgstr "Wer Admin wird, braucht dafür ein Gerät, das noch funktioniert, oder den eigenen Wiederherstellungsschlüssel."
+
+#: screens/_vault_blocked.py
+msgid "Nothing is lost."
+msgstr "Nichts ist verloren."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "You cannot open the team vault \"{vault}\" with your new vault identity, but {name} still can. Make {name} an admin of the team. Servonaut may first ask you to approve your own earlier vault identity. Their Servonaut then approves your new identity and gives you access again."
+msgstr "Sie können den Team-Tresor „{vault}“ mit Ihrer neuen Tresor-Identität nicht öffnen, {name} kann es aber noch. Machen Sie {name} zum Admin des Teams. Servonaut bittet Sie möglicherweise zuerst, Ihre eigene frühere Tresor-Identität zu genehmigen. Das Servonaut des neuen Admins genehmigt dann Ihre neue Identität und gibt Ihnen wieder Zugang."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "You cannot open the team vault \"{vault}\" with your new vault identity, but {names} still can. Make one of them an admin of the team. Servonaut may first ask you to approve your own earlier vault identity. Their Servonaut then approves your new identity and gives you access again."
+msgstr "Sie können den Team-Tresor „{vault}“ mit Ihrer neuen Tresor-Identität nicht öffnen, {names} können es aber noch. Machen Sie eines dieser Mitglieder zum Admin des Teams. Servonaut bittet Sie möglicherweise zuerst, Ihre eigene frühere Tresor-Identität zu genehmigen. Das Servonaut des neuen Admins genehmigt dann Ihre neue Identität und gibt Ihnen wieder Zugang."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "You cannot open the team vault \"{vault}\" with your new vault identity, but {name} still can. Ask the team's owner to make {name} an admin. Their Servonaut then approves your new identity and gives you access again."
+msgstr "Sie können den Team-Tresor „{vault}“ mit Ihrer neuen Tresor-Identität nicht öffnen, {name} kann es aber noch. Bitten Sie den Inhaber des Teams, {name} zum Admin zu machen. Das Servonaut des neuen Admins genehmigt dann Ihre neue Identität und gibt Ihnen wieder Zugang."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "You cannot open the team vault \"{vault}\" with your new vault identity, but {names} still can. Ask the team's owner to make one of them an admin. Their Servonaut then approves your new identity and gives you access again."
+msgstr "Sie können den Team-Tresor „{vault}“ mit Ihrer neuen Tresor-Identität nicht öffnen, {names} können es aber noch. Bitten Sie den Inhaber des Teams, eines dieser Mitglieder zum Admin zu machen. Das Servonaut des neuen Admins genehmigt dann Ihre neue Identität und gibt Ihnen wieder Zugang."
+
+#: screens/_vault_blocked.py
+msgid "A member still can, but their vault identity was reported as compromised."
+msgstr "Ein Mitglied kann es noch, aber dessen Tresor-Identität wurde als kompromittiert gemeldet."
+
+#: screens/_vault_blocked.py
+msgid "that member"
+msgstr "dieses Mitglied"
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "{name} still can, but their vault identity was reported as compromised."
+msgstr "{name} kann es noch, aber die zugehörige Tresor-Identität wurde als kompromittiert gemeldet."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "{names} still can, but their vault identities were reported as compromised."
+msgstr "{names} können es noch, aber ihre Tresor-Identitäten wurden als kompromittiert gemeldet."
+
+#: screens/_vault_blocked.py
+msgid "one of them"
+msgstr "eines dieser Mitglieder"
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "Nobody there may reset it yet: make {name} an admin of the team, let them approve your new vault identity and give you access, and accept it after comparing safety numbers."
+msgstr "Wer eine gemeldete Tresor-Identität hat, darf sie noch nicht zurücksetzen: Machen Sie {name} zum Admin des Teams, lassen Sie sich vom neuen Admin Ihre neue Tresor-Identität genehmigen und Zugang geben, und nehmen Sie den Zugang an, nachdem Sie die Sicherheitsnummern verglichen haben."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "Nobody there may reset it yet: ask the team's owner to make {name} an admin and to take the access from them (only the owner can accept it)."
+msgstr "Wer eine gemeldete Tresor-Identität hat, darf sie noch nicht zurücksetzen: Bitten Sie den Inhaber des Teams, {name} zum Admin zu machen und sich vom neuen Admin Zugang geben zu lassen (nur der Inhaber kann den Zugang annehmen)."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "Then change the vault key right away (`servonaut vault rotate --vault {vault}`). That needs a device of theirs that still works, or their own recovery key. Nothing is lost so far."
+msgstr "Ändern Sie danach sofort den Tresorschlüssel (`servonaut vault rotate --vault {vault}`). Dafür braucht der neue Admin ein Gerät, das noch funktioniert, oder den eigenen Wiederherstellungsschlüssel. Bisher ist nichts verloren."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "You cannot open the team vault \"{vault}\" with your new vault identity."
+msgstr "Sie können den Team-Tresor „{vault}“ mit Ihrer neuen Tresor-Identität nicht öffnen."
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "{first}, {second} and {count} more"
+msgid_plural "{first}, {second} and {count} more"
+msgstr[0] "{first}, {second} und {count} weiteres Mitglied"
+msgstr[1] "{first}, {second} und {count} weitere Mitglieder"
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "{first} and {second}"
+msgstr "{first} und {second}"
+
 #: screens/_vault_platform_text.py
 msgid "The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS."
 msgstr "Der Tresor ist unter Windows noch nicht verfügbar. Öffnen Sie ihn mit Servonaut unter Linux oder macOS."
+
+#: screens/_vault_reset.py
+msgid "nobody yet"
+msgstr "noch niemand"
+
+#: screens/_vault_reset.py
+msgid "one other member"
+msgstr "ein anderes Mitglied"
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "besides you only {who} can open {vault}, whose vault identity was reported as well (waiting for access: {names})"
+msgstr "außer für Sie gibt es Zugang zu {vault} nur für {who}, ebenfalls mit gemeldeter Tresor-Identität (Zugang ausstehend für: {names})"
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "you are the only member who can open {vault} (waiting for access: {names})"
+msgstr "nur Sie können {vault} öffnen (Zugang ausstehend für: {names})"
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "Your vault identity was reported compromised. Do not reset it yet: {vaults}. Let someone else into each of these first, then reset it."
+msgstr "Ihre Tresor-Identität wurde als kompromittiert gemeldet. Setzen Sie sie noch nicht zurück: {vaults}. Geben Sie zuerst für jeden dieser Tresore jemand anderem Zugang, und setzen Sie die Identität erst danach zurück."
+
+#: screens/_vault_reset.py
+msgid "Your vault identity was reported compromised. Before you reset it, make sure someone else can open your team vaults: this could not be checked."
+msgstr "Ihre Tresor-Identität wurde als kompromittiert gemeldet. Stellen Sie vor dem Zurücksetzen sicher, dass jemand anderes Ihre Team-Tresore öffnen kann: Dies konnte nicht geprüft werden."
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "Your vault identity was reported compromised. Before you reset it, make sure someone else can open your team vaults {names}: this could not be checked."
+msgstr "Ihre Tresor-Identität wurde als kompromittiert gemeldet. Stellen Sie vor dem Zurücksetzen sicher, dass jemand anderes Ihre Team-Tresore {names} öffnen kann: Dies konnte nicht geprüft werden."
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "{vault}: after the reset only {who} could still open it, and that vault identity was reported compromised."
+msgstr "{vault}: Nach dem Zurücksetzen gäbe es nur noch für {who} Zugang, und dort wurde die Tresor-Identität als kompromittiert gemeldet."
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "{vault}: no other member can open it."
+msgstr "{vault}: Kein anderes Mitglied kann ihn öffnen."
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "{vault}: you are the only one who can open it. After the reset its items are lost for the whole team."
+msgstr "{vault}: Nur Sie können ihn öffnen. Nach dem Zurücksetzen sind seine Einträge für das ganze Team verloren."
+
+#: screens/_vault_reset.py
+msgid "Its recovery key may not open it: it gets the vault's key only when that key is next changed."
+msgstr "Der Wiederherstellungsschlüssel dieses Tresors öffnet ihn möglicherweise nicht: Dieser Schlüssel erhält den Tresorschlüssel erst, wenn der Tresorschlüssel das nächste Mal geändert wird."
+
+#: screens/_vault_reset.py
+msgid "This reset can also remove the recovery keys you made."
+msgstr "Dieses Zurücksetzen kann auch die von Ihnen erstellten Wiederherstellungsschlüssel entfernen."
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "Waiting for access: {names}"
+msgstr "Zugang ausstehend für: {names}"
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "Could not check who else can open: {names}. Do not rely on anyone else having the key."
+msgstr "Bei {names} konnte nicht geprüft werden, wer sonst noch Zugang hat. Verlassen Sie sich nicht darauf, dass jemand anderes den Schlüssel hat."
+
+#: screens/_vault_reset.py
+msgid "Could not check all your team vaults. Where you are the only one who can open one, its items are lost for the whole team."
+msgstr "Es konnten nicht alle Ihre Team-Tresore geprüft werden. Wo nur Sie einen Tresor öffnen können, sind seine Einträge für das ganze Team verloren."
+
+#: screens/_vault_reset.py
+msgid "Your personal vault uses the new vault format. Update Servonaut on this computer before you reset: a newer version may still open it."
+msgstr "Ihr persönlicher Tresor nutzt das neue Tresorformat. Aktualisieren Sie Servonaut auf diesem Computer, bevor Sie zurücksetzen: Eine neuere Version kann ihn möglicherweise noch öffnen."
+
+#: screens/_vault_reset.py
+msgid "Your personal vault: its items cannot be opened after the reset. Choose Start over on the Vault screen to get a new, empty one."
+msgstr "Ihr persönlicher Tresor: Seine Einträge können nach dem Zurücksetzen nicht mehr geöffnet werden. Wählen Sie auf der Seite „Tresor“ die Aktion „Neu beginnen“, um einen neuen, leeren zu erhalten."
+
+#: screens/_vault_reset.py
+msgid "If you still have your recovery key (it starts with SVRK1-), cancel and use Recover: nothing is lost."
+msgstr "Wenn Sie Ihren Wiederherstellungsschlüssel noch haben (er beginnt mit SVRK1-), brechen Sie ab und nutzen Sie „Wiederherstellen“: Dann ist nichts verloren."
+
+#: screens/_vault_reset.py
+msgid "Could not read which devices still hold your vault identity."
+msgstr "Es konnte nicht gelesen werden, welche Geräte Ihre Tresor-Identität noch besitzen."
+
+#: screens/_vault_reset.py
+msgid "No device holds your vault identity any more."
+msgstr "Kein Gerät besitzt noch Ihre Tresor-Identität."
+
+#: screens/_vault_reset.py screens/hetzner_disposable_cleanup.py
+#: screens/instance_list.py screens/server_actions.py screens/vault.py
+msgid "Unnamed"
+msgstr "Unbenannt"
+
+#: screens/_vault_reset.py screens/team_management.py screens/vault.py
+#, python-brace-format
+msgid "{names} and {count} more"
+msgid_plural "{names} and {count} more"
+msgstr[0] "{names} und {count} weiterer"
+msgstr[1] "{names} und {count} weitere"
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "{count} device still holds your vault identity: {names}."
+msgid_plural "{count} devices still hold your vault identity: {names}."
+msgstr[0] "{count} Gerät besitzt noch Ihre Tresor-Identität: {names}."
+msgstr[1] "{count} Geräte besitzen noch Ihre Tresor-Identität: {names}."
+
+#: screens/_vault_reset.py
+msgid "If one of them still works, cancel and use Add device: nothing is lost. The reset signs them out."
+msgstr "Wenn eines davon noch funktioniert, brechen Sie ab und nutzen Sie „Gerät hinzufügen“: Dann ist nichts verloren. Das Zurücksetzen meldet diese Geräte ab."
+
+#: screens/_vault_reset.py
+msgid "This starts a replacement identity request."
+msgstr "Dies startet die Anforderung einer neuen Identität, die die bisherige ersetzt."
+
+#: screens/_vault_reset.py
+msgid "To keep it, cancel and let somebody else in first with Process grants."
+msgstr "Um den Tresor zu behalten, brechen Sie ab und geben Sie zuerst über „Freigaben verarbeiten“ jemand anderem Zugang."
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "Team vaults at stake, each asked about in turn: {names}"
+msgstr "Betroffene Team-Tresore, zu jedem wird einzeln nachgefragt: {names}"
+
+#: screens/_vault_reset.py
+msgid "Reset vault identity"
+msgstr "Tresor-Identität zurücksetzen"
+
+#: screens/_vault_reset.py
+msgid "Existing team grants require approval again."
+msgstr "Bestehende Freigaben im Team müssen erneut genehmigt werden."
+
+#: screens/_vault_reset.py screens/settings/panels/ai_provider.py
+msgid "Reset"
+msgstr "Zurücksetzen"
+
+#: screens/_vault_reset.py
+msgid "The reset was refused, so the recovery key shown just now belongs to nothing: destroy your copy."
+msgstr "Das Zurücksetzen wurde abgelehnt. Der eben angezeigte Wiederherstellungsschlüssel gehört daher zu nichts: Vernichten Sie Ihre Kopie."
+
+#: screens/_vault_reset.py
+msgid "It is not known whether the reset request arrived. Do not confirm a reset e-mail from this attempt: this computer kept nothing of it, and the recovery key shown just now is not yours."
+msgstr "Es ist nicht bekannt, ob die Anforderung zum Zurücksetzen angekommen ist. Bestätigen Sie keine E-Mail zum Zurücksetzen aus diesem Versuch: Dieser Computer hat nichts davon behalten, und der eben angezeigte Wiederherstellungsschlüssel ist nicht Ihrer."
 
 #: screens/agent_activity.py
 msgid "Origin"
@@ -3825,7 +4146,8 @@ msgstr "lokal"
 #: screens/scan_results.py screens/secrets.py screens/secrets_list.py
 #: screens/secrets_setup.py screens/server_actions.py screens/settings/shell.py
 #: screens/snapshot_manager.py screens/team_management.py screens/vault.py
-#: screens/vault_auto_bind.py widgets/relay_indicator.py
+#: screens/vault_auto_bind.py screens/vault_start_over.py
+#: widgets/relay_indicator.py
 msgid "Back"
 msgstr "Zurück"
 
@@ -3862,6 +4184,7 @@ msgstr "JSON kopieren"
 #: screens/agent_activity.py screens/cloudtrail_browser.py
 #: screens/cloudwatch_browser.py screens/console.py screens/ovh_billing.py
 #: screens/server_picker.py screens/settings/panels/appearance.py
+#: screens/vault_start_over.py
 msgid "Next"
 msgstr "Weiter"
 
@@ -9894,10 +10217,11 @@ msgid "IP ban"
 msgstr "IP-Sperren"
 
 #: screens/findings.py screens/tool_confirm_modal.py
+#: screens/vault_start_over.py
 msgid "Scroll"
 msgstr "Scrollen"
 
-#: screens/findings.py
+#: screens/findings.py screens/vault_start_over.py
 msgid "Top"
 msgstr "Anfang"
 
@@ -10398,7 +10722,8 @@ msgstr "Exportieren"
 
 #: screens/fleet_memory.py screens/memory_drift.py screens/memory_export.py
 #: screens/memory_sync_setup.py screens/settings/panels/memory_sync.py
-#: screens/settings/registry.py widgets/sidebar.py widgets/upsell_modal.py
+#: screens/settings/registry.py screens/vault_start_over.py widgets/sidebar.py
+#: widgets/upsell_modal.py
 msgid "Memory Sync"
 msgstr "Memory Sync"
 
@@ -11819,11 +12144,6 @@ msgstr "Übersprungen"
 msgctxt "cleanup result"
 msgid "Unknown"
 msgstr "Unbekannt"
-
-#: screens/hetzner_disposable_cleanup.py screens/instance_list.py
-#: screens/server_actions.py screens/vault.py
-msgid "Unnamed"
-msgstr "Unbenannt"
 
 #: screens/hetzner_disposable_cleanup.py
 #, python-brace-format
@@ -17425,7 +17745,8 @@ msgid "List instances"
 msgstr "Instanzen auflisten"
 
 #: screens/main_menu.py screens/ovh_ssh_keys.py
-#: screens/settings/panels/ssh_keys.py widgets/sidebar.py
+#: screens/settings/panels/ssh_keys.py screens/vault_start_over.py
+#: widgets/sidebar.py
 msgid "SSH keys"
 msgstr "SSH-Schlüssel"
 
@@ -19963,6 +20284,14 @@ msgstr "Ihr persönlicher Tresor nutzt das neue Tresorformat, daher kann Memory 
 #: screens/memory_sync_setup.py
 msgid "Your Memory Sync key is kept in your vault, which is unlocked, but Memory Sync did not unlock. Try again."
 msgstr "Ihr Memory-Sync-Schlüssel liegt in Ihrem Tresor, der entsperrt ist, aber Memory Sync wurde nicht entsperrt. Versuchen Sie es erneut."
+
+#: screens/memory_sync_setup.py
+msgid "Your personal vault cannot be opened with your vault identity, so Memory Sync cannot read its key. Open the Vault screen to see what you can do."
+msgstr "Ihr persönlicher Tresor kann mit Ihrer Tresor-Identität nicht geöffnet werden, daher kann Memory Sync seinen Schlüssel nicht lesen. Öffnen Sie die Seite „Tresor“, um zu sehen, was Sie tun können."
+
+#: screens/memory_sync_setup.py
+msgid "A Memory Sync key is registered for your account, but it is not in your vault. Nothing was changed. If you are starting over with a new vault on another computer, finish there first."
+msgstr "Für Ihr Konto ist ein Memory-Sync-Schlüssel registriert, er liegt aber nicht in Ihrem Tresor. Nichts wurde geändert. Wenn Sie gerade auf einem anderen Computer mit einem neuen Tresor neu beginnen, schließen Sie das dort zuerst ab."
 
 #: screens/memory_sync_setup.py
 msgid "Disabled on this device"
@@ -23326,7 +23655,7 @@ msgstr "Einrichten"
 msgid "Coverage"
 msgstr "Abdeckung"
 
-#: screens/secrets.py widgets/sidebar.py
+#: screens/secrets.py screens/vault_start_over.py widgets/sidebar.py
 msgid "Secrets"
 msgstr "Geheimnisse"
 
@@ -24099,6 +24428,7 @@ msgid "[bold]Verify SSH[/bold]"
 msgstr "[bold]SSH überprüfen[/bold]"
 
 #: screens/server_actions.py screens/vault.py screens/vault_auto_bind.py
+#: screens/vault_start_over.py
 msgid "Create vault"
 msgstr "Tresor erstellen"
 
@@ -25612,10 +25942,6 @@ msgstr "Chat-Anbieter"
 #: screens/settings/panels/ai_provider.py
 msgid "Reset re-enables the first-run prompt and any dismissed banners."
 msgstr "Zurücksetzen aktiviert die Abfrage beim ersten Start und alle ausgeblendeten Banner wieder."
-
-#: screens/settings/panels/ai_provider.py screens/vault.py
-msgid "Reset"
-msgstr "Zurücksetzen"
 
 #: screens/settings/panels/ai_provider.py
 msgid "Max tokens must be a whole number"
@@ -30007,13 +30333,6 @@ msgid "[dim]No custom servers in your config.[/dim]"
 msgstr "[dim]Keine eigenen Server in Ihrer Konfiguration.[/dim]"
 
 #: screens/team_management.py
-#, python-brace-format
-msgid "{names} and {count} more"
-msgid_plural "{names} and {count} more"
-msgstr[0] "{names} und {count} weiterer"
-msgstr[1] "{names} und {count} weitere"
-
-#: screens/team_management.py
 msgid "[bold]Connection profiles[/bold] [dim]— all of them are shared[/dim]"
 msgstr "[bold]Verbindungsprofile[/bold] [dim]– alle werden freigegeben[/dim]"
 
@@ -30994,7 +31313,7 @@ msgstr "Gerät hinzufügen"
 msgid "Recover"
 msgstr "Wiederherstellen"
 
-#: screens/vault.py
+#: screens/vault.py screens/vault_start_over.py
 msgid "Import SSH"
 msgstr "SSH importieren"
 
@@ -31039,6 +31358,10 @@ msgid "Reset identity"
 msgstr "Identität zurücksetzen"
 
 #: screens/vault.py
+msgid "Start over"
+msgstr "Neu beginnen"
+
+#: screens/vault.py
 msgid "Delete multiple"
 msgstr "Mehrere löschen"
 
@@ -31061,6 +31384,10 @@ msgstr "Ausgewählter Tresor"
 #: screens/vault.py
 msgid "Identity and devices"
 msgstr "Identität und Geräte"
+
+#: screens/vault.py
+msgid "I lost every device"
+msgstr "Alle Geräte verloren"
 
 #: screens/vault.py
 msgid "I opened it: check now"
@@ -31212,6 +31539,10 @@ msgid "Next: {action}"
 msgstr "Nächster Schritt: {action}"
 
 #: screens/vault.py
+msgid "Next: Start over (N)"
+msgstr "Nächster Schritt: Neu beginnen (N)"
+
+#: screens/vault.py
 msgid "Selected item"
 msgstr "Ausgewählter Eintrag"
 
@@ -31230,6 +31561,38 @@ msgstr "Ausgewählte Gefährdung"
 #: screens/vault.py
 msgid "Nothing selected."
 msgstr "Nichts ausgewählt."
+
+#: screens/vault.py
+#, python-brace-format
+msgid "{vault}: access came from a member whose vault identity was reported. Change the vault key now (Rotate vault key). Until then nothing is written to it and nobody is given access."
+msgstr "{vault}: Der Zugang kam von einem Mitglied, dessen Tresor-Identität gemeldet wurde. Ändern Sie den Tresorschlüssel jetzt („Tresorschlüssel erneuern“). Bis dahin wird nichts in den Tresor geschrieben und niemand erhält Zugang."
+
+#: screens/vault.py
+#, python-brace-format
+msgid "{vault}: the vault key must be changed. {why}"
+msgstr "{vault}: Der Tresorschlüssel muss geändert werden. {why}"
+
+#: screens/vault.py
+#, python-brace-format
+msgid "{vault}: the vault key must be changed (Rotate vault key)."
+msgstr "{vault}: Der Tresorschlüssel muss geändert werden („Tresorschlüssel erneuern“)."
+
+#: screens/vault.py
+#, python-brace-format
+msgid "{vault}: the vault key must be changed. Ask an owner or admin to do it."
+msgstr "{vault}: Der Tresorschlüssel muss geändert werden. Bitten Sie einen Inhaber oder Admin darum."
+
+#: screens/vault.py
+msgid "This vault identity can't change the vault key. An owner or admin whose vault identity was not reported can."
+msgstr "Diese Tresor-Identität kann den Tresorschlüssel nicht ändern. Ein Inhaber oder Admin, dessen Tresor-Identität nicht gemeldet wurde, kann es."
+
+#: screens/vault.py
+msgid "Only an owner or admin can change the vault key."
+msgstr "Nur ein Inhaber oder Admin kann den Tresorschlüssel ändern."
+
+#: screens/vault.py
+msgid "The vault key can't be changed from this computer now."
+msgstr "Der Tresorschlüssel kann von diesem Computer aus derzeit nicht geändert werden."
 
 #: screens/vault.py
 msgid "Exposure"
@@ -31266,6 +31629,26 @@ msgstr "Warten auf E-Mail"
 #: screens/vault.py
 msgid "Identity available"
 msgstr "Identität verfügbar"
+
+#: screens/vault.py
+msgid "Your new personal vault can't be used here yet, so nothing was imported. Choose Refresh, then select it and choose Import SSH."
+msgstr "Ihr neuer persönlicher Tresor kann hier noch nicht genutzt werden, daher wurde nichts importiert. Wählen Sie „Aktualisieren“, markieren Sie ihn dann und wählen Sie „SSH importieren“."
+
+#: screens/vault.py screens/vault_start_over.py
+msgid "Your old personal vault was already removed. Finishing on this computer."
+msgstr "Ihr alter persönlicher Tresor wurde bereits entfernt. Der Vorgang wird auf diesem Computer abgeschlossen."
+
+#: screens/vault.py
+msgid "Memory Sync: open Memory Sync and choose Set up Memory Sync; this computer then uploads its memory again."
+msgstr "Memory Sync: Öffnen Sie Memory Sync und wählen Sie „Memory Sync einrichten“; dieser Computer lädt sein Memory dann erneut hoch."
+
+#: screens/vault.py screens/vault_start_over.py
+msgid "Config sync: your next upload makes a new key."
+msgstr "Konfig-Sync: Ihr nächster Upload erstellt einen neuen Schlüssel."
+
+#: screens/vault.py
+msgid "Public keys of the old vault may still be on your servers: remove them from authorized_keys."
+msgstr "Öffentliche Schlüssel aus dem alten Tresor sind möglicherweise noch auf Ihren Servern: Entfernen Sie sie aus authorized_keys."
 
 #: screens/vault.py
 msgid "Update Servonaut to use this Vault action."
@@ -31391,6 +31774,10 @@ msgid "Identity fingerprint: not enrolled"
 msgstr "Identitäts-Fingerabdruck: nicht registriert"
 
 #: screens/vault.py
+msgid "You have no personal vault now. To make a new, empty one, choose Create vault (c)."
+msgstr "Sie haben jetzt keinen persönlichen Tresor. Um einen neuen, leeren zu erstellen, wählen Sie „Tresor erstellen“ (c)."
+
+#: screens/vault.py
 msgid "Creating your vault identity…"
 msgstr "Ihre Tresor-Identität wird erstellt…"
 
@@ -31426,6 +31813,11 @@ msgid "Could not check which vaults you can create ({reason})."
 msgstr "Es konnte nicht geprüft werden, welche Tresore Sie erstellen können ({reason})."
 
 #: screens/vault.py
+#, python-brace-format
+msgid "{reason} A new personal vault cannot be created while this one exists."
+msgstr "{reason} Solange dieser Tresor existiert, kann kein neuer persönlicher Tresor erstellt werden."
+
+#: screens/vault.py
 msgid "There is no vault to create: you already have a personal vault or your plan does not include one, and each team you own or administer already has a vault."
 msgstr "Es gibt keinen Tresor zu erstellen: Sie haben bereits einen persönlichen Tresor oder Ihr Tarif enthält keinen, und jedes Team, das Ihnen gehört oder das Sie verwalten, hat bereits einen Tresor."
 
@@ -31442,7 +31834,7 @@ msgstr "Schließen Sie die Prüfung der Schlüssellöschung ab oder brechen Sie 
 msgid "Wait for this to finish: {task} Leaving now would stop it halfway."
 msgstr "Warten Sie, bis dies abgeschlossen ist: {task} Wenn Sie jetzt die Seite verlassen, wird der Vorgang auf halbem Weg abgebrochen."
 
-#: screens/vault.py
+#: screens/vault.py screens/vault_start_over.py
 msgid "Wait for the vault changes to finish before leaving."
 msgstr "Warten Sie, bis die Tresoränderungen abgeschlossen sind, bevor Sie die Seite verlassen."
 
@@ -31471,6 +31863,11 @@ msgstr "Metadaten der Einträge geladen, aber die Namen der SSH-Schlüssel konnt
 #: screens/vault.py
 msgid "Items loaded. Use Rename key, Delete key or Delete multiple on SSH keys; press V to reveal."
 msgstr "Einträge geladen. Nutzen Sie bei SSH-Schlüsseln „Schlüssel umbenennen“, „Schlüssel löschen“ oder „Mehrere löschen“; zum Anzeigen V drücken."
+
+#: screens/vault.py
+#, python-brace-format
+msgid "Last saved under the reported vault identity: {names}. This computer cannot tell whether that member saved them; check them before you use them. Change the vault key now."
+msgstr "Zuletzt unter der gemeldeten Tresor-Identität gespeichert: {names}. Dieser Computer kann nicht erkennen, ob dieses Mitglied diese Einträge gespeichert hat; prüfen Sie sie, bevor Sie sie nutzen. Ändern Sie den Tresorschlüssel jetzt."
 
 #: screens/vault.py
 msgid "Load a vault's items and select one first."
@@ -32003,20 +32400,8 @@ msgid "Recovery key replaced: {result}"
 msgstr "Wiederherstellungsschlüssel ersetzt: {result}"
 
 #: screens/vault.py
-msgid "Reset vault identity"
-msgstr "Tresor-Identität zurücksetzen"
-
-#: screens/vault.py
-msgid "This starts a replacement identity request."
-msgstr "Dies startet die Anforderung einer neuen Identität, die die bisherige ersetzt."
-
-#: screens/vault.py
-msgid "Existing team grants require approval again."
-msgstr "Bestehende Freigaben im Team müssen erneut genehmigt werden."
-
-#: screens/vault.py
-msgid "Personal items may be unreadable without the prior recovery key."
-msgstr "Persönliche Einträge sind ohne den bisherigen Wiederherstellungsschlüssel möglicherweise nicht mehr lesbar."
+msgid "Checking what a reset would lose…"
+msgstr "Es wird geprüft, was beim Zurücksetzen verloren ginge…"
 
 #: screens/vault.py
 msgid "Requesting a new vault identity…"
@@ -32788,6 +33173,374 @@ msgstr "Der Name ist erforderlich."
 #: screens/vault_rename_key_modal.py
 msgid "Name must be at most 200 characters."
 msgstr "Der Name darf höchstens 200 Zeichen lang sein."
+
+#: screens/vault_start_over.py
+msgid "Servonaut keys"
+msgstr "Servonaut-Schlüssel"
+
+#: screens/vault_start_over.py
+msgid "Break-glass keys"
+msgstr "Notfallschlüssel"
+
+#: screens/vault_start_over.py
+msgid "Page up"
+msgstr "Seite nach oben"
+
+#: screens/vault_start_over.py
+msgid "Page down"
+msgstr "Seite nach unten"
+
+#: screens/vault_start_over.py
+msgid "End"
+msgstr "Ende"
+
+#: screens/vault_start_over.py widgets/file_pane.py
+#: widgets/transfer_queue_panel.py
+msgid "Retry"
+msgstr "Erneut versuchen"
+
+#: screens/vault_start_over.py
+msgid "Start over with an empty vault"
+msgstr "Mit leerem Tresor neu beginnen"
+
+#: screens/vault_start_over.py
+msgid "Keep the vault"
+msgstr "Tresor behalten"
+
+#: screens/vault_start_over.py
+msgid "Start over without it"
+msgstr "Ohne ihn neu beginnen"
+
+#: screens/vault_start_over.py
+msgid "Remove vault and start over"
+msgstr "Tresor entfernen und neu beginnen"
+
+#: screens/vault_start_over.py widgets/dialogs/frame.py
+msgid "Scroll for all details"
+msgstr "Für alle Details scrollen"
+
+#: screens/vault_start_over.py
+msgid "Sign in to use the vault."
+msgstr "Melden Sie sich an, um den Tresor zu nutzen."
+
+#: screens/vault_start_over.py
+msgid "Reading what would be removed…"
+msgstr "Es wird gelesen, was entfernt würde…"
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Could not read what would be removed ({reason})."
+msgstr "Es konnte nicht gelesen werden, was entfernt würde ({reason})."
+
+#: screens/vault_start_over.py
+msgid "The vault changed while you were reading. Nothing was removed: read it again."
+msgstr "Der Tresor hat sich geändert, während Sie gelesen haben. Nichts wurde entfernt: Lesen Sie die Angaben erneut."
+
+#: screens/vault_start_over.py
+msgid "Removing the vault…"
+msgstr "Tresor wird entfernt…"
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Starting over didn't happen: {reason}."
+msgstr "Der Neubeginn ist nicht erfolgt: {reason}."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Could not tell what happened ({reason}). Look again: it checks first."
+msgstr "Es ließ sich nicht feststellen, was passiert ist ({reason}). Versuchen Sie es erneut: Dabei wird zuerst nachgesehen."
+
+#: screens/vault_start_over.py
+msgid "Creating your new vault…"
+msgstr "Ihr neuer Tresor wird erstellt…"
+
+#: screens/vault_start_over.py
+msgid "Memory Sync: its key is retired."
+msgstr "Memory Sync: Der Schlüssel wird stillgelegt."
+
+#: screens/vault_start_over.py
+msgid "Your plan has no personal vault: no new one is made."
+msgstr "Ihr Tarif enthält keinen persönlichen Tresor: Es wird kein neuer erstellt."
+
+#: screens/vault_start_over.py
+msgid "An earlier request may still be carried out."
+msgstr "Eine frühere Anforderung wird möglicherweise noch ausgeführt."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Signed in as {email}"
+msgstr "Angemeldet als {email}"
+
+#: screens/vault_start_over.py
+msgid "Step 1 of 2 · Read what is removed. Nothing is removed until you type the vault's name."
+msgstr "Schritt 1 von 2 · Lesen Sie, was entfernt wird. Nichts wird entfernt, bis Sie den Namen des Tresors eingeben."
+
+#: screens/vault_start_over.py
+msgid "Step 1 of 2 · What you give up"
+msgstr "Schritt 1 von 2 · Was Sie aufgeben"
+
+#: screens/vault_start_over.py
+msgid "Step 2 of 2 · Type the vault's name"
+msgstr "Schritt 2 von 2 · Namen des Tresors eingeben"
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Your personal vault \"{vault}\" can only be opened with its own recovery key."
+msgstr "Ihr persönlicher Tresor „{vault}“ kann nur mit seinem eigenen Wiederherstellungsschlüssel geöffnet werden."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Your personal vault \"{vault}\" cannot be opened by this version of Servonaut."
+msgstr "Ihr persönlicher Tresor „{vault}“ kann mit dieser Version von Servonaut nicht geöffnet werden."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Your personal vault \"{vault}\" cannot be opened any more: as far as the Servonaut service knows, no device and no recovery key holds its key."
+msgstr "Ihr persönlicher Tresor „{vault}“ kann nicht mehr geöffnet werden: Soweit der Servonaut-Dienst weiß, besitzt kein Gerät und kein Wiederherstellungsschlüssel den Schlüssel dazu."
+
+#: screens/vault_start_over.py
+msgid "Starting over removes it for good."
+msgstr "Beim Neubeginn wird der Tresor endgültig entfernt."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Items ({count}): lost, nobody can read them"
+msgstr "Einträge ({count}): verloren, niemand kann sie lesen"
+
+#: screens/vault_start_over.py
+msgid "(hidden)"
+msgstr "(verborgen)"
+
+#: screens/vault_start_over.py
+msgid "Other items"
+msgstr "Andere Einträge"
+
+#: screens/vault_start_over.py
+msgid "Names are encrypted, so only fingerprints can be shown."
+msgstr "Namen sind verschlüsselt, daher können nur Fingerabdrücke angezeigt werden."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Your servers that use a key from this vault ({count}): their names could not be read."
+msgstr "Ihre Server, die einen Schlüssel aus diesem Tresor nutzen ({count}): Die Namen der Server konnten nicht gelesen werden."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Your servers that use a key from this vault ({count})"
+msgstr "Ihre Server, die einen Schlüssel aus diesem Tresor nutzen ({count})"
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "This list may be incomplete: the service counts {count}, {listed} are listed."
+msgstr "Diese Liste ist möglicherweise unvollständig: Der Dienst zählt {count}, aufgeführt sind {listed}."
+
+#: screens/vault_start_over.py
+msgid "They lose their chosen vault key. The old public keys stay in authorized_keys on the servers: remove them there if a lost device could still hold the private keys."
+msgstr "Diese Server verlieren die Zuordnung zu ihrem Schlüssel aus dem Tresor. Die alten öffentlichen Schlüssel bleiben auf den Servern in authorized_keys: Entfernen Sie sie dort, wenn ein verlorenes Gerät die privaten Schlüssel noch enthalten könnte."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Config snapshots made with this vault's key ({count}): removed"
+msgstr "Konfigurations-Snapshots, die mit dem Schlüssel dieses Tresors erstellt wurden ({count}): werden entfernt"
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Open exposure warnings ({count}): removed"
+msgstr "Offene Gefährdungswarnungen ({count}): werden entfernt"
+
+#: screens/vault_start_over.py
+msgid "Memory Sync: its key is retired. Memory already uploaded stays on the service, but you can no longer open it."
+msgstr "Memory Sync: Der Schlüssel wird stillgelegt. Bereits hochgeladenes Memory bleibt beim Dienst, Sie können es aber nicht mehr öffnen."
+
+#: screens/vault_start_over.py
+msgid "Afterwards: a new empty personal vault is created for you."
+msgstr "Danach: Für Sie wird ein neuer, leerer persönlicher Tresor erstellt."
+
+#: screens/vault_start_over.py
+msgid "Afterwards: your plan does not include a personal vault. You can remove the old one, but you cannot create a new one."
+msgstr "Danach: Ihr Tarif enthält keinen persönlichen Tresor. Sie können den alten entfernen, aber keinen neuen erstellen."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "A request to remove this vault was sent on {when} and got no answer. Your vault is still there right now, but that request may still be carried out."
+msgstr "Eine Anforderung, diesen Tresor zu entfernen, wurde am {when} gesendet und blieb ohne Antwort. Ihr Tresor ist im Moment noch da, die Anforderung wird aber möglicherweise noch ausgeführt."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Removes your personal vault \"{vault}\" for good."
+msgstr "Entfernt Ihren persönlichen Tresor „{vault}“ endgültig."
+
+#: screens/vault_start_over.py
+msgid "Can anything still open it?"
+msgstr "Kann ihn noch etwas öffnen?"
+
+#: screens/vault_start_over.py
+msgid "Your devices: no"
+msgstr "Ihre Geräte: nein"
+
+#: screens/vault_start_over.py
+msgid "Vault recovery key: one was set up"
+msgstr "Wiederherstellungsschlüssel des Tresors: wurde eingerichtet"
+
+#: screens/vault_start_over.py
+msgid "Vault recovery key: none was set up"
+msgstr "Wiederherstellungsschlüssel des Tresors: wurde nicht eingerichtet"
+
+#: screens/vault_start_over.py
+msgid "This computer: holds a recovered key this version cannot use"
+msgstr "Dieser Computer: hat einen wiederhergestellten Schlüssel, den diese Version nicht nutzen kann"
+
+#: screens/vault_start_over.py
+msgid "This computer: no"
+msgstr "Dieser Computer: nein"
+
+#: screens/vault_start_over.py
+msgid "This cannot be undone."
+msgstr "Dies kann nicht rückgängig gemacht werden."
+
+#: screens/vault_start_over.py
+msgid "Removing it needs a recent second factor."
+msgstr "Zum Entfernen müssen Sie Ihren zweiten Faktor vor Kurzem bestätigt haben."
+
+#: screens/vault_start_over.py
+msgid "Signing out makes this computer forget your Memory Sync passphrase. Have it ready, or leave this for later."
+msgstr "Beim Abmelden vergisst dieser Computer Ihre Memory-Sync-Passphrase. Halten Sie sie bereit oder verschieben Sie dies auf später."
+
+#: screens/vault_start_over.py
+msgid "Open Account / login, choose Logout, then Login with servonaut.dev and confirm your second factor in the browser. Then open this again."
+msgstr "Öffnen Sie „Konto / Anmeldung“, wählen Sie „Abmelden“ und dann „Bei servonaut.dev anmelden“, und bestätigen Sie Ihren zweiten Faktor im Browser. Öffnen Sie danach diese Seite erneut."
+
+#: screens/vault_start_over.py
+msgid "Nothing was removed. This computer has no vault identity yet. Close this page: the Vault screen shows how to add this computer, recover or reset the identity."
+msgstr "Nichts wurde entfernt. Dieser Computer hat noch keine Tresor-Identität. Schließen Sie diese Seite: Die Seite „Tresor“ zeigt, wie Sie diesen Computer hinzufügen oder die Identität wiederherstellen oder zurücksetzen."
+
+#: screens/vault_start_over.py
+msgid "This vault has its own recovery key. It starts with SVTR1- and was shown once, when it was set up. Servonaut cannot yet open a personal vault with it after an identity reset. Keep the vault if you want to wait until it can. Starting over makes that key worthless."
+msgstr "Dieser Tresor hat einen eigenen Wiederherstellungsschlüssel. Der Schlüssel beginnt mit SVTR1- und wurde einmal angezeigt, als er eingerichtet wurde. Servonaut kann einen persönlichen Tresor nach dem Zurücksetzen der Identität noch nicht damit öffnen. Behalten Sie den Tresor, wenn Sie warten möchten, bis das möglich ist. Wenn Sie neu beginnen, wird dieser Schlüssel wertlos."
+
+#: screens/vault_start_over.py
+msgid "Your vault identity holds a key to this vault that was recovered with a recovery key. This version of Servonaut cannot open it yet. Keep the vault if you want to wait for one that can."
+msgstr "Ihre Tresor-Identität enthält zu diesem Tresor einen Schlüssel, der mit einem Wiederherstellungsschlüssel wiederhergestellt wurde. Diese Version von Servonaut kann den Tresor damit noch nicht öffnen. Behalten Sie den Tresor, wenn Sie auf eine Version warten möchten, die das kann."
+
+#: screens/vault_start_over.py
+msgid "(no label)"
+msgstr "(ohne Bezeichnung)"
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Recovery keys of this vault: {labels}"
+msgstr "Wiederherstellungsschlüssel dieses Tresors: {labels}"
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Type {word} to continue:"
+msgstr "Zum Fortfahren {word} eingeben:"
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Type the vault's name, {word}, to continue:"
+msgstr "Zum Fortfahren den Namen des Tresors eingeben, {word}:"
+
+#: screens/vault_start_over.py
+msgid "The button works once it matches."
+msgstr "Die Schaltfläche wird aktiv, sobald die Eingabe übereinstimmt."
+
+#: screens/vault_start_over.py widgets/file_pane.py
+#, python-brace-format
+msgid "{count} item"
+msgid_plural "{count} items"
+msgstr[0] "{count} Eintrag"
+msgstr[1] "{count} Einträge"
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "{count} server key choice"
+msgid_plural "{count} server key choices"
+msgstr[0] "{count} Schlüsselzuordnung eines Servers"
+msgstr[1] "{count} Schlüsselzuordnungen von Servern"
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "{count} config snapshot"
+msgid_plural "{count} config snapshots"
+msgstr[0] "{count} Konfigurations-Snapshot"
+msgstr[1] "{count} Konfigurations-Snapshots"
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "{count} exposure warning"
+msgid_plural "{count} exposure warnings"
+msgstr[0] "{count} Gefährdungswarnung"
+msgstr[1] "{count} Gefährdungswarnungen"
+
+#: screens/vault_start_over.py
+msgid "The Servonaut service did not answer. Your vault is still there right now, but the request may still be carried out. Look again in a few minutes before you decide anything."
+msgstr "Der Servonaut-Dienst hat nicht geantwortet. Ihr Tresor ist im Moment noch da, die Anforderung wird aber möglicherweise noch ausgeführt. Sehen Sie in einigen Minuten erneut nach, bevor Sie etwas entscheiden."
+
+#: screens/vault_start_over.py
+msgid "We could not tell whether your vault was removed: the Servonaut service did not answer. Nothing else was changed on this computer. Look again: it checks first."
+msgstr "Es ließ sich nicht feststellen, ob Ihr Tresor entfernt wurde: Der Servonaut-Dienst hat nicht geantwortet. Sonst wurde auf diesem Computer nichts geändert. Versuchen Sie es erneut: Dabei wird zuerst nachgesehen."
+
+#: screens/vault_start_over.py
+msgid "Your personal vault was already removed."
+msgstr "Ihr persönlicher Tresor wurde bereits entfernt."
+
+#: screens/vault_start_over.py
+msgid "Your personal vault was removed. The service's answer was lost, so how many things went with it is unknown."
+msgstr "Ihr persönlicher Tresor wurde entfernt. Die Antwort des Dienstes ging verloren, daher ist nicht bekannt, wie viel mit ihm entfernt wurde."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "Removed: {counts}"
+msgstr "Entfernt: {counts}"
+
+#: screens/vault_start_over.py
+msgid "New vault: Personal (empty)"
+msgstr "Neuer Tresor: „Personal“ (leer)"
+
+#: screens/vault_start_over.py
+msgid "Import your SSH keys again, then choose a key for your servers."
+msgstr "Importieren Sie Ihre SSH-Schlüssel erneut, und wählen Sie dann einen Schlüssel für Ihre Server aus."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "You already have a new personal vault: \"{name}\"."
+msgstr "Sie haben bereits einen neuen persönlichen Tresor: „{name}“."
+
+#: screens/vault_start_over.py
+msgid "Import your SSH keys into it, then choose a key for your servers."
+msgstr "Importieren Sie Ihre SSH-Schlüssel dorthin, und wählen Sie dann einen Schlüssel für Ihre Server aus."
+
+#: screens/vault_start_over.py
+msgid "It can't be opened on this computer: see what the Vault screen says about it."
+msgstr "Er kann auf diesem Computer nicht geöffnet werden: Lesen Sie auf der Seite „Tresor“, was dort dazu steht."
+
+#: screens/vault_start_over.py
+msgid "Your plan does not include a personal vault, so none was created."
+msgstr "Ihr Tarif enthält keinen persönlichen Tresor, daher wurde keiner erstellt."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "The new vault was not made: {reason}."
+msgstr "Der neue Tresor wurde nicht erstellt: {reason}."
+
+#: screens/vault_start_over.py
+msgid "Memory Sync: set it up again; this computer then uploads its memory again."
+msgstr "Memory Sync: Richten Sie es erneut ein; dieser Computer lädt sein Memory dann erneut hoch."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "On {servers}: remove the old public keys from authorized_keys."
+msgstr "Auf {servers}: Entfernen Sie die alten öffentlichen Schlüssel aus authorized_keys."
+
+#: screens/vault_start_over.py
+msgid "On your servers: remove the old public keys from authorized_keys."
+msgstr "Auf Ihren Servern: Entfernen Sie die alten öffentlichen Schlüssel aus authorized_keys."
+
+#: screens/vault_start_over.py
+#, python-brace-format
+msgid "The old vault is removed, but the new one was not created yet ({reason}). Nothing else is lost by waiting."
+msgstr "Der alte Tresor ist entfernt, der neue wurde aber noch nicht erstellt ({reason}). Durch Warten geht nichts weiter verloren."
 
 #: screens/voice_model_cleanup_modal.py
 msgid "Keep"
@@ -33869,10 +34622,6 @@ msgstr "● Stream läuft"
 msgid "Ctrl+C stops"
 msgstr "Ctrl+C stoppt"
 
-#: widgets/dialogs/frame.py
-msgid "Scroll for all details"
-msgstr "Für alle Details scrollen"
-
 #: widgets/file_pane.py
 msgctxt "this computer, short"
 msgid "Local"
@@ -33887,10 +34636,6 @@ msgstr "Geändert"
 msgid "Places ▾"
 msgstr "Orte ▾"
 
-#: widgets/file_pane.py widgets/transfer_queue_panel.py
-msgid "Retry"
-msgstr "Erneut versuchen"
-
 #: widgets/file_pane.py
 #, python-brace-format
 msgid "Listing {path}"
@@ -33900,13 +34645,6 @@ msgstr "{path} wird aufgelistet"
 msgctxt "column heading"
 msgid "Perms"
 msgstr "Rechte"
-
-#: widgets/file_pane.py
-#, python-brace-format
-msgid "{count} item"
-msgid_plural "{count} items"
-msgstr[0] "{count} Eintrag"
-msgstr[1] "{count} Einträge"
 
 #: widgets/file_pane.py
 msgid "no marks"
