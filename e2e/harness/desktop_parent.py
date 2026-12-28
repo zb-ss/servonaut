@@ -1,7 +1,7 @@
 """Stand-in for the desktop window process: start the desktop child, then wait.
 
 A journey runs this file as its own process (``python desktop_parent.py
-<startup-timeout>``) so it can kill it the way a crashing window dies, and
+<startup-timeout> [child-script]``) so it can kill it the way a crashing window dies, and
 then check that the child notices and exits. It starts the child through the
 product's launcher exactly as the window does, prints one JSON line with the
 child's origin, session token and pid, and then waits until its standard
@@ -24,13 +24,15 @@ from servonaut.desktop.process_tree import launch_and_handshake_desktop_child
 
 def main() -> int:
     startup_timeout = float(sys.argv[1])
+    # A script that stands in for the child module, where a caller names one.
+    child = sys.argv[2:3] or ["-m", "servonaut.desktop.child"]
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
     listener.listen(16)
     origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
     token = SecretToken.generate()
     tree, ready = launch_and_handshake_desktop_child(
-        [sys.executable, "-m", "servonaut.desktop.child"],
+        [sys.executable, *child],
         origin=origin,
         token=token,
         listener=listener,

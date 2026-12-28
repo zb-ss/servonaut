@@ -177,6 +177,9 @@ def _wait(predicate: Any, timeout: float) -> bool:
 
 
 def _servonaut_argv(current: dict, args: Sequence[str]) -> list[str]:
+    if current.get("newer_format"):
+        start = str(Path(current["repo_root"]) / "e2e" / "harness" / "format2_main.py")
+        return [current["python"], start, *args]
     return [current["python"], "-m", SERVONAUT_MODULE, *args]
 
 
@@ -223,6 +226,7 @@ def status(*, as_json: bool) -> int:
         f"checkout:   {current['repo_root']}",
         f"root:       {current['root']}",
         f"home:       {current['sandbox']['home']}",
+        *(["format:     newer vault format switched on"] if current.get("newer_format") else []),
         *(
             f"{name + ':':<11} {person['sandbox']['home']} ({person['email']}; run --as {name})"
             for name, person in (current.get("personas") or {}).items()
