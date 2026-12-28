@@ -53,7 +53,6 @@ def _service(failures: dict | None = None, **vault_fields) -> VaultCommandServic
     service.vaults.access_blockers.return_value = []
     service.vaults.newer_chain.return_value = None
     service.vaults.pending_identities.return_value = []
-    service.vaults.newer_chain.return_value = None  # vaults of the older format
     service.identity_review = MagicMock()
     service.identity_review.review = AsyncMock(return_value={"approved": [], "pending": []})
     service.rotation = MagicMock()
