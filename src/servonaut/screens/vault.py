@@ -67,6 +67,7 @@ from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeed
 from servonaut.services.vault.errors import (
     APP_KEY_NOT_SHOWN, VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure, vault_failure_reason,
 )
+from servonaut.services.vault.identity_store import home_relative
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.duplicates import copy_state, created_time, duplicate_copies
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
@@ -1251,10 +1252,7 @@ def _key_file_label(service: Any) -> str:
     path = getattr(getattr(service, "store", None), "path", None)
     if not isinstance(path, Path):
         return "~/.servonaut/vault/vault_keys.json"
-    try:
-        return f"~/{path.relative_to(Path.home())}"
-    except ValueError:
-        return str(path)
+    return home_relative(path)
 
 
 def _device_name(service: Any) -> str:
@@ -2347,6 +2345,13 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         )
         return False
 
+    @staticmethod
+    async def _keys_of_another_account(service: Any) -> bool:
+        try:
+            return await _invoke(service, "keys_belong_to_another_account") is True
+        except Exception:  # noqa: BLE001 - then the general sentence is shown
+            return False
+
     async def _identity_readiness(self, service: Any, status: Any) -> str:
         """Classify custody from a status read before any signed vault request."""
         if not isinstance(status, Mapping):
@@ -2558,6 +2563,14 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if readiness == "custody_unavailable":
             self._set_identity_state(readiness)
+            if await self._keys_of_another_account(service):
+                self._status(tr(
+                    "The vault keys on this computer belong to another Servonaut account. "
+                    "Sign in as that account, or move {path} somewhere safe to use this account here. "
+                    "To switch back, swap the two files.",
+                    path=_key_file_label(service),
+                ))
+                return
             self._status("\n".join((
                 tr("Existing local vault custody could not be unlocked. Setup and device enrollment are unavailable."),
                 tr("If these are another Servonaut account's keys, sign in as that account to use them."),

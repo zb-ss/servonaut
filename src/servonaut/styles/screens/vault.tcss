@@ -297,7 +297,7 @@ VaultScreen.-identity-pending #vault_workspace {
     min-height: 0;
 }
 
-VaultScreen.-update-required #vault_workspace {
+VaultScreen.-identity-error #vault_workspace {
     display: none;
 }
 

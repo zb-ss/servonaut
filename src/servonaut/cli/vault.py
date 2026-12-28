@@ -382,6 +382,12 @@ async def _invoke(services: Any, method: str, /, **kwargs: Any) -> Any:
     return result
 
 
+async def _refuse_other_account_keys(services: Any) -> None:
+    """Refuse before the command asks its first question; the service checks again."""
+    if callable(getattr(services, "refuse_other_account_keys", None)):
+        await _invoke(services, "refuse_other_account_keys")
+
+
 def _structured(value: Any) -> Any:
     """Turn dataclasses into built-in values without changing JSON data."""
     if is_dataclass(value):
@@ -1597,6 +1603,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 told = _print_confirmation(result, after_setup=True)
                 await _print_step_after(services, told_to_confirm=told)
         elif command == "recover":
+            await _refuse_other_account_keys(services)
             recovery_key = _read_secret("Vault recovery key: ")
             result = await _invoke(services, "recover", recovery_key=recovery_key, device_name=args.device_name, platform=args.platform)
             if output:
@@ -1612,6 +1619,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_confirmation(result, after_setup=False)
                 _say(vault_words.identity_confirmed(_own_fingerprint(services)))
         elif command == "reset-identity":
+            await _refuse_other_account_keys(services)
             impact = await _invoke(services, "reset_impact", reason=args.reason)
             if not _confirm_reset(args, impact):
                 return _EXIT_ABORTED
