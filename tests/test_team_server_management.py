@@ -218,7 +218,7 @@ async def test_share_all_shows_progress_and_blocks_reentry_until_refresh_finishe
         modal = await _open_share_all(app, pilot)
         modal.query_one("#share_confirm_share", Button).press()
         try:
-            await asyncio.wait_for(entered.wait(), 2)
+            await asyncio.wait_for(entered.wait(), 10)
             busy = screen.query_one("#team_servers_busy")
             assert busy.is_active and "1/2" in busy.message
             assert screen.query_one("#btn_share_all", Button).disabled

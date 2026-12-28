@@ -13,6 +13,7 @@ from servonaut.config.schema import (
     AppConfig, AIProviderConfig, AWSConfig, CustomServer, HetznerConfig,
     ObjectStorageConfig, OVHConfig,
 )
+from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.config_sync_service import (
     ConfigSyncService,
     SENSITIVE_FIELDS,
@@ -921,6 +922,18 @@ class TestVaultMode:
 
 async def _pass_gate() -> None:
     return None
+
+
+class TestUnopenableVault:
+    def test_key_lookups_give_the_config_text(self, vault_service, items):
+        items.list = AsyncMock(side_effect=PersonalVaultUnopenable())
+        for call in (
+            vault_service.key_mode(), vault_service._vault_keys(items),
+            vault_service.move_key_to_vault(recovery_gate=_pass_gate),
+        ):
+            with pytest.raises(ConfigKeyError, match="so config sync cannot read its key") as caught:
+                _run(call)
+            assert caught.value.code == "config_personal_vault_unopenable"
 
 
 class TestMoveKeyToVault:

@@ -25,6 +25,7 @@ from servonaut.screens.vault import (
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError, FeatureDisabledError
 from servonaut.services.vault.errors import SSH_CA_SWITCHED_OFF
 from servonaut.styles import CSS_FILES
+from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.widgets.action_button import ActionButton
 from tests._async_bounds import wait_for_layout, wait_until
 
@@ -780,6 +781,9 @@ class _OnboardingService:
 
     def can_create_personal_vault(self):
         return self.can_create
+
+    async def reset_impact(self, reason=None):
+        return ResetImpact()
 
     async def confirm_identity(self):
         if self.confirm_state == "confirmed":

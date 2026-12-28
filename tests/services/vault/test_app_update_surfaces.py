@@ -104,6 +104,7 @@ def _commands(*rows: dict[str, Any]) -> VaultCommandService:
     command.vaults = MagicMock()
     command.vaults.list_vaults = AsyncMock(return_value=list(rows))
     command.vaults.get_vault = AsyncMock(return_value=rows[0] if rows else {})
+    command.vaults.fetch_vault = command.vaults.get_vault
     command.list_vaults = command.vaults.list_vaults
     command.items = MagicMock()
     command.store = MagicMock()

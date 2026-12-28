@@ -100,6 +100,8 @@ _UPLOAD_LOCKED = {
     "no_keychain": "Memory Sync cannot be unlocked here: no OS keychain is available.",
     "unlock_failed": "Memory Sync could not be unlocked here; unlock it again in the Servonaut app.",
     "vault_locked": "The Memory Sync key is in your vault, which is locked on this computer.",
+    "vault_key_missing": "The Memory Sync key is not in your vault.",
+    "vault_unopenable": "Your personal vault cannot be opened with your vault identity.",
     "vault_needs_update": (
         "Your personal vault uses the new vault format, so Memory Sync cannot read its key "
         "on this computer. Update Servonaut."
@@ -131,6 +133,10 @@ class LockReason(str, Enum):
     NO_KEYCHAIN = "no_keychain"
     UNLOCK_FAILED = "unlock_failed"
     VAULT_LOCKED = "vault_locked"
+    #: The vault is open here but holds no Memory Sync key.
+    VAULT_KEY_MISSING = "vault_key_missing"
+    #: The key is in a personal vault this computer's identity cannot open.
+    VAULT_UNOPENABLE = "vault_unopenable"
     #: The key is in a personal vault of a format this version does not open.
     VAULT_NEEDS_UPDATE = "vault_needs_update"
     #: The app holds the key and is locked; this process cannot unlock it.
@@ -168,6 +174,17 @@ _HINTS = {
         "kept in your vault. Unlock your vault or add this device to it so "
         "{surface} can read the shared memory, or set "
         "SERVONAUT_VAULT_DEVICE_KEY on a computer without a keychain."
+    ),
+    LockReason.VAULT_KEY_MISSING: (
+        "This server is shared through a team, but the Memory Sync key is not in "
+        "your vault, so {surface} cannot read the shared memory. Open Memory Sync "
+        "in the Servonaut app and choose Try again."
+    ),
+    LockReason.VAULT_UNOPENABLE: (
+        "This server is shared through a team, but your personal vault, which "
+        "holds the Memory Sync key, cannot be opened with your vault identity, "
+        "so {surface} cannot read the shared memory. Open the Vault screen "
+        "in the Servonaut app to see what you can do."
     ),
     LockReason.VAULT_NEEDS_UPDATE: (
         "This server is shared through a team, but your personal vault, which "
@@ -278,10 +295,15 @@ class HeadlessSharedMemory:
                 self._vault_retry_at = self._clock() + wait
         if outcome is VaultUnlock.OK:
             return None if self.is_unlocked else _NO_VAULT_ANSWER
+        problem = getattr(self._sync, "unlock_problem", None)
         if outcome is VaultUnlock.VAULT_LOCKED:
+            # The vault is open: asking to unlock it would lead nowhere.
+            if getattr(problem, "reason", None) in ("vault_key_missing", "vault_key_unchecked"):
+                return LockReason.VAULT_KEY_MISSING
             return LockReason.VAULT_LOCKED
-        problem = str(getattr(self._sync, "unlock_problem", None))
-        if outcome is VaultUnlock.UNAVAILABLE and problem == "personal_vault_needs_update":
+        if outcome is VaultUnlock.UNAVAILABLE and str(problem) == "personal_vault_unopenable":
+            return LockReason.VAULT_UNOPENABLE
+        if outcome is VaultUnlock.UNAVAILABLE and str(problem) == "personal_vault_needs_update":
             return LockReason.VAULT_NEEDS_UPDATE
         return _NO_VAULT_ANSWER
 

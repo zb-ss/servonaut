@@ -28,6 +28,7 @@ screens/_remediation_params.py
 screens/_ssh_key_sources.py
 screens/_team_share.py
 screens/_vault_bind.py
+screens/_vault_blocked.py
 screens/agent_activity.py
 screens/ai_analysis.py
 screens/ai_conversations_screen.py

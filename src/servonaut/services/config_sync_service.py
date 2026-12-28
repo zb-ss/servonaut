@@ -174,18 +174,19 @@ class ConfigKeyError(config_crypto.DecryptionError):
         self.code = code
 
 
+# How far back to look for a vault snapshot: the most the service lists at once.
+_MODE_SNAPSHOTS = 100
+
+
 async def _key_refs(items: "AppKeyItems") -> list:
-    """The live config sync key items, saying why where the vault needs a newer version."""
-    from servonaut.services.vault.app_keys import PersonalVaultNeedsUpdate
+    """The vault's config sync key items; a personal vault that cannot be opened is a key problem."""
+    from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 
     try:
         return await items.list(CONFIG_KEY_ITEM)
-    except PersonalVaultNeedsUpdate as exc:
+    except PersonalVaultUnopenable as exc:  # a vault that needs an update carries its own code
         raise ConfigKeyError(f"config_{exc.code}") from exc
 
-
-# How far back to look for a vault snapshot: the most the service lists at once.
-_MODE_SNAPSHOTS = 100
 
 _UNKNOWN_KEY_TEXT = (
     "This snapshot was sealed with a vault key that is not in your vault. "

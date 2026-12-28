@@ -41,7 +41,7 @@ def _reduced(kind: str, role: str = "owner", grant: str = "placeholder") -> dict
 def test_every_vault_and_role_is_asked_to_update_and_nothing_else(kind: str, role: str, grant: str) -> None:
     vault = _reduced(kind, role, grant)
 
-    code = onboarding.vault_problem(vault)
+    code = onboarding.vault_problem(vault, {})
 
     assert code == "needs_update"
     assert onboarding.problem_step(code, vault).message == (_PERSONAL if kind == "personal" else _TEAM)
@@ -62,7 +62,7 @@ def test_another_vault_is_judged_as_before(vault: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize(("kind", "sentence"), [("personal", _PERSONAL), ("team", _TEAM)])
 def test_the_vault_screen_names_the_vault_it_speaks_of(kind: str, sentence: str) -> None:
-    assert blocked_sentence(_reduced(kind), str) == sentence
+    assert blocked_sentence("needs_update", _reduced(kind), str) == sentence
 
 
 @pytest.mark.parametrize(("minimum", "named"), [("0.0.1", False), (None, False), ("999.0.0", True)])
@@ -78,7 +78,7 @@ def test_a_minimum_version_is_named_only_when_it_is_above_this_one(minimum: str 
 def test_the_headline_asks_for_the_update_before_anything_else() -> None:
     waiting = {"kind": "team", "name": "Web", "my_role": "member", "my_grant": None}
 
-    step = onboarding.vault_step([waiting, _reduced("team")], can_create_personal=False)
+    step = onboarding.vault_step([waiting, _reduced("team")], status={}, can_create_personal=False)
 
     assert (step.code, step.message) == ("needs_update", _TEAM)
 

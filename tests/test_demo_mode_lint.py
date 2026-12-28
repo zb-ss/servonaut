@@ -191,6 +191,9 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/team_management.py", "_load_teams", "update",
                    "Both summary updates are fixed unavailable/failure guidance; no provider "
                    "exception is interpolated."),
+    AllowlistEntry("screens/vault_start_over.py", "_paint", "update",
+                   "Every write passes _scrub (demo redaction); names, labels, server names and fingerprints "
+                   "are replaced where the lines are built."),
     AllowlistEntry("screens/vault.py", "_records_heading", "update",
                    "Heading labels are fixed call-site strings; context contains counts and "
                    "scoped names protected by _display_record_name and scrub_for_display."),

@@ -26,6 +26,9 @@ class _State:
         self.data = {"vault_heads": {}}
         self.saved = False
     def load(self): return self.data
+    def reported_grant_note(self, _vault_id): return None
+    def ask_before_access(self, _vault_id): return None
+    def confirm_access(self, _vault_id, _user_id, _fingerprint): pass
     def record_item_revision(self, _item_id, _revision): pass
     def record_vault_head(self, vault_id, version, record_hash, checked_against=None):
         self.saved = True
@@ -526,7 +529,7 @@ def test_rotation_does_not_seal_to_an_escrow_registered_by_a_changed_identity() 
     from servonaut.services.vault.rotation import RotationService
 
     client, vault, member, former = _owner_vault_with_reset_member("identity_changed")
-    vault["roster"][1]["role"] = "owner"
+    vault["roster"][0]["role"], vault["roster"][1]["role"] = "admin", "owner"
     escrow_id = "88888888-8888-4888-8888-888888888888"  # leak-guard:allow — neutral placeholder id
     escrow_public = crypto.x25519_public(b"x" * 32)
     signature = crypto.sign(
@@ -706,7 +709,7 @@ def test_rotation_seals_to_an_escrow_owned_by_a_never_pinned_identity() -> None:
 
     client, vault, member_id = _owner_vault_with_waiting_member("granted")
     member = vault["identities"][member_id]
-    vault["roster"][1]["role"] = "owner"
+    vault["roster"][0]["role"], vault["roster"][1]["role"] = "admin", "owner"
     escrow_id = "88888888-8888-4888-8888-888888888888"  # leak-guard:allow — neutral placeholder id
     escrow_public = crypto.x25519_public(b"x" * 32)
     signature = crypto.sign(
@@ -805,7 +808,7 @@ async def test_a_blocked_rotation_does_not_stop_the_approval_step() -> None:
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
         vaults=SimpleNamespace(
-            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [], key_change_due=lambda _vault_id: False,
             pending_identities=lambda _vault: [],
         ),
         identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),
@@ -850,7 +853,7 @@ async def test_a_blocked_rotation_runs_again_once_a_changed_identity_is_approved
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
         vaults=SimpleNamespace(
-            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [], key_change_due=lambda _vault_id: False,
             pending_identities=lambda _vault: [],
         ),
         identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),
@@ -891,7 +894,7 @@ async def test_a_rotation_still_blocked_after_an_approval_is_reported() -> None:
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
         vaults=SimpleNamespace(
-            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [], key_change_due=lambda _vault_id: False,
             pending_identities=lambda _vault: [],
         ),
         identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),
@@ -974,7 +977,7 @@ async def test_a_rotation_blocked_key_from_the_service_response_is_ignored() -> 
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
         vaults=SimpleNamespace(
-            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [], key_change_due=lambda _vault_id: False,
             pending_identities=lambda _vault: [],
         ),
         identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),
