@@ -17,6 +17,7 @@ from .test_identity_approval import OWNER_ID, _json, on_terminal, start_team
 pytestmark = [pytest.mark.e2e_pr]
 
 _KEY = re.compile(r"(SVTR1-(?:[A-Z0-9]+-)+[A-Z0-9]+)")
+_RECOVERY_KEY = re.compile(r"(SVRK1-(?:[A-Z0-9]+-)+[A-Z0-9]+)")
 _GROUP = re.compile(r"Re-enter recovery group (\d+):")
 
 
@@ -126,3 +127,33 @@ async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
     answer = _json(cli(new_home, "vault", "rotate", "--vault", vault_id, "--yes", "--json"))
     labels = [key["label"] for key in answer.get("reported_recovery_keys", [])]
     assert labels == (["Office safe"] if reported else []), answer
+
+
+def _confirm_new_identity_key(text: str, given: int) -> str | None:
+    key, prompts = _RECOVERY_KEY.search(text), _GROUP.findall(text)
+    if given >= 2:
+        return None
+    if key is None or len(prompts) <= given:
+        return ""
+    return key.group(1).split("-")[int(prompts[given]) - 1]
+
+
+@pytest.mark.asyncio
+async def test_a_reset_counts_the_recovery_key_that_holds_the_vault_key(journey, fake_cloud, cli, servonaut_cmd):
+    cast = await start_team(journey, fake_cloud, cli, servonaut_cmd, invited={})
+    code, text = _on_pty(
+        journey, cast.owner, servonaut_cmd, _confirm_groups,
+        "vault", "escrow", "setup", "--vault", cast.vault_id, "--label", "Office safe")
+    assert code == 0, text
+    # Refused after the warning, so the command does not wait for an e-mail.
+    fake_cloud.vault.refuse_identity_reset(True)
+
+    code, text = _on_pty(
+        journey, cast.owner, servonaut_cmd, _confirm_new_identity_key,
+        "vault", "reset-identity", "--reason", "rotate", "--yes")
+    _assert_only_getpass_tty_access(journey)
+
+    assert code == 1 and "belongs to nothing" in text, text
+    said = " ".join(text.split())
+    assert "only with its recovery key" in said, text
+    assert "to give up" not in said and "may not open it" not in said, text

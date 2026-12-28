@@ -10,6 +10,7 @@ from __future__ import annotations
 import getpass
 import signal
 import sys
+import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TextIO
@@ -73,7 +74,30 @@ def read_line(prompt: str = "", *, stream: TextIO | None = None, limit: int = -1
 def read_hidden(prompt: str, *, stream: TextIO | None = None) -> str:
     """Like :func:`read_line` for a secret: ``getpass``, which does not show what is typed."""
     with _question():
-        return getpass.getpass(prompt) if stream is None else getpass.getpass(prompt, stream=stream)
+        if sys.stdin is None or sys.stdin.isatty():
+            return getpass.getpass(prompt) if stream is None else getpass.getpass(prompt, stream=stream)
+        return _read_hidden_or_piped(prompt, stream)
+
+
+def _read_hidden_or_piped(prompt: str, stream: TextIO | None) -> str:
+    """``getpass`` where standard input is not a terminal, without its warning about echo.
+
+    It asks the controlling terminal when there is one. Without one the answer is piped in: nothing is typed,
+    so nothing can be echoed.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt) if stream is None else getpass.getpass(prompt, stream=stream)
+        except getpass.GetPassWarning:
+            pass
+    out = stream or sys.stderr
+    print(prompt, end="", file=out, flush=True)
+    line = sys.stdin.readline()
+    if not line:
+        print(file=out)
+        raise EOFError
+    return line.rstrip("\n")
 
 
 def stopped(sentence: str = NOTHING_CHANGED) -> int:

@@ -5,6 +5,7 @@ import ast
 import io
 import re
 import signal
+import warnings
 from pathlib import Path
 
 import pytest
@@ -104,3 +105,22 @@ def test_a_revealed_secret_keeps_its_line_breaks_and_loses_control_characters():
 
     assert lines == ['SSH key "web" (item ID item-1).', "BEGIN\nbody[31m\nEND",
                      "(1 character that steers a terminal was left out above: this is not the stored text exactly.)"]
+
+
+@pytest.mark.parametrize("piped, answer", [("SVRK1-PIPED\n", "SVRK1-PIPED"), ("", None)])
+def test_a_piped_secret_is_read_without_a_warning_about_echo(monkeypatch, capsys, piped, answer):
+    """With no terminal at all, ``getpass`` warns and names its own file before it reads standard input."""
+    monkeypatch.setattr(prompting.getpass, "getpass", prompting.getpass.fallback_getpass)
+    monkeypatch.setattr("sys.stdin", io.StringIO(piped))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("default")
+        if answer is None:
+            with pytest.raises(EOFError):
+                prompting.read_hidden("Key: ")
+        else:
+            assert prompting.read_hidden("Key: ") == answer
+
+    said = capsys.readouterr().err
+    assert said.startswith("Key: ")
+    assert "echo" not in said and "GetPassWarning" not in said and "getpass" not in said

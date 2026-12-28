@@ -30,7 +30,7 @@ from .errors import KEYS_UNREADABLE, NO_LOCAL_IDENTITY, VaultUserError
 from .platform_support import require_vault_platform
 from .state_lock import remove_stale_temporaries, state_lock
 
-IDENTITY_EXISTS = "a local vault identity already exists; unlock or recover it first"
+IDENTITY_EXISTS = "this computer already has vault keys: run `servonaut vault status`, which says what to do next"
 IDENTITY_REPLACED = (
     "this computer's vault identity was changed by another Servonaut process; nothing was stored, "
     "restart Servonaut and try again"
@@ -268,7 +268,7 @@ class IdentityStore:
             raise IdentityStoreError("Device SSH private key must be non-empty bytes")
         identity = self._identity
         if identity is None:
-            raise IdentityStoreError(NO_LOCAL_IDENTITY)
+            raise IdentityStoreError(self.missing_identity_reason())
         with state_lock(self._path):
             # Keys that never were on disk have nothing to be checked against.
             if (self._from_file or self._path.exists()) and not self._stored_is(identity):

@@ -24,7 +24,7 @@ NOTHING = "Stopped. Nothing was changed."
 
 def _ctrl_c_at(
     journey: Any, home: Sandbox, servonaut_cmd: list[str], question: str, *args: str, status: int = 130,
-    answers: tuple[tuple[str, str], ...] = (),
+    answers: tuple[tuple[str, str], ...] = (), key: bytes = b"\x03",
 ) -> str:
     """Run a command on a terminal, press Ctrl-C when *question* waits, and return what was shown.
 
@@ -42,7 +42,7 @@ def _ctrl_c_at(
             os.write(master, f"{typed}\n".encode())
         assert _read_until(master, screen, lambda text: question in text, deadline, question), screen.text
         _wait_reading_terminal(process.pid, deadline, question)
-        os.write(master, b"\x03")
+        os.write(master, key)
         _read_until(master, screen, lambda _text: False, time.monotonic() + 30, "the command to end")
         code = process.wait(timeout=30)
     finally:
@@ -73,6 +73,9 @@ async def test_ctrl_c_at_each_kind_of_vault_question(journey, fake_cloud, cli, s
     assert NOTHING in stop("[y/N]", "vault", "rotate", "--vault", vault_id)
     assert cast.version() == version
     assert NOTHING in stop("Vault recovery key:", "vault", "recover")
+    # Ctrl-D ends the input at a hidden question: the command stops as it does for Ctrl-C.
+    ended = _ctrl_c_at(journey, owner, servonaut_cmd, "Vault recovery key:", "vault", "recover", key=b"\x04")
+    assert NOTHING in ended and "terminal is needed" not in ended
     fake_cloud.add_user(4299, email="new@example.com", name="New")
     fresh = cast.sign_in("f", 4299)
     assert NOTHING in stop("Re-enter recovery group", "vault", "setup", home=fresh)

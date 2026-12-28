@@ -416,3 +416,174 @@ def test_listing_with_a_locked_key_file_sends_to_status(tmp_path, capsys, conten
         error = capsys.readouterr().err
         assert "vault status" in error
         assert "devices add" not in error and "recover" not in error
+
+
+def test_the_printed_recovery_key_says_which_group_is_the_first(capsys, monkeypatch):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli_vault, "_ask_recovery_group", lambda *_args: True)
+
+    assert cli_vault._confirm_recovery_key("SVRK1-AAAA-BBBB-CCCC")
+
+    said = capsys.readouterr().err
+    assert "SVRK1-AAAA-BBBB-CCCC\nCount the groups from the left: SVRK1 is group 1.\n" in said
+
+
+@pytest.mark.parametrize("state, asked", [("email_sent", 1), ("pending_confirmation", 1), (None, 1)])
+def test_setup_asks_once_to_confirm_the_identity(capsys, monkeypatch, state, asked):
+    from unittest.mock import AsyncMock
+
+    from servonaut.services.vault import onboarding
+
+    class Service:
+        setup = AsyncMock(return_value={"confirmation": {"state": state}})
+        status = AsyncMock(return_value={"remote": {}})
+        next_step = AsyncMock(return_value=onboarding.CONFIRM_IDENTITY.to_dict())
+
+    cli_vault.set_vault_service_factory(Service)
+    try:
+        assert cli_vault.handle_vault_command(_parser().parse_args(["vault", "setup"])) == 0
+    finally:
+        cli_vault.set_vault_service_factory(None)
+
+    out = capsys.readouterr().out
+    assert out.count("Confirm your vault identity") + out.count("Open it to confirm") == asked
+
+
+_WITH_AN_ITEM = [
+    ["show", "web1_deploy", "--vault", "Ops"],
+    ["show", "web1_deploy", "--vault", "Ops", "--reveal", "--yes"],
+    ["rename", "web1_deploy", "--vault", "Ops", "--name", "new"],
+    ["delete", "web1_deploy", "--vault", "Ops"],
+    ["delete", "web1_deploy", "--vault", "Ops", "--unverified"],
+    ["bind", "web-1", "web1_deploy", "--vault", "Ops", "--team", "ops", "--yes"],
+    ["bind-personal", "--vault", "Ops", "--item", "web1_deploy", "--provider", "custom", "--instance-id", "web-1",
+     "--hostname", "web-1.example.com", "--login", "deploy", "--host-key", "ssh-ed25519 AAAA", "--yes"],
+    ["exposures", "--vault", "Ops", "--rotate-ssh", "web1_deploy", "--team", "ops", "--server", "web-1", "--yes"],
+]
+
+
+@pytest.mark.parametrize("command", _WITH_AN_ITEM, ids=lambda command: " ".join(command[:2]))
+def test_a_name_where_an_item_id_belongs_says_how_to_find_the_id(capsys, command):
+    from servonaut.services.vault.team_vault_client import _uuid
+
+    class Service:
+        """Refuses the item as the real item requests do, whatever the command asks first."""
+
+        async def list_vaults(self):
+            return [{"vault_id": "11111111-1111-4111-8111-111111111111", "name": "Ops"}]
+
+        def __getattr__(self, name):
+            async def ask(**kwargs):
+                _uuid(kwargs.get("item_id", "web1_deploy"), "item_id")
+
+            return ask
+
+    cli_vault.set_vault_service_factory(Service)
+    try:
+        assert cli_vault.handle_vault_command(_parser().parse_args(["vault", *command])) == 1
+    finally:
+        cli_vault.set_vault_service_factory(None)
+
+    assert capsys.readouterr().err.strip().splitlines()[-1] == (
+        '"web1_deploy" is not an item ID. List the item IDs with `servonaut vault items --vault Ops --names`.'
+    )
+
+
+def test_an_unconfirmed_recovery_key_is_not_tied_to_the_next_key_change():
+    from servonaut.screens._vault_reset import _vault_lines
+    from servonaut.services.vault.reset_impact import VaultAtStake
+
+    at_stake = VaultAtStake("v-1", "Ops", "Ops", "ops", (), False, recovery_key_unsure=True)
+    expected = "Its recovery key may not open it: it may not have the vault's current key yet."
+
+    assert "    " + expected in cli_vault._vault_lines(at_stake)
+    assert expected in _vault_lines(at_stake, lambda text: text)
+
+
+@pytest.mark.parametrize("command", [["devices", "list"], ["devices", "approve", "d-1"], ["identity", "confirm"]],
+                         ids=" ".join)
+def test_commands_without_open_keys_say_why_and_name_no_way_to_add_them(tmp_path, capsys, command):
+    from unittest.mock import MagicMock
+
+    from servonaut.services.vault.identity_client import IdentityClient
+
+    service = _signed_in_over(tmp_path, '{"user_id": 1}', account=2, remote_identity=None)
+    service.identity = IdentityClient.__new__(IdentityClient)
+    service.identity._store = service.store
+    service.identity._pending = None
+    service.identity._api, service.identity._timeout = MagicMock(), 1
+    service.store._identity = None
+
+    cli_vault.set_vault_service_factory(lambda: service)
+    try:
+        assert cli_vault.handle_vault_command(_parser().parse_args(["vault", *command])) == 1
+    finally:
+        cli_vault.set_vault_service_factory(None)
+
+    error = capsys.readouterr().err
+    assert "run `servonaut vault status`" in error
+    assert "NoLocalIdentityError" not in error and "devices add" not in error and "recover" not in error
+
+
+@pytest.mark.parametrize("ask", [
+    lambda service: service.device_signer(),
+    lambda service: service._ca("ops"),
+    lambda service: asyncio.run(service.verify_recovery_key("SVRK1-AAAA")),
+    lambda service: service.store.store_device_ssh_private_key(b"key"),
+])
+def test_every_refusal_over_an_unopened_key_file_sends_to_status(tmp_path, ask):
+    from servonaut.services.vault.errors import VaultUserError
+
+    service = _signed_in_over(tmp_path, '{"user_id": 1}', account=2, remote_identity=None)
+
+    with pytest.raises(VaultUserError, match="run `servonaut vault status`"):
+        ask(service)
+
+
+@pytest.mark.parametrize("content", ['{"user_id": 1}', "not json"])
+def test_setup_over_a_key_file_sends_to_status(tmp_path, content):
+    from servonaut.services.vault.errors import VaultUserError
+
+    service = _signed_in_over(tmp_path, content, account=2, remote_identity=None)
+    service._apply_key_store_setting = lambda: None
+
+    with pytest.raises(VaultUserError, match="already has vault keys: run `servonaut vault status`"):
+        asyncio.run(service.setup(device_name=None, platform=None, recovery_confirmation=lambda _key: True))
+
+
+def test_another_accounts_status_says_nothing_about_a_safety_number(tmp_path, capsys):
+    service = _signed_in_over(tmp_path, '{"user_id": 1}', account=2, remote_identity={"identity_id": "i"})
+
+    assert "safety number" not in _status_output(service, capsys)
+
+
+@pytest.mark.parametrize("fetched, code", [(1, "keys_locked"), (2, "keys_other_account"), (None, "keys_locked")])
+def test_the_next_step_asks_for_the_account_when_none_is_stored(tmp_path, capsys, fetched, code):
+    from unittest.mock import AsyncMock
+
+    service = _signed_in_over(tmp_path, '{"user_id": 1}', account=None, remote_identity={"identity_id": "i"})
+    service.auth.fetch_user_id = AsyncMock(
+        return_value=fetched, side_effect=None if fetched else OSError("offline"))
+
+    step = json.loads(_status_output(service, capsys, "--json"))["next_step"]
+
+    assert step["code"] == code
+
+
+def test_ctrl_d_at_a_hidden_question_stops_like_ctrl_c(capsys, monkeypatch):
+    def end_of_input(*_args, **_kwargs):
+        raise EOFError
+
+    class Service:
+        pass
+
+    monkeypatch.setattr(cli_vault, "read_hidden", end_of_input)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    cli_vault.set_vault_service_factory(Service)
+    try:
+        assert cli_vault.handle_vault_command(_parser().parse_args(["vault", "recover"])) == 130
+    finally:
+        cli_vault.set_vault_service_factory(None)
+
+    error = capsys.readouterr().err
+    assert "Stopped. Nothing was changed." in error and "terminal is needed" not in error

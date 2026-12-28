@@ -281,3 +281,24 @@ def _add_device(words: Words, label: str, approver: Sandbox, home: Sandbox, extr
         pending = waiting[0]
         words.tty(f"{label}: approve", approver, "vault", "devices", "approve", pending, *extra)
     words.keep(label, args, added.result.returncode, added.result.stdout, added.result.stderr)
+
+
+@pytest.mark.asyncio
+async def test_a_name_where_an_item_id_belongs_says_how_to_find_the_id(journey, fake_cloud, cli, servonaut_cmd):
+    cast = await start_team(journey, fake_cloud, cli, servonaut_cmd, invited={})
+    words = Words(journey, cli, servonaut_cmd)
+    vault = cast.vault_id
+    said = (f'"web1_deploy" is not an item ID. List the item IDs with '
+            f"`servonaut vault items --vault {vault} --names`.")
+
+    for args in (
+        ("show", "web1_deploy"), ("show", "web1_deploy", "--reveal", "--yes"),
+        ("rename", "web1_deploy", "--name", "new"), ("delete", "web1_deploy", "--yes"),
+        ("delete", "web1_deploy", "--unverified", "--yes"),
+        ("bind", "web-1", "web1_deploy", "--team", TEAM_SLUG, "--yes"),
+        ("bind-personal", "--item", "web1_deploy", "--provider", "custom", "--instance-id", "web-1",
+         "--hostname", "web-1.example.com", "--login", "deploy", "--host-key", _public_line(), "--yes"),
+        ("exposures", "--rotate-ssh", "web1_deploy", "--team", TEAM_SLUG, "--server", SERVER_ID, "--yes"),
+    ):
+        result = words.run(" ".join(args[:2]), cast.owner, "vault", *args, "--vault", vault)
+        assert result.returncode == 1 and said in result.stderr, result.describe()

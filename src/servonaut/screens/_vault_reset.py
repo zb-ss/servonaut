@@ -74,8 +74,7 @@ def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
     elif vault.recovery_key_doubt == UNCONFIRMED:
         lines.append(tr("Its recovery key may not open it: this computer cannot confirm that it does."))
     elif vault.recovery_key_unsure:
-        lines.append(tr("Its recovery key may not open it: it gets the vault's key only when that key is next "
-                        "changed."))
+        lines.append(tr("Its recovery key may not open it: it may not have the vault's current key yet."))
     if vault.recovery_keys_at_risk:
         lines.append(tr("This reset can also remove the recovery keys you made."))
     lines.append(tr("Waiting for access: {names}", names=_waiting(vault, scrub)))

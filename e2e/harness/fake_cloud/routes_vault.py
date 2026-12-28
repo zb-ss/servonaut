@@ -1053,13 +1053,16 @@ class VaultCloud(VaultRecovery):
         placeholders = [
             {"escrow_id": escrow_id, "label": "Office safe", "enc_public_key": base64.b64encode(bytes(32)).decode(),
              "owner_identity_id": vault["versions"][0]["creator_identity_id"],
-             "signature": base64.b64encode(bytes(64)).decode(), "created_at": vault["created_at"], "revoked_at": None}
+             "signature": base64.b64encode(bytes(64)).decode(), "created_at": vault["created_at"], "revoked_at": None,
+             "granted_version": None}
             for escrow_id in self._escrows.get(vault["vault_id"], [])
         ]
         if self._capabilities is not None:
             answer["capabilities"] = list(self._capabilities)
         escrow = [
-            {key: row[key] for key in ("escrow_id", "label", "enc_public_key", "owner_identity_id", "signature", "created_at", "revoked_at")}
+            {**{key: row[key] for key in ("escrow_id", "label", "enc_public_key", "owner_identity_id", "signature",
+                                          "created_at", "revoked_at")},
+             "granted_version": (row["grant"] or {}).get("version")}
             for row in vault.get("escrow", {}).values()
         ]
         answer["escrow"] = placeholders + escrow

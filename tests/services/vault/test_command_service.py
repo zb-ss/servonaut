@@ -296,7 +296,7 @@ async def test_setup_locked_existing_custody_is_never_overwritten_by_identity_ra
     ))
     service.identity = identity
 
-    with pytest.raises(RuntimeError, match="local vault identity already exists"):
+    with pytest.raises(RuntimeError, match="already has vault keys"):
         await service.setup(
             device_name="new device", platform="linux", recovery_confirmation=lambda _key: True,
         )

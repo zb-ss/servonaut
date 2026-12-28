@@ -79,13 +79,15 @@ def status_warning(answer: Any, own_fingerprint: str | None) -> list[str]:
             "after a reset; if you did not reset your vault identity yourself, contact support."]
 
 
-def status(answer: Any, own_device_id: str | None = None, own_fingerprint: str | None = None) -> list[str]:
+def status(
+    answer: Any, own_device_id: str | None = None, own_fingerprint: str | None = None, *, number: bool = True,
+) -> list[str]:
     """The details of ``vault status``, printed after the state and the next step."""
     answer = _map(answer)
     remote = _map(answer.get("remote"))
     identity = _map(remote.get("identity"))
     # The number of a replaced identity is nobody's "yours" any more.
-    shown = (identity or own_fingerprint) and not _replaced(answer, own_fingerprint)
+    shown = number and (identity or own_fingerprint) and not _replaced(answer, own_fingerprint)
     lines = _own_safety_line(own_fingerprint) if shown else []
     pending = _map(remote.get("pending_reset"))
     if pending:

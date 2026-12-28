@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import secrets
+import shlex
 import sys
 import unicodedata
 import uuid
@@ -473,7 +474,7 @@ def _own_fingerprint(services: Any) -> Optional[str]:
     return vault_words.KEYS_LOCKED if callable(has_file) and has_file() is True else None
 
 
-async def _print_step_after(services: Any) -> None:
+async def _print_step_after(services: Any, *, told_to_confirm: bool = False) -> None:
     """The next step, as `vault status` words it, after a command that changed it."""
     try:
         status = await _invoke(services, "status")
@@ -485,7 +486,8 @@ async def _print_step_after(services: Any) -> None:
     _say(warning)
     if step and step.get("code") == "ready" and not warning:
         print(step.get("message"))
-    _print_next_step(step)
+    if not (told_to_confirm and step and step.get("code") == "confirm_identity"):
+        _print_next_step(step)
 
 
 async def _next_step(services: Any, status: Any) -> Optional[dict[str, Any]]:
@@ -592,8 +594,11 @@ def _print_created_vault(vault: Any) -> None:
     print(f"Next: import an SSH key with `servonaut vault import ssh --vault {vault_id} --path ~/.ssh/<key>`.")
 
 
-def _print_confirmation(result: Any, *, after_setup: bool) -> None:
-    """Say whether the identity is confirmed, and how to confirm it if not."""
+def _print_confirmation(result: Any, *, after_setup: bool) -> bool:
+    """Say whether the identity is confirmed, and how to confirm it if not.
+
+    ``True`` when it said how to confirm, so that the next step does not ask for the same again.
+    """
     confirmation = result.get("confirmation") if isinstance(result, Mapping) else None
     state = confirmation.get("state") if isinstance(confirmation, Mapping) else None
     if state == "confirmed":
@@ -610,6 +615,7 @@ def _print_confirmation(result: Any, *, after_setup: bool) -> None:
     elif not after_setup:
         said = terminal_safe(state).replace("_", " ") if state else "not given by the service"
         print(f"Your vault identity is not confirmed yet (state: {said}).")
+    return state == "email_sent" or (state == "pending_confirmation" and after_setup)
 
 
 def _confirm(args: argparse.Namespace, prompt: str) -> bool:
@@ -638,8 +644,7 @@ def _vault_lines(vault: Any) -> list[str]:
     elif vault.recovery_key_doubt == UNCONFIRMED:
         lines.append("    Its recovery key may not open it: this computer cannot confirm that it does.")
     elif vault.recovery_key_unsure:
-        lines.append("    Its recovery key may not open it: it gets the vault's key only when that key is "
-                     "next changed.")
+        lines.append("    Its recovery key may not open it: it may not have the vault's current key yet.")
     if vault.recovery_keys_at_risk:
         lines.append("    This reset can also remove the recovery keys you made.")
     lines.append(f"    Waiting for access: {_quoted(vault.waiting) or 'nobody'}")
@@ -783,8 +788,18 @@ async def _accepts_recovery_key_limit(services: Any, vault_id: str) -> bool:
     return read_line("Set up the recovery key anyway? [y/N] ").strip().lower() in {"y", "yes"}
 
 
+def _ask_hidden(prompt: str) -> str:
+    """A hidden answer; Ctrl-D at a terminal stops the question like Ctrl-C."""
+    try:
+        return read_hidden(prompt, stream=sys.stderr)
+    except EOFError:
+        if sys.stdin is not None and sys.stdin.isatty():
+            raise StoppedAtQuestion from None
+        raise
+
+
 def _read_secret(prompt: str) -> str:
-    value = read_hidden(prompt, stream=sys.stderr)
+    value = _ask_hidden(prompt)
     if not value:
         raise ValueError("No value entered.")
     return value
@@ -824,7 +839,7 @@ def _read_import_key(path: Path) -> Optional[bytearray]:
             raise VaultUserError("this SSH key has a passphrase; run the import in a terminal to enter it")
         for _attempt in range(_PASSPHRASE_ATTEMPTS):
             try:
-                passphrase = read_hidden(f"Passphrase for {path.name} (Enter to cancel): ", stream=sys.stderr)
+                passphrase = _ask_hidden(f"Passphrase for {path.name} (Enter to cancel): ")
             except StoppedAtQuestion:
                 raise StoppedAtQuestion(_IMPORT_CANCELLED) from None
             if not passphrase:
@@ -864,6 +879,7 @@ def _confirm_recovery_key(recovery_key: str) -> bool:
     first, second = sorted(secrets.SystemRandom().sample(secret_indices, 2))
     print("Record this recovery key offline. It will not be shown again:", file=sys.stderr)
     print(recovery_key, file=sys.stderr)
+    print(f"Count the groups from the left: {groups[0]} is group 1.", file=sys.stderr)
     try:
         return all(_ask_recovery_group(number + 1, groups[number]) for number in (first, second))
     except StoppedAtQuestion:
@@ -875,7 +891,7 @@ def _confirm_recovery_key(recovery_key: str) -> bool:
 def _ask_recovery_group(number: int, expected: str) -> bool:
     """Ask for one recovery group, telling the user when it does not match."""
     for attempt in range(_RECOVERY_GROUP_TRIES):
-        entered = read_hidden(f"Re-enter recovery group {number}: ", stream=sys.stderr).strip().upper()
+        entered = _ask_hidden(f"Re-enter recovery group {number}: ").strip().upper()
         if entered == expected.upper():
             return True
         if attempt + 1 < _RECOVERY_GROUP_TRIES:
@@ -1505,6 +1521,34 @@ def _say_key_changes_due(services: Any, vault_id: str | None) -> None:
         logger.debug("Could not read which vault keys are due (%s)", type(exc).__name__)
 
 
+def _given_item_id(args: argparse.Namespace) -> Optional[str]:
+    """What was typed where this command takes an item ID, or ``None`` when it takes none."""
+    command = getattr(args, "vault_command", None)
+    if command in ("show", "rename", "delete", "bind"):
+        return args.item_id
+    if command == "bind-personal":
+        return args.item
+    if command == "exposures":
+        return getattr(args, "rotate_ssh", None)
+    return None
+
+
+def _not_an_item_id(args: argparse.Namespace, exc: Exception) -> Optional[str]:
+    """What to say when the request was refused for a name typed where an item ID belongs."""
+    typed = _given_item_id(args)
+    # Only the refusal of the ID's shape is a plain ``ValueError``; other failures keep their own words.
+    if typed is None or type(exc) is not ValueError:
+        return None
+    try:
+        if str(uuid.UUID(typed)) == typed:
+            return None
+    except ValueError:
+        pass
+    vault = getattr(args, "_raw_vault", None) or getattr(args, "vault", None) or "<vault>"
+    return (f'"{terminal_safe(typed)}" is not an item ID. List the item IDs with '
+            f"`servonaut vault items --vault {shlex.quote(terminal_safe(vault))} --names`.")
+
+
 async def _handle(args: argparse.Namespace) -> int:
     command = args.vault_command
     output = bool(getattr(args, "json", False))
@@ -1526,7 +1570,11 @@ async def _handle(args: argparse.Namespace) -> int:
                     print(step.get("message"))
                 _print_next_step(step)
                 _print_key_changes_required(await _listed_vaults(services), _own_user_id(services))
-                details = vault_words.status(status, _own_device_id(services), _own_fingerprint(services))
+                details = vault_words.status(
+                    status, _own_device_id(services), _own_fingerprint(services),
+                    # The step has said whose keys these are.
+                    number=not step or step.get("code") != "keys_other_account",
+                )
                 if details:
                     _say(["", *details])
         elif command == "setup":
@@ -1541,8 +1589,8 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_json(result)
             else:
                 _say(vault_words.set_up(result, _own_fingerprint(services)))
-                _print_confirmation(result, after_setup=True)
-                await _print_step_after(services)
+                told = _print_confirmation(result, after_setup=True)
+                await _print_step_after(services, told_to_confirm=told)
         elif command == "recover":
             recovery_key = _read_secret("Vault recovery key: ")
             result = await _invoke(services, "recover", recovery_key=recovery_key, device_name=args.device_name, platform=args.platform)
@@ -1908,7 +1956,7 @@ async def _handle(args: argparse.Namespace) -> int:
         print(message or f"Vault request failed ({vault_failure_reason(exc)}).", file=sys.stderr)
         return _EXIT_ERROR
     except Exception as exc:  # avoid server/local exception text leaking secret material
-        print(f"Vault operation failed ({vault_failure_reason(exc)}).", file=sys.stderr)
+        print(_not_an_item_id(args, exc) or f"Vault operation failed ({vault_failure_reason(exc)}).", file=sys.stderr)
         return _EXIT_ERROR
     finally:
         _say_key_changes_due(services, getattr(args, "vault", None))
