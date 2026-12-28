@@ -491,6 +491,22 @@ def root_length_problem(base: str) -> Optional[str]:
     )
 
 
+def worker_basetemp_problem(
+    basetemp: Optional[str], workers: Optional[int], protected: tuple[str, ...]
+) -> Optional[str]:
+    """Why ``--basetemp`` cannot be used with these settings, or None.
+
+    A worker may write inside its own test root only, so it cannot make the
+    folder pytest gives it below a ``--basetemp`` in the home directory.
+    """
+    if not basetemp or not workers or not any(is_within(basetemp, home) for home in protected):
+        return None
+    return (
+        "--basetemp in the home directory does not work with several workers (-n): leave it "
+        f"out and set {ENV_ROOT_BASE} to a short folder for the test roots instead"
+    )
+
+
 def bootstrap(root: Optional[Path] = None) -> E2EContext:
     """Create the test root, apply the hermetic environment, arm the guards.
 

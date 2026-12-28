@@ -25,6 +25,26 @@ _SEARCH_REGIONS: Dict[str, Tuple[str, ...]] = {
 _TITLES = {"aws": "AWS", "hetzner": "Hetzner", "ovh": "OVH"}
 
 
+def _keys_problem(provider: str, storage_config) -> str:
+    """A sentence for the key references that yield nothing, or ""."""
+    from servonaut.config.secrets import reference_problem
+
+    return reference_problem(f"{_TITLES[provider]} object storage keys", [
+        ("object_storage.access_key", getattr(storage_config, "access_key", "")),
+        ("object_storage.secret_key", getattr(storage_config, "secret_key", "")),
+    ])
+
+
+def storage_problem(config, provider: str, account: str = "") -> str:
+    """Why the storage keys of *provider* (or of one of its accounts) can't be read, or ""."""
+    section = getattr(config, provider, None)
+    storage = getattr(section, "object_storage", None)
+    for extra in getattr(section, "accounts", None) or []:
+        if account and str(extra.label).lower() == account.strip().lower():
+            storage = extra.object_storage
+    return _keys_problem(provider, storage) if storage is not None else ""
+
+
 def build_aws_object_storage(
     storage_config, default_region: str = "", account: Optional[Any] = None
 ) -> Optional[object]:
@@ -45,6 +65,9 @@ def build_aws_object_storage(
             "AWS Object Storage: invalid region %r — service not initialised", region,
         )
         return None
+    if problem := _keys_problem("aws", storage_config):
+        # The account's own credentials still sign the requests, as without keys.
+        logger.warning("AWS Object Storage: %s", problem)
     try:
         return ObjectStorageService(
             provider="aws",
@@ -75,6 +98,10 @@ def build_keyed_object_storage(provider: str, storage_config) -> Optional[object
 
     title = _TITLES[provider]
     if not storage_config.access_key:
+        return None
+    if problem := _keys_problem(provider, storage_config):
+        # Without its keys the requests would be signed with whatever AWS credentials this computer has.
+        logger.warning("%s", problem)
         return None
     region = storage_config.region
     if provider == "ovh":

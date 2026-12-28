@@ -112,7 +112,7 @@ if TYPE_CHECKING:
     from servonaut.services.memory.key_custody import RotationResult
     from servonaut.services.memory.retrieval_service import MemoryRetrievalService
     from servonaut.services.memory.service import MemoryService
-    from servonaut.services.config.manager import ConfigManager
+    from servonaut.config.manager import ConfigManager
     from servonaut.services.auth_service import AuthService
 
 logger = logging.getLogger(__name__)

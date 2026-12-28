@@ -6,7 +6,7 @@ import asyncio
 import ipaddress
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 
@@ -508,7 +508,7 @@ class IPBanService(IPBanServiceInterface):
         audit_path = Path(self._config_manager.get().ip_ban_audit_path).expanduser()
         audit_path.parent.mkdir(parents=True, exist_ok=True)
         entry = {
-            'timestamp': datetime.utcnow().isoformat(),
+            'timestamp': datetime.now(timezone.utc).isoformat(),
             'action': action,
             'ip_address': ip_address,
             'config': config_name,

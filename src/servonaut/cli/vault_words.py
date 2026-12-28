@@ -144,10 +144,31 @@ def device_approved(answer: Any) -> list[str]:
 
 
 def device_revoked(report: Any) -> list[str]:
-    device = _map(_map(report).get("device"))
+    report = _map(report)
+    device = _map(report.get("device"))
     if not device:
         return []  # a stored report from a removed computer is said beside the answer
-    return [f"Removed {_device(device)} from your vault devices."]
+    return [f"Removed {_device(device)} from your vault devices.", *_after_a_report(report)]
+
+
+def _after_a_report(report: Mapping[str, Any]) -> list[str]:
+    """What a device reported lost or compromised leaves to do, as counted by the service."""
+    lines = []
+    if vaults := _count(report.get("vaults_marked_for_rotation")):
+        lines.append(f"{vaults} {'vault needs' if vaults == 1 else 'vaults need'} a new vault key: "
+                     "`servonaut vault list` shows which.")
+    if exposed := _count(report.get("exposures_opened")):
+        lines.append(f"{exposed} vault {'item counts' if exposed == 1 else 'items count'} as exposed: replace what is "
+                     "still in use. `servonaut vault exposures --vault VAULT_ID` lists them for one vault.")
+    if withdrawn := _count(report.get("approvals_withdrawn")):
+        lines.append(f"{withdrawn} {'approval' if withdrawn == 1 else 'approvals'} you gave and nobody had used yet "
+                     f"{'was' if withdrawn == 1 else 'were'} withdrawn. Approve again whoever should still get in.")
+    return lines
+
+
+def _count(value: Any) -> int:
+    """A number the service counted; 0 for one that is missing or makes no sense."""
+    return value if type(value) is int and value > 0 else 0
 
 
 def set_up(answer: Any, own_fingerprint: str | None) -> list[str]:

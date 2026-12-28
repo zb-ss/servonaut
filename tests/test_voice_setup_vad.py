@@ -245,7 +245,7 @@ class TestVadDownload:
         service, _ = _served_service(monkeypatch, b"model-bytes", opener=opener)
         success, message = run_async(service.download_vad_model())
         assert success is False
-        assert "voice-detection model failed verification" in message
+        assert "voice-detection model wasn't installed: the file on the server isn't the one" in message
         assert service.is_vad_model_present() is False
         assert list(model_root.iterdir()) == []
 

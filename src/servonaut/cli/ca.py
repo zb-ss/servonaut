@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, is_dataclass
 from typing import Any, Optional
 
-from servonaut.cli.prompting import StoppedAtQuestion, read_line
+from servonaut.cli.prompting import StoppedAtQuestion, read_line, yes_no
 from servonaut.cli.vault import refuse_unsupported_platform
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault import platform_support
@@ -154,7 +154,7 @@ def _confirm(args: argparse.Namespace, action: str) -> bool:
     if not sys.stdin.isatty():
         print(f"Refusing in a non-interactive shell without --yes: {action}", file=sys.stderr)
         return False
-    return read_line(f"{action} [y/N] ", stream=sys.stdout).strip().lower() in {"y", "yes"}
+    return read_line(yes_no(action), stream=sys.stdout).strip().lower() in {"y", "yes"}
 
 
 async def _handle(args: argparse.Namespace) -> int:
