@@ -6480,35 +6480,6 @@
       {
         "classification": {
           "collected": false,
-          "conditional": true,
-          "optional": false,
-          "origin_class": "hook-or-source"
-        },
-        "code": "missing-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "e54b29af643a269dd71d7ebda1d885ebc61a85b88b3e009a103319eaeedd0b1a",
-        "importers": [
-          {
-            "module": "servonaut.services.memory.sync_service",
-            "qualifiers": [
-              "conditional"
-            ]
-          }
-        ],
-        "module": "servonaut.services.config",
-        "reason": "Reviewed PyInstaller missing-module for servonaut.services.config.",
-        "target_facts": {
-          "lock_sha256": "0ad5fea8f3e93c356164b2f740826e4ecb6f07c9f5489802b19167ca8871cc8d",
-          "target": "linux-x64-ubuntu-22.04",
-          "toolchain_sha256": "210586ae47ad9a932d1024a7acd05f4b6187109c6796b2ece92eedb25676f356"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
           "conditional": false,
           "optional": false,
           "origin_class": "hook-or-source"
@@ -9234,35 +9205,6 @@
         ],
         "module": "IPython.display",
         "reason": "Reviewed PyInstaller missing-module for IPython.display.",
-        "target_facts": {
-          "lock_sha256": "2a1a407880d6fdeee146c357b239037d286ee45828269aeedd29f422ba3ae289",
-          "target": "macos-arm64",
-          "toolchain_sha256": "2a3b59d3fb6cc267cef1bbaae9d5a6c9a2447e9523403c81d4503301914668a3"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
-          "conditional": true,
-          "optional": false,
-          "origin_class": "hook-or-source"
-        },
-        "code": "missing-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "390d011f16136887c41645224965ad231a963b5e822852115fb73ac1de5e4bf2",
-        "importers": [
-          {
-            "module": "servonaut.services.memory.sync_service",
-            "qualifiers": [
-              "conditional"
-            ]
-          }
-        ],
-        "module": "servonaut.services.config",
-        "reason": "Reviewed PyInstaller missing-module for servonaut.services.config.",
         "target_facts": {
           "lock_sha256": "2a1a407880d6fdeee146c357b239037d286ee45828269aeedd29f422ba3ae289",
           "target": "macos-arm64",
@@ -18246,35 +18188,6 @@
         ],
         "module": "dateutil.tz.tzfile",
         "reason": "Reviewed PyInstaller missing-module for dateutil.tz.tzfile.",
-        "target_facts": {
-          "lock_sha256": "7f9d87e8ffd03b7c9fc9b8193651f8e39fe4e96298417e8d0fe46b76940b6aa2",
-          "target": "macos-x64",
-          "toolchain_sha256": "530dafeac0f84202499a488b4fd8ecefbc2ab1fbace724faf097082ed49643c9"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
-          "conditional": true,
-          "optional": false,
-          "origin_class": "hook-or-source"
-        },
-        "code": "missing-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "5dbb2a5f50b05c9851a4be87d95950b2068f12f3e29606ab98e5180b7d55254f",
-        "importers": [
-          {
-            "module": "servonaut.services.memory.sync_service",
-            "qualifiers": [
-              "conditional"
-            ]
-          }
-        ],
-        "module": "servonaut.services.config",
-        "reason": "Reviewed PyInstaller missing-module for servonaut.services.config.",
         "target_facts": {
           "lock_sha256": "7f9d87e8ffd03b7c9fc9b8193651f8e39fe4e96298417e8d0fe46b76940b6aa2",
           "target": "macos-x64",
@@ -28794,35 +28707,6 @@
         ],
         "module": "_winreg",
         "reason": "Reviewed PyInstaller missing-module for _winreg.",
-        "target_facts": {
-          "lock_sha256": "4215a540a8ebcea256dbb7a55a8aeb8e7f1692da61bc85abe26b0fc3a2107a5a",
-          "target": "windows-x64",
-          "toolchain_sha256": "79d05befcd48369fcd55db98308046bed99b64d2195326a202f5192266385221"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
-          "conditional": true,
-          "optional": false,
-          "origin_class": "hook-or-source"
-        },
-        "code": "missing-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "d3a139a9c5b76d28286c9c8286f26db5f9e20346335e8ef6aabcbc297676c587",
-        "importers": [
-          {
-            "module": "servonaut.services.memory.sync_service",
-            "qualifiers": [
-              "conditional"
-            ]
-          }
-        ],
-        "module": "servonaut.services.config",
-        "reason": "Reviewed PyInstaller missing-module for servonaut.services.config.",
         "target_facts": {
           "lock_sha256": "4215a540a8ebcea256dbb7a55a8aeb8e7f1692da61bc85abe26b0fc3a2107a5a",
           "target": "windows-x64",

@@ -447,7 +447,7 @@ class TestHandleSshCommand:
 
         err = capsys.readouterr().err
         assert "No SSH key for 'web-1' here. Team Ops shares this server with its own key" in err
-        assert "servonaut vault setup" in err and "Bitwarden" not in err
+        assert "servonaut vault status" in err and "Bitwarden" not in err
         ssh_svc.build_ssh_command.assert_not_called()
 
     def test_vault_login_to_a_shared_server_goes_to_the_pinned_destination(self):
@@ -1159,7 +1159,7 @@ class TestBastionVaultHop:
         assert any(o.startswith("ProxyCommand=") and "hop@bastion-1" in o for o in _options(argv))
         err = capsys.readouterr().err
         assert "Team Devs shares the bastion bastion-1 with its own key" in err
-        assert "servonaut vault setup" in err
+        assert "`servonaut vault status` says what to do" in err
 
 
 class TestResolveUsernameWithARule:

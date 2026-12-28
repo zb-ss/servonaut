@@ -29,6 +29,7 @@ from cryptography.hazmat.primitives.serialization.ssh import SSHCertificateType
 
 from .ca_pins import CaPinStore, CaPins
 from .crypto import openssh_fingerprint
+from .errors import VaultUserError
 
 
 _TEAM_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -38,6 +39,10 @@ _CLOCK_SKEW_SECONDS = 120
 
 class CertificateValidationError(RuntimeError):
     """A certificate or CA response does not meet the local security policy."""
+
+
+class SshCaNotEnabled(CertificateValidationError, VaultUserError):
+    """The team has no SSH certificates to issue from."""
 
 
 class SignedRequestClient(Protocol):
@@ -290,7 +295,10 @@ class CertificateAuthorityClient:
             raise ValueError("certificate purpose and at least one server are required")
         status = await self.get_status()
         if not status.enabled or status.user_ca_fingerprint is None:
-            raise CertificateValidationError("SSH CA is not enabled for this team")
+            raise SshCaNotEnabled(
+                "SSH certificates are not switched on for this team; a team owner can switch them on with "
+                "`servonaut ca enable`"
+            )
         body: dict[str, Any] = {"server_ids": list(server_ids), "purpose": purpose}
         if requested_ttl_seconds is not None:
             if requested_ttl_seconds <= 0:

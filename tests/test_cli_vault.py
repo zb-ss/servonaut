@@ -2879,3 +2879,21 @@ async def test_the_reset_result_names_what_only_a_recovery_key_opens(capsys):
 
     assert json.loads(capsys.readouterr().out) == {
         "state": "confirmed", "opens_only_with_recovery_key": [{"vault_id": "v-1", "name": "Ops"}]}
+
+
+def test_an_empty_answer_to_a_secret_question_is_said_in_a_sentence(monkeypatch, capsys) -> None:
+    class Service:
+        close = MagicMock()
+
+        async def recover(self, **_kwargs):
+            raise AssertionError("nothing may be sent without a key")
+
+    monkeypatch.setattr(vault, "read_hidden", lambda _prompt, stream=None: "")
+    vault.set_vault_service_factory(Service)
+    try:
+        args = _parser().parse_args(["vault", "recover"])
+        assert vault.handle_vault_command(args) == 1
+    finally:
+        vault.set_vault_service_factory(None)
+
+    assert capsys.readouterr().err.splitlines()[-1] == "Nothing was typed, so nothing was changed."

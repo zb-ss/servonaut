@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 import boto3
 
 from servonaut.config.schema import AWSConfig
-from servonaut.config.secrets import resolve_secret
+from servonaut.config.secrets import reference_problem, resolve_secret
 
 if TYPE_CHECKING:
     from servonaut.services.accounts.aws_account import AWSAccountContext
@@ -185,13 +185,21 @@ class AWSClientFactory:
 
         # AssumeRole outside the lock — the STS round-trip can take a moment and
         # we don't want to serialise every other role's lookups behind it.
+        configured = self._config.control_plane_external_id or ""
+        external_id = resolve_secret(configured)
+        if configured and not external_id:
+            # Asking for the role without the ID it expects would only be refused.
+            raise ValueError(
+                reference_problem(
+                    "AWS control plane external ID", [("control_plane_external_id", configured)]
+                )
+            )
         sts = self._base_client("sts")
         assume_kwargs: Dict[str, Any] = {
             "RoleArn": role_arn,
             "RoleSessionName": self._config.assume_role_session_name
             or "servonaut-control-plane",
         }
-        external_id = resolve_secret(self._config.control_plane_external_id or "")
         if external_id:
             assume_kwargs["ExternalId"] = external_id
 

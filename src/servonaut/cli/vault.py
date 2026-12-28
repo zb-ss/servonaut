@@ -28,6 +28,7 @@ from servonaut.cli.prompting import (
     read_hidden,
     read_line,
     stopped,
+    yes_no,
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.ca_certificates import when_label
@@ -624,7 +625,7 @@ def _confirm(args: argparse.Namespace, prompt: str) -> bool:
     if not sys.stdin.isatty():
         print(f"Refusing in a non-interactive shell without --yes: {prompt}", file=sys.stderr)
         return False
-    return read_line(f"{prompt} [y/N] ").strip().lower() in {"y", "yes"}
+    return read_line(yes_no(prompt)).strip().lower() in {"y", "yes"}
 
 
 def _quoted(names: Any) -> str:
@@ -692,7 +693,7 @@ def _confirm_reset(args: argparse.Namespace, impact: Any) -> bool:
     # A team vault that could not be checked counts like one that would be lost.
     blind = bool(impact.unchecked) or not impact.complete
     if not impact.team_vaults and not blind:
-        return _confirm(args, "Resetting an identity can remove vault access")
+        return _confirm(args, "Reset your vault identity")
     if not sys.stdin.isatty():
         print("Nothing was reset: losing a team vault has to be confirmed by typing its name in a terminal, "
               "and --yes does not skip that.", file=sys.stderr)
@@ -798,10 +799,14 @@ def _ask_hidden(prompt: str) -> str:
         raise
 
 
+class _NothingTyped(Exception):
+    """A question for a secret got an empty answer."""
+
+
 def _read_secret(prompt: str) -> str:
     value = _ask_hidden(prompt)
     if not value:
-        raise ValueError("No value entered.")
+        raise _NothingTyped
     return value
 
 
@@ -1815,7 +1820,7 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "auto-bind":
             return await _auto_bind(services, args, output)
         elif command == "rotate":
-            if not _confirm(args, "Rotate the vault key version"):
+            if not _confirm(args, "Change the key of this vault"):
                 return _EXIT_ABORTED
             rotated = await _invoke(services, "rotate", vault_id=args.vault)
             if output:
@@ -1913,7 +1918,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 if refusal:
                     print(refusal, file=sys.stderr)
                     return _EXIT_ERROR
-                if not _confirm(args, "Recover this vault with the offline escrow key"):
+                if not _confirm(args, "Recover this vault with its recovery key"):
                     return _EXIT_ABORTED
                 escrow_key = _read_secret("Escrow recovery key: ")
                 result = await _invoke(services, "recover_escrow", vault_id=args.vault, escrow_key=escrow_key)
@@ -1956,6 +1961,9 @@ async def _handle(args: argparse.Namespace) -> int:
                 "device_still_trusted": {"refused": True, "removed": False}.get(exc.outcome),
             })
         print(str(exc), file=sys.stderr)
+        return _EXIT_ERROR
+    except _NothingTyped:
+        print("Nothing was typed, so nothing was changed.", file=sys.stderr)
         return _EXIT_ERROR
     except EOFError:
         print("A terminal is needed to answer this command's question.", file=sys.stderr)

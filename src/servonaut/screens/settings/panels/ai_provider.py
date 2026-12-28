@@ -222,8 +222,7 @@ class AiProviderPanel(SettingsPanel):
     # ------------------------------------------------------------------
 
     def on_mount(self) -> None:
-        """Load config then refresh the Servonaut AI status row."""
-        super().on_mount()
+        """Refresh the Servonaut AI status row; the base class's handler loads the config."""
         self._refresh_servonaut_status()
 
     def load(self) -> None:

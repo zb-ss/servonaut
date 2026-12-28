@@ -492,6 +492,21 @@ async def test_a_refusal_removes_nothing_and_is_not_retried(tmp_path, status, co
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("headers", "when"), [
+    ({"retry-after": "30"}, "try again in 30 s"),
+    ({"retry-after": "600"}, "try again in 10 min"),
+    (None, "try again later"),
+])
+async def test_a_used_up_limit_says_when_to_start_over_again(tmp_path, headers, when):
+    world = World(tmp_path)
+    world.post_outcome = APIError(code="rate_limited", message="", status=429, response_headers=headers)
+
+    message = await refused(world, "rate_limited")
+
+    assert message == f"nothing was removed: too many requests; {when}"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cause", [
     ConnectionError("no answer"), APIError(code="boom", message="", status=500),
     APIError(code="not_found", message="", status=404),
