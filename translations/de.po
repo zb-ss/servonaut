@@ -3815,7 +3815,7 @@ msgstr "Ihr persönlicher Tresor: Seine Einträge können nach dem Zurücksetzen
 
 #: screens/_vault_reset.py
 msgid "If you still have your recovery key (it starts with SVRK1-), cancel and use Recover: nothing is lost."
-msgstr "Wenn Sie Ihren Wiederherstellungsschlüssel noch haben (er beginnt mit SVRK1-), brechen Sie ab und nutzen Sie „Wiederherstellen“: Dann ist nichts verloren."
+msgstr "Haben Sie Ihren Wiederherstellungsschlüssel noch (SVRK1-…)? Brechen Sie ab und nutzen Sie „Wiederherstellen“: Dann ist nichts verloren."
 
 #: screens/_vault_reset.py
 msgid "Could not read which devices still hold your vault identity."
@@ -4184,7 +4184,6 @@ msgstr "JSON kopieren"
 #: screens/agent_activity.py screens/cloudtrail_browser.py
 #: screens/cloudwatch_browser.py screens/console.py screens/ovh_billing.py
 #: screens/server_picker.py screens/settings/panels/appearance.py
-#: screens/vault_start_over.py
 msgid "Next"
 msgstr "Weiter"
 
@@ -33439,7 +33438,7 @@ msgstr "Zum Fortfahren {word} eingeben:"
 #: screens/vault_start_over.py
 #, python-brace-format
 msgid "Type the vault's name, {word}, to continue:"
-msgstr "Zum Fortfahren den Namen des Tresors eingeben, {word}:"
+msgstr "Zum Fortfahren den Namen des Tresors ({word}) eingeben:"
 
 #: screens/vault_start_over.py
 msgid "The button works once it matches."
@@ -33497,6 +33496,11 @@ msgstr "Entfernt: {counts}"
 #: screens/vault_start_over.py
 msgid "New vault: Personal (empty)"
 msgstr "Neuer Tresor: „Personal“ (leer)"
+
+#: screens/vault_start_over.py
+msgctxt "heading above the next steps"
+msgid "Next"
+msgstr "Als Nächstes"
 
 #: screens/vault_start_over.py
 msgid "Import your SSH keys again, then choose a key for your servers."
