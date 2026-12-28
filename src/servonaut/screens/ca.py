@@ -424,7 +424,7 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
                     with Vertical(id="ca_overview"):
                         yield Static(tr("SSH certificate authority"), id="ca_title", classes="screen-title")
                         yield Static(
-                            tr("Review a team's certificate authorities, then choose the server and recovery key for an operation."),
+                            tr("Review a team's certificate authorities, then choose the server and break-glass key for an operation."),
                             id="ca_description",
                             classes="screen-description",
                         )

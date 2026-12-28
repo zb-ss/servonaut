@@ -79,6 +79,27 @@ def _several(title: str, gaps: Sequence[ListingGap], accounts: int) -> tuple[str
     return short, "\n".join(lines)
 
 
+def _demo_short(title: str, state: str) -> str:
+    """The line in demo mode: what happened to the list, without why or whose account."""
+    if state == PARTIAL:
+        return tr("{provider} · incomplete (details hidden in demo mode)", provider=title)
+    if state == UNREAD:
+        return tr("{provider} · could not be listed (details hidden in demo mode)", provider=title)
+    return tr("{provider} · not refreshed (details hidden in demo mode)", provider=title)
+
+
+def _demo_full(title: str, state: str) -> str:
+    if state == PARTIAL:
+        return tr(
+            "The {provider} server list is incomplete. Details are hidden in demo mode.",
+            provider=title,
+        )
+    return tr(
+        "The {provider} server list could not be refreshed. Details are hidden in demo mode.",
+        provider=title,
+    )
+
+
 def incomplete_note(provider: str, gaps: Sequence[ListingGap], accounts: int = 1) -> LastingNote:
     """*provider*'s list is missing servers, for *gaps*, which name accounts and projects."""
     title = title_for(provider)
@@ -89,11 +110,8 @@ def incomplete_note(provider: str, gaps: Sequence[ListingGap], accounts: int = 1
         short=short,
         full=full,
         target=settings_target(provider),
-        demo_short=tr("{provider} · incomplete (details hidden in demo mode)", provider=title),
-        demo_full=tr(
-            "The {provider} server list is incomplete. Details are hidden in demo mode.",
-            provider=title,
-        ),
+        demo_short=_demo_short(title, PARTIAL),
+        demo_full=_demo_full(title, PARTIAL),
     )
 
 
@@ -230,11 +248,8 @@ def failed_note(
         short=short,
         full=_full(title, gaps, state),
         target=settings_target(provider),
-        demo_short=tr("{provider} · not refreshed (details hidden in demo mode)", provider=title),
-        demo_full=tr(
-            "The {provider} server list could not be refreshed. Details are hidden in demo mode.",
-            provider=title,
-        ),
+        demo_short=_demo_short(title, state),
+        demo_full=_demo_full(title, state),
     )
 
 

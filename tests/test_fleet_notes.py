@@ -14,9 +14,11 @@ from textual.widgets import Button, Static
 
 from servonaut.config.schema import AppConfig
 from servonaut.providers.contract import ErrorCode, ListingProblem, ProviderError
+from servonaut.screens._fleet_notes import failed_note
 from servonaut.screens.fleet_notes_dialog import FleetNotesModal
 from servonaut.screens.instance_list import InstanceListScreen
 from servonaut.services.accounts import AccountRegistry
+from servonaut.services.accounts.fleet import KEPT, UNREAD, ListingGap
 from servonaut.utils.lasting_notes import (
     INCOMPLETE,
     LISTED_TWICE,
@@ -473,6 +475,24 @@ async def test_demo_mode_names_no_account_or_project(
         await _until(pilot, lambda: isinstance(app.screen, FleetNotesModal))
         text = " ".join(str(part.render()) for part in app.screen.query(".fleet_note"))
         assert "analytics" not in text and "lab" not in text
+
+
+@pytest.mark.parametrize(
+    ("kinds", "read", "word"),
+    [
+        ((KEPT,), False, "not refreshed"),
+        ((UNREAD,), False, "could not be listed"),
+        ((UNREAD,), True, "incomplete"),
+        ((KEPT, UNREAD), True, "not refreshed"),
+    ],
+)
+def test_demo_mode_says_the_same_about_the_list(kinds, read, word) -> None:
+    gaps = [ListingGap(f"acme-{n}", "", REFUSED, kind) for n, kind in enumerate(kinds)]
+    note = failed_note(FAMILY, gaps, 2, read=read)
+    assert f" · {word}" in note.short
+    assert note.demo_short.endswith(f" · {word} (details hidden in demo mode)")
+    assert note.full.split("\n")[0] in note.demo_full
+    assert "acme" not in note.demo_short + note.demo_full
 
 
 def test_notes_are_ordered_by_urgency_and_told_only_when_they_change() -> None:

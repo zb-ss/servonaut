@@ -20,7 +20,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.widgets import Button, Footer, Input, Static
 
-from servonaut.i18n import tr, trn
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.services.vault.display import terminal_safe
@@ -735,11 +735,11 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         result = self._result
         lines = [] if self._finished_earlier else [self._removed_line()]
         if result.new_vault == "created":
-            lines += [tr("New vault: Personal (empty)"), "", tr("Next"),
+            lines += [tr("New vault: Personal (empty)"), "", trc("heading above the next steps", "Next"),
                       "  • " + tr("Import your SSH keys again, then choose a key for your servers.")]
         elif result.new_vault == "exists":
             lines += [tr('You already have a new personal vault: "{name}".',
-                         name=self._shown_name(result.new_vault_name)), "", tr("Next")]
+                         name=self._shown_name(result.new_vault_name)), "", trc("heading above the next steps", "Next")]
             lines.append("  • " + (
                 tr("Import your SSH keys into it, then choose a key for your servers.") if self._can_import()
                 else tr("It can't be opened on this computer: see what the Vault screen says about it.")))
@@ -749,7 +749,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
             else:
                 lines.append(tr("The new vault was not made: {reason}.",
                                 reason=terminal_safe(result.new_vault_error or result.new_vault)))
-            lines += ["", tr("Next")]
+            lines += ["", trc("heading above the next steps", "Next")]
         if self._memory_key_went():
             lines.append("  • " + tr("Memory Sync: set it up again; this computer then uploads its memory again."))
         if result.removed is None or result.removed.config_snapshots:
