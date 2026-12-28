@@ -60,7 +60,7 @@ from uuid import uuid4
 
 from servonaut.config.accounts import HETZNER
 from servonaut.config.hetzner_identity import HCLOUD_DEFAULT_TOKEN_PATH
-from servonaut.config.secrets import resolve_secret
+from servonaut.config.secrets import resolve_secret, reference_problem
 from servonaut.services.hetzner_load_balancers import HetznerLoadBalancerOperations
 from servonaut.services.hetzner_disposable_cleanup import DISPOSABLE_SERVER_LABEL, DisposableCleanup
 from servonaut.services.hetzner_image_recovery import (
@@ -137,8 +137,17 @@ class HetznerReadMismatch(HetznerError):
     """A completed status read found a saved resource that does not match the receipt."""
 
 
+def token_problem(config, setting: str = "config.hetzner.api_token") -> str:
+    """Why the configured token reference yields nothing, or "" (also when none is set)."""
+    return reference_problem("Hetzner Cloud API token", [(setting, getattr(config, "api_token", ""))])
+
+
 class HetznerNotConfiguredError(HetznerError):
     """Raised when no API token is configured anywhere in the resolution chain."""
+
+
+class HetznerTokenUnreadError(HetznerNotConfiguredError):
+    """A token is configured, but its reference yields nothing; the message says why."""
 
 
 class HetznerSDKMissingError(HetznerError):
@@ -427,6 +436,7 @@ class HetznerService(
             return from_config, False
 
         if not self._allow_ambient_token:
+            self._raise_unread_token("its api_token setting")
             raise HetznerNotConfiguredError(
                 "No API token resolved for this Hetzner project. Check its "
                 "api_token setting (a $VARIABLE must be set, a file: path "
@@ -441,12 +451,19 @@ class HetznerService(
         if from_file:
             return from_file, True
 
+        self._raise_unread_token("config.hetzner.api_token")
         raise HetznerNotConfiguredError(
             "No Hetzner Cloud API token configured. Set "
             "config.hetzner.api_token in ~/.servonaut/config.json, "
             "export HCLOUD_TOKEN, or write the token to "
             "~/.config/hcloud/token."
         )
+
+    def _raise_unread_token(self, setting: str) -> None:
+        """Say that a configured reference yields nothing, instead of "not configured"."""
+        problem = token_problem(self._config, setting)
+        if problem:
+            raise HetznerTokenUnreadError(problem)
 
     # ------------------------------------------------------------------
     # Client init

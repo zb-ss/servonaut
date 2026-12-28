@@ -7,7 +7,7 @@ log groups and events are read from the chosen account.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from rich.cells import cell_len
@@ -34,7 +34,10 @@ from servonaut.screens._provider_accounts import (
     show_account_labels,
 )
 from servonaut.services.cloudwatch_service import CloudWatchService
-from servonaut.services.ip_enrichment_service import abuseipdb_base_url, ip_api_base_url
+from servonaut.config.secrets import resolve_secret
+from servonaut.services.ip_enrichment_service import (
+    abuseipdb_base_url, abuseipdb_key_problem, ip_api_base_url,
+)
 from servonaut.widgets.account_picker import AccountPicker
 
 logger = logging.getLogger(__name__)
@@ -616,7 +619,7 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         self, region: str, log_group: str, minutes: int, filter_pattern: str
     ) -> None:
         config = self.app.config_manager.get()
-        end_time = datetime.utcnow()
+        end_time = datetime.now(timezone.utc)
         start_time = end_time - timedelta(minutes=minutes)
 
         try:
@@ -942,7 +945,11 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         # reveal real-world infrastructure. Blanket-redact the entire block —
         # symmetric with the geo block above.
         if abuse is False:
-            pass  # No API key, skip silently
+            # No key: silent, unless one is configured and cannot be read.
+            problem = abuseipdb_key_problem(self.app.config_manager.get())
+            if problem and not demo:
+                add("\nAbuseIPDB: ", "bold $text-accent")
+                add(f"{problem}\n", "$text-error")
         elif demo and abuse is not None:
             add_line(tr(
                 "[bold $text-accent]AbuseIPDB:[/bold $text-accent] "
@@ -1008,12 +1015,7 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         Returns dict on success, None on error, False if no API key configured.
         """
         config = self.app.config_manager.get()
-        api_key = getattr(config, "abuseipdb_api_key", None) or ""
-
-        # Resolve $ENV_VAR syntax
-        if api_key.startswith("$"):
-            import os
-            api_key = os.environ.get(api_key[1:], "")
+        api_key = resolve_secret((getattr(config, "abuseipdb_api_key", None) or "").strip())
 
         if not api_key:
             return False

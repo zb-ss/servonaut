@@ -209,7 +209,7 @@ def test_a_computer_without_an_identity_is_told_what_helps(
 
     returncode, text = _at_terminal(
         journey, other, servonaut_cmd, "vault", "reset-identity", "--reason", "lost_all_devices",
-        answers=[("Resetting an identity can remove vault access", "")])
+        answers=[("Reset your vault identity? [y/N]", "")])
 
     assert returncode == 5, text
     assert "Could not check all your team vaults" not in text, text

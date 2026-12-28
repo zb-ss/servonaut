@@ -52,7 +52,7 @@ class RDSMetricsService:
     def _fetch_sync(
         self, db_instance: str, region: str, window_hours: int,
     ) -> Dict[str, Any]:
-        from datetime import datetime, timedelta
+        from datetime import datetime, timedelta, timezone
 
         result: Dict[str, Any] = {
             "db_instance": db_instance,
@@ -67,7 +67,7 @@ class RDSMetricsService:
             result["errors"].append(f"cloudwatch client: {exc}")
             return result
 
-        end = datetime.utcnow()
+        end = datetime.now(timezone.utc)
         start = end - timedelta(hours=max(int(window_hours), 1))
         # Period: keep the datapoint count sane across the window.
         period = 300 if window_hours <= 6 else 3600

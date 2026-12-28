@@ -710,7 +710,8 @@ Use `servonaut vault devices approve <device-id>` only while comparing the
 six-digit safety code on both devices. A mismatch rejects that registration;
 start again with the new device rather than retrying it. `devices revoke` asks
 for a reason because reporting a device as lost or compromised can require
-vault-key rotation and expose affected SSH keys for review.
+vault-key rotation and expose affected SSH keys for review. The command says
+how many vaults and items that is, and how many of your approvals were withdrawn.
 
 ### The two recovery keys
 

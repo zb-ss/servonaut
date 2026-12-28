@@ -510,7 +510,10 @@ async def test_a_failed_team_list_says_why_and_refresh_retries() -> None:
         screen = app.screen
         team = await _teams_loaded(screen)
         assert team.disabled and team.prompt == "Teams unavailable"
-        assert _text(screen, "ca_hint") == "Could not load your teams (HTTP 503, server_error). Refresh to try again."
+        assert _text(screen, "ca_hint") == (
+            "Could not load your teams (the Servonaut service had a problem and nothing is wrong with your setup; "
+            "try again later; HTTP 503, server_error). Refresh to try again."
+        )
         assert app.notes == []
 
         del service.failures["team_choices"]

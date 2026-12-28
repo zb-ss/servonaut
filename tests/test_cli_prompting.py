@@ -65,6 +65,11 @@ def test_read_line_asks_on_the_error_stream_and_keeps_the_line_ending(monkeypatc
     assert capsys.readouterr().err == "Go on? [y/N] "
 
 
+@pytest.mark.parametrize("action", ["Change the key of this vault", "Change the key of this vault?"])
+def test_an_action_is_asked_about_as_a_question(action):
+    assert prompting.yes_no(action) == "Change the key of this vault? [y/N] "
+
+
 @pytest.mark.parametrize("read", [
     lambda: prompting.read_line("Go on? "),
     lambda: prompting.read_hidden("Passphrase: "),
@@ -124,3 +129,15 @@ def test_a_piped_secret_is_read_without_a_warning_about_echo(monkeypatch, capsys
     said = capsys.readouterr().err
     assert said.startswith("Key: ")
     assert "echo" not in said and "GetPassWarning" not in said and "getpass" not in said
+
+
+def test_ctrl_d_at_the_terminal_stops_although_input_is_piped(monkeypatch):
+    """``getpass`` asks the controlling terminal then, so the end of input is somebody's Ctrl-D."""
+    def ended(*_args, **_kwargs):
+        raise EOFError
+
+    monkeypatch.setattr(prompting.getpass, "getpass", ended)
+    monkeypatch.setattr("sys.stdin", io.StringIO("unused\n"))
+
+    with pytest.raises(prompting.StoppedAtQuestion):
+        prompting.read_hidden("Key: ")

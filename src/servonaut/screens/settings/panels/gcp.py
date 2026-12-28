@@ -66,7 +66,6 @@ class GcpPanel(SettingsPanel):
         yield GcpAccountsSection(heading_classes="settings-group-title")
 
     def on_mount(self) -> None:
-        super().on_mount()
         if self.query("#gcp_package_warning"):
             # Working out the install command may run a program.
             self.run_worker(self._show_install_hint(), group="gcp_hint", exit_on_error=False)

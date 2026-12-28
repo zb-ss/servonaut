@@ -2,7 +2,8 @@
 
     python -m scripts.standalone_cli.warning_allowlist \
         --target <target> --candidates <warning-candidates.json> \
-        [--prune-stale --warnings <warnings.json>]
+        [--prune-stale --warnings <warnings.json>] \
+        [--importers-changed <module> ...]
 
 A qualification run lists every warning without a current approval in
 ``warning-candidates.json``. When only the target facts moved, each candidate
@@ -24,6 +25,11 @@ refused. Each stale approval is then resolved:
 * every other stale approval is removed.
 
 A candidate that still has no reviewed approval refuses the refresh as before.
+
+``--importers-changed <module>`` says that a change moved or added imports of
+that module: its candidate inherits the review of the one approval with the
+same code and module, whatever the importers. Only name a module after looking
+at its new importers.
 """
 
 from __future__ import annotations
@@ -68,6 +74,7 @@ class RefreshCounts:
     narrowed: int
     unchanged: int
     pruned: int
+    changed: int = 0
 
 
 def refresh_warning_allowlist(
@@ -75,6 +82,7 @@ def refresh_warning_allowlist(
     target: str,
     candidates_path: Path,
     warnings_path: Path | None = None,
+    importers_changed: Collection[str] = (),
 ) -> RefreshCounts:
     """Rewrite one target's approvals; prune stale ones when a report is given."""
     if target not in _TARGET_NAMES:
@@ -88,12 +96,15 @@ def refresh_warning_allowlist(
     if warnings_path is not None:
         stale = _load_stale_approvals(warnings_path, entries, candidates)
     narrowed = _narrowed_reviews(replacements, approvals, stale)
-    unreviewed = replacements.keys() - approvals.keys() - narrowed.keys()
+    changed = _changed_reviews(replacements, approvals, narrowed, importers_changed)
+    unreviewed = replacements.keys() - approvals.keys() - narrowed.keys() - changed.keys()
     if unreviewed:
         raise ArtifactEvidenceError(
             f"{len(unreviewed)} warning candidates have no reviewed approval"
         )
-    inherited_by = {approval: candidate for candidate, approval in narrowed.items()}
+    inherited_by = {
+        approval: candidate for candidate, approval in {**narrowed, **changed}.items()
+    }
     resolved: list[dict[str, object]] = []
     pruned = 0
     for key, entry in approvals.items():
@@ -108,12 +119,13 @@ def refresh_warning_allowlist(
         resolved, key=lambda entry: str(entry["fingerprint"])
     )
     _write_allowlist(allowlist_path, allowlist)
-    refreshed = len(replacements) - len(narrowed)
+    refreshed = len(replacements) - len(narrowed) - len(changed)
     return RefreshCounts(
         refreshed=refreshed,
         narrowed=len(narrowed),
-        unchanged=len(approvals) - refreshed - len(narrowed) - pruned,
+        unchanged=len(approvals) - refreshed - len(narrowed) - len(changed) - pruned,
         pruned=pruned,
+        changed=len(changed),
     )
 
 
@@ -315,6 +327,36 @@ def _narrowed_reviews(
     return pairs
 
 
+def _changed_reviews(
+    replacements: Mapping[_ApprovalKey, Mapping[str, object]],
+    approvals: Mapping[_ApprovalKey, Mapping[str, object]],
+    narrowed: Mapping[_ApprovalKey, _ApprovalKey],
+    named: Collection[str],
+) -> dict[_ApprovalKey, _ApprovalKey]:
+    """Pair each named module's new candidate with its one reviewed approval."""
+    pairs: dict[_ApprovalKey, _ApprovalKey] = {}
+    for module in sorted(set(named)):
+        candidates = [
+            key
+            for key in replacements
+            if key[1] == module and key not in approvals and key not in narrowed
+        ]
+        for key in candidates:
+            replaced = [
+                approval
+                for approval in approvals
+                if approval[:2] == key[:2] and approval not in replacements
+            ]
+            if len(replaced) != 1 or replaced[0] in pairs.values():
+                raise ArtifactEvidenceError(
+                    "a named module has no single reviewed approval to renew"
+                )
+            pairs[key] = replaced[0]
+        if not candidates:
+            raise ArtifactEvidenceError("a named module has no changed importers")
+    return pairs
+
+
 def _narrows(candidate: Mapping[str, object], approval: Mapping[str, object]) -> bool:
     """Whether a candidate is the reviewed warning reached from fewer importers."""
     if (
@@ -390,6 +432,8 @@ def _summary(counts: RefreshCounts, *, pruning: bool) -> str:
         f"refreshed {counts.refreshed} warning approvals; "
         f"{counts.unchanged} unchanged"
     )
+    if counts.changed:
+        summary = f"{summary}; {counts.changed} renewed with changed importers"
     if not pruning:
         return summary
     return (
@@ -416,6 +460,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=Path,
         help="the warnings.json report of the run that wrote the candidates",
     )
+    parser.add_argument(
+        "--importers-changed",
+        action="append",
+        default=[],
+        metavar="MODULE",
+        help="renew this module's approval with its new importers (repeatable)",
+    )
     arguments = parser.parse_args(argv)
     if arguments.prune_stale != (arguments.warnings is not None):
         parser.error("--prune-stale and --warnings must be given together")
@@ -425,6 +476,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.target,
             arguments.candidates.resolve(),
             arguments.warnings.resolve() if arguments.prune_stale else None,
+            arguments.importers_changed,
         )
     except ArtifactEvidenceError as error:
         print(f"warning allowlist refresh refused: {error}", file=sys.stderr)

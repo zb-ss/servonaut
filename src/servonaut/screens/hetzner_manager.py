@@ -58,6 +58,7 @@ from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_ref,
     fetched_row,
+    hetzner_token_problem,
     inventory,
     registry_for,
     row_service,
@@ -335,7 +336,8 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         if self._loading:
             return
         if inventory(self.app, "hetzner") is None:
-            self._set_status(tr(
+            problem = hetzner_token_problem(self.app)
+            self._set_status(literal(problem, "$text-error") if problem else tr(
                 "[$text-error]Hetzner Cloud is not configured. "
                 "Visit Settings → Hetzner to set up a token.[/$text-error]"
             ))
@@ -693,7 +695,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
     def action_new(self) -> None:
         if inventory(self.app, "hetzner") is None:
             self.notify(
-                tr("Hetzner is not configured. Visit Settings → Hetzner."),
+                hetzner_token_problem(self.app) or tr("Hetzner is not configured. Visit Settings → Hetzner."),
                 severity="warning", markup=False,
             )
             return
