@@ -262,6 +262,41 @@ jobs:
           tests/services/vault/test_crypto_v2_vectors.py
           tests/services/vault/test_hybrid_kem_draft_values.py
 
+  # The vault tests and journeys again with the newer vault format switched on;
+  # every other job runs with the switch as released. Not a required check.
+  vault-format-on:
+    name: vault format switched on / Python 3.12
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -e ".[test,e2e,hetzner,ovh,gcp,azure]"
+      - name: Run the vault tests
+        run: >-
+          python -m pytest -p tests.format2_on --tb=short -q -n auto
+          tests/services/vault tests/test_cli_vault*.py tests/test_vault_*.py
+      - name: Run the vault journeys
+        run: >-
+          python -m pytest -p tests.format2_on e2e/journeys/vault e2e/journeys/custody
+          --tb=short -q -m "e2e_pr and not e2e_quarantine and not needs_browser"
+          -n auto --dist loadgroup
+      - name: Upload failure artifacts
+        # Public: every fixture is neutral, and paths and credentials are scrubbed.
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vault-format-on-artifacts
+          path: e2e-artifacts/
+          retention-days: 7
+          if-no-files-found: ignore
+
   desktop-host:
     name: desktop host / Python 3.12
     runs-on: ubuntu-24.04

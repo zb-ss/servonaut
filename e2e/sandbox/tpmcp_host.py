@@ -263,6 +263,10 @@ def make_spec(size: tuple[int, int]) -> AppSpec:
         _check_loaded_servonaut(current)
         _enter_sandbox(current, captures)
         _verify_source(current)
+        from servonaut.services import format2_switch
+
+        # Set both ways: this process may have launched the other kind before.
+        format2_switch.FORMAT2_READY = bool(current.get("newer_format"))
         from servonaut.app import ServonautApp
         from servonaut.runtime import detect_runtime
 

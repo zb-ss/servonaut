@@ -41,7 +41,9 @@ import pytest
 from e2e.harness import hetzner_firewalls
 from e2e.harness.bootstrap import REPO_ROOT, Sandbox
 from e2e.harness.load_balancer_fleet import BALANCER_NAME, EMPTY, PRIMARY, PRIMARY_BALANCER, SECOND, SECOND_BALANCER, UNAVAILABLE
+from e2e.harness.processes import armed_records
 from e2e.sandbox import client, state
+from tests.format2_position import SWITCHED_ON
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_sshd]
 
@@ -74,6 +76,8 @@ class QaSandbox:
 
     def start(self, *args: str) -> subprocess.Popen:
         """``up`` in the background, without waiting for it to be ready."""
+        if SWITCHED_ON and "--newer-format" not in args:  # the sandbox follows the run
+            args = (*args, "--newer-format")
         self.stderr.parent.mkdir(parents=True, exist_ok=True)
         with self.stderr.open("w", encoding="utf-8") as stderr:
             self.owner = subprocess.Popen(
@@ -1280,3 +1284,46 @@ def test_a_confined_sandbox_never_reaches_outside_its_write_roots(journey, monke
         assert made is None  # even the shortest root is too long here
     else:
         assert made is not None and made.parent == short_root.resolve()
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(JOURNEY_TIMEOUT)
+@pytest.mark.parametrize("flag", [("--newer-format",), ()], ids=["with the flag", "without"])
+async def test_the_newer_format_flag_reaches_the_sandbox_commands(qa_sandbox, flag):
+    if SWITCHED_ON and not flag:
+        pytest.skip("holds with format 2 off only: a switched-on run always passes the flag")
+    record = await qa_sandbox.up(*flag)
+
+    status = await qa_sandbox.command("status")
+    upgrade = await qa_sandbox.command("run", "--", "vault", "upgrade", "--help")
+
+    assert record.get("newer_format") is (True if flag else None)
+    assert ("newer vault format switched on" in status.stdout) is bool(flag), status.stdout
+    # The command exists only with the newer format on.
+    assert (upgrade.returncode == 0) is bool(flag), upgrade.stderr
+
+    # The TUI host builds the app in a process of its own, the desktop child in another.
+    host = await asyncio.to_thread(
+        subprocess.run, [sys.executable, "-c", _HOST_SWITCH], cwd=REPO_ROOT, env=qa_sandbox.env,
+        capture_output=True, text=True, timeout=COMMAND_TIMEOUT,
+    )
+    assert host.stdout.strip().splitlines()[-1:] == [f"switched on: {bool(flag)}"], host.stderr
+    opened = await qa_sandbox.command("desktop", "--json")
+    assert opened.returncode == 0, opened.stderr
+    pid = json.loads(opened.stdout)["pid"]
+    (command,) = [r["cmdline"] for r in armed_records(Path(record["logs"]["armed"])) if r["pid"] == pid]
+    assert any(word.endswith("format2_desktop_child.py") for word in command) is bool(flag), command
+    await qa_sandbox.down()
+
+
+# Builds the app as the MCP server's host would; only the server's own AppSpec is stood in for.
+_HOST_SWITCH = """
+import sys, types
+sys.modules["textual_pilot_mcp"] = types.SimpleNamespace(AppSpec=types.SimpleNamespace)
+from e2e.sandbox import tpmcp_host
+
+tpmcp_host.make_spec((100, 30)).factory()
+from servonaut.services.format2_switch import release_switch
+
+print(f"switched on: {release_switch().ready}")
+"""

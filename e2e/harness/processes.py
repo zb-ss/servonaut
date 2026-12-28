@@ -43,6 +43,8 @@ def released_app_on_purpose() -> Iterator[None]:
         _released_on_purpose.reset(token)
 
 
+# Journeys that do not follow the position of the switch, and why:
+#   test_agent_cleanup_lifecycle.py: its nested run only starts an SSH agent.
 def check_child_switch(argv: Sequence[str]) -> None:
     """In a run with the newer format on, a child started without it would prove nothing."""
     from tests.format2_position import SWITCHED_ON

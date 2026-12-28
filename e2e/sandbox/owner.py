@@ -180,6 +180,7 @@ READY_PREFIX = "SANDBOX READY"
 # How often the owner looks for desktop requests and writes the request logs.
 _POLL_SECONDS = 0.5
 _STOP_TIMEOUT_SECONDS = 15.0
+_NEWER_DESKTOP_CHILD = Path(__file__).parents[1] / "harness" / "format2_desktop_child.py"
 _REQUEST_FILE = re.compile(r"^desktop-([0-9a-f]{32})\.request\.json$")
 # Modules `up` needs beyond the suite's own list (bootstrap.REQUIRED_MODULES).
 _EXTRA_MODULES = ("asyncssh", "pytest")
@@ -388,7 +389,8 @@ class Owner:
                  team_server_as: Optional[str] = None, bitwarden: bool = False,
                  vault_capabilities: Optional[list[str]] = None,
                  vault_custody_off: bool = False, passphrase_custody_off: bool = False,
-                 identity_confirmation: str = "auto") -> None:
+                 identity_confirmation: str = "auto", newer_format: bool = False) -> None:
+        self.newer_format = newer_format
         self.vault_custody_off = vault_custody_off
         # --identity-confirmation: "email" keeps a new vault identity waiting
         # until `confirm-identity` (the user opening the e-mailed link).
@@ -524,6 +526,8 @@ class Owner:
         if self.vault_capabilities is not None:
             self.fake_cloud.vault.set_capabilities(self.vault_capabilities)
         self.fake_cloud.vault.identity_confirmation = self.identity_confirmation
+        if self.newer_format:
+            self.fake_cloud.vault.set_format2(publish_keys=True, upgrades=True)
         if self.account_email or self.verification_uri:
             self.fake_cloud.configure(email=self.account_email, verification_uri=self.verification_uri)
         if self.user_code:
@@ -613,7 +617,7 @@ class Owner:
             env["SERVONAUT_E2E_WRITE_ROOTS"] = os.pathsep.join(
                 filter(None, [env.get("SERVONAUT_E2E_WRITE_ROOTS", ""), str(self.agent_tmp)])
             )
-        if self.teams or self.bitwarden or self.scenario == state.VAULT_START_OVER:
+        if self.teams or self.bitwarden or self.newer_format or self.scenario == state.VAULT_START_OVER:
             # A throwaway Vault custody key: the children have no OS keyring.
             env[VAULT_DEVICE_KEY_ENV] = base64.b64encode(os.urandom(32)).decode("ascii")
         if self.bitwarden and self.bitwarden_vault is not None:
@@ -684,6 +688,8 @@ class Owner:
         }
         if self.ca_host is not None:
             record["urls"]["ssh_team_host"] = f"127.0.0.1:{self.ca_host.port}"
+        if self.newer_format:  # absent otherwise, as in a sandbox from before the option
+            record["newer_format"] = True
         return record
 
     # -- --teams -----------------------------------------------------------
@@ -1047,11 +1053,12 @@ class Owner:
 
         self._desktop_count += 1
         stderr_path = self.logs / f"desktop-{self._desktop_count}.stderr.log"
+        child = [str(_NEWER_DESKTOP_CHILD)] if self.newer_format else []
         with stderr_path.open("wb") as stderr:
             # Stands in for the desktop window: starts the real desktop child
             # through the product's launcher and holds its control pipe.
             keeper = subprocess.Popen(
-                [sys.executable, str(WINDOW_STAND_IN), str(CHILD_STARTUP_TIMEOUT)],
+                [sys.executable, str(WINDOW_STAND_IN), str(CHILD_STARTUP_TIMEOUT), *child],
                 env=self.child_env,
                 cwd=self.user.base,
                 stdin=subprocess.PIPE,
@@ -1255,7 +1262,7 @@ def up(
     team_server_as: Optional[str] = None, bitwarden: bool = False,
     vault_capabilities: Optional[list[str]] = None,
     vault_custody_off: bool = False, passphrase_custody_off: bool = False,
-    identity_confirmation: str = "auto",
+    identity_confirmation: str = "auto", newer_format: bool = False,
 ) -> int:
     stop_request = StopRequest()
     missing = bootstrap.missing_modules(_EXTRA_MODULES)
@@ -1303,7 +1310,7 @@ def up(
                           bitwarden=bitwarden, vault_capabilities=vault_capabilities,
                           vault_custody_off=vault_custody_off,
                           passphrase_custody_off=passphrase_custody_off,
-                          identity_confirmation=identity_confirmation)
+                          identity_confirmation=identity_confirmation, newer_format=newer_format)
         stop_request.raise_if_requested()
         _say(f"starting the {scenario} sandbox in {root}")
         started = time.monotonic()
