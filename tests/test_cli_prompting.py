@@ -65,6 +65,11 @@ def test_read_line_asks_on_the_error_stream_and_keeps_the_line_ending(monkeypatc
     assert capsys.readouterr().err == "Go on? [y/N] "
 
 
+@pytest.mark.parametrize("action", ["Change the key of this vault", "Change the key of this vault?"])
+def test_an_action_is_asked_about_as_a_question(action):
+    assert prompting.yes_no(action) == "Change the key of this vault? [y/N] "
+
+
 @pytest.mark.parametrize("read", [
     lambda: prompting.read_line("Go on? "),
     lambda: prompting.read_hidden("Passphrase: "),
