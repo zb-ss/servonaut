@@ -86,6 +86,9 @@ def _general_lines(impact: ResetImpact, scrub: Scrub) -> list[str]:
     elif impact.has_personal_vault is not False:
         lines.append(tr("Your personal vault: its items cannot be opened after the reset. Choose Start over on "
                         "the Vault screen to get a new, empty one."))
+    if impact.personal_vault_newer:
+        lines.append(tr("Servonaut cannot open it with its recovery key after an identity reset yet either. A "
+                        "later version may be able to. If you want to wait for it, keep the vault."))
     return lines
 
 

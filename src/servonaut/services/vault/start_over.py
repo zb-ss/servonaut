@@ -107,20 +107,31 @@ def held_ssh_keys(items_by_type: Mapping[str, int]) -> bool:
     return any(items_by_type.get(item_type) for item_type in ("ssh_key", "break_glass"))
 
 
-def is_closed(vault: Mapping[str, Any]) -> bool:
+def shows_newer_format(vault: Mapping[str, Any]) -> bool:
+    """Whether the answer, a list row included, is of a vault of the newer format."""
+    versions = vault.get("versions")
+    return vault.get("format", 1) != 1 or (isinstance(versions, list) and any(
+        isinstance(row, Mapping) and row.get("key_commitment") is not None for row in versions))
+
+
+def is_closed(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None) -> bool:
     """Whether this user cannot open *vault*.
 
     A personal vault can carry a grant and still be closed: the service sets
     ``access_recovery`` when an earlier identity signed the current version.
+    Of a personal vault of the newer format that this app reads, that word is
+    not taken: only a missing grant closes it here, and reading it says the rest.
     """
     if vault.get("my_grant") is None:
         return True
-    return vault.get("kind") == "personal" and vault.get("access_recovery") is not None
+    if vault.get("kind") != "personal" or vault.get("access_recovery") is None:
+        return False
+    return not shows_newer_format(vault) or needs_app_update(vault, switch)
 
 
-def is_closed_personal(vault: Mapping[str, Any]) -> bool:
+def is_closed_personal(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None) -> bool:
     """Whether *vault* is a personal vault that nothing may pick or work on."""
-    return vault.get("kind") == "personal" and is_closed(vault)
+    return vault.get("kind") == "personal" and is_closed(vault, switch)
 
 
 def offer(
@@ -130,6 +141,18 @@ def offer(
     reason = _refusal(vault, status, switch)
     if reason is not None:
         return Offer("not_offered", reason)
+    return _what_is_offered(vault)
+
+
+def offer_after_reading(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Offer:
+    """:func:`offer` for a vault this computer has just checked that it cannot open."""
+    reason = _removal_refusal(vault, status)
+    if reason is not None:
+        return Offer("not_offered", reason)
+    return _what_is_offered(vault)
+
+
+def _what_is_offered(vault: Mapping[str, Any]) -> Offer:
     if personal_state(vault) == ESCROW:
         return Offer("needs_lost_statement")
     return Offer("start_over")
@@ -171,8 +194,12 @@ def _refusal(
     # A newer Servonaut can still open it: it is never removed from here.
     if needs_app_update(vault, switch):
         return NEEDS_UPDATE
-    if not is_closed(vault):
+    if not is_closed(vault, switch):
         return "has_grant"
+    return _removal_refusal(vault, status)
+
+
+def _removal_refusal(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Optional[str]:
     if personal_state(vault) is None:
         return "state_unknown"
     identity_reason = _identity_refusal(status)
@@ -192,15 +219,15 @@ def _identity_refusal(status: Mapping[str, Any]) -> Optional[str]:
     return None if confirmed and status.get("local_identity") else "identity_not_ready"
 
 
-def vault_state(vault: Mapping[str, Any]) -> str:
+def vault_state(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None) -> str:
     """One word code for whether this user can open *vault*.
 
     ``open``, ``cannot_open``, ``recovery_key``, ``held_by_member``,
     ``waiting``, ``no_access`` or ``needs_update``.
     """
-    if needs_app_update(vault):
+    if needs_app_update(vault, switch):
         return NEEDS_UPDATE
-    if not is_closed(vault):
+    if not is_closed(vault, switch):
         return "open"
     if vault.get("kind") == "personal":
         return "recovery_key" if personal_state(vault) == ESCROW else "cannot_open"
@@ -396,14 +423,31 @@ class StartOverReview:
     # When a request to remove it was sent that got no answer and may still be
     # carried out (seconds since 1970); None when there is none.
     earlier_request_unanswered: Optional[int]
+    # The rest is of a vault of the newer format, which this computer cannot check.
+    newer: bool = False
+    # Each asked about by itself: ``(id, public key, label)``.
+    recovery_keys: tuple[tuple[str, str, str], ...] = ()
+    # A recovery was started on this computer and its result is not known.
+    recovery_started: bool = False
+    # Why no new vault can follow, beside the plan: ``identity_exposed`` or ``newer_unavailable``.
+    new_vault_blocker: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        newer = data.pop("newer")
+        for name in ("recovery_keys", "recovery_started", "new_vault_blocker"):
+            data.pop(name)
+        if newer:
+            data["checked"] = False
+        return data
 
 
 @dataclass(frozen=True)
 class StartOverConfirmation:
-    """The person's own answers to a review, and what that review showed. No field has a default."""
+    """The person's own answers to a review, and what that review showed.
+
+    Only ``lost_keys`` has a default, and it stands for no answer at all.
+    """
 
     vault_id: str
     version: int
@@ -417,6 +461,8 @@ class StartOverConfirmation:
     # "I give it up": everything the review's ``give_up`` names.
     gives_up: bool
     create_new_vault: bool
+    # The keys of ``StartOverReview.recovery_keys`` the person answered they no longer have.
+    lost_keys: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)

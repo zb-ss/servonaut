@@ -45,6 +45,12 @@ def needs_app_update(vault: Mapping[str, Any], switch: Optional[format2_switch.F
     return not switch.ready and is_reduced(vault)
 
 
+def client_switch(client: Any) -> Optional[format2_switch.Format2Switch]:
+    """The switch of a vault client, so that what is said agrees with what it reads."""
+    switch = getattr(client, "_switch", None)
+    return switch if isinstance(switch, format2_switch.Format2Switch) else None
+
+
 def vault_called(vault: Mapping[str, Any], name: str) -> str:
     """How a sentence names *vault*; *name* is its name, already safe to show."""
     return "Your personal vault" if vault.get("kind") == "personal" else f'The team vault "{name}"'

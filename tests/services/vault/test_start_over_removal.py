@@ -1200,10 +1200,11 @@ async def test_an_unreadable_list_leaves_the_new_vault_to_be_tried(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_vault_of_the_newer_format_is_refused_in_words(tmp_path):
+async def test_a_vault_of_the_newer_format_takes_the_fixed_word(tmp_path):
     world = World(tmp_path, locked_vault(format=2))
     world.service.vaults._switch = Format2Switch(True)
 
-    said = await refused(world, "newer_format")
+    # What has to be typed is the fixed word: the name is only the service's.
+    await refused(world, "name_mismatch")
 
-    assert "cannot start over" in said and world.posted == []
+    assert world.posted == []

@@ -17,7 +17,7 @@ from servonaut.services.vault.reset_impact import ResetImpact, assess
 from servonaut.services.vault.start_over import offer, vault_state
 
 from tests._async_bounds import wait_until
-from tests.format2_position import SWITCHED_ON, only_off
+from tests.format2_position import only_off
 from tests.services.vault.test_start_over_removal import World, locked_vault
 from tests.test_cli_vault_start_over import Service, marker, run  # noqa: F401 - marker is a fixture
 from tests.test_vault_blocked_screen import _loaded, _personal, _text
@@ -54,6 +54,7 @@ def test_nothing_offers_to_remove_it(changes: dict[str, Any]) -> None:
     assert onboarding.closed_personal_code(row) == "needs_update"
 
 
+@only_off("an app that reads the newer format starts over with it")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("changes", _NEWER, ids=_IDS)
 async def test_the_removal_itself_refuses_it_and_sends_nothing(tmp_path, changes: dict[str, Any]) -> None:
@@ -63,18 +64,14 @@ async def test_the_removal_itself_refuses_it_and_sends_nothing(tmp_path, changes
         await world.flow.review(world.vault["vault_id"], [])
 
     said = str(refused.value)
-    if not SWITCHED_ON:
-        assert refused.value.code == "needs_update"
-        assert said.startswith("nothing was removed: your personal vault uses the new vault format")
-    else:  # the vault can be read here; starting over with it is refused all the same
-        granted = "format" in changes and "my_grant" in changes
-        assert refused.value.code == ("vault_still_openable" if granted else "newer_format")
-        assert said.startswith("nothing was removed: ")
+    assert refused.value.code == "needs_update"
+    assert said.startswith("nothing was removed: your personal vault uses the new vault format")
     assert "nothing was removed" not in str(refused.value.while_earlier_unanswered())
     assert world.posted == []
     world.api.request_signed.assert_not_awaited()
 
 
+@only_off("an app that reads the newer format starts over with it")
 @pytest.mark.parametrize("argv", [("--dry-run",), ()], ids=["dry-run", "removal"])
 def test_the_command_refuses_it_before_anything_is_asked(tmp_path, monkeypatch, capsys, argv) -> None:
     world = World(tmp_path, locked_vault(format=2))
@@ -89,7 +86,7 @@ def test_the_command_refuses_it_before_anything_is_asked(tmp_path, monkeypatch, 
 
     assert status != 0
     assert "uses the new vault format" in out + err
-    assert ("update Servonaut" in out + err) is not SWITCHED_ON
+    assert "update Servonaut" in out + err
     assert "Type" not in out + err
     assert service.confirmations == [] and world.posted == []
 

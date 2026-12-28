@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 _HEADS_V1, _HEADS = "vault_heads", "vault_heads_v2"
 _KEYS_PINS, _OWN_KEYS, _EXPOSED = "keys_pins", "own_keys", "exposed"
 _ITEMS, _COMPROMISED, _DISCARDED = "items_seen", "compromised", "discarded_vaults"
+_NEWER_ACCOUNTS = "newer_accounts"
 # Beside the identity pins, not in them: an older app reads those.
 _IDENTITY_IDS = "identity_ids"
 _COMPROMISED_SIGNING, _EXPOSED_SIGNING = "compromised_signing_keys", "exposed_signing_keys"
@@ -1391,6 +1392,15 @@ class Format2State:
                 del table[account]
 
         self.update(forget)
+
+    # --- accounts that have used the newer format --------------------------
+
+    def newer_account(self, user_id: int) -> bool:
+        return _account(user_id) in _strings(self.load().get(_NEWER_ACCOUNTS, []))
+
+    def note_newer_account(self, user_id: int) -> None:
+        if not self.newer_account(user_id):
+            self.update(lambda state: _add(state, _NEWER_ACCOUNTS, [_account(user_id)]))
 
     # --- discarded vaults --------------------------------------------------
 

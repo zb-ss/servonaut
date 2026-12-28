@@ -366,9 +366,16 @@ PERSONAL_RECOVERY_KEY_NOT_YET = (
     "Servonaut cannot yet open a personal vault with its recovery key after an identity reset. "
     "Keep the vault if you want to wait until it can."
 )
+RECOVERY_KEYS_NOT_CHECKABLE = (
+    "after your identity reset, this version of Servonaut cannot check or use the recovery keys of this vault. "
+    "A later version may be able to. If you want to wait for it, keep the vault."
+)
+NEWER_VAULT_ONLY = (
+    "this account has used the new vault format on this computer, so a new personal vault is only made in it, and "
+    "it cannot be made that way just now. Try again later"
+)
 PERSONAL_HAS_NO_RECOVERY_KEY = "This vault has no recovery key in use, so there is nothing to recover it with."
 _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
-    "newer_format": "your vault uses the new vault format, and this version of Servonaut cannot start over with it yet",
     "vault_still_openable": (
         "the Servonaut service says your vault identity can still open this vault; refresh and open it, "
         f"and if it still does not open, contact support at {CONTACT_URL}"
@@ -405,6 +412,9 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
         f"the vault's data does not fit together; if this stays so, contact support at {CONTACT_URL}"
     ),
     "name_mismatch": "what you typed does not match",
+    "vault_key_held": (
+        "your vault identity holds this vault's key, but this version of Servonaut cannot use it. Update Servonaut"
+    ),
     "unreadable_answer": "the service's answer about this vault could not be read; try again, or update Servonaut",
     "could_not_check": "the vault could not be checked ({reason}); try again",
     "recovered_key_exists": (

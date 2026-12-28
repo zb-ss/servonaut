@@ -1568,7 +1568,7 @@ async def test_a_recovery_key_whose_owner_is_listed_under_another_id_stops_the_r
     service.vault["escrow"][0]["owner_identity_id"] = NEWCOMER.identity_id
     service.vault["identities"][NEWCOMER.identity_id] = _OWNER_BEFORE.wire
 
-    with pytest.raises(VaultStateError, match="invalid shape"):
+    with pytest.raises(VaultStateError, match="under another ID than its own"):
         await service.rotation.rotate(VAULT_ID)
     assert service.rotations == []
 

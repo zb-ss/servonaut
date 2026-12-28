@@ -253,8 +253,13 @@ def _reworded(said: str) -> str:
     return said
 
 
+class AlreadyUpgraded(VaultUserError):
+    """The vault has the newer format: there is nothing to do, and nothing failed."""
+
+
 def _plain(refused: VaultRefused) -> VaultUserError:
-    return VaultUserError(f"{_NOT_UPGRADED}{refused}.")
+    done = getattr(refused, "code", None) == "already_upgraded"
+    return (AlreadyUpgraded if done else VaultUserError)(f"{_NOT_UPGRADED}{refused}.")
 
 
 # --- Reading -------------------------------------------------------------------

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import asyncio
 import argparse
 import io
 from itertools import combinations
@@ -11,6 +13,8 @@ from typing import Any
 import pytest
 
 from tests.format2_position import only_off
+from servonaut.services.vault import format_upgrade
+from servonaut.services.vault import upgrade
 from servonaut.cli import vault as cli_vault
 from servonaut.services import format2_switch
 
@@ -142,6 +146,9 @@ class Keys:
     async def recovery_reminders(self) -> list[str]:
         return ["REMINDER"]
 
+    async def others_can_read(self, vault_id: str) -> bool:
+        return False
+
 
 def test_the_way_to_want_none_exists_only_with_the_switch(switched_on):
     args = parser().parse_args(["vault", "escrow", "setup", "--vault", VAULT, "--not-wanted"])
@@ -166,7 +173,10 @@ async def test_a_yes_after_the_upgrade_makes_a_key(switched_on, monkeypatch, cap
 
     ((_, given),) = services.calls
     assert given["label"] == label and given["vault_id"] == VAULT
-    assert "THE LINE" in capsys.readouterr().out
+    said = capsys.readouterr()
+    assert "THE LINE" in said.out
+    # A personal vault: what its key cannot do yet is said before it is made.
+    assert "cannot yet open a personal vault with this key" in said.err
 
 
 @pytest.mark.parametrize("ask, typed", [(True, "\n"), (True, "n\n"), (False, "y\n")],
@@ -260,3 +270,27 @@ async def test_after_a_network_failure_nothing_else_is_asked_of_the_service(swit
 
     assert await cli_vault._handle(parser().parse_args(["vault", "rotate", "--vault", VAULT, "--yes"])) != 0
     assert "REMINDER" not in errors.getvalue()
+
+
+@pytest.mark.parametrize("options", [(), ("--json",), ("--dry-run",)], ids=["plain", "json", "dry-run"])
+def test_a_vault_that_has_the_newer_format_is_nothing_to_do(switched_on, capsys, options):
+    async def done(**_given: Any) -> Any:
+        raise upgrade.AlreadyUpgraded("The vault was not upgraded: this vault has the newer format already.")
+
+    services = SimpleNamespace(review_upgrade=done, upgrade_vault=done)
+    args = parser().parse_args(["vault", "upgrade", "--vault", VAULT, *options])
+
+    assert asyncio.run(cli_vault._upgrade(services, args, "--json" in options)) == 0
+
+    said = capsys.readouterr()
+    if "--json" in options:
+        assert json.loads(said.out) == {"vault_id": VAULT, "upgraded": False, "already_upgraded": True}
+    else:
+        assert said.out == "Nothing to do: this vault already uses the new vault format.\n" and said.err == ""
+
+
+def test_the_refusal_of_a_second_upgrade_is_that_kind():
+    refused = upgrade._plain(format_upgrade.StepRefused("already_upgraded"))
+
+    assert isinstance(refused, upgrade.AlreadyUpgraded) and "newer format already" in str(refused)
+    assert not isinstance(upgrade._plain(format_upgrade.StepRefused("review_changed")), upgrade.AlreadyUpgraded)

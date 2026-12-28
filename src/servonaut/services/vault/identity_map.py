@@ -10,6 +10,12 @@ from collections.abc import Mapping
 from typing import Any
 
 
+_FILED_WRONG = (
+    "the Servonaut service lists a member's vault identity under another ID than its own, so nothing was done "
+    "with this vault. Try again later, and report it if this stays"
+)
+
+
 def identities_of(vault: Mapping[str, Any], default: Any = None) -> Any:
     """``vault["identities"]``, refused if an entry is filed under an id that is not its own.
 
@@ -24,5 +30,5 @@ def identities_of(vault: Mapping[str, Any], default: Any = None) -> Any:
                     and str(wire["identity_id"]) != str(key):
                 from .team_vault_client import VaultStateError
 
-                raise VaultStateError("vault identity has an invalid shape")
+                raise VaultStateError(_FILED_WRONG)
     return identities

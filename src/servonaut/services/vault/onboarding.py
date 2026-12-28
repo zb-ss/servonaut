@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
+from ..format2_switch import Format2Switch
 from .app_update import NEEDS_UPDATE, needs_app_update, update_needed_message, vault_called
 from .display import shown_text, terminal_safe
 from .reset_impact import ResetImpact, VaultAtStake
@@ -25,6 +26,7 @@ from .start_over import (
     holders_need_support,
     is_closed,
     offer,
+    shows_newer_format,
     personal_state,
     team_state,
 )
@@ -209,18 +211,19 @@ def vault_step(
     *,
     status: Mapping[str, Any],
     can_create_personal: bool,
+    switch: Optional[Format2Switch] = None,
 ) -> NextStep:
     """The vault step for a user whose identity is confirmed."""
     if not vaults:
         return CREATE_VAULT if can_create_personal else NO_VAULT
-    blocked = blocking_vaults(vaults, status)
+    blocked = blocking_vaults(vaults, status, switch)
     if blocked:
         step, *others = [problem_step(*pair) for pair in blocked]
         if others:  # a vault closed for its own reason is said too, with what can be done about it
             other = others[0]
             step = replace(other, code=step.code, message=f"{step.message} {other.message}")
         return step
-    if any(is_awaiting_access(vault) for vault in vaults):
+    if any(is_awaiting_access(vault, switch) for vault in vaults):
         return AWAITING_ACCESS
     return READY
 
@@ -230,6 +233,7 @@ def next_step(
     vaults: Optional[Sequence[Mapping[str, Any]]] = None,
     *,
     can_create_personal: bool = False,
+    switch: Optional[Format2Switch] = None,
 ) -> NextStep:
     """The identity step first; then, when the vault list is known, the vault step."""
     step = identity_step(status)
@@ -237,18 +241,20 @@ def next_step(
         return step
     if vaults is None:
         return READY
-    return vault_step(vaults, status=status, can_create_personal=can_create_personal)
+    return vault_step(vaults, status=status, can_create_personal=can_create_personal, switch=switch)
 
 
-def vault_problem(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Optional[str]:
+def vault_problem(
+    vault: Mapping[str, Any], status: Mapping[str, Any], switch: Optional[Format2Switch] = None,
+) -> Optional[str]:
     """The step code explaining why *vault* cannot be opened; None when there is nothing to explain."""
     # Asked first: what such a vault shows of grants and roles says nothing about them.
-    if needs_app_update(vault):
+    if needs_app_update(vault, switch):
         return NEEDS_UPDATE
-    if not is_closed(vault):
+    if not is_closed(vault, switch):
         return None
     if vault.get("kind") == "personal":
-        return _personal_problem(vault, status)
+        return _personal_problem(vault, status, switch)
     if vault.get("kind") != "team":
         return None
     state = team_state(vault)
@@ -257,45 +263,59 @@ def vault_problem(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Option
     return _TEAM_CODES.get(state or "")
 
 
-def _personal_problem(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Optional[str]:
+def _personal_problem(
+    vault: Mapping[str, Any], status: Mapping[str, Any], switch: Optional[Format2Switch],
+) -> Optional[str]:
     state = personal_state(vault)
     if state is None:
         return "vault_state_unknown"
     if state == ESCROW:
         return "keep_vault_recovery_key"
-    result = offer(vault, status)
+    result = offer(vault, status, switch)
     if result.kind == "start_over":
         return "start_over"
     # An identity that is not ready has its own step, which comes first.
     return _REFUSAL_CODES.get(result.reason or "")
 
 
-def closed_personal_code(vault: Mapping[str, Any]) -> Optional[str]:
+def closed_personal_code(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None) -> Optional[str]:
     """:func:`vault_problem` of a closed personal vault for someone whose identity is usable."""
-    if needs_app_update(vault):
+    if needs_app_update(vault, switch):
         return NEEDS_UPDATE
-    return _personal_problem(vault, _USABLE_IDENTITY)
+    return _personal_problem(vault, _USABLE_IDENTITY, switch)
 
 
 def blocking_vaults(
-    vaults: Sequence[Mapping[str, Any]], status: Mapping[str, Any]
+    vaults: Sequence[Mapping[str, Any]], status: Mapping[str, Any], switch: Optional[Format2Switch] = None,
 ) -> list[tuple[str, Mapping[str, Any]]]:
     """The step codes and vaults to explain first, when vaults cannot be opened.
 
     One vault, or two when an update and another reason are both to be said.
     """
     found = sorted(
-        ((code, vault) for vault in vaults if (code := vault_problem(vault, status)) is not None),
+        ((code, vault) for vault in vaults if (code := vault_problem(vault, status, switch)) is not None),
         key=lambda pair: _PROBLEM_ORDER.index(pair[0]),
     )
     others = [pair for pair in found[1:] if pair[0] != NEEDS_UPDATE]
     return found[:1] + (others[:1] if found and found[0][0] == NEEDS_UPDATE else [])
 
 
+# Of a newer vault: what is true today, without promising when that changes.
+_NEWER_KEY_KEPT = (
+    "Your personal vault can only be opened with its own recovery key (it starts with SVTR2-). Servonaut "
+    "cannot open this vault with that recovery key after an identity reset yet. A later version may be able "
+    "to. If you want to wait for it, keep the vault."
+)
+
+
 def problem_step(code: str, vault: Mapping[str, Any]) -> NextStep:
     """The step for a :func:`vault_problem` code, with service names made inert."""
-    if code == "keep_vault_recovery_key" and can_discard(vault):
+    if code == "keep_vault_recovery_key":
         step = _PERSONAL_STEPS[code]
+        if shows_newer_format(vault):
+            step = replace(step, message=_NEWER_KEY_KEPT)
+        if not can_discard(vault):
+            return step
         return replace(
             step, command=_START_OVER_COMMAND,
             message=f"{step.message} If you no longer have the key, you can start over with an empty vault.",
@@ -326,9 +346,10 @@ def problem_step(code: str, vault: Mapping[str, Any]) -> NextStep:
         )
     if code == "team_locked_out":
         return NextStep(code, f'Nobody holds the key of the team vault "{name}" any more. Its items cannot be read.')
+    prefix = "SVTR2-" if shows_newer_format(vault) else "SVTR1-"
     return NextStep(
         code,
-        f'The team vault "{name}" can be opened with its recovery key (it starts with SVTR1-).',
+        f'The team vault "{name}" can be opened with its recovery key (it starts with {prefix}).',
         escrow_recover_command(vault),
     )
 
@@ -399,14 +420,14 @@ def _support_message(name: str, vault: Mapping[str, Any]) -> str:
     )
 
 
-def is_awaiting_access(vault: Mapping[str, Any]) -> bool:
+def is_awaiting_access(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None) -> bool:
     """A team vault this member may read but holds no key for yet.
 
     Viewers never read team vault items, so they are not waiting for anything.
     """
     # What a vault of a newer format shows of grants says nothing about them.
     return (
-        not needs_app_update(vault)
+        not needs_app_update(vault, switch)
         and vault.get("kind") == "team"
         and vault.get("my_grant") is None
         and vault.get("my_role") in {"owner", "admin", "member"}

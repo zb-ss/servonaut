@@ -160,7 +160,8 @@ class VaultLocalState(Format2State):
             notes = _notes(state)
             earlier = notes.get(key)
             earlier = dict(earlier) if _is_start_over_note(earlier, user_id) else None
-            first = None if earlier is None else earlier.get("sent_at")
+            # One whose vault was found gone is not a request still open.
+            first = None if earlier is None or "seen_gone" in earlier else earlier.get("sent_at")
             sent_at = first if _is_time(first) and first <= request["last_sent_at"] else request["last_sent_at"]
             notes[key] = {**request, "sent_at": sent_at}
             result[:] = [dict(notes[key]), earlier]

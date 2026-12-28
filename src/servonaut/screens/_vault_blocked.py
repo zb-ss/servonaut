@@ -8,7 +8,7 @@ from servonaut.i18n import tr, trc, trn
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.onboarding import HOLDER_NEEDS_SUPPORT, escrow_recover_command
 from servonaut.services.vault.app_update import NEEDS_UPDATE
-from servonaut.services.vault.start_over import can_discard, holder_names
+from servonaut.services.vault.start_over import can_discard, holder_names, shows_newer_format
 
 Show = Callable[[object], str]
 
@@ -64,8 +64,34 @@ def state_word(state: str) -> str:
     return _STATE_WORDS[state]
 
 
+def _newer_personal_sentence(code: str, vault: Mapping[str, Any]) -> Optional[str]:
+    """This screen does not start over with a newer vault: the command is named instead."""
+    if vault.get("kind") != "personal" or not shows_newer_format(vault):
+        return None
+    if code == "start_over":
+        return tr(
+            "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device "
+            "and no recovery key holds its key. To start over with an empty vault, run `servonaut vault "
+            "start-over` in a terminal; the items in the old one are lost.")
+    if code != "keep_vault_recovery_key":
+        return None
+    if not can_discard(vault):
+        return tr(
+            "Your personal vault can only be opened with its own recovery key (it starts with SVTR2-). "
+            "Servonaut cannot open this vault with that recovery key after an identity reset yet. A later "
+            "version may be able to. If you want to wait for it, keep the vault.")
+    return tr(
+        "Your personal vault can only be opened with its own recovery key (it starts with SVTR2-). "
+        "Servonaut cannot open this vault with that recovery key after an identity reset yet. A later "
+        "version may be able to. If you want to wait for it, keep the vault. If you no longer have the "
+        "key, you can start over with an empty vault: run `servonaut vault start-over` in a terminal.")
+
+
 def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show) -> str:
     """The sentence for a ``vault_problem`` code; *show* makes service names safe to display."""
+    newer = _newer_personal_sentence(code, vault)
+    if newer is not None:
+        return newer
     if code == "keep_vault_recovery_key" and can_discard(vault):
         return tr(
             "Your personal vault can only be opened with its own recovery key (it starts with SVTR1-). "
@@ -106,11 +132,12 @@ def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show) -> str:
         )
     if code == "team_locked_out":
         return tr('Nobody holds the key of the team vault "{vault}" any more. Its items cannot be read.', vault=name)
-    return tr(
+    said = tr(
         'The team vault "{vault}" can be opened with its recovery key (it starts with SVTR1-): run '
         "{command} in a terminal.",
         vault=name, command=escrow_recover_command(vault),
     )
+    return said.replace("SVTR1-", "SVTR2-") if shows_newer_format(vault) else said
 
 
 def _holder_labels(vault: Mapping[str, Any], show: Show) -> list[str]:

@@ -62,8 +62,9 @@ def keys_of_reported_identities(
         {"escrow_id": str(row["escrow_id"]), "label": str(row.get("label") or ""),
          "remove_command": remove_command(vault, str(row["escrow_id"])) if may_remove(vault) else ""}
         for row in vault.get("escrow") or ()
+        # A removed copy of a kept key shares its ID and is not that key.
         if isinstance(row, Mapping) and str(row.get("escrow_id")) in escrow_ids
-        and str(row.get("owner_identity_id")) in reported
+        and str(row.get("owner_identity_id")) in reported and revocation(row) is not Revocation.REMOVED
     ]
 
 

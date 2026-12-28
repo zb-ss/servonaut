@@ -284,6 +284,10 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
             self._fail(self._refusal_text(exc, tr("Could not read what would be removed ({reason}).",
                                                   reason=vault_failure_reason(exc))))
             return
+        if review.newer:  # the list row did not show it: only the command line goes on
+            self._fail(tr("Your personal vault uses the new vault format. To start over with it, run "
+                          "`servonaut vault start-over` in a terminal."))
+            return
         self._review = review
         if then == "continue" and shown is not None and _removes(shown) != _removes(review):
             self._notice = tr("The vault changed while you were reading. Nothing was removed: read it again.")

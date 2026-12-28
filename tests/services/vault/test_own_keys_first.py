@@ -149,11 +149,11 @@ async def test_an_identity_under_another_id_refuses_the_whole_answer(
     here.service.answer = misfiled(team.answer, wrong)
     before = (len(sent(here, "PUT")), here.vaults._state.load())
 
-    with pytest.raises(VaultStateError, match="vault identity has an invalid shape"):
+    with pytest.raises(VaultStateError, match="under another ID than its own"):
         await here.read()
-    with pytest.raises(VaultStateError, match="vault identity has an invalid shape"):
+    with pytest.raises(VaultStateError, match="under another ID than its own"):
         await here.save(revision=1)
-    with pytest.raises(VaultStateError, match="vault identity has an invalid shape"):
+    with pytest.raises(VaultStateError, match="under another ID than its own"):
         here.vaults.pending_identities(here.service.answer)
 
     assert (len(sent(here, "PUT")), here.vaults._state.load()) == before

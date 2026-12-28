@@ -1258,9 +1258,9 @@ def test_an_identity_stored_under_another_map_key_is_never_offered() -> None:
     vault["identities"] = dict(vault["identities"])
     vault["identities"][other_key] = vault["identities"].pop(_ADMIN_OLD_ID)
 
-    with pytest.raises(VaultStateError, match="invalid shape"):
+    with pytest.raises(VaultStateError, match="under another ID than its own"):
         scenario.client.pending_identities(vault)  # an error, not a question
-    with pytest.raises(VaultStateError, match="invalid shape"):
+    with pytest.raises(VaultStateError, match="under another ID than its own"):
         scenario.client.verify_vault(vault)
     assert not scenario.state.saved
 

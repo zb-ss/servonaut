@@ -41,7 +41,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
 from servonaut.services.vault import onboarding
-from servonaut.services.vault.display import terminal_safe
+from servonaut.services.vault.display import terminal_safe, unquoted
 from servonaut.services.vault.errors import (
     NO_LOCAL_IDENTITY,
     EarlierRemovalFinished,
@@ -50,6 +50,7 @@ from servonaut.services.vault.errors import (
     vault_failure_reason,
 )
 from servonaut.services.vault.identity_store import IdentityStoreError
+from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.start_over import (
     CONFIRM_PHRASE,
     STILL_OPENABLE,
@@ -93,6 +94,30 @@ _GIVE_UP_TEXTS = {
     "recovered": (
         "Your vault identity holds a key to this vault that was recovered with a recovery key. This version "
         "of Servonaut cannot open it yet. Keep the vault if you want to wait for one that can."
+    ),
+}
+# Of a vault of the newer format, which an earlier identity signed.
+_NEWER_KEY_TEXT = (
+    "This vault has its own recovery key. It starts with SVTR2- and was shown once, when it was set up. "
+    "Servonaut cannot open this vault with that recovery key after an identity reset yet. A later version may "
+    "be able to. If you want to wait for it, keep the vault. Removing the vault ends that chance for good."
+)
+_OLDER_KEY_TEXT = "A printed key that starts with SVTR1- does not open this vault."
+_RECOVERY_STARTED = "A recovery of this vault was started on this computer and its result is not known."
+_STILL_THERE = (
+    "Nothing was removed. Keep the printed key and the vault: Servonaut cannot open this vault with that "
+    "recovery key after an identity reset yet. A later version may be able to."
+)
+_ANY_KEY = "Do you still have any other printed recovery key for this vault? It starts with SVTR2-."
+_A_KEY = "Do you still have a printed recovery key for this vault? It starts with SVTR2-."
+_BLOCKED_AFTERWARDS = {
+    "identity_exposed": (
+        "a new vault can't be made with this vault identity. To have one, stop now, run `servonaut vault "
+        "reset-identity` first and then start over."
+    ),
+    "newer_unavailable": (
+        "a new personal vault cannot be made just now. Stop and try again later, or remove this one and "
+        "create the new one later."
     ),
 }
 _CREATE_COMMAND = "servonaut vault create --name Personal"
@@ -229,7 +254,8 @@ class _Command:
         # Said before anything is typed: nothing the person types would help.
         if _needs_second_factor(review):
             raise StartOverRefused("mfa_required", earlier_request_unanswered=self.earlier_request_open)
-        gives_up = self._ask_to_give_up(review)
+        lost_keys = self._ask_about_keys(review)
+        gives_up = self._ask_to_give_up(review) or bool(lost_keys)
         word = terminal_safe(review.confirm_word)
         what = word if review.confirm_word == CONFIRM_PHRASE else "the vault's name"
         typed = self.ask(f"\nType {what} to continue, or press Enter to stop: ")
@@ -238,7 +264,7 @@ class _Command:
             would_remove=review.would_remove, items_by_type=review.items_by_type,
             ssh_key_fingerprints=review.ssh_key_fingerprints,
             give_up=review.give_up, recovery_key_labels=review.recovery_key_labels,
-            typed_name=typed, gives_up=gives_up,
+            typed_name=typed, gives_up=gives_up, lost_keys=lost_keys,
             # Made afterwards, once the removal has been reported.
             create_new_vault=False,
         )
@@ -256,13 +282,34 @@ class _Command:
         self._report_new_vault(self.result)
         self.emit(self.result.to_dict())
 
+    def _ask_about_keys(self, review: StartOverReview) -> tuple[tuple[str, str, str], ...]:
+        """Of a newer vault each printed key is asked about by itself; only "n" goes on."""
+        if not review.newer:
+            return ()
+        for escrow_id, _public, label in review.recovery_keys:
+            name = f'"{unquoted(label)}"' if label else f"with the ID {terminal_safe(short_id(escrow_id))}"
+            self._require_no(f"Do you still have the printed key {name}?")
+        self._require_no(_ANY_KEY if review.recovery_keys else _A_KEY)
+        return review.recovery_keys
+
+    def _require_no(self, question: str) -> None:
+        stopped = _STOPPED_OPEN if self.earlier_request_open else _STILL_THERE
+        try:
+            answer = self.ask(f"\n{question} Type y or n: ")
+        except _Stopped:
+            raise _Stopped(stopped) from None
+        if answer.strip().lower() not in ("n", "no"):
+            raise _Stopped(stopped)
+
     def _ask_to_give_up(self, review: StartOverReview) -> bool:
         """One word for everything the review named; anything else keeps the vault."""
-        if not review.give_up:
+        # Of a newer vault the recovery keys were asked about one by one, and a held key is refused.
+        give_up = () if review.newer else review.give_up
+        if not give_up:
             return False
-        if "recovery_key" not in review.give_up:
+        if "recovery_key" not in give_up:
             kept, prompt = _KEPT_RECOVERED, f"Type {_LOST_WORD} to give that key up for good"
-        elif len(review.give_up) == 1:
+        elif len(give_up) == 1:
             kept, prompt = _KEPT, f"Type {_LOST_WORD} if you no longer have that key"
         else:
             kept, prompt = _KEPT, f"Type {_LOST_WORD} to give up both the recovery key and the recovered key"
@@ -283,7 +330,11 @@ class _Command:
         if email:
             self.say(f"Signed in as {terminal_safe(email)}")
         name = terminal_safe(review.vault_name or "Unnamed vault")
-        if "recovery_key" in review.give_up:
+        if review.newer:
+            self.say("\nThis computer could not check the vault. What follows is as the Servonaut service "
+                     "reports it.")
+            why = "cannot be opened on this computer with your vault identity"
+        elif "recovery_key" in review.give_up:
             why = "can only be opened with its own recovery key"
         elif review.give_up:
             why = "cannot be opened by this version of Servonaut"
@@ -305,7 +356,12 @@ class _Command:
 
     def _print_give_up(self, review: StartOverReview) -> None:
         for reason in review.give_up:
-            self.say(f"\n{_GIVE_UP_TEXTS[reason]}")
+            newer_key = review.newer and reason == "recovery_key"
+            self.say(f"\n{_NEWER_KEY_TEXT if newer_key else _GIVE_UP_TEXTS[reason]}")
+        if review.newer:
+            self.say(f"\n{_OLDER_KEY_TEXT}")
+        if review.recovery_started:
+            self.say(_RECOVERY_STARTED)
         if review.recovery_key_labels:
             labels = ", ".join(terminal_safe(label) or "(no label)" for label in review.recovery_key_labels)
             self.say(f"Recovery keys of this vault: {labels}")
@@ -356,13 +412,15 @@ class _Command:
                  f"  This computer       {here}")
         if self._args.no_create:
             after = "no new vault is created (--no-create)."
+        elif review.new_vault_blocker:
+            after = _BLOCKED_AFTERWARDS[review.new_vault_blocker]
         elif review.can_create_new_vault:
             after = "a new empty personal vault is created for you."
         else:
             after = ("your plan does not include a personal vault. You can remove the old one, but you cannot "
                      "create a new one afterwards.")
-        self.say(f"\nAfterwards: {after}\nThis cannot be undone. Nothing is sent unless you type the "
-                 "vault's name.")
+        what = f"type {CONFIRM_PHRASE}" if review.newer else "type the vault's name"
+        self.say(f"\nAfterwards: {after}\nThis cannot be undone. Nothing is sent unless you {what}.")
 
     def _report(self, review: StartOverReview, result: StartOverResult) -> None:
         removed = result.removed

@@ -24,7 +24,7 @@ from .identity_map import identities_of
 from .app_update import is_reduced
 from .display import NOT_ELIGIBLE_REASON, own_identity_reported
 from .errors import (
-    NO_LOCAL_IDENTITY, OWN_IDENTITY_REPLACED, OWN_IDENTITY_REPORTED, VaultAppUpdateNeeded, VaultUserError,
+    NEWER_VAULT_ONLY, NO_LOCAL_IDENTITY, OWN_IDENTITY_REPLACED, OWN_IDENTITY_REPORTED, VaultAppUpdateNeeded, VaultUserError,
     vault_format_message,
 )
 from .local_state import VaultHeadMovedError
@@ -345,11 +345,16 @@ class TeamVaultClient:
         return self._identity_store.signer()
 
     def refuse_change(self, method: str, path: str) -> None:
-        """Of a vault read the newer way the vault key is not changed here."""
-        if method == "GET" or not path.startswith("/api/v1/vaults/"):
+        """Of a vault read the newer way the vault key is not changed here.
+
+        Nothing at all is asked of a vault that was removed for good.
+        """
+        if not path.startswith("/api/v1/vaults/"):
             return
         parts = path.split("/")
-        if parts[4] not in self._newer:
+        self._refuse_removed(parts[4].partition("?")[0])
+        # Removing a vault needs no key.
+        if method == "GET" or parts[5:] == ["discard"] or parts[4] not in self._newer:
             return
         chain = self._newer[parts[4]]
         # Looking up who uses an item changes nothing, and deleting one needs no key.
@@ -366,6 +371,11 @@ class TeamVaultClient:
         if not ((uses_key or changes_key) and chain is not None and not chain.update_needed and self._switch.usable()):
             raise refusal(self._switch)
 
+    def _refuse_removed(self, vault_id: str) -> None:
+        """A removed vault that the service shows again is not read or written."""
+        if vault_id and self._state.was_discarded(vault_id) is True:
+            raise VaultRefused("vault_removed")
+
     def last_verified(self, vault_id: str) -> Mapping[str, Any] | None:
         """The answer this vault was last verified with, while the newer format is on."""
         return self._verified.get(vault_id)
@@ -381,6 +391,16 @@ class TeamVaultClient:
                 user_ids={user_id for user_id in shown if type(user_id) is int})
         except OSError as exc:  # without the note this computer just says less
             logger.warning("The first reading of a vault was not noted: %s", type(exc).__name__)
+
+    def _note_newer_account(self) -> None:
+        """Remember that this account has a vault of the newer format."""
+        user_id = self._signed_in_user()
+        if user_id is None:
+            return
+        try:
+            self._state.note_newer_account(user_id)
+        except OSError as exc:  # without the note a later vault may be made the older way
+            logger.warning("A vault of the newer format was not noted: %s", type(exc).__name__)
 
     def _keep_verified(self, vault: Mapping[str, Any], *, first: bool = False) -> None:
         if self._switch.ready:
@@ -889,6 +909,7 @@ class TeamVaultClient:
         identities = identities_of(vault, {})
         if not vault_id or not scope or not isinstance(versions, list) or not isinstance(identities, Mapping):
             raise VaultStateError("vault is missing its verifiable state")
+        self._refuse_removed(vault_id)
         self._leave_out_rows_for_nobody(vault)
         if self._switch.ready:  # every later rule compares user ids in this one form
             for entry in vault.get("roster") or ():
@@ -970,6 +991,7 @@ class TeamVaultClient:
                 trusted=signing_keys)
             if not chain.update_needed:
                 note_listed(self._state, vault, vault_format=2)
+                self._note_newer_account()
             self._keep_verified(vault, first=first)
             return chain.head.version, chain.head.record_hash
         self._newer.pop(vault_id, None)
@@ -1283,6 +1305,9 @@ class TeamVaultClient:
             if grant_policy is not None:
                 newer_payload["grant_policy"] = grant_policy
             return await self._signed("POST", path, newer_payload)
+        if grant_policy is None and self._switch.ready \
+                and self._state.newer_account(int(_value(identity, "user_id"))) is True:
+            raise VaultUserError(NEWER_VAULT_ONLY)
         vault_id = str(uuid.uuid4())
         vault_secret = secrets.token_bytes(32)
         vault_public = crypto.x25519_public(vault_secret)

@@ -10,6 +10,7 @@ import asyncio
 import base64
 import contextlib
 import datetime as datetime_module
+import functools
 import hmac
 import inspect
 import logging
@@ -23,7 +24,7 @@ import tempfile
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence, TypeVar
 
 from servonaut.config.manager import ConfigManager
 from servonaut.services.api_client import APIClient
@@ -36,7 +37,7 @@ from servonaut.utils.validation import ValidationError
 from . import crypto, upgrade
 from .identity_map import identities_of
 from .app_keys import AppKeyItems, PersonalVaultNeedsUpdate, PersonalVaultUnopenable
-from .app_update import needs_app_update, update_needed_message, vault_called
+from .app_update import client_switch, needs_app_update, update_needed_message, vault_called
 from .device_approval import DeviceRefused
 from .device_approver import NOT_CONFIRMED_CODE, Approver
 from .device_flow2 import NewComputer
@@ -63,6 +64,7 @@ from .errors import (
     NEWER_KEY_OLDER_VAULT,
     PERSONAL_HAS_NO_RECOVERY_KEY,
     PERSONAL_RECOVERY_KEY_NOT_YET,
+    RECOVERY_KEYS_NOT_CHECKABLE,
     StartOverRefused,
     VaultAppUpdateNeeded,
     recovery_needs_second_factor,
@@ -107,7 +109,7 @@ from .key_change_questions import KeyChangeAnswer
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
 from . import recovery_use
-from .removal import StartOverFlow, recovery_key_labels
+from .removal import StartOverFlow, recovery_key_labels, seen_gone_in_this_run
 from .start_over import (
     StartOverConfirmation,
     StartOverResult,
@@ -154,6 +156,7 @@ from .vault_runs import ends_the_requests, failed_run, stops_every_vault
 
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 # Why a vault listed as personal can fail its check; other errors are not about the vault.
 _PERSONAL_ROW_FAULTS = (
@@ -734,6 +737,15 @@ def _may_be_closed_vault(exc: BaseException) -> bool:
     return isinstance(exc, crypto.UnknownSignerError)
 
 
+def _explains_closed(command: Callable[..., Awaitable[_T]]) -> Callable[..., Awaitable[_T]]:
+    """Say of a closed personal vault what the pickers say, where the command fails on it."""
+    @functools.wraps(command)
+    async def explained(self: VaultCommandService, *, vault_id: str, **given: Any) -> _T:
+        async with self._explaining_closed(vault_id):
+            return await command(self, vault_id=vault_id, **given)
+    return explained
+
+
 class VaultCommandService:
     """Concrete facade used by ``servonaut vault`` and ``servonaut ca``."""
 
@@ -994,12 +1006,15 @@ class VaultCommandService:
 
     def forget_removed_vault(
         self, vault_id: str, user_id: int, *, memory_key_retired: bool | None = None,
+        keep_records: bool = False,
     ) -> None:
         """Drop what this process and computer remember of a personal vault that is gone.
 
         *memory_key_retired* is the service's word; None when its answer was lost.
+        With *keep_records* the stored ones stay, to be dropped at a later start.
         """
-        self.state.forget_vault(vault_id)
+        if not keep_records:
+            self.state.forget_vault(vault_id)
         for key in [key for key in self._key_names if key[0] == vault_id]:
             del self._key_names[key]
         for name, reference in list(self._secret_references.items()):
@@ -1030,7 +1045,8 @@ class VaultCommandService:
     def start_over_unsettled(self) -> bool:
         """Whether this computer notes a removal that got no answer; asks the service nothing."""
         held = self.store.identity
-        return held is not None and self.state.start_over_note(held.user_id) is not None
+        note = None if held is None else self.state.start_over_note(held.user_id)
+        return note is not None and not seen_gone_in_this_run(note)
 
     async def finish_pending_start_over(self) -> StartOverResult | None:
         """Finish on this computer a removal whose answer never arrived; None when there is nothing to do."""
@@ -1062,7 +1078,7 @@ class VaultCommandService:
         recovery itself verifies it.
         """
         vault = await self.vaults.fetch_vault(vault_id)
-        if needs_app_update(vault):
+        if needs_app_update(vault, client_switch(self.vaults)):
             raise _update_needed(vault)  # nothing here says what such a vault holds
         if vault.get("kind") != "personal" or not self.items.is_own_personal_vault(vault):
             return None
@@ -1807,7 +1823,7 @@ class VaultCommandService:
                 return onboarding.REMOVED_DEVICE.to_dict()
             step = onboarding.vault_step(
                 await self.add_holder_names(vaults), status=status,
-                can_create_personal=self.can_create_personal_vault(),
+                can_create_personal=self.can_create_personal_vault(), switch=client_switch(self.vaults),
             )
         return step.to_dict()
 
@@ -1842,7 +1858,7 @@ class VaultCommandService:
         """
         try:
             for row in await self.list_vaults():
-                if row.get("vault_id") == vault_id and is_closed_personal(row):
+                if row.get("vault_id") == vault_id and is_closed_personal(row, client_switch(self.vaults)):
                     return self._closed_personal(row)
         except Exception as exc:  # noqa: BLE001 - only a better explanation
             logger.debug("Could not read why a vault failed (%s)", loggable_failure(exc))
@@ -1902,12 +1918,12 @@ class VaultCommandService:
         for vault in await self.list_vaults():
             vault_id = vault.get("vault_id")
             owner = vault.get("team") if isinstance(vault.get("team"), Mapping) else {}
-            if isinstance(vault_id, str) and needs_app_update(vault):
+            if isinstance(vault_id, str) and needs_app_update(vault, client_switch(self.vaults)):
                 if team is None or owner.get("slug") == team:
                     newer = newer or (self._closed_personal(vault) if vault.get("kind") == "personal"
                                       else _update_needed(vault))
                 continue
-            if isinstance(vault_id, str) and is_closed_personal(vault):
+            if isinstance(vault_id, str) and is_closed_personal(vault, client_switch(self.vaults)):
                 closed = closed or (self._closed_personal(vault) if team is None else None)
                 continue
             if not isinstance(vault_id, str) or vault.get("my_grant") is None:
@@ -1946,7 +1962,7 @@ class VaultCommandService:
         Whether it is theirs is decided by the verified vault's scope and
         owner. Their own closed vault is refused without reading it.
         """
-        closed = self._closed_personal(row) if needs_app_update(row) or is_closed_personal(row) else None
+        closed = self._closed_personal(row) if needs_app_update(row, client_switch(self.vaults)) or is_closed_personal(row, client_switch(self.vaults)) else None
         if closed is not None:
             raise closed
         vault = await self.vaults.get_vault(str(row.get("vault_id")))
@@ -1957,9 +1973,9 @@ class VaultCommandService:
         """The refusal for this user's own closed personal vault, with the sentence that explains it."""
         if not self.items.is_own_personal_vault(row):
             return None
-        if needs_app_update(row):
+        if needs_app_update(row, client_switch(self.vaults)):
             return PersonalVaultNeedsUpdate()
-        code = onboarding.closed_personal_code(row)
+        code = onboarding.closed_personal_code(row, client_switch(self.vaults))
         return PersonalVaultUnopenable(code, onboarding.problem_step(code, row).message)
 
     async def own_personal_vault_id(self, vaults: Sequence[Any]) -> str | None:
@@ -1989,7 +2005,7 @@ class VaultCommandService:
         try:
             vault = await self.vaults.get_vault(vault_id)
             # A vault of a newer format is refused next; no remark comes before that.
-            return not needs_app_update(vault) and not is_personal_scope(vault)
+            return not needs_app_update(vault, client_switch(self.vaults)) and not is_personal_scope(vault)
         except Exception as exc:  # a note about who can read must never stop an import
             logger.debug("Could not check who can read the vault: %s", type(exc).__name__)
             return True
@@ -1997,7 +2013,7 @@ class VaultCommandService:
     async def waits_for_update(self, vault_id: str) -> bool:
         """Whether the vault is in a newer format; False when that cannot be checked."""
         try:
-            return needs_app_update(await self.vaults.get_vault(vault_id))
+            return needs_app_update(await self.vaults.get_vault(vault_id), client_switch(self.vaults))
         except Exception as exc:  # the action that follows says what is wrong
             logger.debug("Could not check the vault's format: %s", type(exc).__name__)
             return False
@@ -2775,9 +2791,9 @@ class VaultCommandService:
         for row in [] if vault_id else await self.vaults.list_vaults():
             if not isinstance(row.get("vault_id"), str):
                 continue
-            if needs_app_update(row):
+            if needs_app_update(row, client_switch(self.vaults)):
                 left_out.append(_left_out_for_update(row))
-            elif not is_closed_personal(row):
+            elif not is_closed_personal(row, client_switch(self.vaults)):
                 rows[row["vault_id"]] = row
 
         async def no_prompt(_entry: Mapping[str, Any], _sas: str, _changed: bool) -> bool:
@@ -2792,7 +2808,7 @@ class VaultCommandService:
         blocked: dict[str, VaultRotationBlockedError] = {}
         if vault_id:
             vault = await self.vaults.fetch_vault(vault_id)
-            if needs_app_update(vault):
+            if needs_app_update(vault, client_switch(self.vaults)):
                 raise _update_needed(vault)
             runs, stopped = [await _process_vault_grants(self, vault, ask, approvals, blocked)], None
         else:
@@ -2827,16 +2843,19 @@ class VaultCommandService:
         note = self.vaults.reported_grant_note(vault_id)
         return [] if note is None else saved_under(rows, str(note.get("identity_id")), names)
 
+    @_explains_closed
     async def rotate(
         self, *, vault_id: str, recovery_key: RecoveryKeyAnswer | None = None,
         ask: KeyChangeAnswer | None = None,
     ) -> dict[str, Any]:
         return await self.rotation.rotate(vault_id, recovery_key=recovery_key, ask=ask)
 
+    @_explains_closed
     async def review_upgrade(self, *, vault_id: str) -> upgrade.Overview:
         """What upgrading the vault to the newer format would do; nothing is changed."""
         return await upgrade.review(self.rotation, vault_id, devices=self.identity.list_devices)
 
+    @_explains_closed
     async def upgrade_vault(
         self, *, vault_id: str, confirm: upgrade.Confirm, ask: KeyChangeAnswer | None = None,
     ) -> dict[str, Any] | None:
@@ -2855,7 +2874,13 @@ class VaultCommandService:
         await recovery_setup.keep_without(self.vaults, vault_id)
 
     async def list_recovery_keys(self, *, vault_id: str) -> dict[str, Any]:
-        return await recovery_key_admin.list_keys(self.vaults, vault_id)
+        try:
+            return await recovery_key_admin.list_keys(self.vaults, vault_id)
+        except crypto.UnknownSignerError as exc:
+            # Of a personal vault after an identity reset this is known, not a fault to report.
+            if await self._closed_reason(vault_id) is None:
+                raise
+            raise VaultUserError(RECOVERY_KEYS_NOT_CHECKABLE) from exc
 
     async def remove_recovery_key(
         self, *, vault_id: str, key: str, confirm: recovery_key_admin.RemovalConfirmation,
@@ -3206,10 +3231,10 @@ class VaultCommandService:
         closed: Exception | None = None
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
-            if isinstance(vault_id, str) and needs_app_update(summary):
+            if isinstance(vault_id, str) and needs_app_update(summary, client_switch(self.vaults)):
                 closed = closed or _update_needed(summary)
                 continue
-            if not isinstance(vault_id, str) or is_closed_personal(summary):
+            if not isinstance(vault_id, str) or is_closed_personal(summary, client_switch(self.vaults)):
                 continue
             try:
                 vault = await self.vaults.get_vault(vault_id)
@@ -3279,7 +3304,7 @@ class VaultCommandService:
         matches: list[dict[str, Any]] = []
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
-            if not isinstance(vault_id, str) or is_closed_personal(summary):
+            if not isinstance(vault_id, str) or is_closed_personal(summary, client_switch(self.vaults)):
                 continue
             vault = await self.vaults.fetch_vault(vault_id)
             try:
@@ -3668,6 +3693,7 @@ class VaultCommandService:
         deleted = await self.teams.delete_team_server_ssh_ref(team, canonical_server_id)
         return {"bound": True, "verified": True, "legacy_cleared": deleted is True}
 
+    @_explains_closed
     async def setup_escrow(
         self, *, vault_id: str, label: str,
         recovery_confirmation: Callable[[str], bool | Awaitable[bool]] | None = None,

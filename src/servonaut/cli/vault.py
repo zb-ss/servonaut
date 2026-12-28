@@ -29,7 +29,7 @@ from servonaut.services.vault.team_vault_client import key_change_note
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.services.vault.items import APP_KEY_LABELS
-from servonaut.services.vault.app_update import NEEDS_UPDATE, needs_app_update
+from servonaut.services.vault.app_update import NEEDS_UPDATE, client_switch, needs_app_update
 from servonaut.services.vault.start_over import is_closed_personal, vault_state
 from servonaut.services.vault.display import (
     KeyWithheld,
@@ -66,6 +66,10 @@ _EXIT_ABORTED = 5
 _RECOVERY_KEY_LIMIT = (
     "Servonaut cannot yet open a personal vault with this key after an identity reset. Keep the vault if "
     "you want to wait until it can."
+)
+_NO_WAY_BACK_YET = (
+    "Servonaut cannot open it with its recovery key after an identity reset yet either. A later version may be "
+    "able to. If you want to wait for it, keep the vault."
 )
 _VAULT_HELP = "Vault id, or the vault's name as `servonaut vault list` shows it."
 # Wrong passphrases accepted before an import gives up.
@@ -549,26 +553,30 @@ def _own_user_id(services: Any) -> Any:
     return getattr(getattr(getattr(services, "store", None), "identity", None), "user_id", None)
 
 
-def _print_key_changes_required(vaults: Any, user_id: Any) -> None:
+def _print_key_changes_required(vaults: Any, user_id: Any, switch: Any = None) -> None:
     for vault in vaults if isinstance(vaults, list) else []:
         # Nobody can change the key of a personal vault that nobody can open.
         line = (key_change_required_line(vault, user_id)
-                if isinstance(vault, Mapping) and not is_closed_personal(vault) else None)
+                if isinstance(vault, Mapping) and not is_closed_personal(vault, switch) else None)
         if line:
             print(line)
 
 
-def _vault_records(vaults: Any) -> Any:
+def _switch_of(services: Any) -> Any:
+    return client_switch(getattr(services, "vaults", None))
+
+
+def _vault_records(vaults: Any, switch: Any = None) -> Any:
     """``vault list --json``: the rows, marking those whose vault takes a newer Servonaut to open."""
     if not isinstance(vaults, list):
         return vaults
     return [
-        {**vault, "needs_app_update": True} if isinstance(vault, Mapping) and needs_app_update(vault) else vault
+        {**vault, "needs_app_update": True} if isinstance(vault, Mapping) and needs_app_update(vault, switch) else vault
         for vault in vaults
     ]
 
 
-def _print_vaults(vaults: Any, user_id: Any = None) -> None:
+def _print_vaults(vaults: Any, user_id: Any = None, switch: Any = None) -> None:
     """``vault list`` for people: one line per vault, the columns the Vault screen shows."""
     rows = [vault for vault in vaults if isinstance(vault, Mapping)] if isinstance(vaults, list) else []
     if not rows:
@@ -579,7 +587,7 @@ def _print_vaults(vaults: Any, user_id: Any = None) -> None:
         counts = vault.get("counts") if isinstance(vault.get("counts"), Mapping) else {}
         table.append((
             shown_text(vault.get("name") or "", "Unnamed vault"), _vault_kind(vault),
-            _VAULT_STATE_WORDS[vault_state(vault)],
+            _VAULT_STATE_WORDS[vault_state(vault, switch)],
             str(counts.get("items", 0)), str(counts.get("open_exposures", 0)),
             terminal_safe(vault.get("vault_id") or ""),
         ))
@@ -587,9 +595,9 @@ def _print_vaults(vaults: Any, user_id: Any = None) -> None:
     for row in table:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
     for vault in rows:
-        if needs_app_update(vault):
+        if needs_app_update(vault, switch):
             print(onboarding.problem_step(NEEDS_UPDATE, vault).message)
-    _print_key_changes_required(rows, user_id)
+    _print_key_changes_required(rows, user_id, switch)
 
 
 def _print_created_vault(vault: Any) -> None:
@@ -746,6 +754,8 @@ async def _offer_recovery_key(services: Any, vault_id: str, *, ask: bool, opens:
         left = "Make a new one with" if opens else "No recovery key opens this vault until one is made:"
         print(f"{left} {command}.", file=sys.stderr)
         return _EXIT_OK
+    if not await _invoke(services, "others_can_read", vault_id=vault_id):
+        print(_RECOVERY_KEY_LIMIT, file=sys.stderr)
     print('Name for the new recovery key [Recovery key]: ', end="", file=sys.stderr, flush=True)
     label = sys.stdin.readline().strip() or "Recovery key"
     try:
@@ -815,6 +825,17 @@ def _confirm_upgrade(args: argparse.Namespace, overview: Any) -> bool:
 
 
 async def _upgrade(services: Any, args: argparse.Namespace, output: bool) -> int:
+    try:
+        return await _run_upgrade(services, args, output)
+    except upgrade_rules.AlreadyUpgraded:
+        if output:
+            _print({"vault_id": args.vault, "upgraded": False, "already_upgraded": True}, json_output=True)
+        else:
+            print("Nothing to do: this vault already uses the new vault format.")
+        return _EXIT_OK
+
+
+async def _run_upgrade(services: Any, args: argparse.Namespace, output: bool) -> int:
     if args.dry_run:
         overview = await _invoke(services, "review_upgrade", vault_id=args.vault)
         lines = upgrade_rules.describe(overview)
@@ -1002,6 +1023,8 @@ def _reset_warning(impact: Any) -> list[str]:
     elif impact.has_personal_vault is not False:
         lines.append("Your personal vault: its items cannot be opened after the reset. "
                      "`servonaut vault start-over` then makes a new, empty one.")
+    if impact.personal_vault_newer:
+        lines.append(_NO_WAY_BACK_YET)
     return lines
 
 
@@ -1574,7 +1597,7 @@ async def _auto_bind(services: Any, args: argparse.Namespace, output: bool) -> i
                     file=sys.stderr,
                 )
                 return _EXIT_ERROR
-            if needs_app_update(target):
+            if needs_app_update(target, _switch_of(services)):
                 print(onboarding.problem_step(NEEDS_UPDATE, target).message, file=sys.stderr)
                 return _EXIT_ERROR
     else:
@@ -1591,7 +1614,7 @@ async def _auto_bind(services: Any, args: argparse.Namespace, output: bool) -> i
                 team_name = terminal_safe(str((team_rec.get("name") if team_rec else None) or team))
                 print(f"You have no team vault for {team_name} yet: run `servonaut vault create --team {terminal_safe(team)}`.", file=sys.stderr)
                 return _EXIT_ERROR
-            if needs_app_update(team_vault):
+            if needs_app_update(team_vault, _switch_of(services)):
                 print(onboarding.problem_step(NEEDS_UPDATE, team_vault).message, file=sys.stderr)
                 return _EXIT_ERROR
             if team_vault.get("my_grant") is None:
@@ -1909,7 +1932,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print(status, json_output=False)
                 _print_next_step(step)
                 listed_vaults = await _listed_vaults(services)
-                _print_key_changes_required(listed_vaults, _own_user_id(services))
+                _print_key_changes_required(listed_vaults, _own_user_id(services), _switch_of(services))
                 _say_owed_key_changes(services, _plain(listed_vaults))
                 _say_refused_removals(services, _plain(listed_vaults))
         elif command == "setup":
@@ -2012,9 +2035,9 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "list":
             vaults = await _invoke(services, "list_vaults")
             if output:
-                _print(_vault_records(vaults), json_output=True)
+                _print(_vault_records(vaults, _switch_of(services)), json_output=True)
             else:
-                _print_vaults(vaults, _own_user_id(services))
+                _print_vaults(vaults, _own_user_id(services), _switch_of(services))
                 _say_owed_key_changes(services, _plain(vaults))
                 _say_refused_removals(services, _plain(vaults))
         elif command == "items":

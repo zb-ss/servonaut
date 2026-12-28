@@ -1904,7 +1904,7 @@ def test_vault_status_names_start_over_only_when_the_service_can_remove_a_vault(
                "access_recovery": {"state": "locked_out"}, "capabilities": capabilities}]
     facade = SimpleNamespace(
         list_vaults=AsyncMock(return_value=vaults), can_create_personal_vault=lambda: True,
-        add_holder_names=AsyncMock(return_value=vaults),
+        add_holder_names=AsyncMock(return_value=vaults), vaults=None,
     )
 
     async def next_step(status):
