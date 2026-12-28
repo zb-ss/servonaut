@@ -786,7 +786,7 @@ def _say_recovered(done: Mapping[str, Any]) -> None:
     for note in done.get("notes") or ():
         print(note, file=sys.stderr)
     if done.get("vault_key_changed") is not True:
-        print("Recovered, but the vault key could not be changed yet.")
+        print("Recovered, but changing the vault key did not finish.")
         print(f"{terminal_safe(done.get('reason'))}", file=sys.stderr)
         if done.get("next"):
             print(f"Change it with `{done['next']}`.", file=sys.stderr)

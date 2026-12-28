@@ -380,45 +380,6 @@ async def _require_granted(client: Any, vault_id: str) -> None:
         raise VaultUserError(_NOT_GRANTED.format(url=CONTACT_URL))
 
 
-def _givers(client: Any, case: recovery_setup.Case) -> dict[str, Any]:
-    """Who may have given the vault key to the recovery key, whatever their role is today.
-
-    The key that comes out is checked against the version in any case.  A
-    reported identity counts only where it did before.
-    """
-    signers = case.signers()
-    pinned = {member.identity.identity_id: member.identity
-              for member in signers.members if member.role in ("owner", "admin")}
-    pinned.update({identity.identity_id: identity for identity in case.owners()})
-    listed = identities_of(case.vault) or {}
-    reported = signers.compromised() | client.roster.reported(case.vault, listed)
-    for identity in (*(member.identity for member in signers.members), *(former.identity for former in signers.former)):
-        if identity.identity_id not in reported:
-            pinned.setdefault(identity.identity_id, identity)
-    creator = case.chain.head.creator_identity_id  # the chain check accepted them
-    if creator not in pinned and creator not in reported and isinstance(listed.get(creator), Mapping):
-        try:
-            pinned[creator] = newer_grants.trusted(client, listed[creator])
-        except (VaultRefused, IdentityPinChangedError, VaultCryptoError, ValueError):
-            pass
-    return pinned
-
-
-def _unknown_giver(case: recovery_setup.Case, response: Mapping[str, Any]) -> str:
-    granter = str((response.get("escrow_grant") or {}).get("granter_identity_id"))
-    said = _UNKNOWN_GIVER.format(number=terminal_safe(short_id(granter)))
-    listed = (identities_of(case.vault) or {}).get(granter)
-    if isinstance(listed, Mapping) and listed.get("user_id") == case.me.user_id:
-        said += _OWN_EARLIER.format(vault=terminal_safe(case.vault_id))
-    return said
-
-
-def _reported_granter(client: Any, case: recovery_setup.Case, response: Mapping[str, Any]) -> bool:
-    granter = str((response.get("escrow_grant") or {}).get("granter_identity_id"))
-    listed = identities_of(case.vault) or {}
-    return granter in case.signers().compromised() | client.roster.reported(case.vault, listed)
-
-
 async def _change_key(
     service: Any, vault_id: str, found: FoundRecoveryKey, typed: dict[str, bytes], declined: set[str], *,
     ask: KeyChangeAnswer | None, key_change: KeyChange,

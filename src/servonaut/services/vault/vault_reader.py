@@ -12,7 +12,7 @@ from typing import Any
 
 from . import crypto, crypto_v2
 from .chain import (
-    FIRST_SIGHT, FORMAT_ONE, AcceptedRecord, KnownHead, OfferedIdentity, OwnIdentity, RecoveryChain,
+    FIRST_SIGHT, FORMAT_ONE, AcceptedRecord, KnownHead, OwnIdentity, RecoveryChain,
     TrustedIdentity, UnpinnedChain, VaultRefused, VerifiedChain, check_unpinned_chain, offered_identity, require,
     trust_identity, verify_chain, verify_chain_for_recovery, wire_bytes, wire_int, wire_text,
 )
