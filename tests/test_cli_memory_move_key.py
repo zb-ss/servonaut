@@ -357,3 +357,16 @@ def test_the_subcommand_is_registered_with_its_flags(monkeypatch, capsys):
     for flag in ("--skip-config", "--skip-memory", "--yes", "--passphrase-stdin",
                  "--recovery-key-stdin", "--json"):
         assert flag in out
+
+
+def test_an_unopenable_personal_vault_is_named(rig, monkeypatch, capsys):
+    from servonaut.services.vault.app_keys import PersonalVaultUnopenable
+
+    rig.mover.run = AsyncMock(side_effect=PersonalVaultUnopenable())
+    monkeypatch.setattr(sys, "stdin", _Stdin(f"{RECOVERY_KEY}\n{PASSPHRASE}\n"))
+
+    code = _run(_args(passphrase_stdin=True, recovery_key_stdin=True))
+
+    err = capsys.readouterr().err
+    assert code != 0 and "personal vault cannot be opened" in err
+    assert "Open the Vault screen" in err and "not configured" not in err

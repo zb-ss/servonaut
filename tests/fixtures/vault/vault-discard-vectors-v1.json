@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "note": "Test vector for the vault discard signature. The key is derived from a public label; nothing here is secret. Binary values are lowercase hex unless the field name ends in _b64.",
+  "seed_rule": "seed(label) = SHA-256(ascii('svn-test-vector:') || ascii(label))",
+  "vault_discard": {
+    "domain": "svn-tv-discard-v1",
+    "fields": [
+      "uuid(vault_id)",
+      "u64(version)",
+      "record_hash (raw 32 bytes)",
+      "uuid(identity_id)",
+      "u64(recovery_key_lost: 1 or 0)"
+    ],
+    "sig_seed_hex": "04662ec9d5379f12d3c9151fc6e3c755df5fa32dcdab5cace3d51221fd04b1a3",
+    "sig_public_key_hex": "3c032327994f10e97bd4f785d9b078022caa1285d7015976282c3e2dd129a1b6",
+    "vault_id": "7a1e2b3c-4d5e-4f60-8a9b-1c2d3e4f5a6b",
+    "vault_version": 3,
+    "record_hash_hex": "905b938cd7d0b4052ef8854cf9e1618108b5037360de45aaa6a31a499bdcd1ba",
+    "identity_id": "0b6b1f3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "recovery_key_lost": false,
+    "message_hex": "0000001173766e2d74762d646973636172642d76310000002437613165326233632d346435652d346636302d386139622d31633264336534663561366200000008000000000000000300000020905b938cd7d0b4052ef8854cf9e1618108b5037360de45aaa6a31a499bdcd1ba0000002430623662316633652d326334642d346535662d386139622d306331643265336634613562000000080000000000000000",
+    "signature_b64": "x/mdExX/XxT+WHrYQBDiarFZ4UHZu7fHP/rZRP9UMGM1oNlpuJhLRFd6Y6+lYNw8u8Dlxq2GpDNR/SzYCudODw=="
+  },
+  "vault_discard_recovery_key_lost": {
+    "domain": "svn-tv-discard-v1",
+    "fields": [
+      "uuid(vault_id)",
+      "u64(version)",
+      "record_hash (raw 32 bytes)",
+      "uuid(identity_id)",
+      "u64(recovery_key_lost: 1 or 0)"
+    ],
+    "sig_seed_hex": "04662ec9d5379f12d3c9151fc6e3c755df5fa32dcdab5cace3d51221fd04b1a3",
+    "sig_public_key_hex": "3c032327994f10e97bd4f785d9b078022caa1285d7015976282c3e2dd129a1b6",
+    "vault_id": "7a1e2b3c-4d5e-4f60-8a9b-1c2d3e4f5a6b",
+    "vault_version": 3,
+    "record_hash_hex": "905b938cd7d0b4052ef8854cf9e1618108b5037360de45aaa6a31a499bdcd1ba",
+    "identity_id": "0b6b1f3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b",
+    "recovery_key_lost": true,
+    "message_hex": "0000001173766e2d74762d646973636172642d76310000002437613165326233632d346435652d346636302d386139622d31633264336534663561366200000008000000000000000300000020905b938cd7d0b4052ef8854cf9e1618108b5037360de45aaa6a31a499bdcd1ba0000002430623662316633652d326334642d346535662d386139622d306331643265336634613562000000080000000000000001",
+    "signature_b64": "IwfugzjNuSQPQQlgmcRkP8DKHUJZ2GMdk/Wr/27H0FnKKEOGhbGVcNlSblt9/ysy5vPq7KNRglmnpP5Tgb7+AA=="
+  }
+}

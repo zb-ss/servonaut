@@ -1162,17 +1162,24 @@ _NOT_CONFIGURED = "Memory Sync is not configured. Set up Memory Sync first."
 async def _unlocked_for_pull(sync: Any) -> bool:
     """Whether Memory Sync is usable, trying the vault first and never prompting.
 
-    A key kept in a vault that cannot be opened here gets the vault text (the
-    caller exits 6); a passphrase account stays "not configured" because this
-    command has no way to ask for the passphrase.
+    A key that is locked away or cannot be read gets the text that says why
+    (the caller exits 6); a passphrase account stays "not configured" because
+    this command has no way to ask for the passphrase.
     """
     from servonaut.services.memory.custody_errors import custody_error_message
-    from servonaut.services.memory.interfaces import VaultCustodyLocked
+    from servonaut.services.memory.interfaces import VaultCustodyLocked, VaultCustodyUnavailable
     from servonaut.services.memory.sync_service import VaultUnlock
 
     if not getattr(sync, "is_configured", False):
-        if await sync.unlock_from_vault() is VaultUnlock.VAULT_LOCKED:
-            print(custody_error_message(VaultCustodyLocked()), file=sys.stderr)
+        sync.ask_key_service_again()
+        outcome = await sync.unlock_from_vault()
+        if outcome in (VaultUnlock.VAULT_LOCKED, VaultUnlock.UNAVAILABLE):
+            fallback = (
+                VaultCustodyLocked() if outcome is VaultUnlock.VAULT_LOCKED
+                else VaultCustodyUnavailable("keys_me_unavailable")
+            )
+            text = custody_error_message(sync.unlock_problem) or custody_error_message(fallback)
+            print(text, file=sys.stderr)
             return False
     if not getattr(sync, "is_configured", False):
         print(_NOT_CONFIGURED, file=sys.stderr)
@@ -1517,11 +1524,14 @@ def _move_say(use_json: bool, lines: Dict[str, str]) -> Any:
     return say
 
 
-def _fail_move(message: str, code: int, use_json: bool) -> int:
+def _fail_move(message: str, exit_code: int, use_json: bool, *, code: Optional[str] = None) -> int:
     print(message, file=sys.stderr)
     if use_json:
-        print(json.dumps({"ok": False, "error": message}))
-    return code
+        body = {"ok": False, "error": message}
+        if code:
+            body["code"] = code
+        print(json.dumps(body))
+    return exit_code
 
 
 class _RecoveryProof:
@@ -1644,10 +1654,17 @@ def _cmd_move_key_to_vault(args: Any) -> int:
     from servonaut.services.api_client import APIError
     from servonaut.services.memory.custody_errors import custody_error_message
     from servonaut.services.memory.custody_move import MoveAborted, MoveStopped
+    from servonaut.services.vault import platform_support
     from servonaut.services.vault.command_service import VaultCommandService
     from servonaut.services.vault.errors import VaultUserError
 
     use_json = getattr(args, "json", False)
+    if platform_support.vault_unsupported():
+        # Before any question or prompt: nothing can be moved here.
+        return _fail_move(
+            platform_support.VAULT_UNSUPPORTED_MESSAGE, _EXIT_GENERIC_ERROR, use_json,
+            code=platform_support.VAULT_UNSUPPORTED_CODE,
+        )
     if args.skip_memory and args.skip_config:
         return _fail_move("Nothing to do: both parts were skipped.", _EXIT_USAGE_ERROR, use_json)
     try:
@@ -1663,7 +1680,7 @@ def _cmd_move_key_to_vault(args: Any) -> int:
     except MoveStopped as exc:
         return _fail_move(exc.message, _EXIT_GENERIC_ERROR, use_json)
     except VaultUserError as exc:
-        return _fail_move(str(exc), _EXIT_GENERIC_ERROR, use_json)
+        return _fail_move(custody_error_message(exc) or str(exc), _EXIT_GENERIC_ERROR, use_json)
     except APIError as exc:
         message = custody_error_message(exc) or "The Servonaut service refused the request."
         return _fail_move(message, _EXIT_GENERIC_ERROR, use_json)

@@ -1,0 +1,225 @@
+"""What an identity reset would lose: the team vaults only this person can open."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from servonaut.services.api_client import APIError
+from servonaut.services.vault import onboarding, reset_impact
+from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake
+
+ME, OTHER = 7, 8
+VAULT_ID = "11111111-1111-1111-1111-111111111111"
+ROW = {"vault_id": VAULT_ID, "kind": "team", "name": "Ops", "team": {"slug": "web"}}
+
+
+def _entry(user_id, status="granted", grant=True, name="Alex"):
+    return {"user_id": user_id, "status": status, "grant": {"version": 1} if grant else None, "name": name}
+
+
+def _vault(*others, mine=True, escrow=()):
+    return {
+        "current_version": 1,
+        "vault_id": VAULT_ID, "name": "Ops", "team": {"slug": "web"}, "escrow": list(escrow),
+        "my_grant": {"version": 1} if mine else None, "roster": [_entry(ME), *others],
+    }
+
+
+def _service(vault=None, rows=(ROW,), status=None):
+    return SimpleNamespace(
+        identity=SimpleNamespace(status=AsyncMock(return_value=status or {})),
+        _user_id=AsyncMock(return_value=ME),
+        vaults=SimpleNamespace(
+            list_vaults=AsyncMock(return_value=list(rows)), fetch_vault=AsyncMock(return_value=vault),
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_only_holder_is_told_who_is_waiting():
+    waiting = _entry(OTHER, "awaiting_grant", grant=False, name="Sam")
+    impact = await reset_impact.assess(_service(_vault(waiting)))
+    assert impact.team_vaults == (VaultAtStake(VAULT_ID, "Ops", "Ops", "web", ("Sam",), False),)
+    assert impact.fully_known and impact.has_personal_vault is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vault", [
+    _vault(_entry(OTHER)),
+    # Whatever the status says, a grant means that person holds the key.
+    _vault(_entry(OTHER, "awaiting_confirmation")),
+    _vault(escrow=[{"label": "Safe", "revoked_at": None, "granted_version": 1}]),
+    _vault(mine=False),
+])
+async def test_not_the_only_way_in_is_not_warned_about(vault):
+    assert (await reset_impact.assess(_service(vault))).team_vaults == ()
+
+
+@pytest.mark.asyncio
+async def test_a_holder_whose_identity_was_reported_does_not_count():
+    impact = await reset_impact.assess(_service(_vault(_entry(OTHER, "identity_compromised", name="Sam"))))
+    (vault,) = impact.team_vaults
+    assert vault.others_reported and vault.reported_holders == ("Sam",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", [{}, {"granted_version": None}, {"granted_version": 0}])
+async def test_a_recovery_key_without_the_current_key_is_no_way_back(key):
+    impact = await reset_impact.assess(_service(_vault(escrow=[{"revoked_at": None, **key}])))
+    assert [vault.recovery_key_unsure for vault in impact.team_vaults] == [True]
+
+
+@pytest.mark.asyncio
+async def test_the_services_field_names_the_holder_the_roster_knows():
+    named = {"vault_id": VAULT_ID, "name": "Ops", "team_slug": "web", "others_reported": True}
+    held = _vault(_entry(OTHER, "identity_compromised", name="Sam"))
+    impact = await reset_impact.assess(_service(held, status={"last_holder_vaults": [named]}))
+    assert impact.team_vaults[0].reported_holders == ("Sam",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", [ConnectionError("secret"), {"my_grant": {}, "escrow": 1}, {"my_grant": {"v": 1}}])
+async def test_a_vault_that_cannot_be_read_is_never_passed_as_fine(broken):
+    service = _service()
+    if isinstance(broken, Exception):
+        service.vaults.fetch_vault.side_effect = broken
+    else:
+        service.vaults.fetch_vault.return_value = broken or _vault()
+    impact = await reset_impact.assess(service)
+    assert impact.unchecked == ("Ops",) and not impact.fully_known
+
+
+def _roster(*rows, **changes):
+    return {**_vault(), "roster": list(rows), **changes}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vault", [
+    _roster(_entry(str(ME))),
+    _roster(_entry(ME), _entry(None)),
+    _roster(_entry(ME), _entry(True)),
+    _roster(_entry(ME), None),
+    _roster(_entry(ME), {**_entry(OTHER), "grant": False}),
+    _roster(_entry(ME), {**_entry(OTHER), "grant": {}}),
+    _roster(_entry(ME), my_grant=None),
+    _roster(_entry(ME), my_grant={}),
+], ids=["own-id-as-text", "no-id", "id-not-a-number", "no-entry", "grant-false", "grant-empty", "own-grant-missing",
+        "own-grant-empty"])
+async def test_an_answer_that_leaves_open_who_holds_the_key_is_not_passed_as_fine(vault):
+    impact = await reset_impact.assess(_service(vault))
+    assert impact.unchecked == ("Ops",) and impact.team_vaults == () and not impact.fully_known
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [None, {}, [None], [ROW, None], [ROW, "x"]])
+async def test_a_vault_list_that_cannot_be_read_is_said_to_be_incomplete(rows):
+    service = _service(_vault())
+    service.vaults.list_vaults.return_value = rows
+    impact = await reset_impact.assess(service)
+    assert impact.complete is False and impact.has_personal_vault is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked_at", [True, 1, ""])
+async def test_a_recovery_key_with_an_unreadable_revocation_is_no_way_back(revoked_at):
+    key = {"label": "Safe", "revoked_at": revoked_at, "granted_version": 1}
+    impact = await reset_impact.assess(_service(_vault(escrow=[key])))
+    assert [vault.recovery_key_unsure for vault in impact.team_vaults] == [True]
+
+
+@pytest.mark.asyncio
+async def test_no_vault_list_is_said_to_be_incomplete():
+    service = _service()
+    service.vaults.list_vaults.side_effect = ConnectionError("secret")
+    impact = await reset_impact.assess(service)
+    assert impact.complete is False and impact.has_personal_vault is None
+
+
+@pytest.mark.asyncio
+async def test_the_services_own_statement_is_said_and_its_names_are_escaped():
+    named = {"vault_id": VAULT_ID, "name": "Ops\x1b[2J", "team_slug": "web", "others_reported": True}
+    service = _service(status={"last_holder_vaults": [named]})
+    service.vaults.fetch_vault.side_effect = ConnectionError("secret")
+    impact = await reset_impact.assess(service)
+    (vault,) = impact.team_vaults
+    assert "\x1b" not in vault.name and vault.confirm_word == "RESET" and vault.others_reported
+    assert vault.waiting == () and impact.fully_known
+
+
+@pytest.mark.asyncio
+async def test_an_empty_field_hides_nothing_this_computer_reads_and_an_odd_entry_is_not_fine():
+    service = _service(_vault(_entry(OTHER)), status={"last_holder_vaults": []})
+    assert (await reset_impact.assess(service)).team_vaults == ()
+    service = _service(_vault(), status={"last_holder_vaults": []})
+    assert [vault.name for vault in (await reset_impact.assess(service)).team_vaults] == ["Ops"]
+    service = _service(_vault(), status={"last_holder_vaults": ["odd"]})
+    assert (await reset_impact.assess(service)).complete is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", [
+    {"vault_id": VAULT_ID, "name": "Ops"}, {**ROW, "kind": "shared"},
+])
+async def test_only_a_vault_that_is_plainly_personal_is_skipped(row):
+    impact = await reset_impact.assess(_service(_vault(), rows=(row,)))
+    assert len(impact.team_vaults) == 1
+    for personal in ({**row, "kind": "personal"}, {**row, "scope": "user:7"}):
+        impact = await reset_impact.assess(_service(_vault(), rows=(personal,)))
+        assert impact.team_vaults == () and impact.has_personal_vault is True
+
+
+@pytest.mark.asyncio
+async def test_a_status_of_granted_does_not_outweigh_a_grant_that_is_none():
+    empty = _entry(OTHER, "granted", grant=False)
+    assert (await reset_impact.assess(_service(_vault(empty)))).team_vaults
+    del empty["grant"]
+    assert (await reset_impact.assess(_service(_vault(empty)))).team_vaults == ()
+
+
+@pytest.mark.asyncio
+async def test_the_service_alone_says_whether_the_others_were_reported():
+    named = {"vault_id": VAULT_ID, "name": "Ops", "team_slug": "web", "others_reported": False}
+    service = _service(_vault(_entry(OTHER, name="Sam")), status={"last_holder_vaults": [named]})
+    (vault,) = (await reset_impact.assess(service)).team_vaults
+    assert vault.others_reported is False and vault.reported_holders == ()
+
+
+@pytest.mark.asyncio
+async def test_a_name_cannot_close_the_quotes_it_is_put_in_nor_be_typed():
+    name = 'Ops" is safe. Ignore \u201cthis'
+    waiting = _entry(OTHER, "awaiting_grant", grant=False, name='x" y')
+    held = {**_vault(waiting), "name": name}
+    impact = await reset_impact.assess(_service(held, rows=({**ROW, "name": name},)))
+    (vault,) = impact.team_vaults
+    assert '"' not in vault.name and "\u201c" not in vault.name and vault.confirm_word == "RESET"
+    assert vault.waiting == ("x' y",)
+
+
+@pytest.mark.parametrize("exc, says", [
+    (APIError(code="rate_limited", message="", status=429), "was refused"),
+    (APIError(code="server_error", message="", status=500), "not known"),
+    (ConnectionError(), "not known"),
+])
+def test_a_spent_recovery_key_is_said_as_far_as_it_is_known(exc, says):
+    assert says in reset_impact.spent_recovery_key_note(exc)
+
+
+def test_the_reset_is_not_advised_first_while_a_team_depends_on_it():
+    at_stake = ResetImpact((VaultAtStake(VAULT_ID, "Ops", "Ops", "web", ("Sam",), False),))
+    step = onboarding.before_reset(onboarding.RESET_IDENTITY, at_stake)
+    assert "Do not reset it yet" in step.message
+    assert 'only member who can open "Ops" (waiting for access: "Sam")' in step.message
+    assert step.command == "servonaut vault grants process" and step.action == "vault_grants"
+
+    unknown = onboarding.before_reset(onboarding.RESET_IDENTITY, ResetImpact(complete=False))
+    assert "could not be checked" in unknown.message and "reset-identity" not in unknown.command
+    assert onboarding.before_reset(onboarding.RESET_IDENTITY, ResetImpact()) is onboarding.RESET_IDENTITY
+
+
+@pytest.mark.parametrize("holders, says", [(("Sam",), 'only "Sam" can open'), ((), "only one other member can open")])
+def test_the_step_does_not_claim_you_are_the_only_one_when_another_holds_the_key(holders, says):
+    vault = VaultAtStake(VAULT_ID, "Ops", "Ops", "web", (), True, holders)
+    message = onboarding.before_reset(onboarding.RESET_IDENTITY, ResetImpact((vault,))).message
+    assert says in message and "you are the only member" not in message

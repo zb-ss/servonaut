@@ -248,3 +248,16 @@ def test_a_start_marks_its_home_and_tidies_up(tmp_path, ended_pid, sweep) -> Non
     assert Path(home).parent.resolve() == tmp_path.resolve()
     assert json.loads(marker)["pid"] > 0 and not Path(home).exists()
     assert old.exists() == (sweep == "broken")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights there")
+def test_guard_judges_an_endless_chain_of_links_by_its_own_place(tmp_path) -> None:
+    for index in range(1_200):
+        os.symlink(f"link-{index + 1:04d}", tmp_path / f"link-{index:04d}")
+
+    first = _home_isolation._canonical(str(tmp_path / "link-0000"))
+
+    # Python versions differ in how far they follow; none may end in an error.
+    assert Path(first).parent == Path(os.path.realpath(tmp_path))
+    (tmp_path / "link-0000").unlink()
+    assert not os.path.lexists(tmp_path / "link-0000")

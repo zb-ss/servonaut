@@ -74,7 +74,7 @@ class _VaultService:
             "status", "unlock_existing_identity", "list_vaults", "can_create_personal_vault",
             "drain_device_pending_events", "list_items", "ssh_key_choices", "list_devices",
             "list_exposures", "team_choices", "shared_server_choices", "creatable_vaults",
-            "records_new_host_keys", "create_vault", "recover", "rotate_recovery_key",
+            "own_personal_vault_id", "others_can_read", "records_new_host_keys", "create_vault", "recover", "rotate_recovery_key",
             "approve_device", "process_grants", "show_item", "default_device_name",
         ):
             signature = getattr(VaultCommandService, name).__get__(self, type(self))
@@ -91,6 +91,12 @@ class _VaultService:
     async def list_vaults(self) -> list[dict[str, Any]]:
         self.reads.append("vaults")
         return [dict(row) for row in self.vaults]
+
+    async def own_personal_vault_id(self, vaults: list[dict[str, Any]]) -> str | None:
+        return next((row["vault_id"] for row in vaults if row.get("kind") == "personal"), None)
+
+    async def others_can_read(self, vault_id: str) -> bool:
+        return vault_id != "vault-1"
 
     def can_create_personal_vault(self) -> bool:
         return False

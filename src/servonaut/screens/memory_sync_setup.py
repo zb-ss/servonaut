@@ -23,6 +23,8 @@ from textual.widgets import Button, Footer, LoadingIndicator, Static
 from servonaut.i18n import tr, trc
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.services.plan_labels import PRICING_URL, billing_url
+from servonaut.services.vault import platform_support
+from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.formatting import format_utc_timestamp
 from servonaut.utils.markup import escape_markup as escape, literal, message_content
@@ -66,6 +68,9 @@ STATE_SETUP_NEEDS_DEVICE = "setup_needs_device"
 STATE_SETUP_PASSPHRASE = "setup_passphrase"
 STATE_DISABLED = "disabled"  # "Disable sync" holds until the user enables it again
 STATE_VAULT_RETRY = "vault_retry"  # key kept in an unlocked vault, unlock did not finish
+STATE_VAULT_UNOPENABLE = "vault_unopenable"  # the personal vault has no grant for this identity
+STATE_VAULT_NEEDS_UPDATE = "vault_needs_update"  # the personal vault's format is newer than this version
+STATE_VAULT_KEY_MISSING = "vault_key_missing"  # the service names a key the vault does not hold
 
 _MOVE_CONFIRM_TITLE = tr("Move key to vault")
 _MOVE_CONFIRM_POINTS = (
@@ -246,6 +251,15 @@ class _MemorySyncContentMixin:
         elif state == STATE_VAULT_RETRY:
             self._set_status(locked, "$warning")
             body.mount(self._build_vault_retry_card())
+        elif state == STATE_VAULT_UNOPENABLE:
+            self._set_status(locked, "$warning")
+            body.mount(self._build_unopenable_vault_card())
+        elif state == STATE_VAULT_NEEDS_UPDATE:
+            self._set_status(locked, "$warning")
+            body.mount(self._build_update_needed_card())
+        elif state == STATE_VAULT_KEY_MISSING:
+            self._set_status(locked, "$warning")
+            body.mount(self._build_missing_key_card())
         elif state == STATE_DISABLED:
             self._set_status(f"⚪ {trc('memory sync state', 'Disabled')}", "$text-muted")
             body.mount(self._build_disabled_card())
@@ -286,7 +300,8 @@ class _MemorySyncContentMixin:
             source = getattr(sync, "key_source", None)
             if source == "vault":
                 return STATE_ACTIVE_VAULT
-            if custody is None:
+            # Nothing to move to where the vault can't work.
+            if custody is None or platform_support.vault_unsupported():
                 return STATE_ACTIVE_PLAIN
             # A key loaded from an item the service still keeps under a
             # passphrase is an unfinished move: offer to finish it.
@@ -297,13 +312,12 @@ class _MemorySyncContentMixin:
             return STATE_DISABLED
         if custody is None:
             return STATE_SETUP_PASSPHRASE
-        try:
-            if custody.marker_says_vault(getattr(auth, "user_id", None)):
-                # An unlocked vault with no key loaded is a failed or pending
-                # unlock, not a locked vault: offer a retry, not "unlock it".
-                return STATE_VAULT_RETRY if self._vault_ready() else STATE_LOCKED_VAULT
-        except Exception:
-            logger.debug("custody marker unreadable", exc_info=True)
+        if self._marker_says_vault(custody, auth):
+            if getattr(custody, "vault_needs_update", False) is True:
+                return STATE_VAULT_NEEDS_UPDATE  # trying again would not help
+            # An open vault may no longer hold the key the marker remembers,
+            # so only a closed one is answered without looking.
+            return None if self._vault_ready() else STATE_LOCKED_VAULT
         try:
             enrolled = bool(sync is not None and sync.is_enrolled_locally())
         except Exception:
@@ -311,6 +325,14 @@ class _MemorySyncContentMixin:
         if enrolled:
             return STATE_LOCKED_PASSPHRASE
         return None
+
+    @staticmethod
+    def _marker_says_vault(custody: Any, auth: Any) -> bool:
+        try:
+            return bool(custody.marker_says_vault(getattr(auth, "user_id", None)))
+        except Exception:
+            logger.debug("custody marker unreadable", exc_info=True)
+            return False
 
     async def _resolve_enrolment(self, generation: int, loading_mounted: Any) -> None:
         """Ask the custody where the key is kept, then draw the card.
@@ -343,15 +365,29 @@ class _MemorySyncContentMixin:
         if kind is ResolutionKind.VAULT_KEY:
             return STATE_VAULT_RETRY
         if kind is ResolutionKind.VAULT_LOCKED:
+            if resolution.reason == "vault_key_missing":
+                return STATE_VAULT_KEY_MISSING
             return STATE_VAULT_RETRY if self._vault_ready() else STATE_LOCKED_VAULT
         if kind is ResolutionKind.UNAVAILABLE:
-            return None
+            return self._state_when_unavailable(custody, resolution.reason)
         mode = await custody.enrolment_mode()
         if mode == MODE_VAULT:
             return STATE_SETUP_VAULT
         if mode == MODE_NEEDS_VAULT_DEVICE:
             return STATE_SETUP_NEEDS_DEVICE
         return STATE_SETUP_PASSPHRASE
+
+    def _state_when_unavailable(self, custody: Any, reason: Optional[str]) -> Optional[str]:
+        if reason == "personal_vault_unopenable":
+            return STATE_VAULT_UNOPENABLE
+        if reason == "personal_vault_needs_update":
+            return STATE_VAULT_NEEDS_UPDATE
+        if (reason or "").startswith("keys_me"):
+            return None  # "could not check", with its own Try again
+        auth = getattr(self.app, "auth_service", None)
+        if self._vault_ready() and self._marker_says_vault(custody, auth):
+            return STATE_VAULT_RETRY
+        return None
 
     def _draw_resolved(self, generation: int, state: Optional[str]) -> None:
         if generation != self._render_generation or self._custody_busy or not self.is_mounted:
@@ -360,7 +396,8 @@ class _MemorySyncContentMixin:
             auth = getattr(self.app, "auth_service", None)
             sync = getattr(self.app, "memory_sync_service", None)
             if auth is not None and auth.is_authenticated and auth.has_feature("memory_sync"):
-                local_state = self._custody_state(auth, sync)
+                # What this computer remembers does not outrank a vault it cannot read.
+                local_state = None if state == STATE_VAULT_NEEDS_UPDATE else self._custody_state(auth, sync)
                 if local_state is not None:
                     state = local_state
             body = self.query_one("#msync_body", VerticalScroll)
@@ -524,13 +561,13 @@ class _MemorySyncContentMixin:
 
     @classmethod
     def _vault_hint_widgets(cls, show: bool) -> list:
-        if not show:
+        if not show or platform_support.vault_unsupported():
             return []
         return [Static(cls._NO_VAULT_HINT, classes="msync_card_body", id="msync_vault_hint")]
 
     @staticmethod
     def _open_vault_buttons(show: bool) -> list:
-        if not show:
+        if not show or platform_support.vault_unsupported():
             return []
         return [Button(action_label(tr("Open vault"), "v"), id="msync_btn_open_vault")]
 
@@ -601,7 +638,13 @@ class _MemorySyncContentMixin:
             classes="msync_card_stack",
         )
 
+    def _build_unsupported_vault_card(self) -> Container:
+        """The account's key is in a vault that can't work here: say so, offer nothing."""
+        return self._build_vault_card(trc("memory sync state", "Locked"), vault_unsupported_text(), [])
+
     def _build_needs_device_card(self) -> Container:
+        if platform_support.vault_unsupported():
+            return self._build_unsupported_vault_card()
         return self._build_vault_card(
             tr("Add this device to your vault first"),
             tr(
@@ -614,11 +657,25 @@ class _MemorySyncContentMixin:
         )
 
     def _build_locked_vault_card(self) -> Container:
+        if platform_support.vault_unsupported():
+            return self._build_unsupported_vault_card()
         return self._build_vault_card(
             trc("memory sync state", "Locked"),
             tr(
                 "Your Memory Sync key is kept in your vault. Unlock or add this "
                 "device to your vault to use Memory Sync here."
+            ),
+            [Button(
+                action_label(tr("Open vault"), "v"), variant="primary", id="msync_btn_open_vault"
+            )],
+        )
+
+    def _build_update_needed_card(self) -> Container:
+        return self._build_vault_card(
+            trc("memory sync state", "Locked"),
+            tr(
+                "Your personal vault uses the new vault format, so Memory Sync cannot read its key "
+                "on this computer. Update Servonaut."
             ),
             [Button(
                 action_label(tr("Open vault"), "v"), variant="primary", id="msync_btn_open_vault"
@@ -635,6 +692,33 @@ class _MemorySyncContentMixin:
             [Button(
                 action_label(tr("Try again"), "u"), variant="primary", id="msync_btn_unlock_vault"
             )],
+        )
+
+    def _build_unopenable_vault_card(self) -> Container:
+        return self._build_vault_card(
+            trc("memory sync state", "Locked"),
+            tr(
+                "Your personal vault cannot be opened with your vault identity, so "
+                "Memory Sync cannot read its key. Open the Vault screen to see what "
+                "you can do."
+            ),
+            [Button(
+                action_label(tr("Open vault"), "v"), variant="primary", id="msync_btn_open_vault"
+            )],
+        )
+
+    def _build_missing_key_card(self) -> Container:
+        return self._build_vault_card(
+            trc("memory sync state", "Locked"),
+            tr(
+                "A Memory Sync key is registered for your account, but it is not in "
+                "your vault. Nothing was changed. If you are starting over with a new "
+                "vault on another computer, finish there first."
+            ),
+            [
+                Button(tr("Try again"), variant="primary", id="msync_btn_retry"),
+                Button(action_label(tr("Open vault"), "v"), id="msync_btn_open_vault"),
+            ],
         )
 
     def _build_disabled_card(self) -> Container:
@@ -784,6 +868,7 @@ class _MemorySyncContentMixin:
         elif bid == "msync_btn_open_vault":
             self._open_vault()
         elif bid == "msync_btn_retry":
+            self._ask_custody_again()
             self._render_state()
         elif bid == "msync_btn_disable":
             self._confirm_then(
@@ -869,7 +954,41 @@ class _MemorySyncContentMixin:
     async def _do_enable(self) -> None:
         """Clear the disabled flag, then unlock like Set up does."""
         self._set_sync_disabled(False)
+        if await self._key_needs_another_card():
+            self._render_state()
+            return
         await self._do_setup()
+
+    def _ask_custody_again(self) -> None:
+        ask_again = getattr(getattr(self.app, "memory_key_custody", None), "ask_again", None)
+        if ask_again is not None:
+            ask_again()
+
+    async def _key_needs_another_card(self) -> bool:
+        """Look for a key the open vault may no longer hold, before unlocking.
+
+        ``True`` when unlocking is not the next step: the key is gone (set up is
+        offered, never done by this press) or the service could not be asked.
+        """
+        from servonaut.services.memory.custody_errors import custody_error_message
+        from servonaut.services.memory.interfaces import VaultCustodyUnavailable
+        from servonaut.services.memory.key_custody import ResolutionKind
+
+        custody = getattr(self.app, "memory_key_custody", None)
+        auth = getattr(self.app, "auth_service", None)
+        if not self._vault_ready() or not self._marker_says_vault(custody, auth):
+            return False
+        self._ask_custody_again()
+        resolution = await custody.resolve()
+        if resolution.kind is ResolutionKind.NOT_ENROLLED:
+            return True
+        if resolution.reason == "vault_key_missing":
+            return True
+        if (resolution.reason or "").startswith("keys_me"):
+            text = custody_error_message(VaultCustodyUnavailable(resolution.reason))
+            self.app.notify(text, severity="warning", markup=False)
+            return True
+        return False
 
     def _notify_screen_sync_unlocked(self) -> None:
         if not getattr(self, "is_attached", False):

@@ -24,6 +24,7 @@ from servonaut.services.vault.errors import (
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS, device_platform
 from servonaut.services.vault.identity_store import IdentityStore
 from servonaut.services.vault.local_state import LocalStateError, VaultLocalState
+from servonaut.services.vault.state_lock import StateLockError
 from servonaut.services.vault.team_vault_client import VaultStateError
 from servonaut.utils.validation import ValidationError
 
@@ -947,6 +948,31 @@ async def test_ssh_rotation_rotates_a_due_vault_key_before_touching_any_host(mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("due", [True, False])
+async def test_a_stop_after_the_vault_key_change_still_says_that_it_was_changed(monkeypatch, due) -> None:
+    world = _RotationWorld(("server-1",))
+    if due:
+        world.vault["rotation"] = {"required": True, "reasons": ["member_removed"]}
+    service = world.service(monkeypatch)
+    service.rotation.rotate = _rotated_with_a_reported_key(world)
+    service._rotation_targets = AsyncMock(side_effect=VaultUserError("the server is not bound to this item"))
+
+    with pytest.raises(VaultUserError) as stopped:
+        await _rotate_on(service, "server-1")
+
+    said = str(stopped.value)
+    assert "the server is not bound to this item" in said
+    assert ("The vault key was rotated first" in said and '"Office safe" opens the vault' in said) is due
+
+
+def _rotated_with_a_reported_key(world):
+    async def rotate(*args, **kwargs):
+        return {**(await world.rotate(*args, **kwargs) or {}),
+                "reported_recovery_keys": [{"escrow_id": "k", "label": "Office safe"}]}
+    return rotate
+
+
+@pytest.mark.asyncio
 async def test_ssh_rotation_without_a_due_vault_key_leaves_the_vault_key_alone(monkeypatch) -> None:
     world = _RotationWorld(("server-1",))
     service = world.service(monkeypatch)
@@ -1131,7 +1157,13 @@ async def test_escrow_confirmation_happens_before_any_registration_request() -> 
     class Vaults:
         async def get_vault(self, _vault_id: str) -> dict[str, object]:
             calls.append("get")
-            return {}
+            return {"current_version": 1, "my_grant": {"version": 1}}
+
+        def open_my_grant(self, _vault: object) -> bytes:
+            return b"k" * 32
+
+        def require_no_key_change_due(self, _vault_id: str) -> None:
+            pass
 
         async def _signed(self, *_args: object) -> dict[str, object]:
             calls.append("post")
@@ -1839,6 +1871,42 @@ async def test_break_glass_scan_reports_each_new_in_window_login_once(tmp_path) 
     executor.read_auth_log.assert_awaited_with(24)
 
 
+@pytest.mark.asyncio
+async def test_break_glass_reports_that_cannot_be_recorded_are_still_returned(tmp_path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from servonaut.services.vault.local_state import VaultLocalState
+
+    recent = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S+0000")
+    old = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S+0000")
+    log = (
+        f"{recent} web-1 sshd[1]: Accepted publickey for root from 10.0.0.5 port 1 ssh2: ED25519 SHA256:bg\n"
+        f"{recent} web-1 sshd[1]: Accepted publickey for root from 10.0.0.5 port 1 ssh2: ED25519 SHA256:bg\n"
+        f"{old} web-1 sshd[1]: Accepted publickey for root from 10.0.0.6 port 1 ssh2: ED25519 SHA256:bg\n"
+    )
+    service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.state = VaultLocalState(tmp_path / "state.json")
+    service.store = MagicMock()
+    service._team_break_glass_fingerprints = AsyncMock(return_value={"SHA256:bg"})  # type: ignore[method-assign]
+    service.ca_hosts = AsyncMock(return_value={"hosts": [  # type: ignore[method-assign]
+        {"server_id": "server-1", "status": "enrolled"}, {"server_id": "server-2", "status": "enrolling"},
+    ]})
+    service._shared_server = AsyncMock(return_value={"id": "server-1"})  # type: ignore[method-assign]
+    executor = MagicMock()
+    executor.read_auth_log = AsyncMock(return_value=log)
+    service._remote_executor = lambda *_args: executor  # type: ignore[method-assign]
+    service.api = MagicMock()
+    service.api.request_signed = AsyncMock(return_value={"event_id": "e-1"})
+
+    service.state.record_break_glass_reports = MagicMock(  # type: ignore[method-assign]
+        side_effect=StateLockError("busy"))
+
+    result = await service.ca_break_glass_scan(team="team-a", since_hours=24)
+
+    assert result["reported"] == 1
+    assert "could not record that" in result["note"]
+
+
 def _ca_service(logins: tuple[str, ...]):
     """A service whose team CA allows *logins* on server-1; it stops at the certificate."""
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
@@ -2193,6 +2261,24 @@ async def test_next_step_reads_vaults_only_once_the_identity_is_confirmed() -> N
 
 
 @pytest.mark.asyncio
+async def test_next_step_on_a_removed_computer_is_to_recover_it() -> None:
+    auth = SimpleNamespace(user_id=1, has_feature=lambda feature: True)
+    service = VaultCommandService(_Api({}), auth, _config())
+    status = {"remote": {"identity": {"trust_status": "confirmed"}}, "local_identity": "fp"}
+    removed = APIError(code="device_not_active", message="no", status=403)
+    service.list_vaults = AsyncMock(side_effect=removed)  # type: ignore[method-assign]
+
+    step = await service.next_step(status)
+
+    assert (step["code"], step["command"]) == ("device_removed", "servonaut vault recover")
+    assert "add it again" in step["message"]
+
+    service.list_vaults = AsyncMock(side_effect=APIError(code="server_error", message="no", status=500))  # type: ignore[method-assign]
+    with pytest.raises(APIError):
+        await service.next_step(status)
+
+
+@pytest.mark.asyncio
 async def test_creatable_vaults_offer_personal_and_teams_the_user_runs_without_a_vault() -> None:
     auth = SimpleNamespace(user_id=1, has_feature=lambda feature: feature == "personal_vault")
     teams = MagicMock()
@@ -2240,15 +2326,15 @@ async def test_setup_can_be_retried_after_custody_could_not_be_saved(tmp_path) -
     identity.status = AsyncMock(return_value={"identity": None})
     identity.enroll = AsyncMock(return_value={"confirmation": {"state": "confirmed"}})
     service.identity = identity
-    save = store.save
-    store.save = MagicMock(side_effect=RuntimeError("No trusted OS keyring is available"))  # type: ignore[method-assign]
+    save = store.save_new
+    store.save_new = MagicMock(side_effect=RuntimeError("No trusted OS keyring is available"))  # type: ignore[method-assign]
 
     with pytest.raises(RuntimeError, match="keyring"):
         await service.setup(device_name="d", platform="linux", recovery_confirmation=lambda _key: True)
 
     assert store.identity is None
     identity.enroll.assert_not_awaited()
-    store.save = save  # type: ignore[method-assign]
+    store.save_new = save  # type: ignore[method-assign]
     assert await service.setup(device_name="d", platform="linux", recovery_confirmation=lambda _key: True) == {
         "confirmation": {"state": "confirmed"}
     }
@@ -2529,7 +2615,8 @@ async def test_trusting_a_changed_ca_needs_a_yes_and_then_re_pins() -> None:
     assert shown[0]["presented"]["user_ca_fingerprint"] == "SHA256:new-user"
     assert shown[0]["host_ca_changed"] is False
     client.pins.replace_after_confirmation.assert_called_once_with(
-        "team-a", CaPins("SHA256:new-user", "SHA256:host"), user_ca_generation=2,
+        "team-a", CaPins("SHA256:new-user", "SHA256:host"),
+        replacing=CaPins("SHA256:old-user", "SHA256:host"), user_ca_generation=2,
     )
     assert result["changed"] is True
 
@@ -2677,6 +2764,10 @@ async def test_vault_choices_offer_readable_vaults_personal_first_and_by_team() 
         {"vault_id": "v-wait", "kind": "team", "name": "Other", "team": {"slug": "other"}, "my_grant": None},
         {"vault_id": "v-me", "kind": "personal", "name": "Mine\x1b[2K", "team": None, "my_grant": {"version": 1}},
     ])
+    service.store = SimpleNamespace(identity=SimpleNamespace(user_id=1))
+    service.vaults._identity_store = service.store
+    service.vaults.get_vault = AsyncMock(  # type: ignore[method-assign]
+        return_value={"vault_id": "v-me", "kind": "personal", "scope": "user:1", "owner_user_id": 1})
 
     every = await service.vault_choices()
     for_team = await service.vault_choices(team="plain")
@@ -2876,7 +2967,7 @@ def test_unlocking_here_remembers_this_computer_and_a_deleted_key_file_is_notice
 
 def test_another_accounts_marker_is_not_this_accounts_missing_key(tmp_path) -> None:
     service, _store = _custody_service(tmp_path, user_id=2)
-    service.state.save({**service.state.load(), "local_custody": {"user_id": 1, "identity_id": "i", "device_id": "d"}})
+    service.state.update(lambda state: state.update({"local_custody": {"user_id": 1, "identity_id": "i", "device_id": "d"}}))
 
     assert service.local_custody_missing() is False
 
@@ -2885,7 +2976,7 @@ def test_installs_from_before_the_marker_are_recognised_by_their_vault_heads(tmp
     service, _store = _custody_service(tmp_path)
     assert service.local_custody_missing() is False  # a computer that never used a vault
 
-    service.state.save({**service.state.load(), "vault_heads": {"v-1": {"version": 1, "hash": "h"}}})
+    service.state.update(lambda state: state.update({"vault_heads": {"v-1": {"version": 1, "hash": "h"}}}))
     assert service.local_custody_missing() is True
 
 
@@ -2894,7 +2985,7 @@ async def test_status_reports_missing_custody_only_without_a_local_identity(tmp_
     service, _store = _custody_service(tmp_path)
     service.identity = MagicMock()
     service.identity.status = AsyncMock(return_value={"identity": {"identity_id": "x"}})
-    service.state.save({**service.state.load(), "local_custody": {"user_id": 1, "identity_id": "x", "device_id": "d"}})
+    service.state.update(lambda state: state.update({"local_custody": {"user_id": 1, "identity_id": "x", "device_id": "d"}}))
 
     assert (await service.status())["custody_missing"] is True
 
@@ -3029,7 +3120,7 @@ def test_an_undecodable_state_file_never_blocks_unlocking(tmp_path) -> None:
 
 def test_without_the_account_id_no_marker_is_taken_as_this_accounts(tmp_path) -> None:
     service, _store = _custody_service(tmp_path, user_id=None)  # type: ignore[arg-type]
-    service.state.save({**service.state.load(), "local_custody": {"user_id": 1, "identity_id": "i", "device_id": "d"}})
+    service.state.update(lambda state: state.update({"local_custody": {"user_id": 1, "identity_id": "i", "device_id": "d"}}))
 
     assert service.local_custody_missing() is False
 
@@ -3680,3 +3771,32 @@ async def test_key_choices_keep_full_names_for_rename_and_matching_but_shorten_l
 
     assert choice["name"] == name
     assert choice["label"] == "x" * 80 + "… · SHA256:key"
+
+
+@pytest.mark.asyncio
+async def test_a_ca_pin_changed_while_the_person_decides_is_shown_again(tmp_path) -> None:
+    from servonaut.services.vault.ca_pins import CaPins, CaPinStore
+
+    service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    store = CaPinStore(tmp_path / "vault" / "ca_pins.json")
+    store.verify_or_pin("team-a", CaPins("SHA256:old-user", "SHA256:host"))
+    client = MagicMock()
+    client.pins = store
+    client.get_status = AsyncMock(return_value=SimpleNamespace(
+        enabled=True, user_ca_fingerprint="SHA256:new-user", host_ca_fingerprint="SHA256:host", user_ca_generation=2))
+    service._ca = lambda _team: client  # type: ignore[method-assign]
+    shown: list[str] = []
+
+    def confirm(summary) -> bool:
+        shown.append(summary["pinned"]["user_ca_fingerprint"])
+        if len(shown) == 1:
+            store.replace_after_confirmation(
+                "team-a", CaPins("SHA256:other-user", "SHA256:host"), replacing=store.pinned("team-a"))
+            return True
+        return False
+
+    result = await service.ca_trust(team="team-a", confirmation=confirm)
+
+    assert shown == ["SHA256:old-user", "SHA256:other-user"]
+    assert result["declined"] is True
+    assert store.pinned("team-a") == CaPins("SHA256:other-user", "SHA256:host")

@@ -12,12 +12,39 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .errors import VaultUserError
+from servonaut.services.api_client import VaultFormatRequiredError
+
+from .app_update import NEEDS_UPDATE, needs_app_update, update_needed_message
+from .errors import VaultAppUpdateNeeded, VaultUserError
 from .items import APP_KEY_TYPES, VaultItemService
+from .start_over import is_closed
 from .team_vault_client import TeamVaultClient, VaultStateError, _positive_int
 
 PERSONAL_VAULT_NAME = "Personal"
 _LIST_PAGE_SIZE = 200
+
+
+class PersonalVaultUnopenable(VaultUserError):
+    """The caller's personal vault cannot be opened with their current vault identity.
+
+    ``problem`` is the onboarding step code that says why, where the caller
+    worked it out, so a screen can show its own sentence for it.
+    """
+
+    code = "personal_vault_unopenable"
+
+    def __init__(self, problem: str | None = None, message: str | None = None) -> None:
+        super().__init__(message or "your personal vault cannot be opened with your vault identity")
+        self.problem = problem
+
+
+class PersonalVaultNeedsUpdate(PersonalVaultUnopenable, VaultAppUpdateNeeded):
+    """The caller's personal vault is in a format this version does not open; nothing is lost."""
+
+    code = "personal_vault_needs_update"
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(NEEDS_UPDATE, message or update_needed_message("Your personal vault"))
 
 
 @dataclass(frozen=True)
@@ -48,17 +75,35 @@ class AppKeyItems:
         self._can_create_personal_vault = can_create_personal_vault
 
     async def personal_vault_id(self, create: bool = False) -> str | None:
-        """The personal vault's id; it is created only when *create* is set and the plan allows it."""
+        """The personal vault's id; it is created only when *create* is set and the plan allows it.
+
+        Raises:
+            PersonalVaultUnopenable: the list shows the caller's own vault
+                without a grant, or names a way to recover its access, so no
+                app can open it.
+        """
+        unopenable = False
         for row in await self._vaults.list_vaults():
             if row.get("kind") != "personal" or not row.get("vault_id"):
+                continue
+            # Asked first: what a newer format shows of grants says nothing about them.
+            if needs_app_update(row) and self._items.is_own_personal_vault(row):
+                raise PersonalVaultNeedsUpdate()
+            if is_closed(row) and self._items.is_own_personal_vault(row):
+                unopenable = True
                 continue
             # The list row's label is unsigned; the verified vault's scope and owner decide.
             vault = await self._vaults.get_vault(str(row["vault_id"]))
             if self._items.is_own_personal_vault(vault):
                 return str(row["vault_id"])
+        if unopenable:
+            raise PersonalVaultUnopenable()
         if not create or not self._can_create_personal_vault():
             return None
-        created = await self._vaults.create_personal(PERSONAL_VAULT_NAME)
+        try:
+            created = await self._vaults.create_personal(PERSONAL_VAULT_NAME)
+        except VaultFormatRequiredError as exc:  # it exists, and the list leaves it out
+            raise PersonalVaultNeedsUpdate() from exc
         vault_id = created.get("vault_id") if isinstance(created, Mapping) else None
         if not vault_id:
             raise VaultStateError("the personal vault was created without an id")

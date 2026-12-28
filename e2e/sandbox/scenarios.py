@@ -22,6 +22,11 @@
     (``gcp``, signed in with the machine's Google login, and ``lab``, with a
     key file) holding four servers in three projects. Both ``gcp`` projects
     have a server named ``web-1``; the shop's is reached through the bastion.
+``vault-start-over``
+    Everything in ``single``, signed in, after an identity reset: the personal
+    vault cannot be opened any more, and the service can discard it. It holds
+    an SSH key chosen for ``web-1``, the Memory Sync and config sync keys, one
+    config snapshot under the latter and one under a passphrase.
 
 In all of them, two servers accept SSH on the loopback SSH servers: ``web-1`` (a
 custom server on the target) and ``app-1`` (reached through ``bastion-1``).
@@ -58,7 +63,8 @@ from e2e.harness.fake_providers import ovh as fake_ovh
 from e2e.harness.hetzner_robot import PRIMARY as ROBOT_PRIMARY, SHARED_NUMBER, STAGING as ROBOT_SECOND
 from e2e.harness.hetzner_robot import seed_robot_settings
 from e2e.harness.seed import HomeSeeder
-from e2e.sandbox.state import CONTRACT_PROVIDER, GCP, MULTI_ACCOUNT, SCENARIOS
+from e2e.harness.vault_custody import seed_unopenable_personal_vault
+from e2e.sandbox.state import CONTRACT_PROVIDER, GCP, MULTI_ACCOUNT, SCENARIOS, VAULT_START_OVER
 
 REGION = "us-east-1"
 WAF_LOG_GROUP = "aws-waf-logs-qa"
@@ -180,6 +186,13 @@ class ScenarioSeeder:
         if google:
             entries += self._gcp()
         self._config(multi, robot, contract, google)
+        vault_note = []
+        if scenario == VAULT_START_OVER:
+            self._unopenable_vault(custom_web_1)
+            vault_note.append(
+                "Vault: run `vault setup` first (this is a computer with no vault identity yet). The "
+                "personal vault from before the identity reset then cannot be opened (the service can discard it)."
+            )
         notes = [
             "SSH works for the servers marked ssh=yes; every other address is refused "
             "like an unreachable host. Both reach the same loopback SSH server (hostname "
@@ -254,7 +267,12 @@ class ScenarioSeeder:
                 "accepts SSH. build-1 is suspended. The fake's switches (API off, expired "
                 "login and so on) are not reachable from the command line."
             )
-        return Seeded(fleet=entries, notes=notes)
+        return Seeded(fleet=entries, notes=notes + vault_note)
+
+    def _unopenable_vault(self, server: FleetEntry) -> None:
+        seed_unopenable_personal_vault(
+            self.fake_cloud, current_identity=False, servers=(("custom", server.instance_id),),
+        )
 
     # -- AWS ------------------------------------------------------------
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -697,8 +698,9 @@ class _CaFullService:
         return {"serial": serial, "krl_version": 4}
 
 
-@pytest.mark.asyncio
-async def test_ca_screen_hosts_refresh_unenroll_revoke_double_confirm_and_every_server_disable(tmp_path) -> None:
+@contextlib.asynccontextmanager
+async def _enrolled_ca_host(tmp_path):
+    """The certificate screen with its one enrolled host chosen."""
     svc = _CaFullService()
     app = _base_host_app(CaScreen, tmp_path=tmp_path)
     app.vault_command_service = svc
@@ -706,6 +708,14 @@ async def test_ca_screen_hosts_refresh_unenroll_revoke_double_confirm_and_every_
     async with app.run_test(size=(160, 50)) as pilot:
         await wait_until(lambda: "Host web-1: enrolled, needs refresh, KRL drift" in _static_text(app.screen.query_one("#ca_status", Static)))
         screen = app.screen
+        screen.query_one("#ca_server", Select).value = "srv-web"
+        await wait_until(lambda: screen.query_one("#ca_refresh_host", Button).disabled is False)
+        yield app, pilot, svc, screen
+
+
+@pytest.mark.asyncio
+async def test_ca_every_server_choice_disables_the_per_host_actions(tmp_path) -> None:
+    async with _enrolled_ca_host(tmp_path) as (_app, _pilot, _svc, screen):
         server_picker = screen.query_one("#ca_server", Select)
 
         server_picker.value = _EVERY_ENROLLED_SERVER
@@ -718,6 +728,10 @@ async def test_ca_screen_hosts_refresh_unenroll_revoke_double_confirm_and_every_
         await wait_until(lambda: screen.query_one("#ca_refresh_host", Button).disabled is False)
         assert screen.query_one("#ca_unenroll", Button).disabled is False
 
+
+@pytest.mark.asyncio
+async def test_ca_refresh_and_unenroll_reach_the_service(tmp_path) -> None:
+    async with _enrolled_ca_host(tmp_path) as (_app, pilot, svc, _screen):
         await click_action(pilot, "#ca_refresh_host")
         await wait_until(lambda: any(name == "ca_refresh" for name, _ in svc.calls))
         assert any(name == "ca_status" for name, _ in svc.calls[-2:])
@@ -725,7 +739,11 @@ async def test_ca_screen_hosts_refresh_unenroll_revoke_double_confirm_and_every_
         await click_action(pilot, "#ca_unenroll")
         await wait_until(lambda: any(name == "ca_unenroll" for name, _ in svc.calls))
 
-        # Canceling on the second confirmation modal aborts without calling ca_revoke
+
+@pytest.mark.asyncio
+async def test_ca_revoke_needs_both_confirmations(tmp_path) -> None:
+    async with _enrolled_ca_host(tmp_path) as (app, pilot, svc, screen):
+        # Cancelling the second confirmation revokes nothing.
         await click_action(pilot, "#ca_revoke")
         await wait_until(lambda: isinstance(app.screen, CaRevokeModal) and app.screen.is_mounted)
         app.screen.query_one("#ca_revoke_serial", Input).value = "77"
@@ -737,7 +755,7 @@ async def test_ca_screen_hosts_refresh_unenroll_revoke_double_confirm_and_every_
         await wait_until(lambda: app.screen is screen)
         assert [c for c in svc.calls if c[0] == "ca_revoke"] == []
 
-        # Confirming on second modal executes ca_revoke
+        # The same screen can then revoke, with the serial and note as typed.
         await click_action(pilot, "#ca_revoke")
         await wait_until(lambda: isinstance(app.screen, CaRevokeModal) and app.screen.is_mounted)
         app.screen.query_one("#ca_revoke_serial", Input).value = "77"
@@ -749,7 +767,16 @@ async def test_ca_screen_hosts_refresh_unenroll_revoke_double_confirm_and_every_
         revoke_calls = [kw for name, kw in svc.calls if name == "ca_revoke"]
         assert revoke_calls == [{"team": "ops", "serial": 77, "note": "Lost device"}]
 
-        # Post-confirmation SSH busy text preserves per-kind verb for refresh & unenroll
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("btn_id", "kind", "expected_prefix"), [
+    ("#ca_refresh_host", "refresh", "Refreshing web-1… this connects over SSH and can take a minute"),
+    ("#ca_unenroll", "unenroll", "Unenrolling web-1… this connects over SSH and can take a minute"),
+], ids=["refresh", "unenroll"])
+async def test_ca_busy_text_names_the_operation_after_confirmation(
+    tmp_path, btn_id: str, kind: str, expected_prefix: str,
+) -> None:
+    async with _enrolled_ca_host(tmp_path) as (app, pilot, svc, screen):
         busy_messages: list[str] = []
         orig_say = screen._busy.say
 
@@ -758,27 +785,22 @@ async def test_ca_screen_hosts_refresh_unenroll_revoke_double_confirm_and_every_
             orig_say(job, text)
 
         screen._busy.say = _capture_say  # type: ignore[method-assign]
-        for btn_id, kind, expected_prefix in (
-            ("#ca_refresh_host", "refresh", "Refreshing web-1… this connects over SSH and can take a minute"),
-            ("#ca_unenroll", "unenroll", "Unenrolling web-1… this connects over SSH and can take a minute"),
-        ):
-            method_name = f"ca_{kind}"
-            confirm_gate = asyncio.Event()
+        confirm_gate = asyncio.Event()
 
-            async def _confirming_op(*, team: str, server: str, confirmation, _k=kind, _gate=confirm_gate):
-                res = await confirmation({"kind": _k, "params": {"server": {"hostname": "web-1"}}})
-                assert res == "web-1"
-                await _gate.wait()
-                return {"result": {"status": "succeeded", "steps": [{"name": "precheck", "status": "ok"}]}}
+        async def _confirming_op(*, team: str, server: str, confirmation):
+            res = await confirmation({"kind": kind, "params": {"server": {"hostname": "web-1"}}})
+            assert res == "web-1"
+            await confirm_gate.wait()
+            return {"result": {"status": "succeeded", "steps": [{"name": "precheck", "status": "ok"}]}}
 
-            setattr(svc, method_name, _confirming_op)
-            await click_action(pilot, btn_id)
-            await wait_until(lambda: isinstance(app.screen, CaEnrollmentConfirmModal) and app.screen.is_mounted)
-            app.screen.query_one("#ca_confirm_host", Input).value = "web-1"
-            await click_action(pilot, "#ca_confirm")
-            await wait_until(lambda _p=expected_prefix: _p in busy_messages)
-            confirm_gate.set()
-            await wait_until(lambda: app.screen is screen and not screen._busy.is_busy)
+        setattr(svc, f"ca_{kind}", _confirming_op)
+        await click_action(pilot, btn_id)
+        await wait_until(lambda: isinstance(app.screen, CaEnrollmentConfirmModal) and app.screen.is_mounted)
+        app.screen.query_one("#ca_confirm_host", Input).value = "web-1"
+        await click_action(pilot, "#ca_confirm")
+        await wait_until(lambda: expected_prefix in busy_messages)
+        confirm_gate.set()
+        await wait_until(lambda: app.screen is screen and not screen._busy.is_busy)
 
 
 @pytest.mark.asyncio
@@ -978,6 +1000,9 @@ async def test_vault_command_service_readable_vaults_and_get_ssh_public_key_veri
         {"vault_id": "v-pending", "name": "Pending", "kind": "team", "team": {"slug": "eng"}, "my_grant": None},
     ])
     svc.own_server_key_refusal = lambda v: "team key refused on own servers" if v.get("kind") == "team" else None
+    # A row listed as personal is read and checked before it is offered.
+    svc.vaults = SimpleNamespace(get_vault=AsyncMock(return_value={"vault_id": "v-personal"}))
+    svc.items = SimpleNamespace(is_own_personal_vault=lambda _vault: True)
 
     own_only = await svc.vault_choices()
     assert [c["vault_id"] for c in own_only] == ["v-personal"]
@@ -1982,6 +2007,7 @@ async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> N
             "permissions": {"grant": True}, "counts": {"items": 0},
         },
     ]
+    vault_svc.add_holder_names.side_effect = lambda vaults: vaults
     vault_svc.list_items.return_value = {
         "data": [{
             "item_id": "bg-1", "type": "break_glass", "revision": 1,
@@ -2021,15 +2047,18 @@ async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> N
         # Row 1 (team member) and Row 2 (personal) pass allow_break_glass=False;
         # missing ssh_ca also forces allow_break_glass=False for team owner.
         table = vs.query_one("#vault_table", DataTable)
-        table.move_cursor(row=0)
-        vs.action_import()
-        table.move_cursor(row=1)
-        vs.action_import()
-        table.move_cursor(row=2)
-        vs.action_import()
+        vault_svc.others_can_read = AsyncMock(side_effect=lambda vault_id: vault_id != "v-personal")
+
+        async def open_import(row: int) -> None:
+            expected = len(pushed) + 1
+            table.move_cursor(row=row)
+            vs.action_import()
+            await wait_until(lambda: len(pushed) == expected and not vs._busy_work)
+
+        for row in (0, 1, 2):
+            await open_import(row)
         app.auth_service = SimpleNamespace(is_authenticated=True, has_feature=lambda _f: False)
-        table.move_cursor(row=0)
-        vs.action_import()
+        await open_import(0)
         assert len(pushed) == 4
         assert [call[0]._allow_break_glass for call in pushed] == [True, False, False, False]
         # Rows 0, 1 and 3 are team vaults; row 2 is personal.

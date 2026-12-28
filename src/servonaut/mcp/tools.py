@@ -14,7 +14,7 @@ import secrets
 import time
 from collections import deque
 from pathlib import PurePosixPath
-from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from servonaut.config.accounts import AWS, HETZNER, HETZNER_ROBOT, OVH, PROVIDER_TITLES, primary_label
 from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig, mutation_confirm_ttl_seconds
@@ -95,7 +95,9 @@ from servonaut.services.team_rules import (
     credential_rules_row,
     guard_for_target_from,
 )
+from servonaut.services.vault.app_update import find_app_update
 from servonaut.services.vault.display import terminal_safe
+from servonaut.services.vault.errors import vault_failure_reason
 from servonaut.utils.hetzner_network_actions import (
     network_action_receipt,
     network_receipt_project,
@@ -173,6 +175,8 @@ _SHARED_SERVERS_MEMO_TTL_SECONDS = 60.0
 
 # The exit status OpenSSH uses for its own failures (not the remote command's).
 _SSH_OWN_FAILURE_EXIT_CODE = 255
+# Audit reason of a call refused because its vault takes a newer version of Servonaut to open.
+_VAULT_NEEDS_UPDATE_REASON = 'vault_needs_update'
 
 # Said when ssh failed and its own last lines are not fit to quote.
 _CONNECTION_FAILURE_WORDS = {
@@ -1156,9 +1160,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                         "Native Vault shared-target lookup failed for %s (%s)",
                         instance_id, type(exc).__name__,
                     )
-                    if update := find_client_update_required(exc):
-                        self._audit.log(tool_name, args, '', False, 'client_update_required')
-                        return None, f"Error: {self._vault_update_message(update)}"
+                    if refusal := self._update_refusal(exc):
+                        self._audit.log(tool_name, args, '', False, refusal[0])
+                        return None, f"Error: {refusal[1]}"
                     self._audit.log(
                         tool_name, args, audit_result, False,
                         'shared_target_resolution_failed',
@@ -1204,9 +1208,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             rules_row = await self._credential_rules_row(instance)
         except Exception as exc:  # noqa: BLE001 — refuse rather than guess the key
-            if update := find_client_update_required(exc):
-                self._audit.log(tool_name, args, '', False, 'client_update_required')
-                return None, f"Error: {self._vault_update_message(update)}"
+            if refusal := self._update_refusal(exc):
+                self._audit.log(tool_name, args, '', False, refusal[0])
+                return None, f"Error: {refusal[1]}"
             logger.warning(
                 "Could not check the vault key of %s (%s)",
                 instance.get('id') or instance.get('name'), type(exc).__name__,
@@ -1218,6 +1222,14 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
     @staticmethod
     def _vault_update_message(error: ClientUpdateRequiredError) -> str:
         return format_update_required_message(error, client_kind=get_client_identity().kind)
+
+    def _update_refusal(self, exc: BaseException) -> Optional[tuple[str, str]]:
+        """``(audit reason, sentence)`` when an update of Servonaut is what helps; else None."""
+        if update := find_client_update_required(exc):
+            return 'client_update_required', self._vault_update_message(update)
+        if newer := find_app_update(exc):
+            return _VAULT_NEEDS_UPDATE_REASON, vault_failure_reason(newer)
+        return None
 
     async def _credential_rules_row(self, instance: Dict) -> Optional[Dict]:
         """The team row whose rules apply to *instance*, an own server reached
@@ -1445,6 +1457,58 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         if instance.get('is_shared') is not True:
             return ""
         return self._inventory_warnings(self._cached_own_rows())
+
+    def _unchecked_opt_out(self, config: Any, shared: Sequence[Dict]) -> str:
+        """Why a team's server may be opted out without anyone seeing it, '' when none can be.
+
+        A memory opt-out can be filed under the user's own name for a server.
+        For a team's copy that name comes from the user's own row, which is
+        missing while its provider cannot be read. Only an opt-out that fits
+        no known server can be such a one. *shared* are the teams' servers.
+        """
+        own = [*self._directory.custom_rows(), *self._cached_own_rows()]
+        known = {str(row.get(key)) for row in (*own, *shared) for key in ('id', 'instance_id', 'name')}
+        memory = config.memory
+        if all(key in known or not memory.is_module_disabled_for(key) for key in memory.per_server_overrides):
+            return ""
+        warnings = self._inventory_warnings(own).strip()
+        return warnings and (
+            f"A memory opt-out fits no server that could be read, so it may belong to this one. {warnings}"
+        )
+
+    async def _refuse_unchecked_opt_out(
+        self, tool_name: str, args: Dict[str, Any], config: Any, instance: Dict,
+    ) -> Optional[str]:
+        """The refusal for a team's copy whose opt-out cannot be checked, else ``None``."""
+        if instance.get('is_shared') is not True:
+            return None
+        reason = self._unchecked_opt_out(config, [instance, *await self._shared_server_rows()])
+        if not reason:
+            return None
+        payload = json.dumps({"error": {"code": "opt_out_unchecked", "message": reason}})
+        self._audit.log(tool_name, args, payload, False, 'opt_out_unchecked')
+        return payload
+
+    async def _with_unchecked_marks(
+        self, entries: List[Dict[str, Any]], config: Any,
+    ) -> List[Dict[str, Any]]:
+        """*entries*, those of team copies the memory tools refuse now marked with the reason.
+
+        Memory this computer collected about a team's copy is filed under the
+        copy's id, so such an entry is marked like one only the team has.
+        """
+        shared = await self._shared_server_rows() if config.memory.per_server_overrides else []
+        if not entries or not shared:
+            return entries
+        own = await self._directory.all_instances()
+        copies = {str(row.get('id')) for row in shared if own_server_for(row, own) is None}
+        reason = self._unchecked_opt_out(config, shared)
+        if not reason:
+            return entries
+        return [
+            {**entry, 'opt_out_unchecked': reason} if entry.get('instance_id') in copies else entry
+            for entry in entries
+        ]
 
     async def run_command(
         self, instance_id: str, command: str, transport: str = "auto",
@@ -1728,9 +1792,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             conn, cleanup = await self._resolve_connection_with_vault(instance)
         except Exception as exc:
-            if update := find_client_update_required(exc):
-                message = f"Error: {self._vault_update_message(update)}"
-                return (message, False, False, 'client_update_required', None)
+            if refusal := self._update_refusal(exc):
+                return (f"Error: {refusal[1]}", False, False, refusal[0], None)
             raise
         if audit_meta is not None:
             audit_meta['target'] = _target_audit_info(instance, conn)
@@ -1934,8 +1997,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             conn, cleanup = await self._resolve_connection_with_vault(instance)
         except Exception as exc:
-            if find_client_update_required(exc) is not None:
-                self._audit.log('get_server_info', args, '', False, 'client_update_required')
+            if refusal := self._update_refusal(exc):
+                self._audit.log('get_server_info', args, '', False, refusal[0])
             raise
         key_extras = (
             {'key_source': conn['key_source']} if conn.get('key_source') else {}
@@ -2033,8 +2096,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         try:
             conn, cleanup = await self._resolve_connection_with_vault(instance)
         except Exception as exc:
-            if find_client_update_required(exc) is not None:
-                self._audit.log('transfer_file', args, '', False, 'client_update_required')
+            if refusal := self._update_refusal(exc):
+                self._audit.log('transfer_file', args, '', False, refusal[0])
             raise
         # Everything after the vault key hits disk runs INSIDE the try so the
         # finally deletes the temp key even when a conn read, the proxy-jump
@@ -3112,6 +3175,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 payload, False, 'opt_out',
             )
             return payload
+        refused = await self._refuse_unchecked_opt_out(
+            'get_server_memory', {'instance_id': instance_id, 'format': format}, config, instance,
+        )
+        if refused is not None:
+            return refused
 
         meta = {
             "id": iid,
@@ -3495,6 +3563,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             })
             self._audit.log(tool_name, audit_args, payload, False, 'opt_out')
             return payload
+        refused = await self._refuse_unchecked_opt_out(tool_name, audit_args, config, instance)
+        if refused is not None:
+            return refused
 
         # Prefer build_report (per-module failure reasons) when available;
         # fall back to the legacy dict-returning refresh() for older/mocked
@@ -3656,6 +3727,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 extras['shared_listing'] = 'failed'
             if listing_state is SharedState.UNAVAILABLE:
                 extras.setdefault('shared_listing', 'unavailable')
+        result_entries = await self._with_unchecked_marks(result_entries, config)
 
         result = json.dumps(result_entries, indent=2)
         self._audit.log(
@@ -3844,6 +3916,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         if error is not None:
             return error
         instance = await self._memory_target(instance)
+        refused = await self._refuse_unchecked_opt_out(
+            'remember_server_finding', args, self._config_manager.get(), instance,
+        )
+        if refused is not None:
+            return refused
 
         try:
             # Only the record transaction runs off the event loop (the lock may
@@ -3949,6 +4026,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             return error
         requested = instance
         instance = await self._memory_target(instance)
+        refused = await self._refuse_unchecked_opt_out(
+            'recall_server_findings', args, self._config_manager.get(), instance,
+        )
+        if refused is not None:
+            return refused
 
         resolved_id = instance.get('id') or instance.get('name', instance_id)
         provider = instance_provider(instance)
@@ -6946,6 +7028,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 # an integrity/authentication failure with a local key.
                 if update := find_client_update_required(exc):
                     raise KnownToolError(self._vault_update_message(update)) from exc
+                if newer := find_app_update(exc):
+                    raise KnownToolError(vault_failure_reason(newer)) from exc
                 if failure := code_load_failure(exc):
                     raise KnownToolError(code_load_failure_message(failure)) from exc
                 raise KnownToolError("Native Vault SSH credential could not be verified") from exc
@@ -7003,7 +7087,11 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             if requires_native:
                 raise KnownToolError("Native Vault SSH credential is unavailable")
         elif requires_native:
-            raise KnownToolError("Native Vault SSH credential has no active runtime")
+            from servonaut.services.vault.platform_support import vault_missing_reason
+
+            raise KnownToolError(vault_missing_reason(
+                "Native Vault SSH credential has no active runtime"
+            ))
 
         ref = await self._ssh_ref(instance)
         if ref is None or ref.source not in {'personal', 'team'}:
@@ -8492,6 +8580,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         """Keep typed refusals distinct from ordinary SSH failures in the audit log."""
         if find_client_update_required(error) is not None:
             return 'client_update_required'
+        if find_app_update(error) is not None:
+            return _VAULT_NEEDS_UPDATE_REASON
         if isinstance(error, SSHOptionRefused):
             return 'team_option_refused'
         return f"ssh_error: {audit_detail(error)}"

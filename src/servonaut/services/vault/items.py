@@ -12,13 +12,16 @@ import secrets
 from datetime import datetime
 from urllib.parse import urlencode
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from . import crypto
 from .display import terminal_safe
 from .roster_pins import decode_b64
+from .reported_holder import counts_as_wrapper
 from .team_vault_client import (
     TeamVaultClient,
+    VaultChangedMeanwhileError,
     VaultItemNotTrustedError,
     VaultItemSignerNotApproved,
     VaultStateError,
@@ -26,6 +29,8 @@ from .team_vault_client import (
     _positive_int,
     current_identity,
     identity_signing_seed,
+    is_personal_scope,
+    require_current_grant,
 )
 
 
@@ -37,7 +42,7 @@ APP_KEY_LABELS = {
     MEMORY_KEY: "Servonaut Memory Sync key",
     CONFIG_SYNC_KEY: "Servonaut config sync key",
 }
-_ITEM_TYPES = {"ssh_key", "secret", "connection_extra", "break_glass", "host_pins"} | APP_KEY_TYPES
+ITEM_TYPES = {"ssh_key", "secret", "connection_extra", "break_glass", "host_pins"} | APP_KEY_TYPES
 _SSH_TYPES = {"ssh_key", "break_glass"}
 _FINGERPRINT_HEX = re.compile(r"[0-9a-f]{64}")
 CONFIG_KEY_ID_LABEL = b"servonaut-config-sync-key-id-v1"
@@ -52,6 +57,17 @@ def clean_item_name(value: object, *, truncate: bool = False) -> str:
     if not 1 <= len(name) <= _ITEM_NAME_MAX:
         raise ValueError("vault key name must contain 1 to 200 characters")
     return name
+
+
+@dataclass(frozen=True)
+class _RewrapSigner:
+    """Who signed an item, as a key rotation needs to know it."""
+
+    signing_key: bytes
+    # This computer trusts the identity (see TeamVaultClient.is_untrusted_signer).
+    approved: bool
+    # Its user is an owner or admin of the vault now.
+    manages: bool
 
 
 class VaultItemService:
@@ -95,7 +111,7 @@ class VaultItemService:
     def read_item(self, vault: Mapping[str, Any], item: Mapping[str, Any]) -> dict[str, Any]:
         """Verify the current trust rule and decrypt a complete item response."""
         # Checked first: a team vault must not even be opened for these items.
-        if item.get("type") in APP_KEY_TYPES and vault.get("kind") != "personal":
+        if item.get("type") in APP_KEY_TYPES and not is_personal_scope(vault):
             raise VaultStateError("Servonaut keys are only read from the personal vault")
         self._vaults.verify_vault(vault)
         vault_key = self._vaults.open_my_grant(vault)
@@ -103,7 +119,7 @@ class VaultItemService:
         revision = _positive_int(item.get("revision"), "item.revision")
         key_version = _positive_int(item.get("key_version"), "item.key_version")
         item_type = str(item["type"])
-        if item_type not in _ITEM_TYPES:
+        if item_type not in ITEM_TYPES:
             raise VaultStateError("unsupported vault item type")
         ciphertext = decode_b64(item["ciphertext"], "item.ciphertext")
         if crypto.sha256(ciphertext) != decode_b64(item["ciphertext_sha256"], "item.ciphertext_sha256"):
@@ -181,7 +197,7 @@ class VaultItemService:
         user_id = getattr(identity, "user_id", None)
         owner_user_id = vault.get("owner_user_id")
         return (
-            vault.get("kind") == "personal"
+            is_personal_scope(vault)
             and isinstance(user_id, int) and not isinstance(user_id, bool) and user_id >= 1
             and isinstance(owner_user_id, int) and not isinstance(owner_user_id, bool)
             and owner_user_id == user_id
@@ -198,13 +214,15 @@ class VaultItemService:
         expected_revision: int,
         vault: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        if item_type not in _ITEM_TYPES:
+        if item_type not in ITEM_TYPES:
             raise ValueError("unsupported vault item type")
         self._validate_payload(item_type, payload, payload.get("public_fingerprint"))
         vault = await self._vaults.get_vault(vault_id) if vault is None else vault
         if item_type in APP_KEY_TYPES and not self.is_own_personal_vault(vault):
             raise ValueError("Servonaut keys can only be stored in the personal vault")
-        vault_key = self._vaults.open_my_grant(vault)
+        self._vaults.open_my_grant(vault)
+        require_current_grant(vault)
+        self._vaults.require_no_key_change_due(vault_id)
         identity = current_identity(self._vaults._identity_store)
         revision = expected_revision + 1
         key_version = _positive_int(vault.get("current_version"), "vault.current_version")
@@ -245,12 +263,18 @@ class VaultItemService:
         return await self._signed("PUT", f"/api/v1/vaults/{vault_id}/items/{item_id}", body)
 
     async def delete_item(
-        self, vault_id: str, item_id: str, revision: int, *, unbind: bool = False,
+        self, vault_id: str, item_id: str, revision: int, *, unbind: bool = False, unverified: bool = False,
     ) -> dict[str, Any]:
         _uuid(vault_id, "vault_id")
         _uuid(item_id, "item_id")
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
             raise ValueError("delete revision must be positive")
+        # Removing an item that does not verify is what a key change asks for, and
+        # it writes nothing with the vault key.
+        if not unverified and self._vaults.key_change_due(vault_id):
+            # A key change made on this computer is only settled once it was verified.
+            self._vaults.verify_vault(await self._vaults.get_vault(vault_id))
+            self._vaults.require_no_key_change_due(vault_id)
         identity = current_identity(self._vaults._identity_store)
         next_revision = revision + 1
         signature = crypto.sign(
@@ -279,23 +303,116 @@ class VaultItemService:
             raise ValueError("item usage needs 1 to 500 item ids")
         return await self._signed("POST", f"/api/v1/vaults/{vault_id}/items/usage", {"item_ids": ids})
 
-    def verify_item_trust(
-        self, vault: Mapping[str, Any], item: Mapping[str, Any], *, require_current_role: bool = True
-    ) -> None:
-        """Apply the read-time trust rule to a complete item without decrypting it.
+    def verify_for_rewrap(self, vault: Mapping[str, Any], item: Mapping[str, Any]) -> None:
+        """Check both of an item's signatures before its key is wrapped for a new vault key.
 
-        ``require_current_role=False`` still refuses a signature from an
-        unapproved changed identity but ignores the signer's present roster
-        role, so an item written by someone since demoted or removed can be
-        re-wrapped.
+        *item* is a complete item, or a list row that carries ``nonce`` and
+        ``content_signature``: the signatures cover the hash of the ciphertext,
+        so the ciphertext itself is only needed to read the item.
+
+        The author's present role does not matter, so items of someone who was
+        demoted or has left are kept. An author this computer has not approved
+        needs a wrap by an approved current owner or admin, as for reading.
+        A revision older than one read on this computer does not pass.
         """
-        ciphertext = decode_b64(item["ciphertext"], "item.ciphertext")
-        if crypto.sha256(ciphertext) != decode_b64(item["ciphertext_sha256"], "item.ciphertext_sha256"):
-            raise VaultStateError("item ciphertext hash does not match")
-        wrapped_key = decode_b64(item["wrapped_item_key"], "item.wrapped_item_key")
-        version = self._version(vault, _positive_int(item.get("key_version"), "item.key_version"))
-        self._verify_item_trust(
-            vault, item, ciphertext, wrapped_key, version, require_current_role=require_current_role
+        try:
+            self._check_rewrap_signatures(vault, item)
+        except VaultStateError:
+            raise
+        except (crypto.VaultCryptoError, KeyError, TypeError, ValueError) as exc:
+            raise VaultItemNotTrustedError("item signatures are missing or malformed") from exc
+
+    def is_older_copy(self, item_id: str, revision: int) -> bool:
+        """Whether this computer has read a later revision of the item."""
+        return revision < self._vaults._state.load().get("item_revisions", {}).get(item_id, 0)
+
+    def is_signed_app_key(self, vault: Mapping[str, Any], item_id: str, item: Mapping[str, Any]) -> bool:
+        """Whether the content signature is that of a Servonaut key, also when the answer names another type."""
+        identity = current_identity(self._vaults._identity_store)
+        signers = [(str(identity.identity_id), crypto.public_from_seed(identity_signing_seed(identity)))]
+        identities = vault.get("identities", {})
+        author_id = str(item.get("author_identity_id"))
+        author = identities.get(author_id) if isinstance(identities, Mapping) else None
+        try:
+            if isinstance(author, Mapping) and not is_personal_scope(vault):
+                signers.append((author_id, decode_b64(author["sig_public_key"], "author.sig_public_key")))
+            signature = decode_b64(item["content_signature"], "item.content_signature")
+            nonce = decode_b64(item["nonce"], "item.nonce")
+            hashes = [decode_b64(item["ciphertext_sha256"], "item.ciphertext_sha256")]
+            if "ciphertext" in item:
+                hashes.append(crypto.sha256(decode_b64(item["ciphertext"], "item.ciphertext")))
+            return any(
+                crypto.verify(signing_key, crypto.item_content_message_from_hash(
+                    str(vault["vault_id"]), item_id, app_type, item["revision"], nonce, ciphertext_hash,
+                    item.get("public_fingerprint"), signer_id,
+                ), signature)
+                for app_type in APP_KEY_TYPES
+                for signer_id, signing_key in signers
+                for ciphertext_hash in hashes
+            )
+        except (crypto.VaultCryptoError, KeyError, TypeError, ValueError):
+            return False  # An answer this incomplete shows no Servonaut key.
+
+    def _check_rewrap_signatures(self, vault: Mapping[str, Any], item: Mapping[str, Any]) -> None:
+        ciphertext_hash = decode_b64(item["ciphertext_sha256"], "item.ciphertext_sha256")
+        if "ciphertext" in item and crypto.sha256(decode_b64(item["ciphertext"], "item.ciphertext")) != ciphertext_hash:
+            raise VaultItemNotTrustedError("item ciphertext hash does not match")
+        if item["type"] in APP_KEY_TYPES and not is_personal_scope(vault):
+            raise VaultItemNotTrustedError("Servonaut keys belong in the personal vault")
+        vault_id, item_id = str(vault["vault_id"]), str(item["item_id"])
+        revision = _positive_int(item.get("revision"), "item.revision")
+        if self.is_older_copy(item_id, revision):
+            raise VaultItemNotTrustedError("item revision is older than one read on this computer")
+        key_version = _positive_int(item.get("key_version"), "item.key_version")
+        current_version = _positive_int(vault.get("current_version"), "vault.current_version")
+        if key_version > current_version:
+            raise VaultChangedMeanwhileError()
+        if key_version < current_version:
+            raise VaultItemNotTrustedError("item is left at an older vault key version")
+        author_id, wrapper_id = str(item["author_identity_id"]), str(item["wrapper_identity_id"])
+        author, wrapper = self._rewrap_signer(vault, author_id), self._rewrap_signer(vault, wrapper_id)
+        content_ok = crypto.verify(
+            author.signing_key,
+            crypto.item_content_message_from_hash(
+                vault_id, item_id, str(item["type"]), revision, decode_b64(item["nonce"], "item.nonce"),
+                ciphertext_hash, item.get("public_fingerprint"), author_id,
+            ),
+            decode_b64(item["content_signature"], "item.content_signature"),
+        )
+        wrap_ok = crypto.verify(
+            wrapper.signing_key,
+            crypto.item_wrap_message_from_hash(
+                vault_id, item_id, revision, key_version,
+                decode_b64(item["wrapped_item_key"], "item.wrapped_item_key"), ciphertext_hash, wrapper_id,
+            ),
+            decode_b64(item["wrap_signature"], "item.wrap_signature"),
+        )
+        if not content_ok or not wrap_ok:
+            raise VaultItemNotTrustedError("item content or wrap signature does not match its signer")
+        counts = counts_as_wrapper(wrapper_id, self._vaults.reported_grant_note(vault_id))
+        if not (author.approved or (wrapper.approved and wrapper.manages and counts)):
+            raise VaultItemSignerNotApproved()
+
+    def _rewrap_signer(self, vault: Mapping[str, Any], identity_id: str) -> _RewrapSigner:
+        """The listed identity behind a signature; for a personal vault only the unlocked local one."""
+        if is_personal_scope(vault):
+            identity = self._own_personal_identity(vault)
+            if identity_id != str(identity.identity_id):
+                raise VaultItemNotTrustedError("personal vault item was not signed by the local identity")
+            return _RewrapSigner(crypto.public_from_seed(identity_signing_seed(identity)), approved=True, manages=True)
+        identities = vault.get("identities", {})
+        signer = identities.get(identity_id) if isinstance(identities, Mapping) else None
+        if not isinstance(signer, Mapping) or str(signer.get("identity_id")) != identity_id:
+            raise VaultItemNotTrustedError("item signer is not listed in the vault")
+        self._vaults._pins.verify_identity(signer)
+        return _RewrapSigner(
+            decode_b64(signer["sig_public_key"], "signer.sig_public_key"),
+            approved=not self._vaults.is_untrusted_signer(vault, signer),
+            manages=any(
+                isinstance(entry, Mapping) and entry.get("user_id") == signer["user_id"]
+                and str(entry.get("role")) in {"admin", "owner"}
+                for entry in vault.get("roster", [])
+            ),
         )
 
     def _version(self, vault: Mapping[str, Any], number: int) -> Mapping[str, Any]:
@@ -306,9 +423,9 @@ class VaultItemService:
 
     def _verify_item_trust(
         self, vault: Mapping[str, Any], item: Mapping[str, Any], ciphertext: bytes,
-        wrapped_key: bytes, version: Mapping[str, Any], *, require_current_role: bool = True,
+        wrapped_key: bytes, version: Mapping[str, Any],
     ) -> None:
-        if vault.get("kind") == "personal":
+        if is_personal_scope(vault):
             self._verify_personal_item_trust(vault, item, ciphertext, wrapped_key)
             return
         identities = vault.get("identities", {})
@@ -320,7 +437,7 @@ class VaultItemService:
         author_ok = False
 
         def role_ok(identity: Mapping[str, Any], allowed: set[str]) -> bool:
-            return not require_current_role or roles.get(int(identity["user_id"]), "viewer") in allowed
+            return roles.get(int(identity["user_id"]), "viewer") in allowed
 
         # A member's replaced identity stays untrusted until its safety number is
         # approved; everything else follows the usual role rules.
@@ -339,7 +456,8 @@ class VaultItemService:
         wrapper = by_identity.get(wrapper_id)
         wrapper_ok = False
         wrapper_untrusted = wrapper is not None and self._vaults.is_untrusted_signer(vault, wrapper, active_ids)
-        if wrapper is not None and not wrapper_untrusted and role_ok(wrapper, {"admin", "owner"}):
+        counts = counts_as_wrapper(wrapper_id, self._vaults.reported_grant_note(str(vault["vault_id"])))
+        if wrapper is not None and counts and not wrapper_untrusted and role_ok(wrapper, {"admin", "owner"}):
             wrapper_ok = int(item["key_version"]) == int(vault["current_version"]) and crypto.verify(
                 decode_b64(wrapper["sig_public_key"], "wrapper.sig_public_key"),
                 crypto.item_wrap_message(
@@ -353,6 +471,19 @@ class VaultItemService:
                 raise VaultItemSignerNotApproved()
             raise VaultItemNotTrustedError("item has no trusted content or current admin wrap signature")
 
+    def _own_personal_identity(self, vault: Mapping[str, Any]) -> Any:
+        """The unlocked identity, once the vault's owner and scope are confirmed to be this user's."""
+        identity = current_identity(self._vaults._identity_store)
+        user_id = getattr(identity, "user_id", None)
+        owner_user_id = vault.get("owner_user_id")
+        if (
+            isinstance(user_id, bool) or not isinstance(user_id, int) or user_id < 1
+            or isinstance(owner_user_id, bool) or owner_user_id != user_id
+            or vault.get("scope") != f"user:{user_id}"
+        ):
+            raise VaultStateError("personal vault ownership does not match local identity")
+        return identity
+
     def _verify_personal_item_trust(
         self, vault: Mapping[str, Any], item: Mapping[str, Any], ciphertext: bytes,
         wrapped_key: bytes,
@@ -364,16 +495,8 @@ class VaultItemService:
         used to verify the vault chain; no signing key supplied by the server
         is accepted for either item signature.
         """
-        identity = current_identity(self._vaults._identity_store)
+        identity = self._own_personal_identity(vault)
         identity_id = str(identity.identity_id)
-        user_id = getattr(identity, "user_id", None)
-        owner_user_id = vault.get("owner_user_id")
-        if (
-            isinstance(user_id, bool) or not isinstance(user_id, int) or user_id < 1
-            or isinstance(owner_user_id, bool) or owner_user_id != user_id
-            or vault.get("scope") != f"user:{user_id}"
-        ):
-            raise VaultStateError("personal vault ownership does not match local identity")
         signing_key = crypto.public_from_seed(identity_signing_seed(identity))
         author_id = str(item["author_identity_id"])
         author_ok = author_id == identity_id and crypto.verify(
