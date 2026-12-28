@@ -469,7 +469,8 @@ text comes from the theme:
 ## Text on screen
 
 Text the interface shows goes through `servonaut.i18n`, which is built on the
-standard `gettext`. Only English ships today. CLI, MCP and relay output stays
+standard `gettext`. The interface is in English; a German translation is in the
+making and not offered yet. CLI, MCP and relay output stays
 English and is not translated, because scripts, agents and logs read it. For
 the same reason, do not call these functions in code under `services/`, `mcp/`,
 `cli/` or in providers: agents and programs read that text too.
@@ -526,6 +527,14 @@ language; anything without accents and `⟦ ⟧` around it was missed:
 ```bash
 SERVONAUT_LANGUAGE=x-test servonaut
 ```
+
+### Translations
+
+Each language has one file, `translations/<language>.po`, which any gettext
+editor opens, and a compiled catalogue in `src/servonaut/locale/`, which the app
+reads. You do not need to touch them when you add or change a text: a text
+without a translation is shown in English. To work on a translation, see
+[translations/README.md](translations/README.md).
 
 ## Screenshot tests
 

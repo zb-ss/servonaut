@@ -75,7 +75,8 @@ WorkspaceControls #workspace_transfers {
 }
 
 WorkspaceControls #workspace_chat_end {
-    width: 10;
+    width: auto;
+    min-width: 10;
     color: $text-error;
 }
 
