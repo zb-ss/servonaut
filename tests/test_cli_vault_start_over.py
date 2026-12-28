@@ -192,6 +192,25 @@ def test_ctrl_c_stops(monkeypatch, capsys):
     assert one_object(output.out) == {"outcome": "stopped"} and "Nothing was removed" in output.err
 
 
+def test_ctrl_c_right_after_the_question_shows_stops(monkeypatch, capsys):
+    """The keypress counts from the moment the prompt is visible, not a moment later."""
+    service = Service()
+    tell = vault_start_over._tell
+
+    def tell_then_press(text, *, end="\n"):
+        tell(text, end=end)
+        if "Enter to stop" in text:
+            os.kill(os.getpid(), signal.SIGINT)
+
+    monkeypatch.setattr(vault_start_over, "_tell", tell_then_press)
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        status, _out, err = run(service, monkeypatch, capsys, typed="Personal\n")
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert status == 5 and service.confirmations == [] and "Nothing was removed" in err
+
+
 @pytest.mark.parametrize("typed", ["\n", "lost\n", "yes\n"])
 def test_only_the_word_lost_gives_up_the_recovery_key(monkeypatch, capsys, typed):
     service = Service(give_up=("recovery_key",))

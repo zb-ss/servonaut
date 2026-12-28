@@ -33,13 +33,13 @@ import argparse
 import asyncio
 import json
 import logging
-import signal
 import sys
 import time
 from dataclasses import replace
 from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
+from servonaut.cli.prompting import ctrl_c_interrupts
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.display import terminal_safe
 from servonaut.services.vault.errors import (
@@ -146,14 +146,13 @@ class _Command:
     def ask(self, prompt: str) -> str:
         """One typed line. Enter, the end of input and Ctrl+C stop the run."""
         sys.stdout.flush()
-        _tell(prompt, end="")
-        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
         try:
-            line = sys.stdin.readline()
+            # Before the prompt shows: a Ctrl+C right after it must already count.
+            with ctrl_c_interrupts():
+                _tell(prompt, end="")
+                line = sys.stdin.readline()
         except KeyboardInterrupt:
             line = ""
-        finally:
-            signal.signal(signal.SIGINT, previous)
         answer = line.rstrip("\r\n")
         if not line.endswith("\n"):
             _tell("")
