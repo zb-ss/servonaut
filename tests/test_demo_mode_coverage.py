@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock, patch, call
 
 import pytest
+from textual.worker import WorkerState
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.services.interfaces import BucketListing
@@ -2281,6 +2282,7 @@ class TestKeyManagementDemoMode:
 
         mock_event = MagicMock()
         mock_event.worker = mock_worker
+        mock_event.state = WorkerState.SUCCESS
 
         with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
             with patch.object(screen, "query_one", return_value=mock_static):
@@ -2316,6 +2318,7 @@ class TestKeyManagementDemoMode:
 
         mock_event = MagicMock()
         mock_event.worker = mock_worker
+        mock_event.state = WorkerState.SUCCESS
 
         with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
             with patch.object(screen, "query_one", return_value=mock_static):
@@ -2351,6 +2354,7 @@ class TestKeyManagementDemoMode:
 
         mock_event = MagicMock()
         mock_event.worker = mock_worker
+        mock_event.state = WorkerState.SUCCESS
 
         with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
             with patch.object(screen, "query_one", return_value=mock_static):
