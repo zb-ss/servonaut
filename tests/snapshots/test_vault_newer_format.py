@@ -7,8 +7,10 @@ import pytest
 
 from servonaut.screens.vault import VaultScreen
 from tests._async_bounds import wait_until
+from tests.format2_position import only_off
 from tests.test_vault_screen import _StyledVaultHost
 from tests.test_vault_workspace_views import _Service
+
 
 class _UpgradedService(_Service):
     async def list_vaults(self) -> list[dict[str, Any]]:
@@ -19,6 +21,7 @@ class _UpgradedService(_Service):
         return vaults
 
 
+@only_off("an app that reads the newer format does not ask for an update")
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)], ids=["160x50", "100x30"])
 def test_vault_that_needs_a_newer_servonaut(screen_snapshot, size) -> None:
     app = _StyledVaultHost(_UpgradedService(local=True))

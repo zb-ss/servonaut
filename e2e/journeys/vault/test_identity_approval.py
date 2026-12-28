@@ -83,9 +83,12 @@ class Prompted:
 
 def on_terminal(
     journey: Any, home: Sandbox, servonaut_cmd: list[str], *args: str,
-    answer: Callable[[str], str] = lambda _block: "y",
+    answer: Callable[[str], str] = lambda _block: "y", markers: tuple[str, ...] = (PROMPT,),
 ) -> Prompted:
-    """Run a command on a real pty, answering each ``[y/N]`` prompt with ``answer(what_was_shown)``."""
+    """Run a command on a real pty, answering each prompt with ``answer(what_was_shown)``.
+
+    A prompt is one that ends in one of *markers*.
+    """
     process, master = _start_on_pty(
         [*servonaut_cmd, *args], env=journey.child_env(home), cwd=home.base, size=(160, 50),
     )
@@ -94,7 +97,7 @@ def on_terminal(
     shown_until = 0
     try:
         while _read_until(
-            master, screen, lambda text: text.count(PROMPT) > len(prompts),
+            master, screen, lambda text: sum(text.count(marker) for marker in markers) > len(prompts),
             time.monotonic() + WAIT_SECONDS, "a [y/N] prompt",
         ):
             block = screen.text[shown_until:]
