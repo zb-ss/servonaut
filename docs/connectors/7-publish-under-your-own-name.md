@@ -54,6 +54,10 @@ So `Acme Cloud` is fine, and `Acme Cloud Official` is refused, also for
 Acme itself. The check `package.title` finds such a title, and the command
 that makes a project refuses it at once.
 
+A whole word in another alphabet can still look like a known name, and
+Servonaut doesn't find that. Don't choose such a title: a user could take
+your connector for somebody else's.
+
 Servonaut adds `(unreviewed)` after the title. A title of more than 51
 characters is cut to make room for it.
 
