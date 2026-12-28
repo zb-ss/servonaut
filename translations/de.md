@@ -35,6 +35,7 @@ here when you had to decide on one.
 
 | English | German |
 |---|---|
+| access (to a vault) | Zugang |
 | account | Konto |
 | acknowledge | quittieren |
 | action | Aktion |
@@ -50,6 +51,7 @@ here when you had to decide on one.
 | bucket | Bucket |
 | certificate | Zertifikat |
 | command | Befehl |
+| compromised, reported compromised | kompromittiert, als kompromittiert gemeldet |
 | computer / device | Computer / Gerät |
 | chat panel | Chat-Bereich |
 | Config sync | Konfig-Sync |
@@ -144,6 +146,7 @@ here when you had to decide on one.
 | snapshot | Snapshot |
 | speech model | the one that reads replies aloud: Sprachausgabemodell; the one for dictation: Spracherkennungsmodell |
 | start / stop | starten / stoppen |
+| start over (with an empty vault) | neu beginnen, Neubeginn |
 | state, status | Status |
 | storage box | Storage Box |
 | summary | Zusammenfassung |
