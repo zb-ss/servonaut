@@ -112,6 +112,15 @@ def _test_spec(**pins_for) -> VoiceModelSpec:
 # ---------------------------------------------------------------------------
 
 
+def _changed(label: str) -> str:
+    """What a person reads when the server's file isn't the pinned one."""
+    return (
+        f"The {label} wasn't installed: the file on the server isn't the one this "
+        "Servonaut version expects. Most likely its publisher has replaced it, and you need "
+        "a newer Servonaut version to install it."
+    )
+
+
 class TestStreamingDownload:
 
     def test_success_installs_every_verified_file(self, model_root, monkeypatch):
@@ -150,11 +159,7 @@ class TestStreamingDownload:
         success, message = run_async(service.download_model())
 
         assert success is False
-        assert message.startswith(
-            f"The streaming model ({LATENCY}ms) failed verification and was not installed"
-        )
-        assert "joiner.int8.onnx" in message
-        assert "hash mismatch" in message
+        assert message == _changed(f"streaming model ({LATENCY}ms)")
         assert not nemotron_model_dir(LATENCY).exists()
         assert list(model_root.iterdir()) == []
 
@@ -165,12 +170,12 @@ class TestStreamingDownload:
         success, message = run_async(service.download_model())
 
         assert success is False
-        assert "failed verification" in message
-        assert "tokens.txt" in message
-        assert "exceeded its expected" in message
+        assert message == _changed(f"streaming model ({LATENCY}ms)")
         assert list(model_root.iterdir()) == []
 
-    def test_advertised_wrong_length_is_refused_before_the_body(self, model_root, monkeypatch):
+    def test_advertised_wrong_length_is_refused_before_the_body(
+        self, model_root, monkeypatch, caplog
+    ):
         opener = serving(FILES)
         encoder = FILES["encoder.int8.onnx"]
         opener._responses["https://models.example/encoder.int8.onnx"] = FakeResponse(
@@ -181,8 +186,10 @@ class TestStreamingDownload:
         success, message = run_async(service.download_model())
 
         assert success is False
-        assert "failed verification" in message
-        assert "encoder.int8.onnx" in message
+        assert message == _changed(f"streaming model ({LATENCY}ms)")
+        # The two sizes are for the log, not for the person.
+        assert f"as {len(encoder) + 1} bytes" in caplog.text
+        assert f"expected {len(encoder)} in total" in caplog.text
         assert list(model_root.iterdir()) == []
 
     def test_an_interrupted_transfer_resumes_where_it_stopped(self, model_root, monkeypatch):

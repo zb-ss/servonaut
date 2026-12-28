@@ -11,6 +11,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path, PureWindowsPath
@@ -133,6 +134,12 @@ _POLICY_MAXIMUMS = {
 class ArtifactSmokeError(RuntimeError):
     """Raised when an artifact or smoke result violates its fixed contract."""
 
+    # Filled in when a process failed, for the saved evidence. All three hold
+    # only fixed names and numbers, never output, paths or arguments.
+    command: str | None = None
+    cause: str | None = None
+    elapsed_ms: int | None = None
+
 
 @dataclass(frozen=True)
 class SmokePolicy:
@@ -226,6 +233,13 @@ class _CallerIsolationProof:
 
 def _fail(message: str) -> NoReturn:
     raise ArtifactSmokeError(message)
+
+
+def _fail_process(message: str, cause: str, elapsed_seconds: float) -> NoReturn:
+    error = ArtifactSmokeError(message)
+    error.cause = cause
+    error.elapsed_ms = round(elapsed_seconds * 1000)
+    raise error
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -581,6 +595,30 @@ def _contains_caller_canary(data: bytes) -> bool:
     return any(value.encode("ascii") in data for value in canaries)
 
 
+_PROCESS_FAILURES = {
+    "timeout": ("smoke process timed out or failed during input", "time-limit"),
+    "overflow": ("smoke process exceeded its output limit", "output-limit"),
+    "read-error": ("smoke process output could not be read", "output-unreadable"),
+    "input-error": ("smoke process did not consume its bounded input", "input-not-taken"),
+}
+# The causes a failed process can have, as the saved evidence names them.
+PROCESS_CAUSES = frozenset(
+    {cause for _message, cause in _PROCESS_FAILURES.values()}
+    | {"not-started", "drain-unfinished"}
+)
+# The commands of the native check, as the saved evidence names them.
+SMOKE_COMMANDS = (
+    "version",
+    "help",
+    "update",
+    "list_backups",
+    "bad_argument",
+    "mcp_install",
+    "artifact_selftest",
+    "artifact_selftest_invalid_token",
+)
+
+
 def run_bounded_process(
     argv: Sequence[str],
     *,
@@ -602,6 +640,7 @@ def run_bounded_process(
         or len(stdin) > output_limit
     ):
         _fail("smoke process argv is invalid")
+    started = time.monotonic()
     try:
         result = run_bounded_command_process(
             argv,
@@ -613,17 +652,18 @@ def run_bounded_process(
             stdin=stdin,
         )
     except OSError as error:
-        raise ArtifactSmokeError("smoke process could not be started") from error
+        failed = ArtifactSmokeError("smoke process could not be started")
+        failed.cause = "not-started"
+        failed.elapsed_ms = round((time.monotonic() - started) * 1000)
+        raise failed from error
+    # A stopped process often leaves its output open too: name why it was stopped.
+    if result.failure in _PROCESS_FAILURES:
+        message, cause = _PROCESS_FAILURES[result.failure]
+        _fail_process(message, cause, result.elapsed_seconds)
     if not result.cleaned_up:
-        _fail("smoke output drain did not finish")
-    if result.failure == "timeout":
-        _fail("smoke process timed out or failed during input")
-    if result.failure == "overflow":
-        _fail("smoke process exceeded its output limit")
-    if result.failure == "read-error":
-        _fail("smoke process output could not be read")
-    if result.failure == "input-error":
-        _fail("smoke process did not consume its bounded input")
+        _fail_process(
+            "smoke output drain did not finish", "drain-unfinished", result.elapsed_seconds
+        )
     assert result.exit_code is not None
     return _ProcessResult(
         result.exit_code,
@@ -819,6 +859,9 @@ def run_smoke(request: SmokeRequest, policy: SmokePolicy) -> SmokeResult:
             # private home behind, which would hide why it was stopped.
             if proof is not None:
                 _verify_selftest_caller(proof, result)
+        except ArtifactSmokeError as error:
+            error.command = name
+            raise
         finally:
             if proof is not None:
                 _close_selftest_caller(proof)

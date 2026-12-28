@@ -239,7 +239,9 @@ class TestHetznerObjectStorageConstruction:
         assert len(hetzner_calls) == 0
         mock_logger.warning.assert_called()
 
-    def test_hetzner_resolve_secret_called_for_credentials(self):
+    def test_hetzner_resolve_secret_called_for_credentials(self, monkeypatch):
+        monkeypatch.setenv("HETZNER_KEY", "set")
+        monkeypatch.setenv("HETZNER_SECRET", "set")
         config = _make_config(
             hetzner_key="$HETZNER_KEY", hetzner_secret="$HETZNER_SECRET",
             hetzner_region="fsn1",
@@ -352,7 +354,9 @@ class TestOVHObjectStorageConstruction:
         assert len(ovh_calls) == 0
         mock_logger.warning.assert_called()
 
-    def test_ovh_resolve_secret_called_for_credentials(self):
+    def test_ovh_resolve_secret_called_for_credentials(self, monkeypatch):
+        monkeypatch.setenv("OVH_KEY", "set")
+        monkeypatch.setenv("OVH_SECRET", "set")
         config = _make_config(
             ovh_key="$OVH_KEY", ovh_secret="$OVH_SECRET", ovh_region="gra",
         )

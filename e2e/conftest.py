@@ -58,6 +58,14 @@ def pytest_configure(config: pytest.Config) -> None:
             f"the end-to-end suite needs the e2e and provider extras ({', '.join(missing)} "
             f"not installed): {_bootstrap.INSTALL_HINT}"
         )
+    if not hasattr(config, "workerinput"):  # the workers get a --basetemp of their own
+        problem = _bootstrap.worker_basetemp_problem(
+            config.option.basetemp,
+            getattr(config.option, "numprocesses", None),
+            CTX.protected_dirs,
+        )
+        if problem:
+            raise pytest.UsageError(problem)
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:

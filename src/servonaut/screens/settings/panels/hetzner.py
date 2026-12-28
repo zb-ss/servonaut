@@ -26,6 +26,7 @@ from textual.widgets import Button, Input, Static, Switch
 
 from servonaut.config.accounts import HETZNER_ROBOT
 from servonaut.i18n import tr
+from servonaut.screens._provider_accounts import settings_status
 from servonaut.screens.settings.hetzner_robot import RobotAccountsSection
 from servonaut.screens.settings.accounts import (
     HetznerAccountsSection,
@@ -324,7 +325,7 @@ class HetznerPanel(SettingsPanel):
         if h is None or not h.enabled:
             label.update(tr("Status: Not configured"))
         elif h.api_token:
-            label.update(tr("Status: Configured and enabled"))
+            label.update(settings_status(self.app, "hetzner", tr("Status: Configured and enabled")))
         else:
             label.update(tr("Status: Enabled but no token — run Setup Hetzner"))
 

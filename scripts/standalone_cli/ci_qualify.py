@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import CodeType
@@ -726,6 +726,7 @@ def qualify(request: QualificationRequest) -> QualificationResult:
     operation_passed = False
     cleanup_passed = False
     failure_code: _FailureCode | None = None
+    failed_command: dict[str, object] | None = None
     fallback_failure_code: _FailureCode = "build"
 
     try:
@@ -809,6 +810,7 @@ def qualify(request: QualificationRequest) -> QualificationResult:
     except Exception as error:  # noqa: BLE001 - emits only a closed finite code
         operation_passed = False
         failure_code = _classify_failure(error, fallback_failure_code)
+        failed_command = _failed_command(error)
     finally:
         cleanup_passed = _cleanup_private_outputs(
             root_owner,
@@ -832,13 +834,35 @@ def qualify(request: QualificationRequest) -> QualificationResult:
         failure_code = None
     elif failure_code is None:
         failure_code = "unknown"
-    public_status = _write_status(public, request, status, completed, failure_code)
+    public_status = _write_status(
+        public, request, status, completed, failure_code, failed_command
+    )
     return QualificationResult(
         request.target_name,
         status,
         tuple(completed),
         public_status,
     )
+
+
+def _failed_command(error: BaseException) -> dict[str, object] | None:
+    """Which command of a failed check failed, why, and how long it had run."""
+    current: BaseException | None = error
+    for _ in range(_MAX_FAILURE_EXCEPTION_NODES):
+        if current is None:
+            break
+        if type(current) is _smoke_artifact.ArtifactSmokeError and current.cause:
+            if current.cause not in _smoke_artifact.PROCESS_CAUSES:
+                break
+            command = current.command
+            return {
+                # Null for a command of the container check.
+                "command": command if command in _smoke_artifact.SMOKE_COMMANDS else None,
+                "cause": current.cause,
+                "elapsed_ms": int(current.elapsed_ms or 0),
+            }
+        current = current.__cause__ or current.__context__
+    return None
 
 
 def _classify_failure(error: BaseException, fallback: _FailureCode) -> _FailureCode:
@@ -1176,6 +1200,7 @@ def _write_status(
     status: Literal["passed", "failed"],
     completed: Sequence[str],
     failure_code: _FailureCode | None,
+    failed_command: Mapping[str, object] | None = None,
 ) -> Path:
     if any(stage not in _STAGES for stage in completed) or len(set(completed)) != len(
         completed
@@ -1185,16 +1210,19 @@ def _write_status(
         status == "failed" and failure_code not in _FAILURE_CODES
     ):
         raise QualificationError("qualification failure code is invalid")
+    document: dict[str, object] = {
+        "schema_version": 1,
+        "target": request.target_name,
+        "status": status,
+        "completed_stages": list(completed),
+        "completed_stage_count": len(completed),
+        "failure_code": failure_code,
+    }
+    if status == "failed" and failed_command is not None:
+        document["failed_command"] = dict(failed_command)
     return write_public_json(
         public.path / _STATUS_NAME,
-        {
-            "schema_version": 1,
-            "target": request.target_name,
-            "status": status,
-            "completed_stages": list(completed),
-            "completed_stage_count": len(completed),
-            "failure_code": failure_code,
-        },
+        document,
         forbidden_roots=(
             request.checkout,
             request.qualification_root,

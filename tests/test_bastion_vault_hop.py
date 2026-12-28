@@ -422,7 +422,8 @@ class TestBastionHopHint:
         for runtime in (None, _Runtime(unlocked=False)):
             hint = bastion_hop_hint(PROFILE, [APP, BASTION, TEAM_BASTION], runtime)
             assert hint is not None and hint.startswith("Team Devs shares the bastion 9.9.9.9 with its own key")
-            assert "servonaut vault setup" in hint and "the hop uses your own SSH setup" in hint
+            assert "`servonaut vault status` says what to do" in hint and "vault setup" not in hint
+            assert "the hop uses your own SSH setup" in hint
 
     def test_the_teams_own_row_of_the_bastion(self):
         hint = bastion_hop_hint(PROFILE, [APP, TEAM_BASTION], None)

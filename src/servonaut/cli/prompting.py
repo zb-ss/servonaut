@@ -96,6 +96,9 @@ def _read_hidden_or_piped(prompt: str, stream: TextIO | None) -> str:
             return getpass.getpass(prompt) if stream is None else getpass.getpass(prompt, stream=stream)
         except getpass.GetPassWarning:
             pass
+        except EOFError:
+            # Only the controlling terminal can end here: somebody pressed Ctrl-D at the question.
+            raise StoppedAtQuestion from None
     out = stream or sys.stderr
     print(prompt, end="", file=out, flush=True)
     line = sys.stdin.readline()

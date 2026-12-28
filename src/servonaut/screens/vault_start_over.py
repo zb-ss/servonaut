@@ -168,8 +168,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
                     yield ActionButton(tr("Create vault"), "c", id="vso_create")
         yield Footer()
 
-    async def on_mount(self) -> None:
-        await super().on_mount()
+    def on_mount(self) -> None:
         if self.is_being_dismantled():
             return
         for box in (self.query_one("#vso_main"), self.query_one("#vso_side")):

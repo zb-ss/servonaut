@@ -535,6 +535,12 @@ jobs:
           if [[ "${{ steps.qualify.outputs.status }}" == "passed" ]]; then
             for NAME in "${MANDATORY_REPORTS[@]}"; do test -f "${DESTINATION_DIRECTORY}/${NAME}"; done
           fi
+          if [[ "${{ steps.qualify.outputs.status }}" != "passed" && -f "${DESTINATION_DIRECTORY}/warnings.json" ]]; then
+            env -u PYTHONPATH -u PYTHONHOME -u PYTHONUSERBASE -u PIP_CONFIG_FILE \
+            "${QUALIFIED_PYTHON}" -m scripts.standalone_cli.warning_summary \
+              --target "${TARGET}" "${DESTINATION_DIRECTORY}/warnings.json" \
+              || echo "warning summary unavailable" >&2
+          fi
       - name: Upload sanitized qualification status
         id: upload
         if: always() && steps.qualification-env.outputs.root != '' && steps.sanitize.outcome == 'success'

@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from servonaut.services.api_client import APIError, VaultFormatRequiredError
+from servonaut.services.retry_after import retry_after_seconds, wait_text
 from servonaut.utils.validation import ValidationError
 
 from . import crypto, newer_grants, newer_items, newer_start_over
@@ -107,12 +108,18 @@ def seen_gone_in_this_run(note: Mapping[str, Any]) -> bool:
     return note.get("seen_gone") == _RUN
 
 
+def _wait(exc: APIError) -> str:
+    """When to try again after a rate limit."""
+    return wait_text(retry_after_seconds(exc))
+
+
 def _refusal(exc: BaseException) -> StartOverRefused:
     """Why a read before the request stops it."""
     if isinstance(exc, IdentityStoreError) and str(exc) == NO_LOCAL_IDENTITY:
         return StartOverRefused("no_local_identity")
     if isinstance(exc, APIError) and exc.code in _SERVICE_CODES:
-        return StartOverRefused(_SERVICE_CODES[exc.code])
+        code = _SERVICE_CODES[exc.code]
+        return StartOverRefused(code, _wait(exc) if code == "rate_limited" else "")
     return StartOverRefused("could_not_check", vault_failure_reason(exc))
 
 
@@ -481,9 +488,9 @@ class StartOverFlow:
             refused = exc.code in _SERVICE_CODES or (400 <= status < 500 and status not in _UNSETTLED_STATUSES)
             if refused and exc.status != 404:
                 self._take_back_note(written, earlier)
-                raise StartOverRefused(
-                    _SERVICE_CODES.get(exc.code, "refused"), vault_failure_reason(exc), from_service=True,
-                ) from exc
+                code = _SERVICE_CODES.get(exc.code, "refused")
+                reason = _wait(exc) if code == "rate_limited" else vault_failure_reason(exc)
+                raise StartOverRefused(code, reason, from_service=True) from exc
             outcome = "already_removed" if exc.status == 404 else "removed"
             return await self._settle(vault_id, outcome, exc)
         except Exception as exc:

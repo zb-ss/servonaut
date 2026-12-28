@@ -47,13 +47,13 @@ def test_no_vault_identity_names_the_team_and_the_vault_screen():
     exc = _locked_failure(_row())
     assert native_failure_message(exc, _row(), surface="tui") == (
         "Team Example team shares this server with its own key, which needs this computer's "
-        "Servonaut Vault identity. Open Vault and choose Setup (or unlock it there), then connect again."
+        "Servonaut Vault identity: the Vault screen says what to do, then connect again."
     )
 
 
 def test_no_vault_identity_keeps_the_command_for_the_cli():
     message = native_failure_message(_locked_failure(_row()), _row(), surface="cli")
-    assert message.endswith("set it up with `servonaut vault setup` (or unlock it), then connect again.")
+    assert message.endswith("`servonaut vault status` says what to do, then connect again.")
     assert "Team Example team shares" in message
 
 
@@ -94,7 +94,7 @@ def test_connecting_without_a_vault_identity_shows_the_next_step_in_the_tui():
 
     message = app.notify.call_args.args[0]
     assert message.startswith("Team Example team shares this server with its own key")
-    assert "Open Vault and choose Setup" in message
+    assert "the Vault screen says what to do" in message
     assert "VaultResolutionError" not in message
     assert app.notify.call_args.kwargs["markup"] is False
 
@@ -110,8 +110,8 @@ def test_a_lease_lookup_without_a_vault_identity_has_a_plain_message():
         # Leases serve every surface, so both ways to set it up are named.
         assert str(exc) == (
             "Team Example team shares this server with its own key, which needs this computer's "
-            "Servonaut Vault identity: set it up (or unlock it) on Servonaut's Vault screen or with "
-            "`servonaut vault setup`, then try again."
+            "Servonaut Vault identity: Servonaut's Vault screen or `servonaut vault status` says what "
+            "to do, then try again."
         )
     else:
         raise AssertionError("the lookup did not fail")

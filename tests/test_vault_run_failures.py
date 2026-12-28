@@ -84,7 +84,8 @@ def test_the_other_vaults_are_processed_after_one_failed(error):
     (httpx.ConnectError(_SERVER_TEXT), "the Servonaut service did not answer"),
     (httpx.ReadTimeout(_SERVER_TEXT), "the Servonaut service did not answer"),
     (ConnectionError(_SERVER_TEXT), "the Servonaut service did not answer"),
-    (RateLimitedError(code="rate_limited", message=_SERVER_TEXT, status=429), "HTTP 429, rate_limited"),
+    (RateLimitedError(code="rate_limited", message=_SERVER_TEXT, status=429),
+     "too many requests; try again later; HTTP 429, rate_limited"),
 ])
 def test_no_answer_or_the_read_limit_leaves_the_later_vaults_unasked(error, reason):
     service = _service({_IDS[0]: error})
@@ -172,6 +173,16 @@ def test_the_summary_names_the_failed_vault_and_keeps_the_others():
     assert summary.startswith("No one is waiting for access. ")
     assert 'The vault "team-1" was not processed: HTTP 404, not_found.' in summary
     assert _SERVER_TEXT not in summary
+
+
+@pytest.mark.parametrize(("status", "code"), [(429, "rate_limited"), (500, "server_error")])
+def test_the_summary_does_not_say_to_run_again_at_once_after_a_limit_or_a_fault(status, code):
+    error = APIError(code=code, message=_SERVER_TEXT, status=status)
+
+    summary = grant_summary(_run(_service({_IDS[0]: error})))
+
+    assert f"; HTTP {status}, {code}" in summary
+    assert "Run this again" not in summary
 
 
 def test_the_summary_of_an_unexpected_failure_shows_no_exception():

@@ -43,8 +43,8 @@ def test_data_that_does_not_verify_is_said_in_words_and_other_failures_are_not_m
 
     assert said.startswith("the data could not be verified on this computer")
     assert "item 1" not in said
-    assert vault_failure_reason(VaultStateError("changed meanwhile")) == "VaultStateError"
-    assert vault_failure_reason(IdentityPinChangedError("member 1")) == "IdentityPinChangedError"
+    assert vault_failure_reason(VaultStateError("changed meanwhile")).startswith("the vault's data is not")
+    assert vault_failure_reason(IdentityPinChangedError("member 1")).startswith("a member's vault identity changed")
 
 
 def test_a_server_that_refuses_a_connection_is_not_the_service() -> None:
@@ -72,9 +72,9 @@ def test_api_error_shows_status_and_safe_code_but_never_message() -> None:
 
 
 def test_api_error_with_unsafe_code_shows_status_only() -> None:
-    exc = APIError(code="Bad Code <script>", message="server text", status=500)
+    exc = APIError(code="Bad Code <script>", message="server text", status=400)
 
-    assert vault_failure_reason(exc) == "HTTP 500"
+    assert vault_failure_reason(exc) == "HTTP 400"
 
 
 def test_inactive_device_with_unknown_status_falls_back_to_code() -> None:
@@ -302,3 +302,11 @@ def test_key_in_use_from_usage_with_and_without_new_keys() -> None:
     assert (old.other_members, old.other_servers, old.can_unbind) == (0, 0, False)
     new = VaultKeyInUse.from_usage({**base, "other_members": {"members": 2, "servers": 4}, "can_unbind": True})
     assert (new.other_members, new.other_servers, new.can_unbind) == (2, 4, True)
+
+
+@pytest.mark.parametrize(("status", "code"), [(429, "rate_limited"), (500, "server_error"), (503, "server_error")])
+def test_a_limit_or_fault_has_no_brackets_because_callers_put_the_reason_in_brackets(status: int, code: str) -> None:
+    reason = vault_failure_reason(APIError(code=code, message="server text", status=status))
+
+    assert "(" not in reason and ")" not in reason
+    assert reason.endswith(f"; HTTP {status}, {code}")

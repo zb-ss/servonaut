@@ -43,6 +43,7 @@ from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_service,
+    hetzner_token_problem,
     inventory,
     registry_for,
     show_account_labels,
@@ -269,7 +270,8 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _refresh(self) -> None:
         if inventory(self.app, "hetzner") is None:
-            self._set_status(tr(
+            problem = hetzner_token_problem(self.app)
+            self._set_status(literal(problem, "$text-error") if problem else tr(
                 "[$text-error]Hetzner Cloud is not configured. "
                 "Visit Settings → Hetzner first.[/$text-error]"
             ))

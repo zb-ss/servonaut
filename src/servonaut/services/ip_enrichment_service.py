@@ -24,11 +24,11 @@ import asyncio
 import ipaddress
 import json
 import logging
-import os
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, Iterable, List, Optional
 
+from servonaut.config.secrets import reference_problem, resolve_secret
 from servonaut.utils.endpoints import endpoint_override
 from servonaut.utils.tls import build_opener
 
@@ -68,11 +68,15 @@ def abuseipdb_base_url() -> str:
 
 
 def _resolve_key(raw: str) -> str:
-    """Resolve a config value that may use ``$ENV_VAR`` indirection."""
-    raw = (raw or "").strip()
-    if raw.startswith("$"):
-        return os.environ.get(raw[1:], "")
-    return raw
+    """Resolve a config value that may be a ``$ENV_VAR`` or ``file:`` reference."""
+    return resolve_secret((raw or "").strip())
+
+
+def abuseipdb_key_problem(config: Any) -> str:
+    """Why the configured AbuseIPDB key yields nothing, or "" (also when none is set)."""
+    raw = getattr(config, "abuseipdb_api_key", "")
+    value = raw.strip() if isinstance(raw, str) else ""
+    return reference_problem("AbuseIPDB API key", [("abuseipdb_api_key", value)])
 
 
 class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
