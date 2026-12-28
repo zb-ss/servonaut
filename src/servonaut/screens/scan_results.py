@@ -8,7 +8,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical
 from textual.widgets import Footer, Static, Button, DataTable, TextArea
-from textual.worker import Worker
+from textual.worker import Worker, WorkerState
 
 from servonaut.i18n import tr, trn
 from servonaut.utils.markup import escape_markup as escape, inert_text
@@ -232,7 +232,10 @@ class ScanResultsScreen(WorkspaceScreen):
             event: Worker state changed event.
         """
         if event.worker.name == "scan_server":
-            if event.worker.is_finished:
+            # The event's own state, not the worker's: a quick scan is already
+            # finished when its first events arrive, and a scan replaced by a
+            # newer one (cancelled) has nothing to report.
+            if event.state in (WorkerState.SUCCESS, WorkerState.ERROR):
                 status = self.query_one("#scan_status", Static)
 
                 error = event.worker.error

@@ -169,9 +169,11 @@ def test_refresh_shows_one_line_with_the_cache_age() -> None:
 
 def test_failure_reasons_are_literal_clipped_and_redacted() -> None:
     load = _load("ovh", has_rows=True)
+    load.start("aws", has_rows=False)
+    load.first_run = True  # the block shows reasons while others still load
     load.finish("ovh", count=2, error="[bold]x[/bold] 1.2.3.4 " + "y" * 200)
     content = render_load(load, lambda text: text.replace("1.2.3.4", "stand-in"))
-    line = content.plain
+    line = content.plain.splitlines()[1]
     assert line.startswith("⚠ OVH · stale: [bold]x[/bold] stand-in")
     assert "1.2.3.4" not in line and line.endswith("…")
     assert len(line) < 120

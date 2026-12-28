@@ -446,7 +446,7 @@ class TestNotifyTimeoutPath:
                 "timeout": timeout,
             })
 
-        with patch("textual.app.App.notify", side_effect=_super_notify):
+        with patch("servonaut.widgets.notice_start.NoticeStartApp.notify", side_effect=_super_notify):
             ServonautApp.notify(app, "hello", timeout=4.0)
 
         assert captured, "super().notify was not called"
@@ -469,7 +469,7 @@ class TestNotifyTimeoutPath:
         ):
             captured.append({"message": message, "timeout": timeout})
 
-        with patch("textual.app.App.notify", side_effect=_super_notify):
+        with patch("servonaut.widgets.notice_start.NoticeStartApp.notify", side_effect=_super_notify):
             ServonautApp.notify(app, "Server 10.0.0.1 failed", timeout=5.0)
 
         assert captured

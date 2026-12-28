@@ -139,6 +139,9 @@ class CachedProvider:
         self.last_fetch_exception: Optional[BaseException] = None
         # True when the last listing left part of the account out.
         self.last_fetch_partial: bool = False
+        # The same as ``last_fetch_error`` for a listing that answered, one
+        # ``(scope, message)`` per problem; a scope may be empty.
+        self.last_fetch_gaps: List[Tuple[str, str]] = []
         # Counts power calls begun and ended: a listing that overlaps one may
         # hold the state from before it.
         self._power_changes = 0
@@ -173,6 +176,7 @@ class CachedProvider:
             if cached is not None:
                 # What the listing could not report holds for its rows too.
                 instances, self.last_fetch_error = cached
+                self.last_fetch_gaps = self._gaps_in(self._read_cache(), self.last_fetch_error)
                 self.last_fetch_exception = None
                 self.last_fetch_partial = self.last_fetch_error is not None
                 return instances
@@ -191,20 +195,26 @@ class CachedProvider:
 
         listed = [rows.record_to_row(self.family, record) for record in listing.servers]
         problems = self._report(listing, rejected)
+        gaps = self._gaps(listing, rejected)
         self.last_fetch_exception = None
         if not listing.complete or _has_own_problems(answer):
             self.last_fetch_error = self._scrub(
                 "; ".join(problems) or _not_every_server(title_for(self.family))
             )
             self.last_fetch_partial = True
+            gaps = gaps or [("", _not_every_server(title_for(self.family)))]
         else:
             self.last_fetch_error = self._left_out(rejected) if rejected else None
             self.last_fetch_partial = bool(rejected)
+            # Only rejected records leave servers out of this listing.
+            gaps = gaps if rejected else []
+        self.last_fetch_gaps = gaps
         if not listing.complete:
             return listed
         overlapped = power_changes != self._power_changes
         self._save_cache(
             listed, datetime.min if overlapped else datetime.now(), self.last_fetch_error,
+            gaps,
         )
         return listed
 
@@ -226,6 +236,19 @@ class CachedProvider:
             logger.warning("%s listing: %s", title_for(self.family), line)
         return lines
 
+    def _gaps(
+        self, listing: ServerListing, rejected: Sequence[ListingProblem],
+    ) -> List[Tuple[str, str]]:
+        """What :meth:`_report` says, as ``(scope, message)`` pairs."""
+        skipped = {id(problem) for problem in rejected}
+        gaps = [
+            (self._scrub(problem.scope or ""), self._scrub(problem.message))
+            for problem in listing.problems if id(problem) not in skipped
+        ]
+        if rejected:
+            gaps.append(("", self._left_out(rejected)))
+        return gaps
+
     def get_cached_instances(self) -> List[dict]:
         """Whatever is cached, regardless of age."""
         return self._load_cache(ignore_ttl=True) or []
@@ -236,6 +259,34 @@ class CachedProvider:
 
     def is_cache_fresh(self) -> bool:
         return self._load_cache() is not None
+
+    def saved_problem(self) -> Optional[str]:
+        """What the fresh saved list left out, or None. Reads the file only."""
+        entry = self._load_entry()
+        return None if entry is None else entry[1]
+
+    def saved_gaps(self) -> List[Tuple[str, str]]:
+        """:meth:`saved_problem`, one ``(scope, message)`` per problem."""
+        problem = self.saved_problem()
+        return self._gaps_in(self._read_cache(), problem) if problem else []
+
+    @staticmethod
+    def _gaps_in(data: Optional[dict], problem: Optional[str]) -> List[Tuple[str, str]]:
+        """The pairs saved beside *problem*; the whole text where there are none."""
+        if not problem:
+            return []
+        saved = data.get("gaps") if data else None
+        if isinstance(saved, list) and saved and all(
+            isinstance(pair, list) and len(pair) == 2 and all(isinstance(part, str) for part in pair)
+            for pair in saved
+        ):
+            return [(scope, message) for scope, message in saved]
+        return [("", problem)]
+
+    @property
+    def last_fetch_left_out(self) -> bool:
+        """Whether the last listing answered, but without part of the account."""
+        return self.last_fetch_partial
 
     def listing_record(self) -> "ListingRecord":
         """Where a CLI lookup remembers a failed listing."""
@@ -363,6 +414,7 @@ class CachedProvider:
             # soon; any other failure is remembered for longer.
             error = ConnectionError(failure.message)
             error.__cause__ = failure
+        self.last_fetch_gaps = []
         self.last_fetch_error = failure.message
         self.last_fetch_exception = error
         self.last_fetch_partial = False
@@ -419,12 +471,15 @@ class CachedProvider:
 
     def _save_cache(
         self, instances: List[dict], written_at: datetime, problem: Optional[str],
+        gaps: Sequence[Tuple[str, str]] = (),
     ) -> None:
         from servonaut.utils.atomic_file import write_json_atomic
 
         data = {"timestamp": written_at.isoformat(), "instances": instances}
         if problem:
             data["problem"] = problem
+            if gaps:
+                data["gaps"] = [list(pair) for pair in gaps]
         try:
             write_json_atomic(self._cache_path, data, sweep_older_than=self._cache_ttl_seconds)
         except OSError as exc:
@@ -439,4 +494,5 @@ class CachedProvider:
         cached = self._load_entry(ignore_ttl=True)
         if cached is not None:
             instances, problem = cached
-            self._save_cache(instances, datetime.min, problem)
+            gaps = self._gaps_in(self._read_cache(), problem)
+            self._save_cache(instances, datetime.min, problem, gaps)

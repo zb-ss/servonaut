@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from textual.app import App
 from textual.widgets import Button, DataTable, Input, Static
+from textual.worker import WorkerState
 
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.key_management import KeyManagementScreen
@@ -155,3 +156,20 @@ async def test_a_letter_key_is_typed_and_the_delete_button_stays_keyless() -> No
             for binding in KeyManagementScreen.BINDINGS
         )
         assert remove.label.plain.endswith("Del▌")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("states, said", [
+    ((WorkerState.PENDING, WorkerState.RUNNING, WorkerState.SUCCESS), 1),
+    ((WorkerState.CANCELLED,), 0),
+])
+async def test_an_added_key_is_reported_once_and_a_replaced_job_not_at_all(states, said) -> None:
+    app = _KeyHostApp({})
+    async with app.run_test(headless=True) as pilot:
+        await pilot.pause()
+        app.notifications.clear()
+        ended = SimpleNamespace(name="add_key", is_finished=True, error=None, result=True)
+        for state in states:
+            app.screen_under_test.on_worker_state_changed(SimpleNamespace(worker=ended, state=state))
+        messages = [message for message, _severity in app.notifications]
+    assert messages == ["Key added to SSH agent successfully"] * said
