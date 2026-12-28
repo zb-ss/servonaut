@@ -481,10 +481,12 @@ async def _dispatch_tool(
         refused = refusal(name) if callable(refusal) else None
         if isinstance(refused, str) and refused:
             return [TextContent(type="text", text=refused)]
-        safe_args = tidy_arguments(name, safe_args)
-        problem = argument_problem(
-            name, safe_args, full_schema=True,
-        ) or schema_rule_problem(name, safe_args)
+        problem = None
+        if connector is None:  # a connector's tool checks its own arguments
+            safe_args = tidy_arguments(name, safe_args)
+            problem = argument_problem(
+                name, safe_args, full_schema=True,
+            ) or schema_rule_problem(name, safe_args)
         if problem:
             if audit is not None:
                 audit.log(name, _fallback_audit_args(safe_args), "", False, "invalid_arguments")
