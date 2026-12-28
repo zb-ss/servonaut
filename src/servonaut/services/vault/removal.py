@@ -23,6 +23,7 @@ from servonaut.utils.validation import ValidationError
 
 from . import crypto, newer_grants, newer_items, newer_start_over
 from .app_update import needs_app_update, update_needed_message
+from .chain import VaultRefused
 from .display import shown_text, terminal_safe
 from .errors import (
     NO_LOCAL_IDENTITY, EarlierRemovalFinished, StartOverRefused, loggable_failure, vault_failure_reason,
@@ -294,6 +295,10 @@ class StartOverFlow:
             if exc.status == 404:
                 raise StartOverRefused("vault_gone") from exc
             raise
+        except VaultRefused as exc:
+            if exc.code != "vault_discarded":
+                raise
+            raise StartOverRefused("vault_gone") from exc  # removed from this computer
         if vault.get("kind") != "personal" or not service.items.is_own_personal_vault(vault):
             raise StartOverRefused("not_personal")
         switch = service.vaults._switch

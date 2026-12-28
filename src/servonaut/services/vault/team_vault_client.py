@@ -354,7 +354,8 @@ class TeamVaultClient:
         if not path.startswith("/api/v1/vaults/"):
             return
         parts = path.split("/")
-        self._refuse_removed(parts[4].partition("?")[0])
+        # Refused before anything is sent, so nothing is said about what the service holds.
+        self._refuse_removed(parts[4].partition("?")[0], "vault_discarded")
         # Removing a vault needs no key.
         if method == "GET" or parts[5:] == ["discard"] or parts[4] not in self._newer:
             return
@@ -373,10 +374,13 @@ class TeamVaultClient:
         if not ((uses_key or changes_key) and chain is not None and not chain.update_needed and self._switch.usable()):
             raise refusal(self._switch)
 
-    def _refuse_removed(self, vault_id: str) -> None:
-        """A removed vault that the service shows again is not read or written."""
+    def _refuse_removed(self, vault_id: str, code: str = "vault_removed") -> None:
+        """A removed vault is not read or written.
+
+        The default *code* is for an answer of the service that shows it again.
+        """
         if vault_id and self._state.was_discarded(vault_id) is True:
-            raise VaultRefused("vault_removed")
+            raise VaultRefused(code)
 
     def last_verified(self, vault_id: str) -> Mapping[str, Any] | None:
         """The answer this vault was last verified with, while the newer format is on."""

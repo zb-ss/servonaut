@@ -671,6 +671,20 @@ async def test_starting_over_again_finishes_the_earlier_removal_without_a_second
     assert world.posted == [] and world.forgotten == [(VAULT_ID, USER)]
 
 
+@pytest.mark.asyncio
+async def test_a_review_of_a_vault_removed_from_here_says_it_is_gone(tmp_path):
+    world = World(tmp_path)
+    del world.service.vaults.fetch_vault  # the real one
+    world.state.forget_vault(VAULT_ID)
+
+    with pytest.raises(StartOverRefused) as caught:
+        await world.flow.review(VAULT_ID, [])
+
+    assert caught.value.code == "vault_gone"
+    world.api.request_signed.assert_not_awaited()
+    world.api.get.assert_not_awaited()
+
+
 # -- a request without an answer -------------------------------------------------------
 
 

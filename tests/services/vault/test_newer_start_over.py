@@ -294,9 +294,12 @@ async def test_a_removed_vault_is_asked_nothing(tmp_path, switch):
     for call in calls:
         with pytest.raises(VaultRefused) as caught:
             await call()
-        assert caught.value.code == "vault_removed"
-    with pytest.raises(VaultRefused):
+        assert caught.value.code == "vault_discarded"
+        # Nothing was answered, so there is nothing to contradict.
+        assert not isinstance(caught.value, crypto.IntegrityError)
+    with pytest.raises(VaultRefused) as shown:  # an answer in hand that shows it again
         vaults.verify_vault(world.vault)
+    assert shown.value.code == "vault_removed"
     world.api.request_signed.assert_not_awaited()
 
 

@@ -46,6 +46,7 @@ _MESSAGES = {
     "rolled_back": "the vault's history is older than, or differs from, what this computer has seen",
     "head_moved": "another Servonaut window has a newer state of this vault; read the vault again",
     "vault_removed": "this vault was removed for good, but the Servonaut service shows it again",
+    "vault_discarded": "this vault was removed for good; nothing was asked of the service or changed",
     "current_version": "the vault's current version does not match its signed history",
     "kind_scope": "the Servonaut service describes the wrong kind of vault",
     "personal_owner": "this personal vault does not belong to your current vault identity",
