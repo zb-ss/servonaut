@@ -261,6 +261,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 56
     CONTENT_NARROW_WIDTH = 104
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (32, "-tall")]
     BINDINGS = [Binding("escape", "back", tr("Back")), Binding("f5", "refresh", tr("Refresh"))]
 
     def __init__(self, account: str = "") -> None:
@@ -281,7 +282,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
         yield WorkspaceControls(tr("Hetzner firewalls"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
-            with Vertical(id="hetzner_firewalls_workspace", classes="workspace-content provider-inspect"):
+            with Vertical(id="hetzner_firewalls_workspace", classes="workspace-content provider-inspect provider-inspect-rows"):
                 yield Static(tr("Hetzner firewalls"), classes="screen-title")
                 yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account, label=tr("Project"),
                                     id="hetzner_firewalls_project", always_show=True)

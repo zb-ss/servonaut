@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, TYPE_CHECKING, Tuple
 
 from servonaut.connectors import rules
 from servonaut.connectors.store import (
@@ -79,6 +79,12 @@ _ours: Dict[str, tuple] = {}
 _records: List[Record] = []
 _problems: List[RegistrationProblem] = []
 _seen: Optional[tuple] = None
+# ``_problems`` as the last finished sync left them, for readers that must not wait.
+_published: Tuple[RegistrationProblem, ...] = ()
+_listeners: List[Callable[[], None]] = []
+# Counts the syncs that found something else than the one before them.
+_generation = 0
+_found: tuple = ((), ())
 
 
 def sync(config: "AppConfig") -> List[RegistrationProblem]:
@@ -86,12 +92,55 @@ def sync(config: "AppConfig") -> List[RegistrationProblem]:
 
     Only looks at the files' dates when nothing changed since the last call.
     """
+    global _published, _generation, _found
     with _lock:
         try:
             _sync(config)
         except Exception as exc:  # noqa: BLE001 - connectors never stop the app
             logger.warning("The connectors could not be set up: %s", type(exc).__name__)
-        return list(_problems)
+        now = tuple(_records), tuple(_problems)
+        if now != _found:
+            _found, _generation = now, _generation + 1
+        found = list(_problems)
+        changed = tuple(found) != _published
+        _published = tuple(found)
+    if changed:
+        for listener in list(_listeners):
+            try:
+                listener()
+            except Exception as exc:  # noqa: BLE001 - a listener never stops a sync
+                logger.debug("A connector listener failed: %s", type(exc).__name__)
+    return found
+
+
+def generation() -> int:
+    """Changes when what is installed, or what is wrong with it, does.
+
+    Whoever built something from the connectors keeps the number it saw.
+    Reads nothing and never waits.
+    """
+    return _generation
+
+
+def may_have_connectors() -> bool:
+    """Whether a :func:`sync` could find anything, without reading a file."""
+    return bool(_records or _problems) or os.path.exists(default_root() / "installed.json")
+
+
+def problems() -> Tuple[RegistrationProblem, ...]:
+    """What the last :func:`sync` found wrong. Reads nothing and never waits."""
+    return _published
+
+
+def subscribe(listener: Callable[[], None]) -> None:
+    """Call *listener*, from the syncing thread, when :func:`problems` changes."""
+    if listener not in _listeners:
+        _listeners.append(listener)
+
+
+def unsubscribe(listener: Callable[[], None]) -> None:
+    if listener in _listeners:
+        _listeners.remove(listener)
 
 
 def usable() -> List[Tuple[Record, "Manifest"]]:
@@ -100,6 +149,37 @@ def usable() -> List[Tuple[Record, "Manifest"]]:
         return [
             (record, _ours[record.family][1])
             for record in _records if record.family in _ours
+        ]
+
+
+@dataclass(frozen=True)
+class Installed:
+    """An added connector, usable or not, for a screen that shows it."""
+
+    record: Record
+    manifest: Optional["Manifest"]  # None: the app can't use it
+    problems: Tuple[RegistrationProblem, ...]
+    # The title it is registered under, "" when it isn't registered.
+    registered_title: str = ""
+
+
+def installed(config: "AppConfig") -> List[Installed]:
+    """Every added connector with what is wrong with it.
+
+    Empty while connectors are switched off as a whole.
+    """
+    sync(config)
+    if config.connectors.enabled is not True:
+        return []
+    with _lock:
+        return [
+            Installed(
+                record,
+                _ours[record.family][1] if record.family in _ours else None,
+                tuple(item for item in _problems if item.family == record.family),
+                _ours[record.family][0].title if record.family in _ours else "",
+            )
+            for record in _records
         ]
 
 

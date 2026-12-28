@@ -34,6 +34,7 @@ class TestDoUnlock:
         screen.dismiss = MagicMock()
         app = MagicMock()
         app.notify = MagicMock()
+        app.screen_stack = [screen]
         patcher = patch.object(type(screen), "app", property(lambda self: app))
         patcher.start()
         screen._test_patcher = patcher

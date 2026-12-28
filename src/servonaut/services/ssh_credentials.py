@@ -210,9 +210,11 @@ async def vault_lease(
     native = requires_vault(instance)
     if vault_runtime is None or not callable(getattr(vault_runtime, "resolve_ssh", None)):
         if native:
-            raise VaultCredentialError(
+            from servonaut.services.vault.platform_support import vault_missing_reason
+
+            raise VaultCredentialError(vault_missing_reason(
                 "This server uses a Servonaut Vault key, but the vault is not available here."
-            )
+            ))
         return None
     key = lease_key(instance)
     if cache is None:

@@ -7,32 +7,22 @@ Nothing is installed without a yes at a terminal: there is no option for it.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import logging
 import sys
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import TYPE_CHECKING, Callable, List, Optional
 
 import servonaut
 from servonaut.cli import connector_text as text
+from servonaut.cli.connector import _answer
 from servonaut.connectors.install import releases
 from servonaut.connectors.limits import market_limits_from
 from servonaut.connectors.market import gate
-from servonaut.connectors.market.index_store import IndexStore
-from servonaut.connectors.market.refresh import (
-    DISABLED,
-    NOT_OPEN,
-    MarketRefresh,
-    Refreshed,
-    base_url,
-)
 from servonaut.connectors.market.service import ConnectorMarket, MarketError, Offer
 from servonaut.connectors.rules import ORIGIN_INDEX
 from servonaut.connectors.store import ConnectorStore, Record, default_root
-from servonaut.utils.endpoints import EndpointOverrideError
 
 if TYPE_CHECKING:
     from servonaut.config.manager import ConfigManager
@@ -48,35 +38,17 @@ def _now_text() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def _refresh(manager: "ConfigManager") -> None:
+def _refresh(market: ConnectorMarket) -> None:
     """Fetch the list; say what a failure means and go on with what is there."""
-    settings, root = gate.reader_settings(), default_root()
-    store = IndexStore(root, settings)
-    limits = market_limits_from(manager.get())
-    result = MarketRefresh(store, settings, limits, clock=time.time).refresh()
-    code = result.error or result.warning
-    if not code or code in (DISABLED, NOT_OPEN):
-        return  # the command says so itself
-    logger.warning("connector list refresh: %s %r", code, result.detail)
-    print(_refresh_lines(store, result, code, root), file=sys.stderr)
-
-
-def _refresh_lines(store: IndexStore, result: Refreshed, code: str, root: Path) -> str:
-    try:
-        host = base_url(gate.reader_settings()).partition("://")[2]
-    except EndpointOverrideError:
-        host = ""
+    problem = market.refresh()
+    if problem is None:
+        return
     first = text.refresh_problem(
-        code, keys=result.keys.error is not None, host=host, reason=result.detail,
-        now=_now_text(), path=str(root / "index" / "state.json"), folder=str(root),
+        problem.code, keys=problem.keys_failed, host=problem.host, reason=problem.detail,
+        now=_now_text(), path=problem.path, folder=problem.folder,
     )
-    now = int(time.time())
-    usable = store.usable(now).view
-    second = text.what_stays(
-        store.attempts().accepted_at, usable.expires_at if usable else "",
-        store.browse(now) is not None,
-    )
-    return f"{first}\n{second}"
+    second = text.what_stays(problem.accepted_at, problem.expires_at, problem.on_computer)
+    print(f"{first}\n{second}", file=sys.stderr)
 
 
 def _installed(family: str) -> Optional[Record]:
@@ -182,7 +154,7 @@ def _cancellable(work: Callable[[threading.Event], object]) -> object:
 def _ask(offer: Offer) -> bool:
     """Every question of the offer; False at the first that is not a yes."""
     for name in offer.questions():
-        answer = input(text.question(name, offer.plan, offer.accounts))
+        answer = _answer(text.question(name, offer.plan, offer.accounts))
         if answer.strip().lower() not in ("y", "yes"):
             no = text.STOP_HINT if name == "pass_accounts" else text.NOTHING_CHANGED
             print(no.format(family=text.clean(offer.plan.connector.family)))
@@ -190,7 +162,7 @@ def _ask(offer: Offer) -> bool:
     return True
 
 
-def _show(offer: Offer, manager: "ConfigManager") -> None:
+def _show(offer: Offer, market: ConnectorMarket, manager: "ConfigManager") -> None:
     plan = offer.plan
     if offer.changes is None:
         lines = text.description(plan.connector, plan.version)
@@ -206,20 +178,10 @@ def _show(offer: Offer, manager: "ConfigManager") -> None:
         lines += ["", *text.changes(offer.changes)]
         if not offer.other_publisher:  # another publisher's accounts are asked about
             lines += text.carried_over(offer.accounts, old.version, plan.version.version)
-    root = default_root()
-    missing = not (root / "tools").is_dir() or not (root / "python").is_dir()
-    python = _python_version() if missing else ""
+    python = market.tools_to_download()
     lines += ["", *text.plan_notes(plan)]
     lines += text.downloads(plan, market_limits_from(manager.get()).package_index_url, python)
     _say(["", *lines, ""])
-
-
-def _python_version() -> str:
-    from servonaut.connectors.install.pins import PinsError, load_pins
-
-    with contextlib.suppress(PinsError):
-        return load_pins().python_version
-    return ""
 
 
 def _run_install(offer: Offer, market: ConnectorMarket) -> Record:
@@ -237,7 +199,7 @@ def _run_install(offer: Offer, market: ConnectorMarket) -> Record:
 
 
 def _install_one(offer: Offer, market: ConnectorMarket, manager: "ConfigManager") -> int:
-    _show(offer, manager)
+    _show(offer, market, manager)
     if not _ask(offer):
         return _FAILED
     before = offer.plan.installed
@@ -335,6 +297,15 @@ def _say_stopped(args: argparse.Namespace, offers: List[Offer]) -> bool:
     return said
 
 
+def _say_warned(args: argparse.Namespace) -> None:
+    """Repeat the registry's warning about an installed version that keeps running."""
+    wanted = args.connector.rsplit("/", 1)[-1] if args.connector else ""
+    for record in _from_list():
+        verdict = _verdict(record)
+        if wanted in ("", record.family) and verdict.code == gate.WARNED:
+            print(verdict.problem(record)[1])
+
+
 def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
     if not args.connector and not _from_list():
         print(text.NO_INSTALLS)
@@ -342,6 +313,7 @@ def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
     failed: List[str] = []
     offers = _offers(args, market, failed)
     stopped = _say_stopped(args, offers)
+    _say_warned(args)
     if not offers:
         if failed:
             return _FAILED
@@ -398,7 +370,7 @@ def handle(args: argparse.Namespace, manager: "ConfigManager") -> int:
         if command == "install" or (command == "update" and not args.check):
             _needs_terminal()  # before anything is asked of a server
         if command != "verify":
-            _refresh(manager)
+            _refresh(market)
         if command == "search":
             return _search(args, market)
         if command == "info":

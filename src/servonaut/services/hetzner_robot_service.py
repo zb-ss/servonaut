@@ -70,6 +70,8 @@ class HetznerRobotService:
             raise RobotError("Configure a valid Robot account label.")
         self.last_fetch_error: str | None = None
         self.last_fetch_partial = False
+        # Set when the last read failed and the cached rows stand in for it.
+        self.last_fetch_exception: BaseException | None = None
         self._review_key = token_bytes(32)
         self._claim_lock = Lock()
         self._verified_cache_connection: RobotConnection | None = None
@@ -154,6 +156,7 @@ class HetznerRobotService:
 
     def _fleet_rows(self, force_refresh: bool) -> list[dict]:
         self.last_fetch_error, self.last_fetch_partial = None, False
+        self.last_fetch_exception = None
         connection = self._connection()
         namespace = connection.fleet_namespace()
         if self._verified_cache_connection != connection:
@@ -171,6 +174,7 @@ class HetznerRobotService:
             rows = [self._fleet_row(server, namespace) for server in read_servers(connection)]
         except RobotError as exc:
             self.last_fetch_error = str(exc)
+            self.last_fetch_exception = exc
             if isinstance(exc, RobotAuthenticationError) or (
                 isinstance(exc, RobotRequestError) and exc.status == 403
             ):

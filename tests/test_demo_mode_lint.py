@@ -59,6 +59,8 @@ class AllowlistEntry(NamedTuple):
 # ---------------------------------------------------------------------------
 
 _ALLOWLIST: List[AllowlistEntry] = [
+    AllowlistEntry("widgets/fleet_notes.py", "_draw", "update",
+                   "Draws rows the server list already redacted: demo mode gets each note's demo wording."),
     AllowlistEntry("screens/_hetzner_placement_display.py", "refresh_after_demo_toggle", "update",
                    "Rebuilds the review using redactable names and IDs for the current demo mode."),
     AllowlistEntry("screens/hetzner_create.py", "_render_placement_groups", "update",
@@ -191,6 +193,9 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/team_management.py", "_load_teams", "update",
                    "Both summary updates are fixed unavailable/failure guidance; no provider "
                    "exception is interpolated."),
+    AllowlistEntry("screens/vault_start_over.py", "_paint", "update",
+                   "Every write passes _scrub (demo redaction); names, labels, server names and fingerprints "
+                   "are replaced where the lines are built."),
     AllowlistEntry("screens/vault.py", "_records_heading", "update",
                    "Heading labels are fixed call-site strings; context contains counts and "
                    "scoped names protected by _display_record_name and scrub_for_display."),
@@ -1176,6 +1181,12 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("widgets/file_pane.py", "_render_chrome", "update",
                    "The path, source label and listing error pass _display; the marks and "
                    "item counts are numbers."),
+    AllowlistEntry("screens/listed_twice.py", "_draw", "add_row",
+                   "Every cell comes from _cells, which takes demo mode's stand-in rows."),
+    AllowlistEntry("screens/listed_twice.py", "_follow_cursor", "update",
+                   "Shows cells of _cells (demo stand-ins) or a fixed sentence."),
+    AllowlistEntry("screens/listed_twice.py", "action_back", "update",
+                   "Adds pair keys to a set; nothing is drawn."),
     AllowlistEntry("widgets/transfer_queue_panel.py", "_draw", "update",
                    "File name, destination and status text all pass display_text (single "
                    "line, literal) before they are drawn."),
@@ -1365,7 +1376,7 @@ def test_allowlist_entries_reference_real_files() -> None:
 
 _REDACTION_MARKERS = re.compile(
     r"demo_mode|redaction_service|scrub_stream|\bredact_\w+\(|display_rows\("
-    r"|connection_instance\(|real_instance_id\("
+    r"|connection_instance\(|real_instance_id\(|shown_label\("
 )
 
 _REOPEN = (

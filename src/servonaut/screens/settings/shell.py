@@ -19,22 +19,27 @@ restores the laziness the registry's factories were already written for.
 from __future__ import annotations
 
 import logging
-from typing import Dict, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
-from servonaut.utils.markup import escape_markup as escape
+from rich.cells import cell_len
+
+from servonaut.connectors import registration
+from servonaut.connectors.registration import UNREVIEWED
+from servonaut.connectors.store import ORIGIN_FOLDER
+from servonaut.utils.markup import escape_markup as escape, literal
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widget import Widget
+from textual.widget import AwaitMount, Widget
 from textual.widgets import Button, Footer, Input, Static
 
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._footer_fit import fit_footer
 from servonaut.screens.settings.base import SettingsPanel
-from servonaut.screens.settings.registry import PANELS, PanelSpec
+from servonaut.screens.settings.registry import PANELS, PanelSpec, with_connector_pages
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -96,6 +101,10 @@ class DiscardChangesModal(ButtonKeysMixin, ModalScreen[bool]):
         self.dismiss(False)
 
 
+# What a name in the category list has room for, at its width of 28 columns.
+_NAV_LABEL_COLUMNS = 20
+
+
 class _SettingsSection(SidebarSection):
     """Settings categories participate in ordinary content Tab traversal."""
 
@@ -144,12 +153,15 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         # The footer is fitted to the focused widget's shortcuts as well.
         self.call_after_refresh(self.refresh_bindings)
 
-    def __init__(self, initial_panel: Optional[str] = None) -> None:
+    def __init__(
+        self, initial_panel: Optional[str] = None, *, add_account: bool = False,
+    ) -> None:
         """Create the screen.
 
         Args:
             initial_panel: ``PanelSpec.id`` to open on, e.g. ``"ai_provider"``.
                 ``None`` or an unknown id opens the first category.
+            add_account: Open a connector page with the form for a new account.
         """
         super().__init__()
         # panel_id -> mounted SettingsPanel (only successfully-built panels).
@@ -162,16 +174,23 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         self._active_id: Optional[str] = None
         # group name -> its collapsible SidebarSection, and panel id -> group.
         self._sections: Dict[str, SidebarSection] = {}
-        self._group_of: Dict[str, str] = {spec.id: spec.group for spec in PANELS}
-        self._spec_of: Dict[str, PanelSpec] = {spec.id: spec for spec in PANELS}
-        self._initial_panel: Optional[str] = (
-            initial_panel if initial_panel in self._spec_of else None
-        )
+        # The built-in pages; on_mount adds those of the added connectors.
+        self._use_specs(PANELS)
+        self._initial_panel: Optional[str] = initial_panel
+        self._add_account = add_account
+        # The pages without those of connectors; None until mounted.
+        self._base_specs: Optional[List[PanelSpec]] = None
         # A first-field focus that found every field still disabled: the
         # panel, what had focus then, and the request's keep_user_focus.
         # Finished when the panel's fields are ready, unless focus moved or a
         # search started meanwhile.
         self._focus_when_ready: Optional[Tuple[SettingsPanel, Optional[Widget], bool]] = None
+        self._following = False
+
+    def _use_specs(self, specs: List[PanelSpec]) -> None:
+        self._specs = list(specs)
+        self._group_of: Dict[str, str] = {spec.id: spec.group for spec in specs}
+        self._spec_of: Dict[str, PanelSpec] = {spec.id: spec for spec in specs}
 
     # ------------------------------------------------------------------
     # Composition
@@ -205,9 +224,19 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def on_mount(self) -> None:
         """Mount the initial panel, then build the nav around the one it chose."""
+        self._base_specs = list(self._spec_of.values())
+        self._use_specs(with_connector_pages(self._base_specs, self.app))
+        if self._initial_panel not in self._spec_of:
+            if (self._initial_panel or "").startswith("connector_"):
+                self._say_gone()
+            self._initial_panel = None
         # Panels first: the nav expands the group of the panel that actually
         # opened, which differs from the requested one if that panel failed.
         self._mount_panels()
+        if self._add_account and self._initial_panel == self._active_id:
+            panel = self._panels.get(self._active_id or "")
+            if hasattr(panel, "add_when_loaded"):
+                panel.add_when_loaded = True
         self._build_nav()
         # Nav buttons live inside SidebarSections that mount asynchronously, so
         # the initial _set_nav_active (during _mount_panels) can run before the
@@ -220,10 +249,12 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         self.query_one("#settings-search-empty").display = False
         self.query_one("#settings-search-clear").display = False
 
-    def on_screen_resume(self, _event: events.ScreenResume) -> None:
+    async def on_screen_resume(self, _event: events.ScreenResume) -> None:
         """Refresh the active panel after a pushed management screen closes."""
+        await self._follow_connectors()
         current = self._current_panel()
-        if current is not None:
+        # A page built just now reads everything as it mounts.
+        if current is not None and current._loaded:
             current.refresh_external_state()
 
     def refresh_after_demo_toggle(self) -> None:
@@ -234,7 +265,7 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
             except Exception as exc:  # noqa: BLE001 — one panel must not block the rest
                 logger.warning("Demo toggle refresh failed on panel %s: %s", panel_id, exc)
 
-    def _build_nav(self) -> None:
+    def _build_nav(self) -> List[AwaitMount]:
         """Mount one collapsible :class:`SidebarSection` per group.
 
         Groups appear as contiguous runs in ``PANELS``. Only the group holding
@@ -247,13 +278,19 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         # Preserve PANELS order while grouping.
         ordered_groups: list[str] = []
         buttons_by_group: Dict[str, list[Button]] = {}
-        for spec in PANELS:
+        for spec in self._specs:
             if spec.group not in buttons_by_group:
                 buttons_by_group[spec.group] = []
                 ordered_groups.append(spec.group)
             # Preview features get a dim "· preview" tag so the not-yet-live
             # state is signalled before the user even opens the panel.
-            label = escape(spec.title)
+            name, tip = spec.title, spec.title
+            entry = spec.connector
+            if entry is not None and entry.record.origin == ORIGIN_FOLDER:
+                tip = f"{spec.title} {UNREVIEWED}"
+                if cell_len(tip) <= _NAV_LABEL_COLUMNS:
+                    name = tip
+            label = escape(name)
             if spec.preview:
                 label = tr("{panel} [dim]· preview[/dim]", panel=label)
             buttons_by_group[spec.group].append(
@@ -261,12 +298,14 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
                     label,
                     id=f"navbtn_{spec.id}",
                     classes="settings-nav-btn",
-                    tooltip=(
-                        tr("{panel} (preview)", panel=spec.title) if spec.preview else spec.title
+                    # Literal: a tooltip reads a plain text as markup.
+                    tooltip=literal(
+                        tr("{panel} (preview)", panel=spec.title) if spec.preview else tip
                     ),
                 )
             )
         open_group = self._group_of.get(self._active_id or "", ordered_groups[0])
+        mounts: List[AwaitMount] = []
         for index, group in enumerate(ordered_groups):
             section = _SettingsSection(
                 group,
@@ -275,7 +314,8 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
                 collapsed=group != open_group,
             )
             self._sections[group] = section
-            nav.mount(section)
+            mounts.append(nav.mount(section))
+        return mounts
 
     def _mount_panels(self) -> None:
         """Build + show only the initial panel; the rest mount on first use.
@@ -287,7 +327,7 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         :meth:`_ensure_content` on first selection — see the module docstring
         for why mounting all of them here was the wrong trade.
         """
-        candidates = [spec.id for spec in PANELS]
+        candidates = [spec.id for spec in self._specs]
         if self._initial_panel is not None:
             candidates.insert(0, self._initial_panel)
         for panel_id in candidates:
@@ -372,7 +412,9 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
 
         The unsaved-changes prompt applies as it does to a nav click.
         """
-        if panel_id == self._active_id:
+        if panel_id.startswith("connector_") and panel_id not in self._spec_of:
+            self.show_connector(panel_id)
+        elif panel_id == self._active_id:
             self._focus_first_field(panel_id)
         else:
             self._request_switch(panel_id, focus_field=True)
@@ -511,6 +553,125 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
             section.display = True
             section.collapsed = group != active_group
 
+    # ------------------------------------------------------------------
+    # Connectors that were added, changed or removed meanwhile
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _connector_entries(specs: Iterable[PanelSpec]) -> Dict[str, object]:
+        return {spec.id: spec.connector for spec in specs if spec.connector is not None}
+
+    async def _follow_connectors(self) -> None:
+        """Bring the connector pages in line with what is installed now.
+
+        A page that changed is built again; what was typed into its account form
+        is put back. For a connector that is gone, the person is told that the
+        form was not saved.
+        """
+        if self._base_specs is None or self._following:
+            return
+        specs = with_connector_pages(self._base_specs, self.app)
+        before = self._connector_entries(self._specs)
+        after = self._connector_entries(specs)
+        if before == after and list(before) == list(after):
+            return
+        self._following = True
+        try:
+            await self._rebuild_connector_pages(specs, before, after)
+        finally:
+            self._following = False
+
+    async def _rebuild_connector_pages(
+        self, specs: List[PanelSpec], before: Dict[str, object], after: Dict[str, object],
+    ) -> None:
+        active = self._active_id
+        titles = {spec.id: spec.title for spec in self._specs}
+        typed = switch = None
+        for panel_id, entry in before.items():
+            if after.get(panel_id) == entry:
+                continue
+            panel = self._panels.pop(panel_id, None)
+            content = self._content_of.pop(panel_id, None)
+            form = panel.typed_form() if hasattr(panel, "typed_form") else None
+            enabled = panel.unsaved_switch() if hasattr(panel, "unsaved_switch") else None
+            if panel_id not in after:
+                if form is not None:
+                    self._warn(tr(
+                        "{provider} was removed. What you typed into its account form "
+                        "wasn't saved.", provider=titles[panel_id],
+                    ))
+                elif enabled is not None:
+                    self._warn(tr(
+                        "{provider} was removed. Your change to its settings wasn't saved.",
+                        provider=titles[panel_id],
+                    ))
+            elif panel_id == active:
+                typed, switch = form, enabled
+            elif form is not None:
+                self._warn(tr(
+                    "{provider} changed. What you typed into its account form wasn't saved.",
+                    provider=titles[panel_id],
+                ))
+            if content is not None:
+                await content.remove()
+        self._use_specs(specs)
+        nav = self.query_one("#settings-nav-list", VerticalScroll)
+        await nav.remove_children()
+        self._sections.clear()
+        for mounted in self._build_nav():
+            await mounted  # a section queries its header as it mounts
+        if active not in self._content_of:
+            fallback = active if active in self._spec_of else "aws"
+            if fallback not in self._spec_of:
+                fallback = self._specs[0].id
+            self._active_id = None
+            self._switch_to(fallback)
+            panel = self._panels.get(fallback)
+            if hasattr(panel, "restore_when_loaded"):  # it says what it put back
+                panel.restore_when_loaded = typed
+                panel.switch_when_loaded = switch
+        self.call_after_refresh(self._set_nav_active, self._active_id)
+        if query := self._search_query():
+            self.call_after_refresh(self._apply_filter, query)
+
+    def _say_gone(self) -> None:
+        """A connector page was asked for that there is none of."""
+        if any(item.code == "list_unreadable" for item in registration.problems()):
+            # Then nothing is known about it, so it may well be installed.
+            self._warn(tr(
+                "The list of installed connectors can't be read. Fix or remove {file}.",
+                file="~/.servonaut/connectors/installed.json",
+            ))
+        else:
+            self._warn(tr("This connector is not installed any more."))
+
+    def _warn(self, message: str) -> None:
+        self.app.notify(message, severity="warning", timeout=10, markup=False)
+
+    def show_connector(self, panel_id: str, add_account: bool = False) -> None:
+        """Open the page of a connector, which may have been added just now."""
+        self.run_worker(
+            self._show_connector(panel_id, add_account), group="settings_connector",
+            exit_on_error=False,
+        )
+
+    async def _show_connector(self, panel_id: str, add_account: bool) -> None:
+        await self._follow_connectors()
+        if panel_id not in self._spec_of:
+            self._say_gone()
+            return
+        if panel_id != self._active_id:
+            self._request_switch(panel_id, focus_field=not add_account)
+        if not add_account or panel_id != self._active_id:
+            return  # unsaved changes elsewhere are asked about first
+        panel = self._panels.get(panel_id)
+        if panel is None:
+            return
+        if panel._loaded:
+            panel.call_after_refresh(panel.start_add)
+        else:
+            panel.add_when_loaded = True
+
     def _current_panel(self) -> Optional[SettingsPanel]:
         if self._active_id is None:
             return None
@@ -535,11 +696,11 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         and groups with no match are hidden entirely. Clearing the query
         restores every button and the default collapse state.
         """
-        has_matches = not query or any(self._spec_matches(spec, query) for spec in PANELS)
+        has_matches = not query or any(self._spec_matches(spec, query) for spec in self._specs)
         self.query_one("#settings-search-empty").display = not has_matches
         self.query_one("#settings-search-clear").display = not has_matches
         if not query:
-            for spec in PANELS:
+            for spec in self._specs:
                 try:
                     self.query_one(f"#navbtn_{spec.id}", Button).display = True
                 except Exception:
@@ -548,7 +709,7 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         groups_with_match = set()
-        for spec in PANELS:
+        for spec in self._specs:
             match = self._spec_matches(spec, query)
             try:
                 self.query_one(f"#navbtn_{spec.id}", Button).display = match
@@ -577,11 +738,16 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         """ctrl+s: save the open account form, else the panel (as its Save button does)."""
         # The account form's own Save wins: pressing the panel's Save instead
         # would leave the half-typed account behind.
-        for form_save in ("btn_aws_account_save", "btn_gcp_account_save"):
+        current = self._current_panel()
+        form_saves = ["btn_aws_account_save", "btn_gcp_account_save"]
+        # A page made at run time names its own.
+        own = getattr(current, "form_save_id", None)
+        if own:
+            form_saves.append(own)
+        for form_save in form_saves:
             if self.pressable_button(form_save) is not None:
                 self.action_press_button(form_save)
                 return
-        current = self._current_panel()
         if current is not None:  # the Appearance panel has no Save button
             self.action_press_button(f"save_{current.PANEL_ID}")
 

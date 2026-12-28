@@ -24,7 +24,7 @@ _BUILD = "20270101"
 _VOICE = json.loads(script._VOICE_PINS.read_text())
 
 
-def test_without_a_download_it_writes_the_shipped_file(tmp_path, monkeypatch):
+def test_without_a_download_it_writes_what_the_voice_pins_know(tmp_path, monkeypatch):
     def _no_network(*args, **kwargs):
         raise AssertionError("asked the network")
 
@@ -32,8 +32,13 @@ def test_without_a_download_it_writes_the_shipped_file(tmp_path, monkeypatch):
     out = tmp_path / "pins.json"
 
     assert script.main(["--from-voice-pins", "--output", str(out)]) == 0
-    # As text: a Windows checkout may give the shipped file CRLF line ends.
-    assert out.read_text(encoding="utf-8") == _SHIPPED.read_text(encoding="utf-8")
+    written, shipped = json.loads(out.read_text(encoding="utf-8")), json.loads(_SHIPPED.read_text(encoding="utf-8"))
+    known = {target: entry for target, entry in written["uv"]["targets"].items() if entry}
+    assert known and all(entry["binary_sha256"] is None for entry in known.values())
+    assert all({**shipped["uv"]["targets"][target], "binary_sha256": None} == entry for target, entry in known.items())
+    # Without a download no system is complete.
+    assert not any(written["python"]["targets"].values())
+    assert {**written, "uv": None, "python": None} == {**shipped, "uv": None, "python": None}
 
 
 def _uv_archive(target: str) -> bytes:

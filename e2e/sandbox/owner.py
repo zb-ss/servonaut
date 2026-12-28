@@ -401,7 +401,8 @@ class Owner:
         self.claim_record = claim_record
         self.lock = lock
         self.stop_request = stop_request
-        self.signed_in = signed_in
+        # The vault of this scenario belongs to the signed-in account.
+        self.signed_in = signed_in or scenario == state.VAULT_START_OVER
         self.keep = keep
         self.ssh_ca_off = ssh_ca_off
         self.ssh_ca_refuse = ssh_ca_refuse
@@ -411,6 +412,8 @@ class Owner:
         self.team_server_as = team_server_as
         self.bitwarden = bitwarden
         # --vault-capabilities: None = an older service without the field.
+        if vault_capabilities is None and scenario == state.VAULT_START_OVER:
+            vault_capabilities = [state.DISCARD_CAPABILITY]
         self.vault_capabilities = vault_capabilities
         self.bitwarden_vault: Any = None
         self._bitwarden_items: list[dict[str, str]] = []
@@ -624,7 +627,7 @@ class Owner:
             env["SERVONAUT_E2E_WRITE_ROOTS"] = os.pathsep.join(
                 filter(None, [env.get("SERVONAUT_E2E_WRITE_ROOTS", ""), str(self.agent_tmp)])
             )
-        if self.teams or self.bitwarden:
+        if self.teams or self.bitwarden or self.scenario == state.VAULT_START_OVER:
             # A throwaway Vault custody key: the children have no OS keyring.
             env[VAULT_DEVICE_KEY_ENV] = base64.b64encode(os.urandom(32)).decode("ascii")
         if self.bitwarden and self.bitwarden_vault is not None:

@@ -32,6 +32,8 @@ from servonaut.services.cache_service import CacheService, timestamp_fields
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.memory.store import MemoryStore
 
+from ._snapshot import freeze_cursors  # noqa: F401 (scenes import it from here)
+
 # Every snapshot is taken at this instant (see the ``frozen_clock`` fixture).
 FROZEN_NOW = datetime(2026, 3, 2, 9, 30, tzinfo=timezone.utc)
 
@@ -480,23 +482,6 @@ async def select_fleet_row(pilot: Any, name: str) -> None:
     await pilot.pause()
 
 
-def freeze_cursors(app: Any) -> None:
-    """Stop text cursors blinking, so a capture never lands mid-blink."""
-    from textual.widgets import Input, TextArea
-
-    for screen in app.screen_stack:
-        for widget in screen.query("Input, TextArea"):
-            if isinstance(widget, (Input, TextArea)):
-                widget.cursor_blink = False
-            if isinstance(widget, TextArea):
-                # A TextArea caches its lines under a key that leaves out
-                # cursor_blink: a line drawn while the cursor had blinked off
-                # would come back without the now steady cursor. A style
-                # update empties that cache.
-                widget.notify_style_update()
-                widget.refresh()
-
-
 # ---------------------------------------------------------------------------
 # Loading: providers that answer when the test lets them
 # ---------------------------------------------------------------------------
@@ -528,6 +513,8 @@ class GatedProvider:
 
     def fail(self, error: BaseException) -> None:
         self.failure = error
+        # An account inventory records why before it raises.
+        self.last_fetch_error = str(error)
         self.gate.set()
 
     def _tagged(self) -> List[dict]:

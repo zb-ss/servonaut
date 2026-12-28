@@ -12,6 +12,7 @@ screens/_cloudtrail_columns.py
 screens/_demo_resolve.py
 screens/_fleet_filter.py
 screens/_fleet_load.py
+screens/_fleet_notes.py
 screens/_hetzner_columns.py
 screens/_hetzner_dns_dialogs.py
 screens/_hetzner_firewall_dialogs.py
@@ -28,6 +29,7 @@ screens/_remediation_params.py
 screens/_ssh_key_sources.py
 screens/_team_share.py
 screens/_vault_bind.py
+screens/_vault_blocked.py
 screens/agent_activity.py
 screens/ai_analysis.py
 screens/ai_conversations_screen.py
@@ -52,6 +54,13 @@ screens/cloudtrail_browser.py
 screens/cloudwatch_browser.py
 screens/command_picker.py
 screens/confirm_action.py
+screens/connectors/__init__.py
+screens/connectors/_about.py
+screens/connectors/_text.py
+screens/connectors/ask.py
+screens/connectors/details.py
+screens/connectors/page.py
+screens/connectors/progress.py
 screens/console.py
 screens/copy_mode.py
 screens/custom_servers.py
@@ -84,6 +93,7 @@ screens/hetzner_ssh_keys.py
 screens/hetzner_storage_boxes.py
 screens/hetzner_volume_dialogs.py
 screens/hetzner_volumes.py
+screens/fleet_notes_dialog.py
 screens/instance_list.py
 screens/ip_ban.py
 screens/key_management.py
@@ -128,6 +138,8 @@ screens/server_picker.py
 screens/settings/accounts.py
 screens/settings/aws_accounts.py
 screens/settings/base.py
+screens/settings/connector_accounts.py
+screens/settings/connector_form.py
 screens/settings/forms.py
 screens/settings/gcp_accounts.py
 screens/settings/hetzner_robot.py
@@ -139,6 +151,7 @@ screens/settings/panels/backups.py
 screens/settings/panels/bw_ssh.py
 screens/settings/panels/cloudtrail.py
 screens/settings/panels/cloudwatch.py
+screens/settings/panels/connector.py
 screens/settings/panels/connections.py
 screens/settings/panels/custom_servers.py
 screens/settings/panels/gcp.py
@@ -188,6 +201,7 @@ widgets/console_tab.py
 widgets/dialogs/frame.py
 widgets/file_pane.py
 widgets/filterable_selection.py
+widgets/fleet_notes.py
 widgets/fleet_skeleton.py
 widgets/fleet_values.py
 widgets/instance_table.py
@@ -206,3 +220,5 @@ widgets/transfer_queue_panel.py
 widgets/upsell_modal.py
 widgets/workspace/controls.py
 widgets/workspace/screen.py
+screens/listed_twice.py
+screens/settings/connector_hidden.py

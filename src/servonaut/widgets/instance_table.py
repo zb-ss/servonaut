@@ -122,7 +122,9 @@ def _name_cell(
     return text
 
 
-def _search_fields(instance: dict, shared_with: Sequence[str] = ()) -> List[str]:
+def _search_fields(
+    instance: dict, shared_with: Sequence[str] = (), also: Sequence[str] = (),
+) -> List[str]:
     """What the search box matches: name, type, id, provider, account and addresses.
 
     ``shared`` and the team's name match a team's server, and one of the
@@ -142,6 +144,8 @@ def _search_fields(instance: dict, shared_with: Sequence[str] = ()) -> List[str]
         ssh_hints(instance).hostname,
         project_of(instance),
         title_for(instance) if is_contract_row(instance) else None,
+        # Other names of the same server, such as a hidden hand-added entry's.
+        *also,
     ]
     if instance.get("is_shared") is True:
         # The screens package imports this table, so the import waits.
@@ -151,6 +155,23 @@ def _search_fields(instance: dict, shared_with: Sequence[str] = ()) -> List[str]
     if shared_with:
         fields.extend(["shared", _SHARED, *shared_with])
     return [str(value).lower() for value in fields if value]
+
+
+def _marked_unreviewed(instance: dict) -> bool:
+    """Whether the Provider cell of *instance* can say "(unreviewed)"."""
+    from servonaut.connectors.registration import UNREVIEWED
+    from servonaut.screens._fleet_filter import provider_label
+
+    return is_contract_row(instance) and provider_label(instance).endswith(f" {UNREVIEWED}")
+
+
+def _short_provider(instance: dict) -> str:
+    """A connector's title without its mark, for a table without room for both."""
+    from servonaut.connectors.registration import UNREVIEWED
+    from servonaut.screens._fleet_filter import provider_label
+
+    label = provider_label(instance)
+    return label.removesuffix(f" {UNREVIEWED}") if is_contract_row(instance) else label
 
 
 class InstanceTable(LayoutRefitMixin, RedrawnTable):
@@ -165,6 +186,9 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
         self._filtered_instances: List[dict] = []
         # id() of an own row -> the teams that share it too (see fold_shared).
         self._shared_by: Dict[int, List[str]] = {}
+        self._also_known: Dict[str, List[str]] = {}
+        # Whether the Provider column says the title alone, for lack of room.
+        self._short_titles = False
         self._query = ""
         self._row_filter: Optional[Callable[[dict], bool]] = None
         # Row identity -> what the last refresh did to it (see ``set_marks``).
@@ -208,7 +232,11 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
         if room == self._planned_for:
             return
         self._planned_for = room
-        if self._plan_columns() != (self._given_way, self._name_cap) and not self._redraw_queued:
+        before = self._short_titles
+        plan = self._plan_columns()
+        changed = plan != (self._given_way, self._name_cap) or before != self._short_titles
+        self._short_titles = before
+        if changed and not self._redraw_queued:
             self._redraw_queued = True
             self.call_after_refresh(self._run_queued_redraw)
 
@@ -255,6 +283,12 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
             return self._given_way, self._name_cap
         widths = self._natural_widths(columns)
         total = sum(widths.values())
+        # "(unreviewed)" is there in full or not at all, and goes before any
+        # column or name gives way: the inspector, the filter chip and every
+        # question keep it.
+        self._short_titles = total > available and "provider" in widths
+        if self._short_titles:
+            total -= widths["provider"] - self._short_provider_width()
         wanted = {column.key for column in columns}
         given_way = set()
         for key in _GIVE_WAY_ORDER:
@@ -270,6 +304,15 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
             if cap >= content:
                 cap = None
         return frozenset(given_way), cap
+
+    def _short_provider_width(self) -> int:
+        """The Provider column's width with every title alone, padding included."""
+        column = next(column for column in COLUMNS if column.key == "provider")
+        longest = max(
+            (_fit(_short_provider(row), column.max_width).cell_len for row in self._all_instances),
+            default=0,
+        )
+        return max(cell_len(column.label), longest) + 2 * self.cell_padding
 
     def _sync_scroll_hint(self) -> None:
         """Say so in the bottom border while columns are out of view."""
@@ -339,7 +382,9 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
         query_lower = self._query.lower()
         return any(
             query_lower in value
-            for value in _search_fields(inst, self._shared_with(inst))
+            for value in _search_fields(
+                inst, self._shared_with(inst), self._also_known.get(row_identity(inst) or "", ()),
+            )
         ) or query_lower in display_name(inst).lower()
 
     def _apply_filters(self) -> None:
@@ -348,6 +393,10 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
             inst for inst in self._all_instances
             if self._matches_query(inst) and (keep is None or keep(inst))
         ]
+
+    def set_also_known(self, names: Dict[str, List[str]]) -> None:
+        """More names the search finds a server by, keyed by ``row_identity``."""
+        self._also_known = dict(names)
 
     def configure_filters(
         self, query: str, row_filter: Optional[Callable[[dict], bool]],
@@ -479,12 +528,25 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
             ), instance),
             # A state without a colour is provider text: never read as markup.
             "state": self._state_cell(instance, coloured, plain("state", state), state),
-            "provider": plain("provider", provider_label(instance)),
+            # The full title while the widths are measured (``name_cap`` None).
+            "provider": self._provider_cell(
+                instance, limits["provider"], short=self._short_titles and name_cap == -1,
+            ),
             "public_ip": plain("public_ip", instance.get("public_ip")),
             "type": plain("type", instance.get("type")),
             "region": plain("region", instance.get("region")),
             "ssh": self._ssh_verify_cell(instance),
         }
+
+    def _provider_cell(self, instance: dict, limit: Optional[int], *, short: bool) -> Text:
+        """The Provider cell; a title that carries its mark is never cut mid-mark."""
+        from servonaut.screens._fleet_filter import provider_label
+
+        if short:
+            return _fit(_short_provider(instance) or _EMPTY, limit)
+        if _marked_unreviewed(instance):
+            limit = None
+        return _fit(provider_label(instance) or _EMPTY, limit)
 
     def _state_cell(self, instance: dict, coloured: str, plain_cell: Text, state: str) -> Any:
         """The State cell, followed by what the last refresh did to the server."""

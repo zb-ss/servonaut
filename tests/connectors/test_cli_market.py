@@ -53,7 +53,7 @@ class _Cli:
         self.world, self._capsys, self.answers, self.asked = world, capsys, [], []
         self._monkeypatch = monkeypatch
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
-        monkeypatch.setattr("builtins.input", self._input)
+        monkeypatch.setattr(connector, "read_line", lambda prompt: self._input(prompt) + "\n")
 
     def _input(self, prompt: str) -> str:
         self.asked.append(prompt)
@@ -204,6 +204,18 @@ def test_a_blocked_connector_is_not_called_up_to_date(cli, argv):
 
     assert code == 0 and "Made Cloud 1.0.0 is blocked and has been stopped" in out
     assert text.NO_UPDATES not in out
+
+
+@pytest.mark.parametrize("newer", [(), ("1.0.1",)])
+def test_a_warning_is_repeated_when_updates_are_looked_for(cli, newer):
+    _publish("1.0.0")
+    cli("install", _ID, answers=["y"])
+    _publish("1.0.0", *newer, blocked=("1.0.0",), action="warn")
+
+    code, out, _ = cli("update", "--check")
+
+    assert code == 0 and "has a warning about Made Cloud 1.0.0: Made-up reason." in out
+    assert ("1.0.0 -> 1.0.1" if newer else text.NO_UPDATES) in out
 
 
 @pytest.mark.parametrize("listed", ["another version", "another connector"])
@@ -779,3 +791,44 @@ def test_an_unreachable_server_is_said_without_a_placeholder(reason, shown):
         f"Could not reach the server to download Made Cloud{shown}. "
         "Check your internet connection and try again. Nothing was changed."
     )
+
+
+def test_a_removal_takes_no_account_that_came_during_the_question(cli, monkeypatch):
+    _publish("1.0.0")
+    cli.world.install()
+
+    def answer(_prompt: str) -> str:
+        _save_account(panel="https://panel.example.test")  # another window
+        return f"{_FAMILY}\n"
+
+    monkeypatch.setattr(connector, "read_line", answer)
+    code, _out, err = cli("remove", _FAMILY)
+    assert code == 1 and "Its accounts changed while you were asked." in err
+    assert _record() is not None and _uids()
+
+
+def test_with_yes_nothing_was_shown_so_nothing_is_expected(cli):
+    _publish("1.0.0")
+    cli.world.install()
+    _save_account(panel="https://panel.example.test")
+    assert cli("remove", _FAMILY, "--yes")[0] == 0
+    assert _record() is None and _uids() == []
+
+
+@pytest.mark.parametrize("command", ["remove", "install"])
+def test_settings_that_can_not_be_read_stop_the_command(cli, command):
+    _publish("1.0.0")
+    if command == "remove":
+        cli.world.install()
+    config = cli.world.market._manager._config_path
+    config.write_text('{"half saved', encoding="utf-8")
+    records = default_root() / "installed.json"
+    before = records.read_bytes() if records.exists() else None
+
+    argv = ("remove", _FAMILY) if command == "remove" else ("install", _ID)
+    code, _out, err = cli(*argv, answers=["y", "y", _FAMILY])
+
+    assert code == 1
+    assert "Servonaut's settings file (config.json) can't be read. Nothing was changed." in err
+    assert config.read_text(encoding="utf-8") == '{"half saved'
+    assert (records.read_bytes() if records.exists() else None) == before

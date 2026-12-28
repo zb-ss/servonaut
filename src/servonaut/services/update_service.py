@@ -66,6 +66,7 @@ from servonaut.utils.transfer import (
     TRANSFER_CHUNK_BYTES as _TRANSFER_CHUNK_BYTES,
     HttpsOnlyRedirectHandler,
     UpdateIntegrityError,
+    bounded_transfer,
     build_https_opener,
     read_limited as _read_limited,
     require_declared_length as _require_declared_length,
@@ -83,6 +84,7 @@ RELEASE_MANIFEST_URL_ENV: Final = "SERVONAUT_RELEASE_MANIFEST_URL"
 # A release manifest lists a handful of artifacts, so anything larger is not a
 # manifest. This is a protocol bound, not deployment configuration.
 _MAX_MANIFEST_BYTES: Final = 1024 * 1024
+_MAX_INDEX_BYTES: Final = 16 * 1024 * 1024
 _MANIFEST_SOCKET_TIMEOUT_SECONDS: Final = 5
 _PYPI_SOCKET_TIMEOUT_SECONDS: Final = 5
 _DOWNLOAD_SOCKET_TIMEOUT_SECONDS: Final = 30
@@ -432,8 +434,15 @@ class UpdateService:
         request to plain http.
         """
         request = urllib.request.Request(url, headers={"Accept": "application/json"})
-        with self._opener.open(request, timeout=_PYPI_SOCKET_TIMEOUT_SECONDS) as response:
-            data = json.loads(response.read())
+        with bounded_transfer(self._manifest_deadline_seconds) as watch, self._opener.open(
+            request, timeout=_PYPI_SOCKET_TIMEOUT_SECONDS
+        ) as response:
+            body = b"".join(
+                _read_limited(response, max_bytes=_MAX_INDEX_BYTES, deadline=watch.deadline)
+            )
+            if response.length:  # closed before the announced length
+                raise http.client.IncompleteRead(body, response.length)
+        data = json.loads(body)
         return latest_index_version(data, include_prereleases=self.follows_prereleases)
 
     def _check_frozen_update(self) -> Optional[str]:
@@ -490,10 +499,11 @@ class UpdateService:
             headers["Cache-Control"] = "no-cache, no-store, max-age=0"
             headers["Pragma"] = "no-cache"
         request = urllib.request.Request(url, headers=headers)
-        deadline = time.monotonic() + self._manifest_deadline_seconds
-        with self._opener.open(request, timeout=_MANIFEST_SOCKET_TIMEOUT_SECONDS) as response:
+        with bounded_transfer(self._manifest_deadline_seconds) as watch, self._opener.open(
+            request, timeout=_MANIFEST_SOCKET_TIMEOUT_SECONDS
+        ) as response:
             return b"".join(
-                _read_limited(response, max_bytes=_MAX_MANIFEST_BYTES, deadline=deadline)
+                _read_limited(response, max_bytes=_MAX_MANIFEST_BYTES, deadline=watch.deadline)
             )
 
     def authorize_staged_desktop_apply(self, staged: StagedDesktopUpdate) -> DesktopApplyDecision:
@@ -801,12 +811,15 @@ class UpdateService:
             target.download_url,
             headers={"User-Agent": f"servonaut/{self._current}"},
         )
-        deadline = time.monotonic() + self._download_deadline_seconds
         hasher = hashlib.sha256()
         downloaded = 0
-        with self._opener.open(request, timeout=_DOWNLOAD_SOCKET_TIMEOUT_SECONDS) as response:
+        with bounded_transfer(self._download_deadline_seconds) as watch, self._opener.open(
+            request, timeout=_DOWNLOAD_SOCKET_TIMEOUT_SECONDS
+        ) as response:
             _require_declared_length(response, target.byte_size)
-            for chunk in _read_limited(response, max_bytes=target.byte_size, deadline=deadline):
+            for chunk in _read_limited(
+                response, max_bytes=target.byte_size, deadline=watch.deadline
+            ):
                 part.write(chunk)
                 hasher.update(chunk)
                 downloaded += len(chunk)

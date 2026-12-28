@@ -259,6 +259,23 @@ class MemoryCloud:
                 for w in wraps
             )
 
+    def holds_key_in(self, user_id: int, fingerprints: set[str]) -> bool:
+        """Whether the active key is one of *fingerprints*."""
+        with self._lock:
+            return self._keys.get(user_id, {}).get("fingerprint") in fingerprints
+
+    def retire_key_in(self, user_id: int, fingerprints: set[str]) -> bool:
+        """Retire the active key if it is one of *fingerprints* (its vault was discarded).
+
+        The copies and teammates' wraps stay; ``GET /keys/me`` then answers 404.
+        """
+        with self._lock:
+            if not self.holds_key_in(user_id, fingerprints):
+                return False
+            self._retire(user_id)
+            del self._keys[user_id]
+            return True
+
     def seed_shared_envelope(
         self, team_slug: str, from_user_id: int, instance_id: str, module: str,
         envelope: dict[str, Any], recipient_wrap: dict[str, Any],

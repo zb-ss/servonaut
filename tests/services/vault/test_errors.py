@@ -6,12 +6,15 @@ import pytest
 from unittest.mock import MagicMock
 
 from servonaut.services.api_client import APIClient, APIError, FeatureDisabledError
+from servonaut.services.vault.crypto import IntegrityError
 from servonaut.services.vault.errors import (
     SSH_CA_SWITCHED_OFF,
     VaultUserError,
     is_feature_disabled,
     vault_failure_reason,
 )
+from servonaut.services.vault.roster_pins import IdentityPinChangedError
+from servonaut.services.vault.team_vault_client import VaultStateError
 
 
 def test_user_error_message_is_shown_verbatim() -> None:
@@ -24,6 +27,28 @@ def test_user_error_message_is_shown_verbatim() -> None:
 def test_other_exceptions_show_only_their_class() -> None:
     assert vault_failure_reason(RuntimeError("secret-looking server text")) == "RuntimeError"
     assert vault_failure_reason(ValueError("SVRK1-AAAA-BBBB")) == "ValueError"
+
+
+@pytest.mark.parametrize("name", ["ConnectError", "ConnectTimeout", "ReadTimeout", "RemoteProtocolError"])
+def test_a_missing_answer_is_a_sentence_without_the_exceptions_text(name: str) -> None:
+    httpx = pytest.importorskip("httpx")
+
+    exc = getattr(httpx, name)("proxy.internal.example:3128 refused")
+
+    assert vault_failure_reason(exc) == "the Servonaut service did not answer"
+
+
+def test_data_that_does_not_verify_is_said_in_words_and_other_failures_are_not_mixed_up() -> None:
+    said = vault_failure_reason(IntegrityError("signature of item 1 is invalid"))
+
+    assert said.startswith("the data could not be verified on this computer")
+    assert "item 1" not in said
+    assert vault_failure_reason(VaultStateError("changed meanwhile")) == "VaultStateError"
+    assert vault_failure_reason(IdentityPinChangedError("member 1")) == "IdentityPinChangedError"
+
+
+def test_a_server_that_refuses_a_connection_is_not_the_service() -> None:
+    assert vault_failure_reason(ConnectionRefusedError("ssh")) == "ConnectionRefusedError"
 
 
 @pytest.mark.parametrize(("status", "expected"), [

@@ -620,3 +620,22 @@ async def test_session_order_beats_the_saved_one():
     async with host.run_test() as pilot:
         await settle(pilot)
         assert (pane.sort_column, pane.sort_descending) == ("size", False)
+
+
+@pytest.mark.asyncio
+async def test_a_key_pressed_while_refreshing_keeps_its_move():
+    pane, source = make_pane()
+    async with Host(pane).run_test() as pilot:
+        await settle(pilot)
+        pane.table.focus()
+        source.gates["/data"] = asyncio.Event()
+        pane.refresh_soon()
+        await pilot.pause()
+
+        await pilot.press("down", "down")
+        moved_to = pane.cursor_entry()["path"]
+        source.gates["/data"].set()
+        await settle(pilot)
+
+        assert pane.cursor_entry()["path"] == moved_to
+        assert pane.table.cursor_row == 2

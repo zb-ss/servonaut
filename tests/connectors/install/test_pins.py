@@ -30,8 +30,13 @@ def _shipped() -> dict:
 
 
 def _complete() -> dict:
-    """The shipped file with made-up hashes for one system."""
+    """A file with made-up hashes for one system and nothing for the others."""
     document = _shipped()
+    for part in ("uv", "python"):
+        document[part]["targets"] = {
+            target: entry if part == "uv" and target == "linux-x64-glibc" else None
+            for target, entry in document[part]["targets"].items()
+        }
     document["uv"]["targets"]["linux-x64-glibc"]["binary_sha256"] = _HASH
     document["python"]["targets"]["linux-x64-glibc"] = {
         "url": "https://github.com/x/y/releases/download/1/python.tar.gz", "sha256": _HASH,
@@ -50,24 +55,27 @@ def test_the_versions_are_those_of_the_voice_pins():
     assert pins.python_version == _VOICE["python_version"]
 
 
-def test_every_hash_held_comes_from_the_voice_pins():
+def test_the_installer_is_the_one_the_voice_pins_name():
     voice = {entry["url"]: entry for entry in _VOICE["uv"]["targets"].values()}
-    document = _shipped()
+    entries = _shipped()["uv"]["targets"]
+    shared = [entry for entry in entries.values() if entry["url"] in voice]
 
-    assert set(document["uv"]["targets"]) == set(TARGETS)
-    for entry in filter(None, document["uv"]["targets"].values()):
+    assert set(entries) == set(TARGETS) and len(shared) == len(voice)
+    for entry in shared:
         assert entry["sha256"] == voice[entry["url"]]["sha256"]
         assert entry["member"] == voice[entry["url"]]["member"]
-    # Neither the binaries' hashes nor Python's are held anywhere yet.
-    assert all(
-        entry["binary_sha256"] is None
-        for entry in filter(None, document["uv"]["targets"].values())
-    )
-    assert not any(document["python"]["targets"].values())
 
 
-def test_no_system_is_supported_until_it_is_fully_pinned():
-    assert all(load_pins().for_target(target) is None for target in (*TARGETS, None))
+def test_every_system_is_fully_pinned_with_files_of_its_own():
+    pins = load_pins()
+    found = [pins.for_target(target) for target in TARGETS]
+
+    assert all(found) and pins.for_target(None) is None
+    assert len({pin.uv.binary_sha256 for pin in found}) == len(TARGETS)
+    assert len({pin.python.sha256 for pin in found}) == len(TARGETS)
+    # Every address names the version it is pinned for.
+    assert all(f"/{pins.uv_version}/" in pin.uv.url for pin in found)
+    assert all(f"cpython-{pins.python_version}" in pin.python.url for pin in found)
 
 
 def test_a_system_with_both_pins_is_supported():

@@ -1,26 +1,218 @@
 """Verified Team Vault key rotation and exposure resolution."""
 from __future__ import annotations
 
+import asyncio
 import base64
+import hashlib
 import inspect
+import json
+import logging
 import secrets
-from collections.abc import Mapping
+import time
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlencode
 
+from servonaut.services.api_client import APIError
+from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
+
 from . import crypto
-from .display import terminal_safe
-from .grant_processor import Approval
+from .display import (
+    UNKNOWN_STATUS_REASON,
+    key_change_not_allowed,
+    may_change_vault_key,
+    own_identity_reported,
+    terminal_safe,
+)
+from .errors import CONTACT_URL
+from .grant_processor import ACCESS_STATUSES, NO_ACCESS_STATUSES, Approval
+from .reported_holder import (
+    approval_stands,
+    others_wait_sentence,
+    reported_identity_ids,
+    saved_under,
+    saved_under_sentence,
+)
+from .items import APP_KEY_TYPES
+from .recovery_keys import keys_of_reported_identities, recovery_key_grant, signature_valid
 from .roster_pins import decode_b64
 from .team_vault_client import (
     TeamVaultClient,
+    VaultChangedMeanwhileError,
     VaultItemNotTrustedError,
+    VaultItemSignerNotApproved,
     VaultRotationBlockedError,
     VaultStateError,
+    _uuid,
     current_identity,
     identity_encryption_public,
     identity_signing_seed,
+    is_personal_scope,
+    require_current_grant,
 )
+
+logger = logging.getLogger(__name__)
+
+
+# A list row that carries all of these (and public_fingerprint, which may be null) can be checked as it is.
+_SIGNED_ROW_FIELDS = (
+    "nonce", "content_signature", "ciphertext_sha256", "wrapped_item_key", "wrap_signature", "type", "key_version",
+    "author_identity_id", "wrapper_identity_id", "revision",
+)
+_UNREADABLE_LIST = (
+    "Key rotation did not run: the vault's item list has an entry this computer cannot read. "
+    "Nothing was changed. Please send this message with Report a bug."
+)
+_NOT_VERIFIED = "Key rotation did not run: vault item {item} could not be verified on this computer. Nothing was changed."
+# The service's refusals of a rotation whose inputs are no longer current.
+_CHANGED_CODES = frozenset({"item_set_changed", "version_conflict", "concurrent_change"})
+_ASK_TEAM = " Ask your team who saved it."
+_REMOVE = (
+    " If nobody needs it, remove it with `servonaut vault delete {item} --vault {vault} --unverified`, "
+    "then rotate again."
+)
+_REPORT = " Please send this message with Report a bug."
+_OLDER_COPY = (
+    " The service answered with an older copy of it. Try again later; if it stays, please send this message "
+    "with Report a bug."
+)
+_NAME_MAX = 80
+# A vault holds at most 2,000 items and the service allows 300 reads a minute,
+# so one rotation never needs more waiting than this in total.
+_READ_WAIT_BUDGET_SECONDS = 420.0
+_MIN_READ_WAIT_SECONDS = 1.0
+_DEFAULT_READ_WAIT_SECONDS = 15.0
+# The largest item list a rotation reads: a vault holds at most 2,000 live items,
+# and ten times that many rows leaves room for deleted ones.
+_MAX_LIVE_ITEMS = 2000
+_MAX_LISTED_ROWS = 20_000
+# A refusal whose inputs did not change is repeated this long without fetching the items again.
+_REFUSAL_SECONDS = 3600.0
+
+
+class _ReadWaits:
+    """The time one rotation may spend waiting on the service's read limit."""
+
+    def __init__(self) -> None:
+        self._left = _READ_WAIT_BUDGET_SECONDS
+
+    async def read(self, call: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
+        while True:
+            try:
+                return await call()
+            except Exception as exc:
+                if not is_rate_limited(exc):
+                    raise
+                asked = retry_after_seconds(exc)
+                wait = max(_DEFAULT_READ_WAIT_SECONDS if asked is None else asked, _MIN_READ_WAIT_SECONDS)
+                if wait > self._left:
+                    raise
+            self._left -= wait
+            await asyncio.sleep(wait)
+
+
+def _changed_meanwhile(exc: Exception) -> bool:
+    return isinstance(exc, VaultChangedMeanwhileError) or getattr(exc, "code", None) in _CHANGED_CODES
+
+
+def listed_member_name(vault: Mapping[str, Any], identity: Mapping[str, Any]) -> str | None:
+    """The roster's name for an identity's user, safe to show; None when it has none."""
+    for entry in vault.get("roster", []):
+        if isinstance(entry, Mapping) and entry.get("user_id") == identity.get("user_id"):
+            name = entry.get("display_name") or entry.get("name")
+            if name:
+                return terminal_safe(name)[:_NAME_MAX]
+    return None
+
+
+def signer_advice(
+    vaults: TeamVaultClient, vault: Mapping[str, Any], item_id: str, item: Mapping[str, Any]
+) -> str | None:
+    """How to approve the identity *item* waits for, safe to show; None when it waits for none."""
+    identities = vault.get("identities", {})
+    signers = (identities.get(str(item.get(field))) for field in ("author_identity_id", "wrapper_identity_id"))
+    signer = next(
+        (entry for entry in signers if isinstance(entry, Mapping) and vaults.is_untrusted_signer(vault, entry)), None,
+    )
+    if signer is None:
+        return None
+    name = listed_member_name(vault, signer) or "a member"
+    if str(signer.get("identity_id")) not in vaults._candidates(vault):
+        return (
+            f"vault item {item_id} was written by {name}, whose new identity cannot be approved yet because "
+            f"it is not confirmed. After {name} confirms it, approve its safety number with Process grants or "
+            "`servonaut vault grants process`, then rotate again."
+        )
+    if signer.get("identity_id") in vaults._active_identity_ids(vault):
+        return (
+            f"vault item {item_id} was written by {name}, whose new identity is not approved on this "
+            "computer. Approve their new safety number with Process grants or "
+            "`servonaut vault grants process`, then rotate again."
+        )
+    return (
+        f"vault item {item_id} was written with an earlier identity of {name} that this computer never "
+        "approved. Approve its safety number with Process grants or `servonaut vault grants process`, "
+        "then rotate again."
+    )
+
+
+def _live_rows(metadata: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The listed items to re-wrap, once each, after checking the fields a rotation relies on."""
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in metadata:
+        try:
+            by_id.setdefault(_uuid(row.get("item_id"), "item_id"), row)
+        except ValueError as exc:
+            raise VaultRotationBlockedError(_UNREADABLE_LIST) from exc
+    live = [row for row in by_id.values() if row.get("deleted") is not True]
+    for row in live:
+        numbers = (row.get("revision"), row.get("key_version"))
+        if not isinstance(row.get("type"), str) or any(type(value) is not int or value < 1 for value in numbers):
+            raise VaultRotationBlockedError(_UNREADABLE_LIST)
+    return live
+
+def _recovery_keys_left_out(vault: Mapping[str, Any], exc: APIError) -> str | None:
+    """What to say when the service refuses a key change that leaves recovery keys out; else None."""
+    details = exc.details if isinstance(exc.details, Mapping) else {}
+    missing = details.get("missing_escrow_ids")
+    if not isinstance(missing, list) or not missing:
+        return None
+    labels = {
+        str(row.get("escrow_id")): terminal_safe(row.get("label") or "")
+        for row in vault.get("escrow") or [] if isinstance(row, Mapping)
+    }
+    named = [f'"{labels[str(item)]}"' for item in missing if labels.get(str(item))]
+    what = f"the recovery key {', '.join(named)}" if named else "a recovery key that is not listed here"
+    remover = "you" if is_personal_scope(vault) or vault.get("my_role") == "owner" else "the team's owner"
+    return (
+        f"The vault key was not changed: the new key has to be sealed to {what} too, and this computer "
+        f"does not seal it. Only {remover} can remove that recovery key; if there is no way to, contact "
+        f"support at {CONTACT_URL}."
+    )
+
+
+
+def _reported_owner_refusal(is_current: bool, grantable: bool) -> str:
+    """Why a key change stops at a recovery key of a reported identity nobody approved here."""
+    if is_current and grantable:
+        return (
+            "Key rotation did not run: an escrow key belongs to a member whose new identity was reported "
+            "as lost or stolen and is not approved on this computer. Approve it with Process grants or "
+            "`servonaut vault grants process` only if that member confirms its safety number over a channel "
+            "you trust, then rotate again."
+        )
+    if is_current:  # the service offers no approval for it
+        return (
+            "Key rotation did not run: an escrow key belongs to a member whose new identity was reported "
+            "as lost or stolen and is not approved on this computer. It cannot be approved: that member "
+            "has to set up a new vault identity first."
+        )
+    return (
+        "Key rotation did not run: an escrow key belongs to an earlier identity of the vault owner that was "
+        "reported as lost or stolen and is not approved on this computer. Approving it only lets the key "
+        "change go through: compare its safety number and approve it with Process grants or "
+        "`servonaut vault grants process`, then rotate again."
+    )
 
 
 class RotationService:
@@ -30,20 +222,38 @@ class RotationService:
         self._vaults = vaults
         self._items = items
         self._strict = strict_verification
+        # Per vault: digest of what decided a refusal, when it was made, its text and the item it named.
+        self._refusals: dict[str, tuple[str, float, str, str | None]] = {}
 
-    async def rotate(
-        self, vault_id: str, *, approval: Approval | None = None, retry_once: bool = True
-    ) -> dict[str, Any]:
+    async def rotate(self, vault_id: str, *, approval: Approval | None = None) -> dict[str, Any]:
+        """Give the vault a new key version; tried once more when the vault changed meanwhile.
+
+        Raises:
+            VaultChangedMeanwhileError: It changed on the second attempt too.
+        """
+        waits = _ReadWaits()
         try:
-            return await self._rotate_once(vault_id, approval=approval)
+            return await self._rotate_once(vault_id, approval=approval, waits=waits)
         except Exception as exc:
-            if not retry_once or getattr(exc, "code", None) not in {"item_set_changed", "version_conflict"}:
+            if not _changed_meanwhile(exc):
                 raise
-        return await self._rotate_once(vault_id, approval=approval)
+        try:
+            return await self._rotate_once(vault_id, approval=approval, waits=waits)
+        except Exception as exc:
+            if _changed_meanwhile(exc):
+                raise VaultChangedMeanwhileError() from exc
+            raise
 
-    async def _rotate_once(self, vault_id: str, *, approval: Approval | None) -> dict[str, Any]:
+    async def _rotate_once(
+        self, vault_id: str, *, approval: Approval | None, waits: _ReadWaits
+    ) -> dict[str, Any]:
         vault = await self._vaults.get_vault(vault_id)
+        if not may_change_vault_key(vault):
+            local = getattr(self._vaults._identity_store, "identity", None)
+            reported = own_identity_reported(vault, getattr(local, "user_id", None))
+            raise VaultRotationBlockedError(key_change_not_allowed(vault, reported=reported))
         old_key = self._vaults.open_my_grant(vault)
+        require_current_grant(vault)
         identity = current_identity(self._vaults._identity_store)
         old_version = int(vault["current_version"])
         old_record = self._version(vault, old_version)
@@ -55,88 +265,191 @@ class RotationService:
             identity_signing_seed(identity),
             crypto.version_message(vault_id, str(vault["scope"]), new_version, new_public, previous_hash, str(identity.identity_id)),
         )
-        grants = await self._recipient_grants(vault, new_version, new_public, new_key, identity, approval)
-        escrow_grants = self._escrow_grants(vault, new_version, new_public, new_key, identity)
-        metadata = await self._all_item_metadata(vault_id)
-        item_rewraps = [
-            self._rewrap_item(vault, item, old_key, new_key, new_public, identity)
-            for item in await self._trusted_items(vault, vault_id, metadata)
-        ]
-        return await self._vaults._signed(
-            "POST", f"/api/v1/vaults/{vault_id}/rotate",
-            {
-                "expected_version": old_version,
-                "version": {
-                    "version": new_version,
-                    "public_key": base64.b64encode(new_public).decode(),
-                    "prev_hash": base64.b64encode(previous_hash).decode(),
-                    "signature": base64.b64encode(version_signature).decode(),
-                },
-                "grants": grants,
-                "escrow_grants": escrow_grants,
-                "item_rewraps": item_rewraps,
-            },
+        metadata = await self._all_item_metadata(vault_id, waits)
+        digest = self._refusal_digest(vault, metadata, identity)
+        await self._repeat_refusal(vault, vault_id, digest, waits)
+        try:
+            # Items first: a refusal must come before any approval is asked or sent.
+            items = await self._trusted_items(vault, vault_id, metadata, waits)
+            # Checked before anything is asked or sent; the grants are made after the approvals.
+            self._checked_escrows(vault, identity)
+            waiting: list[str] = []
+            left_out: list[dict[str, Any]] = []
+            grants = await self._recipient_grants(
+                vault, new_version, new_public, new_key, identity, approval, waiting, left_out)
+            escrow_grants = self._escrow_grants(vault, new_version, new_public, new_key, identity)
+        except VaultRotationBlockedError as exc:
+            self._refusals[vault_id] = (digest, time.monotonic(), str(exc), exc.item_id)
+            raise
+        self._refusals.pop(vault_id, None)
+        item_rewraps = []
+        for item in items:
+            await asyncio.sleep(0)
+            item_rewraps.append(self._rewrap_item(vault, item, old_key, new_key, new_public, identity))
+        note = self._vaults.reported_grant_note(vault_id)
+        reported_items = None if note is None else saved_under_sentence(
+            saved_under(items, str(note.get("identity_id"))),
         )
+        try:
+            result = await self._vaults._signed(
+                "POST", f"/api/v1/vaults/{vault_id}/rotate",
+                {
+                    "expected_version": old_version,
+                    "version": {
+                        "version": new_version,
+                        "public_key": base64.b64encode(new_public).decode(),
+                        "prev_hash": base64.b64encode(previous_hash).decode(),
+                        "signature": base64.b64encode(version_signature).decode(),
+                    },
+                    "grants": grants,
+                    "escrow_grants": escrow_grants,
+                    "item_rewraps": item_rewraps,
+                },
+            )
+        except APIError as exc:
+            refusal = _recovery_keys_left_out(vault, exc)
+            if refusal is None:
+                raise
+            raise VaultRotationBlockedError(refusal) from exc
+
+        await self._settle_note(vault_id)
+        # This client's own finding: nothing of that name is taken from the service.
+        result.pop("reported_items_note", None)
+        result.pop("others_wait_note", None)
+        if reported_items:
+            result["reported_items_note"] = reported_items
+        others = others_wait_sentence(waiting)
+        if others:
+            result["others_wait_note"] = others
+        if left_out:
+            result["skipped"] = [*(result.get("skipped") or []), *left_out]
+        # Set here, never taken from the service's answer: it is this client's own finding.
+        result.pop("reported_recovery_keys", None)
+        if reported := keys_of_reported_identities(vault, {grant["escrow_id"] for grant in escrow_grants}):
+            result["reported_recovery_keys"] = reported
+        return result
+
+    async def _settle_note(self, vault_id: str) -> None:
+        """Read the changed vault once, so that a note asking for this change is dropped."""
+        if not self._vaults.key_change_due(vault_id):
+            return
+        try:
+            self._vaults.verify_vault(await self._vaults.get_vault(vault_id))
+        except Exception as exc:  # noqa: BLE001 - the change was made; the next reading settles it
+            logger.info("Could not read the changed vault yet (%s)", type(exc).__name__)
+
+    def _refusal_digest(self, vault: Mapping[str, Any], metadata: list[dict[str, Any]], identity: Any) -> str:
+        """A digest of everything that decides whether a rotation is refused."""
+        inputs = [
+            metadata,
+            *(vault.get(key) for key in ("scope", "current_version", "versions", "identities", "roster", "escrow")),
+            str(identity.identity_id),
+            self._vaults._pins.snapshot(),
+            self._vaults._state.load().get("item_revisions", {}),
+        ]
+        return hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode()).hexdigest()
+
+    async def _repeat_refusal(
+        self, vault: Mapping[str, Any], vault_id: str, digest: str, waits: _ReadWaits
+    ) -> None:
+        """Raise the last refusal again while nothing that decided it has changed."""
+        previous = self._refusals.get(vault_id)
+        if previous is None:
+            return
+        refused_digest, refused_at, message, item_id = previous
+        if refused_digest != digest or time.monotonic() - refused_at >= _REFUSAL_SECONDS:
+            return
+        # The list row need not show that the item it named has changed, so that one is read again.
+        if item_id is not None and await self._verifies_now(vault, vault_id, item_id, waits):
+            del self._refusals[vault_id]
+            return
+        raise VaultRotationBlockedError(message)
+
+    async def _verifies_now(
+        self, vault: Mapping[str, Any], vault_id: str, item_id: str, waits: _ReadWaits
+    ) -> bool:
+        try:
+            item = await waits.read(lambda: self._items.get_item(vault_id, item_id))
+            if str(item.get("item_id")) != item_id:
+                return False
+            self._items.verify_for_rewrap(vault, item)
+        except VaultStateError:
+            return False
+        return True
 
     async def _trusted_items(
-        self, vault: Mapping[str, Any], vault_id: str, metadata: list[dict[str, Any]]
+        self, vault: Mapping[str, Any], vault_id: str, metadata: list[dict[str, Any]],
+        waits: _ReadWaits | None = None,
     ) -> list[dict[str, Any]]:
-        """Return the live items to re-wrap, refusing those an unapproved identity signed.
+        """Return the live items to re-wrap, each with both signatures checked here.
 
-        Re-wrapping signs the item with this admin's identity, which would make
-        an item written by a member's changed, unapproved identity trusted.
-        Only such items are fetched in full and checked; every other item is
-        re-wrapped from its list metadata, as is the signer's current role.
+        Re-wrapping signs an item with this admin's identity, so an item that
+        does not verify stops the rotation and is named.
         """
-        identities = vault.get("identities", {})
-        active_ids = self._vaults._active_identity_ids(vault)
+        waits = waits or _ReadWaits()
         items: list[dict[str, Any]] = []
-        for summary in metadata:
-            if summary.get("deleted", False):
-                continue
-            signers = [
-                identities.get(str(summary.get(field))) if isinstance(identities, Mapping) else None
-                for field in ("author_identity_id", "wrapper_identity_id")
-            ]
-            flagged = [
-                signer for signer in signers
-                if isinstance(signer, Mapping) and self._vaults.is_untrusted_signer(vault, signer, active_ids)
-            ]
-            if not flagged:
-                items.append(summary)
-                continue
-            item_id = str(summary["item_id"])
-            item = await self._items.get_item(vault_id, item_id)
-            try:
-                self._items.verify_item_trust(vault, item, require_current_role=False)
-            except VaultItemNotTrustedError as exc:
-                name = self._member_name(vault, flagged[0])
-                if flagged[0].get("identity_id") in active_ids:
-                    message = (
-                        f"Key rotation did not run: vault item {terminal_safe(item_id)} was written by "
-                        f"{name}, whose new identity is not approved on this computer. Approve their new "
-                        "safety number with Process grants or `servonaut vault grants process`, then rotate again."
-                    )
-                else:
-                    message = (
-                        f"Key rotation did not run: vault item {terminal_safe(item_id)} was written with an "
-                        f"earlier identity of {name} that this computer never approved. Approve its safety "
-                        "number with Process grants or `servonaut vault grants process`, then rotate again."
-                    )
-                raise VaultRotationBlockedError(message) from exc
-            if int(item["revision"]) != int(summary["revision"]):
-                raise VaultStateError("item changed during rotation; retry")
-            items.append(item)
+        for row in _live_rows(metadata):
+            await asyncio.sleep(0)  # Rows that carry their signatures wait for nothing, so give way here.
+            items.append(await self._checked_item(vault, vault_id, row, waits))
         return items
 
+    async def _checked_item(
+        self, vault: Mapping[str, Any], vault_id: str, row: Mapping[str, Any], waits: _ReadWaits
+    ) -> dict[str, Any]:
+        """The list row when it verifies as it is, else the complete item, verified."""
+        if "public_fingerprint" in row and all(row.get(field) for field in _SIGNED_ROW_FIELDS):
+            try:
+                self._items.verify_for_rewrap(vault, row)
+                return dict(row)
+            except VaultItemNotTrustedError:
+                pass  # The complete item decides.
+        item_id = row["item_id"]
+        try:
+            item = await waits.read(lambda: self._items.get_item(vault_id, item_id))
+        except VaultStateError as exc:
+            raise self._blocked(self._not_verified(vault, vault_id, row, row), item_id) from exc
+        if str(item.get("item_id")) != item_id:
+            # Removal is not advised: the answer says nothing about the listed item.
+            raise self._blocked(_NOT_VERIFIED.format(item=item_id) + _REPORT, item_id)
+        if item.get("revision") != row["revision"]:
+            raise VaultChangedMeanwhileError()
+        try:
+            self._items.verify_for_rewrap(vault, item)
+        except VaultItemNotTrustedError as exc:
+            raise self._blocked(self._refusal(vault, vault_id, row, item, exc), item_id) from exc
+        return item
+
     @staticmethod
-    def _member_name(vault: Mapping[str, Any], identity: Mapping[str, Any]) -> str:
-        for entry in vault.get("roster", []):
-            if isinstance(entry, Mapping) and entry.get("user_id") == identity.get("user_id"):
-                name = entry.get("display_name") or entry.get("name")
-                if name:
-                    return terminal_safe(name)
-        return "a member"
+    def _blocked(message: str, item_id: str) -> VaultRotationBlockedError:
+        error = VaultRotationBlockedError(message)
+        error.item_id = item_id
+        return error
+
+    def _not_verified(
+        self, vault: Mapping[str, Any], vault_id: str, row: Mapping[str, Any], item: Mapping[str, Any]
+    ) -> str:
+        item_id = row["item_id"]
+        text = _NOT_VERIFIED.format(item=item_id)
+        # Removal is advised only where the removal command accepts it.
+        if self._items.is_older_copy(item_id, row["revision"]):
+            return text + _OLDER_COPY
+        if row["type"] in APP_KEY_TYPES or self._items.is_signed_app_key(vault, item_id, item):
+            return text + _REPORT  # These keys are never removed by hand.
+        if not is_personal_scope(vault):
+            text += _ASK_TEAM
+        return text + _REMOVE.format(item=item_id, vault=terminal_safe(vault_id))
+
+    def _refusal(
+        self, vault: Mapping[str, Any], vault_id: str, row: Mapping[str, Any], item: Mapping[str, Any],
+        reason: Exception,
+    ) -> str:
+        """Why an item stopped the rotation and what to do; safe to show."""
+        advice = None
+        if isinstance(reason, VaultItemSignerNotApproved):
+            advice = signer_advice(self._vaults, vault, row["item_id"], item)
+        if advice is None:
+            return self._not_verified(vault, vault_id, row, item)
+        return f"Key rotation did not run: {advice}"
 
     async def list_exposures(
         self, vault_id: str, *, status: str = "open", cursor: str | None = None, limit: int = 50
@@ -156,15 +469,21 @@ class RotationService:
             {"resolution": resolution, "note": note},
         )
 
-    async def _all_item_metadata(self, vault_id: str) -> list[dict[str, Any]]:
+    async def _all_item_metadata(self, vault_id: str, waits: _ReadWaits) -> list[dict[str, Any]]:
         cursor: str | None = None
         seen: set[str] = set()
         result: list[dict[str, Any]] = []
+        listed = live = 0
         while True:
-            response = await self._items.list_items(vault_id, cursor=cursor, limit=500)
+            response = await waits.read(lambda: self._items.list_items(vault_id, cursor=cursor, limit=500))
             data = response.get("data", [])
             if not isinstance(data, list):
                 raise VaultStateError("rotation item list has an invalid shape")
+            # An empty page counts as a row, so that a list of empty pages ends too.
+            listed += max(len(data), 1)
+            live += sum(1 for row in data if isinstance(row, Mapping) and row.get("deleted") is not True)
+            if live > _MAX_LIVE_ITEMS or listed > _MAX_LISTED_ROWS:
+                raise VaultRotationBlockedError(_UNREADABLE_LIST)
             result.extend(dict(item) for item in data if isinstance(item, Mapping))
             meta = response.get("meta", {})
             next_cursor = meta.get("next_cursor") if isinstance(meta, Mapping) else None
@@ -177,14 +496,24 @@ class RotationService:
 
     async def _recipient_grants(
         self, vault: Mapping[str, Any], version: int, public_key: bytes, vault_key: bytes,
-        identity: Any, approval: Approval | None,
+        identity: Any, approval: Approval | None, waiting: list[str] | None = None,
+        left_out: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
+        """The grants of the new key; names those left to be asked about in *waiting*."""
+        waiting = [] if waiting is None else waiting
         grants: list[dict[str, Any]] = []
         own_id = str(identity.identity_id)
         own = {"identity_id": own_id, "user_id": identity.user_id, "enc_public_key": base64.b64encode(identity_encryption_public(identity)).decode(), "fingerprint": identity.fingerprint, "grantable": True}
         recipients: list[Mapping[str, Any]] = [own]
         pins = self._vaults._pins
-        for entry in vault.get("roster", []):
+        # A personal vault has one recipient: its owner.
+        roster = [] if is_personal_scope(vault) else vault.get("roster", [])
+        vault_id = str(vault["vault_id"])
+        # A key taken back from a reported identity goes to nobody else at once:
+        # the roster's word about them is what that identity could have shaped.
+        taken_back = self._vaults.key_change_due(vault_id)
+        confirmed = self._vaults.confirmed_access(vault_id)
+        for entry in roster:
             if not isinstance(entry, Mapping) or str(entry.get("role")) not in {"member", "admin", "owner"}:
                 continue
             recipient = entry.get("identity")
@@ -193,23 +522,39 @@ class RotationService:
             if str(recipient.get("identity_id")) == own_id:
                 continue
             status = str(entry.get("status", ""))
+            if status not in ACCESS_STATUSES:
+                # Whatever else is known: a state new to this version gets nothing and is reported.
+                if status not in NO_ACCESS_STATUSES and left_out is not None:
+                    left_out.append({"user_id": entry.get("user_id"), "reason": UNKNOWN_STATUS_REASON})
+                continue
+            if taken_back:
+                waiting.append(listed_member_name(vault, recipient) or "a member")
+                continue
+            doubtful = not approval_stands(vault, entry.get("approval")) or (
+                confirmed is not None and pins.verify_identity(recipient).hex() not in confirmed
+                and not self._vaults.approved_by_me(vault_id, entry, pins.verify_identity(recipient))
+            )
             changed = status == "identity_changed" or pins.differs_from_current(recipient)
             # A roster recipient awaiting approval, or whose identity differs
             # from its pin, is never sealed to merely because local strict
             # verification is disabled, and is not pinned before the approver
             # accepts: an approver may compare the safety number and create the
             # signed server approval below; until then it is excluded entirely.
-            if changed or status == "awaiting_approval":
+            if changed or doubtful or status == "awaiting_approval":
                 fingerprint = pins.verify_identity(recipient)
-                if approval is None:
+                async def ask(is_changed: bool) -> bool:
+                    accepted = approval(entry, crypto.safety_number(fingerprint), is_changed)
+                    if inspect.isawaitable(accepted):
+                        accepted = await accepted
+                    return accepted is True
+
+                if approval is None or not await pins.observe_if_accepted(recipient, ask, changed=changed):
+                    if doubtful:
+                        waiting.append(listed_member_name(vault, recipient) or "a member")
                     continue
-                accepted = approval(entry, crypto.safety_number(fingerprint), changed)
-                if inspect.isawaitable(accepted):
-                    accepted = await accepted
-                if accepted is not True:
                     continue
-                pins.observe(recipient, confirm_changed=changed)
                 await self._approve_recipient(vault, entry, fingerprint, identity)
+                self._vaults.confirm_access(vault_id, fingerprint)
             else:
                 pins.observe(recipient)
             recipients.append(recipient)
@@ -244,31 +589,85 @@ class RotationService:
             },
         )
 
-    def _escrow_grants(self, vault: Mapping[str, Any], version: int, public_key: bytes, vault_key: bytes, identity: Any) -> list[dict[str, Any]]:
-        grants: list[dict[str, Any]] = []
-        identities = vault.get("identities", {})
-        owner_ids = {str(entry.get("identity", {}).get("identity_id")) for entry in vault.get("roster", []) if isinstance(entry, Mapping) and entry.get("role") == "owner"}
-        if vault.get("kind") == "personal":
-            owner_ids.add(str(identity.identity_id))
+    def _checked_escrows(self, vault: Mapping[str, Any], identity: Any) -> list[tuple[str, bytes]]:
+        """The escrow keys a rotation seals to, as ``(escrow_id, key)``, each checked against its owner."""
+        personal = is_personal_scope(vault)
+        # A personal vault's escrow belongs to the unlocked identity, whose key is on this computer.
+        own_key = crypto.public_from_seed(identity_signing_seed(identity)) if personal else None
+        checked: list[tuple[str, bytes]] = []
         for escrow in vault.get("escrow", []):
-            if not isinstance(escrow, Mapping) or str(escrow.get("owner_identity_id")) not in owner_ids:
+            if not isinstance(escrow, Mapping):
                 continue
-            owner = identities.get(str(escrow["owner_identity_id"])) if isinstance(identities, Mapping) else None
-            if not isinstance(owner, Mapping):
-                raise VaultStateError("trusted escrow owner identity is missing")
-            if self._vaults.is_untrusted_signer(vault, owner):
-                raise VaultRotationBlockedError(
-                    "Key rotation did not run: an escrow key belongs to a member whose new identity is "
-                    "not approved on this computer. Approve their new safety number with Process grants "
-                    "or `servonaut vault grants process`, then rotate again."
-                )
+            if personal:
+                owner_key = own_key if str(escrow.get("owner_identity_id")) == str(identity.identity_id) else None
+            else:
+                owner_key = self._escrow_owner_key(vault, escrow, identity)
+            if owner_key is None:
+                continue
             enc_key = decode_b64(escrow["enc_public_key"], "escrow.enc_public_key")
-            if not crypto.verify(decode_b64(owner["sig_public_key"], "owner.sig_public_key"), crypto.escrow_message(str(vault["vault_id"]), str(escrow["escrow_id"]), enc_key, str(escrow["label"]), str(escrow["owner_identity_id"])), decode_b64(escrow["signature"], "escrow.signature")):
+            if not signature_valid(str(vault["vault_id"]), escrow, owner_key):
                 raise VaultStateError("escrow signature is invalid")
-            sealed = crypto.seal(vault_key, enc_key)
-            message = crypto.grant_message(str(vault["vault_id"]), str(vault["scope"]), version, public_key, 0, str(escrow["escrow_id"]), crypto.sha256(enc_key), sealed, str(identity.identity_id))
-            grants.append({"escrow_id": str(escrow["escrow_id"]), "sealed_private_key": base64.b64encode(sealed).decode(), "signature": base64.b64encode(crypto.sign(identity_signing_seed(identity), message)).decode()})
-        return grants
+            checked.append((str(escrow["escrow_id"]), enc_key))
+        return checked
+
+    def _escrow_owner_key(
+        self, vault: Mapping[str, Any], escrow: Mapping[str, Any], identity: Any,
+    ) -> bytes | None:
+        """The signing key a team vault's recovery key was registered with, once that identity is approved here.
+
+        None for a key of somebody who does not own the vault: the service drops
+        those at a rotation. The owner's keys stay valid when the owner sets up a
+        new identity, so it is the person who counts, not the current identity.
+
+        A team has one owner: where that is the reader, only keys of the reader's
+        account count, whoever else the roster lists as owner.
+
+        A reported identity's key counts like any other: the service decides
+        which recovery keys a report revokes, and refuses a key change that
+        leaves a live one out. While a key taken back has to be changed, only the
+        reader's own account counts, never a reported identity, and an earlier
+        identity only when it is approved on this computer.
+        """
+        owners = [entry for entry in vault.get("roster", []) if isinstance(entry, Mapping) and entry.get("role") == "owner"]
+        owner_id = str(escrow.get("owner_identity_id"))
+        is_current = any(str((entry.get("identity") or {}).get("identity_id")) == owner_id for entry in owners)
+        identities = vault.get("identities")
+        owner = identities.get(owner_id) if isinstance(identities, Mapping) else None
+        if not isinstance(owner, Mapping) or str(owner.get("identity_id")) != owner_id:
+            if is_current:
+                raise VaultStateError("trusted escrow owner identity is missing")
+            return None
+        owner_users = {entry.get("user_id") for entry in owners}
+        if identity.user_id in owner_users:
+            owner_users = {identity.user_id}
+        if owner.get("user_id") not in owner_users:
+            return None
+        self._vaults._pins.verify_identity(owner)
+        note = self._vaults.reported_grant_note(str(vault["vault_id"]))
+        if note is not None:
+            if owner_id in reported_identity_ids(vault):
+                return None
+            if owner_id != str(identity.identity_id) and (
+                owner.get("user_id") != identity.user_id or owner_id == note.get("identity_id")
+                or owner.get("trust_status") == "compromised" or not self._vaults._pins.is_pinned(owner)
+            ):
+                return None
+        if self._vaults.is_untrusted_signer(vault, owner):
+            if owner_id in reported_identity_ids(vault):
+                raise VaultRotationBlockedError(_reported_owner_refusal(is_current, owner.get("grantable") is True))
+            whose = "a member whose new identity is" if is_current else "an earlier identity of the vault owner that is"
+            raise VaultRotationBlockedError(
+                f"Key rotation did not run: an escrow key belongs to {whose} "
+                "not approved on this computer. Approve its safety number with Process grants "
+                "or `servonaut vault grants process`, then rotate again."
+            )
+        return decode_b64(owner["sig_public_key"], "owner.sig_public_key")
+
+    def _escrow_grants(self, vault: Mapping[str, Any], version: int, public_key: bytes, vault_key: bytes, identity: Any) -> list[dict[str, Any]]:
+        return [
+            recovery_key_grant(vault, version, public_key, vault_key, escrow_id, enc_key, identity)
+            for escrow_id, enc_key in self._checked_escrows(vault, identity)
+        ]
 
     def _rewrap_item(self, vault: Mapping[str, Any], item: Mapping[str, Any], old_key: bytes, new_key: bytes, new_public: bytes, identity: Any) -> dict[str, Any]:
         old_record = self._version(vault, int(item["key_version"]))

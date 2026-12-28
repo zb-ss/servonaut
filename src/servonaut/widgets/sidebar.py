@@ -30,7 +30,9 @@ from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import Button
 
+from servonaut.connectors import trust_root
 from servonaut.i18n import tr
+from servonaut.services.vault import platform_support
 from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.sidebar_section import SidebarSection
 
@@ -73,6 +75,11 @@ _SCREEN_TO_NAV: dict[str, str] = {
     "TeamManagementScreen": "nav_teams",
     "AgentActivityScreen": "nav_agent_activity",
     "BugReportScreen": "nav_bug_report",
+    "ListedTwiceScreen": "nav_list",
+    "ConnectorsScreen": "nav_connectors",
+    "ConnectorDetailsScreen": "nav_connectors",
+    "ConnectorAskScreen": "nav_connectors",
+    "ConnectorProgressScreen": "nav_connectors",
 }
 
 def _provider_available(app, provider: str) -> bool:
@@ -154,9 +161,14 @@ def is_nav_route_visible(app, target_id: str) -> bool:
             (
                 getattr(app, "vault_available", False)
                 or getattr(app, "vault_update_required", False)
+                # Listed for accounts with a vault, so its screen can say why not here.
+                or platform_support.vault_unsupported()
             )
             and _has_vault_entitlement(auth, getattr(app, "vault_command_service", None))
         )
+    if target_id == "nav_connectors":
+        # Not open while this release trusts no key: then there is no entry.
+        return bool(trust_root.RECOVERY_KEYS)
     if target_id == "nav_memory_sync":
         return bool(is_auth and auth.has_feature("memory_sync"))
     if target_id == "nav_ca":
@@ -323,6 +335,8 @@ class Sidebar(Widget):
                 section_id="section_hetzner",
                 collapsed=True,
             )
+            yield self._nav(tr("Connectors"), "nav_connectors",
+                            tooltip=tr("Find, install and update provider connectors"))
             yield SidebarSection(
                 tr("Team"),
                 self._nav(tr("Teams"), "nav_teams",
@@ -509,6 +523,7 @@ class Sidebar(Widget):
         # ----- Per-button entitlement gating (inside still-visible sections) -----
         # Vault discovery usually answers after this sidebar is up, so follow
         # the app's flag instead of reading it once.
+        self._show_connectors()
         self.watch(self.app, "vault_available", self._show_vault_navigation)
         if hasattr(self.app, "vault_update_required"):
             self.watch(self.app, "vault_update_required", self._show_vault_navigation)
@@ -526,6 +541,56 @@ class Sidebar(Widget):
             indicator.state = getattr(self.app, "relay_state", None)
         except NoMatches:
             pass
+
+    def _show_connectors(self) -> None:
+        visible = is_nav_route_visible(self.app, "nav_connectors")
+        for button in self.query("#nav_connectors"):
+            button.display = visible
+        if visible:
+            self._label_connectors(getattr(self.app, "_connector_attention", 0))
+            self.refresh_connector_count()
+
+    def _label_connectors(self, count: int) -> None:
+        label = Content(tr("Connectors"))
+        if count:
+            label = Content.assemble(label, " ", (str(count), "bold $text-warning"))
+        for button in self.query("#nav_connectors"):
+            button.label = label
+
+    def refresh_connector_count(self) -> None:
+        """Say beside the entry how many connectors need attention."""
+        import os
+
+        from servonaut.connectors.store import default_root
+
+        # Without anything installed the marketplace is not even loaded.
+        if not is_nav_route_visible(self.app, "nav_connectors") or not os.path.exists(
+            default_root() / "installed.json"
+        ):
+            return
+        self.run_worker(
+            self._count_connectors(), group="connector_count", exclusive=True,
+            exit_on_error=False,
+        )
+
+    async def _count_connectors(self) -> None:
+        import asyncio
+
+        manager = getattr(self.app, "config_manager", None)
+        if manager is None:
+            return
+
+        def count() -> int:
+            from servonaut.connectors.market.service import ConnectorMarket, MarketError
+
+            try:
+                return ConnectorMarket(manager).attention()
+            except MarketError:
+                return 0
+
+        found = await asyncio.to_thread(count)
+        self.app._connector_attention = found
+        self._label_connectors(found)
 
     def refresh_hetzner_navigation(self) -> None:
         """Show the Hetzner routes available from the current settings."""
@@ -620,11 +685,13 @@ class Sidebar(Widget):
                 pass
 
         # Auto-expand: only the section containing the active button stays open.
-        # Settings sits in #sidebar-bottom outside any section, so keep Fleet
+        # Settings and Connectors sit outside any section, so keep Fleet
         # expanded to leave Instances one click away.
-        if active_id == "nav_settings":
+        if active_id in ("nav_settings", "nav_connectors"):
             for section in self.query(SidebarSection):
                 section.collapsed = section.id != "section_fleet"
+            if active_id == "nav_connectors":
+                self.call_after_refresh(self._scroll_to_button, active_id)
         elif active_id:
             for section in self.query(SidebarSection):
                 section.collapsed = not section.contains_button(active_id)

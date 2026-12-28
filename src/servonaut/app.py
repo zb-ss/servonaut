@@ -35,7 +35,11 @@ from servonaut.services.apt_runtime import (
 from servonaut.updates.status import UpdateCheckOutcome
 from servonaut.styles import CSS_FILES, widen_parse_cache
 from servonaut.styles.parse_cache import install_shared_parse_cache
-from servonaut.widgets.command_palette import CommandPalette, built_in_command
+from servonaut.widgets.command_palette import (
+    CommandPalette,
+    PlainSystemCommandsProvider,
+    built_in_command,
+)
 from servonaut.widgets.notice_start import NoticeStartApp
 from servonaut.widgets.workspace import WorkspaceScreen, WorkspaceState
 from servonaut.styles.user_themes import LoadResult, ThemeError, UserTheme, load_user_themes
@@ -49,6 +53,7 @@ from servonaut.styles.themes import (
 
 from servonaut.utils.instance_resolver import resolve_instance_from_lists
 from servonaut.utils.click_policy import click_action_allowed
+from servonaut.utils.lasting_notes import LastingNotes
 from servonaut.utils.label_width_guard import install as install_label_width_guard
 from servonaut.utils.markup import is_web_url
 from servonaut.utils.markup_backstop import install as install_markup_backstop
@@ -235,6 +240,7 @@ class ServonautApp(NoticeStartApp):
 
     CSS_PATH = CSS_FILES
     TITLE = "Servonaut"  # not-ui: product name
+    COMMANDS = {PlainSystemCommandsProvider}
     BINDINGS = [
         # Tooltips double as the key descriptions on the help screen.
         Binding("q", "quit_from_content", tr("Quit"), show=True, tooltip=tr("Quit Servonaut")),
@@ -429,6 +435,12 @@ class ServonautApp(NoticeStartApp):
         self.instances = []
         self._team_list_cache = None
         self.workspace_state = WorkspaceState()
+        # States that last, drawn above the server list (see utils/lasting_notes).
+        self.lasting_notes = LastingNotes()
+        # Pairs of servers listed twice whose review was closed without a choice.
+        self.listed_twice_waved: set = set()
+        # The connectors the list currently says are stopped.
+        self.stopped_note_sources: set = set()
         self.memory_first_connect_seen = set()
         self.memory_annotations_pulled_seen = set()
         self._initial_screen = initial_screen
@@ -812,10 +824,15 @@ class ServonautApp(NoticeStartApp):
         the new accounts together instead of some keeping stale services.
         """
         # Providers whose rows are re-listed here, from the new accounts' caches.
-        relisted = ("hetzner-robot", *(descriptor.id for descriptor in registered()))
+        # Also the ones removed since: their rows have to go.
+        relisted = tuple(dict.fromkeys((
+            "hetzner-robot", *self._connector_families,
+            *(descriptor.id for descriptor in registered()),
+        )))
         had = {family for family in relisted if self.accounts.fleet(family) is not None}
         incomplete = self._incomplete_families()
         self.accounts.rebuild(self.config_manager.get())
+        self._note_connectors()
         for family in relisted:
             fleet = self.accounts.fleet(family)
             if family in had or fleet is not None:
@@ -826,6 +843,60 @@ class ServonautApp(NoticeStartApp):
         if tools is not None and hasattr(tools, "bind_accounts"):
             tools.bind_accounts(self.accounts)
         self._list_again(incomplete)
+
+    #: The connectors the accounts were built with.
+    _connector_families: Tuple[str, ...] = ()
+    _connector_generation = 0
+    _connector_accounts: Optional[Tuple[Any, ...]] = None
+
+    def _account_settings(self) -> Tuple[Any, ...]:
+        """What of the ``connectors`` section the accounts are built from."""
+        section = self.config_manager.get().connectors
+        return section.enabled, tuple(dataclasses.asdict(item) for item in section.providers)
+
+    def _note_connectors(self) -> None:
+        from servonaut.connectors import registration
+
+        self._connector_families = tuple(descriptor.id for descriptor in registered())
+        self._connector_generation = registration.generation()
+        self._connector_accounts = self._account_settings()
+
+    async def follow_connectors(self) -> Optional[Set[str]]:
+        """Move to the connectors and accounts that are saved now.
+
+        Another program may have changed what is installed or blocked, or the
+        accounts. None when nothing did, else the connectors that are gone.
+        """
+        from servonaut.connectors import registration
+
+        if getattr(self, "accounts", None) is None or not registration.may_have_connectors():
+            return None
+        manager = self.config_manager
+
+        def read() -> bool:
+            # The section first: the sync goes by it.
+            if not manager.refresh_connectors():
+                return False
+            registration.sync(manager.get())
+            return True
+
+        try:
+            if not await asyncio.to_thread(read):
+                return None  # today's accounts stay; the next refresh tries again
+        except Exception as exc:  # noqa: BLE001 - the list is shown all the same
+            logger.warning("The connectors could not be followed: %s", type(exc).__name__)
+            return None
+        if (
+            registration.generation() == self._connector_generation
+            and self._account_settings() == self._connector_accounts
+        ):
+            return None
+        from servonaut.screens.settings.accounts import rebuild_accounts
+
+        had = set(self._connector_families)
+        if not rebuild_accounts(self):
+            return None
+        return had - set(self._connector_families)
 
     def _incomplete_families(self) -> List[str]:
         """The registered providers whose last listing left servers out.
@@ -886,6 +957,7 @@ class ServonautApp(NoticeStartApp):
         # token resolves), so a provider without one stays None and the rest
         # of the app stays blind to it.
         self._bind_provider_aliases()
+        self._note_connectors()
         # AWS audit logger — always constructed.
         from servonaut.services.aws_audit import AWSAuditLogger
         self.aws_audit = AWSAuditLogger(config.aws.audit_path)
@@ -935,6 +1007,12 @@ class ServonautApp(NoticeStartApp):
         # real record even though the screens hand over redacted rows.
         self.memory_service.set_instance_resolver(
             self.connection_instance, self.real_instance_id,
+        )
+        # Scanning the fleet only needs local memory and SSH, so it is not
+        # part of the cloud services that wait for a sign-in.
+        from servonaut.services.memory.fleet_scan_service import FleetScanService
+        self.fleet_scan_service = FleetScanService(
+            self.memory_service, max_parallel=4,
         )
         from servonaut.services.live_stats_service import LiveStatsService
         self.live_stats_service = LiveStatsService(
@@ -1732,6 +1810,33 @@ class ServonautApp(NoticeStartApp):
 
         return team_rows(self), fleet_rows(self)
 
+    def _build_vault_service(self) -> None:
+        """Build the vault service for this sign-in, where the vault can work."""
+        from servonaut.services.vault import platform_support
+        from servonaut.services.vault.command_service import VaultCommandService
+
+        if self.vault_command_service is not None:
+            self.vault_command_service.close()
+        if platform_support.vault_unsupported():
+            self.vault_command_service = None
+            logger.info(platform_support.VAULT_UNSUPPORTED_MESSAGE)
+            return
+        self.vault_command_service = VaultCommandService(
+            self.api_client, self.auth_service, self.config_manager.get(),
+            team_service=self.team_service, ssh_service=self.ssh_service,
+            connection_service=self.connection_service,
+        )
+        self.vault_command_service.set_device_pending_callback(
+            self._on_vault_device_pending,
+        )
+        self.vault_command_service.set_enrollment_requested_callback(
+            self._on_ca_enrollment_requested,
+        )
+        if getattr(self, "servonaut_tools", None) is not None:
+            self.servonaut_tools.set_vault_runtime(self.vault_command_service)
+        self._watch_vault_unlock_for_memory(self.vault_command_service)
+        self._start_vault_background()
+
     def init_paid_services(self) -> None:
         """Initialize paid-tier services (API client, sync, teams, etc.).
 
@@ -1755,24 +1860,7 @@ class ServonautApp(NoticeStartApp):
                 key_items_provider=vault_key_items_provider(lambda: self.vault_command_service),
             )
             self.team_service = TeamService(self.api_client, config=self.config_manager.get())
-            from servonaut.services.vault.command_service import VaultCommandService
-            if self.vault_command_service is not None:
-                self.vault_command_service.close()
-            self.vault_command_service = VaultCommandService(
-                self.api_client, self.auth_service, self.config_manager.get(),
-                team_service=self.team_service, ssh_service=self.ssh_service,
-                connection_service=self.connection_service,
-            )
-            self.vault_command_service.set_device_pending_callback(
-                self._on_vault_device_pending,
-            )
-            self.vault_command_service.set_enrollment_requested_callback(
-                self._on_ca_enrollment_requested,
-            )
-            if getattr(self, "servonaut_tools", None) is not None:
-                self.servonaut_tools.set_vault_runtime(self.vault_command_service)
-            self._watch_vault_unlock_for_memory(self.vault_command_service)
-            self._start_vault_background()
+            self._build_vault_service()
             self.remote_audit_service = RemoteAuditService(self.api_client)
             from servonaut.services.findings_service import FindingsService
             self.findings_service = FindingsService(self.api_client)
@@ -1796,14 +1884,16 @@ class ServonautApp(NoticeStartApp):
                     )
             except Exception as e:  # pragma: no cover - defensive
                 logger.debug("BwSshConfigService init skipped: %s", e)
-            from servonaut.services.ssh_ref_resolver import SshRefResolver
-            self.vault_command_service.ssh_ref_resolver = SshRefResolver(
-                getattr(self, "bw_ssh_config_service", None), self.team_service,
-                self.ssh_service, teams_supplier=lambda: getattr(self, "teams", []),
-                vault_runtime=self.vault_command_service,
-            )
-            from servonaut.services.vault.background import unlock_vault_for_startup
-            unlock_vault_for_startup(self.vault_command_service)
+            vault = self.vault_command_service
+            if vault is not None:
+                from servonaut.services.ssh_ref_resolver import SshRefResolver
+                vault.ssh_ref_resolver = SshRefResolver(
+                    getattr(self, "bw_ssh_config_service", None), self.team_service,
+                    self.ssh_service, teams_supplier=lambda: getattr(self, "teams", []),
+                    vault_runtime=vault,
+                )
+                from servonaut.services.vault.background import unlock_vault_for_startup
+                unlock_vault_for_startup(vault)
             self._wire_vault_ssh()
             # Step 6 — wire the active :class:`SecretProvider` into the
             # SSH service. Resolver consults auth + entitlement + cached
@@ -1818,7 +1908,7 @@ class ServonautApp(NoticeStartApp):
                 )
                 provider = resolve_secret_provider(
                     self.auth_service, self.entitlement_guard,
-                    native_provider=self.vault_command_service.native_provider,
+                    native_provider=getattr(self.vault_command_service, "native_provider", None),
                 )
                 self.ssh_service.set_secret_provider(provider)
                 # Same provider feeds the DB introspection tools (db_processlist
@@ -2115,15 +2205,6 @@ class ServonautApp(NoticeStartApp):
             logger.debug("FleetService init failed: %s", exc)
 
         try:
-            from servonaut.services.memory.fleet_scan_service import FleetScanService
-            if self.memory_service is not None:
-                self.fleet_scan_service = FleetScanService(
-                    self.memory_service, max_parallel=4
-                )
-        except Exception as exc:
-            logger.debug("FleetScanService init failed: %s", exc)
-
-        try:
             from servonaut.services.memory.settings_service import MemorySettingsService
             self.memory_settings_service = MemorySettingsService(
                 api_client=self.api_client,
@@ -2214,8 +2295,25 @@ class ServonautApp(NoticeStartApp):
         return vault.device_signer()
 
     async def _vault_has_remote_identity(self) -> bool:
+        from servonaut.services.vault import platform_support
+
         vault = self.vault_command_service
-        return vault is not None and await vault.has_remote_identity()
+        if vault is not None:
+            return await vault.has_remote_identity()
+        if not platform_support.vault_unsupported() or self.api_client is None:
+            return False
+        # An account with a vault never gets a passphrase key, also where the
+        # vault itself can't be opened: ask, without any local vault custody.
+        from servonaut.services.vault.identity_client import account_has_identity
+
+        return await account_has_identity(
+            self.api_client, timeout=self.config_manager.get().vault.request_timeout_seconds,
+        )
+
+    def _forget_memory_vault_key(self, user_id: int, memory_key_retired: bool | None) -> None:
+        custody = self.memory_key_custody
+        if custody is not None:
+            custody.vault_removed(user_id, memory_key_retired)
 
     def _forget_memory_passphrase_leftovers(self) -> None:
         custody = self.memory_key_custody
@@ -2229,6 +2327,7 @@ class ServonautApp(NoticeStartApp):
         is already unlocked starts the unlock right away.
         """
         vault.add_unlock_listener(self._start_memory_unlock_after_vault_unlock)
+        vault.add_vault_removed_listener(self._forget_memory_vault_key)
         if vault.is_unlocked:
             self._start_memory_unlock_after_vault_unlock()
 
@@ -2267,16 +2366,23 @@ class ServonautApp(NoticeStartApp):
         trigger = _memory_unlock_trigger(self)
         if trigger is None:
             return False
-        if trigger != "vault":
+        if trigger != "vault" and not self._memory_marker_says_vault():
             return True
-        resolution = await self._resolve_custody_quietly()
+        # A marker can outlive its key (the vault was replaced elsewhere). Only
+        # the full lookup finds that out, and the bootstrap would then enrol.
+        resolution = await self._resolve_custody_quietly(quiet=trigger == "vault")
         if resolution is None:
-            return False
+            return trigger != "vault"
         from servonaut.services.memory.key_custody import ResolutionKind
 
-        return resolution.kind is ResolutionKind.VAULT_KEY
+        if trigger == "vault":
+            return resolution.kind is ResolutionKind.VAULT_KEY
+        # An unanswered lookup must not lead to the bootstrap either: it asks
+        # again and would enrol on a "no key" answer.
+        unanswered = (resolution.reason or "").startswith("keys_me")
+        return resolution.kind is not ResolutionKind.NOT_ENROLLED and not unanswered
 
-    async def _resolve_custody_quietly(self):
+    async def _resolve_custody_quietly(self, *, quiet: bool = True):
         """The custody's local-first answer, or ``None`` when it cannot give one.
 
         Offline or any other failure is an answer of "nothing to do now": the
@@ -2286,7 +2392,7 @@ class ServonautApp(NoticeStartApp):
         if custody is None:
             return None
         try:
-            return await custody.resolve(quiet=True)
+            return await custody.resolve(quiet=quiet)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a start-up probe must never end the app
@@ -3726,6 +3832,8 @@ class ServonautApp(NoticeStartApp):
          tr("Team SSH certificate authority and audit")),
         (tr("Go to BW SSH vault"), "nav_bw_vault",
          tr("Bitwarden SSH-key items and the servers using them")),
+        (tr("Go to Connectors"), "nav_connectors",
+         tr("Find, install and update provider connectors")),
         (tr("Go to Findings"), "nav_findings",
          tr("Proactive monitoring findings across the fleet")),
         (tr("Go to Agent activity"), "nav_agent_activity",
@@ -3781,7 +3889,7 @@ class ServonautApp(NoticeStartApp):
     def get_system_commands(self, screen):
         """Textual command palette entries: built-ins, navigation, settings, and quick tasks."""
         from textual.app import SystemCommand
-        from servonaut.screens.settings.registry import PANELS
+        from servonaut.screens.settings.registry import PANELS, with_connector_pages
         from servonaut.widgets.sidebar import Sidebar, _aws_switched_on, is_nav_route_visible
 
         yield from map(built_in_command, super().get_system_commands(screen))
@@ -3830,7 +3938,7 @@ class ServonautApp(NoticeStartApp):
 
             if isinstance(screen, HetznerManagerScreen):
                 yield from screen.project_workspace_commands()
-            for spec in PANELS:
+            for spec in with_connector_pages(PANELS, self):
                 kw = trc("between items of a list", ", ").join(spec.keywords[:5])
                 desc = f"{spec.group} — {kw}" if kw else spec.group
                 yield SystemCommand(
@@ -4480,6 +4588,9 @@ class ServonautApp(NoticeStartApp):
             # upgrade card, or the findings inbox).
             from servonaut.screens.findings import FindingsScreen
             self.switch_screen(FindingsScreen())
+        elif target_id == "nav_connectors":
+            from servonaut.screens.connectors import ConnectorsScreen
+            self.switch_screen(ConnectorsScreen())
         elif target_id == "nav_drift":
             self._open_fleet_memory_tab("drift")
         elif target_id == "nav_memory_export":
@@ -5021,7 +5132,7 @@ class ServonautApp(NoticeStartApp):
         try:
             if (not getattr(self, "_legacy_generation_update", False)
                     and await asyncio.to_thread(UpdateLayout.detect) is not None):
-                self.open_settings_screen("updates")
+                self._open_update_settings()
                 return
             if not self._latest_version:
                 self.notify(tr("Already up to date!"), severity="information")
@@ -5034,6 +5145,13 @@ class ServonautApp(NoticeStartApp):
         finally:
             if not self._update_in_progress:
                 self._set_update_button_disabled(False)
+
+    def _open_update_settings(self) -> None:
+        """Show Settings > Updates for the update worker, unless that closes a dialog."""
+        if any(isinstance(screen, ModalScreen) for screen in self.screen_stack):
+            self.notify(tr("Close the open dialog, then choose Update again."))
+            return
+        self.open_settings_screen("updates")
 
     async def run_requested_upgrade(self) -> tuple[bool, str]:
         """Run a manual update through the owning install."""

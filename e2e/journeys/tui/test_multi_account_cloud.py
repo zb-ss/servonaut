@@ -330,7 +330,12 @@ async def test_ovh_new_instance_opens_when_only_the_second_account_works(tui, se
             lambda: set(_names(t, OVH_TABLE)) == {f"{BACKUP}/{WEB_1}", f"{BACKUP}/{batch_3.name}"},
             desc="the second account's servers",
         )
-        await t.wait_for_toast(rf"^OVH refresh incomplete\. {OVH}: not available: ")
+        await t.wait_until(
+            lambda: any(
+                f"{OVH}: not available: " in note.full for note in t.app.lasting_notes.all()
+            ),
+            desc="the primary account on the line",
+        )
         await press(t, "#btn_ovh_mgr_new")
         await t.wait_for_screen("OVHCloudCreateScreen")
         await t.wait_until(

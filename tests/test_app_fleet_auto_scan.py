@@ -853,3 +853,32 @@ class TestActionToggleAutoScan:
         text = FleetMemoryScreen._auto_scan_status_text(screen)
         assert "on" in text.lower()
         assert "off" not in text.lower()
+
+
+# ---------------------------------------------------------------------------
+# Signed out
+# ---------------------------------------------------------------------------
+
+
+def test_the_fleet_can_be_scanned_without_a_sign_in(tmp_path) -> None:
+    """Scanning needs SSH and local memory only, so no account is involved."""
+    from servonaut.services.memory.fleet_scan_service import FleetScanService
+
+    app = ServonautApp(config_path=tmp_path / "config.json")
+    app._init_services()
+
+    assert app.memory_sync_service is None
+    assert isinstance(app.fleet_scan_service, FleetScanService)
+    assert app.fleet_scan_service._memory_service is app.memory_service
+
+
+def test_signing_in_keeps_the_scan_service(tmp_path) -> None:
+    """A sign-in while a scan runs must not swap the service under it."""
+    app = ServonautApp(config_path=tmp_path / "config.json")
+    app._init_services()
+    before = app.fleet_scan_service
+    app.api_client, app.auth_service = MagicMock(), MagicMock()
+    app._init_memory_cloud_services()
+
+    assert app.memory_sync_service is not None
+    assert app.fleet_scan_service is before

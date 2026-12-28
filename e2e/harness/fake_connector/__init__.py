@@ -65,25 +65,26 @@ def arm_files(child_env: Mapping[str, str]) -> tuple[str, str]:
     return arm, "\n".join([*shared, f"import {_ARM_MODULE}"]) + "\n"
 
 
-def install(directory: Path, child_env: Mapping[str, str]) -> Path:
+def install(directory: Path, child_env: Mapping[str, str], folder: Path = FOLDER) -> Path:
     """Make the connector's interpreter below *directory* and return its path.
 
     Args:
         child_env: The environment of the journey's children, whose guard
             settings the connector gets too.
+        folder: The connector's package.
     """
     root = directory / "connector-venv"
     venv.EnvBuilder(symlinks=True, with_pip=False).create(root)
     packages = Path(sysconfig.get_path("purelib", vars={"base": str(root)}))
     arm, pth = arm_files(child_env)
     (packages / f"{_ARM_MODULE}.py").write_text(arm, encoding="utf-8")
-    (packages / "journey_cloud.pth").write_text(f"{_HERE}\n{pth}", encoding="utf-8")
+    (packages / "journey_cloud.pth").write_text(f"{folder.parent}\n{pth}", encoding="utf-8")
     return root / "bin" / "python"
 
 
 def add_account(
     command: Sequence[str], journey: Any, sandbox: Any, python: Path, api_url: str,
-    account: Any, *settings: str,
+    account: Any, *settings: str, folder: Path = FOLDER,
 ) -> TerminalRun:
     """``connector run --keep`` for one account of the fake provider.
 
@@ -94,7 +95,7 @@ def add_account(
     token.write_text(account.token, encoding="utf-8")
     values = [f"api_url={api_url}", f"token=file:{token}", *settings]
     result = run_in_terminal(
-        [*command, "connector", "run", str(FOLDER), "--python", str(python),
+        [*command, "connector", "run", str(folder), "--python", str(python),
          *[word for value in values for word in ("--set", value)],
          "--keep", "--label", account.label],
         env=journey.child_env(sandbox), cwd=sandbox.base,

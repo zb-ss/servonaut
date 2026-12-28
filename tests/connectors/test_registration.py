@@ -250,13 +250,13 @@ def test_a_reserved_family_and_a_broken_entry_are_reported(tmp_path):
     _install(tmp_path, "sound", "Sound")
     path = default_root() / "installed.json"
     data = json.loads(path.read_text())
-    data["connectors"].append({**data["connectors"][0], "family": "azure", "id": "a/azure"})
+    data["connectors"].append({**data["connectors"][0], "family": "fleet", "id": "a/fleet"})
     data["connectors"].append({"family": "[red]\x1b"})
     path.write_text(json.dumps(data))
     problems = registration.sync(_config())
     assert [item.code for item in problems] == ["family_reserved", "record_invalid"]
     assert "\x1b" not in problems[1].message + problems[1].family
-    assert "sound" in _families() and "azure" not in _families()
+    assert "sound" in _families() and "fleet" not in _families()
 
 
 def test_a_broken_list_is_reported_and_stops_nothing(tmp_path):

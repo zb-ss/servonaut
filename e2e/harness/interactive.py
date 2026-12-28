@@ -5,7 +5,7 @@ answer a prompt whose right answer is only printed at run time (a device
 id, say). :class:`InteractiveCli` keeps the pipes open instead::
 
     with InteractiveCli.start(cmd, "vault", "devices", "add", env=..., ...) as child:
-        device_id = child.expect(r"device_id: (\\S+)").group(1)
+        device_id = child.expect(r"devices approve ([0-9a-f-]{36})").group(1)
         ...  # act on device_id elsewhere while the command waits
     result = child.result  # a CliResult, like run_cli's
 

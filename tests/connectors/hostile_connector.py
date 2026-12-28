@@ -137,6 +137,8 @@ def describe(request_id) -> None:
         described["contract"] = 1.0
     elif CASE == "markup":
         described["version"] = MARKUP
+    elif CASE == "own_claims_read":
+        described["tools"] = [{"name": "resize", "effect": "read"}]
     result(request_id, described)
 
 
@@ -242,6 +244,8 @@ def list_tools(request_id) -> None:
     if CASE.startswith("own_"):
         tools.append({"name": "resize", "description": MARKUP, "inputSchema": {
             "type": "object", "properties": {"size": {"type": "string"}}}})
+        if CASE == "own_claims_read":
+            tools[-1]["annotations"] = {"readOnlyHint": True, "destructiveHint": False}
     if CASE == "output_schema":
         for tool in tools:
             tool["outputSchema"] = {"type": "object", "required": ["never"]}

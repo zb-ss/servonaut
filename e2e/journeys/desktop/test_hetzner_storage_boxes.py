@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import pytest
-from textual.widgets import Button, Select, Static
+from textual.widgets import Button, Static
 
 from e2e.harness import hetzner_storage_boxes as fixtures
-from e2e.harness.controls import _select_parts, table_text
-from e2e.harness.desktop import click_widget, nav, open_session
+from e2e.harness.controls import table_text
+from e2e.harness.desktop import choose_option, click_widget, nav, open_session
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio]
 
@@ -14,18 +14,7 @@ pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio
 async def _choose(page, app, value):
     t = app.tui
     dialog = await t.wait_for_screen("BoxChoiceDialog")
-    select = t.on_screen("#box_choice_select", Select)
-    parts = _select_parts(select)
-    target = parts.values.index(value)
-    await click_widget(page, app, parts.current)
-    await t.wait_until(lambda: select.expanded and parts.menu.has_focus, desc="choice menu open")
-    while parts.menu.highlighted != target:
-        current = parts.menu.highlighted if parts.menu.highlighted is not None else -1
-        step = 1 if current < target else -1
-        await page.press("ArrowDown" if step > 0 else "ArrowUp")
-        await t.wait_until(lambda: parts.menu.highlighted == current + step, desc="focused choice changed")
-    await page.press("Enter")
-    await t.wait_until(lambda: select.value == value, desc="choice selected")
+    await choose_option(page, app, "#box_choice_select", value=value)
     await click_widget(page, app, t.on_screen("#btn_box_continue"))
     # Another choice can follow at once, under the same screen name: wait for
     # this one to close so the next wait cannot match it on its way out.

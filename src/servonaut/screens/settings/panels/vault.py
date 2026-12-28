@@ -11,6 +11,8 @@ from textual.widgets import Input, Static, Switch
 from servonaut.i18n import tr
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
+from servonaut.screens._vault_platform_text import vault_unsupported_text
+from servonaut.services.vault import platform_support
 
 
 class VaultPanel(SettingsPanel):
@@ -33,6 +35,10 @@ class VaultPanel(SettingsPanel):
     """
 
     def form_rows(self) -> ComposeResult:
+        if platform_support.vault_unsupported():
+            # No settings that could not act.
+            yield Static(vault_unsupported_text(), classes="settings-help", markup=False)
+            return
         with VerticalGroup(classes="settings-access-context"):
             yield Static(
                 tr("These settings control this device only. Team membership, grants, and server policy remain verified by the service."),
@@ -62,6 +68,9 @@ class VaultPanel(SettingsPanel):
                 yield setting_row(label, Input(placeholder=placeholder, id=field_id))
 
     def load(self) -> None:
+        if platform_support.vault_unsupported():
+            self._snapshot_now()
+            return
         vault = self.app.config_manager.get().vault
         for field_id, value in (
             ("vault_strict_verification", vault.strict_verification),
@@ -81,6 +90,8 @@ class VaultPanel(SettingsPanel):
 
     def current_values(self) -> Dict[str, Any]:
         """Track edited widgets even when numeric validation would reject them."""
+        if platform_support.vault_unsupported():
+            return {}
         values: Dict[str, Any] = {
             key: self.query_one(f"#vault_{key}", Switch).value
             for key in ("strict_verification", "auto_grant", "allow_file_key_store")
@@ -95,6 +106,8 @@ class VaultPanel(SettingsPanel):
 
     def collect(self) -> Dict[str, Any]:
         values: Dict[str, Any] = {}
+        if platform_support.vault_unsupported():
+            return values
         for key in ("strict_verification", "auto_grant", "allow_file_key_store"):
             values[key] = self.query_one(f"#vault_{key}", Switch).value
         for key in ("agent_key_ttl_seconds", "poll_after_seconds"):

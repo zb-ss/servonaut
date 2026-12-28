@@ -72,6 +72,9 @@ DialogFrame > DialogContent { overflow: hidden hidden; }
 DialogFrame .dialog-description { margin-bottom: 1; }
 DialogFrame .dialog-muted { color: $text-muted; }
 DialogFrame .dialog-consequence { padding-left: 2; }
+DialogFrame .consequence-row { height: auto; }
+DialogFrame .consequence-bullet { width: 6; padding-left: 2; }
+DialogFrame .consequence-row > .dialog-consequence { width: 1fr; padding-left: 0; }
 DialogFrame .dialog-emphasis { text-style: bold; margin-top: 1; }
 
 /* Keep short destructive-action details readable beside the pinned warning. */
@@ -269,13 +272,13 @@ DialogFrame.dialog-standard > .dialog-body { height: auto; max-height: 100%; }
 
 /* Keep confirmation copy readable; outlines and actions carry severity. */
 ConfirmActionScreen #modal_title,
-ConfirmActionScreen .consequence_item,
+ConfirmActionScreen .consequence-row > Static,
 ConfirmActionScreen #severity_message {
     color: auto 100%;
 }
 
 ConfirmActionScreen #modal_title:ansi,
-ConfirmActionScreen .consequence_item:ansi,
+ConfirmActionScreen .consequence-row > Static:ansi,
 ConfirmActionScreen #severity_message:ansi {
     color: $foreground;
 }

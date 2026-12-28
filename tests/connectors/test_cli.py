@@ -19,7 +19,13 @@ from servonaut.cli import connector as connector_cli
 from servonaut.cli.connector import add_connector_parser, handle_connector_command
 from servonaut.config.accounts import account_cache_path
 from servonaut.config.manager import ConfigManager
+from servonaut.config.schema import CustomServer, HiddenCustomServer
 from servonaut.connectors import accounts
+from servonaut.connectors.hand_added import (
+    dismissed_key,
+    dismissed_parts,
+    hidden_custom_ids,
+)
 from servonaut.connectors import host as host_module
 from servonaut.connectors.launch import system_variables
 from servonaut.connectors.limits import limits_from
@@ -32,6 +38,7 @@ from servonaut.connectors.store import (
 from servonaut.connectors.suite import project
 from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 from servonaut.services.cache_service import CacheService
+from servonaut.services.custom_server_service import CustomServerService
 
 from .session_setup import child_environment, hostile_environment
 from .test_registration import _MANIFEST, _forget
@@ -72,7 +79,11 @@ class _Cli:
     def typed(self, *answers: str) -> None:
         """Answers at a terminal."""
         remaining = list(answers)
-        self._monkeypatch.setattr("builtins.input", lambda prompt="": remaining.pop(0))
+        self.answered_by(lambda: remaining.pop(0) + "\n")
+
+    def answered_by(self, read_line) -> None:
+        """At a terminal, *read_line* gives the next typed line."""
+        self._monkeypatch.setattr(sys.stdin, "readline", lambda *_limit: read_line(), raising=False)
         self._monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
 
     def __call__(self, *words: str):
@@ -488,6 +499,71 @@ def test_remove_can_keep_the_settings(cli):
     assert cli.records == [] and len(cli.accounts) == 1
 
 
+def _chose_about_hand_added(cli) -> None:
+    """One hidden entry and one pair kept, for this connector and for another."""
+
+    def change(section) -> None:
+        for family in ("hostile", "hostilecloud"):
+            section.hidden_custom_servers.append(
+                HiddenCustomServer(f"mine-{family}", family, f"{family}:1"))
+            section.dismissed_matches.append(dismissed_key("other", family, f"{family}:2"))
+
+    ConfigManager(cli.config_path).update_connectors(change)
+
+
+def _choices(cli) -> tuple:
+    section = ConfigManager(cli.config_path).load().connectors
+    return (
+        [item.family for item in section.hidden_custom_servers],
+        [dismissed_parts(key)[1] for key in section.dismissed_matches],
+    )
+
+
+QUESTION = "Servers you added by hand and hid for it are listed again."
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_remove_and_what_was_chosen_about_hand_added_servers(cli, keep):
+    _added(cli)
+    _chose_about_hand_added(cli)
+    cli.typed("hostile")
+    words = ["remove", "hostile", *(["--keep-settings"] if keep else [])]
+    code, text = cli(*words)
+    assert code == 0
+    assert (QUESTION in text) is not keep
+    both = ["hostile", "hostilecloud"]
+    assert _choices(cli) == ((both, both) if keep else (["hostilecloud"], ["hostilecloud"]))
+
+
+def test_a_hidden_entry_is_listed_again_after_the_removal(cli):
+    _added(cli)
+    own = CustomServer(name="mine", host="9.9.9.9", username="root")
+    row = {"id": "hostile:1", "name": "theirs", "public_ip": "9.9.9.9", "provider": "hostile"}
+    manager = ConfigManager(cli.config_path)
+    config = manager.get()
+    config.custom_servers = [own]
+    manager.save(config)
+    manager.update_connectors(lambda section: section.hidden_custom_servers.append(
+        HiddenCustomServer("mine", "hostile", "hostile:1")))
+
+    def hidden() -> set:
+        config = ConfigManager(cli.config_path).load()
+        service = CustomServerService(ConfigManager(cli.config_path))
+        rows = [*service.list_as_instances(), row]
+        return hidden_custom_ids(rows, config.connectors)
+
+    assert hidden() == {"custom-mine"}
+    assert cli("remove", "hostile", "--yes")[0] == 0
+    assert hidden() == set()
+
+
+def test_remove_says_nothing_of_hidden_servers_when_none_are(cli):
+    _added(cli)
+    cli.typed("hostile")
+    code, text = cli("remove", "hostile")
+    assert code == 0 and "hid" not in text
+
+
 def test_remove_leaves_no_folder_or_cache_of_the_family(cli, tmp_path):
     _added(cli)
     homes = default_root() / "homes"
@@ -547,18 +623,38 @@ def test_list_names_accounts_whose_connector_is_not_added(cli):
 def test_keep_does_not_undo_what_was_saved_at_the_question(cli):
     _added(cli)
 
-    def answer(prompt: str = "") -> str:
+    def answer() -> str:
         outside = ConfigManager(cli.config_path)
         config = outside.load()
         config.default_username = "made-up"
         outside.save(config)
-        return "hostile"
+        return "hostile\n"
 
-    cli.typed()
-    cli._monkeypatch.setattr("builtins.input", answer)
+    cli.answered_by(answer)
     assert cli.run("--label", "second", "--keep")[0] == 0
     assert ConfigManager(cli.config_path).get().default_username == "made-up"
     assert [account.label for account in cli.accounts] == ["lab", "second"]
+
+
+def _end_of_input() -> str:
+    return ""
+
+
+def _ctrl_c() -> str:
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("stop", [_end_of_input, _ctrl_c])
+def test_stopping_at_the_question_changes_nothing(cli, stop):
+    _added(cli)
+    records = [record.family for record in cli.records]
+    cli.answered_by(stop)
+    for words in (("remove", "hostile"), ("run", str(cli.folder), "--python", cli.python, "--label", "second", "--keep")):
+        code, text = cli(*words)
+        assert code == 1 and "Stopped. Nothing more was changed." in text
+        assert "does not match" not in text
+    assert [record.family for record in cli.records] == records
+    assert [account.label for account in cli.accounts] == ["lab"]
 
 
 def test_remove_needs_a_name_it_knows_and_a_yes(cli, monkeypatch):

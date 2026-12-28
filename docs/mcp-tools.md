@@ -36,6 +36,8 @@ Running an installer again updates only Servonaut's launch command and the envir
 
 SSH-backed tools first use the configured local or vault key. If that key cannot authenticate and `SSH_AUTH_SOCK` was forwarded, Servonaut retries once with the agent, without forcing the configured identity. Authentication failures are returned and audited as failures.
 
+No tool creates or removes a vault, or resets your vault identity.
+
 ### Headless install
 
 The MCP server never loads the terminal UI, so you can install it on a server or CI machine purely as a backend for a coding agent:
@@ -155,6 +157,8 @@ Every tool call passes through a `CommandGuard` configured in `config.mcp.guard_
 - `dangerous` — everything except the command blocklist (`mcp.command_blocklist`; by default `rm -rf`, `shutdown`, `dd`, ...). The blocklist applies at every level.
 
 Every call is logged to `~/.servonaut/mcp_audit.jsonl` (configured via `mcp.audit_path`; must be a regular file, as symlinks are skipped with `O_NOFOLLOW`) with a timestamp, origin (`mcp`, `ui`, `relay`, `proactive`, `cli`), arguments, transport, success flag, and short reason code on early returns. Browse the log in the TUI under **Monitor → Agent activity** or from the CLI with `servonaut mcp audit --since 24h`.
+
+A tool that a [connector](connectors.md#tools-for-ai-agents) offers needs `dangerous` and a confirmation for every call. The one exception is a tool that the review of your installed version marked as only reading, as the signed list of connectors says: it runs at every level without a confirmation. Servonaut does not check that when the tool runs. After a warning the server asks for a confirmation at once, and after a block it no longer runs the tool; a client may show the old description until it lists the tools again. A connector added from a folder always needs `dangerous` and a confirmation.
 
 ### Team shared servers
 

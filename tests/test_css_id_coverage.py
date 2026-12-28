@@ -44,6 +44,37 @@ def _widget_files() -> list[pathlib.Path]:
 # ---------------------------------------------------------------------------
 ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
     [
+        # The Connectors pages: buttons sit in action rows and take the shared
+        # button styles, the texts need none; the ids are for handlers and tests.
+        "connectors_about",
+        "connectors_ask_cancel",
+        "connectors_ask_yes",
+        "connectors_details_back",
+        "connectors_details_install",
+        "connectors_details_remove",
+        "connectors_details_settings",
+        "connectors_details_update",
+        "connectors_elapsed",
+        "connectors_install",
+        "connectors_outcome",
+        "connectors_progress_add_account",
+        "connectors_progress_cancel",
+        "connectors_progress_done",
+        "connectors_remove",
+        "connectors_show_details",
+        "connectors_try_again",
+        "connectors_update",
+        "connectors_working",
+        # The lasting notes above the server list are styled by their own
+        # class (FleetNotes.DEFAULT_CSS); the id is a stable name for them.
+        "fleet_notes",
+        # listed_twice.py: the text takes the shared screen-description class,
+        # the buttons sit in an action row and take the shared button styles.
+        "listed_twice_about",
+        "listed_twice_close",
+        "listed_twice_hide",
+        "listed_twice_keep",
+        "listed_twice_show",
         # files_dialogs.py ConflictDialog: the four action buttons sit in the
         # dialog's button row and take the shared Button/dialog defaults; the
         # ids exist only for the dialog's handlers and for tests.
@@ -302,6 +333,8 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "fleet_db_workspace",
         # db_vault.tcss: DbFleetScanScreen .db-review-tools
         "fleet_db_review",
+        # db_fleet_scan.py: one plain line below the table, Static's own look
+        "fleet_db_reason",
         # provider_account_resources.tcss: .provider-account-workspace .provider-account-selection
         "ip_selected_context",
         # memory_key_change.tcss: MemberKeyChangeScreen #keychange-btn-row Button
@@ -342,6 +375,30 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_grants",
         "vault_import",
         "vault_recover",
+        # Vault screen actions and the start over screen: found by id to show, enable or fill;
+        # their look comes from the shared button, header and workspace rules.
+        "vault_lost_devices",
+        "vault_start_over",
+        "vso_account",
+        "vso_actions",
+        "vso_back",
+        "vso_busy",
+        "vso_cancel",
+        "vso_close",
+        "vso_content",
+        "vso_continue",
+        "vso_create",
+        "vso_import",
+        "vso_keep",
+        "vso_memory",
+        "vso_more",
+        "vso_name",
+        "vso_remove",
+        "vso_retry",
+        "vso_side_text",
+        "vso_step",
+        "vso_text",
+        "vso_without",
         "vault_recovery_rotate",
         "vault_rename_key",
         "vault_reset",
@@ -923,6 +980,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         # ---- Use Vault Key dialog ----
         "vault_bind_message",      # Reason: styled in VaultBindingModal.DEFAULT_CSS
         "vault_bind_scope",        # Reason: styled in VaultBindingModal.DEFAULT_CSS
+        "vault_unsupported",       # Reason: one plain Static line below the styled title
         "vault_bind_trusted",      # Reason: styled in VaultBindingModal.DEFAULT_CSS
         "vault_bind_use_trusted",  # Reason: styled in VaultBindingModal.DEFAULT_CSS
         "vault_import_break_glass",  # Reason: Checkbox; styled in VaultImportModal.DEFAULT_CSS

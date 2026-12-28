@@ -89,7 +89,7 @@ def _version(connector_id: str, number: str) -> dict:
 _sequence = [0]
 
 
-def _publish(*numbers, other=(), blocked=()) -> None:
+def _publish(*numbers, other=(), blocked=(), action="disable") -> None:
     """A newly signed list with these versions; *blocked* is ``number`` of the first."""
     entries = [
         _connector(
@@ -101,7 +101,7 @@ def _publish(*numbers, other=(), blocked=()) -> None:
     ]
     blocks = [{
         "id": _ID, "family": _FAMILY, "title": "Made Cloud", "versions": [number],
-        "action": "disable", "reason": "Made-up reason.", "since": "2027-01-20T09:00:00Z",
+        "action": action, "reason": "Made-up reason.", "since": "2027-01-20T09:00:00Z",
     } for number in blocked]
     store = IndexStore(default_root(), _SETTINGS)
     with store.writing(5) as writer:

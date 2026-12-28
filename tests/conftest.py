@@ -23,6 +23,22 @@ from servonaut.config.schema import (  # noqa: E402
 )
 from servonaut.services import ssh_host_keys
 from servonaut.services import team_policy, team_policy_keys  # noqa: E402
+from servonaut.updates import apt  # noqa: E402
+from servonaut.utils import file_lock, scp_client  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _nothing_remembered_by_path():
+    """Start every test without what modules remembered about a path.
+
+    The folder of a passed test is deleted and a later test can get the same
+    name, so a path seen before may be a new file.
+    """
+    file_lock._WARNED.clear()
+    ssh_host_keys._REFUSED_FILES_LOGGED.clear()
+    for executable in [name for name in scp_client._answers if os.path.isabs(name)]:
+        del scp_client._answers[executable]
+    apt.reset_apt_status_cache_for_tests()
 
 
 @pytest.fixture(params=["empty", "html", "websocket", "other-code"])
