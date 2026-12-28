@@ -26,7 +26,7 @@ from test_recovery_use import Loser, says_yes
 
 pytestmark = pytest.mark.skipif(not format2_switch.FORMAT2_READY, reason="needs the newer format")
 
-OTHER_VAULT = "77777777-7777-4777-8777-777777777777"
+OTHER_VAULT = "77777777-7777-4777-8777-777777777777"  # leak-guard:allow
 
 
 def changed_by(owner: Loser, who: chain.OwnIdentity, *, gives: chain.OwnIdentity | None = None) -> Any:

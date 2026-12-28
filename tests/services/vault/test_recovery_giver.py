@@ -22,7 +22,7 @@ from test_recovery_use import Loser, says_yes
 pytestmark = pytest.mark.skipif(not format2_switch.FORMAT2_READY, reason="needs the newer format")
 
 #: An identity this account had before the one on this computer.
-EARLIER = chain.OwnIdentity("66666666-6666-4666-8666-666666666666", ALICE.user_id, b"g" * 32, b"h" * 32)
+EARLIER = chain.OwnIdentity("66666666-6666-4666-8666-666666666666", ALICE.user_id, b"g" * 32, b"h" * 32)  # leak-guard:allow
 _QUESTION = "Go on with the recovery?"
 
 
