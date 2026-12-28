@@ -286,6 +286,9 @@ def test_escrow_setup_requires_one_time_recovery_confirmation_and_redacts_json(m
     class Service:
         close = MagicMock()
 
+        async def refuse_closed_vault(self, **_kwargs):
+            return None
+
         async def others_can_read(self, **_kwargs):
             return True
 
@@ -2799,7 +2802,8 @@ def test_a_key_that_was_taken_back_is_said_after_every_command(capsys):
 def test_escrow_setup_says_when_the_new_key_cannot_open_the_vault_yet(capsys, can_open, code, as_json) -> None:
     result = {"escrow_id": "key-1", "recovery_key": "SVTR1-EXAMPLE", "can_open_vault": can_open}
     service = SimpleNamespace(
-        setup_escrow=AsyncMock(return_value=result), others_can_read=AsyncMock(return_value=True))
+        setup_escrow=AsyncMock(return_value=result), others_can_read=AsyncMock(return_value=True),
+        refuse_closed_vault=AsyncMock(return_value=None))
     argv = ["vault", "escrow", "setup", "--vault", VAULT_ID, "--label", "Office safe"]
 
     assert _run_with(service, [*argv, *(["--json"] if as_json else [])]) == code
@@ -2864,3 +2868,14 @@ def test_reset_advice_after_a_device_report_says_first_when_to_wait(capsys, team
     err = capsys.readouterr().err
     assert ("Before you reset it" in err) is not team_vaults_known
     assert ("Reset your vault identity next" in err) is team_vaults_known
+
+
+@pytest.mark.asyncio
+async def test_the_reset_result_names_what_only_a_recovery_key_opens(capsys):
+    services = SimpleNamespace(status=AsyncMock(return_value={}), next_step=AsyncMock(return_value=None))
+    only = (SimpleNamespace(vault_id="v-1", name="Ops"),)
+
+    await vault._print_reset_done(services, {"state": "confirmed"}, True, only)
+
+    assert json.loads(capsys.readouterr().out) == {
+        "state": "confirmed", "opens_only_with_recovery_key": [{"vault_id": "v-1", "name": "Ops"}]}

@@ -1772,6 +1772,12 @@ class VaultCommandService:
             raise first_fault
         return None
 
+    async def refuse_closed_vault(self, vault_id: str) -> None:
+        """Raise what the pickers say when *vault_id* is the user's own closed personal vault."""
+        closed = await self._closed_reason(vault_id)
+        if closed is not None:
+            raise closed
+
     async def others_can_read(self, vault_id: str) -> bool:
         """Whether people other than the user can read the vault; True when that cannot be checked."""
         try:

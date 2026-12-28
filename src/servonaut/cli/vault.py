@@ -54,7 +54,7 @@ from servonaut.services.vault.errors import (
     VaultDuplicateKey, VaultKeyInUse, VaultUserError,
     vault_failure_reason,
 )
-from servonaut.services.vault.reset_impact import spent_recovery_key_note
+from servonaut.services.vault.reset_impact import OWNER_ONLY, UNCONFIRMED, spent_recovery_key_note
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
 from servonaut.services.vault import onboarding, platform_support
 
@@ -633,7 +633,11 @@ def _vault_lines(vault: Any) -> list[str]:
         who = _quoted(vault.reported_holders) or "one other member"
         lines.append(f"    After the reset only {who} could still open it, and that vault identity was "
                      "reported compromised.")
-    if vault.recovery_key_unsure:
+    if vault.recovery_key_doubt == OWNER_ONLY:
+        lines.append("    Only the owner of the vault can use its recovery key.")
+    elif vault.recovery_key_doubt == UNCONFIRMED:
+        lines.append("    Its recovery key may not open it: this computer cannot confirm that it does.")
+    elif vault.recovery_key_unsure:
         lines.append("    Its recovery key may not open it: it gets the vault's key only when that key is "
                      "next changed.")
     if vault.recovery_keys_at_risk:
@@ -659,6 +663,8 @@ def _reset_warning(impact: Any) -> list[str]:
             lines.extend(_vault_lines(vault))
     if impact.team_vaults:
         lines.append("To keep them, let somebody else in first: servonaut vault grants process")
+    lines.extend(f'"{vault.name}": after the reset you can open it only with its recovery key. Have that '
+                 "printed key at hand." for vault in impact.recovery_only)
     if impact.unchecked:
         names = ", ".join(f'"{name}"' for name in impact.unchecked)
         lines.append(f"Could not check who else can open: {names}. Do not rely on anyone else having the key.")
@@ -726,7 +732,7 @@ _RESET_CLOSED = (
 )
 
 
-async def _finish_reset(services: Any, output: bool) -> None:
+async def _finish_reset(services: Any, output: bool, recovery_only: tuple[Any, ...] = ()) -> None:
     """Wait for the e-mail to be confirmed; the new keys exist only in this process until then."""
     # On stderr, so that --json output stays clean.
     print(f"{_RESET_WAITING}\n{_RESET_CLOSED}", file=sys.stderr, flush=True)
@@ -741,10 +747,12 @@ async def _finish_reset(services: Any, output: bool) -> None:
     except (asyncio.CancelledError, KeyboardInterrupt):
         print(f"\n{_RESET_CLOSED}", file=sys.stderr, flush=True)
         raise
-    await _print_reset_done(services, status, output)
+    await _print_reset_done(services, status, output, recovery_only)
 
 
-async def _print_reset_done(services: Any, confirmed: Mapping[str, Any], output: bool) -> None:
+async def _print_reset_done(
+    services: Any, confirmed: Mapping[str, Any], output: bool, recovery_only: tuple[Any, ...] = (),
+) -> None:
     """The result, and the next step as `vault status` words it."""
     if not output:
         _say(vault_words.reset_done(_own_fingerprint(services)))
@@ -755,11 +763,16 @@ async def _print_reset_done(services: Any, confirmed: Mapping[str, Any], output:
     except Exception as exc:  # the reset is done whatever this says
         logger.debug("Could not work out the next step: %s", type(exc).__name__)
         step = None
+    if recovery_only:
+        confirmed = {**confirmed, "opens_only_with_recovery_key": [
+            {"vault_id": vault.vault_id, "name": vault.name} for vault in recovery_only]}
     _print_json(confirmed if step is None else {**confirmed, "next_step": step})
 
 
 async def _accepts_recovery_key_limit(services: Any, vault_id: str) -> bool:
     """Say what a personal vault's recovery key cannot do yet, before it is made."""
+    # A vault that cannot be opened here is refused before anything about its recovery key is asked.
+    await _invoke(services, "refuse_closed_vault", vault_id=vault_id)
     if await _invoke(services, "others_can_read", vault_id=vault_id):
         return True
     if await _invoke(services, "waits_for_update", vault_id=vault_id):
@@ -1546,12 +1559,13 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_confirmation(result, after_setup=False)
                 _say(vault_words.identity_confirmed(_own_fingerprint(services)))
         elif command == "reset-identity":
-            if not _confirm_reset(args, await _invoke(services, "reset_impact", reason=args.reason)):
+            impact = await _invoke(services, "reset_impact", reason=args.reason)
+            if not _confirm_reset(args, impact):
                 return _EXIT_ABORTED
             reset = await _request_reset(services, args.reason)
             if not output:
                 _say(vault_words.reset_requested(reset))
-            await _finish_reset(services, output)
+            await _finish_reset(services, output, impact.recovery_only)
         elif command == "recovery-key":
             result = await _invoke(services, "rotate_recovery_key", recovery_confirmation=_confirm_recovery_key)
             if output:

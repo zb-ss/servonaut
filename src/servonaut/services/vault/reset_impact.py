@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 _WAITING = frozenset({"awaiting_grant", "awaiting_approval", "identity_changed"})
 _REPORTED = "identity_compromised"
 _WAY_BACK, _UNSURE = "way_back", "unsure"
+# A recovery key that holds is no way back for someone who is not the owner: only the owner can use it.
+OWNER_ONLY = "owner_only"
+# The service names a vault only when it counts no usable recovery key, whatever its answer for the vault shows.
+UNCONFIRMED = "unconfirmed"
 # A reset for this reason also revokes recovery keys the replaced identity registered not long ago.
 _COMPROMISED = "compromised"
 # Typed for a vault whose own name cannot be typed.
@@ -52,6 +56,16 @@ class VaultAtStake:
     recovery_key_unsure: bool = False
     # This reset can also revoke recovery keys the replaced identity registered.
     recovery_keys_at_risk: bool = False
+    # Why a recovery key that holds the vault key is not counted as a way back.
+    recovery_key_doubt: str = ""
+
+
+@dataclass(frozen=True)
+class RecoveryKeyOnly:
+    """A team vault that nobody else holds and that only its recovery key opens after the reset."""
+
+    vault_id: str
+    name: str
 
 
 @dataclass(frozen=True)
@@ -65,6 +79,8 @@ class ResetImpact:
     has_personal_vault: Optional[bool] = None
     # The personal vault is in a newer format: a newer version may open it, so nothing is said about removing it.
     personal_vault_needs_update: bool = False
+    # Nothing is lost with these, as long as the printed recovery key is at hand.
+    recovery_only: tuple[RecoveryKeyOnly, ...] = ()
 
     @property
     def fully_known(self) -> bool:
@@ -100,9 +116,14 @@ async def assess(service: Any, reason: Optional[str] = None) -> ResetImpact:
     entries = [entry for entry in named if isinstance(entry, Mapping)] if isinstance(named, list) else []
     complete = not isinstance(named, list) or len(entries) == len(named)
     # What the service names and what this computer reads: either one is enough to say it.
-    found = [await _reported(service, entry, user_id, revoking)
-             for entry in entries if str(entry.get("vault_id")) not in unread]
-    at_stake = [vault for vault in found if vault is not None]
+    at_stake, unjudged, key_only = [], {}, []
+    for entry in entries:
+        if str(entry.get("vault_id")) in unread:
+            continue
+        vault, read = await _reported(service, entry, user_id, revoking)
+        at_stake.append(vault)
+        if not read and reason == _COMPROMISED:
+            unjudged[str(entry.get("vault_id"))] = _shown(entry.get("name"))
     named_ids = {str(entry.get("vault_id")) for entry in entries}
     # The service names a vault only when no recovery key is left either, so its word stands on its own.
     stated = [entry for entry in entries if str(entry.get("vault_id")) in unread]
@@ -111,12 +132,12 @@ async def assess(service: Any, reason: Optional[str] = None) -> ResetImpact:
     if reason != _COMPROMISED:  # its list does not look at what such a reset revokes
         for entry in stated:
             unread.pop(str(entry.get("vault_id")), None)
-    unchecked = list(unread.values())
+    unchecked = [*unread.values(), *unjudged.values()]
     if rows is None or user_id is None:
         # Without an identity here the list cannot be signed, so the service's own list is all there
         # is. It does not look at what a reset revokes, so it is not enough for that reason.
         answered = no_identity_here and isinstance(named, list) and complete and reason != _COMPROMISED
-        return ResetImpact(tuple(at_stake), tuple(unchecked), answered, personal, newer)
+        return ResetImpact(tuple(at_stake), tuple(unchecked), answered, personal, newer, tuple(key_only))
     for row in rows:
         if _is_personal(row) or str(row.get("vault_id")) in named_ids | unread.keys():
             continue
@@ -130,8 +151,8 @@ async def assess(service: Any, reason: Optional[str] = None) -> ResetImpact:
             unchecked.append(_shown(row.get("name")))
             continue
         if worked_out is not None:
-            at_stake.append(worked_out)
-    return ResetImpact(tuple(at_stake), tuple(unchecked), complete, personal, newer)
+            (key_only if isinstance(worked_out, RecoveryKeyOnly) else at_stake).append(worked_out)
+    return ResetImpact(tuple(at_stake), tuple(unchecked), complete, personal, newer, tuple(key_only))
 
 
 async def _list_vaults(service: Any) -> tuple[Optional[list[Any]], bool]:
@@ -172,8 +193,57 @@ async def _read(call: Any) -> Any:
         return None
 
 
-def _worked_out(vault: Mapping[str, Any], user_id: int, revoking: Optional[str]) -> Optional[VaultAtStake]:
+def _current_holders(vault: Mapping[str, Any], user_id: Optional[int], current: object) -> Mapping[str, Any]:
+    """The vault with every other member whose grant is for an older version shown as waiting.
+
+    A grant without a readable version stays what it is.
+    """
+    roster = vault.get("roster")
+    if type(current) is not int or not isinstance(roster, list):
+        return vault
+    entries = []
+    for entry in roster:
+        grant = entry.get("grant") if isinstance(entry, Mapping) else None
+        version = grant.get("version") if isinstance(grant, Mapping) else None
+        if type(version) is int and version < current and entry.get("user_id") != user_id:
+            status = "awaiting_grant" if entry.get("status") == "granted" else entry.get("status")
+            entry = {**entry, "grant": None, "status": status}
+        entries.append(entry)
+    return {**vault, "roster": entries}
+
+
+def _is_owner(vault: Mapping[str, Any], user_id: Optional[int]) -> bool:
+    """By the answer's role for us, else by our own roster entry; with neither, no."""
+    role = vault.get("my_role")
+    roster = vault.get("roster")
+    if not role and user_id is not None and isinstance(roster, list):
+        role = next((entry.get("role") for entry in roster
+                     if isinstance(entry, Mapping) and entry.get("user_id") == user_id), None)
+    return role == "owner"
+
+
+def _way_back(
+    named: Mapping[str, Any], vault: Mapping[str, Any], user_id: Optional[int], others_reported: bool,
+    revoking: Optional[str], at_risk: bool,
+) -> VaultAtStake | RecoveryKeyOnly:
+    """What to say of a vault whose recovery key holds: only the owner can use it.
+
+    The owner who may be holding a key that the reset removes is not reassured.
+    """
+    if not _is_owner(vault, user_id):
+        judged = (_UNSURE, OWNER_ONLY)
+    elif at_risk:
+        judged = (_WAY_BACK, "")
+    else:
+        return _key_only(named)
+    return _at_stake(named, vault, user_id, others_reported, revoking, at_risk, judged)
+
+
+def _worked_out(
+    vault: Mapping[str, Any], user_id: int, revoking: Optional[str],
+) -> VaultAtStake | RecoveryKeyOnly | None:
     """The vault when the reset may take it away, else None; raises when that is unclear."""
+    vault = _current_holders(vault, user_id, vault.get("current_version"))
     roster = vault["roster"]
     if not all(_is_clear(entry) for entry in roster):
         raise ValueError("a member's entry cannot be read")
@@ -183,8 +253,10 @@ def _worked_out(vault: Mapping[str, Any], user_id: int, revoking: Optional[str])
         return None
     others = [entry for entry in roster if entry["user_id"] != user_id and _holds_key(entry)]
     recovery, at_risk = _recovery(vault, revoking)
-    if any(entry.get("status") != _REPORTED for entry in others) or recovery == _WAY_BACK:
+    if any(entry.get("status") != _REPORTED for entry in others):
         return None
+    if recovery == _WAY_BACK:
+        return _way_back(vault, vault, user_id, bool(others), revoking, at_risk)
     return _at_stake(vault, vault, user_id, bool(others), revoking, at_risk)
 
 
@@ -237,19 +309,28 @@ def _is_personal(row: Mapping[str, Any]) -> bool:
 
 async def _reported(
     service: Any, entry: Mapping[str, Any], user_id: Optional[int], revoking: Optional[str],
-) -> Optional[VaultAtStake]:
-    """A vault the service itself names; reading it tells the names and the recovery keys."""
+) -> tuple[VaultAtStake, bool]:
+    """A vault the service itself names; reading it tells the names and the recovery keys.
+
+    The second value is False when the vault could not be read.
+    """
     vault = await _read(lambda: service.vaults.fetch_vault(str(entry.get("vault_id")))) or {}
     if vault and needs_app_update(vault):
         vault = {}
-    at_risk = False
+    others_reported = entry.get("others_reported") is True
+    at_risk, judged = False, None
     try:
+        vault = _current_holders(vault, user_id, vault.get("current_version"))
         recovery, at_risk = _recovery(vault, revoking)
         if recovery == _WAY_BACK:
-            return None
+            judged = (_UNSURE, UNCONFIRMED if _is_owner(vault, user_id) else OWNER_ONLY)
     except Exception as exc:  # noqa: BLE001 - the service's own statement stands
         logger.info("Could not read a vault's recovery keys (%s)", loggable_failure(exc))
-    return _at_stake(entry, vault, user_id, entry.get("others_reported") is True, revoking, at_risk)
+    return _at_stake(entry, vault, user_id, others_reported, revoking, at_risk, judged), bool(vault)
+
+
+def _key_only(vault: Mapping[str, Any]) -> RecoveryKeyOnly:
+    return RecoveryKeyOnly(terminal_safe(vault.get("vault_id")), _shown(vault.get("name")))
 
 
 def _members(vault: Mapping[str, Any], user_id: Optional[int]) -> list[Mapping[str, Any]]:
@@ -262,7 +343,7 @@ def _members(vault: Mapping[str, Any], user_id: Optional[int]) -> list[Mapping[s
 
 def _at_stake(
     named: Mapping[str, Any], vault: Mapping[str, Any], user_id: Optional[int], others_reported: bool,
-    revoking: Optional[str], at_risk: bool,
+    revoking: Optional[str], at_risk: bool, judged: Optional[tuple[str, str]] = None,
 ) -> VaultAtStake:
     members = _members(vault, user_id)
     waiting = tuple(
@@ -273,9 +354,10 @@ def _at_stake(
         if others_reported and (_holds_key(member) or member.get("status") == _REPORTED)
     )
     try:
-        unsure = _recovery(vault, revoking)[0] == _UNSURE
+        state, doubt = judged if judged is not None else (_recovery(vault, revoking)[0], "")
+        unsure = state == _UNSURE
     except Exception:  # noqa: BLE001 - a list that cannot be read may hold one
-        unsure = True
+        unsure, doubt = True, ""
     team = named.get("team")
     slug = named.get("team_slug") or (team.get("slug") if isinstance(team, Mapping) else "")
     name = named.get("name")
@@ -284,5 +366,5 @@ def _at_stake(
         vault_id=terminal_safe(named.get("vault_id")), name=_shown(name),
         confirm_word=_FALLBACK_WORD if word == CONFIRM_PHRASE else word, team=terminal_safe(slug or ""),
         waiting=waiting, others_reported=others_reported, reported_holders=holders,
-        recovery_key_unsure=unsure, recovery_keys_at_risk=at_risk,
+        recovery_key_unsure=unsure, recovery_keys_at_risk=at_risk, recovery_key_doubt=doubt,
     )
