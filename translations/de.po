@@ -3543,6 +3543,19 @@ msgstr "Unerwarteter Aufbau des Bitwarden-Eintrags – stellen Sie sicher, dass 
 msgid "Bitwarden key resolution failed. See logs for details."
 msgstr "Der Bitwarden-Schlüssel konnte nicht aufgelöst werden. Details stehen in den Logs."
 
+#: screens/_vault_blocked.py
+msgid "Your personal vault uses the new vault format. Update Servonaut on this computer to open it."
+msgstr "Ihr persönlicher Tresor nutzt das neue Tresorformat. Aktualisieren Sie Servonaut auf diesem Computer, um ihn zu öffnen."
+
+#: screens/_vault_blocked.py screens/vault.py
+msgid "Unnamed vault"
+msgstr "Unbenannter Tresor"
+
+#: screens/_vault_blocked.py
+#, python-brace-format
+msgid "The team vault \"{vault}\" uses the new vault format. Update Servonaut on this computer to open it."
+msgstr "Der Team-Tresor „{vault}“ nutzt das neue Tresorformat. Aktualisieren Sie Servonaut auf diesem Computer, um ihn zu öffnen."
+
 #: screens/_vault_platform_text.py
 msgid "The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS."
 msgstr "Der Tresor ist unter Windows noch nicht verfügbar. Öffnen Sie ihn mit Servonaut unter Linux oder macOS."
@@ -19944,6 +19957,10 @@ msgid "Your Memory Sync key is kept in your vault. Unlock or add this device to 
 msgstr "Ihr Memory-Sync-Schlüssel liegt in Ihrem Tresor. Entsperren Sie den Tresor oder fügen Sie dieses Gerät hinzu, um Memory Sync hier zu nutzen."
 
 #: screens/memory_sync_setup.py
+msgid "Your personal vault uses the new vault format, so Memory Sync cannot read its key on this computer. Update Servonaut."
+msgstr "Ihr persönlicher Tresor nutzt das neue Tresorformat, daher kann Memory Sync seinen Schlüssel auf diesem Computer nicht lesen. Aktualisieren Sie Servonaut."
+
+#: screens/memory_sync_setup.py
 msgid "Your Memory Sync key is kept in your vault, which is unlocked, but Memory Sync did not unlock. Try again."
 msgstr "Ihr Memory-Sync-Schlüssel liegt in Ihrem Tresor, der entsperrt ist, aber Memory Sync wurde nicht entsperrt. Versuchen Sie es erneut."
 
@@ -31111,10 +31128,6 @@ msgid "Please wait: {task}"
 msgstr "Bitte warten: {task}"
 
 #: screens/vault.py
-msgid "Unnamed vault"
-msgstr "Unbenannter Tresor"
-
-#: screens/vault.py
 msgid "(name unknown)"
 msgstr "(Name unbekannt)"
 
@@ -32360,6 +32373,11 @@ msgstr "Die Tresordienste sind nicht verfügbar: Melden Sie sich an und öffnen 
 #: screens/vault_auto_bind.py
 msgid "Finding your personal vault…"
 msgstr "Ihr persönlicher Tresor wird gesucht…"
+
+#: screens/vault_auto_bind.py
+#, python-brace-format
+msgid "{vault}: its vault uses the new vault format; update Servonaut on this computer to open it"
+msgstr "{vault}: Der Tresor nutzt das neue Tresorformat; aktualisieren Sie Servonaut auf diesem Computer, um ihn zu öffnen"
 
 #: screens/vault_auto_bind.py
 #, python-brace-format
