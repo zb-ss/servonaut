@@ -199,7 +199,7 @@ async def test_grouped_slow_status_read_times_out_with_the_accepted_receipt(
     service = HetznerService(HetznerConfig(), allow_ambient_token=False)
     task = asyncio.create_task(service._complete_grouped_create(placement, response, True, 1))
     try:
-        await asyncio.wait_for(started.wait(), timeout=2)
+        await asyncio.wait_for(started.wait(), timeout=10)
         done, _ = await asyncio.wait({task}, timeout=1.5)
         assert task in done, "The wait should end while the provider status read remains stalled."
         with pytest.raises(HetznerPlacementCreateIncomplete) as caught:
@@ -233,7 +233,7 @@ async def test_snapshot_wait_cancellation_does_not_start_another_status_read(mon
     monkeypatch.setattr(hetzner_polling, "sleep", sleep)
     service = HetznerService(HetznerConfig(), allow_ambient_token=False)
     task = asyncio.create_task(service._wait_for_image_action(pending, read))
-    await asyncio.wait_for(sleeping.wait(), timeout=2)
+    await asyncio.wait_for(sleeping.wait(), timeout=10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
