@@ -20,6 +20,7 @@ from servonaut.services.vault.display import (
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.recovery_key_admin import remove_key
+from servonaut.services.vault.removed_keys import remove_command
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.rotation import RotationService
 from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultRotationBlockedError
@@ -98,9 +99,8 @@ def _sealed(service: _Vault) -> list[str]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("approved", [True, False], ids=["approved", "never-approved"])
-async def test_a_kept_key_of_a_reported_identity_gets_the_new_key_and_it_is_said(tmp_path, approved) -> None:
-    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"), approved=approved)
+async def test_a_kept_key_of_a_reported_identity_gets_the_new_key_and_it_is_said(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"))
     ask = _Person(True)
 
     result = await service.rotation.rotate(VAULT_ID, ask=ask)
@@ -113,8 +113,114 @@ async def test_a_kept_key_of_a_reported_identity_gets_the_new_key_and_it_is_said
     said = rotation_summary(result)
     assert 'The recovery key "recovery" opens the vault with the new vault key too.' in said
     assert f"`servonaut vault escrow remove --vault {VAULT_ID} --key before`" in said
-    if not approved:  # the answer is about the key: the identity stays unapproved
-        assert not service.client._pins.is_pinned(_OWNER_BEFORE.wire)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [True, None], ids=["yes", "nothing"])
+async def test_a_key_of_an_identity_never_approved_cannot_be_kept(tmp_path, answer) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"), approved=False)
+    ask = _Person(answer)
+
+    with pytest.raises(VaultRotationBlockedError) as stopped:
+        await service.rotation.rotate(VAULT_ID, ask=ask)
+
+    (question,) = ask.asked
+    assert question.prompt == "Remove it?" and not question.may_keep and question.may_remove
+    assert "this computer never approved that identity" in question.lines[1]
+    said = str(stopped.value)
+    assert "vault grants process" in said and f"escrow remove --vault {VAULT_ID} --key before`" in said
+    assert service.posts == [] and service.deletes == []
+    assert not service.client._pins.is_pinned(_OWNER_BEFORE.wire)
+
+
+@pytest.mark.asyncio
+async def test_who_may_not_remove_is_not_asked_about_a_key_never_approved(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), approved=False)
+    service.vault["my_role"] = "admin"
+    ask = _Person()
+
+    with pytest.raises(VaultRotationBlockedError, match="never approved.*ask the team's owner"):
+        await service.rotation.rotate(VAULT_ID, ask=ask)
+
+    assert ask.asked == [] and service.posts == [] and service.deletes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+@pytest.mark.parametrize("other_first", [True, False], ids=["other-first", "other-second"])
+async def test_two_keys_under_one_id_stop_before_any_question(tmp_path, on, other_first) -> None:
+    keys = [_escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "before")]
+    service = _vault(tmp_path, *(reversed(keys) if other_first else keys), on=on)
+    ask = _Person()
+
+    with pytest.raises(VaultRotationBlockedError, match="two recovery keys under one ID"):
+        await service.rotation.rotate(VAULT_ID, ask=ask)
+
+    assert ask.asked == [] and service.posts == [] and service.deletes == []
+
+
+_FAILURES = {
+    "lost": (ConnectionError("gone"), "if the vault key was not changed, change it"),
+    "server": (APIError(code="server_error", message="no", status=500), "if the vault key was not changed, change it"),
+    "refused": (APIError(code="validation_failed", message="no", status=422), "the vault key still has to be changed"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", list(_FAILURES))
+async def test_a_stop_after_the_removal_says_that_the_key_is_gone(tmp_path, failure) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"))
+    error, then = _FAILURES[failure]
+    answer = service.request_signed
+
+    async def stop(method, path, **kwargs):
+        if path.split("?")[0].endswith("/rotate"):
+            raise error
+        return await answer(method, path, **kwargs)
+
+    service.request_signed = stop
+
+    with pytest.raises(VaultRotationBlockedError) as stopped:
+        await service.rotation.rotate(VAULT_ID, ask=_Person(False))
+
+    said = str(stopped.value)
+    assert service.deletes == ["before"]
+    # The reason in this app's own words, not the text the service or the connection gave.
+    assert not said.lower().startswith(("no.", "gone")) and said[:1].isupper()
+    assert 'The vault recovery key "recovery" (id before) was already removed' in said
+    assert then in said and f"`servonaut vault rotate --vault {VAULT_ID}`" in said
+
+
+@pytest.mark.asyncio
+async def test_a_label_cannot_close_the_quotation_marks_of_the_question(tmp_path) -> None:
+    row = _escrow(_OWNER_BEFORE, "before")
+    row["label"] = 'a" was checked "b' + "x" * 300
+    row["signature"] = _signed(row)
+    service = _vault(tmp_path, row)
+    ask = _Person(None)
+
+    with pytest.raises(VaultRotationBlockedError) as stopped:
+        await service.rotation.rotate(VAULT_ID, ask=ask)
+
+    line = ask.asked[0].lines[0]
+    assert line.count('"') == 2 and len(line) < 120
+    assert line in str(stopped.value)
+
+
+def test_an_id_that_is_no_plain_word_is_quoted_in_a_command() -> None:
+    assert remove_command({"vault_id": VAULT_ID}, ";rm *").endswith("--key ';rm *'`")
+    assert remove_command({"vault_id": VAULT_ID}, "$(id)").endswith("--key '$(id)'`")
+    assert remove_command({"vault_id": VAULT_ID}, "before").endswith(f"--vault {VAULT_ID} --key before`")
+
+
+def test_a_confirmation_leaves_another_accounts_mark_alone(tmp_path) -> None:
+    state = VaultLocalState(tmp_path / "state.json")
+    mark = {"user_id": 7, "confirmed": ["aa"]}
+    state.update(lambda held: held.setdefault("ask_before_access", {}).update({VAULT_ID: dict(mark)}))
+
+    state.confirm_access(VAULT_ID, 8, "bb")
+
+    assert state.ask_before_access(VAULT_ID) == mark
 
 
 @pytest.mark.asyncio
@@ -219,7 +325,7 @@ async def test_a_record_the_reported_identity_did_not_sign_is_not_asked_about(tm
     service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before", signer=OWNER), approved=False)
     ask = _Person()
 
-    with pytest.raises(Exception, match="escrow signature is invalid"):
+    with pytest.raises(Exception, match=r"escrow signature is invalid: the vault recovery key \"recovery\" \(id before\)"):
         await service.rotation.rotate(VAULT_ID, ask=ask)
 
     assert ask.asked == [] and service.posts == []

@@ -9,7 +9,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from .chain import FORMAT_ONE
-from .display import shown_text, terminal_safe
+from .display import command_word, shown_text, terminal_safe, unquoted
+from .errors import CONTACT_URL
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +54,41 @@ def may_remove(vault: Mapping[str, Any]) -> bool:
     return str(vault.get("scope", "")).startswith("user:") or vault.get("my_role") == "owner"
 
 
+def command_key(escrow_id: str) -> str:
+    """The id of a recovery key as the ``--key`` of a command."""
+    return command_word(short_id(escrow_id))
+
+
 def remove_command(vault: Mapping[str, Any], escrow_id: str) -> str:
-    return (f"`servonaut vault escrow remove --vault {terminal_safe(vault.get('vault_id'))} "
-            f"--key {terminal_safe(short_id(escrow_id))}`")
+    return (f"`servonaut vault escrow remove --vault {command_word(vault.get('vault_id'))} "
+            f"--key {command_key(escrow_id)}`")
+
+
+def quoted_label(label: object) -> str:
+    """A recovery key's label inside quotation marks: short, and unable to close them."""
+    return unquoted(shown_text(label or ""))
+
+
+def listed_twice(vault: Mapping[str, Any]) -> str | None:
+    """The sentence that stops a key change while two standing keys share an id; None without one.
+
+    An answer and a removal go by the id, so they could not tell the two apart.
+    """
+    seen: set[str] = set()
+    for row in listed_rows(vault):
+        if revocation(row) is Revocation.REMOVED:
+            continue
+        escrow_id = str(row.get("escrow_id"))
+        if escrow_id in seen:
+            return (f"{_NOT_CHANGED}the service lists two recovery keys under one ID "
+                    f"({terminal_safe(short_id(escrow_id))}), and they cannot be told apart. "
+                    f"Contact support at {CONTACT_URL}.")
+        seen.add(escrow_id)
+    return None
 
 
 def describe(row: Mapping[str, Any]) -> str:
-    label = shown_text(row.get("label") or "")
+    label = quoted_label(row.get("label"))
     named = f'the vault recovery key "{label}"' if label else "a vault recovery key"
     return f"{named} (id {terminal_safe(short_id(str(row.get('escrow_id'))))})"
 
@@ -126,7 +155,7 @@ def still_listed(vaults: Any, vault: Mapping[str, Any]) -> str | None:
 
 def returned_question(row: Mapping[str, Any], *, refused: bool, owner: bool) -> tuple[tuple[str, ...], str]:
     """What is asked about a key whose removal was refused, or that vanished and is listed again."""
-    label = shown_text(row.get("label") or "")
+    label = quoted_label(row.get("label"))
     named = f'"{label}" ' if label else ""
     named = f"{named}(id {terminal_safe(short_id(str(row.get('escrow_id'))))})"
     if refused:

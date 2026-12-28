@@ -876,3 +876,14 @@ async def test_a_damaged_fingerprint_is_the_usual_refusal(tmp_path: Path) -> Non
 
     with pytest.raises(VaultRefused):
         rotation2._never_had_keys(run)
+
+
+@pytest.mark.asyncio
+async def test_two_recovery_keys_under_one_id_stop_before_any_question(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    owner.recovery_key()
+    owner.service.answer["escrow"].append({**owner.service.answer["escrow"][0], "label": "other"})
+
+    await owner.refused("two recovery keys under one ID", ask=owner.answering())
+
+    assert owner.asked == [] and owner.service.requests() == []
