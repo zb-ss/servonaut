@@ -20,6 +20,7 @@ exception.  Callers read what a failure means from :class:`MoveStopped`.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import base64
 import binascii
 import json
@@ -41,8 +42,11 @@ from servonaut.services.memory.key_custody import (
 )
 from servonaut.services.memory.rate_limiter import RateLimitKey
 from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.state_lock import StateLockError
 from servonaut.services.vault.items import MEMORY_KEY
-from servonaut.services.vault.onboarding import CONFIRM_IDENTITY, NextStep, identity_step
+from servonaut.services.vault.onboarding import (
+    CONFIRM_IDENTITY, RESET_IDENTITY, NextStep, before_reset, identity_step,
+)
 from servonaut.services.vault.team_vault_client import VaultStateError
 
 logger = logging.getLogger(__name__)
@@ -110,6 +114,15 @@ _MSG_UNREACHABLE = "The Servonaut service could not be reached. Try again later.
 _MSG_REFUSED = "The Servonaut service refused the request. Nothing was moved."
 _MSG_KEY_UNREADABLE = "The Memory Sync key record at the service could not be read."
 _MSG_PASSPHRASE_UNAVAILABLE = "The key at the service is not under a passphrase."
+
+
+async def _ask_secret(provider: Callable[[], Any]) -> Any:
+    """Ask for a secret. A coroutine provider asks on the event loop's thread, where Ctrl-C reaches the
+    question; a blocking one runs off the loop.
+    """
+    if inspect.iscoroutinefunction(provider):
+        return await provider()
+    return await asyncio.to_thread(provider)
 
 
 class MoveStopped(Exception):
@@ -245,6 +258,8 @@ class MemoryCustodyMover:
             raise MoveStopped("vault_not_ready", _MSG_VAULT_LOCKED)
         status = await self._vault.status()
         step = identity_step(status)
+        if step is RESET_IDENTITY:
+            step = before_reset(step, await self._vault.reset_impact())
         if step is not None:
             raise MoveStopped("vault_not_ready", _identity_step_message(step))
         return await self._fetch_record()
@@ -298,7 +313,7 @@ class MemoryCustodyMover:
         if unlocked is not None and crypto.fingerprint(unlocked.public_key) == record.fingerprint:
             return unlocked
         wrapped = _wrapped_from_record(record)
-        passphrase = await asyncio.to_thread(passphrase_provider)
+        passphrase = await _ask_secret(passphrase_provider)
         try:
             # Argon2id is slow by design and must not stall the event loop.
             private_key = await asyncio.to_thread(crypto.unwrap_private_key, wrapped, passphrase)
@@ -426,11 +441,13 @@ async def prove_recovery_key(vault: Any, provider: Callable[[], str]) -> None:
 
     The one gate every key move passes before it writes anything (Memory Sync
     and config sync, on every surface). The provider is a blocking callable and
-    runs off the event loop. Raises :class:`MoveStopped`.
+    runs off the event loop unless it is a coroutine function. Raises :class:`MoveStopped`.
     """
-    recovery_key = await asyncio.to_thread(provider)
+    recovery_key = await _ask_secret(provider)
     try:
         matches = await vault.verify_recovery_key(recovery_key)
+    except StateLockError as exc:
+        raise MoveStopped("vault_error", str(exc)) from exc
     except VaultUserError as exc:
         # A typo or a non-key: the vault's own sentence says how it is wrong.
         raise MoveStopped("recovery_key_invalid", str(exc)) from exc

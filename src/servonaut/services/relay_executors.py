@@ -462,7 +462,7 @@ class RelayExecutors:
     def _inventories(self) -> Dict:
         """Each provider's inventory: every account when accounts are known."""
         if self._accounts is not None:
-            names = ('aws', 'ovh', 'hetzner', *(d.id for d in registered()))
+            names = ('aws', 'ovh', 'hetzner', HETZNER_ROBOT, *(d.id for d in registered()))
             return {p: self._accounts.fleet(p) for p in names}
         return {'aws': self._aws_service}
 
@@ -601,7 +601,11 @@ class RelayExecutors:
         runtime = self._vault_runtime
         if runtime is None:
             if requires_lease:
-                raise KnownToolError("native vault SSH binding has no active vault runtime")
+                from servonaut.services.vault.platform_support import vault_missing_reason
+
+                raise KnownToolError(vault_missing_reason(
+                    "native vault SSH binding has no active vault runtime"
+                ))
             return None
         resolver = getattr(runtime, "resolve_ssh", None)
         if resolver is None:
@@ -651,9 +655,8 @@ class RelayExecutors:
         if profile is None or self._vault_runtime is None or not getattr(profile, 'bastion_host', None):
             return proxy_args, None
         rows = [*self._directory.custom_rows()]
-        for provider in ('aws', 'ovh', 'hetzner', *(d.id for d in registered())):
+        for provider in self._inventories():
             rows.extend(self._directory.cached_provider_rows(provider))
-        rows.extend(self._robot_rows())
         rows.extend(await self._shared_rows())
         try:
             hop = await bastion_lease(
@@ -665,13 +668,6 @@ class RelayExecutors:
         if hop is None:
             return proxy_args, None
         return self._connection_service.get_proxy_args(profile, hop=hop), hop
-
-    def _robot_rows(self) -> list:
-        """The cached Hetzner Robot servers, which can be a bastion too."""
-        fleet = self._accounts.fleet(HETZNER_ROBOT) if self._accounts is not None else None
-        if fleet is None:
-            return []
-        return list(fleet.get_cached_instances())
 
     @staticmethod
     def _lease_options(lease: Any | None) -> list[str]:

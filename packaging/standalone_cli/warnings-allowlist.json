@@ -23105,79 +23105,6 @@
       {
         "classification": {
           "collected": false,
-          "conditional": false,
-          "optional": true,
-          "origin_class": "hook-or-source"
-        },
-        "code": "missing-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "1f2c7300f0cb29149a75a916c8d6077740b7c6008a883f230502a3baef8ad1b3",
-        "importers": [
-          {
-            "module": "pty",
-            "qualifiers": [
-              "delayed",
-              "optional"
-            ]
-          },
-          {
-            "module": "servonaut.debian_layout",
-            "qualifiers": [
-              "delayed"
-            ]
-          },
-          {
-            "module": "servonaut.services.bw_ssh_config_service",
-            "qualifiers": [
-              "optional"
-            ]
-          },
-          {
-            "module": "servonaut.services.relay_lock",
-            "qualifiers": [
-              "delayed"
-            ]
-          },
-          {
-            "module": "servonaut.services.vault.ca_pins",
-            "qualifiers": [
-              "optional"
-            ]
-          },
-          {
-            "module": "servonaut.updates.macos_install",
-            "qualifiers": [
-              "delayed",
-              "optional"
-            ]
-          },
-          {
-            "module": "servonaut.updates.status",
-            "qualifiers": [
-              "conditional"
-            ]
-          },
-          {
-            "module": "subprocess",
-            "qualifiers": [
-              "optional"
-            ]
-          }
-        ],
-        "module": "fcntl",
-        "reason": "Reviewed PyInstaller missing-module for fcntl.",
-        "target_facts": {
-          "lock_sha256": "4215a540a8ebcea256dbb7a55a8aeb8e7f1692da61bc85abe26b0fc3a2107a5a",
-          "target": "windows-x64",
-          "toolchain_sha256": "79d05befcd48369fcd55db98308046bed99b64d2195326a202f5192266385221"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
           "conditional": true,
           "optional": true,
           "origin_class": "hook-or-source"
@@ -24330,6 +24257,79 @@
         ],
         "module": "google.auth.transport.Request",
         "reason": "Class imported for type checking only; it is an attribute, not a module.",
+        "target_facts": {
+          "lock_sha256": "4215a540a8ebcea256dbb7a55a8aeb8e7f1692da61bc85abe26b0fc3a2107a5a",
+          "target": "windows-x64",
+          "toolchain_sha256": "79d05befcd48369fcd55db98308046bed99b64d2195326a202f5192266385221"
+        }
+      },
+      {
+        "classification": {
+          "collected": false,
+          "conditional": false,
+          "optional": true,
+          "origin_class": "hook-or-source"
+        },
+        "code": "missing-module",
+        "collection_facts": {
+          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
+        },
+        "expires_on": "2027-09-18",
+        "fingerprint": "45aa81d27f728d0c5c143c41e92c51e22531005ba017b25f5265318f5d8cca6a",
+        "importers": [
+          {
+            "module": "pty",
+            "qualifiers": [
+              "delayed",
+              "optional"
+            ]
+          },
+          {
+            "module": "servonaut.debian_layout",
+            "qualifiers": [
+              "delayed"
+            ]
+          },
+          {
+            "module": "servonaut.services.bw_ssh_config_service",
+            "qualifiers": [
+              "optional"
+            ]
+          },
+          {
+            "module": "servonaut.services.relay_lock",
+            "qualifiers": [
+              "delayed"
+            ]
+          },
+          {
+            "module": "servonaut.updates.macos_install",
+            "qualifiers": [
+              "delayed",
+              "optional"
+            ]
+          },
+          {
+            "module": "servonaut.updates.status",
+            "qualifiers": [
+              "conditional"
+            ]
+          },
+          {
+            "module": "servonaut.utils.file_lock",
+            "qualifiers": [
+              "delayed"
+            ]
+          },
+          {
+            "module": "subprocess",
+            "qualifiers": [
+              "optional"
+            ]
+          }
+        ],
+        "module": "fcntl",
+        "reason": "Reviewed PyInstaller missing-module for fcntl.",
         "target_facts": {
           "lock_sha256": "4215a540a8ebcea256dbb7a55a8aeb8e7f1692da61bc85abe26b0fc3a2107a5a",
           "target": "windows-x64",

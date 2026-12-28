@@ -404,7 +404,7 @@ def test_ctrl_c_at_the_password_prompt_cancels(capsys):
     with patch.object(cli_db, "_build_tools", return_value=(box.tools, box.provider)), \
          patch.object(cli_db, "_is_interactive", return_value=True), \
          patch("builtins.input", side_effect=answers), \
-         patch.object(cli_db.getpass, "getpass", side_effect=_ctrl_c_then("typed-pw-fabricated")):
+         patch("getpass.getpass", side_effect=_ctrl_c_then("typed-pw-fabricated")):
         assert cli_db.handle_db_command(_parse("web-1", "--manual")) == 130
     assert capsys.readouterr().out.rstrip().endswith("Cancelled.")
     assert box.stored() == {}
@@ -512,7 +512,7 @@ def test_unicode_digits_are_not_numbers(capsys):
 def test_manual_refuses_an_unknown_server_before_asking(capsys):
     box = _Box("")
     with patch("builtins.input", side_effect=AssertionError("asked")), \
-         patch.object(cli_db.getpass, "getpass", side_effect=AssertionError("asked")):
+         patch("getpass.getpass", side_effect=AssertionError("asked")):
         assert box.run("web-9", "--manual") == 1
     assert "Instance not found: web-9" in capsys.readouterr().err
     assert box.stored() == {}
@@ -550,7 +550,7 @@ def test_manual_entry_stores_the_typed_password(capsys):
     with patch.object(cli_db, "_build_tools", return_value=(box.tools, box.provider)), \
          patch.object(cli_db, "_is_interactive", return_value=True), \
          patch("builtins.input", side_effect=answers), \
-         patch.object(cli_db.getpass, "getpass", return_value="typed-pw-fabricated"):
+         patch("getpass.getpass", return_value="typed-pw-fabricated"):
         assert asyncio.run(cli_db._run_setup(_parse("web-1", "--manual"))) == 0
     out = capsys.readouterr()
     assert box.scans == 0

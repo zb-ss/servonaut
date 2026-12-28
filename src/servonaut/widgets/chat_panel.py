@@ -273,7 +273,7 @@ def resolve_conversation_start(
         return tr("Voice input is unavailable — see Settings > Voice input.")
     if not stt_model_ok:
         return tr(
-            "The speech model is not downloaded yet — "
+            "The dictation model is not downloaded yet — "
             "download it in Settings > Voice input."
         )
     if not vad_model_ok:
@@ -2621,7 +2621,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if readiness.model_usable:
             return ""
         return tr(
-            "The speech model is not downloaded yet — "
+            "The dictation model is not downloaded yet — "
             "download it in Settings > Voice input."
         )
 

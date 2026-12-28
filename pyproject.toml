@@ -55,6 +55,8 @@ test = [
     "pytest-xdist>=3.8,<4",
     # Freezes the wall clock for the screenshot tests in tests/snapshots.
     "time-machine>=2.16,<4",
+    # Reads and writes the translation files (scripts/translations.py).
+    "babel>=2.14,<3",
 ]
 # Runs the desktop host tests (authenticated loopback server, Origin checks,
 # packaged assets) that otherwise skip. Pinned to the versions the desktop
@@ -189,6 +191,8 @@ pythonpath = ["src"]
 # without flaking legitimate slow tests under coverage or parallel load.
 timeout = 60
 timeout_method = "thread"
+# Keep a test's temporary folder only when it failed, so runs do not pile up.
+tmp_path_retention_policy = "failed"
 # Markers for the end-to-end suite in e2e/ (run it with `pytest e2e`; the
 # default `testpaths` above keeps a plain `pytest` run to the unit tests).
 markers = [

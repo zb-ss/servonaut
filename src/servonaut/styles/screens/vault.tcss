@@ -345,6 +345,13 @@ VaultScreen.-content-narrow #vault_inspector_facts {
     height: 1;
 }
 
+/* Your safety number is read out in full: the name, two lines of digits and what it is for. */
+VaultScreen.-content-narrow #vault_inspector.-own-number,
+VaultScreen.-content-narrow #vault_inspector.-own-number #vault_inspector_facts {
+    height: auto;
+    max-height: 4;
+}
+
 /* Pinned above the scrolling actions, so the selection stays named while they scroll. */
 VaultScreen.-content-narrow #vault_inspector {
     dock: top;

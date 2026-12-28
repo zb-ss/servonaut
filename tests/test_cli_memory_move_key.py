@@ -47,7 +47,7 @@ class Rig:
         async def mover_run(passphrase_provider, recovery_provider, progress, *, recovery_gate=None):
             progress("preflight")
             await recovery_gate()  # the memory move reaches the gate before it asks for the passphrase
-            self.provided.append(passphrase_provider())
+            self.provided.append(await passphrase_provider())
             progress("cleanup")
             return SimpleNamespace(outcome="moved", vault_created=True, warnings=["finish me"])
 
@@ -55,7 +55,7 @@ class Rig:
 
         async def prove_recovery(provider):
             self.proofs += 1
-            self.provided.append(provider())
+            self.provided.append(await provider())
 
         self.mover = SimpleNamespace(run=AsyncMock(side_effect=mover_run), prove_recovery=prove_recovery)
         self.config_sync = SimpleNamespace(
@@ -202,7 +202,7 @@ def test_a_wrong_recovery_key_stops_the_config_move_before_it_writes(rig, monkey
     monkeypatch.setattr(sys, "stdin", _Stdin(f"{RECOVERY_KEY}\n"))
 
     async def refuse(provider):
-        provider()
+        await provider()
         raise MoveStopped("recovery_key_mismatch", "That recovery key does not open your vault identity.")
 
     rig.mover.prove_recovery = refuse
@@ -357,3 +357,16 @@ def test_the_subcommand_is_registered_with_its_flags(monkeypatch, capsys):
     for flag in ("--skip-config", "--skip-memory", "--yes", "--passphrase-stdin",
                  "--recovery-key-stdin", "--json"):
         assert flag in out
+
+
+def test_an_unopenable_personal_vault_is_named(rig, monkeypatch, capsys):
+    from servonaut.services.vault.app_keys import PersonalVaultUnopenable
+
+    rig.mover.run = AsyncMock(side_effect=PersonalVaultUnopenable())
+    monkeypatch.setattr(sys, "stdin", _Stdin(f"{RECOVERY_KEY}\n{PASSPHRASE}\n"))
+
+    code = _run(_args(passphrase_stdin=True, recovery_key_stdin=True))
+
+    err = capsys.readouterr().err
+    assert code != 0 and "personal vault cannot be opened" in err
+    assert "Open the Vault screen" in err and "not configured" not in err

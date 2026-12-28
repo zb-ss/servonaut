@@ -388,7 +388,13 @@ def _point_directories(home: Path, mapping: Dict[str, Tuple[str, ...]]) -> None:
 
 
 def _canonical(path: str) -> str:
-    return os.path.normcase(os.path.realpath(path))
+    try:
+        return os.path.normcase(os.path.realpath(path))
+    except RecursionError:
+        # A chain of links too long to follow, which no system call follows either:
+        # what counts is where the link itself lies.
+        parent, name = os.path.split(path)
+        return os.path.normcase(os.path.join(os.path.realpath(parent), name))
 
 
 def _within(path: str, root: str) -> bool:

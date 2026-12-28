@@ -9,7 +9,14 @@ from cryptography.hazmat.primitives.serialization import load_ssh_public_key
 
 from . import crypto
 from .roster_pins import decode_b64
-from .team_vault_client import TeamVaultClient, VaultStateError, _positive_int, current_identity, identity_signing_seed
+from .team_vault_client import (
+    TeamVaultClient,
+    VaultStateError,
+    _positive_int,
+    current_identity,
+    identity_signing_seed,
+    is_personal_scope,
+)
 
 
 class BindingDestinationChangedError(VaultStateError):
@@ -102,7 +109,7 @@ class VaultBindingService:
         identities = vault.get("identities", {})
         binder = identities.get(binder_id) if isinstance(identities, Mapping) else None
         local_identity = current_identity(self._vaults._identity_store)
-        if vault.get("kind") == "personal":
+        if is_personal_scope(vault):
             # Personal vault responses intentionally omit their identity map.
             # A binding can consequently only be accepted when it was signed
             # by the unlocked personal-vault identity.
@@ -125,7 +132,7 @@ class VaultBindingService:
                     "or `servonaut vault grants process`"
                 )
             binder_signing_key = decode_b64(binder["sig_public_key"], "binder.sig_public_key")
-        if vault.get("kind") == "team":
+        if not is_personal_scope(vault):
             roles = {
                 int(entry["user_id"]): str(entry.get("role", "viewer"))
                 for entry in vault.get("roster", []) if isinstance(entry, Mapping)
@@ -143,7 +150,7 @@ class VaultBindingService:
             decode_b64(binding["signature"], "binding.signature"),
         ):
             raise VaultStateError("credential binding signature is invalid")
-        if vault.get("kind") == "team" and binder_id in self._vaults._active_identity_ids(vault):
+        if not is_personal_scope(vault) and binder_id in self._vaults._active_identity_ids(vault):
             self._vaults._pins.observe(binder)
         return dict(binding)
 

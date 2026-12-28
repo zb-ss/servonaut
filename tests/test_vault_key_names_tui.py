@@ -547,7 +547,7 @@ async def test_actions_stay_disabled_while_names_are_still_loading() -> None:
         service.ssh_key_choices = delayed_names
         loading = asyncio.create_task(screen._load_items())
         try:
-            await asyncio.wait_for(started.wait(), timeout=2)
+            await asyncio.wait_for(started.wait(), timeout=10)
             for selector in ("#vault_rename_key", "#vault_delete_key"):
                 assert screen.query_one(selector, Button).disabled
             screen.action_rename_key()

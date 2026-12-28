@@ -53,7 +53,7 @@ class _Cli:
         self.world, self._capsys, self.answers, self.asked = world, capsys, [], []
         self._monkeypatch = monkeypatch
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
-        monkeypatch.setattr("builtins.input", self._input)
+        monkeypatch.setattr(connector, "read_line", lambda prompt: self._input(prompt) + "\n")
 
     def _input(self, prompt: str) -> str:
         self.asked.append(prompt)

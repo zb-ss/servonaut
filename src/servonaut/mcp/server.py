@@ -18,6 +18,7 @@ from servonaut.mcp.audit import audit_call_context
 from servonaut.mcp.install_watch import INSTALL_CHANGED_MESSAGE, InstallWatch
 from servonaut.mcp.reconnect import MCPDisplayText, PIPX_GENERATION_CURRENT, PipxReconnectHint
 from servonaut.services.tool_failures import tool_failure
+from servonaut.services.vault.app_update import find_app_update
 from servonaut.utils.code_load import code_load_failure, code_load_failure_message
 
 logger = logging.getLogger(__name__)
@@ -195,11 +196,15 @@ def build_headless_tools(config_manager=None, accounts=None, *, vault_runtime=No
     auth_service = AuthService()
     if vault_runtime is None and auth_service.is_authenticated:
         from servonaut.services.api_client import APIClient
+        from servonaut.services.vault import platform_support
         from servonaut.services.vault.command_service import VaultCommandService
-        vault_runtime = VaultCommandService(
-            APIClient(auth_service), auth_service, config,
-            ssh_service=ssh_service, connection_service=connection_service,
-        )
+        if platform_support.vault_unsupported():
+            logger.info(platform_support.VAULT_UNSUPPORTED_MESSAGE)
+        else:
+            vault_runtime = VaultCommandService(
+                APIClient(auth_service), auth_service, config,
+                ssh_service=ssh_service, connection_service=connection_service,
+            )
 
     # Bitwarden SSH-ref service — lets SSH-backed tools resolve a stored
     # vault ref when no local key is configured. Optional: any construction
@@ -511,10 +516,11 @@ async def _dispatch_tool(
                 return [TextContent(type="text", text=f"Error: {code_load_failure_message(failure)}")]
             failure = tool_failure(exc, name)
             if audit is not None and call_ctx.logged_count == 0:
-                audit.log(
-                    name, _fallback_audit_args(safe_args), "", False,
-                    failure.after(f"exception:{type(exc).__name__}"),
+                reason = (
+                    "vault_needs_update" if find_app_update(exc) is not None
+                    else failure.after(f"exception:{type(exc).__name__}")
                 )
+                audit.log(name, _fallback_audit_args(safe_args), "", False, reason)
             text = f"tool '{name}' failed: {failure.text[:500]}" if failure.is_known else f"Error: {failure.text}"
             return [TextContent(type="text", text=text)]
         content = [TextContent(type="text", text=result)]

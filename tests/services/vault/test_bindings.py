@@ -117,3 +117,15 @@ def test_an_own_server_binding_to_a_team_key_verifies_and_a_team_scoped_one_does
     stale = {**binding, "signature": base64.b64encode(team_scoped).decode()}
     with pytest.raises(VaultStateError, match="signature is invalid"):
         service.verify_binding(stale, vault, target=_OWN_TARGET, hostname="192.0.2.10", port=22)
+
+
+@pytest.mark.parametrize("kind", ["team", None], ids=["labelled", "unlabelled"])
+def test_a_shared_binding_needs_a_current_admin_with_or_without_a_label(kind) -> None:
+    service, vault, _identity, _public = _signing_service()
+    binding = {**_build(service, vault, _SHARED_TARGET, _host_key()), "source": "servonaut_vault", "valid": True}
+    member = {**vault, "roster": [{"user_id": _USER_ID, "role": "member"}]}
+    if kind is None:
+        del member["kind"]
+
+    with pytest.raises(VaultStateError, match="not a current team admin"):
+        service.verify_binding(binding, member, target=_SHARED_TARGET, hostname="192.0.2.10", port=22)

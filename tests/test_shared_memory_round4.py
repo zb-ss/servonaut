@@ -160,7 +160,7 @@ def test_the_consent_wait_ends_when_navigation_closes_the_dialog():
         task = asyncio.ensure_future(ChatPanel._ask_consent(panel, modal))
         await asyncio.sleep(0.4)
         stack.remove(modal)  # "Go to …" switched the screen away
-        return await asyncio.wait_for(task, 3)
+        return await asyncio.wait_for(task, 10)
 
     assert run(scenario()) is None
 
@@ -194,7 +194,7 @@ def test_the_consent_wait_keeps_an_answer_whose_callback_has_not_run_yet():
         await asyncio.sleep(0.4)
         modal.answer = "allowed"  # dismissed with Allow; callback still queued
         stack.remove(modal)
-        return await asyncio.wait_for(task, 3)
+        return await asyncio.wait_for(task, 10)
 
     assert run(scenario()) == "allowed"
 

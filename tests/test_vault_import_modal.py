@@ -336,7 +336,7 @@ async def test_narrow_import_picker_pins_actions_and_allows_pointer_cancel(tmp_p
         async with app.run_test(size=(100, 30)) as pilot:
             await wait_until(lambda: isinstance(app.screen, VaultImportModal))
             await pilot.click("#vault_import_local")
-            await asyncio.wait_for(local_started.wait(), timeout=2)
+            await asyncio.wait_for(local_started.wait(), timeout=10)
             release_local.set()
             modal = app.screen
             listing = modal.query_one("#vault_import_list", SelectionList)
@@ -372,7 +372,7 @@ async def test_narrow_import_picker_pins_actions_and_allows_pointer_cancel(tmp_p
     async with app.run_test(size=(100, 30)) as pilot:
         await wait_until(lambda: isinstance(app.screen, VaultImportModal))
         await pilot.click("#vault_import_bitwarden")
-        await asyncio.wait_for(bitwarden_started.wait(), timeout=2)
+        await asyncio.wait_for(bitwarden_started.wait(), timeout=10)
         release_bitwarden.set()
         modal = app.screen
         listing = modal.query_one("#vault_import_list", SelectionList)

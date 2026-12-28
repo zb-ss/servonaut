@@ -29,11 +29,6 @@ ACCOUNT_ID_KEY = "account_id"
 QUALIFIED_KEY = "account_qualified"
 
 
-def _joined(errors: List[str]) -> str:
-    """One line of the accounts' messages: only the last keeps its full stop."""
-    return "; ".join([*(error.removesuffix(".") for error in errors[:-1]), *errors[-1:]])
-
-
 # What a problem of a refresh means for the servers it concerns.
 LEFT_OUT = "left_out"  # the list is fresh, but they are not in it
 KEPT = "kept"  # they are shown as the cache has them
@@ -51,6 +46,11 @@ class ListingGap(NamedTuple):
     scope: str
     reason: str
     kind: str = LEFT_OUT
+
+
+def _joined(errors: List[str]) -> str:
+    """One line of the accounts' messages: only the last keeps its full stop."""
+    return "; ".join([*(error.removesuffix(".") for error in errors[:-1]), *errors[-1:]])
 
 
 @dataclass
@@ -342,7 +342,7 @@ class AccountFleet:
         key = binding.ref.key
         messages = [self._account_errors.get(key), *self.repeat_messages(key)]
         partial = getattr(binding.service, "last_fetch_partial", False) is True
-        return "; ".join(m for m in messages if m) or None, partial or bool(self.repeat_messages(key))
+        return _joined([m for m in messages if m]) or None, partial or bool(self.repeat_messages(key))
 
     async def _fetch_one(self, binding: AccountBinding, force_refresh: bool) -> List[dict]:
         try:

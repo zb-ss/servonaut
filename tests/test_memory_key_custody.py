@@ -24,9 +24,11 @@ from servonaut.services.memory.key_custody import (
     MODE_NEEDS_VAULT_DEVICE, MODE_PASSPHRASE, MODE_VAULT,
     MemoryKeyCustody, ResolutionKind, parse_key_record,
 )
-from servonaut.services.memory.rate_limiter import RateLimiter
-from servonaut.services.vault.app_keys import AppKeyRef
+from servonaut.services.memory.rate_limiter import RateLimitKey, RateLimiter
+from servonaut.services.vault.app_keys import AppKeyRef, PersonalVaultUnopenable
+from servonaut.services.vault.crypto import IntegrityError
 from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.state_lock import StateLockError
 
 USER_ID = 7
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc).timestamp()
@@ -887,3 +889,153 @@ async def test_a_refused_rotation_makes_no_keys_me_call_when_the_marker_is_curre
         await env.custody.rotate_in_vault(_uploader())
     assert caught.value.code == "item_type_exists"
     env.api.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_busy_vault_records_are_not_reported_as_a_locked_vault(tmp_path):
+    env = Env(tmp_path)
+    env.items.list_error = StateLockError("busy")
+
+    resolution = await env.custody.resolve()
+
+    assert resolution.kind is ResolutionKind.UNAVAILABLE
+    assert resolution.reason == "vault_records_busy"
+
+
+# --- a personal vault that cannot be opened, or that was replaced --------
+
+LONG_AGO = "2026-01-01T00:00:00+00:00"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (PersonalVaultUnopenable(), "personal_vault_unopenable"),
+        (IntegrityError("vault version creator is not pinned"), "vault_unreadable"),
+    ],
+)
+async def test_a_vault_that_cannot_be_verified_never_raises(env, error, reason) -> None:
+    env.items.list_error = error
+    env.write_marker("vault", "a" * 64, checked_at=LONG_AGO)
+    result = await env.custody.resolve()
+    assert result.kind is ResolutionKind.UNAVAILABLE and result.reason == reason
+    assert result.error is error
+    env.api.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (PersonalVaultUnopenable(), "personal_vault_unopenable"),
+        (IntegrityError("vault version creator is not pinned"), "vault_unreadable"),
+    ],
+)
+async def test_an_item_read_that_cannot_be_verified_never_raises(env, error, reason) -> None:
+    pair = env.with_item()
+    env.write_marker("vault", pair.fingerprint)
+    env.items.read = AsyncMock(side_effect=error)
+    result = await env.custody.resolve()
+    assert result.kind is ResolutionKind.UNAVAILABLE and result.reason == reason
+
+
+@pytest.mark.asyncio
+async def test_open_vault_without_the_key_and_none_registered_is_not_enrolled(env) -> None:
+    env.write_marker("vault", "a" * 64, checked_at=LONG_AGO)
+    result = await env.custody.resolve()
+    assert result.kind is ResolutionKind.NOT_ENROLLED
+    assert not env.marker_path.exists()
+    assert env.api.get.await_count == 1
+    assert (await env.custody.resolve()).kind is ResolutionKind.NOT_ENROLLED
+    assert env.api.get.await_count == 1  # the set-up reuses the answer
+
+
+@pytest.mark.asyncio
+async def test_open_vault_without_the_key_the_service_still_names_stays_locked(env) -> None:
+    pair = crypto.generate_keypair()
+    env.write_marker("vault", pair.fingerprint, checked_at=LONG_AGO)
+    env.keys_me(**_record(pair, custody="vault", wrapped_private_key=None))
+    first = await env.custody.resolve()
+    second = await env.custody.resolve()  # within the interval now
+    for result in (first, second):
+        assert result.kind is ResolutionKind.VAULT_LOCKED and result.reason == "vault_key_missing"
+    assert env.api.get.await_count == 1
+    assert env.marker()["fingerprint"] == pair.fingerprint
+    with pytest.raises(VaultCustodyUnavailable, match="already registered"):
+        await env.custody.enrol_in_vault()
+    assert env.items.created == []
+    env.api.request_signed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_open_vault_without_the_key_and_another_one_registered_updates_the_marker(env) -> None:
+    other = crypto.generate_keypair()
+    env.write_marker("vault", "a" * 64, checked_at=LONG_AGO)
+    env.keys_me(**_record(other, custody="vault", wrapped_private_key=None))
+    result = await env.custody.resolve()
+    assert result.kind is ResolutionKind.VAULT_LOCKED and result.reason == "vault_locked"
+    assert env.marker()["fingerprint"] == other.fingerprint
+
+
+@pytest.mark.asyncio
+async def test_open_vault_without_the_key_and_no_answer_stays_locked(env) -> None:
+    env.write_marker("vault", "a" * 64, checked_at=LONG_AGO)
+    env.api.get = AsyncMock(side_effect=httpx.ConnectError("offline"))
+    result = await env.custody.resolve()
+    assert result.kind is ResolutionKind.UNAVAILABLE and result.reason == "keys_me_unavailable"
+    assert env.marker()["checked_at"] == LONG_AGO
+
+
+@pytest.mark.asyncio
+async def test_open_vault_without_the_key_asks_nothing_when_quiet_or_recently_checked(env) -> None:
+    env.write_marker("vault", "a" * 64, checked_at=LONG_AGO)
+    assert (await env.custody.resolve(quiet=True)).reason == "vault_locked"
+    env.write_marker("vault", "a" * 64)
+    assert (await env.custody.resolve()).reason == "vault_key_unchecked"
+    env.api.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_read_only_process_learns_the_key_is_gone_and_writes_nothing(tmp_path) -> None:
+    env = Env(tmp_path, writable=False)
+    env.write_marker("vault", "a" * 64, checked_at=LONG_AGO)
+    before = env.marker_path.read_bytes()
+    assert (await env.custody.resolve()).kind is ResolutionKind.NOT_ENROLLED
+    assert env.marker_path.read_bytes() == before
+
+
+def test_forget_vault_key_drops_the_vault_marker_of_this_account_only(env) -> None:
+    env.write_marker("vault", "a" * 64)
+    env.custody.forget_vault_key(USER_ID + 1)
+    assert env.marker_path.exists()
+    env.custody.forget_vault_key(USER_ID)
+    assert not env.marker_path.exists()
+    env.write_marker("passphrase", "a" * 64)
+    env.custody.forget_vault_key(USER_ID)
+    assert env.marker_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_forget_vault_key_drops_the_remembered_service_answer(env) -> None:
+    pair = crypto.generate_keypair()
+    env.keys_me(**_record(pair, custody="vault", wrapped_private_key=None))
+    await env.custody.resolve()
+    env.custody.forget_vault_key(USER_ID)
+    env.api.get = AsyncMock(side_effect=NotFoundError(code="not_found", message="x", status=404))
+    assert (await env.custody.resolve()).kind is ResolutionKind.NOT_ENROLLED
+
+
+@pytest.mark.asyncio
+async def test_asking_again_skips_the_interval_but_not_the_limiter(env) -> None:
+    env.write_marker("vault", "a" * 64)  # checked a moment ago
+    env.custody.ask_again()
+    assert (await env.custody.resolve()).kind is ResolutionKind.NOT_ENROLLED
+    assert env.api.get.await_count == 1
+
+    env.write_marker("vault", "a" * 64)
+    env.custody._limiter.record_429(RateLimitKey.KEYS_ME)
+    env.custody.ask_again()
+    result = await env.custody.resolve()
+    assert result.kind is ResolutionKind.UNAVAILABLE and result.reason == "keys_me_limited"
+    assert env.api.get.await_count == 1 and env.marker_path.exists()

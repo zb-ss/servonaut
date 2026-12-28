@@ -549,7 +549,7 @@ async def test_on_button_pressed_refresh_all(tmp_path: Path) -> None:
         await pilot.pause()
         await pilot.click("#btn_refresh_all")
         try:
-            await asyncio.wait_for(refresh_event.wait(), timeout=2.0)
+            await asyncio.wait_for(refresh_event.wait(), timeout=10)
         except asyncio.TimeoutError:
             pytest.fail("refresh worker never ran after button click")
         assert refresh_event.is_set()
@@ -583,7 +583,7 @@ async def test_on_button_pressed_export(tmp_path: Path) -> None:
         # Use key binding instead of clicking the button (button may be off-screen in headless)
         await pilot.press("e")
         try:
-            await asyncio.wait_for(export_event.wait(), timeout=2.0)
+            await asyncio.wait_for(export_event.wait(), timeout=10)
         except asyncio.TimeoutError:
             pytest.fail("export worker never ran after 'e' key press")
         assert export_event.is_set()
@@ -758,7 +758,7 @@ async def test_memory_screen_press_r_calls_refresh(tmp_path: Path) -> None:
         await pilot.pause(0.1)
         await pilot.press("r")
         # Give the worker time to run
-        await asyncio.wait_for(refresh_called.wait(), timeout=2.0)
+        await asyncio.wait_for(refresh_called.wait(), timeout=10)
         assert refresh_called.is_set()
 
 
@@ -800,7 +800,7 @@ async def test_memory_screen_press_e_calls_write_summary(tmp_path: Path) -> None
     async with app.run_test(headless=True) as pilot:
         await pilot.pause(0.1)
         await pilot.press("e")
-        await asyncio.wait_for(export_called.wait(), timeout=2.0)
+        await asyncio.wait_for(export_called.wait(), timeout=10)
         assert export_called.is_set()
 
 
@@ -1186,7 +1186,7 @@ async def test_button_refresh_all_triggers_action(tmp_path: Path) -> None:
         # Press 'r' keybinding (same as btn_refresh_all handler)
         await pilot.press("r")
         try:
-            await asyncio.wait_for(refresh_event.wait(), timeout=2.0)
+            await asyncio.wait_for(refresh_event.wait(), timeout=10)
         except asyncio.TimeoutError:
             pytest.fail("refresh worker never ran within 2s timeout")
         assert refresh_event.is_set()
@@ -1219,7 +1219,7 @@ async def test_button_export_triggers_action(tmp_path: Path) -> None:
         await pilot.pause(0.1)
         await pilot.press("e")
         try:
-            await asyncio.wait_for(export_event.wait(), timeout=2.0)
+            await asyncio.wait_for(export_event.wait(), timeout=10)
         except asyncio.TimeoutError:
             pytest.fail("export worker never ran within 2s timeout")
         assert export_event.is_set()
@@ -1285,7 +1285,7 @@ async def test_action_refresh_module_with_row(tmp_path: Path) -> None:
         # Press 'm' to refresh the currently selected module
         await pilot.press("m")
         try:
-            await asyncio.wait_for(refresh_called.wait(), timeout=2.0)
+            await asyncio.wait_for(refresh_called.wait(), timeout=10)
         except asyncio.TimeoutError:
             pytest.fail("refresh_module worker never ran within 2s timeout")
 

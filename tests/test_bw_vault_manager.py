@@ -589,3 +589,43 @@ def test_every_result_of_a_key_check_has_its_word() -> None:
         value for name, value in vars(bw_ssh_config_service).items() if name.startswith("STATUS_")
     }
     assert results and results <= set(_VERIFY_WORD)
+
+
+@pytest.mark.asyncio
+async def test_migrating_shows_a_loading_indicator_while_the_vaults_are_read():
+    import asyncio
+
+    from textual.app import App
+
+    from servonaut.widgets.busy_indicator import BusyIndicator
+
+    release = asyncio.Event()
+
+    async def vault_choices():
+        await release.wait()
+        raise RuntimeError("unreachable")
+
+    svc = MagicMock()
+    svc.status = AsyncMock(return_value=BwAuthState.LOCKED)
+
+    class _Host(App):
+        def on_mount(self) -> None:
+            self.entitlement_guard = SimpleNamespace(check=lambda f: (True, "OK"))
+            self.config_manager = SimpleNamespace(get=lambda: SimpleNamespace(bw_vault_folder="Servonaut"))
+            self.bw_session_service = svc
+            self.vault_available = True
+            self.vault_command_service = SimpleNamespace(vault_choices=vault_choices)
+            self.push_screen(BwVaultManagerScreen(session_service=svc))
+
+    app = _Host()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        screen = next(item for item in app.screen_stack if isinstance(item, BwVaultManagerScreen))
+        indicator = screen.query_one(BusyIndicator)
+        worker = screen.run_worker(screen._do_migrate_to_vault())
+        await pilot.pause()
+        assert indicator.is_active and indicator.message == "Loading your vaults…"
+
+        release.set()
+        await worker.wait()
+        assert not indicator.is_active

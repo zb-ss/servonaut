@@ -31,17 +31,17 @@ def test_the_agent_tools_rows_include_robot_servers():
 
 
 def test_the_relayed_commands_hop_looks_at_robot_servers():
-    robot = SimpleNamespace(get_cached_instances=lambda: [dict(ROBOT_ROW)])
     executors = SimpleNamespace(
         _vault_runtime=MagicMock(),
         _connection_service=MagicMock(),
         _directory=SimpleNamespace(
-            custom_rows=lambda: [], cached_provider_rows=lambda p: []),
-        _accounts=SimpleNamespace(
-            fleet=lambda p: robot if p == "hetzner-robot" else None),
+            custom_rows=lambda: [],
+            cached_provider_rows=lambda p: [ROBOT_ROW] if p == "hetzner-robot" else [],
+        ),
+        _accounts=SimpleNamespace(fleet=lambda p: p),
         _shared_rows=_no_shared_rows,
     )
-    executors._robot_rows = lambda: RelayExecutors._robot_rows(executors)
+    executors._inventories = lambda: RelayExecutors._inventories(executors)
     conn = {"profile": SimpleNamespace(bastion_host="jump-1"), "proxy_args": []}
     lease = AsyncMock(return_value=None)
 

@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime
-import getpass
 import json
 import logging
 import os
@@ -23,6 +22,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
+from servonaut.cli.prompting import read_hidden, read_line
 from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
 from servonaut.config.secrets import is_secret_ref, resolve_secret
@@ -359,7 +359,7 @@ def _ask_secrets(account: ConnectorAccount, manifest: Manifest) -> None:
         if not hinted:
             print(SECRET_HINT)
             hinted = True
-        value = getpass.getpass(f"{_clean(setting.label)}: ")
+        value = read_hidden(f"{_clean(setting.label)}: ")
         _check_reference(setting, value)
         account.secrets[setting.key] = value
 
@@ -465,6 +465,18 @@ def _check_publisher(store: ConnectorStore, manifest: Manifest) -> None:
         )
 
 
+def _answer(question: str) -> str:
+    """The line typed as the answer; the end of input stops the command."""
+    line = read_line(question)
+    if not line:
+        raise EOFError
+    return line.rstrip("\r\n")
+
+
+def _typed_name(family: str) -> str:
+    return _answer(f"Type the connector's name ({family}) to continue: ")
+
+
 def _confirm_account_use(added: Optional[Record], record: Record, label: str) -> None:
     """Saved settings go to what was not added only when the user says so.
 
@@ -483,7 +495,7 @@ def _confirm_account_use(added: Optional[Record], record: Record, label: str) ->
     )
     if not sys.stdin.isatty():
         raise _Refused("That needs your answer at a terminal. Nothing was run.")
-    if input(f"Type the connector's name ({record.family}) to continue: ") != record.family:
+    if _typed_name(record.family) != record.family:
         raise _Refused("The name does not match. Nothing was run.")
 
 
@@ -518,7 +530,7 @@ def _keep(
         print(f"It gets the settings saved for these accounts: {labels}")
         if account and account.label.lower() in {item.label.lower() for item in section.accounts}:
             print(f"The settings saved for {_clean(account.label)} are replaced by the ones given now.")
-    if input(f"Type the connector's name ({record.family}) to continue: ") != record.family:
+    if _typed_name(record.family) != record.family:
         raise _Refused("The name does not match. Nothing was saved.")
     manager.load()  # the question may have been open for a long time
     store.add(record)
@@ -760,5 +772,5 @@ def _confirm_removal(family: str, keeps_settings: bool, *, hidden: bool) -> None
     print(f"This removes {what}.")
     if hidden and not keeps_settings:
         print("Servers you added by hand and hid for it are listed again.")
-    if input(f"Type the connector's name ({family}) to continue: ") != family:
+    if _typed_name(family) != family:
         raise _Refused("The name does not match. Nothing was removed.")

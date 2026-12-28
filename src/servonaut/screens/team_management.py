@@ -1404,19 +1404,19 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         The backend returns ``email_sent: bool`` — when ``False`` the row was
         persisted with a valid token but mailer delivery failed. Steer the
-        user toward "Copy accept URL" rather than silently claiming success.
+        user toward "Copy URL" rather than silently claiming success.
         """
         if isinstance(response, dict) and response.get("email_sent") is False:
             if action == "Invite":  # not-ui: action id
                 notice = tr(
                     "Invite recorded for {email} — email delivery failed. "
-                    "Use 'Copy accept URL' to share the link manually.",
+                    "Use 'Copy URL' to share the link manually.",
                     email=email,
                 )
             else:
                 notice = tr(
                     "Resend recorded for {email} — email delivery failed. "
-                    "Use 'Copy accept URL' to share the link manually.",
+                    "Use 'Copy URL' to share the link manually.",
                     email=email,
                 )
             self.notify(notice, severity="warning", timeout=10, markup=False)
