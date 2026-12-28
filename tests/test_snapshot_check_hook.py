@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from textual.app import App
-from textual.widgets import Static
+from textual.widgets import Input, Static, TextArea
 
 from tests.snapshots import _snapshot, conftest as snapshot_fixtures
 
@@ -56,3 +56,27 @@ def test_a_failing_check_fails_even_when_the_image_matches(matching_snapshot):
 
     with pytest.raises(AssertionError, match="snapshot geometry check.*body exceeds viewport bounds"):
         matching_snapshot(CheckApp(), (50, 10), scenario, check=check)
+
+
+class CursorApp(App):
+    def __init__(self, field):
+        super().__init__()
+        self.field = field
+
+    def compose(self):
+        yield self.field("text", id="field")
+
+
+@pytest.mark.parametrize("field", [Input, TextArea])
+def test_a_picture_shows_the_cursor_even_when_it_had_just_blinked_off(field):
+    def picture(visible):
+        async def scenario(pilot):
+            widget = pilot.app.query_one("#field")
+            widget.focus()
+            await pilot.pause()
+            widget._cursor_visible = visible
+            await pilot.pause()
+
+        return _snapshot.capture_svg(CursorApp(field), (50, 10), scenario)
+
+    assert picture(visible=False) == picture(visible=True)

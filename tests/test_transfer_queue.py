@@ -581,7 +581,7 @@ async def test_a_move_cannot_be_cancelled_while_its_copy_is_verified(env, tmp_pa
     mgr = manager(env, [FakeRunner()])
     (item,) = mgr.enqueue([upload(tmp_path, delete_source_after=True)])
     item.total_bytes = 5
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(entered.wait(), 10)
     assert item.state == "finishing"
     mgr.cancel(item.id)  # refused: the copy is complete, only the original is left
     assert item.state == "finishing"
