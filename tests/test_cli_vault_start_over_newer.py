@@ -108,6 +108,7 @@ async def test_the_limit_is_said_before_a_recovery_key_of_a_newer_vault_is_made(
     service = SimpleNamespace(vaults=client)
     service.others_can_read = partial(VaultCommandService.others_can_read, service)
     service.waits_for_update = partial(VaultCommandService.waits_for_update, service)
+    service.refuse_closed_vault = AsyncMock(return_value=None)
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
 
     assert await vault._accepts_recovery_key_limit(service, "v-1") is True
@@ -175,8 +176,8 @@ _OPEN_ROW = {**_AFTER_RESET, "format": 1}
 
 @pytest.mark.parametrize("command, given", [
     ("setup_escrow", {"label": "safe"}), ("rotate", {}), ("review_upgrade", {}),
-    ("upgrade_vault", {"confirm": None}),
-], ids=["escrow-setup", "rotate", "upgrade-review", "upgrade"])
+    ("upgrade_vault", {"confirm": None}), ("remove_recovery_key", {"key": "abcd1234", "confirm": None}),
+], ids=["escrow-setup", "rotate", "upgrade-review", "upgrade", "escrow-remove"])
 @pytest.mark.asyncio
 async def test_a_command_on_a_closed_personal_vault_says_why(command, given, monkeypatch):
     unreadable = AsyncMock(side_effect=UnknownSignerError("vault version creator is not pinned"))

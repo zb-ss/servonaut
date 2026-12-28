@@ -230,7 +230,8 @@ def vault_state(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None
     if not is_closed(vault, switch):
         return "open"
     if vault.get("kind") == "personal":
-        return "recovery_key" if personal_state(vault) == ESCROW else "cannot_open"
+        # Its recovery key cannot open it yet.
+        return "cannot_open"
     words = {
         LOCKED_OUT: "cannot_open", ESCROW: "recovery_key", OWNER_ESCROW: "recovery_key",
         HELD_BY_MEMBER: "held_by_member", VIA_OWNER: "cannot_open",

@@ -19,9 +19,9 @@ def _entry(user_id, status="granted", grant=True, name="Alex"):
     return {"user_id": user_id, "status": status, "grant": {"version": 1} if grant else None, "name": name}
 
 
-def _vault(*others, mine=True, escrow=()):
+def _vault(*others, mine=True, escrow=(), role="owner"):
     return {
-        "current_version": 1,
+        "current_version": 1, "my_role": role,
         "vault_id": VAULT_ID, "name": "Ops", "team": {"slug": "web"}, "escrow": list(escrow),
         "my_grant": {"version": 1} if mine else None, "roster": [_entry(ME), *others],
     }
@@ -253,5 +253,76 @@ async def test_a_reset_as_compromised_keeps_an_unread_named_vault_unchecked_too(
     status = {"identity": {"identity_id": "i"}, "last_holder_vaults": [{"vault_id": VAULT_ID, "name": "Ops"}]}
 
     impact = await reset_impact.assess(_service(_vault(), rows=(row,), status=status), "compromised")
+
+    assert len(impact.team_vaults) == 1 and impact.unchecked == ("Ops",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [False, True], ids=["found", "named"])
+async def test_a_vault_only_its_recovery_key_opens_is_named_without_being_at_stake(named):
+    vault = _vault(escrow=[{"label": "sheet", "revoked_at": None, "granted_version": 1}])
+    status = {"identity": {"identity_id": "i"},
+              "last_holder_vaults": [{"vault_id": VAULT_ID, "name": "Ops"}] if named else []}
+
+    impact = await reset_impact.assess(_service(vault, status=status))
+
+    assert impact.team_vaults == () and [only.name for only in impact.recovery_only] == ["Ops"]
+
+
+_SOUND = {"label": "sheet", "revoked_at": None, "granted_version": 1}
+
+
+def _named(named, *, others_reported=False):
+    entries = [{"vault_id": VAULT_ID, "name": "Ops", "others_reported": others_reported}] if named else []
+    return {"identity": {"identity_id": "i"}, "last_holder_vaults": entries}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [False, True], ids=["found", "named"])
+async def test_a_reported_holder_does_not_hide_that_the_recovery_key_is_needed(named):
+    reported = _entry(OTHER, "identity_compromised")
+    status = _named(named, others_reported=True)
+
+    impact = await reset_impact.assess(_service(_vault(reported, escrow=[_SOUND]), status=status))
+
+    assert impact.team_vaults == () and [only.name for only in impact.recovery_only] == ["Ops"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [False, True], ids=["found", "named"])
+async def test_only_the_owner_is_told_to_have_the_printed_key_at_hand(named):
+    vault = _vault(escrow=[_SOUND], role="admin")
+
+    impact = await reset_impact.assess(_service(vault, status=_named(named)))
+
+    (at_stake,) = impact.team_vaults
+    assert impact.recovery_only == () and at_stake.recovery_key_doubt == "owner_only"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant, holds", [
+    ({"version": 1}, False), ({"version": 2}, True), ({}, None), ({"version": "1"}, True),
+], ids=["older", "current", "empty", "unreadable"])
+async def test_a_grant_of_an_older_version_does_not_make_a_holder(grant, holds):
+    other = {**_entry(OTHER, name="Sam"), "grant": grant}
+    vault = {**_vault(other), "current_version": 2}
+
+    impact = await reset_impact.assess(_service(vault))
+
+    if holds is False:
+        (at_stake,) = impact.team_vaults
+        assert at_stake.waiting == ("Sam",)
+    elif holds:
+        assert impact.team_vaults == () and impact.unchecked == ()
+    else:  # an empty grant says nothing: as before, the vault counts as unchecked
+        assert impact.unchecked == ("Ops",)
+
+
+@pytest.mark.asyncio
+async def test_a_named_vault_that_cannot_be_read_is_also_unchecked_after_a_compromised_reset():
+    service = _service(None, status=_named(True))
+    service.vaults.fetch_vault = AsyncMock(side_effect=ConnectionError("gone"))
+
+    impact = await reset_impact.assess(service, "compromised")
 
     assert len(impact.team_vaults) == 1 and impact.unchecked == ("Ops",)

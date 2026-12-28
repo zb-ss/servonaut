@@ -13,6 +13,7 @@ import base64
 from collections.abc import Mapping
 from typing import Any
 
+from .errors import StartOverRefused
 from . import crypto, crypto_v2, newer_grants
 from .chain import FIRST_SIGHT, FORMAT_ONE, FORMAT_TWO
 from .display import shown_text
@@ -98,6 +99,9 @@ def keys_to_ask_about(vault: Mapping[str, Any], state: Any, listed_by_preview: t
     removed_rows = set()
     for row in listed_rows(vault):
         escrow_id = str(row.get("escrow_id"))
+        # A key without an id cannot be asked about, and leaving it out would not be asking.
+        if row.get("escrow_id") is None and revocation(row) is not Revocation.REMOVED:
+            raise StartOverRefused("unreadable_answer")
         if revocation(row) is Revocation.REMOVED:
             removed_rows.add(escrow_id)
             continue

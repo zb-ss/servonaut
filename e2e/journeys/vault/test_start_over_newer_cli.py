@@ -29,6 +29,9 @@ from e2e.journeys.vault.test_start_over_cli import _at_terminal, _discards, _lis
 
 pytestmark = [pytest.mark.e2e_pr]
 
+TEAM_SLUG = "example-team"
+TEAM_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7"  # leak-guard:allow, the fake service's team
+
 _ASK = "Type y or n:"
 _PHRASE_PROMPT = "to continue, or press Enter to stop:"
 _PHRASE = "START OVER"
@@ -107,10 +110,13 @@ def test_it_is_removed_after_each_key_is_answered_for(
 
     # What this computer cannot do with the closed vault is said as that, not sent to support.
     for args in (("escrow", "list"), ("escrow", "setup", "--label", "new"), ("rotate", "--yes"), ("upgrade",),
+                 ("escrow", "remove", "--key", "abcd1234"),
                  ("items",)):
         said = cli(home, "vault", *args, "--vault", vault_id)
         text = " ".join((said.stdout + said.stderr).split())
         assert said.returncode != 0 and "contact support" not in text and "identity reset" in text, said.describe()
+        # Said of the closed vault, before anything about making a recovery key.
+        assert "with this key" not in text and "[y/N]" not in text, said.describe()
 
     dry = cli(home, "vault", "start-over", "--dry-run", "--json")
     assert dry.returncode == 0, dry.describe()
@@ -176,3 +182,39 @@ def test_the_app_that_does_not_read_it_says_to_update(
             assert "pdate Servonaut" in text and _PHRASE not in text, shown
 
     assert _discards(fake_cloud) == [] and seeded["vault_id"] in fake_cloud.vault._vaults
+
+
+@pytest.mark.parametrize("label", ["safe", None], ids=["with a recovery key", "without one"])
+def test_the_reset_warning_counts_a_recovery_key_that_still_opens_after_the_reset(
+    journey, fake_cloud, cli, account_home, servonaut_cmd, label,
+):
+    _configure_test_custody(journey)
+    fake_cloud.configure(plan="teams", mcp_connections=0)
+    fake_cloud.account.configure(teams=[])
+    fake_cloud.account.create_team(
+        name="Example team", slug=TEAM_SLUG, team_id=TEAM_ID, owner_user_id=fake_cloud.entitlements()["user_id"])
+    vault = fake_cloud.vault
+    vault.set_format2(publish_keys=True, upgrades=True)
+    home = account_home("newer-reset-warning")
+    setup, _key = _setup_with_recovery_confirmation(journey, home, servonaut_cmd)
+    assert setup.returncode == 0, setup.text
+    _assert_only_getpass_tty_access(journey)
+    created = cli(home, "vault", "create", "--team", TEAM_SLUG, "--name", "Team vault", "--json")
+    assert created.returncode == 0, created.describe()
+    vault_id = json.loads(created.stdout)["vault_id"]
+    if label is None:
+        refused = cli(home, "vault", "reset-identity", "--reason", "rotate", "--yes")
+        assert refused.returncode == 5 and "You are the only one who can open" in refused.stderr, refused.describe()
+        return
+    code, made = _answering_yes(
+        journey, home, servonaut_cmd, "vault", "escrow", "setup", "--vault", vault_id, "--label", label)
+    assert code == 0, made
+    journey.take_escapes()  # getpass opens the pty of the test as /dev/tty
+    paper = next(word for word in made.split() if word.startswith("SVTR2-"))
+
+    # Nothing is at stake, so --yes is enough and no vault is asked about by name.
+    _reset_identity(journey, fake_cloud, home, servonaut_cmd)
+
+    code, recovered = _answering_yes(
+        journey, home, servonaut_cmd, "vault", "escrow", "recover", "--vault", vault_id, paper=paper)
+    assert code == 0 and "Recovered, and the vault key was changed." in recovered, recovered

@@ -3077,3 +3077,14 @@ def test_the_offer_of_a_new_recovery_key_says_whether_one_still_opens(monkeypatc
     said = capsys.readouterr().err
     assert ("No recovery key opens this vault" in said) is not opens
     assert ("Make a new one with" in said) is opens
+
+
+@pytest.mark.asyncio
+async def test_the_reset_result_names_what_only_a_recovery_key_opens(capsys):
+    services = SimpleNamespace(status=AsyncMock(return_value={}), next_step=AsyncMock(return_value=None))
+    only = (SimpleNamespace(vault_id="v-1", name="Ops"),)
+
+    await vault._print_reset_done(services, {"state": "confirmed"}, True, only)
+
+    assert json.loads(capsys.readouterr().out) == {
+        "state": "confirmed", "opens_only_with_recovery_key": [{"vault_id": "v-1", "name": "Ops"}]}

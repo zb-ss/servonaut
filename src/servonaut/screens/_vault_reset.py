@@ -51,6 +51,18 @@ def let_in_message(impact: ResetImpact, scrub: Scrub) -> str:
               names=_names(impact.unchecked, scrub))
 
 
+def _doubt_line(doubt: str) -> str:
+    """Why a recovery key is not counted as a way back."""
+    if doubt == "owner_only":
+        return tr("Only the owner of the vault can use its recovery key.")
+    if doubt == "own_keys":
+        return tr("Its recovery key can be used only once your keys are published: `servonaut vault status` "
+                  "publishes them.")
+    if doubt == "unconfirmed":
+        return tr("Its recovery key may not open it: this computer cannot confirm that it does.")
+    return tr("Its recovery key may not open it: it gets the vault's key only when that key is next changed.")
+
+
 def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
     """What is at stake with one vault, the loss itself first."""
     name = _quoted(vault.name, scrub)
@@ -64,8 +76,7 @@ def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
         lines.append(tr("{vault}: you are the only one who can open it. After the reset its items are lost for "
                         "the whole team.", vault=name))
     if vault.recovery_key_unsure:
-        lines.append(tr("Its recovery key may not open it: it gets the vault's key only when that key is next "
-                        "changed."))
+        lines.append(_doubt_line(vault.recovery_key_doubt))
     if vault.recovery_keys_at_risk:
         lines.append(tr("This reset can also remove the recovery keys you made."))
     lines.append(tr("Waiting for access: {names}", names=_waiting(vault, scrub)))
@@ -73,7 +84,9 @@ def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
 
 
 def _general_lines(impact: ResetImpact, scrub: Scrub) -> list[str]:
-    lines = []
+    lines = [tr("{vault}: after the reset it opens only with its recovery key. Have that printed key at hand.",
+                vault=_quoted(vault.name, scrub))
+             for vault in impact.recovery_only]
     if impact.unchecked:
         lines.append(tr("Could not check who else can open: {names}. Do not rely on anyone else having the key.",
                         names=_names(impact.unchecked, scrub)))

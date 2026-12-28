@@ -77,11 +77,11 @@ def test_anything_unknown_or_malformed_counts_as_missing(value: object) -> None:
 @pytest.mark.parametrize(("vault", "state"), [
     (_vault(None, my_grant={"version": 1}), "open"),
     (_vault(my_grant={"version": 1}), "cannot_open"),
-    (_vault("escrow", my_grant={"version": 1}), "recovery_key"),
+    (_vault("escrow", my_grant={"version": 1}), "cannot_open"),
     (_vault("locked_out", kind="team", my_role="owner", my_grant={"version": 1}), "open"),
     (_vault(), "cannot_open"),
     (_vault(None), "cannot_open"),
-    (_vault("escrow"), "recovery_key"),
+    (_vault("escrow"), "cannot_open"),
     (_vault("held_by_member", kind="team", my_role="owner"), "held_by_member"),
     (_vault("locked_out", kind="team", my_role="owner"), "cannot_open"),
     (_vault("escrow", kind="team", my_role="owner"), "recovery_key"),
