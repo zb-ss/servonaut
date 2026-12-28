@@ -229,8 +229,8 @@ RECOVERY_KEY_NOT_THIS_IDENTITY = (
 
 # Said instead of NO_LOCAL_IDENTITY while this computer has a key file that was not opened.
 KEYS_UNREADABLE = (
-    "the vault keys on this computer could not be opened: unlock your system keyring, then try again. "
-    "If it is unlocked already, run `servonaut vault devices add` or `servonaut vault recover`"
+    "the vault keys on this computer could not be opened: run `servonaut vault status`, "
+    "which says what to do next"
 )
 
 

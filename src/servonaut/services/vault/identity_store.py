@@ -218,6 +218,14 @@ class IdentityStore:
         """Whether durable custody is present without unlocking or modifying it."""
         return self._path.exists()
 
+    def stored_user_id(self) -> int | None:
+        """The account the key file belongs to, read without unlocking; ``None`` when not known."""
+        try:
+            found = _read_private_json(self._path).get("user_id")
+        except (IdentityStoreError, OSError, ValueError):
+            return None
+        return found if type(found) is int and found > 0 else None
+
     def missing_identity_reason(self) -> str:
         """What to say when no identity is unlocked: a key file that was not opened is not "none"."""
         return KEYS_UNREADABLE if self.has_persisted_identity() else NO_LOCAL_IDENTITY

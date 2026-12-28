@@ -2558,7 +2558,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if readiness == "custody_unavailable":
             self._set_identity_state(readiness)
-            self._status(tr("Existing local vault custody could not be unlocked. Setup and device enrollment are unavailable."))
+            self._status("\n".join((
+                tr("Existing local vault custody could not be unlocked. Setup and device enrollment are unavailable."),
+                tr("If these are another Servonaut account's keys, sign in as that account to use them."),
+            )))
             return
         if readiness != "ready":
             self._set_identity_state("unverified")

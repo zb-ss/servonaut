@@ -156,3 +156,36 @@ async def test_demo_mode_hides_your_fingerprint_in_the_status_line() -> None:
 
         await _demo(app, pilot, False)
         await wait_until(lambda: _OWN[:8] in _text(screen, "#vault_status"))
+
+
+def _on_screen(screen: Any, selector: str) -> str:
+    """What the terminal really shows inside a widget, so clipped lines are missing."""
+    region = screen.find_widget(screen.query_one(selector)).visible_region
+    strips = screen._compositor.render_strips()
+    lines = (strips[y].crop(region.x, region.right).text for y in range(region.y, region.bottom))
+    return " ".join(" ".join(lines).split())
+
+
+class _ForeignKeys(_Waiting):
+    """A key file that cannot be opened here, as with another account's keys."""
+
+    async def status(self):
+        return {"fingerprint": None, "local_identity": None, "remote": {"identity": {"identity_id": "i"}}}
+
+    def unlock_existing_identity(self):
+        raise RuntimeError("local vault identity belongs to a different account")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_a_locked_identity_shows_the_way_for_another_accounts_keys_in_full(size) -> None:
+    app = _StyledVaultHost(_ForeignKeys())
+    async with app.run_test(size=size) as pilot:
+        await wait_until(lambda: isinstance(app.screen, VaultScreen))
+        screen = app.screen
+        sentence = "If these are another Servonaut account's keys, sign in as that account to use them."
+        await wait_until(lambda: sentence in _text(screen, "#vault_status"))
+        await pilot.pause()
+
+        assert sentence in _on_screen(screen, "#vault_status")
+        assert "Setup and device enrollment are unavailable." in _on_screen(screen, "#vault_status")

@@ -622,6 +622,12 @@ def _may_be_closed_vault(exc: BaseException) -> bool:
     return isinstance(exc, crypto.UnknownSignerError)
 
 
+def _key_file_owner(facade: Any) -> int | None:
+    """The account of the key file on this computer, when that can be read."""
+    read = getattr(getattr(facade, "store", None), "stored_user_id", None)
+    return read() if callable(read) else None
+
+
 class VaultCommandService:
     """Concrete facade used by ``servonaut vault`` and ``servonaut ca``."""
 
@@ -1571,10 +1577,15 @@ class VaultCommandService:
         if status is None:
             status = await self.status()
         step = onboarding.identity_step(status)
+        owner = _key_file_owner(self)
+        account = self.auth.user_id if owner is not None else None
+        if type(account) is int and owner != account:
+            return onboarding.KEYS_OTHER_ACCOUNT.to_dict()
         if step is onboarding.RESET_IDENTITY:
             step = onboarding.before_reset(step, await self.reset_impact())
         if step in (onboarding.ADD_DEVICE, onboarding.RECOVER_DEVICE) and self.store.has_persisted_identity():
-            step = onboarding.KEYS_LOCKED  # the keys are here: nothing to add or recover
+            # The keys are here: nothing to add or recover, unless they are this account's and lost.
+            step = onboarding.KEYS_LOCKED if owner is not None and owner == account else onboarding.KEYS_UNKNOWN
         if step is None:
             try:
                 vaults = await self.list_vaults()

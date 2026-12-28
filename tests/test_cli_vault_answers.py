@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import threading
 
+import json
+
 import pytest
 
 from servonaut.cli import vault as cli_vault
@@ -242,7 +244,7 @@ def _store(tmp_path, *, key_file: bool):
 
 
 @pytest.mark.parametrize("key_file, words", [
-    (True, "unlock your system keyring"), (False, "has no vault identity yet"),
+    (True, "run `servonaut vault status`"), (False, "has no vault identity yet"),
 ])
 def test_commands_that_need_the_keys_tell_a_locked_file_from_none(tmp_path, key_file, words):
     from servonaut.services.vault.identity_store import IdentityStoreError
@@ -324,3 +326,93 @@ def test_after_a_reset_the_replaced_number_is_not_shown_as_yours():
 
     assert not any("safety number" in line for line in lines)
     assert "expected after a reset" in warning and "did not reset your vault identity yourself" in warning
+
+
+_NEVER_FOR_ANOTHER_ACCOUNT = ("devices add", "recover", "keyring", "Unlock")
+
+
+def _signed_in_over(tmp_path, content: str, *, account: int, remote_identity):
+    """A facade signed in as *account* over a key file holding *content*, locked."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from servonaut.services.vault import command_service
+
+    path = tmp_path / "identity.json"
+    path.write_text(content)
+    path.chmod(0o600)
+    service = command_service.VaultCommandService.__new__(command_service.VaultCommandService)
+    service.store = _store(tmp_path, key_file=False)
+    service.auth = SimpleNamespace(user_id=account)
+    service.status = AsyncMock(return_value={
+        "fingerprint": None, "local_identity": None, "custody_missing": False,
+        "remote": {"identity": remote_identity, "devices": []},
+    })
+    service.list_vaults = AsyncMock(return_value=[])
+    return service
+
+
+def _status_output(service, capsys, *extra):
+    cli_vault.set_vault_service_factory(lambda: service)
+    try:
+        assert cli_vault.handle_vault_command(_parser().parse_args(["vault", "status", *extra])) == 0
+    finally:
+        cli_vault.set_vault_service_factory(None)
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("remote_identity", [{"identity_id": "i"}, None], ids=["has_identity", "has_none"])
+def test_another_accounts_key_file_only_names_signing_in(tmp_path, capsys, remote_identity):
+    service = _signed_in_over(tmp_path, '{"user_id": 1}', account=2, remote_identity=remote_identity)
+
+    text = _status_output(service, capsys)
+    step = json.loads(_status_output(service, capsys, "--json"))["next_step"]
+
+    assert step["code"] == "keys_other_account" and step["command"] in ("", None)
+    assert "belong to another Servonaut account" in text and "belong to another" in step["message"]
+    for word in (*_NEVER_FOR_ANOTHER_ACCOUNT, "vault setup"):
+        assert word not in text and word not in step["message"]
+
+
+def test_the_own_key_file_keeps_the_way_out_of_a_lost_key(tmp_path, capsys):
+    service = _signed_in_over(tmp_path, '{"user_id": 2}', account=2, remote_identity={"identity_id": "i"})
+
+    step = json.loads(_status_output(service, capsys, "--json"))["next_step"]
+
+    assert step["code"] == "keys_locked"
+    assert "vault devices add" in step["message"] and "vault recover" in step["message"]
+
+
+@pytest.mark.parametrize("content", ["not json", "{}", '{"user_id": "2"}'])
+def test_a_key_file_of_unknown_owner_only_asks_to_unlock(tmp_path, capsys, content):
+    service = _signed_in_over(tmp_path, content, account=2, remote_identity={"identity_id": "i"})
+
+    text = _status_output(service, capsys)
+    step = json.loads(_status_output(service, capsys, "--json"))["next_step"]
+
+    assert step["code"] == "keys_locked" and "Unlock your system keyring" in text
+    assert "devices add" not in text + step["message"] and "recover" not in step["message"]
+
+
+@pytest.mark.parametrize("content", ['{"user_id": 1}', '{"user_id": 2}', "not json"])
+def test_listing_with_a_locked_key_file_sends_to_status(tmp_path, capsys, content):
+    from types import SimpleNamespace
+
+    from servonaut.services.vault.team_vault_client import current_identity
+
+    service = _signed_in_over(tmp_path, content, account=2, remote_identity=None)
+
+    async def list_vaults():
+        return current_identity(SimpleNamespace(
+            identity=None, has_persisted_identity=service.store.has_persisted_identity))
+
+    service.list_vaults = list_vaults
+    for extra in ([], ["--json"]):
+        cli_vault.set_vault_service_factory(lambda: service)
+        try:
+            assert cli_vault.handle_vault_command(_parser().parse_args(["vault", "list", *extra])) == 1
+        finally:
+            cli_vault.set_vault_service_factory(None)
+        error = capsys.readouterr().err
+        assert "vault status" in error
+        assert "devices add" not in error and "recover" not in error
