@@ -185,7 +185,7 @@ async def test_a_personal_vault_with_a_grant_can_still_be_closed() -> None:
     async with app.run_test(size=(100, 30)) as pilot:
         screen = await _loaded(app, pilot)
 
-        assert "State: recovery key only" in _text(screen, "#vault_inspector_facts")
+        assert "State: cannot be opened" in _text(screen, "#vault_inspector_facts")
         screen.action_items()
         await pilot.pause()
 

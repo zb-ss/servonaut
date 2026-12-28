@@ -60,6 +60,8 @@ def test_vault_parser_takes_only_platform_names_the_service_accepts(capsys) -> N
 
 def test_vault_status_dispatches_through_injected_service(capsys) -> None:
     class Service:
+        store = SimpleNamespace(identity=SimpleNamespace(fingerprint="ab" * 32))
+
         async def status(self):
             return {"local_identity": "ab" * 32, "recovery_wrap": {"present": True}}
 
@@ -129,6 +131,53 @@ def test_declined_device_approval_says_why(capsys) -> None:
     error = capsys.readouterr().err
     assert "safety number was not confirmed; registration was rejected" in error
     assert "RuntimeError" not in error
+
+
+_NOT_CONFIRMED = "The request was not confirmed as rejected: start `servonaut vault devices add`"
+
+
+@pytest.mark.parametrize("outcome, said", [
+    ("rejected", "The request was rejected: start `servonaut vault devices add` on the other computer again."),
+    ("no_answer", _NOT_CONFIRMED),
+    ("refused", _NOT_CONFIRMED),
+    ("not_sent", _NOT_CONFIRMED),
+])
+def test_ctrl_c_at_the_device_safety_number_rejects_the_request(capsys, monkeypatch, outcome, said) -> None:
+    from servonaut.cli.prompting import StoppedAtQuestion
+    from servonaut.services.api_client import APIError
+    from servonaut.services.vault.errors import VaultDeviceRejected
+    from servonaut.services.vault.identity_store import IdentityStoreError
+
+    failures = {
+        "rejected": VaultDeviceRejected("registration was rejected"),
+        "no_answer": ConnectionError("no route"),
+        "refused": APIError(code="approval_in_progress", message="x", status=409),
+        "not_sent": IdentityStoreError("the key store failed"),
+    }
+    answers: list[bool] = []
+
+    def stop(_sas):
+        raise StoppedAtQuestion
+
+    class Service:
+        close = MagicMock()
+
+        async def approve_device(self, *, device_id, confirmation):
+            answers.append(confirmation("063 920"))
+            raise failures[outcome]
+
+    monkeypatch.setattr(vault, "_confirm_sas", stop)
+    vault.set_vault_service_factory(Service)
+    try:
+        args = _parser().parse_args(["vault", "devices", "approve", "device-1"])
+        assert vault.handle_vault_command(args) == 130
+    finally:
+        vault.set_vault_service_factory(None)
+
+    error = capsys.readouterr().err
+    assert answers == [False]
+    assert said in error
+    assert "Nothing was changed" not in error
 
 
 def test_rejected_pending_device_says_the_other_device_rejected_it(capsys) -> None:
@@ -236,6 +285,9 @@ def test_escrow_setup_requires_one_time_recovery_confirmation_and_redacts_json(m
 
     class Service:
         close = MagicMock()
+
+        async def refuse_closed_vault(self, **_kwargs):
+            return None
 
         async def others_can_read(self, **_kwargs):
             return True
@@ -794,8 +846,9 @@ def test_vault_status_ends_with_the_next_step(capsys) -> None:
     assert _run_vault(Service, ["vault", "status"]) == 0
 
     out = capsys.readouterr().out.splitlines()
-    assert out[-2:] == ["Next step: Confirm your vault identity: open the link.",
-                        "  Run: servonaut vault identity confirm"]
+    assert out[:2] == ["Next step: Confirm your vault identity: open the link.",
+                       "  Run: servonaut vault identity confirm"]
+    assert out[-1] == "This computer holds no vault keys, so it cannot show your safety number."
 
 
 def test_vault_status_json_carries_the_next_step(capsys) -> None:
@@ -813,6 +866,8 @@ def test_vault_status_json_carries_the_next_step(capsys) -> None:
 
 def test_vault_status_still_works_when_the_next_step_cannot_be_read(capsys) -> None:
     class Service:
+        store = SimpleNamespace(identity=SimpleNamespace(fingerprint="ab" * 32))
+
         async def status(self):
             return {"local_identity": "ab" * 32}
 
@@ -2747,7 +2802,8 @@ def test_a_key_that_was_taken_back_is_said_after_every_command(capsys):
 def test_escrow_setup_says_when_the_new_key_cannot_open_the_vault_yet(capsys, can_open, code, as_json) -> None:
     result = {"escrow_id": "key-1", "recovery_key": "SVTR1-EXAMPLE", "can_open_vault": can_open}
     service = SimpleNamespace(
-        setup_escrow=AsyncMock(return_value=result), others_can_read=AsyncMock(return_value=True))
+        setup_escrow=AsyncMock(return_value=result), others_can_read=AsyncMock(return_value=True),
+        refuse_closed_vault=AsyncMock(return_value=None))
     argv = ["vault", "escrow", "setup", "--vault", VAULT_ID, "--label", "Office safe"]
 
     assert _run_with(service, [*argv, *(["--json"] if as_json else [])]) == code
@@ -2812,3 +2868,14 @@ def test_reset_advice_after_a_device_report_says_first_when_to_wait(capsys, team
     err = capsys.readouterr().err
     assert ("Before you reset it" in err) is not team_vaults_known
     assert ("Reset your vault identity next" in err) is team_vaults_known
+
+
+@pytest.mark.asyncio
+async def test_the_reset_result_names_what_only_a_recovery_key_opens(capsys):
+    services = SimpleNamespace(status=AsyncMock(return_value={}), next_step=AsyncMock(return_value=None))
+    only = (SimpleNamespace(vault_id="v-1", name="Ops"),)
+
+    await vault._print_reset_done(services, {"state": "confirmed"}, True, only)
+
+    assert json.loads(capsys.readouterr().out) == {
+        "state": "confirmed", "opens_only_with_recovery_key": [{"vault_id": "v-1", "name": "Ops"}]}

@@ -951,7 +951,7 @@ class AWSCreateScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
                 identifier=launched_id,
             )
         else:
-            notice = tr("Instance '{name}' launching . Refreshing instance list…", name=name)
+            notice = tr("Instance '{name}' launching. Refreshing instance list…", name=name)
         self.notify(notice, severity="information", markup=False)
 
         # Refresh the manager's list so the new instance appears without

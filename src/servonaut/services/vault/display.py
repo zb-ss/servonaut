@@ -5,6 +5,8 @@ import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
+from . import crypto
+
 # Bidirectional-text controls that can make a shown name read differently.
 _BIDI_CONTROLS = frozenset("‎‏‪‫‬‭‮⁦⁧⁨⁩")
 
@@ -108,6 +110,22 @@ _MEMBER_STATUS_LABELS = {
 
 # A grant run's note on a vault that only its recovery key opens: kept for the wording, not part of --json.
 RECOVERY_KEY_ONLY = "recovery_key_only"
+
+# How an exposure can be closed, as `--resolution` takes it, with the words for each.
+EXPOSURE_RESOLUTIONS = {
+    "rotated": "the key was replaced",
+    "accepted_risk": "accepted risk",
+    "not_deployed": "the key is not on any server",
+}
+
+def safety_number(fingerprint: Any) -> str:
+    """The safety number of *fingerprint* (hex), or "" where it is not one."""
+    try:
+        raw = bytes.fromhex(fingerprint)
+        return crypto.safety_number(raw) if len(raw) == 32 else ""
+    except (TypeError, ValueError):
+        return ""
+
 
 _DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "active": "Active", "revoked": "Revoked"}
 
@@ -736,7 +754,7 @@ def key_change_not_allowed(vault: Mapping[str, Any], *, reported: bool) -> str:
     return f"{lead}: an owner or admin whose vault identity was not reported can."
 
 
-def key_change_required_line(vault: Mapping[str, Any], user_id: object = None) -> Optional[str]:
+def key_change_required_line(vault: Mapping[str, Any], user_id: object = None) -> str | None:
     """What to do about it, by what this user may do; None when nothing is due."""
     if not key_change_required(vault):
         return None

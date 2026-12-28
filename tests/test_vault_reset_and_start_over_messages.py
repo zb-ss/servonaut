@@ -111,7 +111,10 @@ async def test_with_other_reasons_an_own_recovery_key_counts(reason) -> None:
 async def test_another_persons_recovery_key_still_counts() -> None:
     held = _vault(escrow=[_key(_MINE), _key(_THEIRS)])
 
-    assert (await reset_impact.assess(_with_identity(held), "compromised")).team_vaults == ()
+    (at_stake,) = (await reset_impact.assess(_with_identity(held), "compromised")).team_vaults
+
+    # It is no lost vault, but the key in hand may be the one the reset removes.
+    assert at_stake.recovery_keys_at_risk and not at_stake.recovery_key_unsure
 
 
 @pytest.mark.asyncio

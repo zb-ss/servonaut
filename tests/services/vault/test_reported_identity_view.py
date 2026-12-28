@@ -202,6 +202,7 @@ def test_a_waiting_member_this_identity_cannot_let_in_is_listed_so(identity, lab
 
 def _recovering(fetch=None, activate=None):
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.store.check_can_keep_key = lambda _user_id: None  # this computer can keep a key
     identity = MagicMock()
     identity.register_pending_device = AsyncMock(return_value={"identity": {"identity_id": "x"}})
     identity.fetch_recovery_wrap = AsyncMock(side_effect=fetch, return_value={"blob": "AAAA"})

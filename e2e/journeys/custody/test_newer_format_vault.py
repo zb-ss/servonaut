@@ -132,7 +132,7 @@ async def test_the_commands_say_to_update(upgraded: Callable[[], Any], cli: Any)
     for args, sentence in (
         (("auto-bind", "--dry-run"), PERSONAL),
         (("auto-bind", "--team", "example-team", "--dry-run"), TEAM),
-        (("escrow", "setup", "--vault", scene.personal, "--label", "Office"), CONNECTION),
+        (("escrow", "setup", "--vault", scene.personal, "--label", "Office"), PERSONAL),
     ):
         refused = cli(box, "vault", *args)
         assert refused.returncode != 0, refused.describe()

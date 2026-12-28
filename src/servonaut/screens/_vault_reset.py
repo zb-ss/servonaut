@@ -6,7 +6,13 @@ from typing import Any, Callable
 
 from servonaut.i18n import tr, trn
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake, request_was_refused
+from servonaut.services.vault.reset_impact import (
+    OWNER_ONLY,
+    UNCONFIRMED,
+    ResetImpact,
+    VaultAtStake,
+    request_was_refused,
+)
 from servonaut.utils.markup import literal
 
 Scrub = Callable[[object], str]
@@ -63,9 +69,12 @@ def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
     else:
         lines.append(tr("{vault}: you are the only one who can open it. After the reset its items are lost for "
                         "the whole team.", vault=name))
-    if vault.recovery_key_unsure:
-        lines.append(tr("Its recovery key may not open it: it gets the vault's key only when that key is next "
-                        "changed."))
+    if vault.recovery_key_doubt == OWNER_ONLY:
+        lines.append(tr("Only the owner of the vault can use its recovery key."))
+    elif vault.recovery_key_doubt == UNCONFIRMED:
+        lines.append(tr("Its recovery key may not open it: this computer cannot confirm that it does."))
+    elif vault.recovery_key_unsure:
+        lines.append(tr("Its recovery key may not open it: it may not have the vault's current key yet."))
     if vault.recovery_keys_at_risk:
         lines.append(tr("This reset can also remove the recovery keys you made."))
     lines.append(tr("Waiting for access: {names}", names=_waiting(vault, scrub)))
@@ -73,7 +82,10 @@ def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
 
 
 def _general_lines(impact: ResetImpact, scrub: Scrub) -> list[str]:
-    lines = []
+    lines = [tr("{vault}: after the reset you can open it only with its recovery key. Have that printed "
+                "key at hand.",
+                vault=_quoted(vault.name, scrub))
+             for vault in impact.recovery_only]
     if impact.unchecked:
         lines.append(tr("Could not check who else can open: {names}. Do not rely on anyone else having the key.",
                         names=_names(impact.unchecked, scrub)))

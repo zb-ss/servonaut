@@ -1,13 +1,16 @@
 """Helpers for CLI questions, also ones asked while an asyncio event loop is running.
 
-Every typed answer is read through :func:`read_line` or :func:`read_hidden`, so
-that Ctrl-C ends a question instead of being held back until the next Enter.
+Answers are read through :func:`read_line` or :func:`read_hidden`, so that
+Ctrl-C ends a question instead of being held back until the next Enter. The
+few commands that call ``input()`` themselves do it inside
+:func:`ctrl_c_interrupts`, or ask before any event loop runs.
 """
 from __future__ import annotations
 
 import getpass
 import signal
 import sys
+import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TextIO
@@ -36,7 +39,8 @@ def ctrl_c_interrupts() -> Iterator[None]:
     try:
         previous = signal.signal(signal.SIGINT, signal.default_int_handler)
     except ValueError:
-        # Not the main thread: asyncio.run installed no handler there either.
+        # Only the main thread can set a handler. A question asked from another
+        # thread is not interrupted until Enter, so questions are asked on the main one.
         yield
         return
     try:
@@ -70,7 +74,30 @@ def read_line(prompt: str = "", *, stream: TextIO | None = None, limit: int = -1
 def read_hidden(prompt: str, *, stream: TextIO | None = None) -> str:
     """Like :func:`read_line` for a secret: ``getpass``, which does not show what is typed."""
     with _question():
-        return getpass.getpass(prompt) if stream is None else getpass.getpass(prompt, stream=stream)
+        if sys.stdin is None or sys.stdin.isatty():
+            return getpass.getpass(prompt) if stream is None else getpass.getpass(prompt, stream=stream)
+        return _read_hidden_or_piped(prompt, stream)
+
+
+def _read_hidden_or_piped(prompt: str, stream: TextIO | None) -> str:
+    """``getpass`` where standard input is not a terminal, without its warning about echo.
+
+    It asks the controlling terminal when there is one. Without one the answer is piped in: nothing is typed,
+    so nothing can be echoed.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt) if stream is None else getpass.getpass(prompt, stream=stream)
+        except getpass.GetPassWarning:
+            pass
+    out = stream or sys.stderr
+    print(prompt, end="", file=out, flush=True)
+    line = sys.stdin.readline()
+    if not line:
+        print(file=out)
+        raise EOFError
+    return line.rstrip("\n")
 
 
 def stopped(sentence: str = NOTHING_CHANGED) -> int:
