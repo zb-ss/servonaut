@@ -28,6 +28,7 @@ examples:
   python -m e2e.sandbox run -- connector search
   # install and update ask on a terminal; without one:
   script -qec "python -m e2e.sandbox run -- connector install journeycloud" /dev/null
+  python -m e2e.sandbox up --scenario vault-start-over &
   python -m e2e.sandbox status
   python -m e2e.sandbox run -- servonaut hetzner list
   python -m e2e.sandbox accept-invite member@example.com   # up --teams
@@ -190,7 +191,7 @@ def _api_delay(value: str) -> float:
 
 # The optional vault features a Servonaut service can announce on its vault objects.
 VAULT_CAPABILITIES = ("duplicate_item", "item_usage", "delete_refuses_bound", "me_credential_bindings",
-                     "own_server_team_keys")
+                     "own_server_team_keys", "discard_vault")
 
 
 def _vault_capabilities(value: str) -> list[str]:

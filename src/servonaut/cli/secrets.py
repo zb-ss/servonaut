@@ -49,6 +49,7 @@ import subprocess
 import sys
 from typing import List, Optional
 
+from servonaut.cli.prompting import ctrl_c_interrupts
 from servonaut.services import bws_onboarding
 from servonaut.services.plan_labels import PRICING_URL
 
@@ -202,7 +203,8 @@ def _handle_install_bws(args: argparse.Namespace) -> int:
             )
             return _EXIT_USER_ABORT
         try:
-            reply = input("Proceed? [y/N] ").strip().lower()
+            with ctrl_c_interrupts():
+                reply = input("Proceed? [y/N] ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             print("\nAborted.")
             return _EXIT_USER_ABORT
@@ -277,9 +279,10 @@ def _prompt_pick_project(projects, args: argparse.Namespace) -> str:
         return ""
 
     try:
-        raw = input(
-            f"\nPick a project [1-{len(projects)}] (blank to cancel): "
-        ).strip()
+        with ctrl_c_interrupts():
+            raw = input(
+                f"\nPick a project [1-{len(projects)}] (blank to cancel): "
+            ).strip()
     except (EOFError, KeyboardInterrupt):
         return ""
     if not raw:
@@ -390,9 +393,10 @@ async def _run_setup_async(args: argparse.Namespace) -> int:
     # Step 5 — confirm, then persist via the personal PUT.
     if not getattr(args, "yes", False) and sys.stdin.isatty():
         try:
-            reply = input(
-                "\nSave this as your personal secret store (Bitwarden)? [y/N] "
-            ).strip().lower()
+            with ctrl_c_interrupts():
+                reply = input(
+                    "\nSave this as your personal secret store (Bitwarden)? [y/N] "
+                ).strip().lower()
         except (EOFError, KeyboardInterrupt):
             print("\nCancelled.")
             return _EXIT_USER_ABORT

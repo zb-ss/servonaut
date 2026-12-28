@@ -254,6 +254,8 @@ class CertificateAuthorityClient:
             generated = Ed25519PrivateKey.generate()
             private_key = generated.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption())
             self.key_store.store_device_ssh_private_key(private_key)
+            # Another process may have stored one first; that one is the key.
+            private_key = self.key_store.get_device_ssh_private_key() or private_key
         try:
             private = load_ssh_private_key(private_key, password=None)
             if not isinstance(private, Ed25519PrivateKey):

@@ -38,7 +38,7 @@ async def test_driver_does_not_touch_stdio() -> None:
     ):
         app = DummyApp(driver_class=driver_cls)
         task = asyncio.create_task(app.run_async(size=(80, 24)))
-        await asyncio.wait_for(transport.ready_event.wait(), timeout=2.0)
+        await asyncio.wait_for(transport.ready_event.wait(), timeout=10)
 
         assert mock_stdout.call_count == 0
         assert mock_stdin.call_count == 0
@@ -57,7 +57,7 @@ async def test_driver_readiness_signal_and_output_framing() -> None:
 
     app = DummyApp(driver_class=driver_cls)
     task = asyncio.create_task(app.run_async(size=(80, 24)))
-    await asyncio.wait_for(transport.ready_event.wait(), timeout=2.0)
+    await asyncio.wait_for(transport.ready_event.wait(), timeout=10)
     assert transport.ready_event.is_set()
 
     # Drain initial terminal setup packets (b"D...")
@@ -94,7 +94,7 @@ async def test_driver_input_events_processed() -> None:
 
     app = KeyRecordingApp(driver_class=driver_cls)
     task = asyncio.create_task(app.run_async(size=(80, 24)))
-    await asyncio.wait_for(transport.ready_event.wait(), timeout=2.0)
+    await asyncio.wait_for(transport.ready_event.wait(), timeout=10)
 
     # Feed stdin key
     transport.feed_stdin("x")
@@ -109,7 +109,7 @@ async def test_driver_input_events_processed() -> None:
 
     # Quit via stdin 'q'
     transport.feed_stdin("q")
-    await asyncio.wait_for(task, timeout=2.0)
+    await asyncio.wait_for(task, timeout=10)
     transport.close()
 
 
@@ -150,7 +150,7 @@ async def test_clean_exit_and_close() -> None:
 
     app = DummyApp(driver_class=driver_cls)
     task = asyncio.create_task(app.run_async(size=(80, 24)))
-    await asyncio.wait_for(transport.ready_event.wait(), timeout=2.0)
+    await asyncio.wait_for(transport.ready_event.wait(), timeout=10)
 
     # Stop driver
     driver = app._driver

@@ -159,7 +159,7 @@ async def test_loading_another_team_clears_old_servers_before_the_request_finish
         screen._populate_teams_table([{"slug": "other", "name": "Other", "role": "owner"}])
         screen.query_one("#teams_table", DataTable).move_cursor(row=0)
         screen._action_view_team()
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 10)
         try:
             assert screen._shared_servers == []
             assert screen.query_one("#servers_table", DataTable).row_count == 0

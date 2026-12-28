@@ -78,7 +78,7 @@ class VoiceModelCleanupModal(ModalScreen[bool]):
 
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static(tr("Remove the unused speech model?"), id="vmc_title"),
+            heading=Static(tr("Remove the unused dictation model?"), id="vmc_title"),
             body=DialogBody(
                 Static(
                     tr(

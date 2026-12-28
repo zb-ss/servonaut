@@ -41,6 +41,7 @@ from textual.widgets import Button, DataTable, Footer, Input, Static
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._busy_work import BusyWork
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.utils.markup import message_content
 from servonaut.screens._demo_resolve import reconcile_team_memory, replace_instances
 from servonaut.screens._provider_accounts import (
@@ -79,7 +80,7 @@ _DEPENDENT_GROUPS = (
 )
 
 
-class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
+class AWSCreateScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
     """Wizard for launching a new AWS EC2 instance."""
 
     DEFAULT_CSS = """
@@ -950,7 +951,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 identifier=launched_id,
             )
         else:
-            notice = tr("Instance '{name}' launching . Refreshing instance list…", name=name)
+            notice = tr("Instance '{name}' launching. Refreshing instance list…", name=name)
         self.notify(notice, severity="information", markup=False)
 
         # Refresh the manager's list so the new instance appears without
@@ -961,7 +962,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as exc:
             logger.warning("Post-launch instance refresh failed: %s", exc)
 
-        self.dismiss(True)
+        self.dismiss_when_shown(True)
 
     async def _refresh_instances_after_create(self) -> None:
         """Re-merge AWS instances into ``app.instances`` after launch.

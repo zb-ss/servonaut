@@ -13,6 +13,7 @@ from textual.widgets import Button, DataTable, Footer, Label, LoadingIndicator, 
 
 from servonaut.config.accounts import HETZNER_ROBOT
 from servonaut.i18n import tr, trc, trn
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._provider_accounts import shown_label
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.power_confirm import PowerActionConfirmModal
@@ -34,18 +35,18 @@ def _redact_address(redaction: RedactionService, value: str) -> str:
     return str(ip_network(f"{shown}/{prefix}", strict=False)) if sep else shown
 
 
-class RobotResetConfirmModal(PowerActionConfirmModal):
+class RobotResetConfirmModal(CloseWhenShownMixin, PowerActionConfirmModal):
     def refresh_after_demo_toggle(self) -> None:
-        if self.app.demo_mode and self.app.screen is self:
-            self.dismiss(False)
+        if self.app.demo_mode:
+            self.dismiss_when_shown(False)
 
 
 class RobotTypedConfirmModal(ConfirmActionScreen):
     """Close a live-only confirmation if its target becomes sensitive."""
 
     def refresh_after_demo_toggle(self) -> None:
-        if self.app.demo_mode and self.app.screen is self:
-            self.dismiss(False)
+        if self.app.demo_mode:
+            self.dismiss_when_shown(False)
 
 
 class HetznerRobotScreen(WorkspaceScreen):

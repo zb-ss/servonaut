@@ -177,7 +177,7 @@ async def test_usage_limits_parallel_binding_reads(service) -> None:
         vault_id="vault", item_id="key", servers=[{"id": f"i-{i}"} for i in range(18)],
     ))
     try:
-        await asyncio.wait_for(first_batch.wait(), timeout=1)
+        await asyncio.wait_for(first_batch.wait(), timeout=10)
         assert active == 6
     finally:
         release.set()

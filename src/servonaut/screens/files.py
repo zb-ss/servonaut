@@ -813,7 +813,7 @@ class FilesScreen(WorkspaceScreen):
         if pane.source.is_remote and self._ends[pane.side].failed:
             self.reconnect(pane.side)
             return
-        pane.start_listing(pane.path, keep_cursor=True)
+        pane.start_listing(pane.path)
 
     def action_back(self) -> None:
         pane = self._active_pane()

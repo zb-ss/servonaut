@@ -319,9 +319,14 @@ Memory Sync (**Vault & sync → Memory Sync**) backs up your server memory to Se
 
 ### One unlock: the key is kept in your vault
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+On Windows, Memory Sync works with a passphrase for an account that has no vault.
+
 When you have a vault, Memory Sync keeps its key there, as a vault item named "Servonaut Memory Sync key". Unlocking your vault also unlocks Memory Sync: there is no Memory Sync passphrase to type, no passphrase in your operating system keychain and no key file on disk. The same goes for config sync, which keeps its own key in the vault in the same way (see [Config sync](configuration.md#config-sync)). The Vault screen and `servonaut vault items` list these items under fixed names and do not show their contents.
 
 An account whose key is kept in the vault is never asked for a Memory Sync passphrase, on any computer, and cannot enrol a second key. If the vault is locked or this computer is not part of it yet, Memory Sync shows **Locked** with an **Open vault** button. If the vault is unlocked but Memory Sync still did not open, press **Try again**.
+
+If your personal vault cannot be opened with your vault identity any more (for example after an identity reset), Memory Sync shows **Locked** and says so, with an **Open vault** button. After you [start over with an empty vault](cli-reference.md#starting-over-with-an-empty-personal-vault), choose **Set up Memory Sync**. This computer then uploads its local memory again under a new key. Memory uploaded before stays on the service, but it can no longer be opened.
 
 ### Setting up Memory Sync with a vault
 
@@ -384,7 +389,7 @@ The standalone MCP server and the relay use the same device key to open a vault-
 
 ### Older Servonaut versions
 
-After an account has moved to the vault, Servonaut versions older than the one that introduced vault custody cannot open Memory Sync for it. They fail without changing anything: no key is replaced and no memory is lost, and they report an error instead of the passphrase prompt. Update Servonaut on every computer (see [updates](updates.md)) before you move an account, then use the update on each one. Config sync behaves the same way: an older version cannot restore snapshots made under the vault key.
+After an account has moved to the vault, Servonaut versions older than the one that introduced vault custody cannot open Memory Sync for it. They fail without changing anything: no key is replaced and no memory is lost, and they report an error instead of the passphrase prompt. Update Servonaut on every computer (see [updates](updates.md)) before you move an account, then use the update on each one. Config sync behaves the same way: an older version cannot restore snapshots made under the vault key. After a start over, an older version shows Memory Sync as locked until a computer sets it up again.
 
 ---
 
@@ -576,6 +581,7 @@ Every file is written atomically (sibling `.tmp` + `os.replace`) with mode `0o60
 ## Opt-out and privacy
 
 - To opt a single server out: add `"<id-or-name>": {"memory_disabled": true}` to `per_server_overrides`.  The CLI, MCP, chat, and screen layers all check this via `is_instance_disabled(id, name)` — both keys are checked, so an override keyed by name works even when the caller passes the ID (and vice-versa).
+- An opt-out filed under your own name for a server also covers a team's copy of it. While the provider of that server cannot be read, the names can't be compared; the memory tools then refuse the team's copy with `opt_out_unchecked` instead of reading or saving anything.
 - To disable memory globally: set `"memory": {"enabled": false}` in your config.
 - To disable only one module globally: add it to `memory.disabled_modules`.
 - Viewing or exporting the deterministic summary is local and does not require an AI entitlement.

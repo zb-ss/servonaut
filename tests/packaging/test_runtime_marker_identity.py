@@ -103,6 +103,9 @@ class _Response:
         data, self._data = self._data, b""
         return data
 
+    def read1(self, size: int = -1) -> bytes:
+        return self.read(size)
+
     def __enter__(self) -> _Response:
         return self
 

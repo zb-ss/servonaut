@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import getpass
 import logging
 import os
 import sys
@@ -18,6 +17,7 @@ from servonaut.cli.connector import (
     SECRET_HINT,
     _OK,
     _Refused,
+    _answer,
     _check_label,
     _check_reference,
     _clean,
@@ -26,6 +26,7 @@ from servonaut.cli.connector import (
     _section,
     _store,
 )
+from servonaut.cli.prompting import read_hidden
 from servonaut.config.manager import ConfigManager
 from servonaut.config.schema import ConnectorAccount
 from servonaut.connectors import accounts, registration
@@ -62,12 +63,12 @@ def _ask_one(account: ConnectorAccount, setting: Setting) -> None:
         print(_clean(setting.help))
     prompt = f"{_clean(setting.label)} ({hint}): "
     if setting.kind == "secret":
-        value = getpass.getpass(prompt)
+        value = read_hidden(prompt)
         if value:  # typed here, so it may be the secret itself
             _check_reference(setting, value)
             account.secrets[setting.key] = value
     else:
-        value = input(prompt).strip()
+        value = _answer(prompt).strip()
         if value and setting.kind == "bool":
             value = {"yes": "true", "y": "true", "no": "false", "n": "false"}.get(
                 value.lower(), value,
@@ -199,7 +200,7 @@ def _remove(args: argparse.Namespace, manager: ConfigManager) -> int:
         if not sys.stdin.isatty():
             raise _Refused("Add --yes to remove it without being asked.")
         print("This removes the account, its cached servers and its private folder.")
-        if input(f"Type the account's name ({_clean(name)}) to continue: ") != name:
+        if _answer(f"Type the account's name ({_clean(name)}) to continue: ") != name:
             raise _Refused("The name does not match. Nothing was removed.")
         manager.load()  # not what the file held before the question
     account = found()

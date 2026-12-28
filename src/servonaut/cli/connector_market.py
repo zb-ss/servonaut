@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Callable, List, Optional
 
 import servonaut
 from servonaut.cli import connector_text as text
+from servonaut.cli.connector import _answer
 from servonaut.connectors.install import releases
 from servonaut.connectors.limits import market_limits_from
 from servonaut.connectors.market import gate
@@ -182,7 +183,7 @@ def _cancellable(work: Callable[[threading.Event], object]) -> object:
 def _ask(offer: Offer) -> bool:
     """Every question of the offer; False at the first that is not a yes."""
     for name in offer.questions():
-        answer = input(text.question(name, offer.plan, offer.accounts))
+        answer = _answer(text.question(name, offer.plan, offer.accounts))
         if answer.strip().lower() not in ("y", "yes"):
             no = text.STOP_HINT if name == "pass_accounts" else text.NOTHING_CHANGED
             print(no.format(family=text.clean(offer.plan.connector.family)))

@@ -32,6 +32,7 @@ from textual.widgets import Button, Footer, Label, Select, SelectionList, Static
 from servonaut.i18n import tr, trc, trn
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens.memory_key_change import MemberKeyChangeScreen
 from servonaut.services.memory.interfaces import MemoryBackendError
@@ -282,7 +283,7 @@ class PurgeCopiesModal(ButtonKeysMixin, ModalScreen[bool]):
         self.dismiss(event.button.id == "purge-btn-confirm")
 
 
-class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
+class ShareInstanceScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
     """Screen for sharing a server memory instance with a team.
 
     Args:
@@ -939,7 +940,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
             severity="information", markup=False,
         )
         if not pending:
-            self.app.pop_screen()
+            self.pop_when_shown()
             return
         if self._selected_team() != team_slug:
             return  # the form shows another team now; leave it alone

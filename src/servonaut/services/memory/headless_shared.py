@@ -35,6 +35,7 @@ from typing import Any, Callable, Optional, Tuple
 from servonaut.services.memory import passphrase_store
 from servonaut.services.memory import sync_service as _sync_module
 from servonaut.services.memory.remembered_passphrase import remember_passphrase_expired
+from servonaut.services.vault import platform_support
 from servonaut.services.memory.sync_service import (
     LocalUnlock, MemorySyncService, VaultUnlock,
 )
@@ -99,13 +100,25 @@ _UPLOAD_LOCKED = {
     "no_keychain": "Memory Sync cannot be unlocked here: no OS keychain is available.",
     "unlock_failed": "Memory Sync could not be unlocked here; unlock it again in the Servonaut app.",
     "vault_locked": "The Memory Sync key is in your vault, which is locked on this computer.",
+    "vault_key_missing": "The Memory Sync key is not in your vault.",
+    "vault_unopenable": "Your personal vault cannot be opened with your vault identity.",
+    "vault_needs_update": (
+        "Your personal vault uses the new vault format, so Memory Sync cannot read its key "
+        "on this computer. Update Servonaut."
+    ),
     "locked_in_app": "Memory Sync is locked.",
 }
 
 
 def upload_locked_text(reason: "LockReason") -> str:
     """Why findings stayed on this computer, and that they are uploaded later."""
-    why = _UPLOAD_LOCKED.get(getattr(reason, "value", str(reason)), "Memory Sync is locked here.")
+    key = getattr(reason, "value", str(reason))
+    why = _UPLOAD_LOCKED.get(key, "Memory Sync is locked here.")
+    if platform_support.vault_unsupported():
+        why = {
+            "vault_locked": platform_support.VAULT_UNSUPPORTED_MESSAGE,
+            "not_kept": f"Memory Sync is locked here: unlock it in the Servonaut app and choose {_LABEL}.",
+        }.get(key, why)
     return (
         f"Saved on this computer only for now. {why} The finding is uploaded the "
         "next time Memory Sync is unlocked, here or in the Servonaut app."
@@ -120,6 +133,12 @@ class LockReason(str, Enum):
     NO_KEYCHAIN = "no_keychain"
     UNLOCK_FAILED = "unlock_failed"
     VAULT_LOCKED = "vault_locked"
+    #: The vault is open here but holds no Memory Sync key.
+    VAULT_KEY_MISSING = "vault_key_missing"
+    #: The key is in a personal vault this computer's identity cannot open.
+    VAULT_UNOPENABLE = "vault_unopenable"
+    #: The key is in a personal vault of a format this version does not open.
+    VAULT_NEEDS_UPDATE = "vault_needs_update"
     #: The app holds the key and is locked; this process cannot unlock it.
     LOCKED_IN_APP = "locked_in_app"
 
@@ -156,6 +175,22 @@ _HINTS = {
         "{surface} can read the shared memory, or set "
         "SERVONAUT_VAULT_DEVICE_KEY on a computer without a keychain."
     ),
+    LockReason.VAULT_KEY_MISSING: (
+        "This server is shared through a team, but the Memory Sync key is not in "
+        "your vault, so {surface} cannot read the shared memory. Open Memory Sync "
+        "in the Servonaut app and choose Try again."
+    ),
+    LockReason.VAULT_UNOPENABLE: (
+        "This server is shared through a team, but your personal vault, which "
+        "holds the Memory Sync key, cannot be opened with your vault identity, "
+        "so {surface} cannot read the shared memory. Open the Vault screen "
+        "in the Servonaut app to see what you can do."
+    ),
+    LockReason.VAULT_NEEDS_UPDATE: (
+        "This server is shared through a team, but your personal vault, which "
+        "holds the Memory Sync key, uses the new vault format, so {surface} "
+        "cannot read the shared memory. Update Servonaut."
+    ),
     LockReason.LOCKED_IN_APP: (
         "Memory Sync is locked. Unlock it under Memory Sync to include what "
         "your team shares."
@@ -177,6 +212,8 @@ def locked_hint(reason: LockReason, surface: str = DEFAULT_SURFACE) -> str:
         surface: What is reading, named in the hint (the MCP server unless
             the caller is the CLI or another process).
     """
+    if reason is LockReason.VAULT_LOCKED and platform_support.vault_unsupported():
+        return f"This server is shared through a team. {platform_support.VAULT_UNSUPPORTED_MESSAGE}"
     capitalised = surface[:1].upper() + surface[1:]
     again = "the MCP server" if surface == DEFAULT_SURFACE else surface
     return _HINTS[reason].format(surface=surface, Surface=capitalised, again=again)
@@ -258,8 +295,16 @@ class HeadlessSharedMemory:
                 self._vault_retry_at = self._clock() + wait
         if outcome is VaultUnlock.OK:
             return None if self.is_unlocked else _NO_VAULT_ANSWER
+        problem = getattr(self._sync, "unlock_problem", None)
         if outcome is VaultUnlock.VAULT_LOCKED:
+            # The vault is open: asking to unlock it would lead nowhere.
+            if getattr(problem, "reason", None) in ("vault_key_missing", "vault_key_unchecked"):
+                return LockReason.VAULT_KEY_MISSING
             return LockReason.VAULT_LOCKED
+        if outcome is VaultUnlock.UNAVAILABLE and str(problem) == "personal_vault_unopenable":
+            return LockReason.VAULT_UNOPENABLE
+        if outcome is VaultUnlock.UNAVAILABLE and str(problem) == "personal_vault_needs_update":
+            return LockReason.VAULT_NEEDS_UPDATE
         return _NO_VAULT_ANSWER
 
     async def _unlock_from_remembered_passphrase(self) -> Optional[LockReason]:

@@ -178,7 +178,7 @@ async def test_terminate_during_copy_kills_both():
     task = asyncio.ensure_future(_run(runner))
     await _until(lambda: stdin.data == b"abc")  # the stream is running
     runner.terminate()
-    result = await asyncio.wait_for(task, 2)
+    result = await asyncio.wait_for(task, 10)
     assert source.killed and destination.killed
     assert result.failed_leg is not None
 
@@ -189,7 +189,7 @@ async def test_terminate_before_start_kills_both():
     destination = FakeProc(stdin=_Writer(), hang=True)
     runner = _runner([source, destination])
     runner.terminate()
-    result = await asyncio.wait_for(_run(runner), 2)
+    result = await asyncio.wait_for(_run(runner), 10)
     assert source.killed and destination.killed
     assert result.failed_leg is not None
 

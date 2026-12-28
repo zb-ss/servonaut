@@ -110,6 +110,7 @@ class _ScreenHarness:
         self.screen.dismiss = MagicMock()
         self.app = MagicMock()
         self.app.demo_mode = False
+        self.app.screen_stack = [self.screen]
         # Folder lookup goes through config_manager.get() — pin the value so
         # the MagicMock app doesn't hand back a truthy auto-mock folder name.
         self.app.config_manager.get.return_value = SimpleNamespace(

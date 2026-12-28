@@ -10,7 +10,7 @@ import sys
 import warnings
 from typing import Any
 
-from servonaut.cli.prompting import ctrl_c_interrupts
+from servonaut.cli.prompting import ctrl_c_interrupts, read_hidden, read_line
 from servonaut.services.hetzner_storage_box_api import StorageBoxAPIError
 from servonaut.services.hetzner_storage_box_review import OPERATIONS, PASSWORD_OPERATIONS, require_box_price
 from servonaut.utils.formatting import format_file_size
@@ -131,14 +131,14 @@ def _local_password(args: argparse.Namespace) -> str:
 
     if _stdin_is_terminal():
         # getpass falls back to an echoing prompt on some broken consoles.
-        with warnings.catch_warnings(), ctrl_c_interrupts():
+        with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
             try:
-                return getpass.getpass("Storage Box password: ", stream=sys.stderr)
+                return read_hidden("Storage Box password: ", stream=sys.stderr)
             except (EOFError, getpass.GetPassWarning):
                 raise ValueError("A masked local password prompt is unavailable.") from None
     if args.password_stdin and sys.stdin is not None:
-        return sys.stdin.readline(130).rstrip("\r\n")
+        return read_line(limit=130).rstrip("\r\n")
     raise ValueError("Supply the password through a masked terminal prompt or a local --password-stdin pipe.")
 
 

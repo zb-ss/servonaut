@@ -5,7 +5,7 @@ import pytest
 
 from e2e.harness import fleet, placement_fleet as pf
 from e2e.harness.controls import option_labels
-from e2e.harness.desktop import click_widget, nav, open_session, scroll_into_view
+from e2e.harness.desktop import choose_option, click_widget, nav, open_session, scroll_into_view
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio]
 
@@ -13,27 +13,6 @@ SCREEN = "HetznerPlacementGroupsScreen"
 GROUP = "#placement_group"
 DETAIL = "#placement_details"
 NEW_GROUP = "spread-desktop"
-
-
-async def _choose(page, app, selector, prefix):
-    terminal = app.tui
-    select = await terminal.wait_for_widget(selector)
-    await terminal.wait_until(lambda: not select.disabled, desc=f"{selector} available")
-    choices = option_labels(select)
-    target = next(index for index, label in enumerate(choices) if label.startswith(prefix))
-    await click_widget(page, app, select)
-    menu = select.query_one("SelectOverlay")
-    await terminal.wait_until(lambda: select.expanded and menu.highlighted is not None,
-                              desc=f"{selector} open")
-    for _ in choices:
-        highlighted = menu.highlighted
-        if highlighted == target:
-            break
-        await page.press("ArrowDown" if highlighted < target else "ArrowUp")
-        await terminal.wait_until(lambda: menu.highlighted != highlighted, desc="option highlight moved")
-    assert menu.highlighted == target
-    await page.press("Enter")
-    await terminal.wait_until(lambda: not select.expanded, desc=f"{selector} closed")
 
 
 async def test_desktop_switches_placement_projects_and_creates_in_staging(desktop, seed, providers):
@@ -49,19 +28,19 @@ async def test_desktop_switches_placement_projects_and_creates_in_staging(deskto
         await click_widget(page, app, terminal.on_screen("#btn_hetzner_mgr_placement"))
         await terminal.wait_for_screen(SCREEN)
 
-        await _choose(page, app, "#placement_account_select", pf.PRIMARY)
-        await _choose(page, app, GROUP, pf.COLLIDING_GROUP_NAME)
+        await choose_option(page, app, "#placement_account_select", label=pf.PRIMARY)
+        await choose_option(page, app, GROUP, label=pf.COLLIDING_GROUP_NAME)
         await terminal.wait_for_text(fleet.HZ_CACHE_1.name, screen_only=True)
         assert terminal.on_screen("#btn_placement_delete").disabled
         assert str(pf.PRIMARY_GROUP.group_id) in terminal.rendered_text(screen_only=True)
 
-        await _choose(page, app, "#placement_account_select", pf.STAGING)
+        await choose_option(page, app, "#placement_account_select", label=pf.STAGING)
         await terminal.wait_until(
             lambda: any(str(pf.STAGING_TARGET.group_id) in label for label in option_labels(
                 terminal.on_screen(GROUP),
             )), desc="staging group options",
         )
-        await _choose(page, app, GROUP, pf.COLLIDING_GROUP_NAME)
+        await choose_option(page, app, GROUP, label=pf.COLLIDING_GROUP_NAME)
         await terminal.wait_until(
             lambda: all(text in terminal.on_screen(DETAIL).render().plain for text in (
                 str(pf.STAGING_TARGET.group_id), "no members",

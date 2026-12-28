@@ -86,6 +86,29 @@ class ConfigSnapshots:
         with self._lock:
             return any(s.get("key_id") == key_id for s in self._snapshots)
 
+    def count_vault_snapshots(self, key_ids: set[str]) -> int:
+        """How many vault snapshots are sealed under *key_ids*."""
+        with self._lock:
+            return sum(s["key_custody"] == "vault" and s["key_id"] in key_ids for s in self._snapshots)
+
+    def drop_vault_snapshots(self, key_ids: set[str]) -> int:
+        """Delete the vault snapshots sealed under *key_ids* (their vault was discarded)."""
+        with self._lock:
+            keep = [s for s in self._snapshots if not (s["key_custody"] == "vault" and s["key_id"] in key_ids)]
+            dropped = len(self._snapshots) - len(keep)
+            self._snapshots = keep
+            return dropped
+
+    def seed_passphrase_snapshot(self, *, name: str = "default") -> dict[str, Any]:
+        """A snapshot sealed under a passphrase key (random ciphertext of the right shape)."""
+        return self._append({
+            "name": name, "encryption": ENCRYPTION,
+            "data": base64.b64encode(os.urandom(48)).decode(),
+            "salt": base64.b64encode(os.urandom(16)).decode(),
+            "iv": base64.b64encode(os.urandom(12)).decode(),
+            "tag": base64.b64encode(os.urandom(16)).decode(),
+        }, "passphrase", None)
+
     def seed_vault_snapshot(self, key_id: Optional[str] = None, *, name: str = "default") -> dict[str, Any]:
         """A snapshot sealed under a vault key (random ciphertext of the right shape)."""
         key_id = key_id or os.urandom(32).hex()
