@@ -803,10 +803,6 @@ def removal_note(version: int) -> rk.RemovalOwed:
     return rk.RemovalOwed(VAULT_ID, version, BOB.user_id, frozenset({"gone"}))
 
 
-def removal_note(version: int) -> rk.RemovalOwed:
-    return rk.RemovalOwed(VAULT_ID, version, BOB.user_id, frozenset({"gone"}))
-
-
 # --- What an opening owes ---------------------------------------------------
 
 _MADE: dict[str, rk.MadeRecoveryKey] = {}

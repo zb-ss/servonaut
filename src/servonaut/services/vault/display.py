@@ -242,7 +242,9 @@ class IdentityApprovalRequest(dict):
     Built by the client only: a roster entry from the service is a plain dict
     and can never be an instance, so roster data cannot choose the wording or
     the kind of the prompt.  ``retired`` marks an earlier identity of the user,
-    ``blocks_vault`` one that keeps the vault closed on this computer.
+    ``blocks_vault`` one that keeps the vault closed on this computer,
+    ``reported`` one that the service lists as reported lost or stolen,
+    ``reported_grant`` a reported one of which only its grant to this user is asked about.
     """
 
     retired: bool = False
@@ -258,20 +260,20 @@ class IdentityApprovalRequest(dict):
     seen_number: str = ""
     #: The name this computer knew the person by before.
     known_as: str = ""
-    #: The identity was reported; only its grant to this person is asked about.
+    #: The service lists the identity as reported, wherever it says so.
     reported: bool = False
+    #: The identity was reported; only its grant to this person is asked about.
+    reported_grant: bool = False
     #: An earlier identity that was reported as lost or stolen.
     was_reported: bool = False
     #: An earlier identity that was replaced without a report: the day, ``""`` if unknown.
     replaced: str | None = None
-    #: The service lists the identity as reported, wherever it says so.
-    listed_as_reported: bool = False
 
     def __init__(
         self, *args: Any, retired: bool = False, blocks_vault: bool = False, is_own_account: bool = False,
         registered_again: bool = False, seen_for: str = "", seen_for_self: bool = False, known_as: str = "",
-        seen_number: str = "", reported: bool = False, was_reported: bool = False,
-        replaced: str | None = None, listed_as_reported: bool = False, **kwargs: Any,
+        seen_number: str = "", reported: bool = False, reported_grant: bool = False, was_reported: bool = False,
+        replaced: str | None = None, **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.retired = retired
@@ -283,11 +285,11 @@ class IdentityApprovalRequest(dict):
         self.seen_for_self = seen_for_self
         self.seen_number = seen_number
         self.known_as = known_as
-        # This client's finding: the identity was reported and only its grant is asked about.
         self.reported = reported
+        # This client's finding: the identity was reported and only its grant is asked about.
+        self.reported_grant = reported_grant
         self.was_reported = was_reported
         self.replaced = replaced
-        self.listed_as_reported = listed_as_reported
 
 
 def named_user(known: str, listed: str, user_id: Any) -> str:
@@ -310,7 +312,7 @@ def registered_question_who(entry: IdentityApprovalRequest) -> str:
 
 def approval_title(entry: Mapping[str, Any], changed: bool) -> str:
     """The heading of an approval dialog."""
-    if isinstance(entry, IdentityApprovalRequest) and entry.reported:
+    if isinstance(entry, IdentityApprovalRequest) and entry.reported_grant:
         return "Accept access from a reported vault identity?"
     if isinstance(entry, IdentityApprovalRequest) and entry.registered_again:
         if entry.seen_for:
@@ -337,7 +339,7 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
     label = member_label(entry) if named else f"a former member (user {entry.get('user_id')})"
     if entry.is_own_account:
         label = "your own account"
-    if entry.reported:
+    if entry.reported_grant:
         return [
             f"The vault identity of {label} was reported as lost or compromised.",
             "They are the only one who can still give you access to this vault. Accept it only to get the "
@@ -351,7 +353,7 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
         who = registered_question_who(entry)
         first = who[:1].upper() + who[1:]
         number = f"Safety number: {safety_number}"
-        if entry.listed_as_reported:
+        if entry.reported:
             number = f"{_REPORTED_LINE} {number}"
         if not entry.seen_for:
             return [
@@ -388,7 +390,7 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
         lines = [f"An earlier vault identity of {label} was never approved on this computer."]
     else:
         lines = [f"{'Your own account' if entry.is_own_account else label} has a changed vault identity that needs your approval."]
-    if entry.listed_as_reported:
+    if entry.reported:
         lines.append(_REPORTED_LINE)
     if entry.blocks_vault:
         lines.append(
@@ -490,6 +492,11 @@ def grant_summary(results: Any) -> str:
     ]
     standing += [str(run["unnamed_holders_note"]) for run in runs if run.get("unnamed_holders_note")]
     identity_sentences = _identity_sentences(runs)
+    reported = [
+        sentence for run in runs
+        if (sentence := reported_recovery_keys_sentence(
+            run.get("reported_recovery_keys"), _quoted_vault(run) if len(runs) > 1 else "the vault"))
+    ]
     failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
     newer = _left_out_for_update(runs)
     if newer and all(run.get("needs_update") for run in runs):
@@ -498,11 +505,6 @@ def grant_summary(results: Any) -> str:
         failures.append(newer)
     failures += [terminal_safe(note) for run in runs for note in run.get("recovery_key_notes") or ()]
     failures += _recovery_key_lines(runs)
-    reported = [
-        sentence for run in runs
-        if (sentence := reported_recovery_keys_sentence(
-            run.get("reported_recovery_keys"), _quoted_vault(run) if len(runs) > 1 else "the vault"))
-    ]
     if not (granted or skipped or unsupported or unlisted or outdated or held or pending or identity_sentences):
         if failures and len(_failure_sentences(runs)) == len(runs):
             return " ".join([*failures, *reported])

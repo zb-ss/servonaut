@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from servonaut.services.api_client import APIClient, APIError
+from servonaut.services.api_client import APIClient, APIError, VaultFormatRequiredError
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.memory.key_custody import MemoryKeyCustody
 from servonaut.services.vault import crypto, removal
@@ -571,6 +571,18 @@ async def test_a_note_about_a_vault_that_is_still_there_is_kept_for_a_day(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("age, kept", [(0, True), (25 * 3600, False)])
+async def test_a_vault_in_a_format_this_version_cannot_read_is_still_there(tmp_path, age, kept):
+    world = World(tmp_path)
+    world.state.set_start_over_note(_note(age=age))
+    world.service.vaults.fetch_vault.side_effect = VaultFormatRequiredError(
+        code="upgrade_required", message="", status=426)
+    assert await world.flow.finish_pending() is None
+    assert (world.state.start_over_note(USER) is not None) is kept
+    assert world.posted == [] and world.forgotten == []
+
+
+@pytest.mark.asyncio
 async def test_another_accounts_note_is_left_alone(tmp_path):
     world = World(tmp_path)
     world.gone = True
@@ -1070,6 +1082,7 @@ async def test_a_locked_key_store_still_says_that_a_request_is_open(tmp_path):
     world = World(tmp_path)
     world.state.set_start_over_note(_note(age=60))
     world.service.store.identity = None
+    world.service.store.has_persisted_identity = lambda: True  # locked, not missing
     message = await refused(world, "identity_not_ready")
     assert "may still be carried out" in message and "nothing was removed" not in message
 

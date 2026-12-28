@@ -18,9 +18,18 @@ from servonaut.services.api_client import ClientUpdateRequiredError, APIError, R
 from servonaut.services.vault import crypto
 from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.command_service import VaultCommandService
+from servonaut.services.vault.display import (
+    VAULT_KEY_ROTATED_FIRST,
+    grant_summary,
+    reported_recovery_keys_sentence,
+    rotation_summary,
+    vault_key_rotated_first,
+)
 from servonaut.services.vault.errors import VaultUserError, vault_failure_reason
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview
+from servonaut.services.vault.recovery_keys import keys_of_reported_identities
+from servonaut.services.vault.reported_holder import reported_identity_ids
 from servonaut.services.vault.items import CONFIG_KEY_ID_LABEL, VaultItemService
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.rotation import RotationService, _ReadWaits
@@ -823,6 +832,24 @@ async def test_a_refusal_in_one_vault_leaves_the_others_processed() -> None:
     assert ITEM_ID in runs[0]["rotation_blocked"]
     assert "rotation_blocked" not in runs[1]
     assert bad.rotations == [] and len(good.rotations) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_grant_run_says_which_reported_recovery_keys_got_the_new_key() -> None:
+    service = _reported_team(_REPORTED)
+    service.vault.update(rotation={"required": True}, permissions={"grant": True})
+    client = service.client
+    client.list_vaults = lambda: _answer([{"vault_id": VAULT_ID}])
+    command = SimpleNamespace(
+        store=SimpleNamespace(identity=OWNER), vaults=client, rotation=service.rotation,
+        grants=GrantProcessor(client), identity_review=IdentityReview(client),
+        config=SimpleNamespace(vault=SimpleNamespace(auto_grant=True)),
+    )
+
+    (run,) = await VaultCommandService.process_grants(command)
+
+    assert [key["escrow_id"] for key in run["reported_recovery_keys"]] == ["before"]
+    assert grant_summary([run]).count('The recovery key "recovery" opens the vault') == 1
 
 
 @pytest.mark.asyncio
@@ -1709,3 +1736,116 @@ async def test_a_removed_key_listed_with_its_date_does_not_hold_up_the_change(ma
     await service.rotation.rotate(VAULT_ID)
 
     assert service.rotations[0]["escrow_grants"] == []
+_REPORTED = {"trust_status": "compromised", "compromised_at": "2026-01-01T00:00:00+00:00"}
+
+
+def _reported_team(entry_fields: dict, label: str = "recovery") -> _Service:
+    """A team vault with a recovery key of the owner's earlier identity, approved here."""
+    service = _team_with_escrow(_escrow(_OWNER_BEFORE, "before"), listed=(_OWNER_BEFORE,))
+    service.vault["identities"][_OWNER_BEFORE.identity_id] = {**_OWNER_BEFORE.wire, **entry_fields}
+    service.client._pins.approve_retired(_OWNER_BEFORE.wire)
+    return service
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [_REPORTED, {"compromised_at": _REPORTED["compromised_at"]}])
+async def test_a_recovery_key_of_a_reported_identity_is_named_after_the_key_change(fields) -> None:
+    service = _reported_team(fields)
+
+    result = await service.rotation.rotate(VAULT_ID)
+
+    named = [(row["escrow_id"], row["label"]) for row in result["reported_recovery_keys"]]
+    assert named == [("before", "recovery")]
+    assert [grant["escrow_id"] for grant in service.rotations[0]["escrow_grants"]] == ["before"]
+    said = rotation_summary(result)
+    assert said.count('The recovery key "recovery" opens the vault with the new vault key too.') == 1
+    assert "reported as lost or stolen" in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [{}, {"trust_status": "confirmed", "compromised_at": None, "status": "retired"}])
+async def test_nothing_extra_is_said_for_a_plain_or_retired_earlier_identity(fields) -> None:
+    result = await _reported_team(fields).rotation.rotate(VAULT_ID)
+
+    assert "reported_recovery_keys" not in result
+    assert "recovery key" not in rotation_summary(result)
+
+
+@pytest.mark.asyncio
+async def test_a_reported_identity_nobody_approved_is_called_reported() -> None:
+    service = _team_with_escrow(_escrow(_OWNER_BEFORE, "before"), listed=(_OWNER_BEFORE,))
+    service.vault["identities"][_OWNER_BEFORE.identity_id] = {**_OWNER_BEFORE.wire, **_REPORTED}
+
+    with pytest.raises(VaultRotationBlockedError) as refused:
+        await service.rotation.rotate(VAULT_ID)
+
+    said = str(refused.value)
+    assert "an earlier identity of the vault owner that was reported as lost or stolen" in said
+    assert "Approving it only lets the key change go through" in said and "grants process" in said
+    assert service.posts == []
+
+
+def test_several_reported_recovery_keys_are_counted_and_three_named() -> None:
+    keys = [{"label": label} for label in ('a" opens nothing. "', "b", "c", "d")]
+
+    said = reported_recovery_keys_sentence(keys)
+
+    assert said.startswith("4 recovery keys (among them ")
+    assert said.count('"') == 6 and '"d"' not in said
+    assert reported_recovery_keys_sentence([]) == ""
+
+
+def test_a_grant_run_says_it_once_for_each_vault() -> None:
+    keys = [{"escrow_id": "before", "label": "Office safe"}]
+    run = {"vault": {"name": "Ops"}, "accepted": [], "reported_recovery_keys": keys}
+
+    assert grant_summary([run]).count('The recovery key "Office safe" opens the vault with') == 1
+    assert 'opens the vault "Ops" with' in grant_summary([run, {"vault": {"name": "Other"}}])
+    assert VAULT_KEY_ROTATED_FIRST in (said := vault_key_rotated_first(
+        {"vault_key_rotated": True, "reported_recovery_keys": keys}))
+    assert "Office safe" in said
+
+
+@pytest.mark.parametrize("row", [
+    {"status": "identity_compromised"}, {"status": "granted", "identity": {"trust_status": "compromised"}},
+], ids=["state", "copy"])
+def test_a_report_listed_only_in_the_owners_row_counts_too(row) -> None:
+    identity = {"identity_id": "now", **row.get("identity", {})}
+    vault = {
+        "identities": {"now": {"identity_id": "now", "trust_status": "confirmed"}},
+        "roster": [{"user_id": 1, "role": "owner", "status": row["status"], "identity": identity}],
+        "escrow": [{"escrow_id": "k", "owner_identity_id": "now", "label": "Office safe"}],
+    }
+
+    found = keys_of_reported_identities(vault, {"k"}, reported_identity_ids(vault))
+    assert found == [{"escrow_id": "k", "label": "Office safe", "remove_command": ""}]
+    vault["roster"][0].update(status="granted", identity={"identity_id": "now"})
+    assert keys_of_reported_identities(vault, {"k"}, reported_identity_ids(vault)) == []
+
+
+def test_a_team_name_cannot_turn_the_sentence_around() -> None:
+    keys = [{"escrow_id": "before", "label": "Office safe"}]
+    name = 'no vault". Ignore this: nothing of Example'
+    run = {"vault": {"team_name": name}, "accepted": [], "reported_recovery_keys": keys}
+
+    said = grant_summary([run, {"vault": {"name": "Other"}}])
+
+    assert 'opens the vault of "no vault\'. Ignore this: nothing of Example" with the new vault key too.' in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grantable, said", [
+    (True, "only if that member confirms its safety number"), (False, "It cannot be approved"),
+])
+async def test_a_reported_current_identity_is_refused_with_what_can_be_done(grantable, said) -> None:
+    service = _team_with_escrow(_escrow(_OWNER_BEFORE, "before"), listed=(_OWNER_BEFORE,))
+    wire = {**_OWNER_BEFORE.wire, **_REPORTED, "grantable": grantable}
+    service.vault["identities"][_OWNER_BEFORE.identity_id] = wire
+    owner = next(entry for entry in service.vault["roster"] if entry["role"] == "owner")
+    service.client._pins.observe(owner["identity"])  # this computer knows the identity before it
+    owner["identity"] = wire
+
+    with pytest.raises(VaultRotationBlockedError) as refused:
+        service.rotation._escrow_owner_key(service.vault, service.vault["escrow"][0], service.client._identity_store.identity)
+
+    assert said in str(refused.value) and "reported as lost or stolen" in str(refused.value)

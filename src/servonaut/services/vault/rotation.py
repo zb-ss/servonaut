@@ -42,7 +42,6 @@ from .key_change_questions import KeyChangeAnswer, about_recovery_key, answer_of
 from .held_back import NOT_ELIGIBLE, REPORTED, UNCONFIRMED, held_back, holds_key
 from .recovery_key_v2 import RecoveryKeyQuestion
 from .recovery_keys import keys_of_reported_identities, recovery_key_grant, signature_valid
-from .recovery_keys import reported_identity_ids as listed_report_ids
 from .state_note import disk_failed, not_noted
 from .format2_state import clearly_refused
 from .removed_keys import (
@@ -567,7 +566,7 @@ class RotationService:
 
     def _reported_ids(self, vault: Mapping[str, Any]) -> set[str]:
         """The identities that count as reported: listed so anywhere now, or remembered as such."""
-        listed = listed_report_ids(vault) | reported_identity_ids(vault)
+        listed = reported_identity_ids(vault)
         remembered = getattr(getattr(self._vaults, "roster", None), "reported", None)
         return listed if remembered is None else listed | remembered(vault, identities_of(vault) or {})
 

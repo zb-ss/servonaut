@@ -15,7 +15,7 @@ from typing import Any
 from servonaut.services.api_client import APIError
 
 from . import crypto
-from .display import member_reported, reported_as_lost_or_stolen, terminal_safe
+from .display import terminal_safe
 from .errors import VaultUserError
 from .roster_pins import decode_b64
 from .removed_keys import Revocation, excluded_ids, may_remove, remove_command, revocation, unreadable_sentence
@@ -49,20 +49,6 @@ def check_label(label: Any) -> None:
         or label != label.strip() or terminal_safe(label) != label
     ):
         raise VaultUserError(LABEL_REFUSED)
-
-
-def reported_identity_ids(vault: Mapping[str, Any]) -> set[str]:
-    """The identities a report is listed for: with the identity itself, or in the row of its member."""
-    identities = vault.get("identities")
-    listed = identities.items() if isinstance(identities, Mapping) else ()
-    rows = [entry for entry in vault.get("roster") or [] if isinstance(entry, Mapping) and member_reported(entry)]
-    return {
-        str(identity_id) for identity_id, identity in listed
-        if isinstance(identity, Mapping) and reported_as_lost_or_stolen(identity)
-    } | {
-        str(entry["identity"]["identity_id"]) for entry in rows
-        if isinstance(entry.get("identity"), Mapping) and entry["identity"].get("identity_id")
-    }
 
 
 def keys_of_reported_identities(

@@ -277,6 +277,15 @@ def test_selftest_caller_environment_is_fixed_and_does_not_read_parent(
     }
 
 
+def test_both_packages_give_the_same_self_test_the_same_time() -> None:
+    """Slow machines need well over half a minute for it, whichever package runs it."""
+    desktop = json.loads(
+        (POLICY.parents[1] / "desktop_shell" / "smoke-policy.json").read_text(encoding="utf-8")
+    )
+
+    assert load_smoke_policy(POLICY).selftest_timeout_seconds == desktop["selftest_timeout_seconds"]
+
+
 def test_bounded_process_rejects_excess_output(tmp_path: Path) -> None:
     policy = load_smoke_policy(POLICY)
     with pytest.raises(ArtifactSmokeError, match="output limit"):

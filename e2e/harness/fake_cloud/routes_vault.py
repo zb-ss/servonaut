@@ -47,6 +47,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_public_key,
 )
 
+from e2e.harness.fake_cloud import routes_vault_newer
 from e2e.harness.fake_cloud.routes_auth import bearer_ok, json_body, unauthorized
 from e2e.harness.fake_cloud import routes_vault_discard, routes_vault_format2
 from e2e.harness.fake_cloud.routes_vault_discard import VaultRecovery, retired_identity
@@ -204,10 +205,17 @@ class VaultCloud(VaultFormat2, VaultRecovery):
         self.count_vault_snapshots: Callable[[set[str]], int] = lambda _key_ids: 0
         self.reset()
 
+    def set_newer_format(self, vault_id: str, *, created: bool = False) -> None:
+        """Control: the vault is now in the newer format; with *created* it was made in it."""
+        with self._lock:
+            self._newer[vault_id] = created
+
     def reset(self) -> None:
         with self._lock:
             self._names_last_holders = True
             self._refuses_identity_reset = False
+            #: Vaults in the newer format: True where the vault was made in it.
+            self._newer: dict[str, bool] = {}
             self._identities: dict[int, dict[str, Any]] = {}
             # Identities a user left behind with an identity reset (see ``retire_identity``).
             self._retired_identities: list[dict[str, Any]] = []
@@ -613,15 +621,18 @@ class VaultCloud(VaultFormat2, VaultRecovery):
         with self._lock:
             self._devices[device_id].status = "revoked"
 
-    def retire_identity(self, user_id: int, *, compromised: bool = False) -> str:
+    def retire_identity(self, user_id: int, *, reported: bool = False) -> str:
         """Control: the user's identity is reset, so a fresh ``vault setup`` creates a replacement.
+
+        With *reported* the identity is given up as lost or stolen, and its
+        recovery keys stay, as the real service keeps those older than the report.
 
         The identity moves to the retired list; the user's devices, recovery
         wrap and grants (in every vault) go with it. What the retired identity
         already signed stays on the vaults (versions, grants it made, items it
         wrote), and a vault response still names it where it is referenced.
-        With ``compromised`` it was given up as compromised, which its
-        ``trust_status`` goes on saying. Returns the retired identity's id.
+        A reported identity's ``trust_status`` goes on saying so. Returns the
+        retired identity's id.
 
         The real service confirms a reset by e-mail before it takes effect;
         the fake applies it at once, which is the only simplification here.
@@ -639,7 +650,8 @@ class VaultCloud(VaultFormat2, VaultRecovery):
                 if not any(int(member["user_id"]) == user_id for member in members):
                     raise ValueError(f"user {user_id} has a static roster entry that would keep the old identity")
                 vault["roster"] = [entry for entry in vault["roster"] if entry["user_id"] != user_id]
-            self._retired_identities.append(retired_identity(identity, compromised))
+            report = {"compromised_at": _now()} if reported else {}
+            self._retired_identities.append({**retired_identity(identity, reported), **report})
             del self._identities[user_id]
             self._fixture_keys.pop(user_id, None)
             self._recovery_wraps.pop(user_id, None)
@@ -943,12 +955,21 @@ class VaultCloud(VaultFormat2, VaultRecovery):
                          "approval": {"state": "pending", "expires_at": _approval_expiry(), "attempts_remaining": 1}}
 
     def vault_list(self, user_id: int) -> list[dict[str, Any]]:
-        rows = [self._vault_payload(vault, user_id) for vault in self._vaults.values() if self._role(vault, user_id)]
-        # Only the single team vault carries the people; list rows do not.
-        for row in rows:
+        rows, last = [], []
+        for vault_id, vault in self._vaults.items():
+            created = self._newer.get(vault_id)
+            if created or not self._role(vault, user_id):
+                continue
+            row = self._vault_payload(vault, user_id)
+            # Only the single team vault carries the people; list rows do not.
             row.pop("roster", None)
             row.pop("identities", None)
-        return self.f2_list(rows)
+            if self._newer:
+                row["my_grant_version"] = (row.get("my_grant") or {}).get("version")
+            if created is not None and row.get("my_grant") is None:
+                row["my_role"] = "viewer"
+            (rows if created is None else last).append(row)
+        return self.f2_list(rows) + last
 
     def _role(self, vault: dict[str, Any], user_id: int) -> Optional[str]:
         if vault["kind"] == "personal":
@@ -1067,7 +1088,10 @@ class VaultCloud(VaultFormat2, VaultRecovery):
                 for entry in roster
             ]
             answer["identities"] = self._referenced_identities(vault, roster)
-        return self.f2_vault(answer, vault, user_id)
+        answer = self.f2_vault(answer, vault, user_id)  # which narrows for a reported caller itself
+        if vault["vault_id"] in self._newer:
+            routes_vault_newer.reduce(self, answer)
+        return answer
 
     def create_personal(self, user_id: int, body: dict[str, Any], *, team_slug: Optional[str] = None) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -2014,6 +2038,10 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
         answered = await vault.format2_gate(request, device)
         if answered is not None:
             return answered
+        if device is not None:
+            refused = routes_vault_newer.gate(vault, store, request, handler.__name__, device.user_id)
+            if refused is not None:
+                return refused
         return await handler(request, device)
 
     def route(handler: Any, *, pending: bool = False, unsigned: bool = False) -> Any:

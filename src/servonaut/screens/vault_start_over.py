@@ -36,6 +36,7 @@ from servonaut.services.vault.start_over import (
     StartOverConfirmation,
     StartOverResult,
     StartOverReview,
+    held_ssh_keys,
 )
 from servonaut.utils import demo_display
 from servonaut.utils.markup import literal
@@ -665,6 +666,12 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
     def _refusal_text(self, exc: BaseException, otherwise: str) -> str:
         if isinstance(exc, StartOverRefused) and exc.code in _SECOND_FACTOR:
             return "\n".join(self._second_factor_lines())
+        if isinstance(exc, StartOverRefused) and exc.code == "no_local_identity":
+            return tr("Nothing was removed. This computer has no vault identity yet. Close this page: the Vault "
+                      "screen shows how to add this computer, recover or reset the identity.")
+        # Where only the library is missing, the refusal itself says so.
+        if isinstance(exc, StartOverRefused) and exc.code == "needs_update" and not exc.needs_library:
+            return tr("Your personal vault uses the new vault format. Update Servonaut on this computer to open it.")
         return otherwise
 
     def _give_up_lines(self) -> list[str]:
@@ -748,8 +755,19 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
             lines.append("  • " + tr("Memory Sync: set it up again; this computer then uploads its memory again."))
         if result.removed is None or result.removed.config_snapshots:
             lines.append("  • " + tr("Config sync: your next upload makes a new key."))
-        lines.append("  • " + tr("On your servers: remove the old public keys from authorized_keys."))
+        lines += self._old_key_lines()
         return lines
+
+    def _old_key_lines(self) -> list[str]:
+        """Said whenever the removed vault held SSH keys, or nothing tells whether it did."""
+        review = self._review
+        if review is not None and not held_ssh_keys(review.items_by_type):
+            return []
+        servers = (review.servers or ()) if review is not None else ()
+        names = ", ".join(self._server_name(server) for server in servers)
+        if names:
+            return ["  • " + tr("On {servers}: remove the old public keys from authorized_keys.", servers=names)]
+        return ["  • " + tr("On your servers: remove the old public keys from authorized_keys.")]
 
     def _not_created_lines(self) -> list[str]:
         reason = terminal_safe(self._result.new_vault_error or "")

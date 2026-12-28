@@ -17,13 +17,16 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
-from servonaut.services.api_client import APIError
+from servonaut.services.api_client import APIError, VaultFormatRequiredError
 from servonaut.utils.validation import ValidationError
 
 from . import crypto, newer_items
 from .app_update import needs_app_update, update_needed_message
 from .display import shown_text, terminal_safe
-from .errors import EarlierRemovalFinished, StartOverRefused, loggable_failure, vault_failure_reason
+from .errors import (
+    NO_LOCAL_IDENTITY, EarlierRemovalFinished, StartOverRefused, loggable_failure, vault_failure_reason,
+)
+from .identity_store import IdentityStoreError
 from .newer_vault import takes_newer_path
 from .own_bindings import servers_using_vault
 from .auto_bind import is_personal_server
@@ -88,6 +91,8 @@ class _Checked:
 
 def _refusal(exc: BaseException) -> StartOverRefused:
     """Why a read before the request stops it."""
+    if isinstance(exc, IdentityStoreError) and str(exc) == NO_LOCAL_IDENTITY:
+        return StartOverRefused("no_local_identity")
     if isinstance(exc, APIError) and exc.code in _SERVICE_CODES:
         return StartOverRefused(_SERVICE_CODES[exc.code])
     return StartOverRefused("could_not_check", vault_failure_reason(exc))
@@ -257,7 +262,9 @@ class StartOverFlow:
             raise StartOverRefused("not_personal")
         switch = service.vaults._switch
         if needs_app_update(vault, switch):
-            raise StartOverRefused("needs_update", update_needed_message("Your personal vault").removesuffix("."))
+            # An app that reads the newer format is here only without the library for it.
+            reason = update_needed_message("Your personal vault").removesuffix(".") if switch.ready else ""
+            raise StartOverRefused("needs_update", reason)
         decision = offer(vault, status, switch)
         if decision.kind == "not_offered":
             raise StartOverRefused(_OFFER_CODES.get(decision.reason, decision.reason))
@@ -286,6 +293,8 @@ class StartOverFlow:
     def _require_own_identity(self, status: Mapping[str, Any], user_id: int) -> None:
         """This computer holds the identity the account has now, and it is the signed-in account's."""
         identity = self._service.store.identity
+        if identity is None and not self._service.store.has_persisted_identity():
+            raise StartOverRefused("no_local_identity")
         if identity is None or identity.user_id != user_id:
             raise StartOverRefused("identity_not_ready")
         remote = status.get("remote")
@@ -446,6 +455,8 @@ class StartOverFlow:
             try:
                 await vaults.fetch_vault(vault_id)
                 return False
+            except VaultFormatRequiredError:
+                return False  # there, in a format this version cannot read
             except APIError as exc:
                 if exc.status != 404:
                     raise

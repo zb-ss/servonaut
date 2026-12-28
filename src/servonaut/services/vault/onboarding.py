@@ -404,8 +404,10 @@ def is_awaiting_access(vault: Mapping[str, Any]) -> bool:
 
     Viewers never read team vault items, so they are not waiting for anything.
     """
+    # What a vault of a newer format shows of grants says nothing about them.
     return (
-        vault.get("kind") == "team"
+        not needs_app_update(vault)
+        and vault.get("kind") == "team"
         and vault.get("my_grant") is None
         and vault.get("my_role") in {"owner", "admin", "member"}
     )

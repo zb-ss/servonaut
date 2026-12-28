@@ -782,7 +782,7 @@ class _OnboardingService:
     def can_create_personal_vault(self):
         return self.can_create
 
-    async def reset_impact(self):
+    async def reset_impact(self, reason=None):
         return ResetImpact()
 
     async def confirm_identity(self):

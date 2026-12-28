@@ -43,11 +43,13 @@ from typing import Any, Optional
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.display import terminal_safe
 from servonaut.services.vault.errors import (
+    NO_LOCAL_IDENTITY,
     EarlierRemovalFinished,
     StartOverRefused,
     loggable_failure,
     vault_failure_reason,
 )
+from servonaut.services.vault.identity_store import IdentityStoreError
 from servonaut.services.vault.start_over import (
     CONFIRM_PHRASE,
     STILL_OPENABLE,
@@ -55,6 +57,7 @@ from servonaut.services.vault.start_over import (
     StartOverConfirmation,
     StartOverResult,
     StartOverReview,
+    held_ssh_keys,
 )
 
 logger = logging.getLogger(__name__)
@@ -414,10 +417,10 @@ class _Command:
             self.say(f"No new vault was created. Create one with: {_CREATE_COMMAND}")
 
     def _report_old_keys(self, review: StartOverReview) -> None:
-        if not review.would_remove.credential_bindings:
+        if not held_ssh_keys(review.items_by_type):
             return
         names = ", ".join(terminal_safe(server) for server in review.servers or ())
-        where = names or "the servers that used a key from this vault"
+        where = names or "your servers"
         self.say(f"  On {where}: remove the old public keys from authorized_keys.")
 
     # -- how it ends without a removal ------------------------------------------
@@ -574,6 +577,11 @@ async def run(args: argparse.Namespace, services: Callable[[], Any]) -> int:
     except _NoPersonalVault:
         return command.refuse("no_personal_vault", _NO_PERSONAL_VAULT)
     except StartOverRefused as refused:
+        return command.refuse(refused.code, _refusal_text(refused))
+    except IdentityStoreError as exc:
+        # The vault list cannot even be read without an identity on this computer.
+        code = "no_local_identity" if str(exc) == NO_LOCAL_IDENTITY else "could_not_check"
+        refused = StartOverRefused(code, vault_failure_reason(exc))
         return command.refuse(refused.code, _refusal_text(refused))
     except (asyncio.CancelledError, KeyboardInterrupt):
         if command.result is not None:

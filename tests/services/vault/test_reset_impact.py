@@ -88,10 +88,45 @@ async def test_a_vault_that_cannot_be_read_is_never_passed_as_fine(broken):
     else:
         service.vaults.fetch_vault.return_value = broken or _vault()
     impact = await reset_impact.assess(service)
-    if broken == {"my_grant": {}, "escrow": 1}:
-        assert impact.unchecked == () and impact.team_vaults == ()  # no grant: nothing of mine to lose
-    else:
-        assert impact.unchecked == ("Ops",) and not impact.fully_known
+    assert impact.unchecked == ("Ops",) and not impact.fully_known
+
+
+def _roster(*rows, **changes):
+    return {**_vault(), "roster": list(rows), **changes}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vault", [
+    _roster(_entry(str(ME))),
+    _roster(_entry(ME), _entry(None)),
+    _roster(_entry(ME), _entry(True)),
+    _roster(_entry(ME), None),
+    _roster(_entry(ME), {**_entry(OTHER), "grant": False}),
+    _roster(_entry(ME), {**_entry(OTHER), "grant": {}}),
+    _roster(_entry(ME), my_grant=None),
+    _roster(_entry(ME), my_grant={}),
+], ids=["own-id-as-text", "no-id", "id-not-a-number", "no-entry", "grant-false", "grant-empty", "own-grant-missing",
+        "own-grant-empty"])
+async def test_an_answer_that_leaves_open_who_holds_the_key_is_not_passed_as_fine(vault):
+    impact = await reset_impact.assess(_service(vault))
+    assert impact.unchecked == ("Ops",) and impact.team_vaults == () and not impact.fully_known
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [None, {}, [None], [ROW, None], [ROW, "x"]])
+async def test_a_vault_list_that_cannot_be_read_is_said_to_be_incomplete(rows):
+    service = _service(_vault())
+    service.vaults.list_vaults.return_value = rows
+    impact = await reset_impact.assess(service)
+    assert impact.complete is False and impact.has_personal_vault is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked_at", [True, 1, ""])
+async def test_a_recovery_key_with_an_unreadable_revocation_is_no_way_back(revoked_at):
+    key = {"label": "Safe", "revoked_at": revoked_at, "granted_version": 1}
+    impact = await reset_impact.assess(_service(_vault(escrow=[key])))
+    assert [vault.recovery_key_unsure for vault in impact.team_vaults] == [True]
 
 
 @pytest.mark.asyncio

@@ -35,7 +35,7 @@ from servonaut.utils.validation import ValidationError
 
 from . import crypto, upgrade
 from .identity_map import identities_of
-from .app_keys import AppKeyItems, PersonalVaultNeedsUpdate
+from .app_keys import AppKeyItems, PersonalVaultNeedsUpdate, PersonalVaultUnopenable
 from .app_update import needs_app_update, update_needed_message, vault_called
 from .device_approval import DeviceRefused
 from .device_approver import NOT_CONFIRMED_CODE, Approver
@@ -106,7 +106,6 @@ from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name,
 from .key_change_questions import KeyChangeAnswer
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
-from .app_keys import PersonalVaultUnopenable
 from . import recovery_use
 from .removal import StartOverFlow, recovery_key_labels
 from .start_over import (
@@ -337,6 +336,20 @@ def _host_outcome(outcomes: list[dict[str, Any]], server_id: str) -> dict[str, A
     return next(outcome for outcome in outcomes if outcome["server_id"] == server_id)
 
 
+@contextlib.contextmanager
+def _after_key_change(key_change: Mapping[str, Any] | None) -> Iterator[None]:
+    """A failure inside also says that the vault key was changed before it."""
+    try:
+        yield
+    except Exception as exc:
+        if key_change is None:
+            raise
+        changed = vault_key_rotated_first({
+            "vault_key_rotated": True, "members_skipped": key_change.get("skipped"),
+            "reported_recovery_keys": key_change.get("reported_recovery_keys")})
+        raise VaultUserError(f"{vault_failure_reason(exc).rstrip('.')}. {changed}") from exc
+
+
 async def _remove_key_best_effort(executor: Any, login: str, public_key: str) -> str | None:
     """Remove *public_key* from one host's login; why it stayed, or ``None`` once removed."""
     try:
@@ -500,12 +513,12 @@ async def _process_vault_grants(
             taken = service.vaults.key_change_due(str(vault["vault_id"])) is True
             rotated = await service.rotation.rotate(str(vault["vault_id"]), **approvals.rotating(str(vault["vault_id"])))
             left_out = (rotated or {}).get("skipped") or []
+            reported_keys = (rotated or {}).get("reported_recovery_keys") or []
             rotated_now = True
             reported_items = (rotated or {}).get("reported_items_note")
             earlier_change = (rotated or {}).get("earlier_change")
             keys_line = (rotated or {}).get("recovery_keys_line")
             unnamed = (rotated or {}).get("unnamed_holders_note")
-            reported_keys = (rotated or {}).get("reported_recovery_keys") or []
             if taken:
                 # The rest of this run must not use the key that was just replaced.
                 vault = await service.vaults.fetch_vault(str(vault["vault_id"]))
@@ -678,7 +691,7 @@ async def _retry_blocked_rotations(
         try:
             rotated = await service.rotation.rotate(blocked_id, **rotating(blocked_id))
             said = {key: (rotated or {}).get(key)
-                    for key in ("recovery_keys_line", "unnamed_holders_note", "reported_recovery_keys")}
+                    for key in ("recovery_keys_line", "unnamed_holders_note")}
             for run in runs:
                 if str((run.get("vault") or {}).get("vault_id")) == blocked_id:
                     run.update({key: line for key, line in said.items() if line})
@@ -694,6 +707,14 @@ async def _retry_blocked_rotations(
                 break
         else:
             del blocked[blocked_id]
+            _say_reported_keys(runs, blocked_id, rotated)
+
+
+def _say_reported_keys(runs: list[dict[str, Any]], vault_id: str, rotated: Any) -> None:
+    keys = (rotated or {}).get("reported_recovery_keys")
+    for run in runs:
+        if keys and str((run.get("vault") or {}).get("vault_id")) == vault_id:
+            run["reported_recovery_keys"] = keys
 
 
 def _mark_failed(runs: list[dict[str, Any]], vault_id: str, exc: Exception) -> None:
@@ -711,20 +732,6 @@ def _may_be_closed_vault(exc: BaseException) -> bool:
     if isinstance(exc, APIError):
         return exc.status == 403 and exc.code not in _IDENTITY_CODES
     return isinstance(exc, crypto.UnknownSignerError)
-
-
-@contextlib.contextmanager
-def _after_key_change(key_change: Mapping[str, Any] | None) -> Iterator[None]:
-    """A failure inside also says that the vault key was changed before it."""
-    try:
-        yield
-    except Exception as exc:
-        if key_change is None:
-            raise
-        changed = vault_key_rotated_first({
-            "vault_key_rotated": True, "members_skipped": key_change.get("skipped"),
-            "reported_recovery_keys": key_change.get("reported_recovery_keys")})
-        raise VaultUserError(f"{vault_failure_reason(exc).rstrip('.')}. {changed}") from exc
 
 
 class VaultCommandService:
@@ -1055,6 +1062,8 @@ class VaultCommandService:
         recovery itself verifies it.
         """
         vault = await self.vaults.fetch_vault(vault_id)
+        if needs_app_update(vault):
+            raise _update_needed(vault)  # nothing here says what such a vault holds
         if vault.get("kind") != "personal" or not self.items.is_own_personal_vault(vault):
             return None
         versions = vault.get("versions")
@@ -1778,9 +1787,9 @@ class VaultCommandService:
         has_feature = getattr(self.auth, "has_feature", None)
         return bool(callable(has_feature) and has_feature("personal_vault"))
 
-    async def reset_impact(self) -> ResetImpact:
+    async def reset_impact(self, reason: str | None = None) -> ResetImpact:
         """What an identity reset would lose; never raises."""
-        return await reset_impact.assess(self)
+        return await reset_impact.assess(self, reason)
 
     async def next_step(self, status: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """What this user should do next with their vault (fixed text, safe to show)."""
@@ -3744,7 +3753,9 @@ class VaultCommandService:
         switch = getattr(self.vaults, "_switch", None)
         if switch is not None and switch.ready and escrow_key.strip().upper().startswith("SVTR2"):  # a step back
             raise VaultUserError(NEWER_KEY_OLDER_VAULT)
-        getattr(self.vaults, "require_openable", lambda _vault: None)(vault)
+        # An app that reads the newer format judges such an answer itself, at the read.
+        if (switch is None or not switch.ready) and needs_app_update(vault, switch):
+            raise _update_needed(vault)
         identity = current_identity(self.store)
         self.vaults.require_own_not_reported(vault, identity)
         raw_key = bytearray(crypto.parse_recovery_key(escrow_key, prefix="SVTR1"))

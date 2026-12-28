@@ -190,3 +190,29 @@ def test_a_dry_run_by_name_after_a_lost_answer(journey, fake_cloud, cli, account
 
     assert dry.returncode == 0 and "already removed" in dry.stdout, dry.describe()
     assert "Nothing was removed" not in dry.stdout + dry.stderr, dry.describe()
+
+
+def test_a_computer_without_an_identity_is_told_what_helps(
+    journey, fake_cloud, cli, account_home, servonaut_cmd,
+):
+    """Every device is gone: the account has an identity and a vault, this computer has neither."""
+    fake_cloud.vault.name_last_holders(True)
+    _first, seeded, _key = _computer(journey, fake_cloud, account_home, servonaut_cmd)
+    other = account_home("start-over-cli-new-computer")
+
+    for args in (("--dry-run",), ("--dry-run", "--vault", _NAME), ("--dry-run", "--vault", seeded["vault_id"])):
+        refused = cli(other, "vault", "start-over", *args, "--json")
+        assert refused.returncode == 1, refused.describe()
+        assert json.loads(refused.stdout)["code"] == "no_local_identity", refused.describe()
+        assert "servonaut vault reset-identity --reason lost_all_devices" in refused.stderr, refused.describe()
+        assert "try again" not in refused.stderr, refused.describe()
+
+    returncode, text = _at_terminal(
+        journey, other, servonaut_cmd, "vault", "reset-identity", "--reason", "lost_all_devices",
+        answers=[("Resetting an identity can remove vault access", "")])
+
+    assert returncode == 5, text
+    assert "Could not check all your team vaults" not in text, text
+    assert "Your personal vault" in text, text
+    assert _discards(fake_cloud) == []
+    assert [r for r in fake_cloud.requests(method="POST") if r["path"].endswith("/identity/reset")] == []

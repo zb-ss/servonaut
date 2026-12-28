@@ -102,6 +102,11 @@ def can_discard(vault: Mapping[str, Any]) -> bool:
     return isinstance(capabilities, list) and "discard_vault" in capabilities
 
 
+def held_ssh_keys(items_by_type: Mapping[str, int]) -> bool:
+    """Whether a vault with these items held keys whose public half servers may still accept."""
+    return any(items_by_type.get(item_type) for item_type in ("ssh_key", "break_glass"))
+
+
 def is_closed(vault: Mapping[str, Any]) -> bool:
     """Whether this user cannot open *vault*.
 
@@ -163,6 +168,7 @@ def _refusal(
 ) -> Optional[str]:
     if vault.get("kind") != "personal":
         return "not_personal"
+    # A newer Servonaut can still open it: it is never removed from here.
     if needs_app_update(vault, switch):
         return NEEDS_UPDATE
     if not is_closed(vault):

@@ -51,6 +51,7 @@ def test_every_vault_and_role_is_asked_to_update_and_nothing_else(kind: str, rol
 
     assert code == "needs_update"
     assert onboarding.problem_step(code, vault).message == (_PERSONAL if kind == "personal" else _TEAM)
+    assert not onboarding.is_awaiting_access(vault)
     assert start_over.vault_state(vault) == "needs_update"
     assert start_over.offer(vault, _CONFIRMED).kind == "not_offered"
     with pytest.raises(VaultAppUpdateNeeded, match="update Servonaut"):
@@ -109,6 +110,14 @@ def test_the_headline_says_the_update_first_and_the_other_reason_too() -> None:
 
     assert step.code == "needs_update"
     assert step.message == f'{_TEAM} Nobody holds the key of the team vault "Web" any more. Its items cannot be read.'
+
+
+def test_the_headline_asks_for_the_update_before_anything_else() -> None:
+    waiting = {"kind": "team", "name": "Web", "my_role": "member", "my_grant": None}
+
+    step = onboarding.vault_step([waiting, _reduced("team")], status={}, can_create_personal=False)
+
+    assert (step.code, step.message) == ("needs_update", _TEAM)
 
 
 def test_a_grant_run_over_every_vault_names_those_it_left_out() -> None:

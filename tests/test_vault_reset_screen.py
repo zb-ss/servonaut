@@ -24,7 +24,7 @@ class _Service(_OnboardingService):
         self.impact = impact
         self.requested = 0
 
-    async def reset_impact(self):
+    async def reset_impact(self, reason=None):
         return self.impact
 
     async def reset_identity(self, *, reason, recovery_confirmation):
@@ -157,7 +157,7 @@ class _Lost(_OnboardingService):
         remote = {"identity": {"identity_id": "i", "trust_status": "confirmed"}, "devices": _devices(6)}
         return {"remote": remote, "local_identity": None, "fingerprint": None}
 
-    async def reset_impact(self):
+    async def reset_impact(self, reason=None):
         return ResetImpact((VaultAtStake("v-2", "Platform", "Platform", "web", ("Sam Example",), False),))
 
 

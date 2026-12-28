@@ -191,7 +191,7 @@ class SignInEndedError(APIError):
     """401 after the API refused the stored sign-in for good: sign in again."""
 
 
-#: Why a route refuses an app without the new vault format.
+# Why the service refused something about the vault format; the first one stands for any other.
 VAULT_FORMAT_REASONS = ("vault_format_2", "header_required", "approver_outdated", "new_device_outdated")
 
 

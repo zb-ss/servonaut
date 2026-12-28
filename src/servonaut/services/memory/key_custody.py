@@ -42,7 +42,7 @@ from servonaut.services.memory.interfaces import (
     VaultCustodyUnavailable,
 )
 from servonaut.services.memory.rate_limiter import RateLimitKey, RateLimitWouldBlockError
-from servonaut.services.vault.app_keys import AppKeyItems, PersonalVaultUnopenable
+from servonaut.services.vault.app_keys import AppKeyItems, PersonalVaultNeedsUpdate, PersonalVaultUnopenable
 from servonaut.services.vault.crypto import IntegrityError
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.state_lock import StateLockError
@@ -274,6 +274,12 @@ class MemoryKeyCustody:
         and never runs the periodic custody check, so a start makes no
         ``GET /keys/me`` for someone who never set Memory Sync up.
         """
+        resolution = await self._resolve(quiet)
+        #: The last answer: the personal vault takes a newer version to open.
+        self.vault_needs_update = resolution.reason == PersonalVaultNeedsUpdate.code
+        return resolution
+
+    async def _resolve(self, quiet: bool) -> Resolution:
         try:
             user_id = await self._user_id()
         except _LOOKUP_ERRORS as exc:

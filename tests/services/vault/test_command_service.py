@@ -964,6 +964,31 @@ async def test_ssh_rotation_rotates_a_due_vault_key_before_touching_any_host(mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("due", [True, False])
+async def test_a_stop_after_the_vault_key_change_still_says_that_it_was_changed(monkeypatch, due) -> None:
+    world = _RotationWorld(("server-1",))
+    if due:
+        world.vault["rotation"] = {"required": True, "reasons": ["member_removed"]}
+    service = world.service(monkeypatch)
+    service.rotation.rotate = _rotated_with_a_reported_key(world)
+    service._rotation_targets = AsyncMock(side_effect=VaultUserError("the server is not bound to this item"))
+
+    with pytest.raises(VaultUserError) as stopped:
+        await _rotate_on(service, "server-1")
+
+    said = str(stopped.value)
+    assert "the server is not bound to this item" in said
+    assert ("The vault key was rotated first" in said and '"Office safe" opens the vault' in said) is due
+
+
+def _rotated_with_a_reported_key(world):
+    async def rotate(*args, **kwargs):
+        return {**(await world.rotate(*args, **kwargs) or {}),
+                "reported_recovery_keys": [{"escrow_id": "k", "label": "Office safe"}]}
+    return rotate
+
+
+@pytest.mark.asyncio
 async def test_ssh_rotation_without_a_due_vault_key_leaves_the_vault_key_alone(monkeypatch) -> None:
     world = _RotationWorld(("server-1",))
     service = world.service(monkeypatch)

@@ -313,6 +313,8 @@ class _MemorySyncContentMixin:
         if custody is None:
             return STATE_SETUP_PASSPHRASE
         if self._marker_says_vault(custody, auth):
+            if getattr(custody, "vault_needs_update", False) is True:
+                return STATE_VAULT_NEEDS_UPDATE  # trying again would not help
             # An open vault may no longer hold the key the marker remembers,
             # so only a closed one is answered without looking.
             return None if self._vault_ready() else STATE_LOCKED_VAULT
@@ -394,7 +396,8 @@ class _MemorySyncContentMixin:
             auth = getattr(self.app, "auth_service", None)
             sync = getattr(self.app, "memory_sync_service", None)
             if auth is not None and auth.is_authenticated and auth.has_feature("memory_sync"):
-                local_state = self._custody_state(auth, sync)
+                # What this computer remembers does not outrank a vault it cannot read.
+                local_state = None if state == STATE_VAULT_NEEDS_UPDATE else self._custody_state(auth, sync)
                 if local_state is not None:
                     state = local_state
             body = self.query_one("#msync_body", VerticalScroll)
@@ -667,6 +670,18 @@ class _MemorySyncContentMixin:
             )],
         )
 
+    def _build_update_needed_card(self) -> Container:
+        return self._build_vault_card(
+            trc("memory sync state", "Locked"),
+            tr(
+                "Your personal vault uses the new vault format, so Memory Sync cannot read its key "
+                "on this computer. Update Servonaut."
+            ),
+            [Button(
+                action_label(tr("Open vault"), "v"), variant="primary", id="msync_btn_open_vault"
+            )],
+        )
+
     def _build_vault_retry_card(self) -> Container:
         return self._build_vault_card(
             trc("memory sync state", "Locked"),
@@ -686,18 +701,6 @@ class _MemorySyncContentMixin:
                 "Your personal vault cannot be opened with your vault identity, so "
                 "Memory Sync cannot read its key. Open the Vault screen to see what "
                 "you can do."
-            ),
-            [Button(
-                action_label(tr("Open vault"), "v"), variant="primary", id="msync_btn_open_vault"
-            )],
-        )
-
-    def _build_update_needed_card(self) -> Container:
-        return self._build_vault_card(
-            trc("memory sync state", "Locked"),
-            tr(
-                "Your personal vault uses the new vault format, so Memory Sync cannot read its key "
-                "on this computer. Update Servonaut."
             ),
             [Button(
                 action_label(tr("Open vault"), "v"), variant="primary", id="msync_btn_open_vault"
