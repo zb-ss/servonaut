@@ -156,7 +156,7 @@ def test_a_block_stops_it_and_its_servers_stay_as_last_seen(world):
     assert "Warning: the Journey Cloud inventory could not be refreshed" in text, text
     assert "was blocked on" in text, text
     with world.talk() as app:  # the server list of the app itself
-        app.expect("Journey Cloud · stale:")
+        app.expect("Journey Cloud · not refreshed:")
         app.expect("was blocked on")
         app.press(b"\x11")
         app.finish()
