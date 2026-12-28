@@ -113,8 +113,7 @@ class ListedTwiceScreen(ButtonKeysMixin, WorkspaceScreen):
                     yield ActionButton(tr("Close"), "esc", id="listed_twice_close")
         yield Footer()
 
-    async def on_mount(self) -> None:
-        await super().on_mount()
+    def on_mount(self) -> None:
         if self.is_being_dismantled():
             return
         self._pairs = listed_pairs(self.app)
