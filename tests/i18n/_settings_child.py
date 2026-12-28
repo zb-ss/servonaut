@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from unittest.mock import MagicMock
+from importlib import metadata
+from unittest.mock import MagicMock, patch
 
 from tests.i18n._child import page_texts, screen_texts, warnings
 
@@ -31,6 +32,14 @@ SERVICE_TEXTS = [
 EXAMPLES = ["sample-1", "sample-2", "ssh -W %h:%p bastion"]
 ACCOUNTS = ["aws", "ovh", "ovh-eu", "hetzner", "hetzner-robot"]
 PROVIDERS = ["servonaut", "openai", "anthropic", "gemini", "ollama"]
+# The pages run as a release candidate: unlike "2.0.0", its version has letters in it,
+# which must not count as a word that nobody translated.
+CANDIDATE = "2.0.0rc1"
+_package_version = metadata.version
+
+
+def _candidate_version(package: str) -> str:
+    return CANDIDATE if package == "servonaut" else _package_version(package)
 
 
 class _Host(App):
@@ -79,11 +88,12 @@ async def _collect() -> dict[str, object]:
         "keywords": {spec.id: spec.keywords for spec in PANELS}, "unfound": unfound,
         "warnings": warnings,
         "values": [
-            *PRODUCTS, *SERVICE_TEXTS, *PROVIDERS, *EXAMPLES, *ACCOUNTS,
+            *PRODUCTS, *SERVICE_TEXTS, *PROVIDERS, *EXAMPLES, *ACCOUNTS, CANDIDATE,
             *(code for _, code in AWS_S3_REGIONS),
             *(theme_label(name) for name in app.available_themes),
         ],
     }
 
 
-print(json.dumps(asyncio.run(_collect())))
+with patch.object(metadata, "version", _candidate_version):
+    print(json.dumps(asyncio.run(_collect())))
