@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from servonaut.cli.vault import _plain
+from servonaut.services import format2_switch
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import crypto, left_out
 from servonaut.services.vault.chain import VaultRefused
@@ -401,7 +402,11 @@ async def test_a_row_that_stands_for_nobody_is_in_no_callers_member_list(tmp_pat
 @pytest.mark.parametrize("answered", [5, True, "abc", {"user_id": 3}], ids=["a number", "true", "text", "a map"])
 @pytest.mark.parametrize("on", [True, False], ids=["switch on", "switch off"])
 @pytest.mark.asyncio
-async def test_an_answer_that_is_no_list_is_not_read(tmp_path: Path, answered: Any, on: bool) -> None:
+async def test_an_answer_that_is_no_list_is_not_read(
+    tmp_path: Path, answered: Any, on: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not on:  # the plain stand-in has no client, so it follows the released switch
+        monkeypatch.setattr(format2_switch, "FORMAT2_READY", False)
     service = team(tmp_path) if on else _Service([_item(OWNER, item_id=OTHER_ITEM_ID)])
     rotate = service._rotate
     service._rotate = lambda body: {**rotate(body), "skipped": answered}

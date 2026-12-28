@@ -10,6 +10,7 @@ import pytest
 
 from e2e.harness.processes import require_armed
 from e2e.harness.terminal import _PlainText, _read_until, _start_on_pty
+from tests.format2_position import SWITCHED_ON
 
 from .test_cli_vault import _assert_only_getpass_tty_access
 from .test_identity_approval import OWNER_ID, _json, on_terminal, start_team
@@ -86,17 +87,22 @@ async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
     cast.setup(new_home)
     assert cast.names(new_home).returncode != 0
 
-    def recover() -> tuple[int, str]:
+    def recover(*, asks: bool = True) -> tuple[int, str]:
         code, text = _on_pty(
             journey, new_home, servonaut_cmd,
             lambda shown, given: None if given else (recovery_key if "Escrow recovery key:" in shown else ""),
             "vault", "escrow", "recover", "--vault", vault_id, "--yes")
-        _assert_only_getpass_tty_access(journey)
+        assert ("Escrow recovery key:" in text) is asks, text
+        if asks:
+            _assert_only_getpass_tty_access(journey)
+        else:
+            assert journey.take_escapes() == []
         return code, text
 
     # The new computer never saw the earlier identity, which signed the vault:
     # it is approved first, as the message says.
-    code, text = recover()
+    # With the newer format on, that is said before the recovery key is asked for.
+    code, text = recover(asks=not SWITCHED_ON)
     assert code == 1 and "servonaut vault grants process" in text, text
     approved = on_terminal(journey, new_home, servonaut_cmd, "vault", "grants", "process", "--vault", vault_id)
     assert approved.prompts, approved.text

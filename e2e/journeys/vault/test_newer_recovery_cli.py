@@ -150,10 +150,11 @@ def test_the_printed_key_brings_a_lost_vault_back_and_changes_its_key(
     setup, _key = _setup_with_recovery_confirmation(journey, home, servonaut_cmd)
     assert setup.returncode == 0, setup.text
     _assert_only_getpass_tty_access(journey)
-    released = [sys.executable, "-m", "servonaut.main"]
-    created = run_cli(
-        released, "vault", "create", "--name", "mine", "--json",
-        env=journey.child_env(home), cwd=home.base, armed_log=journey.armed_log, log=journey.children)
+    # A vault from before the newer format: made by the app as released.
+    with released_app_on_purpose():
+        created = run_cli(
+            [sys.executable, "-m", "servonaut.main"], "vault", "create", "--name", "mine", "--json",
+            env=journey.child_env(home), cwd=home.base, armed_log=journey.armed_log, log=journey.children)
     assert created.returncode == 0, created.describe()
     (vault_id,) = vault._vaults
     code, upgraded = _at_terminal(journey, home, servonaut_cmd, "vault", "upgrade", "--vault", vault_id)

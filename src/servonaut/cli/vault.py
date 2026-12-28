@@ -1037,6 +1037,8 @@ async def _accepts_recovery_key_limit(services: Any, vault_id: str) -> bool:
     """Say what a personal vault's recovery key cannot do yet, before it is made."""
     if await _invoke(services, "others_can_read", vault_id=vault_id):
         return True
+    if await _invoke(services, "waits_for_update", vault_id=vault_id):
+        return True  # refused next, and nothing is said about such a vault before that
     print(_RECOVERY_KEY_LIMIT, file=sys.stderr)
     if not sys.stdin.isatty():
         return True

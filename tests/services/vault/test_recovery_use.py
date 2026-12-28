@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from servonaut.services import format2_switch
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import key_change_items, recovery_use
 from servonaut.services.vault.command_service import VaultCommandService
@@ -425,6 +426,8 @@ async def test_no_key_change_is_advised_or_made_with_a_key_that_opens_nothing(
         with pytest.raises(VaultRotationBlockedError, match=NOT_OPEN):
             await owner.rotation.rotate(VAULT)
     else:
+        # A run over one vault by id asks the released switch whether this app opens it.
+        monkeypatch.setattr(format2_switch, "FORMAT2_READY", True)
         said = grant_summary(await VaultCommandService.process_grants(command(owner), vault_id=VAULT))
         assert "The vault key was not changed: " + NOT_OPEN in said
 

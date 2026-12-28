@@ -3042,6 +3042,9 @@ def test_recovery_of_an_older_answer_is_printed_as_it_came(monkeypatch, capsys) 
         async def recover_escrow(self, **_kwargs):
             return dict(answer)
 
+        async def recovery_notice(self, **_kwargs):  # asked for with the newer format on
+            return []
+
         async def recovery_reminders(self):
             return []
 

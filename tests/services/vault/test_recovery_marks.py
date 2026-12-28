@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from servonaut.services import format2_switch
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import recovery_setup, recovery_use
 from servonaut.services.vault.chain import OwnIdentity
@@ -55,7 +56,7 @@ def mark(owner: Loser) -> Any:
 @pytest.mark.parametrize("when", ["listed before", "listed after"])
 @pytest.mark.parametrize("role", ["admin", "member"])
 async def test_a_listed_member_gets_the_new_key_only_after_a_yes(
-    tmp_path: Path, role: str, when: str, approved: bool,
+    tmp_path: Path, role: str, when: str, approved: bool, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner = Loser(tmp_path)
     await owner.lose()
@@ -91,6 +92,8 @@ async def test_a_listed_member_gets_the_new_key_only_after_a_yes(
     owner.service.request_signed = with_approvals
     shown: list[str] = []
     owner.service.sent.clear()
+    # A run over one vault by id asks the released switch whether this app opens it.
+    monkeypatch.setattr(format2_switch, "FORMAT2_READY", True)
     await VaultCommandService.process_grants(
         command(owner), vault_id=VAULT, approval=lambda _entry, number, _changed: shown.append(number) or True)
 

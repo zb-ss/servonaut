@@ -1985,6 +1985,14 @@ class VaultCommandService:
             logger.debug("Could not check who can read the vault: %s", type(exc).__name__)
             return True
 
+    async def waits_for_update(self, vault_id: str) -> bool:
+        """Whether the vault is in a newer format; False when that cannot be checked."""
+        try:
+            return needs_app_update(await self.vaults.get_vault(vault_id))
+        except Exception as exc:  # the action that follows says what is wrong
+            logger.debug("Could not check the vault's format: %s", type(exc).__name__)
+            return False
+
     async def ssh_key_choices(
         self, *, vault_id: str, name_limit: int | None = _NAMED_KEY_CHOICES,
         listing: Mapping[str, Any] | None = None,
