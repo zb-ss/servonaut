@@ -6068,8 +6068,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             effective_filter = cloudwatch.normalize_filter_pattern(raw_filter)
         filter_rewritten = bool(effective_filter) and effective_filter != raw_filter
 
-        from datetime import datetime, timedelta
-        end_time = datetime.utcnow()
+        from datetime import datetime, timedelta, timezone
+        end_time = datetime.now(timezone.utc)
         start_time = end_time - timedelta(hours=max(int(hours_back), 1))
 
         try:
@@ -6198,8 +6198,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 f"got {action_filter!r}."
             )
 
-        from datetime import datetime, timedelta
-        end_time = datetime.utcnow()
+        from datetime import datetime, timedelta, timezone
+        end_time = datetime.now(timezone.utc)
         start_time = end_time - timedelta(hours=max(int(hours_back), 1))
 
         try:
@@ -6285,8 +6285,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('cloudwatch_insights', args, '', False, 'empty_query')
             return "Error: query must not be empty."
 
-        from datetime import datetime, timedelta
-        end_time = datetime.utcnow()
+        from datetime import datetime, timedelta, timezone
+        end_time = datetime.now(timezone.utc)
         start_time = end_time - timedelta(hours=max(int(hours_back), 1))
 
         try:
@@ -6659,8 +6659,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
 
         start_time = None
         if hours_back and int(hours_back) > 0:
-            from datetime import datetime, timedelta
-            start_time = datetime.utcnow() - timedelta(hours=int(hours_back))
+            from datetime import datetime, timedelta, timezone
+            start_time = datetime.now(timezone.utc) - timedelta(hours=int(hours_back))
 
         try:
             events = await cloudtrail.lookup_events(

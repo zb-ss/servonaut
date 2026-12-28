@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -12,6 +12,11 @@ from servonaut.services.interfaces import CloudTrailServiceInterface
 
 # CloudTrail returns at most 50 events per page.
 _API_PAGE_SIZE = 50
+
+
+def event_time_order(event_time: object) -> float:
+    """Sort key of an event's time; one without a time sorts as the oldest."""
+    return event_time.timestamp() if isinstance(event_time, datetime) else float("-inf")
 
 
 @dataclass(frozen=True)
@@ -96,9 +101,9 @@ class CloudTrailService(CloudTrailServiceInterface):
 
         if not start_time:
             lookback = config.cloudtrail_default_lookback_hours
-            start_time = datetime.utcnow() - timedelta(hours=lookback)
+            start_time = datetime.now(timezone.utc) - timedelta(hours=lookback)
         if not end_time:
-            end_time = datetime.utcnow()
+            end_time = datetime.now(timezone.utc)
 
         lookup_attrs = []
         if event_name:
@@ -183,7 +188,7 @@ class CloudTrailService(CloudTrailServiceInterface):
                     resume_tokens[r] = carry
                 all_events.extend(events)
 
-            all_events.sort(key=lambda e: e["event_time"] or datetime.min, reverse=True)
+            all_events.sort(key=lambda e: event_time_order(e["event_time"]), reverse=True)
             return LookupPage(events=all_events, next_token=resume_tokens or None)
 
         return await loop.run_in_executor(None, _fetch)

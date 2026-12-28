@@ -7,7 +7,7 @@ log groups and events are read from the chosen account.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from rich.cells import cell_len
@@ -616,7 +616,7 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         self, region: str, log_group: str, minutes: int, filter_pattern: str
     ) -> None:
         config = self.app.config_manager.get()
-        end_time = datetime.utcnow()
+        end_time = datetime.now(timezone.utc)
         start_time = end_time - timedelta(minutes=minutes)
 
         try:
