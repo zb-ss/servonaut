@@ -658,7 +658,6 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
     # ------------------------------------------------------------------
 
     def on_mount(self) -> None:
-        super().on_mount()
         self.query_one("#updates_status_command", Static).display = False
         self.query_one("#updates_channel_apt_summary", Static).display = False
         if self._status is None:

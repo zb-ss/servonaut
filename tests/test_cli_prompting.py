@@ -129,3 +129,15 @@ def test_a_piped_secret_is_read_without_a_warning_about_echo(monkeypatch, capsys
     said = capsys.readouterr().err
     assert said.startswith("Key: ")
     assert "echo" not in said and "GetPassWarning" not in said and "getpass" not in said
+
+
+def test_ctrl_d_at_the_terminal_stops_although_input_is_piped(monkeypatch):
+    """``getpass`` asks the controlling terminal then, so the end of input is somebody's Ctrl-D."""
+    def ended(*_args, **_kwargs):
+        raise EOFError
+
+    monkeypatch.setattr(prompting.getpass, "getpass", ended)
+    monkeypatch.setattr("sys.stdin", io.StringIO("unused\n"))
+
+    with pytest.raises(prompting.StoppedAtQuestion):
+        prompting.read_hidden("Key: ")

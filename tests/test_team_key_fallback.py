@@ -309,12 +309,11 @@ class TestTeamKeyHint:
         hint = team_key_hint(OWN, [_team_row()], None)
         assert hint == (
             "Team Ops shares this server with its own key, which needs this computer's "
-            "Servonaut Vault identity: set it up with `servonaut vault setup` (or unlock it), "
-            "then connect again."
+            "Servonaut Vault identity: `servonaut vault status` says what to do, then connect again."
         )
 
     def test_the_team_s_own_row_says_so_too(self):
-        assert "`servonaut vault setup`" in team_key_hint(_team_row(), [], SimpleNamespace(is_unlocked=False))
+        assert "`servonaut vault status`" in team_key_hint(_team_row(), [], SimpleNamespace(is_unlocked=False))
 
     def test_an_unlocked_identity_needs_no_setup(self):
         assert team_key_hint(OWN, [_team_row()], SimpleNamespace(is_unlocked=True)) is None

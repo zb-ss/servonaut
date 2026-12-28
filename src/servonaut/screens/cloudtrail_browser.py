@@ -7,7 +7,7 @@ events are read from the chosen account's trail.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from rich.cells import cell_len
@@ -18,6 +18,7 @@ from textual.binding import Binding
 from textual.content import Content
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 
+from servonaut.services.cloudtrail_service import event_time_order
 from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, inert_text, literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
@@ -712,7 +713,7 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         before = len(self._events)
         self._events = self._events + page.events
         self._events.sort(
-            key=lambda e: e.get("event_time") or datetime.min, reverse=True,
+            key=lambda e: event_time_order(e.get("event_time")), reverse=True,
         )
         self._next_token = page.next_token
         self._cap_reached = False
@@ -950,7 +951,7 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         username: str,
         resource_type: str,
     ) -> None:
-        end_time = datetime.utcnow()
+        end_time = datetime.now(timezone.utc)
         start_time = end_time - timedelta(minutes=minutes)
 
         try:

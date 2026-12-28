@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from .interfaces import AIProviderInterface, AIAnalysisServiceInterface
 
-from servonaut.config.secrets import resolve_secret
+from servonaut.config.secrets import reference_problem, resolve_secret
 from servonaut.utils.endpoints import AI_BASE_URL_KEY, EndpointOverrideError, validate_endpoint_url
 
 if TYPE_CHECKING:
@@ -47,6 +47,15 @@ def _keyed_base_url(base_url: str, provider_label: str, api_key: str) -> str:
             f"The {provider_label} API key was not sent: {exc}"
         ) from exc
     return base_url
+
+
+def _missing_key(ai_config) -> str:
+    """Why there is no API key: an unread reference, or none configured."""
+    provider = ai_config.provider
+    problem = reference_problem(
+        f"API key for {provider}", [("AI Provider settings", ai_config.key_for(provider))],
+    )
+    return problem or f"API key is not configured for {provider}."
 
 
 class OpenAIProvider(AIProviderInterface):
@@ -841,7 +850,7 @@ class AIAnalysisService(AIAnalysisServiceInterface):
         ):
             return {
                 'content': (
-                    f'API key is not configured for {ai_config.provider}.\n\n'
+                    f'{_missing_key(ai_config)}\n\n'
                     'Go to Settings (S) → AI Provider and set your API key, '
                     'or use $ENV_VAR syntax to reference an environment variable.'
                 ),
@@ -915,7 +924,7 @@ class AIAnalysisService(AIAnalysisServiceInterface):
         ):
             return {
                 "content": (
-                    f"API key is not configured for {ai_config.provider}.\n\n"
+                    f"{_missing_key(ai_config)}\n\n"
                     "Go to Settings (S) → AI Provider and set your API key, "
                     "or use $ENV_VAR syntax to reference an environment variable."
                 ),

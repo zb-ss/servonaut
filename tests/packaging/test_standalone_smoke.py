@@ -8,6 +8,7 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -530,11 +531,13 @@ def test_run_smoke_reports_why_the_selftest_was_stopped(
         "scripts.standalone_cli.smoke_artifact.run_bounded_process", stop_the_selftest
     )
 
-    with pytest.raises(ArtifactSmokeError, match="timed out"):
+    with pytest.raises(ArtifactSmokeError, match="timed out") as stopped:
         run_smoke(
             SmokeRequest(root, executable, "9.8.7", tmp_path / "evidence"),
             load_smoke_policy(POLICY),
         )
+
+    assert stopped.value.command == "artifact_selftest"
 
 
 def test_run_smoke_rejects_marker_helper_alias(tmp_path: Path) -> None:
@@ -876,3 +879,41 @@ def test_mcp_smoke_interoperates_with_the_sdk_stdio_server(tmp_path: Path) -> No
 
     assert check.tool_count == 1
     assert check.exit_code == 0
+
+
+@pytest.mark.parametrize(("failure", "cleaned_up", "cause"), [
+    ("timeout", False, "time-limit"),
+    ("overflow", True, "output-limit"),
+    ("read-error", True, "output-unreadable"),
+    ("input-error", True, "input-not-taken"),
+    (None, False, "drain-unfinished"),
+])
+def test_a_failed_process_names_its_cause_and_running_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    failure: str | None, cleaned_up: bool, cause: str,
+) -> None:
+    monkeypatch.setattr(
+        "scripts.standalone_cli.smoke_artifact.run_bounded_command_process",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            failure=failure, cleaned_up=cleaned_up, elapsed_seconds=1.25,
+        ),
+    )
+
+    with pytest.raises(ArtifactSmokeError) as stopped:
+        run_bounded_process(
+            ["program"], environment={}, working_directory=tmp_path,
+            timeout_seconds=1, output_limit=10, argv_max_count=4,
+        )
+
+    assert (stopped.value.cause, stopped.value.elapsed_ms) == (cause, 1250)
+
+
+def test_a_process_that_does_not_start_says_so(tmp_path: Path) -> None:
+    with pytest.raises(ArtifactSmokeError) as stopped:
+        run_bounded_process(
+            [str(tmp_path / "missing")], environment={}, working_directory=tmp_path,
+            timeout_seconds=1, output_limit=10, argv_max_count=4,
+        )
+
+    assert stopped.value.cause == "not-started"
+    assert stopped.value.elapsed_ms is not None and stopped.value.elapsed_ms >= 0

@@ -27,6 +27,7 @@ from functools import partial
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from servonaut.config.accounts import AWS, HETZNER, HETZNER_ROBOT, OVH, AccountRef
+from servonaut.config.secrets import UnreadReferenceError
 from servonaut.providers.descriptors import registered, title_for
 from servonaut.services.accounts.fleet import ACCOUNT_KEY, AccountFleet, tag_rows
 from servonaut.services.accounts.registry import (
@@ -928,6 +929,7 @@ async def _checked_listing(
             binding.ref, f"could not be listed ({remembered.detail}; {when})", reference,
         )
     rows, problem, error = await _read_never_listed(binding, qualified)
+    problem = problem.removesuffix(".")  # it goes into brackets in the middle of the note
     if not problem:
         return rows, None
     if error is None:
@@ -938,7 +940,9 @@ async def _checked_listing(
         outcome, detail, keep = TIMEOUT, f"no answer: {problem}", retry_seconds
     else:
         outcome, detail, keep = FAILED, problem, None
-    if record is not None:
+    # An unread token is found without asking the provider, so it is looked at
+    # again each time: a repaired file or variable counts at once.
+    if record is not None and not isinstance(error, UnreadReferenceError):
         record.save(outcome, detail, [], keep_seconds=keep)
     return [], _not_checked(binding.ref, f"could not be listed ({detail})", reference)
 

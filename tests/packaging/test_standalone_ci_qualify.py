@@ -3576,3 +3576,30 @@ def test_native_smoke_status_writer_sanitizes_canaries_and_verifies_schema(
             assert msg not in content
         for msg, _ in ci_qualify._NATIVE_SMOKE_EXIT_FAILURE_CODES:
             assert msg not in content
+
+
+@pytest.mark.parametrize(("command", "named"), [
+    ("artifact_selftest", "artifact_selftest"),
+    (None, None),
+    ("/opt/private/program --flag", None),
+])
+def test_the_saved_status_names_the_failed_command_and_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str | None, named: str | None,
+) -> None:
+    request = _request(tmp_path)
+    _install_successful_fakes(monkeypatch, request, [])
+
+    def stopped(*_args: object, **_kwargs: object) -> None:
+        error = smoke_artifact.ArtifactSmokeError("smoke process timed out: private output")
+        error.command, error.cause, error.elapsed_ms = command, "time-limit", 45_012
+        raise error
+
+    monkeypatch.setattr(ci_qualify, "run_smoke", stopped)
+
+    result = qualify(request)
+
+    text = result.public_status.read_text(encoding="utf-8")
+    assert json.loads(text)["failed_command"] == {
+        "command": named, "cause": "time-limit", "elapsed_ms": 45_012,
+    }
+    assert "private output" not in text and "someone" not in text
