@@ -1,6 +1,7 @@
 """Questions on the command line: one way to read an answer, and Ctrl-C ends it."""
 from __future__ import annotations
 
+import ast
 import io
 import re
 import signal
@@ -22,6 +23,37 @@ def test_only_the_shared_readers_read_the_terminal():
         for number, line in enumerate(path.read_text("utf-8").splitlines(), 1) if _DIRECT.search(line)
     ]
     assert not found, "use prompting.read_line or prompting.read_hidden:\n" + "\n".join(found)
+
+
+# ``input()`` outside ``ctrl_c_interrupts`` that no running event loop can reach, by function.
+_HARMLESS_INPUT = {
+    ("hetzner.py", "_cmd_destroy"): "asked by a plain function, before any event loop",
+    ("memory.py", "_cmd_purge"): "asked by a plain function, before any event loop",
+}
+
+
+def _bare_inputs(path: Path) -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+
+    def walk(node: ast.AST, function: str, guarded: bool) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function, guarded = node.name, False
+        if isinstance(node, ast.With):
+            guarded = guarded or any("ctrl_c_interrupts" in ast.unparse(item.context_expr) for item in node.items)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "input":
+            if not guarded:
+                found.append((path.name, function))
+        for child in ast.iter_child_nodes(node):
+            walk(child, function, guarded)
+
+    walk(ast.parse(path.read_text("utf-8")), "", False)
+    return found
+
+
+def test_every_input_call_is_interruptible_or_listed():
+    found = {call for path in _CLI.glob("*.py") for call in _bare_inputs(path)}
+
+    assert found == set(_HARMLESS_INPUT), "ask inside prompting.ctrl_c_interrupts, or list it with the reason"
 
 
 def test_read_line_asks_on_the_error_stream_and_keeps_the_line_ending(monkeypatch, capsys):
@@ -70,4 +102,5 @@ def test_a_revealed_secret_keeps_its_line_breaks_and_loses_control_characters():
         "plaintext": {"name": "web", "private_key_openssh": "BEGIN\nbody\x1b[31m\nEND\n", "public_key": "ssh-ed25519 A"},
     })
 
-    assert lines == ['SSH key "web" (item ID item-1).', "BEGIN\nbody[31m\nEND"]
+    assert lines == ['SSH key "web" (item ID item-1).', "BEGIN\nbody[31m\nEND",
+                     "(1 character that steers a terminal was left out above: this is not the stored text exactly.)"]

@@ -42,6 +42,7 @@ def test_reveal_shows_every_stored_field():
     assert lines[1:] == [
         "host_keys:", "  ssh-ed25519 AAAA", "  ssh-rsa BBBB[31m",
         "a_later_field: kept", "source kind: typed", "lines:", "one", "two",
+        "(1 character that steers a terminal was left out above: this is not the stored text exactly.)",
     ]
 
 

@@ -60,6 +60,8 @@ def test_vault_parser_takes_only_platform_names_the_service_accepts(capsys) -> N
 
 def test_vault_status_dispatches_through_injected_service(capsys) -> None:
     class Service:
+        store = SimpleNamespace(identity=SimpleNamespace(fingerprint="ab" * 32))
+
         async def status(self):
             return {"local_identity": "ab" * 32, "recovery_wrap": {"present": True}}
 
@@ -129,6 +131,42 @@ def test_declined_device_approval_says_why(capsys) -> None:
     error = capsys.readouterr().err
     assert "safety number was not confirmed; registration was rejected" in error
     assert "RuntimeError" not in error
+
+
+@pytest.mark.parametrize("arrives, said", [
+    (True, "The request was rejected: start `servonaut vault devices add` on the other computer again."),
+    (False, "The rejection did not reach the service, and this request can no longer be approved"),
+])
+def test_ctrl_c_at_the_device_safety_number_rejects_the_request(capsys, monkeypatch, arrives, said) -> None:
+    from servonaut.cli.prompting import StoppedAtQuestion
+    from servonaut.services.vault.errors import VaultUserError
+
+    answers: list[bool] = []
+
+    def stop(_sas):
+        raise StoppedAtQuestion
+
+    class Service:
+        close = MagicMock()
+
+        async def approve_device(self, *, device_id, confirmation):
+            answers.append(confirmation("063 920"))
+            if not arrives:
+                raise ConnectionError("no route")
+            raise VaultUserError("device safety number was not confirmed; registration was rejected")
+
+    monkeypatch.setattr(vault, "_confirm_sas", stop)
+    vault.set_vault_service_factory(Service)
+    try:
+        args = _parser().parse_args(["vault", "devices", "approve", "device-1"])
+        assert vault.handle_vault_command(args) == 130
+    finally:
+        vault.set_vault_service_factory(None)
+
+    error = capsys.readouterr().err
+    assert answers == [False]
+    assert said in error
+    assert "Nothing was changed" not in error
 
 
 def test_rejected_pending_device_says_the_other_device_rejected_it(capsys) -> None:
@@ -794,8 +832,9 @@ def test_vault_status_ends_with_the_next_step(capsys) -> None:
     assert _run_vault(Service, ["vault", "status"]) == 0
 
     out = capsys.readouterr().out.splitlines()
-    assert out[-2:] == ["Next step: Confirm your vault identity: open the link.",
-                        "  Run: servonaut vault identity confirm"]
+    assert out[:2] == ["Next step: Confirm your vault identity: open the link.",
+                       "  Run: servonaut vault identity confirm"]
+    assert out[-1] == "This computer holds no vault keys, so it cannot show your safety number."
 
 
 def test_vault_status_json_carries_the_next_step(capsys) -> None:
@@ -813,6 +852,8 @@ def test_vault_status_json_carries_the_next_step(capsys) -> None:
 
 def test_vault_status_still_works_when_the_next_step_cannot_be_read(capsys) -> None:
     class Service:
+        store = SimpleNamespace(identity=SimpleNamespace(fingerprint="ab" * 32))
+
         async def status(self):
             return {"local_identity": "ab" * 32}
 

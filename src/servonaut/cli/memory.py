@@ -1439,9 +1439,12 @@ class _StdinLines:
 
 
 def _move_secret_provider(prompt: str, name: str, from_stdin: bool, lines: _StdinLines) -> Any:
-    """A blocking provider for one secret: a stdin line, or a hidden prompt on a terminal."""
+    """A provider for one secret: a stdin line, or a hidden prompt on a terminal.
 
-    def provide() -> str:
+    A coroutine, so the question is asked on the main thread and Ctrl-C ends it.
+    """
+
+    async def provide() -> str:
         if from_stdin:
             return lines.read(name)
         if not sys.stdin.isatty():

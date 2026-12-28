@@ -1,7 +1,9 @@
 """Helpers for CLI questions, also ones asked while an asyncio event loop is running.
 
-Every typed answer is read through :func:`read_line` or :func:`read_hidden`, so
-that Ctrl-C ends a question instead of being held back until the next Enter.
+Answers are read through :func:`read_line` or :func:`read_hidden`, so that
+Ctrl-C ends a question instead of being held back until the next Enter. The
+few commands that call ``input()`` themselves do it inside
+:func:`ctrl_c_interrupts`, or ask before any event loop runs.
 """
 from __future__ import annotations
 
@@ -36,7 +38,8 @@ def ctrl_c_interrupts() -> Iterator[None]:
     try:
         previous = signal.signal(signal.SIGINT, signal.default_int_handler)
     except ValueError:
-        # Not the main thread: asyncio.run installed no handler there either.
+        # Only the main thread can set a handler. A question asked from another
+        # thread is not interrupted until Enter, so questions are asked on the main one.
         yield
         return
     try:

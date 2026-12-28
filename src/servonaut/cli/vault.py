@@ -37,6 +37,7 @@ from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.app_update import NEEDS_UPDATE, needs_app_update
 from servonaut.services.vault.start_over import is_closed_personal, vault_state
 from servonaut.services.vault.display import (
+    EXPOSURE_RESOLUTIONS,
     RECOVERY_KEY_ONLY,
     TEAM_VAULT_KEY_NOTE,
     approval_question,
@@ -296,7 +297,7 @@ def add_vault_parser(subparsers: Any) -> None:
     exposure_action = exposures.add_mutually_exclusive_group()
     exposure_action.add_argument("--resolve", default=None, metavar="EXPOSURE_ID")
     exposure_action.add_argument("--rotate-ssh", default=None, metavar="ITEM_ID", help="Rotate an exposed SSH item on selected servers.")
-    exposures.add_argument("--resolution", choices=("rotated", "accepted_risk", "not_deployed"), default=None)
+    exposures.add_argument("--resolution", choices=tuple(EXPOSURE_RESOLUTIONS), default=None)
     exposures.add_argument("--note", default=None)
     exposures.add_argument("--team", default=None, help="Team owning the selected shared servers.")
     exposures.add_argument("--server", action="append", default=[], help="Shared server ID to remediate; repeat for each host.")
@@ -462,13 +463,28 @@ def _own_device_id(services: Any) -> Optional[str]:
     return str(found) if found else None
 
 
+def _own_fingerprint(services: Any) -> Optional[str]:
+    """The identity this computer holds keys of: the only source of "your safety number"."""
+    store = getattr(services, "store", None)
+    found = getattr(getattr(store, "identity", None), "fingerprint", None)
+    if isinstance(found, str) and found:
+        return found
+    has_file = getattr(store, "has_persisted_identity", None)
+    return vault_words.KEYS_LOCKED if callable(has_file) and has_file() is True else None
+
+
 async def _print_step_after(services: Any) -> None:
     """The next step, as `vault status` words it, after a command that changed it."""
     try:
-        step = await _next_step(services, await _invoke(services, "status"))
+        status = await _invoke(services, "status")
+        step = await _next_step(services, status)
     except Exception as exc:  # the command is done whatever this says
         logger.debug("Could not work out the next step: %s", type(exc).__name__)
         return
+    warning = vault_words.status_warning(status, _own_fingerprint(services))
+    _say(warning)
+    if step and step.get("code") == "ready" and not warning:
+        print(step.get("message"))
     _print_next_step(step)
 
 
@@ -591,6 +607,9 @@ def _print_confirmation(result: Any, *, after_setup: bool) -> None:
     elif state == "pending_confirmation" and after_setup:
         print("Confirm your vault identity: open the link we e-mailed to you, or run `servonaut login --force` "
               "(with two-factor) and then `servonaut vault identity confirm`.")
+    elif not after_setup:
+        said = terminal_safe(state).replace("_", " ") if state else "not given by the service"
+        print(f"Your vault identity is not confirmed yet (state: {said}).")
 
 
 def _confirm(args: argparse.Namespace, prompt: str) -> bool:
@@ -728,7 +747,7 @@ async def _finish_reset(services: Any, output: bool) -> None:
 async def _print_reset_done(services: Any, confirmed: Mapping[str, Any], output: bool) -> None:
     """The result, and the next step as `vault status` words it."""
     if not output:
-        _say(vault_words.reset_done(confirmed))
+        _say(vault_words.reset_done(_own_fingerprint(services)))
         await _print_step_after(services)
         return
     try:
@@ -810,6 +829,12 @@ def _read_import_key(path: Path) -> Optional[bytearray]:
 
 _RECOVERY_GROUP_TRIES = 3
 _IMPORT_CANCELLED = "Import cancelled; nothing was stored."
+_ADD_AGAIN = "start `servonaut vault devices add` on the other computer again."
+_REQUEST_REJECTED = f"Stopped. The request was rejected: {_ADD_AGAIN}"
+_REJECTION_LOST = (
+    "Stopped. The rejection did not reach the service, and this request can no longer be approved: "
+    + _ADD_AGAIN
+)
 _NOTHING_RESET = "Stopped. Nothing was reset."
 
 
@@ -831,9 +856,10 @@ def _confirm_recovery_key(recovery_key: str) -> bool:
     print(recovery_key, file=sys.stderr)
     try:
         return all(_ask_recovery_group(number + 1, groups[number]) for number in (first, second))
-    finally:
-        # The immutable input cannot be zeroed, but is never logged or written.
-        pass
+    except StoppedAtQuestion:
+        # Nothing was saved or sent with this key.
+        print("\nThe recovery key shown above belongs to nothing: do not keep it.", file=sys.stderr)
+        raise
 
 
 def _ask_recovery_group(number: int, expected: str) -> bool:
@@ -1484,11 +1510,13 @@ async def _handle(args: argparse.Namespace) -> int:
             if output:
                 _print_json({**status, "next_step": step} if isinstance(status, Mapping) else status)
             else:
-                if step and step.get("code") == "ready":
+                warning = vault_words.status_warning(status, _own_fingerprint(services))
+                _say(warning)
+                if step and step.get("code") == "ready" and not warning:
                     print(step.get("message"))
                 _print_next_step(step)
                 _print_key_changes_required(await _listed_vaults(services), _own_user_id(services))
-                details = vault_words.status(status, _own_device_id(services))
+                details = vault_words.status(status, _own_device_id(services), _own_fingerprint(services))
                 if details:
                     _say(["", *details])
         elif command == "setup":
@@ -1502,7 +1530,7 @@ async def _handle(args: argparse.Namespace) -> int:
             if output:
                 _print_json(result)
             else:
-                _say(vault_words.set_up(result))
+                _say(vault_words.set_up(result, _own_fingerprint(services)))
                 _print_confirmation(result, after_setup=True)
                 await _print_step_after(services)
         elif command == "recover":
@@ -1511,7 +1539,7 @@ async def _handle(args: argparse.Namespace) -> int:
             if output:
                 _print_json(result)
             else:
-                _say(vault_words.recovered(result))
+                _say(vault_words.recovered(result, _own_fingerprint(services)))
                 await _print_step_after(services)
         elif command == "identity":
             result = await _invoke(services, "confirm_identity")
@@ -1519,7 +1547,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_json(result)
             else:
                 _print_confirmation(result, after_setup=False)
-                _say(vault_words.identity_confirmed(result))
+                _say(vault_words.identity_confirmed(_own_fingerprint(services)))
         elif command == "reset-identity":
             if not _confirm_reset(args, await _invoke(services, "reset_impact", reason=args.reason)):
                 return _EXIT_ABORTED
@@ -1573,13 +1601,28 @@ async def _handle(args: argparse.Namespace) -> int:
                         if output:
                             _print_json(joined)
                         else:
-                            _say(vault_words.device_joined(joined))
+                            _say(vault_words.device_joined(_own_fingerprint(services)))
                         break
                     retry_after = approval.get("retry_after") if isinstance(approval, Mapping) else None
                     await asyncio.sleep(max(_approval_poll_delay(services, attempt), retry_after or 0))
                     attempt += 1
             elif args.vault_devices_command == "approve":
-                result = await _invoke(services, "approve_device", device_id=args.device_id, confirmation=_confirm_sas)
+                stops: list[bool] = []
+
+                def compare(sas: str) -> bool:
+                    try:
+                        return _confirm_sas(sas)
+                    except StoppedAtQuestion:
+                        stops.append(True)
+                        return False  # counts like "no": the request is rejected
+
+                try:
+                    result = await _invoke(services, "approve_device", device_id=args.device_id, confirmation=compare)
+                except Exception as exc:
+                    if not stops:
+                        raise
+                    # This sentence is the service's answer to the rejection having arrived.
+                    return stopped(_REQUEST_REJECTED if isinstance(exc, VaultUserError) else _REJECTION_LOST)
                 if output:
                     _print_json(result)
                 else:

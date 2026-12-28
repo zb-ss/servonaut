@@ -109,6 +109,13 @@ _MEMBER_STATUS_LABELS = {
 # A grant run's note on a vault that only its recovery key opens: kept for the wording, not part of --json.
 RECOVERY_KEY_ONLY = "recovery_key_only"
 
+# How an exposure can be closed, as `--resolution` takes it, with the words for each.
+EXPOSURE_RESOLUTIONS = {
+    "rotated": "the key was replaced",
+    "accepted_risk": "accepted risk",
+    "not_deployed": "the key is not on any server",
+}
+
 _DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "active": "Active", "revoked": "Revoked"}
 
 

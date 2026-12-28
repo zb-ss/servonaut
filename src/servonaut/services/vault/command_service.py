@@ -1570,6 +1570,8 @@ class VaultCommandService:
         step = onboarding.identity_step(status)
         if step is onboarding.RESET_IDENTITY:
             step = onboarding.before_reset(step, await self.reset_impact())
+        if step in (onboarding.ADD_DEVICE, onboarding.RECOVER_DEVICE) and self.store.has_persisted_identity():
+            step = onboarding.KEYS_LOCKED  # the keys are here: nothing to add or recover
         if step is None:
             try:
                 vaults = await self.list_vaults()

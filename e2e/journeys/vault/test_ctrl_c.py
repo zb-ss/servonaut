@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.serialization import BestAvailableEncryption
 from e2e.harness.bootstrap import Sandbox
 from e2e.harness.processes import require_armed
 from e2e.harness.terminal import _PlainText, _read_until, _start_on_pty, _wait_reading_terminal
+from e2e.journeys.custody.test_move_key_to_vault import _assert_untouched, _passphrase_account
 from e2e.journeys.vault.test_identity_approval import start_team
 
 pytestmark = [pytest.mark.e2e_pr]
@@ -21,14 +22,24 @@ pytestmark = [pytest.mark.e2e_pr]
 NOTHING = "Stopped. Nothing was changed."
 
 
-def _ctrl_c_at(journey: Any, home: Sandbox, servonaut_cmd: list[str], question: str, *args: str, status: int = 130) -> str:
-    """Run a command on a terminal, press Ctrl-C when *question* waits, and return what was shown."""
+def _ctrl_c_at(
+    journey: Any, home: Sandbox, servonaut_cmd: list[str], question: str, *args: str, status: int = 130,
+    answers: tuple[tuple[str, str], ...] = (),
+) -> str:
+    """Run a command on a terminal, press Ctrl-C when *question* waits, and return what was shown.
+
+    *answers* are the questions before it, each with what to type.
+    """
     process, master = _start_on_pty(
         [*servonaut_cmd, *args], env=journey.child_env(home), cwd=home.base, size=(160, 50),
     )
     screen = _PlainText()
     try:
         deadline = time.monotonic() + 60
+        for asked, typed in answers:
+            assert _read_until(master, screen, lambda text: asked in text, deadline, asked), screen.text
+            _wait_reading_terminal(process.pid, deadline, asked)
+            os.write(master, f"{typed}\n".encode())
         assert _read_until(master, screen, lambda text: question in text, deadline, question), screen.text
         _wait_reading_terminal(process.pid, deadline, question)
         os.write(master, b"\x03")
@@ -84,3 +95,18 @@ async def test_ctrl_c_at_each_kind_of_vault_question(journey, fake_cloud, cli, s
     assert "Cancelled." in stop("[y/N]", "memory", "move-key-to-vault", status=5)
     assert cast.version() == version
     assert Path(owner.home).is_dir()
+
+
+@pytest.mark.timeout(300)
+@pytest.mark.asyncio
+async def test_ctrl_c_at_the_secrets_of_the_key_move(tui, seed, fake_cloud, journey, servonaut_cmd, monkeypatch):
+    account = await _passphrase_account(tui, seed, fake_cloud, journey, servonaut_cmd, monkeypatch)
+    home = journey.ctx.sandbox
+    move = ("memory", "move-key-to-vault", "--yes")
+
+    assert "Cancelled." in _ctrl_c_at(journey, home, servonaut_cmd, "Vault recovery key:", *move, status=5)
+    assert "Cancelled." in _ctrl_c_at(
+        journey, home, servonaut_cmd, "Memory Sync passphrase:", *move, status=5,
+        answers=(("Vault recovery key:", account.recovery_key),),
+    )
+    _assert_untouched(fake_cloud, seed, account)
