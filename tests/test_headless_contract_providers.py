@@ -66,7 +66,7 @@ def test_a_failed_listing_gets_a_note_with_the_title(registered_fake) -> None:  
     )
     checked = _run(_fleet().checked_rows("web-1"))
     assert any(
-        note.startswith("Note: ExampleCloud account 'lab' could not be listed (Token refused.")
+        note.startswith("Note: ExampleCloud account 'lab' could not be listed (Token refused);")
         for note in checked.notes
     )
 

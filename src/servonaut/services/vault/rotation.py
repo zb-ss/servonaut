@@ -125,6 +125,13 @@ def listed_member_name(vault: Mapping[str, Any], identity: Mapping[str, Any]) ->
     return None
 
 
+def _in_team(vault: Mapping[str, Any], identity: Mapping[str, Any]) -> bool:
+    return any(
+        isinstance(entry, Mapping) and entry.get("user_id") == identity.get("user_id")
+        for entry in vault.get("roster", [])
+    )
+
+
 def signer_advice(
     vaults: TeamVaultClient, vault: Mapping[str, Any], item_id: str, item: Mapping[str, Any]
 ) -> str | None:
@@ -139,18 +146,24 @@ def signer_advice(
     name = listed_member_name(vault, signer) or "a member"
     if str(signer.get("identity_id")) not in vaults._candidates(vault):
         return (
-            f"vault item {item_id} was written by {name}, whose new identity cannot be approved yet because "
+            f"vault item {item_id} was saved by {name}, whose new identity cannot be approved yet because "
             f"it is not confirmed. After {name} confirms it, approve its safety number with Process grants or "
             "`servonaut vault grants process`, then rotate again."
         )
     if signer.get("identity_id") in vaults._active_identity_ids(vault):
         return (
-            f"vault item {item_id} was written by {name}, whose new identity is not approved on this "
+            f"vault item {item_id} was saved by {name}, whose new identity is not approved on this "
             "computer. Approve their new safety number with Process grants or "
             "`servonaut vault grants process`, then rotate again."
         )
+    if not _in_team(vault, signer):
+        return (
+            f"vault item {item_id} was saved by somebody who is no longer in this team and whose identity this "
+            "computer never approved. Approve that identity's safety number with Process grants or "
+            "`servonaut vault grants process`, then rotate again."
+        )
     return (
-        f"vault item {item_id} was written with an earlier identity of {name} that this computer never "
+        f"vault item {item_id} was saved with an earlier identity of {name} that this computer never "
         "approved. Approve its safety number with Process grants or `servonaut vault grants process`, "
         "then rotate again."
     )
