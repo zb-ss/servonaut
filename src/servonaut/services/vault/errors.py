@@ -240,6 +240,15 @@ KEYS_UNREADABLE = (
 )
 
 
+def keys_of_another_account(key_file: str) -> str:
+    """Said by every way that would replace the key file of another account; nothing names whose it is."""
+    return (
+        "the vault keys on this computer belong to another Servonaut account, so they were not replaced. "
+        f"Sign in as that account, or move {key_file} somewhere safe to use this account here; "
+        "to switch back, swap the two files"
+    )
+
+
 class VaultDeviceRejected(VaultUserError):
     """A waiting device's request was rejected, and the service took the rejection."""
 

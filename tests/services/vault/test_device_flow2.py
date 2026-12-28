@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -360,6 +361,22 @@ async def test_keys_that_cannot_be_stored_withdraw_the_request(
         await computer.flow.finish(approval=approval)
 
     assert computer.service.sent == sent and computer.owed() == frozenset() and not computer.flow.active
+
+
+@pytest.mark.asyncio
+async def test_the_key_file_of_another_account_stays_and_the_request_is_withdrawn(computer: Computer) -> None:
+    approval = await computer.approved()
+    IdentityStore(computer.path / "vault_keys.json", environment_key=WRAP).save_new(
+        IdentityStore.generate_identity(identity_id=str(uuid.uuid4()), user_id=USER + 1))
+    before = (computer.path / "vault_keys.json").read_bytes()
+    computer.service.sent.clear()
+
+    with pytest.raises(VaultUserError, match="belong to another Servonaut account"):
+        await computer.flow.finish(approval=approval)
+
+    assert (computer.path / "vault_keys.json").read_bytes() == before
+    assert computer.service.sent == [("POST", "/own/reject")]
+    assert computer.owed() == frozenset() and not computer.flow.active and computer.unlocked == 0
 
 
 @pytest.mark.asyncio

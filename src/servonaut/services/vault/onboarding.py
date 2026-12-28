@@ -84,6 +84,17 @@ KEYS_OTHER_ACCOUNT = NextStep(
     "The vault keys on this computer belong to another Servonaut account. "
     "Sign in as that account to use them.",
 )
+
+
+def keys_other_account(key_file: str) -> NextStep:
+    """:data:`KEYS_OTHER_ACCOUNT`, naming the file to move for using this account here."""
+    return replace(KEYS_OTHER_ACCOUNT, message=(
+        "The vault keys on this computer belong to another Servonaut account. "
+        f"Sign in as that account, or move {key_file} somewhere safe to use this account here. "
+        "To switch back, swap the two files."
+    ))
+
+
 REMOVED_DEVICE = NextStep(
     "device_removed",
     "This computer is no longer one of your vault devices. Recover it with your recovery key, "
