@@ -58,7 +58,7 @@ def _at_terminal(journey, home, servonaut_cmd, *args, yes: bool = True, paper: s
             text = screen.text
             if text.count("Re-enter recovery group") > groups:
                 number = int(text.split("Re-enter recovery group ")[groups + 1].split(":")[0])
-                words = next(word for word in reversed(text.split()) if word.startswith("SVTR")).split("-")
+                words = next(word for word in reversed(text.split()) if word.startswith("SVTR") and "-" in word).split("-")
                 os.write(master, (words[number - 1] + "\n").encode("ascii"))
                 groups += 1
             elif text.count("Escrow recovery key:") > len(typed):

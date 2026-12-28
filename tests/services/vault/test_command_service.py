@@ -137,6 +137,7 @@ async def test_async_confirmation_is_supported() -> None:
 @pytest.mark.asyncio
 async def test_add_device_returns_server_deadline_and_discards_on_bad_registration() -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.store.check_can_keep_key = lambda _user_id: None  # this computer can keep a key
     expiry = (datetime_module.datetime.now(datetime_module.timezone.utc) + datetime_module.timedelta(minutes=5)).isoformat()
     pending = SimpleNamespace(device=SimpleNamespace(device_id="11111111-1111-4111-8111-111111111111"))
     identity = MagicMock()
@@ -311,7 +312,7 @@ async def test_setup_locked_existing_custody_is_never_overwritten_by_identity_ra
     ))
     service.identity = identity
 
-    with pytest.raises(RuntimeError, match="local vault identity already exists"):
+    with pytest.raises(RuntimeError, match="already has vault keys"):
         await service.setup(
             device_name="new device", platform="linux", recovery_confirmation=lambda _key: True,
         )
@@ -3043,6 +3044,7 @@ def test_an_unwritable_state_file_never_blocks_unlocking(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_add_device_names_this_computer_and_cancel_withdraws_the_request(monkeypatch) -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.store.check_can_keep_key = lambda _user_id: None  # this computer can keep a key
     monkeypatch.setattr("servonaut.services.vault.command_service.platform_module.node", lambda: "workstation")
     identity = MagicMock()
     identity.begin_pending_device.return_value = SimpleNamespace(device=SimpleNamespace(device_id="dev-1"))
@@ -3068,6 +3070,7 @@ async def test_add_device_names_this_computer_and_cancel_withdraws_the_request(m
 @pytest.mark.asyncio
 async def test_a_failed_recover_withdraws_its_device_and_leaves_no_keys() -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.store.check_can_keep_key = lambda _user_id: None  # this computer can keep a key
     identity = MagicMock()
     identity.register_pending_device = AsyncMock(return_value={"identity": {"identity_id": "x"}})
     identity.fetch_recovery_wrap = AsyncMock(return_value={"blob": "AAAA"})
@@ -3115,6 +3118,7 @@ async def test_a_valid_key_of_another_identity_says_so_and_withdraws_the_device(
     from servonaut.services.vault.identity_client import RecoveryKeyMismatchError
 
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.store.check_can_keep_key = lambda _user_id: None  # this computer can keep a key
     identity = MagicMock()
     identity.register_pending_device = AsyncMock(return_value={"identity": {"identity_id": "x"}})
     identity.fetch_recovery_wrap = AsyncMock(return_value={"blob": "AAAA"})

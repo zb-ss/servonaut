@@ -6,7 +6,11 @@ from typing import Any, Callable
 
 from servonaut.i18n import tr, trn
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake, request_was_refused
+from servonaut.services.vault.reset_impact import (
+    ResetImpact,
+    VaultAtStake,
+    request_was_refused,
+)
 from servonaut.utils.markup import literal
 
 Scrub = Callable[[object], str]
@@ -60,7 +64,7 @@ def _doubt_line(doubt: str) -> str:
                   "publishes them.")
     if doubt == "unconfirmed":
         return tr("Its recovery key may not open it: this computer cannot confirm that it does.")
-    return tr("Its recovery key may not open it: it gets the vault's key only when that key is next changed.")
+    return tr("Its recovery key may not open it: it may not have the vault's current key yet.")
 
 
 def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:

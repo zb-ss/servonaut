@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -374,3 +377,42 @@ def test_a_broken_section_never_stops_the_registry(
     registry = AccountRegistry(config)
     assert registry.fleet("examplecloud") is None
     assert "ExampleCloud is not available" in caplog.text
+
+
+def test_a_provider_without_accounts_is_skipped_before_anything_else(caplog) -> None:
+    config = AppConfig()
+    config.ovh.enabled = False
+    # Reading every account label would fail on this section.
+    config.ovh.accounts = [OVHAccount(label="other", cloud_project_ids=None)]
+    register_provider(
+        ProviderDescriptor("examplecloud", "ExampleCloud", frozenset(("list",))),
+        accounts=lambda _c: [],
+    )
+    try:
+        registry = AccountRegistry(config)
+        assert registry.configured_accounts("examplecloud") == []
+        assert registry.fleet("examplecloud") is None
+    finally:
+        unregister_provider("examplecloud")
+    assert "ExampleCloud is not available" not in caplog.text
+
+
+def test_a_provider_without_accounts_loads_no_account_code() -> None:
+    script = """
+import sys
+from servonaut.config.schema import AppConfig
+from servonaut.providers.descriptors import ProviderDescriptor, register_provider
+from servonaut.services.accounts import AccountRegistry
+
+register_provider(
+    ProviderDescriptor("examplecloud", "ExampleCloud", frozenset(("list",))),
+    accounts=lambda _c: [],
+)
+AccountRegistry(AppConfig())
+assert "servonaut.providers.cached" not in sys.modules
+"""
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(path for path in sys.path if path))
+    child = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=120,
+    )
+    assert child.returncode == 0, child.stderr

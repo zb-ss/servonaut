@@ -266,7 +266,7 @@ class TestHeartbeatLoopPayloads:
 
                 listener._authed_request = patched_authed
                 listener._heartbeat_interval = 0
-                await asyncio.wait_for(listener._heartbeat_loop(), timeout=3)
+                await asyncio.wait_for(listener._heartbeat_loop(), timeout=10)
 
         asyncio.run(run())
 

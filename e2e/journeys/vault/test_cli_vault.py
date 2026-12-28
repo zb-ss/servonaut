@@ -166,7 +166,7 @@ def test_vault_cli_default_factory_setup_device_add_items_binding_and_ca(
         servonaut_cmd, "vault", "devices", "add", "--device-name", "second-device", "--platform", "linux",
         env=secondary_env, cwd=secondary.base, armed_log=journey.armed_log, log=journey.children,
     ) as added:
-        device_id = added.expect(r"device_id: ([0-9a-f-]{36})").group(1)
+        device_id = added.expect(r"devices approve ([0-9a-f-]{36})").group(1)
         approved = _approve_device_with_sas(journey, primary, servonaut_cmd, device_id)
         assert approved.returncode == 0, approved.text
     assert added.result is not None and added.result.returncode == 0, added.result.describe() if added.result else ""

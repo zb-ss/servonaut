@@ -7,6 +7,8 @@ import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
+from . import crypto
+
 # Bidirectional-text controls that can make a shown name read differently.
 _BIDI_CONTROLS = frozenset("‎‏‪‫‬‭‮⁦⁧⁨⁩")
 
@@ -148,6 +150,25 @@ _MEMBER_STATUS_LABELS = {
     "granted": "Has access",
     "not_eligible": "No vault access (viewer)",
 }
+
+# A grant run's note on a vault that only its recovery key opens: kept for the wording, not part of --json.
+RECOVERY_KEY_ONLY = "recovery_key_only"
+
+# How an exposure can be closed, as `--resolution` takes it, with the words for each.
+EXPOSURE_RESOLUTIONS = {
+    "rotated": "the key was replaced",
+    "accepted_risk": "accepted risk",
+    "not_deployed": "the key is not on any server",
+}
+
+def safety_number(fingerprint: Any) -> str:
+    """The safety number of *fingerprint* (hex), or "" where it is not one."""
+    try:
+        raw = bytes.fromhex(fingerprint)
+        return crypto.safety_number(raw) if len(raw) == 32 else ""
+    except (TypeError, ValueError):
+        return ""
+
 
 _DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "active": "Active", "revoked": "Revoked"}
 
@@ -666,6 +687,11 @@ def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
             label = f"the vault {terminal_safe(vault.get('vault_id') or '')}".rstrip()
         reason = terminal_safe(failure.get("reason") or "")
         said = f"{label[0].upper()}{label[1:]} was not processed"
+        command = run.get(RECOVERY_KEY_ONLY)
+        if command is not None:  # another run cannot open it
+            how = f"; run `{terminal_safe(command)}`" if command else ""
+            sentences.append(f"{said}: it opens with its recovery key only{how}.")
+            continue
         again = "" if failure.get("retry_helps") is False else " Run this again to retry it."
         sentences.append(f"{said}{f': {reason}' if reason else ''}.{again}")
     return sentences

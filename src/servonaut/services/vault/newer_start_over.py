@@ -13,7 +13,6 @@ import base64
 from collections.abc import Mapping
 from typing import Any
 
-from .errors import StartOverRefused
 from . import crypto, crypto_v2, newer_grants
 from .chain import FIRST_SIGHT, FORMAT_ONE, FORMAT_TWO
 from .display import shown_text

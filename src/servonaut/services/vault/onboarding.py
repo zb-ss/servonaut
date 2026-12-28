@@ -66,6 +66,24 @@ RECOVER_DEVICE = NextStep(
     "servonaut vault recover",
     "vault_recover",
 )
+KEYS_LOCKED = NextStep(
+    "keys_locked",
+    "Unlock your system keyring (your desktop's password store), then try again. If it is unlocked "
+    "already and this stays, run `servonaut vault devices add` or `servonaut vault recover`.",
+    "servonaut vault status",
+)
+#: The key file cannot be read, or the signed-in account is not known: no way out is named.
+KEYS_UNKNOWN = NextStep(
+    "keys_locked",
+    "Unlock your system keyring (your desktop's password store), then try again.",
+    "servonaut vault status",
+)
+#: The keys here are not this account's, so only signing in as their account is named.
+KEYS_OTHER_ACCOUNT = NextStep(
+    "keys_other_account",
+    "The vault keys on this computer belong to another Servonaut account. "
+    "Sign in as that account to use them.",
+)
 REMOVED_DEVICE = NextStep(
     "device_removed",
     "This computer is no longer one of your vault devices. Recover it with your recovery key, "

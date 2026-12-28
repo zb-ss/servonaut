@@ -14,7 +14,7 @@ from ..format2_switch import Format2Switch
 from .ca_pins import CaPinStore
 from .chain import OwnIdentity
 from .device_approval import Action, DeviceRefused, pin_registration
-from .errors import VaultUserError, vault_format_message
+from .errors import VaultDeviceRejected, VaultUserError, vault_format_message
 from .identity_store import IdentityStore
 
 _DEVICES = "/api/v1/vault/devices"
@@ -92,7 +92,7 @@ class Approver:
             raise
         if not await confirm(comparison.code):
             await self._reject(device_id)
-            raise VaultUserError(NOT_CONFIRMED_CODE)
+            raise VaultDeviceRejected(NOT_CONFIRMED_CODE)
         approval = comparison.approve(
             comparison.code, exposed=self._exposed(own, await self._identity_client.status()))
         result = await self._signed("POST", f"{_DEVICES}/{device_id}/approve", signer, approval.body)

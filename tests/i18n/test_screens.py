@@ -123,8 +123,8 @@ def test_the_manual_keeps_its_shape_in_every_language(tmp_path: Path) -> None:
 _TRANSLATED = re.compile("⟦[^⟦⟧]*⟧")
 # An example in an empty field: a path, an address, a host or an id, never a plain word.
 _EXAMPLE = re.compile(r"\S*[/~.:=_\d-]\S*|EUR|en|auto|Servonaut")
-# The Google Cloud and Azure pages are a preview and not converted yet.
-_PAGES_NOT_CONVERTED = {"gcp", "azure"}
+# The Azure page is a preview and not converted yet.
+_PAGES_NOT_CONVERTED = {"azure"}
 
 
 def _untranslated(text: str, values: list[str]) -> str:

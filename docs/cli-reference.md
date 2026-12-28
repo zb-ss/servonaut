@@ -863,7 +863,8 @@ fingerprint for you to check before it is pinned.
 waiting for it. On a terminal it asks about each member who needs your
 approval first (a changed vault identity, for example), showing their name,
 role and safety number; answer `y` only after they confirm the same safety
-number. Without a terminal, or with `--yes`, such members stay pending.
+number. Without a terminal, or with `--yes`, such members stay pending. A member
+reads their own number with `servonaut vault status` or on the Vault screen.
 
 Any member can run `grants process` to approve a changed or earlier vault
 identity that keeps a team vault closed on this computer; it shows the

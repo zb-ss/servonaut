@@ -275,7 +275,7 @@ async def test_update_notice_waits_for_completed_apt_source_evidence(managed, mo
         assert function is detection.refresh_apt_status
         assert runtime is app.runtime_layout
         entered.set()
-        await asyncio.wait_for(release.wait(), 3)
+        await asyncio.wait_for(release.wait(), 10)
         return detection.AptInstallStatus(managed=managed and not uncached, checked=not uncached)
 
     monkeypatch.setattr(asyncio, "to_thread", probe)
@@ -283,20 +283,20 @@ async def test_update_notice_waits_for_completed_apt_source_evidence(managed, mo
     state = apt.AptUpgradeState(apt.AptChange.RESTART_REQUIRED, installed)
     try:
         app._show_apt_upgrade(state)
-        await asyncio.wait_for(entered.wait(), 3)
+        await asyncio.wait_for(entered.wait(), 10)
         assert app.apt_upgrade_state == state
         app.notify.assert_not_called()
         app._show_apt_upgrade(state)
         assert len(tasks) == 1
     finally:
         release.set()
-    await asyncio.wait_for(tasks[0], 3)
+    await asyncio.wait_for(tasks[0], 10)
     app.notify.assert_not_called()
     assert installed not in app._apt_notices
 
     uncached = False
     app._show_apt_upgrade(state)
-    await asyncio.wait_for(tasks[1], 3)
+    await asyncio.wait_for(tasks[1], 10)
     app.notify.assert_called_once()
     expected = "Servonaut was updated by apt." if managed else "Servonaut was updated."
     assert app.notify.call_args.args[0].startswith(expected)

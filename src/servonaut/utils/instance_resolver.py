@@ -119,7 +119,11 @@ def describe_candidate(row: dict, candidates: Sequence[dict] = ()) -> str:
         title = descriptors.title_for(provider)
     else:
         title = _PROVIDER_TITLES.get(provider) or str(row.get("provider") or "").strip() or provider
-    details = ", ".join(part for part in (instance_id if instance_id != ref else "", title) if part)
+    parts = [instance_id if instance_id != ref else "", title]
+    if instance_id == ref and is_contract_row(row):
+        # An id alone tells nobody which server it is.
+        parts += [descriptors.project_of(row), str(row.get("region") or "")]
+    details = ", ".join(part for part in parts if part)
     return f"{ref} ({details})" if details else ref
 
 

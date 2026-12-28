@@ -95,6 +95,15 @@ InstanceListScreen.-chat-open .fleet-chip-divider {
     display: none;
 }
 
+/* The two groups do not fit side by side (see _sync_chip_layout). */
+#fleet_filters.-chips-stacked #fleet_chip_row {
+    layout: vertical;
+}
+
+#fleet_filters.-chips-stacked .fleet-chip-divider {
+    display: none;
+}
+
 /* A chip is one row by default: a faint panel fill says "click me" while it
    costs no height. Roomy terminals draw outlined pills instead (below). */
 .fleet-chip {

@@ -44,6 +44,9 @@ def _widget_files() -> list[pathlib.Path]:
 # ---------------------------------------------------------------------------
 ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
     [
+        # The lasting notes above the server list are styled by their own
+        # class (FleetNotes.DEFAULT_CSS); the id is a stable name for them.
+        "fleet_notes",
         # files_dialogs.py ConflictDialog: the four action buttons sit in the
         # dialog's button row and take the shared Button/dialog defaults; the
         # ids exist only for the dialog's handlers and for tests.
@@ -1556,10 +1559,14 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         'discard-confirm',
         'discard-message',
         'gcp',
-        'gcp_credentials_path',
         'gcp_enabled',
-        'gcp_project_ids',
-        'gcp_zones',
+        # Google Cloud account buttons: .accounts-action / .gcp-account-form-action
+        'btn_gcp_account_add',
+        'btn_gcp_account_cancel',
+        'btn_gcp_account_edit',
+        'btn_gcp_account_remove',
+        'btn_gcp_account_save',
+        'btn_gcp_account_test',
         'general',
         'general_cache_ttl',
         'general_default_key',

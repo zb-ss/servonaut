@@ -90,6 +90,7 @@ from .errors import (
     VaultDuplicateKey,
     VaultKeyInUse,
     VaultRecoveryNotConfirmed,
+    VaultDeviceRejected,
     VaultUserError,
     is_transport_failure,
     loggable_failure,
@@ -98,7 +99,7 @@ from .errors import (
 from .grant_processor import GrantProcessor, describe_run
 from .identity_review import IdentityReview, RunAnswers
 from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform, platform_value
-from .identity_store import IDENTITY_EXISTS, IdentityStore
+from .identity_store import IDENTITY_EXISTS, IdentityStore, IdentityStoreError
 from . import recovery_key_admin
 from . import recovery_reminder, recovery_setup
 from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
@@ -746,6 +747,18 @@ def _explains_closed(command: Callable[..., Awaitable[_T]]) -> Callable[..., Awa
     return explained
 
 
+def _key_file_owner(facade: Any) -> int | None:
+    """The account of the key file on this computer, when that can be read."""
+    read = getattr(getattr(facade, "store", None), "stored_user_id", None)
+    return read() if callable(read) else None
+
+
+def _missing_identity_reason(store: Any) -> str:
+    """Why no identity is unlocked, as the store words it."""
+    reason = getattr(store, "missing_identity_reason", None)
+    return reason() if callable(reason) else NO_LOCAL_IDENTITY
+
+
 class VaultCommandService:
     """Concrete facade used by ``servonaut vault`` and ``servonaut ca``."""
 
@@ -1096,7 +1109,7 @@ class VaultCommandService:
     def device_signer(self) -> Any:
         """This device's request signer, for features that sign their own service calls."""
         if self.store.identity is None:
-            raise VaultUserError(NO_LOCAL_IDENTITY)
+            raise VaultUserError(_missing_identity_reason(self.store))
         return self.store.signer()
 
     async def has_remote_identity(self) -> bool:
@@ -1113,7 +1126,7 @@ class VaultCommandService:
         """
         local = self.store.identity
         if local is None:
-            raise VaultUserError(NO_LOCAL_IDENTITY)
+            raise VaultUserError(_missing_identity_reason(self.store))
         _check_recovery_key(recovery_key)
         wrap = await self.identity.fetch_recovery_wrap()
         try:
@@ -1319,7 +1332,10 @@ class VaultCommandService:
         # remote preflight: another device can create the remote identity
         # between requests, while this file remains the user's only custody.
         if self.store.has_persisted_identity():
-            self.store.load()
+            try:
+                self.store.load()
+            except (IdentityStoreError, crypto.VaultCryptoError) as exc:
+                raise VaultUserError(IDENTITY_EXISTS) from exc
             raise VaultUserError(IDENTITY_EXISTS)
         remote = await self.identity.status()
         if isinstance(remote, Mapping) and isinstance(remote.get("identity"), Mapping):
@@ -1385,7 +1401,7 @@ class VaultCommandService:
 
     async def confirm_identity(self) -> dict[str, Any]:
         if self.store.identity is None:
-            raise VaultUserError(NO_LOCAL_IDENTITY)
+            raise VaultUserError(_missing_identity_reason(self.store))
         return await self.identity.confirm_identity()
 
     async def list_devices(self) -> list[dict[str, Any]]:
@@ -1457,6 +1473,7 @@ class VaultCommandService:
                 self._explain_recovery(exc)
                 raise
         user_id = await self._user_id()
+        self.store.check_can_keep_key(user_id)
         self.identity.begin_pending_device()
         try:
             registered = await self.identity.register_pending_device(
@@ -1516,6 +1533,7 @@ class VaultCommandService:
             self._approval_deadline(started["expires_at"])
             return started
         user_id = await self._user_id()
+        self.store.check_can_keep_key(user_id)
         pending = self.identity.begin_pending_device()
         self._shown_safety_number = None
         try:
@@ -1660,7 +1678,7 @@ class VaultCommandService:
             raise
         if not await self._confirmed(confirmation, safety_number):
             await self.identity.reject_device(device_id, reason="sas_mismatch")
-            raise VaultUserError(NOT_CONFIRMED_CODE)
+            raise VaultDeviceRejected(NOT_CONFIRMED_CODE)
         return await self.identity.approve_pinned_device(
             pin, approval, approver_nonce=approver_nonce, confirmed_sas=safety_number,
         )
@@ -1807,13 +1825,28 @@ class VaultCommandService:
         """What an identity reset would lose; never raises."""
         return await reset_impact.assess(self, reason)
 
+    async def _account_of_keys(self) -> int | None:
+        """The signed-in account, to set beside the key file's; ``None`` when it cannot be told."""
+        try:
+            return await self._user_id()
+        except Exception as exc:  # noqa: BLE001 - "not known" is an answer, never a failed status
+            logger.debug("Could not tell the signed-in account (%s)", type(exc).__name__)
+            return None
+
     async def next_step(self, status: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """What this user should do next with their vault (fixed text, safe to show)."""
         if status is None:
             status = await self.status()
         step = onboarding.identity_step(status)
+        owner = _key_file_owner(self)
+        account = await self._account_of_keys() if owner is not None else None
+        if type(account) is int and owner != account:
+            return onboarding.KEYS_OTHER_ACCOUNT.to_dict()
         if step is onboarding.RESET_IDENTITY:
             step = onboarding.before_reset(step, await self.reset_impact())
+        if step in (onboarding.ADD_DEVICE, onboarding.RECOVER_DEVICE) and self.store.has_persisted_identity():
+            # The keys are here. Only this account's own keys get the way out of a lost key.
+            step = onboarding.KEYS_LOCKED if owner is not None and owner == account else onboarding.KEYS_UNKNOWN
         if step is None:
             try:
                 vaults = await self.list_vaults()
@@ -4639,7 +4672,7 @@ class VaultCommandService:
     def _ca(self, team: str) -> CertificateAuthorityClient:
         identity = self.store.identity
         if identity is None:
-            raise VaultUserError(NO_LOCAL_IDENTITY)
+            raise VaultUserError(_missing_identity_reason(self.store))
         return CertificateAuthorityClient(self.api, team, identity.device, identity.device.device_id, self.store)
 
     async def ca_status(self, *, team: str) -> dict[str, Any]:

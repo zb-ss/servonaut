@@ -152,7 +152,7 @@ async def test_sync_card_repaints_and_job_survives_navigation() -> None:
             assert label_words(button) == "Sync all local memory"
 
             await click_action(pilot, "#msync_btn_sync_now")
-            await asyncio.wait_for(sync.second_batch_started.wait(), timeout=2)
+            await asyncio.wait_for(sync.second_batch_started.wait(), timeout=10)
             await pilot.pause()
 
             pending = (

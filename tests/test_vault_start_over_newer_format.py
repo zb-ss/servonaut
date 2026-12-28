@@ -196,6 +196,9 @@ def test_the_command_line_reset_warning_does_not_suggest_starting_over() -> None
 @pytest.mark.asyncio
 async def test_no_remark_about_its_recovery_key_comes_before_the_update_message(capsys) -> None:
     class Newer:
+        async def refuse_closed_vault(self, vault_id: str) -> None:
+            return None
+
         async def others_can_read(self, vault_id: str) -> bool:
             return False
 

@@ -60,7 +60,8 @@ VALUES = [
     "https://example.invalid/report/1", "finding-1", "detector-1", "rule-2", "uptime",
     # Products and protocols.
     "AWS", "OVH", "Hetzner", "EC2", "SSH", "MCP", "DNS", "Bitwarden", "Servonaut", "Servonaut Vault", "GitHub",
-    "Anthropic", "OpenAI", "httpx", "CloudWatch", "CloudTrail", "Hetzner Robot", "VPS", "shared-1",
+    "Anthropic", "OpenAI", "httpx", "CloudWatch", "CloudTrail", "Hetzner Robot", "Google Cloud", "VPS",
+    "shared-1",
     # Key names, markup of the icon rows, and the words to type before signing out.
     "Ctrl+O", "[bold]+[/bold]", "[bold]⚙[/bold]", "sign out", "/srv/app", STAMP, STAMP[:19],
     "finding-2", "finding-3", "finding-4", "finding-5", "uptime", "app.log", "· p", "· y", "· v", "· a",

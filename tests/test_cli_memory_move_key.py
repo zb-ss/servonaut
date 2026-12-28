@@ -47,7 +47,7 @@ class Rig:
         async def mover_run(passphrase_provider, recovery_provider, progress, *, recovery_gate=None):
             progress("preflight")
             await recovery_gate()  # the memory move reaches the gate before it asks for the passphrase
-            self.provided.append(passphrase_provider())
+            self.provided.append(await passphrase_provider())
             progress("cleanup")
             return SimpleNamespace(outcome="moved", vault_created=True, warnings=["finish me"])
 
@@ -55,7 +55,7 @@ class Rig:
 
         async def prove_recovery(provider):
             self.proofs += 1
-            self.provided.append(provider())
+            self.provided.append(await provider())
 
         self.mover = SimpleNamespace(run=AsyncMock(side_effect=mover_run), prove_recovery=prove_recovery)
         self.config_sync = SimpleNamespace(
@@ -202,7 +202,7 @@ def test_a_wrong_recovery_key_stops_the_config_move_before_it_writes(rig, monkey
     monkeypatch.setattr(sys, "stdin", _Stdin(f"{RECOVERY_KEY}\n"))
 
     async def refuse(provider):
-        provider()
+        await provider()
         raise MoveStopped("recovery_key_mismatch", "That recovery key does not open your vault identity.")
 
     rig.mover.prove_recovery = refuse

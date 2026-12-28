@@ -229,6 +229,17 @@ RECOVERY_KEY_NOT_THIS_IDENTITY = (
     "identity, or it was replaced by Rotate recovery key or Reset identity"
 )
 
+# Said instead of NO_LOCAL_IDENTITY while this computer has a key file that was not opened.
+KEYS_UNREADABLE = (
+    "the vault keys on this computer could not be opened: run `servonaut vault status`, "
+    "which says what to do next"
+)
+
+
+class VaultDeviceRejected(VaultUserError):
+    """A waiting device's request was rejected, and the service took the rejection."""
+
+
 # Shown wherever an operation needs this device's vault identity and there is none.
 NO_LOCAL_IDENTITY = (
     "this device has no vault identity yet; run `servonaut vault setup` on your first device, "

@@ -17,6 +17,11 @@
     Everything in ``single`` plus ``examplecloud``, a fake provider added at run
     time through the provider contract, with two accounts that each hold a
     server named ``web-1``. The second one's is the loopback SSH target.
+``gcp``
+    Everything in ``single`` plus Google Cloud switched on with two accounts
+    (``gcp``, signed in with the machine's Google login, and ``lab``, with a
+    key file) holding four servers in three projects. Both ``gcp`` projects
+    have a server named ``web-1``; the shop's is reached through the bastion.
 ``vault-start-over``
     Everything in ``single``, signed in, after an identity reset: the personal
     vault cannot be opened any more, and the service can discard it. It holds
@@ -46,11 +51,12 @@ from servonaut.services.hetzner_robot_api import ROBOT_API_URL_ENV
 from servonaut.services.hetzner_robot_service import HetznerRobotService
 from servonaut.utils.instance_resolver import display_name, qualified_reference
 
-from e2e.harness import aws, fleet, hetzner_dns_fixtures, hetzner_firewalls, hetzner_floating_ips, hetzner_images, hetzner_storage_boxes, hetzner_volumes, load_balancer_fleet, network_fleet, placement_fleet, remote_fleet
+from e2e.harness import aws, fleet, gcp_fleet, hetzner_dns_fixtures, hetzner_firewalls, hetzner_floating_ips, hetzner_images, hetzner_storage_boxes, hetzner_volumes, load_balancer_fleet, network_fleet, placement_fleet, remote_fleet
 from e2e.harness.aws import waf_log_record
 from e2e.harness.cloudtrail_stub import cloudtrail_event
 from e2e.harness.fake_contract_provider import FAMILY as CONTRACT_FAMILY
 from e2e.harness.fake_providers import contract as fake_contract
+from e2e.harness.fake_providers import gcp as fake_gcp
 from e2e.harness.fake_providers import hetzner as fake_hetzner
 from e2e.harness.fake_cloud.routes_findings import block_ip_remediation, rate_limit_remediation
 from e2e.harness.fake_providers import ovh as fake_ovh
@@ -58,7 +64,7 @@ from e2e.harness.hetzner_robot import PRIMARY as ROBOT_PRIMARY, SHARED_NUMBER, S
 from e2e.harness.hetzner_robot import seed_robot_settings
 from e2e.harness.seed import HomeSeeder
 from e2e.harness.vault_custody import seed_unopenable_personal_vault
-from e2e.sandbox.state import CONTRACT_PROVIDER, MULTI_ACCOUNT, SCENARIOS, VAULT_START_OVER
+from e2e.sandbox.state import CONTRACT_PROVIDER, GCP, MULTI_ACCOUNT, SCENARIOS, VAULT_START_OVER
 
 REGION = "us-east-1"
 WAF_LOG_GROUP = "aws-waf-logs-qa"
@@ -176,7 +182,10 @@ class ScenarioSeeder:
         contract = scenario == CONTRACT_PROVIDER
         if contract:
             entries += self._contract()
-        self._config(multi, robot, contract)
+        google = scenario == GCP
+        if google:
+            entries += self._gcp()
+        self._config(multi, robot, contract, google)
         vault_note = []
         if scenario == VAULT_START_OVER:
             self._unopenable_vault(custom_web_1)
@@ -248,6 +257,15 @@ class ScenarioSeeder:
                 f"ExampleCloud ({CONTRACT_FAMILY}): accounts {fake_contract.PRIMARY_ACCOUNT} and "
                 f"{fake_contract.SECOND_ACCOUNT} each hold a web-1; "
                 f"{fake_contract.SECOND_ACCOUNT}/web-1 accepts SSH, by host name."
+            )
+        if google:
+            notes.append(
+                f"{gcp_fleet.TITLE}: account {gcp_fleet.PRIMARY} (machine login) lists "
+                f"{fake_gcp.SHOP_PROJECT} and {fake_gcp.LAB_PROJECT}, account {gcp_fleet.SECOND} "
+                f"(key file {gcp_fleet.SECOND_KEY_FILE}) lists {fake_gcp.TOOLS_PROJECT}. "
+                f"Two servers are named {gcp_fleet.WEB_1}: only {gcp_fleet.SHOP_WEB_1} "
+                "accepts SSH. build-1 is suspended. The fake's switches (API off, expired "
+                "login and so on) are not reachable from the command line."
             )
         return Seeded(fleet=entries, notes=notes + vault_note)
 
@@ -451,6 +469,24 @@ class ScenarioSeeder:
             for server in account.servers.values()
         ]
 
+    # -- Google Cloud --------------------------------------------------------
+
+    def _gcp(self) -> list[FleetEntry]:
+        fake_gcp.seed_fleet(self.providers.gcp)
+        gcp_fleet.install_sign_ins(self.home, self.providers)
+        gcp_fleet.install_ssh(self.world, self.home)
+        entries = []
+        for project in self.providers.gcp.projects.values():
+            for server in project.instances.values():
+                entry = _entry(
+                    "gcp", project.account, server.name, gcp_fleet.row_id(server.instance_id),
+                    server.status, qualified=True,
+                    ssh=server.instance_id == fake_gcp.SHOP_WEB_1_ID,
+                )
+                # Two servers share a name in one account: only the id picks one.
+                entries.append(replace(entry, reference=entry.instance_id))
+        return entries
+
     # -- SSH and config ------------------------------------------------------
 
     def _custom_web_1(self) -> FleetEntry:
@@ -459,7 +495,9 @@ class ScenarioSeeder:
         return _entry("custom", "", server.name, f"custom-{server.name}", "-",
                       qualified=False, ssh=True)
 
-    def _config(self, multi: bool, robot: HetznerRobotConfig, contract: bool) -> None:
+    def _config(
+        self, multi: bool, robot: HetznerRobotConfig, contract: bool, google: bool,
+    ) -> None:
         # app-1 is reached through bastion-1 at its private address.
         assert remote_fleet.APP_1.private_ip is not None
         self.world.route(remote_fleet.APP_1.private_ip)
@@ -476,6 +514,12 @@ class ScenarioSeeder:
         instance_keys = {
             f"{CONTRACT_FAMILY}-{fake_contract.LAB_WEB_1_ID}": remote_fleet.WEB_1_KEY_PATH,
         } if contract else {}
+        connections = remote_fleet.bastion_config()
+        extra: dict[str, Any] = {}
+        if google:
+            instance_keys.update(gcp_fleet.instance_keys())
+            connections["connection_rules"] += gcp_fleet.connection_rules()
+            extra["gcp"] = gcp_fleet.gcp_config()
         seed.config(
             instance_keys=instance_keys,
             aws=seed.aws_config(default_region=REGION, accounts=aws_accounts),
@@ -485,7 +529,8 @@ class ScenarioSeeder:
             custom_servers=[remote_fleet.web_1(self.world)],
             cloudwatch_default_region=REGION,
             cloudtrail_default_region=REGION,
-            **remote_fleet.bastion_config(),
+            **connections,
+            **extra,
         )
 
 

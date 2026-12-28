@@ -577,9 +577,10 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         """ctrl+s: save the open account form, else the panel (as its Save button does)."""
         # The account form's own Save wins: pressing the panel's Save instead
         # would leave the half-typed account behind.
-        if self.pressable_button("btn_aws_account_save") is not None:
-            self.action_press_button("btn_aws_account_save")
-            return
+        for form_save in ("btn_aws_account_save", "btn_gcp_account_save"):
+            if self.pressable_button(form_save) is not None:
+                self.action_press_button(form_save)
+                return
         current = self._current_panel()
         if current is not None:  # the Appearance panel has no Save button
             self.action_press_button(f"save_{current.PANEL_ID}")

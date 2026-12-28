@@ -176,7 +176,7 @@ async def test_a_yes_after_the_upgrade_makes_a_key(switched_on, monkeypatch, cap
     said = capsys.readouterr()
     assert "THE LINE" in said.out
     # A personal vault: what its key cannot do yet is said before it is made.
-    assert "cannot yet open a personal vault with this key" in said.err
+    assert "cannot yet open a personal vault with it after an identity reset" in said.err
 
 
 @pytest.mark.parametrize("ask, typed", [(True, "\n"), (True, "n\n"), (False, "y\n")],

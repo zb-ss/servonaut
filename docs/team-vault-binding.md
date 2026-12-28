@@ -120,6 +120,9 @@ your computer last saw it, is shown with their name, role and safety number.
 Approve only after they confirm the same safety number over a channel you
 trust. Without a terminal, or with `--yes`, nobody is approved: such members
 stay pending until you run it again interactively.
+A member reads their safety number with `servonaut vault status`, or on the
+Vault screen at a team vault that waits for access and at their own computer in
+the device list.
 
 ## What members can see
 

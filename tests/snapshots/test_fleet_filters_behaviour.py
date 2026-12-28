@@ -18,6 +18,7 @@ from textual.worker import WorkerState
 from servonaut.screens._demo_resolve import replace_instances
 from servonaut.screens.instance_list import FleetChip, InstanceListScreen
 from servonaut.utils.instance_resolver import row_identity
+from servonaut.widgets.fleet_notes import FleetNotes
 from servonaut.widgets.instance_table import InstanceTable
 
 from . import _harness
@@ -378,7 +379,8 @@ def test_first_run_lists_rows_as_providers_answer() -> None:
 def test_a_refresh_marks_changed_and_new_rows_for_a_few_seconds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(InstanceListScreen, "_MARK_SECONDS", 0.6)
+    # Long enough that a slow machine can't expire the marks while they are read.
+    monkeypatch.setattr(InstanceListScreen, "_MARK_SECONDS", 600)
 
     async def scenario(pilot: Any) -> None:
         screen = _screen(pilot)
@@ -397,8 +399,13 @@ def test_a_refresh_marks_changed_and_new_rows_for_a_few_seconds(
         identity = {row["name"]: row_identity(row) for row in table._all_instances}
         assert table._marks == {identity["db-1"]: "was stopped", identity["worker-3"]: "new"}
         assert "AWS ✓" in status.visual.plain and "OVH …" in status.visual.plain
-        gates["ovh"].release()
+        # Then expire them on purpose: the next change starts the time again.
+        monkeypatch.setattr(InstanceListScreen, "_MARK_SECONDS", 0.05)
+        later = copy.deepcopy(_harness.OVH_ROWS)
+        later.append({**later[0], "id": "ovh-later", "name": "later-1"})
+        gates["ovh"].release(later)
         gates["hetzner"].release()
+        await _harness.wait_until(pilot, lambda: "later-1" in _names(pilot), "the later row")
         await _harness.wait_until(pilot, lambda: not table._marks, "the marks to expire")
         assert not screen._marks
 
@@ -416,11 +423,9 @@ def test_a_failing_provider_keeps_its_cached_rows_and_says_they_are_stale() -> N
         await _harness.wait_until(pilot, lambda: not screen._load.active, "the refresh to end")
         await pilot.pause()
         assert len(_names(pilot)) == 7
-        status = screen.query_one("#fleet_load_status", Static)
-        assert status.display
-        text = status.visual.plain
-        assert "OVH · stale: request timed out [ @click=app.quit]" in text
-        assert "✓" not in text
+        assert not screen.query_one("#fleet_load_status", Static).display
+        text = str(screen.query_one(FleetNotes).render())
+        assert "OVH · not refreshed: request timed out [ @click=app.quit]" in text
 
     _run(scenario)
 
@@ -435,28 +440,26 @@ def test_a_provider_that_fails_with_no_rows_reads_failed() -> None:
         gates["hetzner"].release()
         gates["ovh"].fail(RuntimeError("token refused"))
         await _harness.wait_until(pilot, lambda: not screen._load.active, "the load to end")
-        text = screen.query_one("#fleet_load_status", Static).visual.plain
-        assert "✗ OVH · failed: token refused" in text
+        text = str(screen.query_one(FleetNotes).render())
+        assert "OVH · could not be listed: token refused" in text
 
     _run(scenario)
 
 
-def test_demo_mode_redacts_a_provider_failure_reason() -> None:
+def test_demo_mode_hides_a_provider_failure_reason() -> None:
     async def scenario(pilot: Any) -> None:
         screen = _screen(pilot)
         gates = _harness.gate_providers(pilot.app)
-        redacted = []
-        real = pilot.app.redact_display_text
-        pilot.app.redact_display_text = lambda text: (redacted.append(text) or real(text))
         screen.action_refresh()
         gates["aws"].release()
         gates["ovh"].release()
         gates["hetzner"].release(error="cannot reach vps-00000001.example.test")
         await _harness.wait_until(pilot, lambda: not screen._load.active, "the refresh to end")
         await pilot.pause()
-        text = screen.query_one("#fleet_load_status", Static).visual.plain
-        assert any("vps-00000001.example.test" in item for item in redacted)
-        assert "vps-00000001.example.test" not in text
+        text = str(screen.query_one(FleetNotes).render())
+        assert "Hetzner · not refreshed (details hidden in demo mode)" in text
+        full = pilot.app.lasting_notes.all()[0]
+        assert "vps-00000001.example.test" not in text + full.demo_short + full.demo_full
 
     _run(scenario, demo=True)
 
@@ -475,9 +478,9 @@ def test_demo_mode_hides_ovh_failure_details_that_name_a_project() -> None:
         )
         await _harness.wait_until(pilot, lambda: not screen._load.active, "the refresh to end")
         await pilot.pause()
-        text = screen.query_one("#fleet_load_status", Static).visual.plain
+        text = str(screen.query_one(FleetNotes).render())
         assert project not in text
-        assert "OVH · stale: could not refresh" in text
+        assert "OVH · not refreshed (details hidden in demo mode)" in text
 
     _run(scenario, demo=True)
 
@@ -626,3 +629,21 @@ def test_updated_label_counts_up(monkeypatch: pytest.MonkeyPatch) -> None:
         assert screen._updated_text() == "Updated 6 min ago"
 
     _run(scenario)
+
+
+@pytest.mark.parametrize("size", ["160x50", "100x30"])
+def test_every_provider_button_stays_on_screen_with_many_providers(size: str) -> None:
+
+    async def scenario(pilot: Any) -> None:
+        screen = _screen(pilot)
+        await _harness.list_every_provider(pilot)
+        content = screen.query_one("#instance_list_container").region
+        shown = [chip for chip in screen.query(FleetChip) if chip.display]
+        assert len([chip for chip in shown if chip.group == "provider"]) >= 7
+        for chip in shown:
+            assert content.contains_region(chip.region), chip.label.plain
+        refresh = screen.query_one("#fleet_refresh", Button).region
+        assert content.contains_region(refresh)
+        assert not any(chip.region.overlaps(refresh) for chip in shown)
+
+    _run(scenario, size)

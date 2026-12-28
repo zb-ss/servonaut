@@ -113,7 +113,7 @@ async def test_the_limit_is_said_before_a_recovery_key_of_a_newer_vault_is_made(
 
     assert await vault._accepts_recovery_key_limit(service, "v-1") is True
 
-    assert "cannot yet open a personal vault with this key" in capsys.readouterr().err
+    assert "cannot yet open a personal vault with it after an identity reset" in capsys.readouterr().err
 
 
 _AFTER_RESET = {

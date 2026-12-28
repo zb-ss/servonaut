@@ -24,7 +24,7 @@ from .identity_map import identities_of
 from .app_update import is_reduced
 from .display import NOT_ELIGIBLE_REASON, own_identity_reported
 from .errors import (
-    NEWER_VAULT_ONLY, NO_LOCAL_IDENTITY, OWN_IDENTITY_REPLACED, OWN_IDENTITY_REPORTED, VaultAppUpdateNeeded, VaultUserError,
+    KEYS_UNREADABLE, NEWER_VAULT_ONLY, NO_LOCAL_IDENTITY, OWN_IDENTITY_REPLACED, OWN_IDENTITY_REPORTED, VaultAppUpdateNeeded, VaultUserError,
     vault_format_message,
 )
 from .local_state import VaultHeadMovedError
@@ -297,7 +297,9 @@ def current_identity(store: Any) -> Any:
             return candidate()
         if candidate is not None:
             return candidate
-    raise VaultIdentityMissingError(NO_LOCAL_IDENTITY)
+    has_file = getattr(store, "has_persisted_identity", None)
+    unread = callable(has_file) and has_file() is True
+    raise VaultIdentityMissingError(KEYS_UNREADABLE if unread else NO_LOCAL_IDENTITY)
 
 
 def identity_signing_seed(identity: Any) -> bytes:

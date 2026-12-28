@@ -55,6 +55,27 @@ def test_hosted_mcp_session_ids_stay_out_of_the_log(tmp_path, restore_logging):
     assert "Session termination failed: 503" in text
 
 
+def test_google_auth_logs_its_warnings_but_not_the_login_file_path(
+    tmp_path, restore_logging, monkeypatch
+):
+    helpers = pytest.importorskip("google.auth._helpers")
+    # As in a process that has not signed in yet, whatever ran before.
+    monkeypatch.setattr(helpers, "_LOGGING_INITIALIZED", False)
+    monkeypatch.setattr(logging.getLogger("google"), "propagate", True)
+    log_file = configure_rotating_log(tmp_path, debug=True)
+    library_log = logging.getLogger("google.auth._default")
+    # The library asks this before it logs a request.
+    assert not helpers.is_logging_enabled(library_log)
+    library_log.debug("Checking /keys/fake-key.json for explicit credentials")
+    library_log.warning("No project ID could be determined.")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+
+    text = log_file.read_text(encoding="utf-8")
+    assert "fake-key.json" not in text
+    assert "No project ID could be determined." in text
+
+
 @pytest.mark.parametrize("warn_on_failure", [True, False])
 @pytest.mark.parametrize("blocked", ["directory", "file"])
 def test_log_setup_fails_open_without_using_stdout(
