@@ -16,7 +16,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from servonaut.services.vault.errors import VaultUserError
 from servonaut.cli import prompting, vault, vault_start_over
 from servonaut.services.memory import key_custody
 from servonaut.services.vault import onboarding
