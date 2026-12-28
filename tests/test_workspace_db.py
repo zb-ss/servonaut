@@ -180,7 +180,7 @@ def _state(screen: WorkspaceScreen) -> object:
 
 # Native first focus: roots and coverage preserve their task controls explicitly;
 # fleet uses its scroll owner, and scan focuses its candidate list.
-PRIMARY = {"fleet": "#fleet_db_container", "roots": "#db_roots_list",
+PRIMARY = {"fleet": "#fleet_db_table", "roots": "#db_roots_list",
            "coverage": "#db_cov_filter", "scan": "#db_scan_candidates"}
 TARGETS = {
     "fleet": ("#fleet_db_table", "#fleet_commit_all", "#fleet_commit_selected", "#fleet_rescan"),

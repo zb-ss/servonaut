@@ -1,0 +1,73 @@
+"""Questions on the command line: one way to read an answer, and Ctrl-C ends it."""
+from __future__ import annotations
+
+import io
+import re
+import signal
+from pathlib import Path
+
+import pytest
+
+from servonaut.cli import prompting
+
+_CLI = Path(prompting.__file__).parent
+# A direct read waits on through Ctrl-C while an event loop runs.
+_DIRECT = re.compile(r"stdin\.readline|getpass\.getpass|_gp\.getpass|from getpass import")
+
+
+def test_only_the_shared_readers_read_the_terminal():
+    found = [
+        f"{path.name}:{number}: {line.strip()}"
+        for path in sorted(_CLI.glob("*.py")) if path.name != "prompting.py"
+        for number, line in enumerate(path.read_text("utf-8").splitlines(), 1) if _DIRECT.search(line)
+    ]
+    assert not found, "use prompting.read_line or prompting.read_hidden:\n" + "\n".join(found)
+
+
+def test_read_line_asks_on_the_error_stream_and_keeps_the_line_ending(monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin", io.StringIO("yes\nabcdef\n"))
+
+    assert prompting.read_line("Go on? [y/N] ") == "yes\n"
+    assert prompting.read_line(limit=3) == "abc"
+    assert capsys.readouterr().err == "Go on? [y/N] "
+
+
+@pytest.mark.parametrize("read", [
+    lambda: prompting.read_line("Go on? "),
+    lambda: prompting.read_hidden("Passphrase: "),
+], ids=["typed", "hidden"])
+def test_ctrl_c_raises_and_the_handler_is_switched_before_the_prompt(monkeypatch, read):
+    seen: list[object] = []
+
+    def interrupted(*_args, **_kwargs):
+        seen.append(signal.getsignal(signal.SIGINT))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("sys.stdin.readline", interrupted, raising=False)
+    monkeypatch.setattr("sys.stderr", type("Err", (io.StringIO,), {"write": lambda self, text: (
+        seen.append(signal.getsignal(signal.SIGINT)), len(text))[1]})())
+    monkeypatch.setattr("getpass.getpass", interrupted)
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        with pytest.raises(prompting.StoppedAtQuestion):
+            read()
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert seen and set(seen) == {signal.default_int_handler}
+
+
+def test_stopped_says_the_sentence_and_gives_130(capsys):
+    assert prompting.stopped() == 130
+    assert capsys.readouterr().err == "\nStopped. Nothing was changed.\n"
+
+
+def test_a_revealed_secret_keeps_its_line_breaks_and_loses_control_characters():
+    from servonaut.cli import vault_words
+
+    lines = vault_words.revealed_item({
+        "metadata": {"type": "ssh_key", "item_id": "item-1"},
+        "plaintext": {"name": "web", "private_key_openssh": "BEGIN\nbody\x1b[31m\nEND\n", "public_key": "ssh-ed25519 A"},
+    })
+
+    assert lines == ['SSH key "web" (item ID item-1).', "BEGIN\nbody[31m\nEND"]

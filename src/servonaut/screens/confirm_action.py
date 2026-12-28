@@ -13,6 +13,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
 
 from servonaut.i18n import tr
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.utils.markup import inert_text, message_content
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -23,7 +24,7 @@ from servonaut.widgets.dialogs import (
 from servonaut.widgets.safe_header import SafeHeader
 
 
-class ConfirmActionScreen(ModalScreen[bool]):
+class ConfirmActionScreen(CloseWhenShownMixin, ModalScreen[bool]):
     """Reusable modal for confirming destructive operations.
 
     Returns True (confirmed) or False (cancelled) via self.dismiss().

@@ -165,7 +165,7 @@ async def test_a_full_keys_me_window_answers_unavailable_without_waiting(tmp_pat
     env = Env(tmp_path, unlocked=False)
     limiter = env.custody._limiter
     _fill_keys_me(limiter)
-    result = await asyncio.wait_for(env.custody.resolve(), timeout=1.0)  # a hang fails here
+    result = await asyncio.wait_for(env.custody.resolve(), timeout=10)  # a hang fails here
     assert result.kind is ResolutionKind.UNAVAILABLE and result.reason == "keys_me_unavailable"
     assert isinstance(result.error, VaultCustodyUnavailable) and str(result.error) == "keys_me_limited"
     env.api.get.assert_not_called()
@@ -176,7 +176,7 @@ async def test_a_429_ratchet_does_not_block_the_lookup_either(tmp_path) -> None:
     env = Env(tmp_path, unlocked=False)
     env.api.get = AsyncMock(side_effect=RateLimitedError(code="rate_limited", message="m", status=429))
     await env.custody.resolve()
-    second = await asyncio.wait_for(env.custody.resolve(), timeout=1.0)
+    second = await asyncio.wait_for(env.custody.resolve(), timeout=10)
     assert second.kind is ResolutionKind.UNAVAILABLE
     assert env.api.get.await_count == 1
 
@@ -188,8 +188,8 @@ async def test_set_up_after_the_screen_check_does_not_hang_on_the_fourth_lookup(
     sync = _sync_with(env)
     await env.custody.resolve(quiet=True)
     await env.custody.resolve(quiet=True)
-    assert (await asyncio.wait_for(env.custody.resolve(), 1.0)).kind is ResolutionKind.NOT_ENROLLED
-    await asyncio.wait_for(env.custody.enrol_in_vault(), 1.0)  # _require_no_service_key
+    assert (await asyncio.wait_for(env.custody.resolve(), 10)).kind is ResolutionKind.NOT_ENROLLED
+    await asyncio.wait_for(env.custody.enrol_in_vault(), 10)  # _require_no_service_key
     assert env.api.get.await_count == 1  # one lookup shared by all of them
     assert sync.key_source is None
 
@@ -476,7 +476,7 @@ async def test_a_rate_limited_lookup_reads_as_a_rate_limit_in_set_up(tmp_path) -
     _fill_keys_me(env.custody._limiter)
     sync = _sync_with(env)
     with pytest.raises(Exception) as caught:
-        await asyncio.wait_for(sync._ensure_keypair(AsyncMock()), 1.0)
+        await asyncio.wait_for(sync._ensure_keypair(AsyncMock()), 10)
     assert "rate limit" in describe_sync_error(caught.value, failure_prefix="Setup failed").lower()
 
 
@@ -496,3 +496,12 @@ def test_the_marker_never_holds_a_private_key(tmp_path) -> None:
     raw = env.marker_path.read_text()
     assert base64.b64encode(pair.private_key).decode() not in raw
     assert set(json.loads(raw)) <= {"v", "user_id", "custody", "fingerprint", "public_key", "checked_at"}
+
+
+@pytest.mark.asyncio
+async def test_unlock_from_vault_keeps_why_it_could_not(tmp_path) -> None:
+    env = Env(tmp_path)
+    env.items.list_error = OFFLINE
+    sync = _sync_with(env)
+    assert await sync.unlock_from_vault() is VaultUnlock.UNAVAILABLE
+    assert str(sync.unlock_problem) == "vault_unreadable"

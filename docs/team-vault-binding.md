@@ -9,6 +9,8 @@ can also reveal and copy an SSH private key (see
 key and your own key work together on a server you own, where the login of a
 binding comes from, and how to bind many servers at once.
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+
 ## Your key and the team's key on the same server
 
 A server you share with a team is listed twice in Servonaut: as your own
@@ -180,6 +182,30 @@ teammate whose computer already trusts it to run
 `servonaut vault verify-member MEMBER`. It shows the safety number of each
 earlier identity that their computer trusts; for one it does not trust, it says
 that the number cannot be confirmed from there.
+
+## Getting access back from a reported member
+
+If you own the team, reset your own vault identity, and the only member who can
+still open the team vault was reported as lost or compromised,
+`servonaut vault status` names that member. They should not reset their vault
+identity before you have access again.
+
+1. Make that member an admin of the team.
+2. Ask them to approve your new vault identity and give you access, from a
+   device that still works or with their recovery key.
+3. Run `servonaut vault grants process --vault VAULT_ID` in a terminal. It may
+   first ask about your own earlier identity. Compare the safety numbers it
+   shows over a channel you trust, and accept only if they match. `--yes` does
+   not accept them for you.
+4. Servonaut then changes the vault key. If it asks you to do that yourself, run
+   `servonaut vault rotate --vault VAULT_ID --yes`. If it names an item that
+   cannot be verified, follow what it says, then change the key.
+5. Let the other members in again with
+   `servonaut vault grants process --vault VAULT_ID`. It asks about each of them.
+
+Servonaut lists the items that member saved last. Check them before you use
+them. Afterwards the member resets their vault identity, and you give the new
+one access.
 
 ## Emergency break-glass keys (team SSH CA)
 

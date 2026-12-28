@@ -730,3 +730,15 @@ def test_hetzner_commands_on_a_project_that_cannot_connect_say_why(staging_down,
         rc, err = exit_info.code, capsys.readouterr().err
     assert rc == cli_hetzner._EXIT_VALIDATION
     assert STAGING_DOWN in err
+
+
+@pytest.mark.parametrize(("account", "warned"), [("staging", True), ("hetzner", False)])
+def test_list_of_one_project_warns_about_that_project_only(projects, account, warned):
+    _, services = projects
+    services[("hetzner", "staging")].last_fetch_error = "token refused"
+
+    rc, _, err = _cli(["list", "--account", account])
+
+    assert rc == 0
+    assert ("Warning: some projects were not listed: staging: token refused" in err) is warned
+    assert bool(err) is warned

@@ -186,7 +186,9 @@ class SshRefResolver:
             return None  # The companion does not accept Robot personal binding targets.
         if self._vault_runtime is None:
             if binding_present:
-                raise VaultResolutionError("native Vault runtime is unavailable")
+                from servonaut.services.vault.platform_support import vault_missing_reason
+
+                raise VaultResolutionError(vault_missing_reason("native Vault runtime is unavailable"))
             return None
         resolver = getattr(self._vault_runtime, "resolve_ssh", None)
         if not callable(resolver):
@@ -199,6 +201,12 @@ class SshRefResolver:
         except Exception as exc:  # A configured native binding fails closed.
             if failure := code_load_failure(exc):
                 raise VaultResolutionError(code_load_failure_message(failure)) from exc
+            # Imported here, like the rest of the vault: not everyone who resolves a key uses it.
+            from servonaut.services.vault.app_update import find_app_update
+            from servonaut.services.vault.errors import vault_failure_reason
+
+            if newer := find_app_update(exc):
+                raise VaultResolutionError(vault_failure_reason(newer)) from exc
             raise VaultResolutionError("Native Vault SSH credential could not be verified") from exc
         if lease is None:
             if binding_present:
@@ -500,6 +508,10 @@ def _identity_needed_message(team: Optional[Mapping[str, Any]], surface: str) ->
     """
     label = str((team or {}).get("team_name") or (team or {}).get("team_slug") or "").strip()
     who = f"Team {label}" if label else "A team"
+    from servonaut.services.vault import platform_support
+
+    if platform_support.vault_unsupported():
+        return f"{who} shares this server with its own key. {platform_support.VAULT_UNSUPPORTED_MESSAGE}"
     lead = f"{who} shares this server with its own key, which needs this computer's Servonaut Vault identity"
     if surface == "cli":
         return f"{lead}: set it up with `servonaut vault setup` (or unlock it), then connect again."

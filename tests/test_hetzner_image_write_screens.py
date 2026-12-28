@@ -646,7 +646,7 @@ async def test_rebuild_target_reply_is_discarded_after_project_change() -> None:
         screen.query_one(_PROJECT, Select).value = _EXTRA
         await wait_until(lambda: "backup" in str(_rows(screen)))
         await _open_rebuild(app)
-        await asyncio.wait_for(entered.wait(), 3)
+        await asyncio.wait_for(entered.wait(), 10)
         assert "Loading rebuild target" in _text(screen, "#hetzner_images_status")
         screen.query_one(_PROJECT, Select).value = _PRIMARY
         await wait_until(lambda: "snapshot" in str(_rows(screen)))

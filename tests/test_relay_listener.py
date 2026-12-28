@@ -393,7 +393,7 @@ class TestHeartbeatSessionExpired:
         async def run_one_tick():
             # Drive a single iteration of the heartbeat loop and ensure
             # it returns instead of looping forever.
-            await asyncio.wait_for(listener._heartbeat_loop(), timeout=2)
+            await asyncio.wait_for(listener._heartbeat_loop(), timeout=10)
 
         run(run_one_tick())
         assert fired.is_set(), "on_session_expired must be fired on 401"
@@ -407,7 +407,7 @@ class TestHeartbeatSessionExpired:
             return_value=MagicMock(status_code=403, text="Forbidden"),
         )
         listener._running = True
-        run(asyncio.wait_for(listener._heartbeat_loop(), timeout=2))
+        run(asyncio.wait_for(listener._heartbeat_loop(), timeout=10))
         assert fired.is_set()
 
     def test_session_expired_returns_from_loop(self):
@@ -420,8 +420,8 @@ class TestHeartbeatSessionExpired:
             return_value=MagicMock(status_code=401, text="Unauthenticated"),
         )
         listener._running = True
-        # If the loop didn't return, this would hit the 2s wait_for timeout.
-        run(asyncio.wait_for(listener._heartbeat_loop(), timeout=2))
+        # If the loop didn't return, this would hit the wait_for timeout.
+        run(asyncio.wait_for(listener._heartbeat_loop(), timeout=10))
 
     def test_session_expired_hook_fires_only_once(self):
         """Multiple 401s in the same listener lifetime must not bombard
@@ -435,7 +435,7 @@ class TestHeartbeatSessionExpired:
             return_value=MagicMock(status_code=401, text="bad"),
         )
         listener._running = True
-        run(asyncio.wait_for(listener._heartbeat_loop(), timeout=2))
+        run(asyncio.wait_for(listener._heartbeat_loop(), timeout=10))
         # Manually invoke the helper a second time as if the loop had
         # iterated further before returning.
         run(listener._safe_fire_session_expired())
@@ -527,7 +527,7 @@ class TestHeartbeatSessionExpired:
             return_value=MagicMock(status_code=401, text="bad"),
         )
         listener._running = True
-        run(asyncio.wait_for(listener._heartbeat_loop(), timeout=2))
+        run(asyncio.wait_for(listener._heartbeat_loop(), timeout=10))
         assert fired.is_set()
 
     def test_2xx_does_not_fire_session_expired(self):

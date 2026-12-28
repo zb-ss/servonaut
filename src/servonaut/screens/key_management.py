@@ -11,6 +11,7 @@ from textual.containers import Container, Vertical, Horizontal, ScrollableContai
 
 from textual.content import Content
 from servonaut.i18n import tr
+from servonaut.services.vault import platform_support
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.utils.markup import cell, escape_markup, literal, message_content
@@ -19,7 +20,7 @@ from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from textual.widgets import Footer, Static, Input, Button, DataTable, Label, Select
-from textual.worker import Worker
+from textual.worker import Worker, WorkerState
 
 from servonaut.screens._demo_resolve import real_fleet_rows
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -186,7 +187,10 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         from servonaut.widgets.sidebar import is_nav_route_visible
 
         hint = self.query_one("#keys_vault_hint")
-        hint.display = is_nav_route_visible(self.app, "nav_vault")
+        # No offer to go and use a vault that can't work here.
+        hint.display = (
+            not platform_support.vault_unsupported() and is_nav_route_visible(self.app, "nav_vault")
+        )
 
     def on_screen_resume(self) -> None:
         super().on_screen_resume()
@@ -602,7 +606,12 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         Args:
             event: Worker state changed event.
         """
-        if event.worker.name == "add_key" and event.worker.is_finished:
+        if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR):
+            # The event's own state: a quick worker is already finished when
+            # its first events arrive, and a cancelled one has no result.
+            return
+
+        if event.worker.name == "add_key":
             if event.worker.error:
                 self.notify(
                     tr("Error adding key: {error}", error=event.worker.error),
@@ -616,7 +625,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             else:
                 self.notify(tr("Failed to add key to SSH agent"), severity="error")
 
-        elif event.worker.name == "list_agent_keys" and event.worker.is_finished:
+        elif event.worker.name == "list_agent_keys":
             if event.worker.error:
                 self.notify(
                     tr("Error listing agent keys: {error}", error=event.worker.error),

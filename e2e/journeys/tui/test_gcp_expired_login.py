@@ -44,6 +44,20 @@ async def _wait_for_fleet(t: Any, names: list[str]) -> None:
     await t.wait_until(lambda: _names(t) == names, desc=f"the fleet {names}")
 
 
+async def _details_name_both_logins(t: Any) -> None:
+    """``i`` opens the whole reason, one line per account."""
+    await t.focus_instance_table()
+    await t.press("i")
+    await t.wait_for_screen("FleetNotesModal")
+    await t.wait_for_text("server list could not be refreshed", screen_only=True)
+    full = " ".join(note.full for note in t.app.lasting_notes.all())
+    assert f"• {gcp_fleet.PRIMARY}: {EXPIRED}" in full, full
+    assert f"• {gcp_fleet.SECOND}: {REFUSED}" in full, full
+    assert full.count("shown as they were last seen") == 2, full
+    await t.press("escape")
+    await t.wait_for_screen("InstanceListScreen")
+
+
 async def test_cached_servers_stay_listed_with_the_reason(tui, seed, moto, providers):
     _seed(seed, moto, providers)
 
@@ -64,7 +78,8 @@ async def test_cached_servers_stay_listed_with_the_reason(tui, seed, moto, provi
         )
         assert f"{gcp_fleet.PRIMARY}: {EXPIRED}" in message, message
         assert f"{gcp_fleet.SECOND}: {REFUSED}" in message, message
-        await t.settle()
+        await t.wait_for_text("Google Cloud · not refreshed: 2 of 2 accounts")
+        await _details_name_both_logins(t)
         assert _names(t) == ROWS
 
 
@@ -75,8 +90,12 @@ async def test_without_a_cache_there_is_an_error_and_no_google_cloud_row(
     _expire(providers)
 
     async with tui() as t:
+        await t.wait_for_text("Google Cloud · could not be listed: 2 of 2 accounts")
+        await _wait_for_fleet(t, [fleet.APP_1.name])
+        assert not any("refresh" in text for _, text in t.toasts())
+        await t.focus_instance_table()
+        await t.press("r")
         message = await t.wait_for_toast(r"^Google Cloud refresh error: ", severity="error")
         assert EXPIRED in message or REFUSED in message, message
-        await _wait_for_fleet(t, [fleet.APP_1.name])
         await t.settle()
         assert _names(t) == [fleet.APP_1.name]

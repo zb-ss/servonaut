@@ -33,6 +33,8 @@ machines. The key never leaves your client; the service only holds ciphertext.
 The key is kept in your vault when you have one, otherwise it is a passphrase
 you choose.
 
+The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
+
 Open **Vault & sync → Config sync**, **Account → Manage config snapshots**, or
 use **Go to Config sync** in the command palette (`Ctrl+P`) for Pull Latest,
 Push New, Restore, Rename and Delete. Details:
@@ -49,7 +51,8 @@ choose **Set up Memory Sync** (or **Unlock Memory Sync**).
   private key is wrapped with it on your machine, so the service never sees it.
 - An existing passphrase account can switch with **Move key to vault** or
   `servonaut memory move-key-to-vault`. The vault recovery key is then the only
-  recovery path.
+  recovery path. If it and every device are lost, you can only
+  [start over with an empty vault](cli-reference.md#starting-over-with-an-empty-personal-vault).
 - **Sync all local memory** pushes every cached server's memory as encrypted
   envelopes.
 - Auto-sync is a switch in **Settings → Memory Sync**. While the app is open, it

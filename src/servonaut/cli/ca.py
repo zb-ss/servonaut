@@ -10,7 +10,10 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, is_dataclass
 from typing import Any, Optional
 
+from servonaut.cli.prompting import StoppedAtQuestion, read_line
+from servonaut.cli.vault import refuse_unsupported_platform
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
+from servonaut.services.vault import platform_support
 from servonaut.services.vault.ca_certificates import certificate_line
 from servonaut.services.vault.display import flatten_rows, terminal_safe
 from servonaut.services.vault.errors import SSH_CA_SWITCHED_OFF, is_feature_disabled, vault_failure_reason
@@ -151,7 +154,7 @@ def _confirm(args: argparse.Namespace, action: str) -> bool:
     if not sys.stdin.isatty():
         print(f"Refusing in a non-interactive shell without --yes: {action}", file=sys.stderr)
         return False
-    return input(f"{action} [y/N] ").strip().lower() in {"y", "yes"}
+    return read_line(f"{action} [y/N] ", stream=sys.stdout).strip().lower() in {"y", "yes"}
 
 
 async def _handle(args: argparse.Namespace) -> int:
@@ -280,6 +283,9 @@ def _report_ca_switched_off(args: argparse.Namespace) -> int:
 
 
 def handle_ca_command(args: argparse.Namespace) -> int:
+    if platform_support.vault_unsupported():
+        # SSH certificates are part of the vault.
+        return refuse_unsupported_platform(bool(getattr(args, "json", False)))
     return _run(_handle(args))
 
 
@@ -341,10 +347,10 @@ def _confirm_trust(summary: Mapping[str, Any]) -> bool:
             "owner confirms the change outside Servonaut.",
             file=sys.stderr,
         )
-        print("Type the last 8 characters of the new host CA fingerprint: ", end="", file=sys.stderr, flush=True)
-        return bool(expected) and sys.stdin.readline().strip() == expected
-    print(f"Trust this SSH CA for team {summary.get('team')}? [y/N] ", end="", file=sys.stderr, flush=True)
-    return sys.stdin.readline().strip().lower() in {"y", "yes"}
+        typed = read_line("Type the last 8 characters of the new host CA fingerprint: ")
+        return bool(expected) and typed.strip() == expected
+    answer = read_line(f"Trust this SSH CA for team {summary.get('team')}? [y/N] ")
+    return answer.strip().lower() in {"y", "yes"}
 
 
 def _confirm_hostname(summary: Mapping[str, Any]) -> str:
@@ -382,7 +388,11 @@ def _confirm_hostname(summary: Mapping[str, Any]) -> str:
         )
     else:
         print("Break-glass key: none")
-    return input(f"Type {terminal_safe(hostname)} to continue: ").strip()
+    try:
+        return read_line(f"Type {terminal_safe(hostname)} to continue: ", stream=sys.stdout).strip()
+    except StoppedAtQuestion:
+        # The job is open on the service by now; the server itself is untouched.
+        raise StoppedAtQuestion("Stopped. The server was not changed.") from None
 
 
 def _fingerprint_line(public_line: str) -> str:

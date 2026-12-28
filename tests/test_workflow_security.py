@@ -189,7 +189,15 @@ def test_dependabot_pull_requests_skip_release_notes() -> None:
     assert "      - skip-changelog\n" in source
 
 
-def _run_leak_guard(tmp_path: Path, commit_message: str) -> subprocess.CompletedProcess:
+def _run_leak_guard(
+    tmp_path: Path,
+    commit_message: str,
+    *,
+    text: str = "head\n",
+    before: str = "",
+    **extra_env: str,
+) -> subprocess.CompletedProcess:
+    """Run the scan over one commit; *before* is shell code that runs first in its process."""
     repo = tmp_path / "repo"
     repo.mkdir()
     git = ["git", "-C", str(repo), "-c", "user.name=ci", "-c", "user.email=ci@example.com"]
@@ -200,16 +208,17 @@ def _run_leak_guard(tmp_path: Path, commit_message: str) -> subprocess.Completed
     base = subprocess.run(
         [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
     ).stdout.strip()
-    (repo / "notes.txt").write_text("head\n", encoding="utf-8")
+    (repo / "notes.txt").write_text(text, encoding="utf-8")
     subprocess.run([*git, "commit", "-q", "-am", commit_message], check=True)
     env = {
         **os.environ,
         "BASE_SHA": base,
         "HEAD_SHA": "HEAD",
         "ALLOWLIST_FILE": str(GITHUB / "leak-allowlist.txt"),
+        **extra_env,
     }
     return subprocess.run(
-        ["bash", str(GITHUB / "scripts" / "leak-scan.sh")],
+        ["bash", "-c", f'{before}\nexec bash "$0"', str(GITHUB / "scripts" / "leak-scan.sh")],
         cwd=repo,
         env=env,
         capture_output=True,
@@ -251,6 +260,87 @@ def test_leak_guard_flags_a_domain_that_only_starts_like_github_noreply(tmp_path
     assert result.returncode != 0
     assert "email shape matched" in result.stdout
     assert address not in result.stdout
+
+
+# Every write to a file fails, as on a full disk.
+_NO_SPACE = "trap '' XFSZ; ulimit -f 0"
+_LEAKING = "head\nask someone@mail.invalid\n"  # leak-guard:allow (deliberate fixture)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_leak_guard_flags_an_address_in_the_changed_text(tmp_path: Path) -> None:
+    result = _run_leak_guard(tmp_path, "fix: note\n", text=_LEAKING)
+    assert result.returncode != 0 and "[notes.txt] email shape matched" in result.stdout
+
+
+def _shape_names() -> list[str]:
+    source = (GITHUB / "scripts" / "leak-scan.sh").read_text(encoding="utf-8")
+    block = source.split("SHAPE_PATTERNS=(\n", 1)[1].split("\n)\n", 1)[0]
+    return re.findall(r'^  "([a-z-]+)\|', block, re.MULTILINE)
+
+
+_SHAPE_SAMPLES = {
+    "email": "someone@mail.invalid",  # leak-guard:allow (deliberate fixture)
+    "aws-access-key": "AKIA" + "Q" * 16,
+    "private-key": "-----BEGIN " + "OPENSSH PRIVATE KEY-----",
+    "aws-arn-account-id": "arn:aws:iam::" + "1" * 12 + ":role/x",
+    "home-path": "/home/" + "someone/notes",
+    "uuid": "-".join(["0123abcd", "0123", "4123", "8123", "0123456789ab"]),
+}
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+@pytest.mark.parametrize("name", _shape_names())
+def test_leak_guard_finds_every_shape_it_lists(tmp_path: Path, name: str) -> None:
+    sample = _SHAPE_SAMPLES[name]
+    result = _run_leak_guard(tmp_path, "fix: note\n", text=f"see {sample}\n")
+    assert result.returncode != 0
+    assert f"[notes.txt] {name} shape matched" in result.stdout
+    assert sample not in result.stdout and "could not be scanned" not in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_leak_guard_does_not_pass_what_it_could_not_write_down(tmp_path: Path) -> None:
+    result = _run_leak_guard(tmp_path, "fix: note\n", text=_LEAKING, before=_NO_SPACE)
+    assert result.returncode != 0
+    assert "[notes.txt] could not be scanned (failing closed)" in result.stdout
+    assert "no internal markers" not in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_leak_guard_needs_a_folder_for_its_working_files(tmp_path: Path) -> None:
+    result = _run_leak_guard(tmp_path, "fix: note\n", TMPDIR=str(tmp_path / "missing"))
+    assert result.returncode != 0
+    assert "no folder for the working files (failing closed)" in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_leak_guard_does_not_pass_when_a_search_fails(tmp_path: Path) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    real = shutil.which("grep")
+    (tools / "grep").write_text(
+        f'#!/bin/sh\ncase "$1" in -oiP) exit 2 ;; esac\nexec {real} "$@"\n', encoding="utf-8")
+    (tools / "grep").chmod(0o755)
+    result = _run_leak_guard(
+        tmp_path, "fix: note\n", text=_LEAKING, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode != 0
+    assert "[notes.txt] could not be scanned (failing closed): the search for email failed" in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_leak_guard_compares_the_confidential_terms_or_fails(tmp_path: Path) -> None:
+    clean = _run_leak_guard(tmp_path, "fix: note\n", EXTRA_DENYLIST="northwind\n# note\n")
+    assert clean.returncode == 0, clean.stdout
+    (tmp_path / "named").mkdir()
+    named = _run_leak_guard(
+        tmp_path / "named", "fix: note\n", text="for Northwind\n", EXTRA_DENYLIST="northwind")
+    assert named.returncode != 0 and "[denylist] a confidential term matched" in named.stdout
+    assert "northwind" not in named.stdout.lower()
+    (tmp_path / "full").mkdir()
+    full = _run_leak_guard(
+        tmp_path / "full", "fix: note\n", EXTRA_DENYLIST="northwind", before=_NO_SPACE)
+    assert full.returncode != 0 and "[denylist] could not be scanned (failing closed)" in full.stdout
 
 
 def _mcp_publisher_script() -> str:

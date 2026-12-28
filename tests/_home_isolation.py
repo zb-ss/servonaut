@@ -8,21 +8,34 @@ refuses, and records, any write that still lands under the real home.
 
 The hook only sees this process. Child processes inherit the throwaway HOME.
 
+A run that is killed leaves its home behind, so :func:`isolate` also removes a
+few old ones of earlier runs, told by a marker that each home gets.
+
 This module must not import servonaut.
 """
 from __future__ import annotations
 
 import atexit
 import errno
+import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+
+_HOME_PREFIX = "servonaut-test-home-"
+_MARKER_NAME = ".servonaut-test-home.json"
+_MARKER_KIND = "servonaut-unit-test-home"
+_MARKER_MAX_BYTES = 4096
+_STALE_AFTER_SECONDS = 24 * 60 * 60
+_REMOVED_PER_START = 20  # so that a start stays fast after many killed runs
 
 # Per-user data locations some libraries read instead of HOME; each is pointed
 # at the given directory inside the throwaway home.
@@ -130,7 +143,12 @@ def isolate() -> Isolation:
     global _current
     real_home = real_home_directory()  # before HOME/USERPROFILE change
     _keep_playwright_browsers()
-    temp_home = Path(tempfile.mkdtemp(prefix="servonaut-test-home-"))
+    try:
+        remove_stale_homes(Path(tempfile.gettempdir()))
+    except Exception:  # noqa: BLE001 - tidying up never stops a run
+        pass
+    temp_home = Path(tempfile.mkdtemp(prefix=_HOME_PREFIX))
+    _write_marker(temp_home)
     _point_environment_at(temp_home)
     if real_home is not None and not real_home.is_dir():
         real_home = None
@@ -233,6 +251,92 @@ def expect_refused_writes() -> Iterator[List[Violation]]:
 
 
 # ---------------------------------------------------------------------------
+# Homes of earlier runs
+# ---------------------------------------------------------------------------
+
+
+def _write_marker(home: Path) -> None:
+    marker = {"kind": _MARKER_KIND, "pid": os.getpid(), "started": time.time()}
+    (home / _MARKER_NAME).write_text(json.dumps(marker), encoding="utf-8")
+
+
+def remove_stale_homes(folder: Path) -> None:
+    """Remove throwaway homes below *folder* that a killed run left behind.
+
+    Only one that :func:`_is_stale` accepts, and only a few per call. Links are
+    never followed, and an error on one home leaves it and goes on.
+    """
+    attempts = 0
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if attempts >= _REMOVED_PER_START:
+                return
+            if not entry.name.startswith(_HOME_PREFIX):
+                continue
+            try:
+                if _is_stale(Path(entry.path)):
+                    attempts += 1
+                    shutil.rmtree(entry.path, ignore_errors=True)
+            except Exception:  # noqa: BLE001 - one folder never stops the rest
+                continue
+
+
+def _is_stale(home: Path) -> bool:
+    """Whether *home* is ours, more than a day old and no longer in use."""
+    info = os.lstat(home)
+    # A Windows junction counts as a directory, so it is told apart by this.
+    linked = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if not stat.S_ISDIR(info.st_mode) or linked:
+        return False
+    if os.name == "posix" and info.st_uid != os.getuid():
+        return False
+    path = home / _MARKER_NAME
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        return False
+    with open(path, "rb") as handle:
+        marker = json.loads(handle.read(_MARKER_MAX_BYTES))
+    pid, started = marker["pid"], marker["started"]
+    if marker["kind"] != _MARKER_KIND or type(pid) is not int or pid <= 0:
+        return False
+    return time.time() - started > _STALE_AFTER_SECONDS and not _is_running(pid)
+
+
+def _is_running(pid: int) -> bool:
+    """Whether a process has this id; yes when that can't be told."""
+    if os.name == "nt":  # ``os.kill`` would end the process there
+        return _is_running_on_windows(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # it is there and belongs to somebody else
+        return True
+    return True
+
+
+def _is_running_on_windows(pid: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    query_limited, still_active, no_such_process = 0x1000, 259, 87
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel.OpenProcess(query_limited, False, pid)
+    if not handle:
+        return ctypes.get_last_error() != no_such_process
+    try:
+        code = wintypes.DWORD()
+        if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return True
+        return code.value == still_active
+    finally:
+        kernel.CloseHandle(handle)
+
+
+# ---------------------------------------------------------------------------
 # Environment
 # ---------------------------------------------------------------------------
 
@@ -284,7 +388,13 @@ def _point_directories(home: Path, mapping: Dict[str, Tuple[str, ...]]) -> None:
 
 
 def _canonical(path: str) -> str:
-    return os.path.normcase(os.path.realpath(path))
+    try:
+        return os.path.normcase(os.path.realpath(path))
+    except RecursionError:
+        # A chain of links too long to follow, which no system call follows either:
+        # what counts is where the link itself lies.
+        parent, name = os.path.split(path)
+        return os.path.normcase(os.path.join(os.path.realpath(parent), name))
 
 
 def _within(path: str, root: str) -> bool:

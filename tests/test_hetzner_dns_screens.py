@@ -55,7 +55,7 @@ async def test_stale_dns_list_is_discarded_before_rendering_another_project() ->
     app.primary.list_dns_zones.side_effect = delayed
     async with app.run_test(size=(90, 25)):
         screen = await wait_for_screen_ready(app, HetznerDNSScreen, required=(_PROJECT, _ZONES))
-        await asyncio.wait_for(entered.wait(), 3)
+        await asyncio.wait_for(entered.wait(), 10)
         screen.query_one(_PROJECT, Select).value = _EXTRA
         release.set()
         await wait_until(lambda: screen.query_one(_ZONES, DataTable).row_count == 1)

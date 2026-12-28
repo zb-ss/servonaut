@@ -744,7 +744,10 @@ async def test_vault_member_approval_modal_shows_requester_without_scrolling_at_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("retired", [False, True])
 @pytest.mark.parametrize("blocks_vault", [False, True])
-async def test_vault_identity_approval_modal_shows_requester_and_number_at_100x30(retired: bool, blocks_vault: bool) -> None:
+@pytest.mark.parametrize("reported", [False, True])
+async def test_vault_identity_approval_modal_shows_requester_and_number_at_100x30(
+    retired: bool, blocks_vault: bool, reported: bool,
+) -> None:
     from servonaut.screens.vault import VaultMemberApprovalModal
     from servonaut.services.vault.display import IdentityApprovalRequest
     from servonaut.widgets.dialogs import DialogBody
@@ -756,7 +759,7 @@ async def test_vault_identity_approval_modal_shows_requester_and_number_at_100x3
 
     entry = IdentityApprovalRequest(
         {"user_id": 8, "display_name": "Alice Smith", "email": "alice@example.com", "role": "member"},
-        retired=retired, blocks_vault=blocks_vault,
+        retired=retired, blocks_vault=blocks_vault, reported=reported,
     )
     sas = "12345 67890 12345 67890 12345 67890\n54321 09876 54321 09876 54321 09876"
     app = _Host()
@@ -770,5 +773,6 @@ async def test_vault_identity_approval_modal_shows_requester_and_number_at_100x3
         assert body.max_scroll_y == 0
         text = " ".join(str(child.render()) for child in body.children)
         assert "Alice Smith" in text
+        assert ("reported lost or stolen" in text) is reported
         sas_widget = modal.query_one("#vault_member_sas")
         assert sas_widget.region.bottom <= 30 and "54321 09876" in str(sas_widget.render())

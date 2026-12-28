@@ -50,6 +50,7 @@ from textual.widgets import (
 )
 
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._inline_forms import InlineForm, InlineFormsMixin
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_service,
@@ -105,7 +106,7 @@ _SIZE_TEXTS = {
 }
 
 
-class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
+class ObjectStorageScreen(ButtonKeysMixin, InlineFormsMixin, WorkspaceScreen):
     """S3-compatible object storage file-manager (provider-parameterised).
 
     Args:
@@ -120,6 +121,17 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     CHAT_MIN_CONTENT_WIDTH = 64
     # Keep the full action row only where labels, spacing and scrollbar fit.
     CONTENT_NARROW_WIDTH = 103
+
+    INLINE_ACTIONS = "s3_actions"
+    INLINE_TABLE = "s3_table"
+    INLINE_FORMS = (
+        "s3_new_bucket_form",
+        "s3_upload_form",
+        "s3_download_form",
+        "s3_copy_form",
+        "s3_move_form",
+        "s3_url_display",
+    )
 
     BINDINGS = [
         Binding("escape", "back", tr("Back"),    show=True),
@@ -228,7 +240,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                     classes="provider-aux-selection", markup=False,
                 ),
                 actions,
-                Container(
+                InlineForm(
                     Static(tr("[bold]Create bucket[/bold]"), classes="section_header"),
                     Label(tr("Bucket name:")),
                     Input(placeholder="my-bucket", id="s3_input_bucket_name"),  # not-ui: an example name
@@ -251,7 +263,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                     ),
                     id="s3_new_bucket_form",
                 ),
-                Container(
+                InlineForm(
                     Static(tr("[bold]Upload file[/bold]"), classes="section_header"),
                     Label(tr("Local file path:")),
                     Input(placeholder="/home/user/file.txt", id="s3_input_upload_path"),  # not-ui: an example path
@@ -264,7 +276,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                     ),
                     id="s3_upload_form",
                 ),
-                Container(
+                InlineForm(
                     Static(tr("[bold]Download file[/bold]"), classes="section_header"),
                     Label(tr("Local destination path:")),
                     Input(placeholder="~/Downloads/file.txt", id="s3_input_download_path"),  # not-ui: an example path
@@ -275,7 +287,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                     ),
                     id="s3_download_form",
                 ),
-                Container(
+                InlineForm(
                     Static(tr("[bold]Copy object[/bold]"), classes="section_header"),
                     Label(tr("Destination bucket:")),
                     Input(placeholder="target-bucket", id="s3_input_copy_dst_bucket"),  # not-ui: an example name
@@ -288,7 +300,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                     ),
                     id="s3_copy_form",
                 ),
-                Container(
+                InlineForm(
                     Static(tr("[bold]Move object[/bold]"), classes="section_header"),
                     Label(tr("Destination bucket:")),
                     Input(placeholder="target-bucket", id="s3_input_move_dst_bucket"),  # not-ui: an example name
@@ -301,7 +313,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                     ),
                     id="s3_move_form",
                 ),
-                Container(
+                InlineForm(
                     Static(tr("[bold]Presigned URL[/bold]"), classes="section_header"),
                     Static("", id="s3_presigned_url_display"),
                     Horizontal(
@@ -374,22 +386,6 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             trc("column heading", "Size"),
             tr("Last modified"),
         )
-
-    _FORM_IDS = (
-        "s3_new_bucket_form",
-        "s3_upload_form",
-        "s3_download_form",
-        "s3_copy_form",
-        "s3_move_form",
-        "s3_url_display",
-    )
-
-    def _form_open(self) -> bool:
-        return any(self.query_one(f"#{form_id}").display for form_id in self._FORM_IDS)
-
-    def _hide_all_forms(self) -> None:
-        for form_id in self._FORM_IDS:
-            self.query_one(f"#{form_id}").display = False
 
     # ------------------------------------------------------------------
     # Service accessor
@@ -850,9 +846,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def action_back(self) -> None:
         """Close an open inline form first, then objects → buckets → leave."""
-        if self._form_open():
-            self._hide_all_forms()
-            self.query_one("#s3_table", DataTable).focus()
+        if self._close_open_form():
             return
         if self._view == _VIEW_OBJECTS:
             self._navigate_to_buckets()
@@ -940,12 +934,10 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     # ------------------------------------------------------------------
 
     def _show_new_bucket_form(self) -> None:
-        self._hide_all_forms()
         self.query_one("#s3_input_bucket_name", Input).value = ""
         is_aws = self._provider == "aws"
         self.query_one("#s3_bucket_region_row").display = is_aws
-        self.query_one("#s3_new_bucket_form").display = True
-        self.query_one("#s3_input_bucket_name", Input).focus()
+        self._open_form("s3_new_bucket_form", "s3_input_bucket_name")
         # Fetch the region list once per screen, on first use rather than at
         # mount — opening the browser should not pay for a describe_regions
         # call that most sessions never need.
@@ -1011,12 +1003,10 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._view != _VIEW_OBJECTS:
             self.app.notify(tr("Open a bucket first"), severity="warning", markup=False)
             return
-        self._hide_all_forms()
         self.query_one("#s3_input_upload_path", Input).value = ""
         # Pre-fill key with current prefix
         self.query_one("#s3_input_upload_key", Input).value = self._prefix
-        self.query_one("#s3_upload_form").display = True
-        self.query_one("#s3_input_upload_path", Input).focus()
+        self._open_form("s3_upload_form", "s3_input_upload_path")
 
     def _show_download_form(self) -> None:
         if self._view != _VIEW_OBJECTS:
@@ -1026,10 +1016,8 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         if info is None or info["type"] != "object":
             self.app.notify(tr("Select an object to download"), severity="warning", markup=False)
             return
-        self._hide_all_forms()
         self.query_one("#s3_input_download_path", Input).value = "~/Downloads/"  # not-ui: a path
-        self.query_one("#s3_download_form").display = True
-        self.query_one("#s3_input_download_path", Input).focus()
+        self._open_form("s3_download_form", "s3_input_download_path")
 
     def _show_copy_form(self) -> None:
         if self._view != _VIEW_OBJECTS:
@@ -1039,15 +1027,13 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         if info is None or info["type"] != "object":
             self.app.notify(tr("Select an object to copy"), severity="warning", markup=False)
             return
-        self._hide_all_forms()
         # Pre-fill is a convenience; scrub_name/scrub_key are passthroughs
         # outside demo mode, so real copies still target the true key.
         self.query_one("#s3_input_copy_dst_bucket", Input).value = self.scrub_name(
             self._current_bucket
         )
         self.query_one("#s3_input_copy_dst_key", Input).value = self.scrub_key(info["key"])
-        self.query_one("#s3_copy_form").display = True
-        self.query_one("#s3_input_copy_dst_bucket", Input).focus()
+        self._open_form("s3_copy_form", "s3_input_copy_dst_bucket")
 
     def _show_move_form(self) -> None:
         if self._view != _VIEW_OBJECTS:
@@ -1057,15 +1043,13 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         if info is None or info["type"] != "object":
             self.app.notify(tr("Select an object to move"), severity="warning", markup=False)
             return
-        self._hide_all_forms()
         # Pre-fill is a convenience; scrub_name/scrub_key are passthroughs
         # outside demo mode, so real moves still target the true key.
         self.query_one("#s3_input_move_dst_bucket", Input).value = self.scrub_name(
             self._current_bucket
         )
         self.query_one("#s3_input_move_dst_key", Input).value = self.scrub_key(info["key"])
-        self.query_one("#s3_move_form").display = True
-        self.query_one("#s3_input_move_dst_bucket", Input).focus()
+        self._open_form("s3_move_form", "s3_input_move_dst_bucket")
 
     # ------------------------------------------------------------------
     # New bucket
@@ -1459,11 +1443,10 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                 bucket, key, region=self._region_of(bucket),
             )
             display_url = self.scrub(url)
-            self._hide_all_forms()
             self.query_one("#s3_presigned_url_display", Static).update(
                 markup_escape(display_url)
             )
-            self.query_one("#s3_url_display").display = True
+            self._open_form("s3_url_display", "btn_s3_close_url")
             self.app.notify(
                 tr(
                     "Presigned URL generated (expires in {hours}h): {url}",

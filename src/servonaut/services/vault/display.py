@@ -1,6 +1,7 @@
 """Showing text another user or the service chose, safely, in a terminal."""
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
@@ -14,6 +15,54 @@ def terminal_safe(value: object) -> str:
         char for char in str(value)
         if not (ord(char) < 32 or 127 <= ord(char) <= 159 or char in _BIDI_CONTROLS)
     )
+
+
+#: How much of a name or an id somebody else chose is shown.
+SHOWN_LENGTH = 60
+
+#: The two joiners some scripts need; every other format character is invisible.
+_JOINERS = ("\u200c", "\u200d")
+#: Code points without a visible form: ``Default_Ignorable_Code_Point`` of the
+#: Unicode Character Database (DerivedCoreProperties.txt).  Many are not format
+#: characters: letters that fill, marks that select a variant.
+_IGNORABLE = (
+    (0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+    (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
+    (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+)
+#: A symbol that is drawn as a space.
+_BLANK = "\u2800"
+#: Marks that close or look like a double quotation mark, beside the Unicode
+#: categories of opening and closing quotes.
+_QUOTE_ALIKES = frozenset('"\u02ba\u2033\u3003\uff02\u275d\u275e\u201c\u201d\u201e\u201f\u301d\u301e\u301f')
+
+
+def _unseen(char: str) -> bool:
+    if char.isspace() or char in _JOINERS:
+        return False
+    return unicodedata.category(char) == "Cf" or any(low <= ord(char) <= high for low, high in _IGNORABLE)
+
+
+def shown_text(value: object, fallback: str = "", *, limit: int = SHOWN_LENGTH) -> str:
+    """A name or an id somebody else chose, as one short line of visible text."""
+    visible = "".join(" " if char == _BLANK else char for char in str(value) if not _unseen(char))
+    line = terminal_safe(" ".join(visible.split()))
+    if len(line) > limit:
+        line = f"{line[:limit - 3]}..."
+    return line or fallback
+
+
+def compared(shown: str) -> str:
+    """What two shown names have in common when a person cannot tell them apart."""
+    folded = unicodedata.normalize("NFKC", shown).casefold()
+    return " ".join("".join(char for char in folded if char not in _JOINERS).split())
+
+
+def unquoted(text: str) -> str:
+    """*text* with every quotation mark shown as an apostrophe."""
+    return "".join(
+        "'" if char in _QUOTE_ALIKES or unicodedata.category(char) in ("Pi", "Pf") else char for char in text)
 
 
 def strip_terminal_controls(value: object) -> str:
@@ -38,15 +87,27 @@ def markup_literal(value: object) -> str:
     return str(value).replace("[", "\\[")
 
 
+# Why a grant run skipped a member whose state this version does not know.
+UNKNOWN_STATUS_REASON = "unsupported_member_status"
+
 _ROLE_LABELS = {"owner": "Owner", "admin": "Admin", "member": "Member", "viewer": "Viewer"}
 
+# Roster states that wait for somebody to let the member in.
+_WAITING_STATUSES = frozenset({"awaiting_grant", "awaiting_approval", "identity_changed"})
+# Not a service state: a member this vault identity may not let in at the moment.
+_CANNOT_BE_LET_IN = "cannot_be_let_in"
+
 _MEMBER_STATUS_LABELS = {
+    _CANNOT_BE_LET_IN: "Can't be let in now",
     "awaiting_identity": "Needs Vault setup",
     "awaiting_confirmation": "Waiting for e-mail confirmation",
     "awaiting_grant": "Waiting for access",
     "granted": "Has access",
     "not_eligible": "No vault access (viewer)",
 }
+
+# A grant run's note on a vault that only its recovery key opens: kept for the wording, not part of --json.
+RECOVERY_KEY_ONLY = "recovery_key_only"
 
 _DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "active": "Active", "revoked": "Revoked"}
 
@@ -69,6 +130,20 @@ def member_status_label(value: object) -> str:
     if value is None:
         return ""
     return _MEMBER_STATUS_LABELS.get(str(value).strip().lower()) or _readable(value)
+
+
+def roster_status(entry: Mapping[str, Any]) -> str:
+    """The entry's status, or that nobody here can let this member in now."""
+    status = str(entry.get("status", ""))
+    identity = entry.get("identity")
+    if status in _WAITING_STATUSES and isinstance(identity, Mapping) and identity.get("grantable") is False:
+        return _CANNOT_BE_LET_IN
+    return status
+
+
+def roster_status_label(entry: Mapping[str, Any]) -> str:
+    """:func:`member_status_label` of a roster entry, as this vault identity sees it."""
+    return member_status_label(roster_status(entry) or None)
 
 
 def device_status_label(value: object) -> str:
@@ -108,32 +183,53 @@ def member_label(entry: Mapping[str, Any]) -> str:
     return name or email or f"user {entry.get('user_id')}"
 
 
+def reported_as_lost_or_stolen(identity: Mapping[str, Any]) -> bool:
+    """Whether the service lists *identity* as reported; it keeps the time of an earlier report."""
+    return identity.get("trust_status") == "compromised" or bool(identity.get("compromised_at"))
+
+
+def member_reported(entry: Mapping[str, Any]) -> bool:
+    """Whether a member's row lists the identity in it as reported."""
+    identity = entry.get("identity")
+    return entry.get("status") == "identity_compromised" or (
+        isinstance(identity, Mapping) and reported_as_lost_or_stolen(identity))
+
+
 class IdentityApprovalRequest(dict):
     """A vault identity this computer is asked to approve, as the approval callback receives it.
 
     Built by the client only: a roster entry from the service is a plain dict
     and can never be an instance, so roster data cannot choose the wording or
     the kind of the prompt.  ``retired`` marks an earlier identity of the user,
-    ``blocks_vault`` one that keeps the vault closed on this computer.
+    ``blocks_vault`` one that keeps the vault closed on this computer,
+    ``reported`` one that the service lists as reported lost or stolen,
+    ``reported_grant`` a reported one of which only its grant to this user is asked about.
     """
 
     retired: bool = False
     blocks_vault: bool = False
     is_own_account: bool = False
+    reported: bool = False
+    reported_grant: bool = False
 
     def __init__(
         self, *args: Any, retired: bool = False, blocks_vault: bool = False, is_own_account: bool = False,
-        **kwargs: Any,
+        reported: bool = False, reported_grant: bool = False, **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.retired = retired
         self.blocks_vault = blocks_vault
         # Set by the client from this computer's own identity, never from service data.
         self.is_own_account = is_own_account
+        self.reported = reported
+        # This client's finding: the identity was reported and only its grant is asked about.
+        self.reported_grant = reported_grant
 
 
 def approval_title(entry: Mapping[str, Any], changed: bool) -> str:
     """The heading of an approval dialog."""
+    if isinstance(entry, IdentityApprovalRequest) and entry.reported_grant:
+        return "Accept access from a reported vault identity?"
     if isinstance(entry, IdentityApprovalRequest):
         return "Approve an earlier vault identity?" if entry.retired else "Approve a changed vault identity?"
     return "Changed identity: approve vault access?" if changed else "Approve vault access?"
@@ -146,15 +242,31 @@ def approval_question(entry: Mapping[str, Any]) -> str:
     return "Approve this member? [y/N] "
 
 
+#: Said in an approval prompt, before anything else that speaks for or against it.
+_REPORTED_LINE = "The Servonaut service lists this vault identity as reported lost or stolen."
+
+
 def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) -> list[str]:
     named = any(str(entry.get(key) or "").strip() for key in ("display_name", "name", "email"))
     label = member_label(entry) if named else f"a former member (user {entry.get('user_id')})"
     if entry.is_own_account:
         label = "your own account"
+    if entry.reported_grant:
+        return [
+            f"The vault identity of {label} was reported as lost or compromised.",
+            "They are the only one who can still give you access to this vault. Accept it only to get the "
+            "vault back, and change the vault key right away.",
+            f"Items saved under that identity are shown as they are; this computer can't tell whether {label} "
+            "saved them. Check them before you use them.",
+            f"Safety number: {safety_number}",
+            "Accept only if they confirm exactly this safety number over a channel you trust.",
+        ]
     if entry.retired:
         lines = [f"An earlier vault identity of {label} was never approved on this computer."]
     else:
         lines = [f"{'Your own account' if entry.is_own_account else label} has a changed vault identity that needs your approval."]
+    if entry.reported:
+        lines.append(_REPORTED_LINE)
     if entry.blocks_vault:
         lines.append(
             "Until you approve it, this vault cannot be opened on this computer: this identity "
@@ -211,6 +323,8 @@ def member_approval_lines(entry: Mapping[str, Any], safety_number: str, changed:
         lines = [f"{label} has a changed vault identity that needs your approval."]
     else:
         lines = [f"{label} is waiting for access to this vault."]
+    if member_reported(entry):
+        lines.append(_REPORTED_LINE)
     if changed:
         lines.append(
             "Their vault identity changed since this computer last saw it. Approve only if they "
@@ -230,7 +344,9 @@ def grant_summary(results: Any) -> str:
     """
     runs = [run for run in results if isinstance(run, Mapping)] if isinstance(results, list) else []
     granted = sum(len(run.get("accepted") or []) for run in runs)
-    skipped = sum(len(run.get("skipped") or []) for run in runs)
+    skipped_rows = [row for run in runs for row in (run.get("skipped") or [])]
+    unsupported = _unsupported(skipped_rows)
+    skipped = len(skipped_rows) - unsupported
     pending = [
         entry for run in runs for entry in (run.get("pending_confirmation") or [])
         if isinstance(entry, Mapping)
@@ -240,10 +356,26 @@ def grant_summary(results: Any) -> str:
     standing = [
         sentence for run in runs if run.get("grants_processed") is not False and (sentence := access_standing(run))
     ]
-    standing += [terminal_safe(run["rotation_blocked"]) for run in runs if run.get("rotation_blocked")]
+    standing += [
+        terminal_safe(run[key])
+        for run in runs for key in ("rotation_blocked", "rotation_not_allowed") if run.get(key)
+    ]
     identity_sentences = _identity_sentences(runs)
-    if not (granted or skipped or pending or identity_sentences):
-        return " ".join(["No one is waiting for access.", *standing])
+    reported = [
+        sentence for run in runs
+        if (sentence := reported_recovery_keys_sentence(
+            run.get("reported_recovery_keys"), _quoted_vault(run) if len(runs) > 1 else "the vault"))
+    ]
+    failures = [*_failure_sentences(runs), *_recovery_key_sentences(runs)]
+    newer = _left_out_for_update(runs)
+    if newer and all(run.get("needs_update") for run in runs):
+        return newer
+    if newer:
+        failures.append(newer)
+    if not (granted or skipped or unsupported or pending or identity_sentences):
+        if failures and len(_failure_sentences(runs)) == len(runs):
+            return " ".join([*failures, *reported])
+        return " ".join(["No one is waiting for access.", *standing, *failures, *reported])
     sentences = []
     if granted:
         sentences.append(f"Granted access to {_count(granted, 'member', 'members')}.")
@@ -260,7 +392,135 @@ def grant_summary(results: Any) -> str:
         sentences.append(f"{_count(len(has_access), 'member has', 'members have')} a changed vault identity that needs approval.")
     if skipped:
         sentences.append(f"{_count(skipped, 'grant was', 'grants were')} not applied.")
-    return " ".join([*sentences, *identity_sentences, *standing])
+    sentences += [str(run["reported_items_note"]) for run in runs if run.get("reported_items_note")]
+    if unsupported:
+        sentences.append(_unsupported_sentence(unsupported))
+    return " ".join([*sentences, *identity_sentences, *standing, *failures, *reported])
+
+
+def _left_out_for_update(runs: list[Mapping[str, Any]]) -> str:
+    """The vaults a run over all of them left out because opening them takes a newer version."""
+    names = []
+    for run in runs:
+        vault = run.get("vault") if run.get("needs_update") else None
+        if isinstance(vault, Mapping):
+            name = shown_text(vault.get("name") or "", "Unnamed vault")
+            names.append("your personal vault" if vault.get("kind") == "personal" else f'the team vault "{name}"')
+    if not names:
+        return ""
+    return (
+        f"Left out, because they use the new vault format: {', '.join(names)}. "
+        "Update Servonaut on this computer to open them."
+    )
+
+
+def _recovery_key_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
+    """Recovery keys that got the vault key in this run, or still cannot open their vault."""
+    granted = sum(int(run.get("recovery_keys_granted") or 0) for run in runs)
+    failed = sum(int(run.get("recovery_keys_failed") or 0) for run in runs)
+    sentences = []
+    if granted:
+        sentences.append(f"{_count(granted, 'recovery key', 'recovery keys')} can now open the vault.")
+    if failed:
+        sentences.append(
+            f"{_count(failed, 'recovery key', 'recovery keys')} still cannot open the vault; run this again."
+        )
+    errors = dict.fromkeys(
+        terminal_safe(run["recovery_keys_error"]) for run in runs if run.get("recovery_keys_error")
+    )
+    sentences += [f"Recovery keys still cannot open the vault: {reason}." for reason in errors]
+    return sentences
+
+
+def _unsupported_sentence(number: int) -> str:
+    """Said when members were left out because this version does not know their state."""
+    return (
+        f"{_count(number, 'member was', 'members were')} skipped: this version of Servonaut "
+        "cannot handle their member state yet; update Servonaut."
+    )
+
+
+def _unsupported(rows: Any) -> int:
+    return sum(
+        1 for row in rows or ()
+        if isinstance(row, Mapping) and row.get("reason") == UNKNOWN_STATUS_REASON
+    )
+
+
+def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
+    """One sentence per vault the run could not process."""
+    sentences = []
+    for run in runs:
+        failure = run.get("vault_failed")
+        if not isinstance(failure, Mapping):
+            continue
+        label = vault_owner_label(run)
+        if label == "the vault":
+            vault = run.get("vault") if isinstance(run.get("vault"), Mapping) else {}
+            label = f"the vault {terminal_safe(vault.get('vault_id') or '')}".rstrip()
+        reason = terminal_safe(failure.get("reason") or "")
+        said = f"{label[0].upper()}{label[1:]} was not processed"
+        command = run.get(RECOVERY_KEY_ONLY)
+        if command is not None:  # another run cannot open it
+            how = f"; run `{terminal_safe(command)}`" if command else ""
+            sentences.append(f"{said}: it opens with its recovery key only{how}.")
+            continue
+        again = "" if failure.get("retry_helps") is False else " Run this again to retry it."
+        sentences.append(f"{said}{f': {reason}' if reason else ''}.{again}")
+    return sentences
+
+
+def reported_recovery_keys_sentence(keys: Any, vault: str = "the vault") -> str:
+    """That recovery keys of a reported identity got the new vault key too, or "" for none.
+
+    *keys* are ``keys_of_reported_identities``' rows.  A label is a name somebody
+    chose: it is shown short and cannot close the quotation marks around it.
+    """
+    labels = [
+        f'"{unquoted(shown_text(key.get("label"), "unnamed"))}"'
+        for key in keys or () if isinstance(key, Mapping)
+    ]
+    if not labels:
+        return ""
+    if len(labels) == 1:
+        return (
+            f"The recovery key {labels[0]} opens {vault} with the new vault key too. It was registered "
+            "with a vault identity that was reported as lost or stolen; the Servonaut service keeps "
+            "such a key when it is older than the report."
+        )
+    among = "among them " if len(labels) > 3 else ""
+    return (
+        f"{len(labels)} recovery keys ({among}{', '.join(labels[:3])}) open {vault} with the new vault key "
+        "too. They were registered with a vault identity that was reported as lost or stolen; the "
+        "Servonaut service keeps such keys when they are older than the report."
+    )
+
+
+def rotation_summary(result: Any) -> str:
+    """What a vault key rotation did, in one or two sentences for people.
+
+    *result* is the service's answer: the vault with its new version, and the
+    members the new key was sealed for (``accepted``).
+    """
+    answer = result if isinstance(result, Mapping) else {}
+    vault = answer.get("vault") if isinstance(answer.get("vault"), Mapping) else {}
+    name = f'"{terminal_safe(vault["name"])}"' if vault.get("name") else "the vault"
+    version = vault.get("current_version")
+    sentences = [f"The key of {name} was replaced{f' (now version {version})' if type(version) is int else ''}."]
+    if vault.get("kind") == "team":
+        counts = vault.get("counts") if isinstance(vault.get("counts"), Mapping) else {}
+        sentences.append(f"{_count(len(answer.get('accepted') or []), 'person has', 'people have')} access.")
+        waiting = counts.get("pending_recipients")
+        if type(waiting) is int and waiting > 0:
+            sentences.append(f"{_count(waiting, 'person is', 'people are')} still waiting for it.")
+    for key in ("reported_items_note", "others_wait_note"):
+        if answer.get(key):
+            sentences.append(str(answer[key]))
+    if unsupported := _unsupported(answer.get("skipped")):
+        sentences.append(_unsupported_sentence(unsupported))
+    if reported := reported_recovery_keys_sentence(answer.get("reported_recovery_keys")):
+        sentences.append(reported)
+    return " ".join(sentences)
 
 
 def _identity_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
@@ -302,6 +562,7 @@ _STANDING = (
     (("awaiting_grant", "awaiting_approval", "identity_changed"), "is waiting for access", "are waiting for access"),
     (("not_eligible",), "is a viewer", "are viewers"),
     (("identity_compromised",), "needs a new vault identity", "need a new vault identity"),
+    ((_CANNOT_BE_LET_IN,), "can't be let in now", "can't be let in now"),
 )
 
 
@@ -312,6 +573,15 @@ def vault_owner_label(run: Mapping[str, Any]) -> str:
     if team:
         return f"{team}'s vault"
     name = terminal_safe(vault.get("name") or "").strip()
+    return f'the vault "{name}"' if name else "the vault"
+
+
+def _quoted_vault(run: Mapping[str, Any]) -> str:
+    """The same vault inside a sentence that its name cannot continue or turn around."""
+    vault = run.get("vault") if isinstance(run.get("vault"), Mapping) else {}
+    if team := unquoted(shown_text(vault.get("team_name") or "")):
+        return f'the vault of "{team}"'
+    name = unquoted(shown_text(vault.get("name") or ""))
     return f'the vault "{name}"' if name else "the vault"
 
 
@@ -352,6 +622,19 @@ def granted_access_lines(results: Any) -> list[str]:
 VAULT_KEY_ROTATED_FIRST = (
     "The vault key was rotated first, as the service required (usually after a member leaves)."
 )
+
+
+def vault_key_rotated_first(outcome: Mapping[str, Any]) -> str:
+    """What to say before an SSH key rotation's outcome when the vault key was rotated first."""
+    if outcome.get("vault_key_rotated") is not True:
+        return ""
+    left_out = _unsupported(outcome.get("members_skipped"))
+    said = [VAULT_KEY_ROTATED_FIRST]
+    if left_out:
+        said.append(_unsupported_sentence(left_out))
+    if reported := reported_recovery_keys_sentence(outcome.get("reported_recovery_keys")):
+        said.append(reported)
+    return " ".join(said)
 
 
 def ssh_rotation_failure(result: Any, *, retry: str) -> str:
@@ -397,3 +680,70 @@ TEAM_VAULT_KEY_NOTE = (
     "import into it, and keep that copy after leaving the team. To avoid that, give each "
     "member their own key, or use SSH certificates (servonaut ca enable)."
 )
+
+
+def key_change_required(vault: Mapping[str, Any]) -> bool:
+    """Whether the service says this vault's key has to be changed, by this user or somebody else."""
+    rotation = vault.get("rotation")
+    return isinstance(rotation, Mapping) and (
+        rotation.get("required") is True or rotation.get("vault_required") is True
+    )
+
+
+def may_change_vault_key(vault: Mapping[str, Any]) -> bool:
+    """False only when the service says this vault identity can't; an older service says nothing."""
+    permissions = vault.get("permissions")
+    return not isinstance(permissions, Mapping) or permissions.get("rotate") is not False
+
+
+def own_identity_reported(vault: Mapping[str, Any], user_id: object, trust_status: object = None) -> bool:
+    """Whether the reader's own identity is known to be reported; False when nothing says so."""
+    if trust_status == "compromised":
+        return True
+    return user_id is not None and any(
+        isinstance(entry, Mapping) and entry.get("user_id") == user_id
+        and entry.get("status") == "identity_compromised"
+        for entry in vault.get("roster") or []
+    )
+
+
+def key_change_refusal(vault: Mapping[str, Any], *, reported: bool) -> str:
+    """Why this reader can't change the vault key: ``reported``, ``role`` or ``unknown``.
+
+    ``unknown``: the service says no and nothing tells why, so no reason is given.
+    """
+    if reported:
+        return "reported"
+    return "role" if vault.get("my_role") not in {"owner", "admin"} else "unknown"
+
+
+def key_change_not_allowed(vault: Mapping[str, Any], *, reported: bool) -> str:
+    """Why the vault key is not changed here, and who can change it."""
+    name = terminal_safe(vault.get("name") or "Unnamed vault")
+    due = key_change_required(vault)
+    reason = key_change_refusal(vault, reported=reported)
+    if reason == "unknown":
+        lead = f'The key of "{name}" must be changed, but it' if due else f'The key of "{name}"'
+        return f"{lead} can't be changed from this computer now."
+    if reason == "role":
+        lead = f'The key of "{name}" must be changed: only' if due else "Only"
+        what = "can do that" if due else f'can change the key of "{name}"'
+        return f"{lead} an owner or admin {what}."
+    lead = (
+        f'The key of "{name}" must be changed, but this vault identity can\'t do it'
+        if due else f'This vault identity can\'t change the key of "{name}"'
+    )
+    return f"{lead}: an owner or admin whose vault identity was not reported can."
+
+
+def key_change_required_line(vault: Mapping[str, Any], user_id: object = None) -> Optional[str]:
+    """What to do about it, by what this user may do; None when nothing is due."""
+    if not key_change_required(vault):
+        return None
+    name = terminal_safe(vault.get("name") or "Unnamed vault")
+    if vault.get("my_role") not in {"owner", "admin"}:
+        return f'The key of "{name}" must be changed: ask an owner or admin to do it.'
+    if not may_change_vault_key(vault):
+        return key_change_not_allowed(vault, reported=own_identity_reported(vault, user_id))
+    vault_id = terminal_safe(vault.get("vault_id") or "")
+    return f'The key of "{name}" must be changed: run `servonaut vault rotate --vault {vault_id} --yes`.'

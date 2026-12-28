@@ -8,6 +8,7 @@ import json
 import sys
 from collections.abc import Callable
 
+from servonaut.cli.prompting import StoppedAtQuestion, read_line
 from servonaut.config.accounts import HETZNER_ROBOT
 from servonaut.config.manager import ConfigManager
 from servonaut.services.accounts.registry import AccountRegistry, UnknownAccountError
@@ -68,12 +69,13 @@ async def _reset(
     )
     if review.get("prior_reset_may_have_happened"):
         effect += " A previous reset with an unknown outcome may already have happened."
-    print(
-        f"Review {method} reset for Hetzner Robot {label} ({service.account}/{number}, {ip}).\n{effect}\n"
-        f"Type {confirmation} to submit once: ",
-        file=sys.stderr, end="", flush=True,
-    )
-    if sys.stdin.readline().rstrip("\r\n") != confirmation:
+    try:
+        typed = read_line(
+            f"Review {method} reset for Hetzner Robot {label} ({service.account}/{number}, {ip}).\n{effect}\n"
+            f"Type {confirmation} to submit once: ")
+    except StoppedAtQuestion:
+        raise StoppedAtQuestion("Reset cancelled.") from None
+    if typed.rstrip("\r\n") != confirmation:
         print("Reset cancelled.", file=sys.stderr)
         return None
 
@@ -93,14 +95,14 @@ async def _acknowledge_reset(
     target = review["confirmation_target"]
     name = json.dumps(review["server_name"], ensure_ascii=True)
     address = review["server_address"] or "no public address"
-    print(
-        f"Review the unknown {review['operation']} for Robot {name} ({service.account}/{number}, {address}).\n"
-        "The earlier reset may already have happened. Verify the outcome independently.\n"
-        "Acknowledging unlocks this receipt locally. The provider outcome stays unknown.\n"
-        f"Type {target} after verifying the outcome: ",
-        file=sys.stderr, end="", flush=True,
-    )
-    confirmation = sys.stdin.readline().rstrip("\r\n")
+    try:
+        confirmation = read_line(
+            f"Review the unknown {review['operation']} for Robot {name} ({service.account}/{number}, {address}).\n"
+            "The earlier reset may already have happened. Verify the outcome independently.\n"
+            "Acknowledging unlocks this receipt locally. The provider outcome stays unknown.\n"
+            f"Type {target} after verifying the outcome: ").rstrip("\r\n")
+    except StoppedAtQuestion:
+        raise StoppedAtQuestion("Acknowledgement cancelled.") from None
     if confirmation != target:
         print("Acknowledgement cancelled.", file=sys.stderr)
         return None

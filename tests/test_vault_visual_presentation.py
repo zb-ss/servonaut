@@ -55,6 +55,7 @@ async def test_summary_presents_existing_next_step_without_changing_permissions(
         expected = set(VaultScreen._READY_ACTIONS) | {
             "vault_refresh", "vault_setup", "vault_add_device", "vault_recover",
             "vault_check_link", "vault_confirm_identity",
+            "vault_lost_devices", "vault_start_over",
         }
         assert {button.id for button in screen.query(_ALL_ACTIONS)} == expected
         table = screen.query_one("#vault_table", DataTable)

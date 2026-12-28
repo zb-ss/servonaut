@@ -13,6 +13,7 @@ from servonaut.config.accounts import HETZNER_ROBOT, PROVIDERS
 from servonaut.config.schema import HetznerRobotAccount
 from servonaut.config.secrets import is_secret_ref
 from servonaut.i18n import tr, trn
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens.settings.accounts import AccountRow, AccountsSection, label_error
 from servonaut.screens.settings.forms import setting_row
 from servonaut.services.hetzner_robot_api import RobotError
@@ -78,7 +79,7 @@ class RobotAccountsSection(AccountsSection):
         self.app.push_screen(RobotAccountScreen(row), saved)
 
 
-class RobotAccountScreen(WorkspaceScreen):
+class RobotAccountScreen(CloseWhenShownMixin, WorkspaceScreen):
     """Edit Robot login references without populating the inputs with saved secrets."""
 
     BINDINGS = [Binding("escape", "cancel", tr("Cancel"))]
@@ -237,5 +238,4 @@ class RobotAccountScreen(WorkspaceScreen):
         if self.app.demo_mode:
             for field in self.query(Input):
                 field.value = ""
-            if self.app.screen is self:
-                self.action_cancel()
+            self.dismiss_when_shown(None)
