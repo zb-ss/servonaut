@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from servonaut.config.secrets import is_secret_ref, resolve_secret
+from servonaut.config.secrets import is_secret_ref, reference_problem, resolve_secret
 from servonaut.utils.endpoints import EndpointOverrideError, endpoint_or_default
 
 
@@ -110,6 +110,11 @@ class RobotConnection:
             raise RobotError("Hetzner Robot is switched off in Settings.")
         if not isinstance(settings.password, str) or not is_secret_ref(settings.password):
             raise RobotError("Set a protected Robot password reference in Settings.")
+        problem = reference_problem("Hetzner Robot login", [
+            ("username setting", settings.username), ("password setting", settings.password),
+        ])
+        if problem:
+            raise RobotError(problem)
         try:
             username = resolve_secret(settings.username, warn_unreadable=False)
             password = resolve_secret(settings.password, warn_unreadable=False)

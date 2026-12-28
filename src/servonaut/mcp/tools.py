@@ -7974,7 +7974,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
 
             self._audit.log(tool_name, payload, '', False, 'aws_switched_off')
             return f"Error: {AWS_SWITCHED_OFF}"
-        msg = (
+        from servonaut.services.object_storage_factory import storage_problem
+
+        config = self._config_manager.get()
+        msg = storage_problem(config, provider, str(payload.get("account") or "")) or (
             f"S3 ({provider}) is not configured. Set "
             f"config.{provider}.object_storage.access_key and "
             f"(region or endpoint_url) in ~/.servonaut/config.json."
@@ -8953,10 +8956,13 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log('enrich_ips', args, '', False, f"lookup_error: {fault.detail}")
             return f"Error enriching IPs: {fault.text}"
 
-        from servonaut.services.ip_enrichment_service import format_enrichment
+        from servonaut.services.ip_enrichment_service import abuseipdb_key_problem, format_enrichment
         result = format_enrichment(rows)
         self._audit.log('enrich_ips', args, result, True)
-        return result
+        # After the audit row: the note may name a file on this computer.
+        config = self._config_manager.get() if self._config_manager is not None else None
+        problem = abuseipdb_key_problem(config)
+        return f"{result}\n\nNo abuse scores. {problem}" if problem else result
 
     # ------------------------------------------------------------------
     # Database introspection tools (Group A): read-only, secret-store creds
