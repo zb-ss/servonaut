@@ -617,7 +617,7 @@ async def test_rotation_refuses_an_item_signed_by_an_unapproved_identity() -> No
     rotation, items = _rotation_with_items(client, item)
     summaries = [_summary(item)]
 
-    with pytest.raises(VaultRotationBlockedError, match=f"vault item {item['item_id']} was written by Member") as blocked:
+    with pytest.raises(VaultRotationBlockedError, match=f"vault item {item['item_id']} was saved by Member") as blocked:
         await rotation._trusted_items(vault, vault["vault_id"], summaries)
     # The refusal is user-safe, so the item and the remedy reach the person.
     assert vault_failure_reason(blocked.value) == str(blocked.value)
@@ -1380,7 +1380,7 @@ async def test_rotation_refuses_an_item_signed_by_a_never_approved_earlier_ident
     rotation, _items = _rotation_with_items(scenario.client, item)
     summaries = [_summary(item)]
 
-    with pytest.raises(VaultRotationBlockedError, match="written with an earlier identity of .* never approved") as blocked:
+    with pytest.raises(VaultRotationBlockedError, match="saved with an earlier identity of .* never approved") as blocked:
         await rotation._trusted_items(scenario.vault, scenario.vault["vault_id"], summaries)
     assert "servonaut vault grants process" in str(blocked.value)
 
