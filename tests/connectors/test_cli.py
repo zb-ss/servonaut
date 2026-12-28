@@ -665,6 +665,48 @@ def test_remove_needs_a_name_it_knows_and_a_yes(cli, monkeypatch):
     assert code == 1 and "--yes" in text and cli.records
 
 
+def test_a_vault_key_is_bound_to_a_server_of_an_added_connector(cli, monkeypatch, capsys):
+    from servonaut.cli import vault
+    from servonaut.config.schema import AppConfig
+    from servonaut.connectors import registration
+    from servonaut.services.vault.personal_targets import personal_target
+    from servonaut.utils.validation import ValidationError
+
+    _added(cli)
+    off = AppConfig()
+    off.connectors.enabled = False
+    registration.sync(off)  # nothing is registered yet, as in a new process
+    with pytest.raises(ValidationError):
+        personal_target("hostile", "srv-1")
+    monkeypatch.setattr("servonaut.config.manager.ConfigManager", lambda: ConfigManager(cli.config_path))
+
+    class Service:
+        bound = None
+
+        def close(self) -> None:
+            """Nothing is open."""
+
+        async def bind_personal(self, **given):
+            self.bound = personal_target(given["provider"], given["instance_id"])
+            return {"source": "servonaut_vault", "valid": True}
+
+    service = Service()
+    vault.set_vault_service_factory(lambda: service)
+    try:
+        parser = argparse.ArgumentParser()
+        vault.add_vault_parser(parser.add_subparsers(dest="subcommand"))
+        code = vault.handle_vault_command(parser.parse_args([
+            "vault", "bind-personal", "--vault", "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "--item", "item-1",
+            "--provider", "hostile", "--instance-id", "srv-1", "--hostname", "host.example",
+            "--login", "ubuntu", "--host-key", "ssh-ed25519 AAAA", "--yes",
+        ]))
+    finally:
+        vault.set_vault_service_factory(None)
+
+    assert code == 0, capsys.readouterr()
+    assert service.bound == ("hostile", "srv-1")
+
+
 # -- the program ----------------------------------------------------------------------
 
 
