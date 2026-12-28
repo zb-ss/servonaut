@@ -950,7 +950,7 @@ def key_change_not_allowed(vault: Mapping[str, Any], *, reported: bool) -> str:
     return f"{lead}: an owner or admin whose vault identity was not reported can."
 
 
-def key_change_required_line(vault: Mapping[str, Any], user_id: object = None) -> Optional[str]:
+def key_change_required_line(vault: Mapping[str, Any], user_id: object = None) -> str | None:
     """What to do about it, by what this user may do; None when nothing is due."""
     if not key_change_required(vault):
         return None

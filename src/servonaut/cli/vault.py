@@ -1020,8 +1020,8 @@ def _reset_warning(impact: Any) -> list[str]:
             lines.extend(_vault_lines(vault))
     if impact.team_vaults:
         lines.append("To keep them, let somebody else in first: servonaut vault grants process")
-    lines.extend(f'"{vault.name}": after the reset it opens only with its recovery key. Have that printed key '
-                 "at hand." for vault in impact.recovery_only)
+    lines.extend(f'"{vault.name}": after the reset you can open it only with its recovery key. Have that '
+                 "printed key at hand." for vault in impact.recovery_only)
     if impact.unchecked:
         names = ", ".join(f'"{name}"' for name in impact.unchecked)
         lines.append(f"Could not check who else can open: {names}. Do not rely on anyone else having the key.")

@@ -10,7 +10,7 @@ import pytest
 
 from servonaut.screens._vault_reset import _vault_lines as dialog_lines, description_lines
 from servonaut.cli import vault as cli_vault
-from servonaut.services.vault import newer_start_over, reset_impact, upgrade
+from servonaut.services.vault import newer_reset_impact, newer_start_over, reset_impact, upgrade
 from servonaut.services.vault.errors import StartOverRefused
 from servonaut.services.vault.identity_keys import OwnRecord
 
@@ -78,7 +78,7 @@ async def test_a_proven_key_of_the_owner_is_a_way_back(tmp_path: Path) -> None:
 
     assert impact.team_vaults == () and impact.unchecked == ()
     assert [vault.name for vault in impact.recovery_only] == [maker.service.answer["name"]]
-    line = "after the reset it opens only with its recovery key. Have that printed key at hand."
+    line = "after the reset you can open it only with its recovery key. Have that printed key at hand."
     assert line in "\n".join(cli_vault._reset_warning(impact))
     assert line in "\n".join(description_lines(impact, None, lambda text: text))
 
@@ -261,3 +261,14 @@ async def test_each_vault_is_read_once_and_the_own_keys_once(tmp_path: Path, mon
     assert impact.unchecked == ()
     if not readable:
         assert [vault.recovery_key_doubt for vault in impact.team_vaults] == ["unconfirmed"] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_key_that_stays_while_another_may_be_removed_is_no_reassurance(tmp_path: Path, monkeypatch) -> None:
+    maker = Maker(tmp_path)
+    await maker.make()
+    monkeypatch.setattr(newer_reset_impact, "judge", AsyncMock(return_value=(newer_reset_impact.WAY_BACK, True, "")))
+
+    impact = await warned(maker, reason="compromised")
+
+    assert impact.recovery_only == () and AT_RISK_SAYS in said(impact) and UNCONFIRMED_SAYS not in said(impact)

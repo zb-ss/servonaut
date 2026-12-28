@@ -125,8 +125,7 @@ async def assess(service: Any, reason: Optional[str] = None) -> ResetImpact:
             continue
         row = next((row for row in rows or [] if str(row.get("vault_id")) == str(entry.get("vault_id"))), None)
         vault, judged = await _reported(service, entry, row, user_id, revoking, own_keys)
-        if vault is not None:
-            (key_only if isinstance(vault, RecoveryKeyOnly) else at_stake).append(vault)
+        at_stake.append(vault)
         if not judged and reason == _COMPROMISED:
             unjudged[str(entry.get("vault_id"))] = _shown(entry.get("name"))
     named_ids = {str(entry.get("vault_id")) for entry in entries}
@@ -253,7 +252,7 @@ async def _worked_out_newer(
     if others is None or any(entry.get("status") != _REPORTED for entry in others):
         return None
     state, at_risk, doubt = await newer_reset_impact.judge(case, revoking, own_keys)
-    if state == _WAY_BACK:
+    if state == _WAY_BACK and not at_risk:
         return _key_only(vault)
     return _at_stake(vault, vault, user_id, bool(others), revoking, at_risk, (state, doubt))
 
@@ -289,15 +288,31 @@ def _current_holders(vault: Mapping[str, Any], user_id: Optional[int], current: 
     return {**vault, "roster": entries}
 
 
+def _is_owner(vault: Mapping[str, Any], user_id: Optional[int]) -> bool:
+    """By the answer's role for us, else by our own roster entry; with neither, no."""
+    role = vault.get("my_role")
+    roster = vault.get("roster")
+    if not role and user_id is not None and isinstance(roster, list):
+        role = next((entry.get("role") for entry in roster
+                     if isinstance(entry, Mapping) and entry.get("user_id") == user_id), None)
+    return role == "owner"
+
+
 def _way_back(
     named: Mapping[str, Any], vault: Mapping[str, Any], user_id: Optional[int], others_reported: bool,
     revoking: Optional[str], at_risk: bool,
 ) -> VaultAtStake | RecoveryKeyOnly:
-    """What to say of an older vault whose recovery key holds: only the owner can use it."""
-    if vault.get("my_role") == "owner":
+    """What to say of an older vault whose recovery key holds: only the owner can use it.
+
+    The owner who may be holding a key that the reset removes is not reassured.
+    """
+    if not _is_owner(vault, user_id):
+        judged = (_UNSURE, newer_reset_impact.OWNER_ONLY)
+    elif at_risk:
+        judged = (_WAY_BACK, "")
+    else:
         return _key_only(named)
-    return _at_stake(
-        named, vault, user_id, others_reported, revoking, at_risk, (_UNSURE, newer_reset_impact.OWNER_ONLY))
+    return _at_stake(named, vault, user_id, others_reported, revoking, at_risk, judged)
 
 
 def _worked_out(vault: Mapping[str, Any], user_id: int, revoking: Optional[str]) -> VaultAtStake | RecoveryKeyOnly | None:
@@ -364,7 +379,7 @@ def _is_personal(row: Mapping[str, Any]) -> bool:
 async def _reported(
     service: Any, entry: Mapping[str, Any], row: Optional[Mapping[str, Any]], user_id: Optional[int],
     revoking: Optional[str], own_keys: newer_reset_impact.OwnKeys,
-) -> tuple[VaultAtStake | RecoveryKeyOnly | None, bool]:
+) -> tuple[VaultAtStake, bool]:
     """A vault the service itself names; reading it tells the names and the recovery keys.
 
     The second value is False when the vault could not be read or judged.
@@ -377,15 +392,17 @@ async def _reported(
         vault = {}
     if vault and _reads_newer(vault, service):
         return await _reported_newer(service, entry, user_id, revoking, others_reported, own_keys)
-    at_risk = False
+    at_risk, judged = False, None
     try:
         vault = _current_holders(vault, user_id, vault.get("current_version"))
         recovery, at_risk = _recovery(vault, revoking)
         if recovery == _WAY_BACK:
-            return _way_back(entry, vault, user_id, others_reported, revoking, at_risk), True
+            # A named vault stays named: the service counts no recovery key that could be used.
+            judged = (_UNSURE, newer_reset_impact.UNCONFIRMED if _is_owner(vault, user_id)
+                      else newer_reset_impact.OWNER_ONLY)
     except Exception as exc:  # noqa: BLE001 - the service's own statement stands
         logger.info("Could not read a vault's recovery keys (%s)", loggable_failure(exc))
-    return _at_stake(entry, vault, user_id, others_reported, revoking, at_risk), bool(vault)
+    return _at_stake(entry, vault, user_id, others_reported, revoking, at_risk, judged), bool(vault)
 
 
 async def _reported_newer(

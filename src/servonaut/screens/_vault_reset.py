@@ -84,7 +84,8 @@ def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
 
 
 def _general_lines(impact: ResetImpact, scrub: Scrub) -> list[str]:
-    lines = [tr("{vault}: after the reset it opens only with its recovery key. Have that printed key at hand.",
+    lines = [tr("{vault}: after the reset you can open it only with its recovery key. Have that printed "
+                "key at hand.",
                 vault=_quoted(vault.name, scrub))
              for vault in impact.recovery_only]
     if impact.unchecked:

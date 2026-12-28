@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from servonaut.cli import vault as cli_vault
+from servonaut.screens._vault_reset import description_lines
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import onboarding, reset_impact
 from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake
@@ -258,13 +260,10 @@ async def test_a_reset_as_compromised_keeps_an_unread_named_vault_unchecked_too(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("named", [False, True], ids=["found", "named"])
-async def test_a_vault_only_its_recovery_key_opens_is_named_without_being_at_stake(named):
+async def test_a_vault_only_its_recovery_key_opens_is_named_without_being_at_stake():
     vault = _vault(escrow=[{"label": "sheet", "revoked_at": None, "granted_version": 1}])
-    status = {"identity": {"identity_id": "i"},
-              "last_holder_vaults": [{"vault_id": VAULT_ID, "name": "Ops"}] if named else []}
 
-    impact = await reset_impact.assess(_service(vault, status=status))
+    impact = await reset_impact.assess(_service(vault))
 
     assert impact.team_vaults == () and [only.name for only in impact.recovery_only] == ["Ops"]
 
@@ -278,14 +277,40 @@ def _named(named, *, others_reported=False):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("named", [False, True], ids=["found", "named"])
-async def test_a_reported_holder_does_not_hide_that_the_recovery_key_is_needed(named):
+async def test_a_reported_holder_does_not_hide_that_the_recovery_key_is_needed():
     reported = _entry(OTHER, "identity_compromised")
-    status = _named(named, others_reported=True)
 
-    impact = await reset_impact.assess(_service(_vault(reported, escrow=[_SOUND]), status=status))
+    impact = await reset_impact.assess(_service(_vault(reported, escrow=[_SOUND])))
 
     assert impact.team_vaults == () and [only.name for only in impact.recovery_only] == ["Ops"]
+
+
+@pytest.mark.asyncio
+async def test_a_vault_the_service_names_is_not_reassured_by_a_key_in_its_answer():
+    service = _service(_vault(escrow=[_SOUND]), status=_named(True))
+
+    impact = await reset_impact.assess(service)
+
+    (at_stake,) = impact.team_vaults
+    assert impact.recovery_only == () and at_stake.recovery_key_doubt == "unconfirmed"
+    command = "\n".join(cli_vault._reset_warning(impact))
+    dialog = "\n".join(description_lines(impact, at_stake, lambda text: text))
+    for said in (command, dialog):
+        assert "this computer cannot confirm that it does" in said and "printed key" not in said
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_key_the_reset_may_remove_is_no_reassurance():
+    mine = {**_SOUND, "owner_identity_id": "i"}
+    another = {**_SOUND, "label": "safe", "owner_identity_id": "j"}
+    service = _service(_vault(escrow=[mine, another]), status=_named(False))
+
+    impact = await reset_impact.assess(service, "compromised")
+
+    (at_stake,) = impact.team_vaults
+    assert impact.recovery_only == () and at_stake.recovery_keys_at_risk
+    said = "\n".join(cli_vault._reset_warning(impact))
+    assert "This reset can also remove the recovery keys you made." in said and "printed key" not in said
 
 
 @pytest.mark.asyncio
@@ -326,3 +351,38 @@ async def test_a_named_vault_that_cannot_be_read_is_also_unchecked_after_a_compr
     impact = await reset_impact.assess(service, "compromised")
 
     assert len(impact.team_vaults) == 1 and impact.unchecked == ("Ops",)
+
+
+@pytest.mark.asyncio
+async def test_the_command_and_the_dialog_say_the_same_of_a_recovery_key():
+    owner = await reset_impact.assess(_service(_vault(escrow=[_SOUND])))
+    admin = await reset_impact.assess(_service(_vault(escrow=[_SOUND], role="admin")))
+
+    needed = "after the reset you can open it only with its recovery key. Have that printed key at hand."
+    refused = "Only the owner of the vault can use its recovery key."
+    for impact, said, unsaid in ((owner, needed, refused), (admin, refused, needed)):
+        at_stake = impact.team_vaults[0] if impact.team_vaults else None
+        command = "\n".join(cli_vault._reset_warning(impact))
+        dialog = "\n".join(description_lines(impact, at_stake, lambda text: text))
+        assert said in command and said in dialog and unsaid not in command + dialog
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [False, True], ids=["found", "named"])
+@pytest.mark.parametrize("own_role, is_owner", [
+    ("owner", True), ("admin", False), (None, False),
+], ids=["owner", "admin", "untold"])
+async def test_an_answer_without_my_role_is_read_from_the_own_roster_entry(named, own_role, is_owner):
+    vault = _vault(escrow=[_SOUND], role=None)
+    del vault["my_role"]
+    vault["roster"][0]["role"] = own_role
+
+    impact = await reset_impact.assess(_service(vault, status=_named(named)))
+
+    doubts = [at_stake.recovery_key_doubt for at_stake in impact.team_vaults]
+    if not is_owner:
+        assert doubts == ["owner_only"]
+    elif named:
+        assert doubts == ["unconfirmed"]
+    else:
+        assert doubts == [] and len(impact.recovery_only) == 1
