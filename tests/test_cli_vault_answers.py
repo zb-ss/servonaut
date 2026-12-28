@@ -540,7 +540,7 @@ def test_every_refusal_over_an_unopened_key_file_sends_to_status(tmp_path, ask):
         ask(service)
 
 
-@pytest.mark.parametrize("content", ['{"user_id": 1}', "not json"])
+@pytest.mark.parametrize("content", ['{"user_id": 2}', "not json"])
 def test_setup_over_a_key_file_sends_to_status(tmp_path, content):
     from servonaut.services.vault.errors import VaultUserError
 
