@@ -79,3 +79,35 @@ def test_another_failure_still_says_to_run_again():
 
     assert "Run this again to retry it." in grant_summary([run])
     assert vault._as_reported([run]) == [run]
+
+
+_REMOVED = {"device": {"device_id": "d-1", "name": "old laptop", "status": "revoked"}}
+
+
+def test_a_lost_device_says_what_is_left_to_do():
+    said = vault_words.device_revoked(
+        {**_REMOVED, "vaults_marked_for_rotation": 2, "exposures_opened": 14, "approvals_withdrawn": 1})
+
+    assert said[0].startswith("Removed ") and "old laptop" in said[0]
+    assert said[1:] == [
+        "2 vaults need a new vault key: `servonaut vault list` shows which.",
+        "14 vault items count as exposed: replace what is still in use. "
+        "`servonaut vault exposures --vault VAULT_ID` lists them for one vault.",
+        "1 approval you gave and nobody had used yet was withdrawn. Approve again whoever should still get in.",
+    ]
+
+
+def test_a_lost_device_with_one_vault_and_one_item():
+    said = "\n".join(vault_words.device_revoked(
+        {**_REMOVED, "vaults_marked_for_rotation": 1, "exposures_opened": 1, "approvals_withdrawn": 3}))
+
+    assert "1 vault needs a new vault key" in said and "1 vault item counts as exposed" in said
+    assert "3 approvals you gave and nobody had used yet were withdrawn" in said
+
+
+@pytest.mark.parametrize("count", [0, None, -1, True, "2", 1.5])
+def test_a_device_report_says_nothing_of_a_count_that_is_nothing(count):
+    names = ("vaults_marked_for_rotation", "exposures_opened", "approvals_withdrawn")
+
+    assert len(vault_words.device_revoked({**_REMOVED, **dict.fromkeys(names, count)})) == 1
+    assert len(vault_words.device_revoked(_REMOVED)) == 1
