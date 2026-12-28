@@ -206,9 +206,8 @@ PANELS: List[PanelSpec] = [
         id="gcp",
         title="Google Cloud",  # not-ui: a product name
         group=tr("Cloud providers"),
-        keywords=_words(trc("search words", "gcp, google, compute, project, zone, credentials, preview")),
+        keywords=_words(trc("search words", "gcp, google, compute, project, zone, credentials, login, service account")),
         factory=_panel("gcp", "GcpPanel"),
-        preview=True,
     ),
     PanelSpec(
         id="azure",

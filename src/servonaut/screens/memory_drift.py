@@ -19,6 +19,7 @@ from textual.widgets import Button, DataTable, Footer, Static
 from textual.widgets.data_table import CellDoesNotExist
 
 from servonaut.i18n import tr, trc
+from servonaut.providers.descriptors import registered
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._demo_resolve import connection_instance, refuse_unresolved
@@ -142,7 +143,10 @@ def resolve_drift_target_detail(
             get_all = getattr(memory_service, "get_all_modules", None)
             if callable(get_all):
                 provider_hits: list[tuple[str, dict]] = []
-                for provider in ("aws", "ovh", "hetzner", "hetzner-robot", "custom"):
+                for provider in (
+                    "aws", "ovh", "hetzner", "hetzner-robot",
+                    *(descriptor.id for descriptor in registered()), "custom",
+                ):
                     try:
                         modules = get_all(instance_id, provider)
                     except Exception:

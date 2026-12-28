@@ -118,8 +118,11 @@ def test_ambiguity_message_names_an_unrecognised_rows_own_label() -> None:
 
 def test_table_is_consistent() -> None:
     known = descriptors.families()
-    assert set(known) == {"aws", "hetzner", "ovh", "hetzner-robot", "custom", "shared"}
-    assert set(known) <= descriptors.NEVER_REGISTERED
+    built_in = {"aws", "hetzner", "ovh", "hetzner-robot", "custom", "shared"}
+    # The app's own contract providers follow, each under a name kept for it.
+    assert set(known) == built_in | {"gcp"}
+    assert built_in <= descriptors.NEVER_REGISTERED
+    assert set(known) - built_in <= descriptors.BUILTIN_ONLY
     assert not descriptors.NEVER_REGISTERED & descriptors.BUILTIN_ONLY
     for family in known:
         assert set(descriptors.descriptor_for(family).aliases) <= descriptors.NEVER_REGISTERED
@@ -132,7 +135,7 @@ def test_a_provider_rule_still_matches_an_ec2_row() -> None:
 def test_facets_count_an_unrecognised_row_without_a_chip() -> None:
     rows = [row for row, _family in KNOWN]
     without = _fleet_filter.facets(rows, _fleet_filter.FleetFilter())
-    assert tuple(without.providers) == _fleet_filter.PROVIDERS
+    assert tuple(without.providers) == (*_fleet_filter.PROVIDERS, "gcp")
 
     with_unknown = _fleet_filter.facets([*rows, BARE_UNKNOWN], _fleet_filter.FleetFilter())
 

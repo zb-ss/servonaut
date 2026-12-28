@@ -574,6 +574,26 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             table.inspector_beside = beside
             table.replan()
 
+    def _sync_chip_layout(self) -> None:
+        """Put the provider buttons under the state buttons when one row cannot
+        hold both. Measured from the buttons, whose width does not depend on how
+        the two groups are arranged."""
+        try:
+            filters = self.query_one("#fleet_filters")
+        except NoMatches:
+            return
+        chips = [
+            chip.outer_size.width + chip.styles.margin.width
+            for chip in self.query(FleetChip) if chip.display
+        ]
+        if not chips or not filters.size.width:
+            return
+        # The divider between the groups takes a cell and a margin.
+        stacked = sum(chips) + 2 > filters.size.width
+        if filters.has_class("-chips-stacked") != stacked:
+            filters.set_class(stacked, "-chips-stacked")
+            self.call_after_refresh(self._sync_fresh_layout)
+
     def _sync_fresh_layout(self) -> None:
         """Put the freshness on the chip row only when it fits there, whole.
 
@@ -592,6 +612,8 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             self.has_class("-narrow") or self.has_class("-content-narrow")
             or self.has_class("-chat-open")
         )
+        self._sync_chip_layout()
+        stacked = stacked or filters.has_class("-chips-stacked")
         inline_age = self._inline_age(self._updated_text())
         age = cell_len(f"{inline_age} ·") if inline_age else 0
         inline = not stacked and 0 < chips and chips + age + refresh <= filters.size.width
@@ -737,7 +759,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                         yield FleetChip("state", state, STATE_LABELS[state])
                 with Horizontal(id="fleet_provider_chips"):
                     yield Static("│", classes="fleet-chip-divider", markup=False)
-                    for provider in self._provider_choices():
+                    # One per registered provider: an account set up later
+                    # needs its button too. A button with no rows stays hidden.
+                    for provider in provider_choices():
                         yield FleetChip("provider", provider, group_title(provider))
             with Horizontal(id="fleet_fresh"):
                 yield Static("", id="fleet_updated", markup=False)
@@ -1597,7 +1621,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             state.fleet_provider_filter = self._filter.provider
 
     def _provider_choices(self) -> Tuple[str, ...]:
-        """The providers the chips and the ``p`` key offer."""
+        """The providers the ``p`` key and a restored filter offer."""
         accounts = getattr(self.app, "accounts", None)
         return provider_choices(
             lambda family: accounts is not None and bool(accounts.configured_accounts(family)),

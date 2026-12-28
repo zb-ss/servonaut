@@ -13,8 +13,9 @@ are excluded.
 
 The vault isn't available on Windows yet. Open it with Servonaut on Linux or macOS.
 
-The Google Cloud and Azure sign-in libraries are bundled. The integrations that
-use them are not available yet and follow in a later release.
+The Google Cloud and Azure sign-in libraries are bundled.
+[Google Cloud](google-cloud.md) is available. The Azure integration is not
+available yet and follows in a later release.
 
 Standalone archives use the same `~/.servonaut` configuration and data location
 as pip and pipx installations. Their update and dependency handling is managed

@@ -366,7 +366,8 @@ _MACHINE_DEPENDENT_PANELS = {"bw_ssh", "voice", "updates"}
 _NARROW_PANELS = [
     spec.id
     for spec in PANELS
-    if spec.id not in {"general", "hetzner"} | _MACHINE_DEPENDENT_PANELS
+    # Google Cloud has its own file: what it shows depends on an optional library.
+    if spec.id not in {"general", "hetzner", "gcp"} | _MACHINE_DEPENDENT_PANELS
 ]
 
 

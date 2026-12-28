@@ -34,6 +34,7 @@ INVENTORY_SECTIONS: tuple = (
     "memory.per_server_overrides",
     "ovh.cloud_project_ids",
     "gcp.project_ids",
+    "gcp.accounts.project_ids",  # list entries share one dotted path
     "azure.subscription_ids",
     "azure.resource_groups",
     # Paths the user chose: directory names often name a site or customer.
@@ -47,6 +48,7 @@ INVENTORY_SECTIONS: tuple = (
 OMITTED_FIELDS: tuple = (
     "ovh.client_id",
     "gcp.credentials_path",
+    "gcp.accounts.credentials_path",
     "ai_system_prompt",
     "memory.ai_enhancement_prompt",
     "bw_vault_folder",
@@ -119,6 +121,42 @@ _MODULE_PREFIXES = (
     "servonaut.", "textual.", "asyncio.", "botocore.", "boto3.", "urllib3.",
     "httpx.", "httpcore.", "mcp.", "rich.", "concurrent.", "json.", "logging.",
     "keyring.", "sherpa_onnx.", "self.", "cls.", "os.", "sys.",
+)
+# A project id inside a Compute Engine resource URL, as a request log shows it.
+# The config names the projects listed now, not ones removed from it since.
+_GCP_PROJECT_URL_RE = re.compile(
+    r"(?P<prefix>compute/v1/projects/)(?P<project>[^/\s'\"?#]+)"
+)
+# The app's own Google Cloud sentences name projects too. Only these forms are
+# matched, and only a token shaped like a project id, so that other lines
+# keeping the word "project" stay as they are.
+_GCP_ID = r"(?:[a-z0-9][a-z0-9.-]*:)?[a-z][a-z0-9-]{4,28}[a-z0-9](?![\w-])"
+_GCP_SENTENCE_PROJECT_RE = re.compile(
+    r"(?P<prefix>(?:"
+    r"Billing is not enabled for project|"
+    r"The Compute Engine API is not enabled in project|"
+    r"This sign-in lacks the permission [A-Za-z0-9_.]+ in project|"
+    r"This sign-in is not allowed to do this in project|"
+    r"Google Cloud has no project|"
+    r"Google Cloud could not read every zone of project|"
+    r"Google Cloud did not answer in time for project"
+    r") )"
+    rf"(?P<project>{_GCP_ID})"
+)
+# "<project>: <sentence>" or "<project>/<zone>: <sentence>", as a listing
+# problem reads. What may stand before the project keeps an ordinary word
+# ("refresh failed: Google Cloud ...") from being taken for one.
+_GCP_SCOPE_PROJECT_RE = re.compile(
+    r"(?P<prefix>^|(?<=: )|(?<=; )|(?<=\())"
+    rf"(?P<project>{_GCP_ID})"
+    r"(?=(?:/[a-z0-9-]+)?: (?:"
+    r"Google |Billing is not enabled for project |The Compute Engine API |"
+    r"This sign-in |A secure connection to Google |Talking to Google Cloud |"
+    r"Signing in to Google Cloud |The clock of this computer |"
+    r"The Google login |No Google login |A server with an invalid id |"
+    r"The Google sign-in library |Choose the key file |The key file |"
+    r"A key file of type |This file is not a Google key file))",
+    re.MULTILINE,
 )
 # A cloud permission name (``compute.instances.list``) has the shape of a host
 # name. Both lists are closed, and no verb is a top-level domain (``get`` is).
@@ -195,6 +233,10 @@ class InventoryScrubber:
             return text
         text = self._replace_known(text)
         text = _ARN_RE.sub(_redact_arn, text)
+        for rule in (
+            _GCP_PROJECT_URL_RE, _GCP_SENTENCE_PROJECT_RE, _GCP_SCOPE_PROJECT_RE,
+        ):
+            text = rule.sub(self._redact_project, text)
         text = self._redaction.scrub_stream(text, honour_kill_switch=False)
         return _HOSTNAME_RE.sub(self._redact_hostname, text)
 
@@ -284,6 +326,10 @@ class InventoryScrubber:
         return re.compile(
             rf"(?<![\w.\-])(?:{alternatives})(?![\w\-])", re.IGNORECASE
         )
+
+    def _redact_project(self, match: "re.Match[str]") -> str:
+        project = self._redaction.redact_identifier(match.group("project"))
+        return match.group("prefix") + project
 
     def _redact_hostname(self, match: "re.Match[str]") -> str:
         host = match.group("host")
@@ -495,7 +541,7 @@ class _IdentifierCollector:
                 self.add_id(instance_id)
         for instance_id in _mapping(_mapping(config, "memory"), "per_server_overrides"):
             self.add_id(instance_id)
-        for path in ("ovh.cloud_project_ids", "gcp.project_ids", "azure.subscription_ids"):
+        for path in ("ovh.cloud_project_ids", "azure.subscription_ids"):
             for value in _values(config, path):
                 self.add_id(value)
         for value in _values(config, "azure.resource_groups"):
@@ -507,7 +553,6 @@ class _IdentifierCollector:
             _value(config, "ovh.default_ssh_key"),
             _value(config, "hetzner.default_local_ssh_key"),
             _value(config, "hetzner.default_hetzner_ssh_key"),
-            _value(config, "gcp.credentials_path"),
         ):
             self.add_key(key_path)
         for username in (
@@ -532,6 +577,17 @@ class _IdentifierCollector:
                     self.add_key(account.get(field))
                 self.add_username(account.get("default_username"))
         self.add_name(_value(config, "aws.profile"))
+        self._add_gcp_accounts(config)
+
+    def _add_gcp_accounts(self, config: Dict[str, Any]) -> None:
+        """The ``gcp`` block is the first account; its list holds the others."""
+        block = _mapping(config, "gcp")
+        for account in [block, *_items(config, "gcp.accounts")]:
+            self.add_account(account.get("label"))
+            for project_id in _values(account, "project_ids"):
+                self.add_id(project_id)
+            self.add_key(account.get("credentials_path"))
+            self.add_username(account.get("default_username"))
 
 
 def _value(config: Dict[str, Any], path: str) -> Any:

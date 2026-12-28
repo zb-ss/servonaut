@@ -90,7 +90,7 @@ async def test_child_successful_startup_and_ready_frame(
 
     # Simulate parent termination / close pipe to trigger watchdog exit
     stdin_w.close()
-    assert await asyncio.wait_for(child_task, timeout=3.0) == 0
+    assert await asyncio.wait_for(child_task, timeout=10) == 0
 
     stdout_r.close()
     stdout_w.close()

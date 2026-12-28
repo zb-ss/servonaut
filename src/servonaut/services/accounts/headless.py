@@ -77,11 +77,21 @@ def build_account_registry(config_manager: Any) -> AccountRegistry:
 def account_labels(registry: Optional[AccountRegistry]) -> Dict[str, List[str]]:
     """Usable account labels per provider, primary first.
 
-    Labels only: never account ids, profile names or credentials.
+    Labels only: never account ids, profile names or credentials. A registered
+    provider is named only once it has an account.
     """
     if registry is None:
         return {}
-    return {provider: [ref.label for ref in registry.accounts(provider)] for provider in (AWS, HETZNER, OVH)}
+    labels = {
+        provider: [ref.label for ref in registry.accounts(provider)]
+        for provider in _reported_families()
+    }
+    built_in = (AWS, HETZNER, OVH)
+    return {provider: names for provider, names in labels.items() if names or provider in built_in}
+
+
+def _reported_families() -> Tuple[str, ...]:
+    return (AWS, HETZNER, OVH, *(descriptor.id for descriptor in registered()))
 
 
 def usable_providers(registry: Optional[AccountRegistry]) -> List[str]:
@@ -94,7 +104,7 @@ def usable_providers(registry: Optional[AccountRegistry]) -> List[str]:
     if registry is None:
         return []
     return sorted(
-        provider for provider in (AWS, HETZNER, OVH)
+        provider for provider in _reported_families()
         if registry.accounts(provider) or _has_object_storage(registry, provider)
     )
 

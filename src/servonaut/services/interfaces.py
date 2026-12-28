@@ -1059,7 +1059,7 @@ class ConfigSyncServiceInterface(ABC):
 
 
 class CloudServiceInterface(ABC):
-    """Interface for cloud provider instance services (GCP, Azure)."""
+    """Interface for cloud provider instance services (Azure)."""
 
     @abstractmethod
     async def fetch_instances(self) -> List[dict]:

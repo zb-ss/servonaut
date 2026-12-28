@@ -95,3 +95,12 @@ def test_the_server_lists_them_only_when_usable(monkeypatch, usable):
     listed = {tool.name for tool in result.root.tools}
     assert (set(TOOLS) <= listed) is usable
     assert not usable or "server_reboot" in mcp_server.server_instructions(record_findings=False)
+
+
+@pytest.mark.parametrize("name, note", [
+    ("server_stop", "On Google Cloud a temporary public IP address is released."),
+    ("server_reboot",
+     "On Google Cloud this is a hard reset without an operating system shutdown."),
+])
+def test_the_description_says_what_google_cloud_does_differently(name, note):
+    assert note in TOOL_SCHEMAS[name]["description"]

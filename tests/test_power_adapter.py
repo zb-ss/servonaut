@@ -9,12 +9,6 @@ import pytest
 
 from servonaut.providers.cached import CachedProvider
 from servonaut.providers.contract import PowerAction
-from servonaut.providers.descriptors import (
-    ProviderAccount,
-    ProviderDescriptor,
-    register_provider,
-    unregister_provider,
-)
 from servonaut.screens import _power_adapter
 from servonaut.screens._power_adapter import (
     ContractPowerAdapter,
@@ -25,7 +19,7 @@ from servonaut.screens._power_adapter import (
 from servonaut.services.aws_audit import AWSAuditLogger
 from servonaut.services.aws_service import AWSService
 from servonaut.services.hetzner_service import HetznerService
-from tests.contract_fakes import CAPABILITIES, FakeBackend, fake_provider
+from tests.contract_fakes import fake_provider
 
 _EC2_ROW = {"id": "i-0123456789abcdef0", "name": "web-1", "region": "eu-west-1"}
 _HETZNER_ROW = {"id": "101", "name": "web-2", "is_hetzner": True}
@@ -219,15 +213,7 @@ class _ReleasesAddress(ContractPowerAdapter):
 
 def test_a_built_in_provider_adds_a_sentence_to_its_confirmation(monkeypatch) -> None:
     monkeypatch.setitem(_power_adapter.BUILTIN_ADAPTERS, "gcp", _ReleasesAddress)
-    register_provider(
-        ProviderDescriptor("gcp", "Google Cloud", CAPABILITIES),
-        accounts=lambda _config: [ProviderAccount("main", FakeBackend)],
-        builtin=True,
-    )
-    try:
-        adapter = power_adapter(_app(), {"id": "gcp-1", "provider": "gcp"})
-    finally:
-        unregister_provider("gcp")
+    adapter = power_adapter(_app(), {"id": "gcp-1", "provider": "gcp"})
 
     assert adapter.confirmation("stop", "web-1") == (
         "This server will shut down and drop any active sessions.\n\n"
@@ -235,6 +221,22 @@ def test_a_built_in_provider_adds_a_sentence_to_its_confirmation(monkeypatch) ->
     )
     assert adapter.confirmation("reboot", "web-1") == (
         "Active sessions will disconnect while the server restarts."
+    )
+
+
+def test_google_cloud_says_what_stop_and_reboot_really_do() -> None:
+    adapter = power_adapter(_app(), {"id": "gcp-1", "provider": "gcp"})
+
+    assert adapter.confirmation("start", "web-1") == "This server will be powered on."
+    assert adapter.confirmation("stop", "web-1") == (
+        "This server will shut down and drop any active sessions.\n\n"
+        "If this server has a temporary public IP address, Google Cloud releases it "
+        "now and assigns a different one at the next start. A reserved address stays."
+    )
+    assert adapter.confirmation("reboot", "web-1") == (
+        "Active sessions will disconnect while the server restarts.\n\n"
+        "Google Cloud resets the server like a power cycle. The operating system is "
+        "not shut down first, so unsaved data in memory is lost."
     )
 
 

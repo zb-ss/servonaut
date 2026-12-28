@@ -40,7 +40,6 @@ _ALLOWED = frozenset({
     "Unlock Memory Sync",
     "Memory Sync",
     "Google Cloud",
-    "GCP (Google Cloud)",
     "Available on Solo plan",
 })
 

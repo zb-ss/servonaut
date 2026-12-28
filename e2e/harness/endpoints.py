@@ -12,6 +12,7 @@ Import after the hermetic environment is in place (``fake_cloud_env`` and
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from e2e.harness import child_guard, provider_redirects
@@ -86,6 +87,21 @@ def providers_env(server: Any) -> dict[str, str]:
         STORAGE_BOX_ENDPOINT_ENV: server.hetzner_storage_box_url,
         ROBOT_API_URL_ENV: server.robot_url,
         provider_redirects.ENV_REDIRECTS: json.dumps(wanted),
+    }
+
+
+def gcp_env(server: Any, home: Path) -> dict[str, str]:
+    """Google Cloud on the FakeProviders server, for a process living in *home*.
+
+    The first two send the token and Compute calls to the fake. The other two
+    keep the sign-in library local: no metadata server probe, and the gcloud
+    login of the sandbox home only.
+    """
+    return {
+        "SERVONAUT_GCP_API_URL": server.gcp_api_url,
+        "SERVONAUT_GCP_TOKEN_URL": server.gcp_token_url,
+        "NO_GCE_CHECK": "true",
+        "CLOUDSDK_CONFIG": str(home / ".config" / "gcloud"),
     }
 
 

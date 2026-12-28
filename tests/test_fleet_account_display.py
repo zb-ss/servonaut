@@ -10,6 +10,7 @@ from servonaut.services.connection_service import ConnectionService
 from servonaut.services.redaction_service import RedactionService
 from servonaut.services.report_scrubber import InventoryScrubber
 from servonaut.utils.match_utils import matches_conditions
+from servonaut.widgets.fleet_values import instance_values
 from servonaut.widgets.instance_table import _name_cell, _search_fields
 
 QUALIFIED = {"id": "42", "name": "web-1", "is_hetzner": True, "provider": "hetzner",
@@ -55,6 +56,21 @@ class TestSearch:
         row = {"id": "custom-web-3", "name": "web-3", "is_custom": True,
                "public_ip": "Web-3.Example.com", "private_ip": "Web-3.Example.com"}
         assert "web-3.example.com" in _search_fields(row)
+
+    def test_a_google_cloud_server_is_found_by_project_and_provider_name(self):
+        row = {
+            "id": "gcp-1", "native_id": "1", "name": "web-1", "provider": "gcp",
+            "account": "gcp", "tags": {"gcp-project": "example-shop", "team": "ops"},
+        }
+        fields = _search_fields(row)
+        assert "example-shop" in fields and "google cloud" in fields
+        assert "ops" not in fields
+        assert instance_values(row)["project"] == "example-shop"
+
+    def test_a_tag_of_another_provider_is_not_a_project(self):
+        row = dict(SINGLE, tags={"gcp-project": "example-shop"})
+        assert "example-shop" not in _search_fields(row)
+        assert "project" not in instance_values(row)
 
 
 class TestMatchConditions:

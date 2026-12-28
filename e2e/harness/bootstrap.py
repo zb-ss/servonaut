@@ -22,7 +22,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Mapping, Optional
 
 HARNESS_DIR = Path(__file__).resolve().parent
@@ -52,7 +52,9 @@ ENV_PREBUILT_WHEELS = "SERVONAUT_E2E_PREBUILT_WHEELS"
 GUARD_MODULE = "_servonaut_e2e_netguard"
 # What the suite and the QA sandbox need beyond the application's own
 # dependencies (the e2e and provider extras), and how to get it.
-REQUIRED_MODULES = ("moto", "aiohttp", "mcp", "textual_serve", "playwright", "hcloud", "ovh")
+REQUIRED_MODULES = (
+    "moto", "aiohttp", "mcp", "textual_serve", "playwright", "hcloud", "ovh", "google.auth",
+)
 INSTALL_HINT = "pip install -e '.[test,e2e,hetzner,ovh,gcp,azure]'"
 
 # Port 9 (discard) on loopback: nothing listens, so any request that was not
@@ -182,11 +184,16 @@ def load_guard() -> ModuleType:
     return child_guard.guard_module()
 
 
+def _is_installed(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:  # a dotted name whose parent package is absent
+        return False
+
+
 def missing_modules(extra: tuple[str, ...] = ()) -> list[str]:
     """The modules of the ``e2e`` and provider extras that are not installed."""
-    return [
-        name for name in (*REQUIRED_MODULES, *extra) if importlib.util.find_spec(name) is None
-    ]
+    return [name for name in (*REQUIRED_MODULES, *extra) if not _is_installed(name)]
 
 
 def _real_home_dirs(original_env: Mapping[str, str]) -> tuple[str, ...]:
@@ -271,6 +278,14 @@ def _tool_env(shim_dir: Path) -> dict[str, str]:
     }
 
 
+def _dead_gcp_env(home: Path) -> dict[str, str]:
+    """``endpoints.gcp_env`` with nothing behind it (the fakes replace it)."""
+    from e2e.harness import endpoints
+
+    nowhere = SimpleNamespace(gcp_api_url=DEAD_HTTP_URL, gcp_token_url=DEAD_HTTP_URL)
+    return endpoints.gcp_env(nowhere, home)
+
+
 def _service_env(home: Path, ca_cert: Path) -> dict[str, str]:
     """Cloud SDKs and Servonaut endpoints: fake credentials, refused endpoints.
 
@@ -296,6 +311,9 @@ def _service_env(home: Path, ca_cert: Path) -> dict[str, str]:
         "SERVONAUT_RELEASE_MANIFEST_URL": f"{DEAD_HTTPS_URL}/manifest.json",
         # Only the suite's own CA is trusted.
         "SSL_CERT_FILE": str(ca_cert),
+        # Google Cloud: refused token and Compute endpoints, no metadata
+        # server probe, and the gcloud login of this home only.
+        **_dead_gcp_env(home),
     }
     if sys.platform == "darwin":
         # macOS trust evaluation ignores SSL_CERT_FILE, so pip (truststore)

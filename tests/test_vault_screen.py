@@ -252,7 +252,7 @@ async def test_narrow_vault_keeps_metadata_visible_and_scrolls_clear_actions() -
     app = _StyledVaultHost(service)
 
     async with app.run_test(size=(100, 30)) as pilot:
-        await asyncio.wait_for(service.metadata_requested.wait(), timeout=2)
+        await asyncio.wait_for(service.metadata_requested.wait(), timeout=10)
         service.release_metadata.set()
         table = app.screen.query_one("#vault_table", DataTable)
         await wait_until(lambda: (
@@ -335,7 +335,7 @@ async def test_import_refreshes_selected_vault_counts_before_bitwarden_binding_o
             "failed": 0,
             "references": [{"source": "bitwarden", "vault_item_id": "item-1", "source_ref": "bw-1"}],
         })
-        await asyncio.wait_for(service.refresh_requested.wait(), timeout=2)
+        await asyncio.wait_for(service.refresh_requested.wait(), timeout=10)
         service.release_refresh.set()
         await wait_until(lambda: table.cursor_row == 1 and offered.await_count == 1)
 

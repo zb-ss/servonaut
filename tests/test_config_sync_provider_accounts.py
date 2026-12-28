@@ -6,9 +6,12 @@ import json
 from dataclasses import asdict
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from servonaut.config.schema import (
     AppConfig,
     AWSAccount,
+    GCPAccount,
     HetznerAccount,
     ObjectStorageConfig,
     OVHAccount,
@@ -118,3 +121,45 @@ def test_malformed_remote_accounts_do_not_break_the_pull():
     service.apply_remote_config(remote)
     accounts = manager.save.call_args[0][0]["hetzner"]["accounts"]
     assert accounts[2]["api_token"] == "hz-token-b"
+
+
+def _gcp_config(first: tuple, extra: tuple) -> AppConfig:
+    """Two Google Cloud accounts, each given as (label, key file path)."""
+    config = AppConfig()
+    config.gcp.label, config.gcp.credentials_path = first
+    config.gcp.accounts = [GCPAccount(label=extra[0], credentials_path=extra[1])]
+    return config
+
+
+def _pulled_gcp(local: AppConfig, snapshot: AppConfig) -> dict:
+    service, manager = _service(local)
+    service.apply_remote_config(service._strip_sensitive(asdict(snapshot)))
+    return manager.save.call_args[0][0]["gcp"]
+
+
+def test_each_google_account_keeps_its_own_key_file_in_any_order():
+    local = _gcp_config(("alpha", "/keys/alpha.json"), ("beta", "/keys/beta.json"))
+    pulled = _pulled_gcp(local, _gcp_config(("Beta", ""), (" alpha ", "")))
+
+    assert pulled["credentials_path"] == "/keys/beta.json"
+    assert pulled["accounts"][0]["credentials_path"] == "/keys/alpha.json"
+
+
+def test_a_renamed_google_account_gets_no_key_file():
+    local = _gcp_config(("", "/keys/first.json"), ("beta", "/keys/beta.json"))
+    pulled = _pulled_gcp(local, _gcp_config(("shop", ""), ("lab", "")))
+
+    assert not pulled.get("credentials_path")
+    assert not pulled["accounts"][0].get("credentials_path")
+
+
+@pytest.mark.parametrize("gcp", [
+    {"label": 7, "accounts": "none"},
+    {"label": ["x"], "accounts": [None, {"label": {}}]},
+])
+def test_malformed_google_accounts_do_not_break_the_pull(gcp):
+    local = _gcp_config(("", "/keys/first.json"), ("beta", "/keys/beta.json"))
+    service, manager = _service(local)
+    service.apply_remote_config({"gcp": gcp})
+
+    assert "credentials_path" not in manager.save.call_args[0][0]["gcp"]

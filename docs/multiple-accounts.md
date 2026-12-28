@@ -6,6 +6,8 @@ Servonaut can work with several accounts of the same cloud provider at once:
   your AWS config (`~/.aws/config`, `~/.aws/credentials`).
 - **Hetzner Cloud** — several projects, one API token each.
 - **OVHcloud** — several OVH accounts, each with its own API credentials.
+- **Google Cloud** — several logins (this machine's or a key file), each with
+  its own projects.
 
 Servers from every account appear in the one fleet table and work exactly as
 before: SSH, Files, Console, scans, server memory. Anything done to a
@@ -24,7 +26,8 @@ Each provider's existing settings are its **first (primary) account**. Extra
 accounts are added next to it. Every account has a short **label**:
 
 - the primary account is labelled after its provider (`aws`, `hetzner`,
-  `ovh`) unless you rename it;
+  `ovh`, `gcp`) unless you rename it (if the name is already in use, a Google
+  Cloud account gets `gcp-2`);
 - labels are unique across all providers, compared without regard to case
   (if a hand-edited config gives two providers' primary accounts the same
   label, the later provider in the order AWS, Hetzner, OVH uses its provider
@@ -135,6 +138,32 @@ keep them out of the file.
 - `cloud_project_ids`, the `include_*` switches, `default_ssh_key` and
   `default_username` are per account.
 
+### Google Cloud
+
+```json
+{
+  "gcp": {
+    "enabled": true,
+    "project_ids": ["shop-prod-1234"],
+    "accounts": [
+      {
+        "label": "lab",
+        "project_ids": ["shop-lab-5678"],
+        "sign_in": "key_file",
+        "credentials_path": "~/keys/lab-reader.json",
+        "default_username": "deploy"
+      }
+    ]
+  }
+}
+```
+
+- The `gcp` block is the first account. It is listed once it names a project.
+- Each project can be listed by one account only.
+- `sign_in` is `machine` (this machine's Google login) or `key_file`.
+- Edit accounts in **Settings → Google Cloud**. Signing in, roles and SSH are
+  described in [Google Cloud](google-cloud.md).
+
 ## Server names and references
 
 When a provider has more than one account, its servers are shown as
@@ -206,7 +235,8 @@ client secrets are removed before a snapshot is uploaded. After pulling a
 config on another device, enter the secrets of any account that is new to that
 device, or use `$ENV_VAR` references so every device reads its own
 environment. Pulling a snapshot made before accounts existed keeps the
-accounts configured on the device.
+accounts configured on the device. Google Cloud key file paths are never synced:
+choose the file in each account's form on the other device.
 
 ## Demo mode
 

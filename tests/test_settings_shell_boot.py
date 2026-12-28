@@ -207,7 +207,7 @@ async def test_nav_sections_collapsible_and_search_aware():
 
 @pytest.mark.asyncio
 async def test_preview_panels_show_banner_and_nav_tag():
-    """Scaffolded providers (GCP/Azure) carry a preview banner + nav tag.
+    """The scaffolded provider (Azure) carries a preview banner + nav tag.
 
     The nav tag is spec-driven so it is asserted before the panel is built;
     the banner needs the panel, so it is built on demand first.
@@ -219,14 +219,18 @@ async def test_preview_panels_show_banner_and_nav_tag():
         await pilot.pause()
         await pilot.pause()
         screen = app.screen
-        for pid in ("gcp", "azure"):
+        for pid in ("azure",):
             # Nav tag is available without building the panel.
             assert "preview" in str(screen.query_one(f"#navbtn_{pid}").label).lower()
             screen._ensure_content(pid)
             await pilot.pause()
             assert len(screen._panels[pid].query(PreviewBanner)) == 1
         # A live provider is NOT tagged.
-        assert "preview" not in str(screen.query_one("#navbtn_aws").label).lower()
+        for pid in ("aws", "gcp"):
+            assert "preview" not in str(screen.query_one(f"#navbtn_{pid}").label).lower()
+        screen._ensure_content("gcp")
+        await pilot.pause()
+        assert not screen._panels["gcp"].query(PreviewBanner)
 
 
 @pytest.mark.asyncio

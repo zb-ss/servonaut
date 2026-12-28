@@ -77,7 +77,7 @@ def test_relay_inventories_of_the_built_in_providers(registered_fake) -> None:  
 
 def test_relay_inventories_include_registered_providers(registered_fake) -> None:  # noqa: F811
     inventories = _relay(AccountRegistry(AppConfig()))._inventories()
-    assert tuple(inventories) == ("aws", "ovh", "hetzner", "examplecloud")
+    assert tuple(inventories) == ("aws", "ovh", "hetzner", "gcp", "examplecloud")
 
 
 @pytest.mark.asyncio

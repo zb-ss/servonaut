@@ -66,6 +66,9 @@ class ProviderDescriptor:
     # Other provider labels that mean this family.
     aliases: Tuple[str, ...] = ()
     legacy: bool = False
+    # The tag that holds the project a server belongs to, for a provider whose
+    # accounts list several. It tells servers of one name apart.
+    project_tag: str = ""
 
 
 # A row carrying several flags belongs to the first of these that matches.
@@ -273,6 +276,15 @@ def title_for(row_or_family: Union[str, Mapping[str, Any]]) -> str:
     if not isinstance(row_or_family, str):
         label = str(row_or_family.get("provider") or "").strip()
     return label or UNKNOWN.title()
+
+
+def project_of(row: Mapping[str, Any]) -> str:
+    """The project a registered provider's server belongs to, or an empty text."""
+    descriptor = descriptor_for(row)
+    tags = row.get("tags")
+    if descriptor is None or not descriptor.project_tag or not isinstance(tags, Mapping):
+        return ""
+    return str(tags.get(descriptor.project_tag) or "")
 
 
 def families() -> Tuple[str, ...]:

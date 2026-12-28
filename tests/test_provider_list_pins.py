@@ -58,15 +58,15 @@ PINS = {
         ("aws", "ovh", "hetzner", "hetzner-robot", "custom", "shared"),
     ),
     # The order agent tools list servers in.
-    "mcp": (_mcp_inventory_order, ("aws", "ovh", "hetzner", "hetzner-robot")),
+    "mcp": (_mcp_inventory_order, ("aws", "ovh", "hetzner", "hetzner-robot", "gcp")),
     # The order relayed commands look a server up in.
-    "relay": (_relay_inventory_order, ("aws", "ovh", "hetzner")),
+    "relay": (_relay_inventory_order, ("aws", "ovh", "hetzner", "gcp")),
     # The providers the relay advertises without an account registry.
     "relay_fallback": (_relay_fallback, ("aws", "hetzner", "ovh")),
     # Account labels demo mode leaves readable.
     "redaction": (
         lambda: tuple(sorted(redaction_service._PROVIDER_ACCOUNT_LABELS)),
-        ("aws", "hetzner", "ovh"),
+        ("aws", "gcp", "hetzner", "ovh"),
     ),
 }
 
