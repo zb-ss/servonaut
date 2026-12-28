@@ -34,6 +34,9 @@ SERVER = "jump-1"
 # What the headline, the facts and the commands say of each vault.
 PERSONAL = "Your personal vault uses the new vault format. Update Servonaut on this computer to open it."
 TEAM = 'The team vault "Platform" uses the new vault format. Update Servonaut on this computer to open it.'
+# Start over words its refusal as one sentence.
+NOT_REMOVED = ("Nothing was removed: your personal vault uses the new vault format; "
+               "update Servonaut on this computer to open it.")
 # What a connection says, in the relay's words.
 CONNECTION = "this vault uses the new vault format, which this version of Servonaut cannot open; update Servonaut"
 MEMORY = "Your personal vault uses the new vault format, so Memory Sync cannot read its key on this computer"
@@ -166,7 +169,7 @@ async def test_the_commands_say_to_update(upgraded: Callable[[], Any], cli: Any)
         _nothing_of_a_lost_vault(_said(refused))
     started = cli(box, "vault", "start-over", "--dry-run")
     assert started.returncode != 0, started.describe()
-    assert _said(started) == f"Nothing was removed. {PERSONAL}", started.describe()
+    assert _said(started) == NOT_REMOVED, started.describe()
 
     connected = cli(box, "ssh", SERVER, "--", "hostname")
     assert connected.returncode != 0, connected.describe()
