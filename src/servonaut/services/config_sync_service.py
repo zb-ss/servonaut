@@ -174,6 +174,16 @@ class ConfigKeyError(config_crypto.DecryptionError):
         self.code = code
 
 
+async def _key_refs(items: "AppKeyItems") -> list:
+    """The live config sync key items, saying why where the vault needs a newer version."""
+    from servonaut.services.vault.app_keys import PersonalVaultNeedsUpdate
+
+    try:
+        return await items.list(CONFIG_KEY_ITEM)
+    except PersonalVaultNeedsUpdate as exc:
+        raise ConfigKeyError(f"config_{exc.code}") from exc
+
+
 # How far back to look for a vault snapshot: the most the service lists at once.
 _MODE_SNAPSHOTS = 100
 
@@ -217,7 +227,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
         passphrase snapshot and no local probe); passphrase otherwise.
         """
         items = self._key_items()
-        if items is not None and await items.list(CONFIG_KEY_ITEM):
+        if items is not None and await _key_refs(items):
             return "vault"
         snapshots = await self.list_snapshots(limit=_MODE_SNAPSHOTS)
         custodies = {snap.get("key_custody") for snap in snapshots}
@@ -230,7 +240,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
     async def _vault_keys(self, items: "AppKeyItems") -> List[Dict[str, Any]]:
         """Payloads of the live config sync key items, newest first."""
         payloads = []
-        for ref in await items.list(CONFIG_KEY_ITEM):
+        for ref in await _key_refs(items):
             payload = await items.read(CONFIG_KEY_ITEM, ref.public_fingerprint)
             if payload is not None:
                 payloads.append(payload)
@@ -444,7 +454,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
             raise ConfigKeyError("config_key_not_ready")
         await recovery_gate()
         say("key")
-        had_key = bool(await items.list(CONFIG_KEY_ITEM))
+        had_key = bool(await _key_refs(items))
         key_payload = await self._ensure_vault_key(items)
         key_id = key_payload["public_fingerprint"]
 

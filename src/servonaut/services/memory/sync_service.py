@@ -277,6 +277,8 @@ class MemorySyncService:
         self._key_source: Optional[str] = None
         # Optional MemoryKeyCustody; None keeps the passphrase-only behaviour.
         self._key_custody: Optional[Any] = None
+        #: Why the last :meth:`unlock_from_vault` did not unlock, for messages.
+        self.unlock_problem: Optional[Exception] = None
 
         # Hook fired after key-material becomes available (or rotates).
         self._key_material_listener: Optional[Callable[[], None]] = None
@@ -412,6 +414,7 @@ class MemorySyncService:
         ``NOT_VAULT``. ``quiet`` is passed on to the custody (no lookup at the
         service when nothing local says the account has a key).
         """
+        self.unlock_problem = None
         if self.is_configured:
             return VaultUnlock.OK
         if self._key_custody is None:
@@ -434,6 +437,7 @@ class MemorySyncService:
         if kind is ResolutionKind.VAULT_LOCKED:
             return VaultUnlock.VAULT_LOCKED
         if kind is ResolutionKind.UNAVAILABLE:
+            self.unlock_problem = VaultCustodyUnavailable(resolution.reason or "unavailable")
             return VaultUnlock.UNAVAILABLE
         return VaultUnlock.NOT_VAULT
 
