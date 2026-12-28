@@ -223,3 +223,35 @@ def test_the_step_does_not_claim_you_are_the_only_one_when_another_holds_the_key
     vault = VaultAtStake(VAULT_ID, "Ops", "Ops", "web", (), True, holders)
     message = onboarding.before_reset(onboarding.RESET_IDENTITY, ResetImpact((vault,))).message
     assert says in message and "you are the only member" not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changes", [
+    {"format": 2}, {"my_grant": {"version": 1, "update_required": True}},
+], ids=["newer-format", "reduced"])
+@pytest.mark.parametrize("where", ["row", "answer", "named"])
+async def test_a_vault_not_handed_on_as_it_is_counts_as_unchecked(changes, where):
+    vault = {**_vault(), **changes} if where != "row" else _vault()
+    row = {**ROW, **changes} if where != "answer" else ROW
+    status = {"last_holder_vaults": [{"vault_id": VAULT_ID, "name": "Ops"}]} if where == "named" else None
+    if where == "named":
+        row = {**ROW, **changes}
+
+    impact = await reset_impact.assess(_service(vault, rows=(row,), status=status))
+
+    if where != "named":
+        assert impact.team_vaults == () and impact.unchecked == (row["name"],)
+    else:  # the service's own statement, with nothing read beside it
+        (vault_at_stake,) = impact.team_vaults
+        assert (vault_at_stake.waiting, vault_at_stake.recovery_key_unsure) == ((), False)
+        assert impact.unchecked == ()
+
+
+@pytest.mark.asyncio
+async def test_a_reset_as_compromised_keeps_an_unread_named_vault_unchecked_too():
+    row = {**ROW, "format": 2}
+    status = {"identity": {"identity_id": "i"}, "last_holder_vaults": [{"vault_id": VAULT_ID, "name": "Ops"}]}
+
+    impact = await reset_impact.assess(_service(_vault(), rows=(row,), status=status), "compromised")
+
+    assert len(impact.team_vaults) == 1 and impact.unchecked == ("Ops",)

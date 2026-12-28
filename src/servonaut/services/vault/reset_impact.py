@@ -93,24 +93,38 @@ async def assess(service: Any, reason: Optional[str] = None) -> ResetImpact:
     rows, no_identity_here = await _list_vaults(service)
     personal = None if rows is None else any(_is_personal(row) for row in rows)
     newer = any(_is_personal(row) and needs_app_update(row) for row in rows or [])
+    # A team vault this app is not handed as it is says nothing about who holds its key.
+    unread = {str(row.get("vault_id")): _shown(row.get("name")) for row in rows or []
+              if not _is_personal(row) and needs_app_update(row)}
     named = status.get("last_holder_vaults") if isinstance(status, Mapping) else None
     entries = [entry for entry in named if isinstance(entry, Mapping)] if isinstance(named, list) else []
     complete = not isinstance(named, list) or len(entries) == len(named)
     # What the service names and what this computer reads: either one is enough to say it.
-    found = [await _reported(service, entry, user_id, revoking) for entry in entries]
+    found = [await _reported(service, entry, user_id, revoking)
+             for entry in entries if str(entry.get("vault_id")) not in unread]
     at_stake = [vault for vault in found if vault is not None]
     named_ids = {str(entry.get("vault_id")) for entry in entries}
-    unchecked: list[str] = []
+    # The service names a vault only when no recovery key is left either, so its word stands on its own.
+    stated = [entry for entry in entries if str(entry.get("vault_id")) in unread]
+    at_stake += [_at_stake(entry, {}, user_id, entry.get("others_reported") is True, revoking, False)
+                 for entry in stated]
+    if reason != _COMPROMISED:  # its list does not look at what such a reset revokes
+        for entry in stated:
+            unread.pop(str(entry.get("vault_id")), None)
+    unchecked = list(unread.values())
     if rows is None or user_id is None:
         # Without an identity here the list cannot be signed, so the service's own list is all there
         # is. It does not look at what a reset revokes, so it is not enough for that reason.
         answered = no_identity_here and isinstance(named, list) and complete and reason != _COMPROMISED
-        return ResetImpact(tuple(at_stake), (), answered, personal, newer)
+        return ResetImpact(tuple(at_stake), tuple(unchecked), answered, personal, newer)
     for row in rows:
-        if _is_personal(row) or str(row.get("vault_id")) in named_ids:
+        if _is_personal(row) or str(row.get("vault_id")) in named_ids | unread.keys():
             continue
         try:
-            worked_out = _worked_out(await service.vaults.fetch_vault(str(row.get("vault_id"))), user_id, revoking)
+            fetched = await service.vaults.fetch_vault(str(row.get("vault_id")))
+            if needs_app_update(fetched):
+                raise ValueError("the vault is not handed on as it is")
+            worked_out = _worked_out(fetched, user_id, revoking)
         except Exception as exc:  # noqa: BLE001 - unreadable is its own answer
             logger.info("Could not read who holds a vault key (%s)", loggable_failure(exc))
             unchecked.append(_shown(row.get("name")))
@@ -226,6 +240,8 @@ async def _reported(
 ) -> Optional[VaultAtStake]:
     """A vault the service itself names; reading it tells the names and the recovery keys."""
     vault = await _read(lambda: service.vaults.fetch_vault(str(entry.get("vault_id")))) or {}
+    if vault and needs_app_update(vault):
+        vault = {}
     at_risk = False
     try:
         recovery, at_risk = _recovery(vault, revoking)
