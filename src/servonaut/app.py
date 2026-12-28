@@ -2164,6 +2164,11 @@ class ServonautApp(NoticeStartApp):
             self.api_client, timeout=self.config_manager.get().vault.request_timeout_seconds,
         )
 
+    def _forget_memory_vault_key(self, user_id: int, memory_key_retired: bool | None) -> None:
+        custody = self.memory_key_custody
+        if custody is not None:
+            custody.vault_removed(user_id, memory_key_retired)
+
     def _forget_memory_passphrase_leftovers(self) -> None:
         custody = self.memory_key_custody
         if custody is not None:
@@ -2176,6 +2181,7 @@ class ServonautApp(NoticeStartApp):
         is already unlocked starts the unlock right away.
         """
         vault.add_unlock_listener(self._start_memory_unlock_after_vault_unlock)
+        vault.add_vault_removed_listener(self._forget_memory_vault_key)
         if vault.is_unlocked:
             self._start_memory_unlock_after_vault_unlock()
 
@@ -2214,16 +2220,23 @@ class ServonautApp(NoticeStartApp):
         trigger = _memory_unlock_trigger(self)
         if trigger is None:
             return False
-        if trigger != "vault":
+        if trigger != "vault" and not self._memory_marker_says_vault():
             return True
-        resolution = await self._resolve_custody_quietly()
+        # A marker can outlive its key (the vault was replaced elsewhere). Only
+        # the full lookup finds that out, and the bootstrap would then enrol.
+        resolution = await self._resolve_custody_quietly(quiet=trigger == "vault")
         if resolution is None:
-            return False
+            return trigger != "vault"
         from servonaut.services.memory.key_custody import ResolutionKind
 
-        return resolution.kind is ResolutionKind.VAULT_KEY
+        if trigger == "vault":
+            return resolution.kind is ResolutionKind.VAULT_KEY
+        # An unanswered lookup must not lead to the bootstrap either: it asks
+        # again and would enrol on a "no key" answer.
+        unanswered = (resolution.reason or "").startswith("keys_me")
+        return resolution.kind is not ResolutionKind.NOT_ENROLLED and not unanswered
 
-    async def _resolve_custody_quietly(self):
+    async def _resolve_custody_quietly(self, *, quiet: bool = True):
         """The custody's local-first answer, or ``None`` when it cannot give one.
 
         Offline or any other failure is an answer of "nothing to do now": the
@@ -2233,7 +2246,7 @@ class ServonautApp(NoticeStartApp):
         if custody is None:
             return None
         try:
-            return await custody.resolve(quiet=True)
+            return await custody.resolve(quiet=quiet)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a start-up probe must never end the app

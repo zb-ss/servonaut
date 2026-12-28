@@ -42,11 +42,11 @@ from servonaut.services.memory.interfaces import (
     VaultCustodyUnavailable,
 )
 from servonaut.services.memory.rate_limiter import RateLimitKey, RateLimitWouldBlockError
-from servonaut.services.vault.app_keys import AppKeyItems, PersonalVaultNeedsUpdate
+from servonaut.services.vault.app_keys import AppKeyItems, PersonalVaultNeedsUpdate, PersonalVaultUnopenable
+from servonaut.services.vault.crypto import IntegrityError
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.state_lock import StateLockError
 from servonaut.services.vault.items import MEMORY_KEY
-from servonaut.services.vault.team_vault_client import VaultStateError
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,8 @@ DEFAULT_MARKER_PATH = Path.home() / ".servonaut" / "memory" / "key_custody.json"
 #: httpx transport error (``httpx.ConnectError`` is not an ``OSError``).
 NETWORK_ERRORS: tuple[type[BaseException], ...] = (APIError, OSError, httpx.HTTPError)
 _LOOKUP_ERRORS: tuple[type[BaseException], ...] = NETWORK_ERRORS + (VaultCustodyUnavailable,)
+#: What reading an open vault can raise; an answer that does not verify is an IntegrityError.
+_VAULT_READ_ERRORS: tuple[type[BaseException], ...] = NETWORK_ERRORS + (IntegrityError,)
 
 CUSTODY_VAULT = "vault"
 CUSTODY_PASSPHRASE = "passphrase"
@@ -186,6 +188,14 @@ class _VaultOutcome:
     resolution: Optional[Resolution] = None
     record: Optional[KeyRecord] = None
     looked_up: bool = False
+    #: The vault was read and holds no key item (not merely locked or absent).
+    open_without_key: bool = False
+
+
+def _vault_failed(exc: BaseException) -> _VaultOutcome:
+    # A vault that needs a newer version carries its own code, not the unopenable one.
+    reason = exc.code if isinstance(exc, PersonalVaultUnopenable) else "vault_unreadable"
+    return _VaultOutcome(Resolution(ResolutionKind.UNAVAILABLE, reason=reason, error=exc))
 
 
 def _previous_key_in_use() -> APIError:
@@ -248,6 +258,9 @@ class MemoryKeyCustody:
         self._clock = clock
         # (when, record) of the last ``GET /keys/me`` this process made.
         self._record_cache: Optional[tuple[float, Optional[KeyRecord]]] = None
+        # The key the service still names although the open vault does not hold it.
+        self._missing_fingerprint: Optional[str] = None
+        self._asked_again = False
 
     # ------------------------------------------------------------------
     # Resolution
@@ -278,7 +291,8 @@ class MemoryKeyCustody:
             if outcome.resolution is not None:
                 return outcome.resolution
             return await self._resolve_without_item(
-                user_id, marker, outcome.record, outcome.looked_up, quiet)
+                user_id, marker, outcome.record, outcome.looked_up, quiet,
+                open_without_key=outcome.open_without_key)
         return await self._resolve_without_item(user_id, marker, None, False, quiet)
 
     async def _resolve_from_vault(
@@ -289,15 +303,14 @@ class MemoryKeyCustody:
         except StateLockError as exc:
             return _VaultOutcome(Resolution(
                 ResolutionKind.UNAVAILABLE, reason="vault_records_busy", error=exc))
-        except PersonalVaultNeedsUpdate as exc:
-            return _VaultOutcome(Resolution(ResolutionKind.UNAVAILABLE, reason=exc.code, error=exc))
+        except PersonalVaultUnopenable as exc:
+            return _vault_failed(exc)
         except VaultUserError:
             return _VaultOutcome()  # locked: handled like an absent vault
-        except (VaultStateError, *NETWORK_ERRORS) as exc:
-            return _VaultOutcome(Resolution(
-                ResolutionKind.UNAVAILABLE, reason="vault_unreadable", error=exc))
+        except _VAULT_READ_ERRORS as exc:
+            return _vault_failed(exc)
         if not refs:
-            return _VaultOutcome()
+            return _VaultOutcome(open_without_key=True)
         fingerprints = [ref.public_fingerprint for ref in refs]
         # A marker that says passphrase never stands in for the service: the
         # item may be the half-finished end of a move.
@@ -359,13 +372,12 @@ class MemoryKeyCustody:
         except StateLockError as exc:
             return _VaultOutcome(Resolution(
                 ResolutionKind.UNAVAILABLE, reason="vault_records_busy", error=exc))
-        except PersonalVaultNeedsUpdate as exc:
-            return _VaultOutcome(Resolution(ResolutionKind.UNAVAILABLE, reason=exc.code, error=exc))
+        except PersonalVaultUnopenable as exc:
+            return _vault_failed(exc)
         except VaultUserError:
             return _VaultOutcome()
-        except (VaultStateError, *NETWORK_ERRORS) as exc:
-            return _VaultOutcome(Resolution(
-                ResolutionKind.UNAVAILABLE, reason="vault_unreadable", error=exc))
+        except _VAULT_READ_ERRORS as exc:
+            return _vault_failed(exc)
         material = self._material_from_payload(payload, user_id, fingerprint)
         if material is None:
             return _VaultOutcome(Resolution(
@@ -383,8 +395,11 @@ class MemoryKeyCustody:
     async def _resolve_without_item(
         self, user_id: int, marker: Optional[CustodyMarker],
         record: Optional[KeyRecord], looked_up: bool, quiet: bool = False,
+        *, open_without_key: bool = False,
     ) -> Resolution:
         if marker is not None and marker.custody == CUSTODY_VAULT:
+            if open_without_key and not quiet:
+                return await self._check_missing_key(user_id, marker)
             return Resolution(ResolutionKind.VAULT_LOCKED, fingerprint=marker.fingerprint,
                               reason="vault_locked")
         if looked_up:
@@ -400,6 +415,40 @@ class MemoryKeyCustody:
         if record is None:
             return Resolution(ResolutionKind.NOT_ENROLLED)
         return self._from_record(user_id, record)
+
+    def ask_again(self) -> None:
+        """The person asked: the next look for a missing key goes to the service at once."""
+        self._asked_again = True
+        self._record_cache = None
+
+    async def _check_missing_key(self, user_id: int, marker: CustodyMarker) -> Resolution:
+        """The marker says "in the vault" but the open vault holds no key.
+
+        The vault may have been replaced on another computer, so the service
+        is asked: once per check interval, or at once after :meth:`ask_again`.
+        Only its answer that no key is registered allows a new one to be set up.
+        """
+        asked, self._asked_again = self._asked_again, False
+        locked = Resolution(ResolutionKind.VAULT_LOCKED, fingerprint=marker.fingerprint,
+                            reason="vault_key_missing")
+        if not asked and not self._check_due(marker):
+            if self._missing_fingerprint == marker.fingerprint:
+                return locked
+            return dataclasses.replace(locked, reason="vault_key_unchecked")
+        try:
+            record = await self._fetch_record()
+        except _LOOKUP_ERRORS as exc:
+            limited = isinstance(exc, (VaultCustodyUnavailable, RateLimitedError))
+            return Resolution(ResolutionKind.UNAVAILABLE, error=exc,
+                              reason="keys_me_limited" if limited else "keys_me_unavailable")
+        if record is None:
+            self._delete_marker()
+            return Resolution(ResolutionKind.NOT_ENROLLED)
+        resolution = self._from_record(user_id, record)
+        if record.fingerprint != marker.fingerprint or resolution.kind is not ResolutionKind.VAULT_LOCKED:
+            return resolution
+        self._missing_fingerprint = record.fingerprint
+        return dataclasses.replace(resolution, reason="vault_key_missing")
 
     def _from_record(self, user_id: int, record: Optional[KeyRecord]) -> Resolution:
         if record is None:
@@ -534,7 +583,7 @@ class MemoryKeyCustody:
             return MODE_PASSPHRASE
         try:
             has_identity = await self._remote_identity_provider()
-        except (VaultStateError, VaultUserError, *NETWORK_ERRORS) as exc:
+        except (IntegrityError, VaultUserError, *NETWORK_ERRORS) as exc:
             raise VaultCustodyUnavailable("Could not check your vault.") from exc
         return MODE_NEEDS_VAULT_DEVICE if has_identity else MODE_PASSPHRASE
 
@@ -727,7 +776,7 @@ class MemoryKeyCustody:
             if active is None or active not in [ref.public_fingerprint for ref in refs]:
                 return False
             return not await self._finish_earlier_rotation(items, active)
-        except (VaultStateError, VaultUserError, *_LOOKUP_ERRORS):
+        except (IntegrityError, VaultUserError, *_LOOKUP_ERRORS):
             logger.debug("pending key item cleanup skipped", exc_info=True)
             return False
 
@@ -777,7 +826,7 @@ class MemoryKeyCustody:
             if exc.code != _MEMORY_KEY_IN_USE:
                 logger.warning("could not delete a Memory Sync key item (%s)", exc.code)
             return True
-        except (VaultStateError, VaultUserError, OSError, httpx.HTTPError):
+        except (IntegrityError, VaultUserError, OSError, httpx.HTTPError):
             logger.warning("could not delete a Memory Sync key item", exc_info=True)
             return True
         return False
@@ -865,11 +914,34 @@ class MemoryKeyCustody:
             checked_at=self._now_iso(),
         ))
 
+    def vault_removed(self, user_id: int, memory_key_retired: Optional[bool]) -> None:
+        """A personal vault is gone: drop its key only when the service says it went.
+
+        Otherwise, and when the answer was lost, nothing is deleted: the marker
+        may name a key that still exists, so the service is asked at the next look.
+        """
+        if memory_key_retired:
+            self.forget_vault_key(user_id)
+        else:
+            self.ask_again()
+
+    def forget_vault_key(self, user_id: int) -> None:
+        """Drop what this computer remembers of a key whose vault was removed."""
+        self._record_cache = None
+        self._missing_fingerprint = None
+        if self.marker_says_vault(user_id):
+            self._delete_marker()
+
     def clear_marker(self) -> None:
         """Delete the marker (sign-out). Writable callers only."""
         if not self._writable:
             return
         self._record_cache = None
+        self._delete_marker()
+
+    def _delete_marker(self) -> None:
+        if not self._writable:
+            return
         try:
             self._marker_path.unlink(missing_ok=True)
         except OSError:

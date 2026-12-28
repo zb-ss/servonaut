@@ -107,6 +107,23 @@ def normalize_svg(svg: str) -> str:
     return _UNIQUE_ID.sub("terminal-", svg)
 
 
+def freeze_cursors(app: Any) -> None:
+    """Stop text cursors blinking, so a capture never lands mid-blink."""
+    from textual.widgets import Input, TextArea
+
+    for screen in app.screen_stack:
+        for widget in screen.query("Input, TextArea"):
+            if isinstance(widget, (Input, TextArea)):
+                widget.cursor_blink = False
+            if isinstance(widget, TextArea):
+                # A TextArea caches its lines under a key that leaves out
+                # cursor_blink: a line drawn while the cursor had blinked off
+                # would come back without the now steady cursor. A style
+                # update empties that cache.
+                widget.notify_style_update()
+                widget.refresh()
+
+
 def capture_svg(
     app: App, size: Tuple[int, int], scenario: Scenario, *, check: Optional[Check] = None,
 ) -> str:
@@ -125,6 +142,7 @@ def capture_svg(
     async def run() -> str:
         async with app.run_test(size=size) as pilot:
             await scenario(pilot)
+            freeze_cursors(app)
             previous = None
             for _ in range(_SETTLE_ATTEMPTS):
                 await pilot.wait_for_scheduled_animations()

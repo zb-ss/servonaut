@@ -183,6 +183,30 @@ teammate whose computer already trusts it to run
 earlier identity that their computer trusts; for one it does not trust, it says
 that the number cannot be confirmed from there.
 
+## Getting access back from a reported member
+
+If you own the team, reset your own vault identity, and the only member who can
+still open the team vault was reported as lost or compromised,
+`servonaut vault status` names that member. They should not reset their vault
+identity before you have access again.
+
+1. Make that member an admin of the team.
+2. Ask them to approve your new vault identity and give you access, from a
+   device that still works or with their recovery key.
+3. Run `servonaut vault grants process --vault VAULT_ID` in a terminal. It may
+   first ask about your own earlier identity. Compare the safety numbers it
+   shows over a channel you trust, and accept only if they match. `--yes` does
+   not accept them for you.
+4. Servonaut then changes the vault key. If it asks you to do that yourself, run
+   `servonaut vault rotate --vault VAULT_ID --yes`. If it names an item that
+   cannot be verified, follow what it says, then change the key.
+5. Let the other members in again with
+   `servonaut vault grants process --vault VAULT_ID`. It asks about each of them.
+
+Servonaut lists the items that member saved last. Check them before you use
+them. Afterwards the member resets their vault identity, and you give the new
+one access.
+
 ## Emergency break-glass keys (team SSH CA)
 
 When SSH CA is enabled for a team, vault owners and admins can import one local

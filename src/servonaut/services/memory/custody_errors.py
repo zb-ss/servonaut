@@ -42,6 +42,23 @@ _VAULT_LOCKED = (
     "Your Memory Sync key is kept in your vault. Unlock or add this device to "
     "your vault to use Memory Sync here."
 )
+_VAULT_KEY_MISSING = (
+    "A Memory Sync key is registered for your account, but it is not in your "
+    "vault. Nothing was changed. If you are starting over with a new vault on "
+    "another computer, finish there first."
+)
+_VAULT_KEY_UNCHECKED = (
+    "Your Memory Sync key was not found in your vault. Choose Try again on the "
+    "Memory Sync screen to check it with Servonaut."
+)
+_PERSONAL_VAULT_UNOPENABLE = (
+    "Your personal vault cannot be opened with your vault identity, so Memory "
+    "Sync cannot read its key. Open the Vault screen to see what you can do."
+)
+_CONFIG_VAULT_UNOPENABLE = (
+    "Your personal vault cannot be opened with your vault identity, so config "
+    "sync cannot read its key. Open the Vault screen to see what you can do."
+)
 
 _PERSONAL_VAULT_NEEDS_UPDATE = (
     "Your personal vault uses the new vault format, so Memory Sync cannot read "
@@ -53,6 +70,10 @@ _CONFIG_VAULT_NEEDS_UPDATE = (
 )
 
 _CODE_MESSAGES = {
+    "vault_key_missing": _VAULT_KEY_MISSING,
+    "vault_key_unchecked": _VAULT_KEY_UNCHECKED,
+    "personal_vault_unopenable": _PERSONAL_VAULT_UNOPENABLE,
+    "config_personal_vault_unopenable": _CONFIG_VAULT_UNOPENABLE,
     "personal_vault_needs_update": _PERSONAL_VAULT_NEEDS_UPDATE,
     "config_personal_vault_needs_update": _CONFIG_VAULT_NEEDS_UPDATE,
     "vault_not_ready": _VAULT_NOT_READY,
@@ -120,6 +141,7 @@ _UNAVAILABLE_MESSAGES = {
         "Servonaut could not confirm your account. Check your connection and try again."
     ),
     "feature_disabled": _FEATURE_DISABLED,
+    "personal_vault_unopenable": _PERSONAL_VAULT_UNOPENABLE,
     "personal_vault_needs_update": _PERSONAL_VAULT_NEEDS_UPDATE,
 }
 
@@ -176,7 +198,12 @@ _ADVICE_TO_USE_THE_VAULT = frozenset({
     "device_signature_required",
 })
 
-_LOCKED_REASON_CODES = frozenset({"device_signature_required", "memory_key_custody_vault"})
+_LOCKED_REASON_CODES = frozenset(
+    {
+        "device_signature_required", "memory_key_custody_vault",
+        "vault_key_missing", "vault_key_unchecked",
+    }
+)
 
 
 def _locked_message(reason: str) -> str:

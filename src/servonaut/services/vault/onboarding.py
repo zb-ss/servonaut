@@ -6,12 +6,28 @@ make requests. Every message is fixed client text, so it is safe to show as-is.
 """
 from __future__ import annotations
 
+import shlex
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
 from .app_update import NEEDS_UPDATE, needs_app_update, update_needed_message, vault_called
-from .display import shown_text
+from .display import shown_text, terminal_safe
+from .reset_impact import ResetImpact, VaultAtStake
+from .start_over import (
+    ESCROW,
+    HELD_BY_MEMBER,
+    LOCKED_OUT,
+    OWNER_ESCROW,
+    VIA_OWNER,
+    can_discard,
+    holder_names,
+    holders_need_support,
+    is_closed,
+    offer,
+    personal_state,
+    team_state,
+)
 
 
 @dataclass(frozen=True)
@@ -86,6 +102,57 @@ NO_VAULT = NextStep(
 )
 READY = NextStep("ready", "Your vault is ready.")
 
+_START_OVER_COMMAND = "servonaut vault start-over"
+
+# Personal vaults without a key. A command is named only where it can act: the
+# service can remove a vault and nothing else is in the way. No screen does it yet.
+_PERSONAL_STEPS = {
+    "start_over": NextStep(
+        "start_over",
+        "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device "
+        "and no recovery key holds its key. "
+        "You can start over with an empty vault; the items in the old one are lost.",
+        _START_OVER_COMMAND,
+    ),
+    "keep_vault_recovery_key": NextStep(
+        "keep_vault_recovery_key",
+        "Your personal vault can only be opened with its own recovery key (it starts with SVTR1-). "
+        "The key still works, but Servonaut cannot yet open a personal vault with it after an identity "
+        "reset. Keep the key and the vault if you want to wait until it can.",
+    ),
+    "vault_state_unknown": NextStep(
+        "vault_state_unknown",
+        "Your personal vault cannot be opened on this computer, and the Servonaut service does not say "
+        "whether anything else can still open it. Nothing was changed. "
+        "Try again later, or update Servonaut.",
+    ),
+    "vault_cannot_be_removed": NextStep(
+        "vault_cannot_be_removed",
+        "Your personal vault cannot be opened any more, and this Servonaut service cannot remove a "
+        "vault yet. Try again later.",
+    ),
+    "vault_reset_pending": NextStep(
+        "vault_reset_pending",
+        "Your personal vault cannot be opened on this computer, and a reset of your vault identity is "
+        "waiting. Finish or cancel the reset first.",
+    ),
+}
+# The part of an identity status that says the identity can be used.
+_USABLE_IDENTITY = {"remote": {"identity": {"trust_status": "confirmed"}}, "local_identity": True}
+_REFUSAL_CODES = {"reset_pending": "vault_reset_pending", "capability_missing": "vault_cannot_be_removed"}
+# ``another_admin`` is not listed: the waiting message already says it.
+_TEAM_CODES = {
+    ESCROW: "team_escrow", OWNER_ESCROW: "team_owner_escrow",
+    HELD_BY_MEMBER: "held_by_member", LOCKED_OUT: "team_locked_out",
+    VIA_OWNER: "team_via_owner",
+}
+HOLDER_NEEDS_SUPPORT = "holder_needs_support"
+# Which vault to explain first when several cannot be opened.
+# An update comes first: it is the one thing the person can do at once.
+_PROBLEM_ORDER = (NEEDS_UPDATE, *_PERSONAL_STEPS, HOLDER_NEEDS_SUPPORT, *_TEAM_CODES.values())
+# How many key holders are named before the rest are only counted.
+_NAMED_HOLDERS = 2
+
 
 def identity_step(status: Mapping[str, Any]) -> Optional[NextStep]:
     """The identity step still to do, or ``None`` once the identity is usable."""
@@ -104,14 +171,55 @@ def identity_step(status: Mapping[str, Any]) -> Optional[NextStep]:
     return None
 
 
-def vault_step(vaults: Sequence[Mapping[str, Any]], *, can_create_personal: bool) -> NextStep:
+_LET_IN_COMMAND = "servonaut vault grants process"
+_REPORTED = "Your vault identity was reported compromised."
+
+
+def _at_stake_clause(vault: VaultAtStake) -> str:
+    waiting = ", ".join(f'"{name}"' for name in vault.waiting) or "nobody yet"
+    if vault.others_reported:
+        who = ", ".join(f'"{name}"' for name in vault.reported_holders) or "one other member"
+        what = f'besides you only {who} can open "{vault.name}", whose vault identity was reported as well'
+    else:
+        what = f'you are the only member who can open "{vault.name}"'
+    return f"{what} (waiting for access: {waiting})"
+
+
+def before_reset(step: NextStep, impact: ResetImpact) -> NextStep:
+    """The reset step, saying first what to secure while a team depends on this identity."""
+    if impact.team_vaults:
+        vaults = "; ".join(_at_stake_clause(vault) for vault in impact.team_vaults)
+        message = (
+            f"{_REPORTED} Do not reset it yet: {vaults}. "
+            "Let someone else into each of these first, then reset it."
+        )
+    elif not impact.fully_known:
+        names = "".join(f' "{name}"' for name in impact.unchecked)
+        message = (
+            f"{_REPORTED} Before you reset it, make sure someone else can open your team vaults{names}: "
+            "this could not be checked."
+        )
+    else:
+        return step
+    return replace(step, message=message, command=_LET_IN_COMMAND, action="vault_grants")
+
+
+def vault_step(
+    vaults: Sequence[Mapping[str, Any]],
+    *,
+    status: Mapping[str, Any],
+    can_create_personal: bool,
+) -> NextStep:
     """The vault step for a user whose identity is confirmed."""
     if not vaults:
         return CREATE_VAULT if can_create_personal else NO_VAULT
-    # An update comes first: it is the one thing the person can do at once.
-    newer = next((vault for vault in vaults if vault_problem(vault) is not None), None)
-    if newer is not None:
-        return problem_step(NEEDS_UPDATE, newer)
+    blocked = blocking_vaults(vaults, status)
+    if blocked:
+        step, *others = [problem_step(*pair) for pair in blocked]
+        if others:  # a vault closed for its own reason is said too, with what can be done about it
+            other = others[0]
+            step = replace(other, code=step.code, message=f"{step.message} {other.message}")
+        return step
     if any(is_awaiting_access(vault) for vault in vaults):
         return AWAITING_ACCESS
     return READY
@@ -129,18 +237,166 @@ def next_step(
         return step
     if vaults is None:
         return READY
-    return vault_step(vaults, can_create_personal=can_create_personal)
+    return vault_step(vaults, status=status, can_create_personal=can_create_personal)
 
 
-def vault_problem(vault: Mapping[str, Any]) -> Optional[str]:
+def vault_problem(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Optional[str]:
     """The step code explaining why *vault* cannot be opened; None when there is nothing to explain."""
-    return NEEDS_UPDATE if needs_app_update(vault) else None
+    # Asked first: what such a vault shows of grants and roles says nothing about them.
+    if needs_app_update(vault):
+        return NEEDS_UPDATE
+    if not is_closed(vault):
+        return None
+    if vault.get("kind") == "personal":
+        return _personal_problem(vault, status)
+    if vault.get("kind") != "team":
+        return None
+    state = team_state(vault)
+    if state == HELD_BY_MEMBER and holders_need_support(vault):
+        return HOLDER_NEEDS_SUPPORT
+    return _TEAM_CODES.get(state or "")
+
+
+def _personal_problem(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Optional[str]:
+    state = personal_state(vault)
+    if state is None:
+        return "vault_state_unknown"
+    if state == ESCROW:
+        return "keep_vault_recovery_key"
+    result = offer(vault, status)
+    if result.kind == "start_over":
+        return "start_over"
+    # An identity that is not ready has its own step, which comes first.
+    return _REFUSAL_CODES.get(result.reason or "")
+
+
+def closed_personal_code(vault: Mapping[str, Any]) -> Optional[str]:
+    """:func:`vault_problem` of a closed personal vault for someone whose identity is usable."""
+    if needs_app_update(vault):
+        return NEEDS_UPDATE
+    return _personal_problem(vault, _USABLE_IDENTITY)
+
+
+def blocking_vaults(
+    vaults: Sequence[Mapping[str, Any]], status: Mapping[str, Any]
+) -> list[tuple[str, Mapping[str, Any]]]:
+    """The step codes and vaults to explain first, when vaults cannot be opened.
+
+    One vault, or two when an update and another reason are both to be said.
+    """
+    found = sorted(
+        ((code, vault) for vault in vaults if (code := vault_problem(vault, status)) is not None),
+        key=lambda pair: _PROBLEM_ORDER.index(pair[0]),
+    )
+    others = [pair for pair in found[1:] if pair[0] != NEEDS_UPDATE]
+    return found[:1] + (others[:1] if found and found[0][0] == NEEDS_UPDATE else [])
 
 
 def problem_step(code: str, vault: Mapping[str, Any]) -> NextStep:
-    """The next step for a :func:`vault_problem` code: its sentence, and no command or button."""
+    """The step for a :func:`vault_problem` code, with service names made inert."""
+    if code == "keep_vault_recovery_key" and can_discard(vault):
+        step = _PERSONAL_STEPS[code]
+        return replace(
+            step, command=_START_OVER_COMMAND,
+            message=f"{step.message} If you no longer have the key, you can start over with an empty vault.",
+        )
+    if code in _PERSONAL_STEPS:
+        return _PERSONAL_STEPS[code]
     name = shown_text(vault.get("name") or "", "Unnamed vault")
-    return NextStep(code, update_needed_message(vault_called(vault, name)))
+    if code == NEEDS_UPDATE:
+        return NextStep(code, update_needed_message(vault_called(vault, name)))
+    if code == "held_by_member":
+        return NextStep(code, _held_message(name, vault))
+    if code == HOLDER_NEEDS_SUPPORT:
+        return NextStep(code, _support_message(name, vault))
+    if code == "team_owner_escrow":
+        return NextStep(
+            code,
+            f'You cannot open the team vault "{name}" with your new vault identity. The team\'s owner can '
+            "recover it with the vault's recovery key and then approve your new identity. Ask them to do "
+            "that. Nothing is lost.",
+        )
+    if code == "team_via_owner":
+        return NextStep(
+            code,
+            f'You cannot open the team vault "{name}" with your new vault identity. Only an admin whose vault '
+            "identity was reported compromised can help: they give the team's owner access first, then the "
+            "owner changes the vault key and approves you. That admin must not reset their identity before "
+            "the owner has access. Nothing is lost.",
+        )
+    if code == "team_locked_out":
+        return NextStep(code, f'Nobody holds the key of the team vault "{name}" any more. Its items cannot be read.')
+    return NextStep(
+        code,
+        f'The team vault "{name}" can be opened with its recovery key (it starts with SVTR1-).',
+        escrow_recover_command(vault),
+    )
+
+
+def escrow_recover_command(vault: Mapping[str, Any]) -> str:
+    """The command that opens a team vault with its recovery key."""
+    # By id, quoted: a name from the service must not reach a line someone pastes into a shell.
+    return f"servonaut vault escrow recover --vault {shlex.quote(terminal_safe(vault.get('vault_id') or ''))}"
+
+
+def _holder_labels(vault: Mapping[str, Any]) -> list[str]:
+    """The key holders who can be named; empty when none can."""
+    return [terminal_safe(holder) for holder in holder_names(vault) if holder]
+
+
+def _name_list(holders: list[str]) -> str:
+    named, more = holders[:_NAMED_HOLDERS], len(holders) - _NAMED_HOLDERS
+    if more > 0:
+        return f"{', '.join(named)} and {more} more"
+    return " and ".join(named)
+
+
+def _held_message(name: str, vault: Mapping[str, Any]) -> str:
+    holders = _holder_labels(vault)
+    if not holders:
+        return (
+            f'You cannot open the team vault "{name}" with your new vault identity, but a member still can. '
+            "Servonaut could not read who that is. Refresh before you change anything in the team. "
+            "Nothing is lost."
+        )
+    single = len(holders) == 1
+    promote = holders[0] if single else "one of them"
+    # Only the team's owner can make a member an admin.
+    if vault.get("my_role") == "owner":
+        ask = (f"Make {promote} an admin of the team. "
+               "Servonaut may first ask you to approve your own earlier vault identity.")
+    else:
+        ask = f"Ask the team's owner to make {promote} an admin."
+    needy = holders[0] if single else "Whoever becomes admin"
+    return (
+        f'You cannot open the team vault "{name}" with your new vault identity, but {_name_list(holders)} '
+        f"still can. {ask} Their Servonaut then approves your new identity and gives you access again. "
+        f"{needy} needs a device that still works, or their own recovery key. Nothing is lost."
+    )
+
+
+def _support_message(name: str, vault: Mapping[str, Any]) -> str:
+    """The only key holders were reported: the owner can still take the access from one of them."""
+    holders = _holder_labels(vault)
+    if not holders:
+        opening, them = "A member still can", "that member"
+    elif len(holders) == 1:
+        opening, them = f"{holders[0]} still can", holders[0]
+    else:
+        opening, them = f"{_name_list(holders)} still can", "one of them"
+    if vault.get("my_role") == "owner":
+        way = (f"make {them} an admin of the team, let them approve your new vault identity and give you "
+               "access, accept it after comparing safety numbers")
+    else:
+        way = (f"ask the team's owner to make {them} an admin and to take the access from them (only the "
+               "owner can accept it)")
+    vault_id = terminal_safe(vault.get("vault_id") or "")
+    return (
+        f'You cannot open the team vault "{name}" with your new vault identity. {opening}, but the vault '
+        f"identity was reported as compromised. Nobody there may reset it yet: {way}, then change the vault "
+        f"key right away (`servonaut vault rotate --vault {vault_id}`). That needs a device of theirs that "
+        "still works, or their own recovery key. Nothing is lost so far."
+    )
 
 
 def is_awaiting_access(vault: Mapping[str, Any]) -> bool:
