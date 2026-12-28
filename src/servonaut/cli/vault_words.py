@@ -12,6 +12,7 @@ from typing import Any
 from servonaut.services.vault import crypto
 from servonaut.services.vault.ca_certificates import when_label
 from servonaut.services.vault.display import device_status_label, terminal_safe
+from servonaut.services.vault.items import APP_KEY_LABELS, APP_KEY_TYPES
 
 _EXPOSURE_REASONS = {
     "member_removed": "a member was removed",
@@ -173,6 +174,7 @@ def reset_done(answer: Any) -> list[str]:
 _ITEM_KINDS = {
     "ssh_key": "SSH key", "secret": "Secret", "break_glass": "Break-glass key",
     "connection_extra": "Connection settings", "host_pins": "Pinned host keys",
+    **APP_KEY_LABELS,
 }
 
 
@@ -196,7 +198,10 @@ def item(answer: Any) -> list[str]:
     servers = [_text(row.get("name") or row.get("server_id")) for row in _rows(answer.get("bound_server_ids"))]
     if servers:
         lines.append(f"Assigned to: {', '.join(servers)}.")
-    lines.append("Its content stays encrypted here; --reveal shows it.")
+    if answer.get("type") in APP_KEY_TYPES:
+        lines.append("Servonaut uses this key itself; it is never shown.")
+    elif not answer.get("deleted_at"):
+        lines.append("Its content stays encrypted here; --reveal shows it.")
     return lines
 
 
@@ -215,7 +220,29 @@ def revealed_item(answer: Any) -> list[str]:
     for key in ("private_key_openssh", "value"):
         if content.get(key):
             lines.append(_as_written(content[key]))
+    # Whatever else the item holds is shown too: nothing is left out without a word. The exceptions are
+    # an SSH key's public half and type (`--json` has them) and the fingerprint already named above.
+    said = {"name", "notes", "private_key_openssh", "value", "public_key", "key_type"}
+    if content.get("public_fingerprint") == metadata.get("public_fingerprint"):
+        said.add("public_fingerprint")
+    for key, value in content.items():
+        if key not in said:
+            lines.extend(_field(terminal_safe(key), value))
     return lines
+
+
+def _field(name: str, value: Any) -> list[str]:
+    """One stored field as ``name: value``; lists and longer texts go line by line."""
+    if value in (None, "", [], {}):
+        return []
+    if isinstance(value, Mapping):
+        return [line for key, item in value.items() for line in _field(f"{name} {terminal_safe(key)}", item)]
+    if isinstance(value, list):
+        rows = [line for item in value
+                for line in (_field("-", item) if isinstance(item, (Mapping, list)) else _as_written(item).split("\n"))]
+        return [f"{name}:", *(f"  {row}" for row in rows)]
+    text = _as_written(value)
+    return [f"{name}:", *text.split("\n")] if "\n" in text else [f"{name}: {text}"]
 
 
 def deleted(answer: Any) -> list[str]:

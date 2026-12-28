@@ -37,6 +37,7 @@ from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.app_update import NEEDS_UPDATE, needs_app_update
 from servonaut.services.vault.start_over import is_closed_personal, vault_state
 from servonaut.services.vault.display import (
+    RECOVERY_KEY_ONLY,
     TEAM_VAULT_KEY_NOTE,
     approval_question,
     grant_summary,
@@ -886,6 +887,7 @@ def _vaults_failed(processed: Any) -> bool:
 _ITEM_TYPE_LABELS = {
     "ssh_key": "SSH key", "break_glass": "break-glass key", "secret": "secret",
     "memory_key": "Memory Sync key", "config_sync_key": "config sync key",
+    "connection_extra": "connection settings", "host_pins": "pinned host keys",
 }
 
 
@@ -1340,7 +1342,7 @@ async def _delete_unverified(services: Any, args: argparse.Namespace, output: bo
     found = await _invoke(services, "unverified_item", vault_id=args.vault, item_id=args.item_id)
     author = f" and its author {terminal_safe(found['author'])}" if found.get("author") else ""
     print(f"Vault item {terminal_safe(found['item_id'])} could not be verified on this computer. "
-          f"As listed in the vault, its type is {terminal_safe(found['type'])}{author}. "
+          f"As listed in the vault, its type is {_item_type_label(found['type'])}{author}. "
           "Deleting it removes it from the vault, and its content is lost for everybody.", file=sys.stderr)
     if not _confirm(args, "Delete this item for everybody"):
         return _EXIT_ABORTED
@@ -1434,6 +1436,16 @@ async def _delete_with(
     else:
         _say(vault_words.deleted(deleted))
     return _EXIT_OK
+
+
+def _as_reported(runs: Any) -> Any:
+    """A grant run's entries without what is only kept to word the normal output."""
+    if not isinstance(runs, list):
+        return runs
+    return [
+        {key: value for key, value in run.items() if key != RECOVERY_KEY_ONLY} if isinstance(run, Mapping) else run
+        for run in runs
+    ]
 
 
 def _say_reported_items(services: Any, vault_id: str, rows: Any) -> None:
@@ -1756,7 +1768,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 if _identities_waiting(processed):
                     print(_NOTHING_APPROVED, file=sys.stderr)
             if output:
-                _print_json(processed)
+                _print_json(_as_reported(processed))
             else:
                 print(grant_summary(_plain(processed)))
             if _vaults_failed(processed) or _recovery_keys_failed(processed):

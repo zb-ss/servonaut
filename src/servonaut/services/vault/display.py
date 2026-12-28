@@ -106,6 +106,9 @@ _MEMBER_STATUS_LABELS = {
     "not_eligible": "No vault access (viewer)",
 }
 
+# A grant run's note on a vault that only its recovery key opens: kept for the wording, not part of --json.
+RECOVERY_KEY_ONLY = "recovery_key_only"
+
 _DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "active": "Active", "revoked": "Revoked"}
 
 
@@ -457,6 +460,11 @@ def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
             label = f"the vault {terminal_safe(vault.get('vault_id') or '')}".rstrip()
         reason = terminal_safe(failure.get("reason") or "")
         said = f"{label[0].upper()}{label[1:]} was not processed"
+        command = run.get(RECOVERY_KEY_ONLY)
+        if command is not None:  # another run cannot open it
+            how = f"; run `{terminal_safe(command)}`" if command else ""
+            sentences.append(f"{said}: it opens with its recovery key only{how}.")
+            continue
         again = "" if failure.get("retry_helps") is False else " Run this again to retry it."
         sentences.append(f"{said}{f': {reason}' if reason else ''}.{again}")
     return sentences
