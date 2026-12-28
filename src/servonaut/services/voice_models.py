@@ -58,7 +58,7 @@ from servonaut.services.voice_engines import (
 )
 from servonaut.utils.archive_safety import UnsafeArchiveError, extract_tar_safely
 from servonaut.utils.credential_scrub import scrub_credentials
-from servonaut.utils.tls import build_opener
+from servonaut.utils.transfer import DeadlineWatch, bounded_transfer, build_watched_opener
 
 logger = logging.getLogger(__name__)
 
@@ -206,15 +206,15 @@ KOKORO_TTS_SPEC: Final[VoiceModelSpec] = VoiceModelSpec(
         VoiceModelAsset(
             filename=f"{KOKORO_MODEL_ID}.tar.bz2",
             url=KOKORO_ARCHIVE_URL,
-            expected_size=132_353_410,
-            expected_sha256="72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653",
+            expected_size=132_371_493,
+            expected_sha256="986f8279096a8feeba7debbb229c9d878cb52caed46ad53279b2a0557bf121d7",
             is_archive=True,
         ),
     ),
     required_files=KOKORO_REQUIRED_FILES,
     model_dir=kokoro_model_dir,
     # Measured size of the extracted tree.
-    total_disk_bytes=189_881_734,
+    total_disk_bytes=189_941_937,
 )
 
 # Streaming ASR: one repository per latency variant, each pinned to a
@@ -348,7 +348,7 @@ class HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def build_https_only_opener() -> urllib.request.OpenerDirector:
     """URL opener whose redirects can never downgrade to plain HTTP."""
-    return build_opener(HttpsOnlyRedirectHandler)
+    return build_watched_opener(HttpsOnlyRedirectHandler)
 
 
 def _header(response: Any, name: str) -> Optional[str]:
@@ -390,6 +390,15 @@ def _resume_offset(asset: VoiceModelAsset, response: Any, requested: int) -> int
             f"({_header(response, 'Content-Range')!r} for offset {requested})"
         )
     return requested
+
+
+def _next_piece(response: Any, watch: DeadlineWatch, stall_seconds: float) -> bytes:
+    """What arrives next of the body, within *stall_seconds*."""
+    watch.restart(stall_seconds)
+    piece = response.read1(_DOWNLOAD_CHUNK_SIZE)
+    if watch.expired:  # a closed connection can look like the end of the body
+        raise TimeoutError("The download stalled.")
+    return piece
 
 
 def _check_cancelled(cancel: Optional[threading.Event], asset: VoiceModelAsset) -> None:
@@ -581,15 +590,16 @@ class VoiceModelDownloader:
     ) -> None:
         """One attempt: continue *destination* from its current length.
 
-        The stall timeout is the socket timeout, so it bounds each wait for
-        more bytes, never the transfer as a whole.
+        The stall timeout bounds the wait for the response headers and for
+        each further piece of the body, never the transfer as a whole.
         """
         offset = destination.stat().st_size if destination.exists() else 0
         headers = {"User-Agent": _USER_AGENT}
         if offset:
             headers["Range"] = f"bytes={offset}-"
         request = urllib.request.Request(asset.url, headers=headers)
-        with self._opener.open(request, timeout=self._policy.stall_timeout_seconds) as response:
+        stall = self._policy.stall_timeout_seconds
+        with bounded_transfer(stall) as watch, self._opener.open(request, timeout=stall) as response:
             start = _resume_offset(asset, response, offset)
             _reject_wrong_length(asset, response, start)
             progress.advance(start - offset)  # a restart gives back what was counted
@@ -597,7 +607,7 @@ class VoiceModelDownloader:
             with destination.open("r+b" if start else "wb") as out:
                 out.seek(start)
                 out.truncate()
-                while chunk := response.read(_DOWNLOAD_CHUNK_SIZE):
+                while chunk := _next_piece(response, watch, stall):
                     _check_cancelled(cancel, asset)
                     received += len(chunk)
                     if received > asset.expected_size:

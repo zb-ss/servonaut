@@ -40,6 +40,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from e2e.harness import markup_guard
 from e2e.harness.bootstrap import DEAD_HTTP_URL, Sandbox, load_guard
+from e2e.harness.controls import option_labels, option_values
 from e2e.harness.processes import belongs_to_sandbox, process_state, require_armed
 
 T = TypeVar("T")
@@ -667,6 +668,50 @@ async def click_widget(page: DesktopPage, desktop_app: InProcessDesktop, widget:
     hit, _ = desktop_app.app.get_widget_at(column, row)
     assert hit is widget or widget in hit.ancestors, f"{widget!r} is covered by {hit!r}"
     await page.click_cell(column, row)
+
+
+_NO_VALUE = object()
+
+
+async def choose_option(
+    page: DesktopPage,
+    desktop_app: InProcessDesktop,
+    selector: str,
+    *,
+    label: Optional[str] = None,
+    value: Any = _NO_VALUE,
+) -> None:
+    """Pick an option of the Select *selector* with a click and the arrow keys.
+
+    The option is the first whose label starts with *label*, else the one
+    holding *value*; a *value* given is also waited for afterwards.
+
+    A key travels through the browser and can arrive after any number of
+    frames, so the next key is sent only once the highlight is on exactly the
+    next row. Waiting for less can send one key too many.
+    """
+    tui = desktop_app.tui
+    select = await tui.wait_for_widget(selector)
+    await tui.wait_until(lambda: not select.disabled, desc=f"{selector} available")
+    if label is None:
+        target = option_values(select).index(value)
+    else:
+        target = next(i for i, text in enumerate(option_labels(select)) if text.startswith(label))
+    await click_widget(page, desktop_app, select)
+    menu = select.query_one("SelectOverlay")
+    await tui.wait_until(lambda: select.expanded and menu.has_focus, desc=f"{selector} expanded")
+    while menu.highlighted != target:
+        # Nothing highlighted yet counts as before the first row.
+        current = menu.highlighted if menu.highlighted is not None else -1
+        step = 1 if current < target else -1
+        await page.press("ArrowDown" if step == 1 else "ArrowUp")
+        await tui.wait_until(
+            lambda: menu.highlighted == current + step, desc=f"{selector} next option highlighted",
+        )
+    await page.press("Enter")
+    await tui.wait_until(lambda: not select.expanded, desc=f"{selector} closed")
+    if value is not _NO_VALUE:
+        await tui.wait_until(lambda: select.value == value, desc=f"{label or value} selected")
 
 
 async def scroll_into_view(

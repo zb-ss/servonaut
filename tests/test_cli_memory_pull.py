@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from servonaut.cli.memory import _cmd_pull_annotations
+from servonaut.services.memory.interfaces import VaultCustodyLocked, VaultCustodyUnavailable
 from servonaut.services.memory.sync_service import VaultUnlock
 
 _INST = {"id": "web-1", "name": "web-1", "provider": "custom"}
@@ -109,3 +112,27 @@ def test_headless_sync_services_get_a_read_only_custody(monkeypatch, tmp_path):
     assert custody is not None
     assert custody._writable is False
     assert retrieval is not None
+
+
+@pytest.mark.parametrize(
+    ("outcome", "problem", "words"),
+    [
+        (VaultUnlock.UNAVAILABLE, VaultCustodyUnavailable("personal_vault_unopenable"),
+         "personal vault cannot be opened"),
+        (VaultUnlock.UNAVAILABLE, VaultCustodyUnavailable("vault_unreadable"), "could not be read"),
+        (VaultUnlock.UNAVAILABLE, VaultCustodyUnavailable("keys_me_limited"), "a moment ago"),
+        (VaultUnlock.VAULT_LOCKED, VaultCustodyLocked("vault_key_missing"), "not in your vault"),
+    ],
+)
+def test_pull_names_why_the_key_cannot_be_used(capsys, outcome, problem, words):
+    sync = _sync(configured=False)
+    sync.unlock_from_vault = AsyncMock(return_value=outcome)
+    sync.unlock_problem = problem
+
+    rc = _cmd_pull_annotations(MagicMock(), MagicMock(), MagicMock(), _INST, sync)
+
+    assert rc == 6
+    err = capsys.readouterr().err
+    assert words in err and "not configured" not in err
+    sync.ask_key_service_again.assert_called_once_with()
+    sync.pull_annotations.assert_not_awaited()

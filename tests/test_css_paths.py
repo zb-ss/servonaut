@@ -19,9 +19,9 @@ from servonaut.styles import CSS_FILES
 from tests._hermetic_app import SENTINEL_USERNAME, run_hermetic_app
 
 STYLES_ROOT = pathlib.Path(__file__).parent.parent / "src" / "servonaut" / "styles"
-# The stylesheets total 333,795 bytes. Raising this budget requires deliberate
+# The stylesheets total 334,176 bytes. Raising this budget requires deliberate
 # review so accidental duplication cannot silently increase every app start.
-CSS_SIZE_BUDGET_BYTES = 333_900
+CSS_SIZE_BUDGET_BYTES = 334_200
 
 
 # ---------------------------------------------------------------------------

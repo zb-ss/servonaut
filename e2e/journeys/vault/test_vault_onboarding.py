@@ -6,6 +6,7 @@ service. Both run against the hermetic FakeCloud on the default solo plan.
 """
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import pytest
@@ -68,8 +69,16 @@ def test_solo_user_is_guided_from_setup_to_a_personal_vault(journey, fake_cloud,
     listed = cli(home, "vault", "list")
     assert listed.returncode == 0, listed.describe()
     header, row = listed.stdout.splitlines()
-    assert header.split() == ["Name", "Kind", "Items", "Open", "exposures", "Vault", "ID"]
-    assert row.split()[:4] == ["Personal", "personal", "0", "0"]
+    assert header.split() == ["Name", "Kind", "State", "Items", "Open", "exposures", "Vault", "ID"]
+    assert row.split()[:5] == ["Personal", "personal", "open", "0", "0"]
+
+    # The grant stays, but an earlier identity now counts as the signer of the current version.
+    vault_id = row.split()[-1]
+    fake_cloud.vault._vaults[vault_id]["versions"][-1]["creator_identity_id"] = str(uuid.uuid4())
+    assert "Your personal vault cannot be opened any more" in _next_step(cli(home, "vault", "status"))
+    closed = cli(home, "vault", "list")
+    assert closed.returncode == 0, closed.describe()
+    assert "cannot be opened" in closed.stdout.splitlines()[1]
 
 
 class _VaultHost(App):

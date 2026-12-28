@@ -13,6 +13,7 @@ from servonaut.services.memory.interfaces import (
     VaultCustodyLocked,
     VaultCustodyUnavailable,
 )
+from servonaut.services.vault.platform_support import vault_missing_reason
 
 CONTEXT_DEFAULT = "default"
 CONTEXT_ROTATION = "rotation"
@@ -41,8 +42,40 @@ _VAULT_LOCKED = (
     "Your Memory Sync key is kept in your vault. Unlock or add this device to "
     "your vault to use Memory Sync here."
 )
+_VAULT_KEY_MISSING = (
+    "A Memory Sync key is registered for your account, but it is not in your "
+    "vault. Nothing was changed. If you are starting over with a new vault on "
+    "another computer, finish there first."
+)
+_VAULT_KEY_UNCHECKED = (
+    "Your Memory Sync key was not found in your vault. Choose Try again on the "
+    "Memory Sync screen to check it with Servonaut."
+)
+_PERSONAL_VAULT_UNOPENABLE = (
+    "Your personal vault cannot be opened with your vault identity, so Memory "
+    "Sync cannot read its key. Open the Vault screen to see what you can do."
+)
+_CONFIG_VAULT_UNOPENABLE = (
+    "Your personal vault cannot be opened with your vault identity, so config "
+    "sync cannot read its key. Open the Vault screen to see what you can do."
+)
+
+_PERSONAL_VAULT_NEEDS_UPDATE = (
+    "Your personal vault uses the new vault format, so Memory Sync cannot read "
+    "its key on this computer. Update Servonaut."
+)
+_CONFIG_VAULT_NEEDS_UPDATE = (
+    "Your personal vault uses the new vault format, so config sync cannot read "
+    "its key on this computer. Update Servonaut."
+)
 
 _CODE_MESSAGES = {
+    "vault_key_missing": _VAULT_KEY_MISSING,
+    "vault_key_unchecked": _VAULT_KEY_UNCHECKED,
+    "personal_vault_unopenable": _PERSONAL_VAULT_UNOPENABLE,
+    "config_personal_vault_unopenable": _CONFIG_VAULT_UNOPENABLE,
+    "personal_vault_needs_update": _PERSONAL_VAULT_NEEDS_UPDATE,
+    "config_personal_vault_needs_update": _CONFIG_VAULT_NEEDS_UPDATE,
     "vault_not_ready": _VAULT_NOT_READY,
     "fingerprint_mismatch": (
         "Your Memory Sync key changed on another device. Nothing was moved. "
@@ -91,6 +124,9 @@ _UNAVAILABLE_MESSAGES = {
     "vault_unreadable": (
         "Your vault could not be read right now. Check your connection and try again."
     ),
+    "vault_records_busy": (
+        "This computer's vault records could not be updated. Try again in a moment."
+    ),
     "vault_key_invalid": (
         "The Memory Sync key in your vault could not be verified. Nothing was changed."
     ),
@@ -105,6 +141,8 @@ _UNAVAILABLE_MESSAGES = {
         "Servonaut could not confirm your account. Check your connection and try again."
     ),
     "feature_disabled": _FEATURE_DISABLED,
+    "personal_vault_unopenable": _PERSONAL_VAULT_UNOPENABLE,
+    "personal_vault_needs_update": _PERSONAL_VAULT_NEEDS_UPDATE,
 }
 
 _ENVELOPE_KEYS_MESSAGE = (
@@ -129,7 +167,7 @@ def custody_error_message(exc: BaseException, context: str = CONTEXT_DEFAULT) ->
         the existing upgrade prompt and returns ``None`` as well.
     """
     if isinstance(exc, VaultCustodyLocked):
-        return _locked_message(exc.reason)
+        return vault_missing_reason(_locked_message(exc.reason))
     if isinstance(exc, VaultCustodyUnavailable):
         return _UNAVAILABLE_MESSAGES.get(str(exc))
     code = getattr(exc, "code", None)
@@ -141,10 +179,31 @@ def custody_error_message(exc: BaseException, context: str = CONTEXT_DEFAULT) ->
         return _validation_message(exc)
     if context == CONTEXT_ROTATION and code in _ROTATION_MESSAGES:
         return _ROTATION_MESSAGES[code]
-    return _CODE_MESSAGES.get(code)
+    return _code_message(code)
 
 
-_LOCKED_REASON_CODES = frozenset({"device_signature_required", "memory_key_custody_vault"})
+def _code_message(code: str) -> Optional[str]:
+    """The text for *code*; advice to use the vault is replaced where it can't work."""
+    message = _CODE_MESSAGES.get(code)
+    if message is not None and code in _ADVICE_TO_USE_THE_VAULT:
+        return vault_missing_reason(message)
+    return message
+
+
+_ADVICE_TO_USE_THE_VAULT = frozenset({
+    "vault_not_ready",
+    "memory_key_custody_vault",
+    "config_key_not_ready",
+    "config_key_custody_vault",
+    "device_signature_required",
+})
+
+_LOCKED_REASON_CODES = frozenset(
+    {
+        "device_signature_required", "memory_key_custody_vault",
+        "vault_key_missing", "vault_key_unchecked",
+    }
+)
 
 
 def _locked_message(reason: str) -> str:
@@ -182,4 +241,4 @@ def custody_code_message(code: str, context: str = CONTEXT_DEFAULT) -> Optional[
     """
     if context == CONTEXT_ROTATION and code in _ROTATION_MESSAGES:
         return _ROTATION_MESSAGES[code]
-    return _CODE_MESSAGES.get(code)
+    return _code_message(code)

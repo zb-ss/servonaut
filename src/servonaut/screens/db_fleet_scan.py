@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 # Screen wording for the fixed status values of a scan row.
 _STATUS_WORDS = {
     "vaulted": trc("database scan result", "vaulted"),
-    "error": trc("database scan result", "error"),
+    "error": trc("database scan result", "not scanned"),
     "none found": trc("database scan result", "none found"),
 }
 
@@ -57,6 +57,8 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
     # commit button row at the global button minimum.
     CHAT_MIN_CONTENT_WIDTH = 66
     CONTENT_NARROW_WIDTH = 84
+    # The arrow keys walk the servers, and the reason below follows them.
+    AUTO_FOCUS = "#fleet_db_table"
 
     BINDINGS = [
         Binding("escape", "back", tr("Back"), show=True),
@@ -111,6 +113,7 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
                     Container(
                         Static(tr("Scanning…"), id="fleet_db_empty"),
                         RedrawnTable(id="fleet_db_table", cursor_type="row", zebra_stripes=True),
+                        Static("", id="fleet_db_reason"),
                         id="fleet_db_body",
                         classes="db-records",
                     ),
@@ -128,8 +131,9 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
         table.add_columns(
             tr("Server"), trc("database engine", "Engine"), tr("User"),
             trc("column title: database name", "DB"), tr("Password"),
-            trc("column title: stored in the vault", "Vaulted"), tr("Status"),
+            tr("Status"),
         )
+        self._show_reason()
         self._start_scan()
 
     # ------------------------------------------------------------------
@@ -150,6 +154,20 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
             empty.display = self._result is None or not self._result.rows
         except Exception:  # noqa: BLE001
             pass
+
+    def _show_reason(self) -> None:
+        """Say why the server under the cursor could not be scanned."""
+        row = self._rows_by_id.get(self._selected_instance_id() or "")
+        line = self.query_one("#fleet_db_reason", Static)
+        reason = row.reason if row is not None and not row.already_vaulted else ""
+        line.display = bool(reason)
+        if not reason:
+            return
+        name = row.instance_name
+        if self.app.demo_mode and self.app.redaction_service:
+            name = self.app.redaction_service.redact_name(name)
+            reason = self.app.redaction_service.scrub_stream(reason)
+        line.update(escape(tr("{server}: {reason}", server=name, reason=reason)))
 
     def _service(self) -> Optional[DbFleetScanService]:
         tools = getattr(self.app, "servonaut_tools", None)
@@ -181,7 +199,6 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
                 escape(str(top.get("user", "—"))) if top else "—",
                 escape(str(top.get("database", "—") or "—")) if top else "—",
                 escape(str(top.get("password_preview", "—"))) if top else "—",
-                trc("answer", "yes") if row.already_vaulted else "—",
                 escape(_status_text(row)),
                 key=row.instance_id,
             )
@@ -219,6 +236,16 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
         self._repaint_table()
         n_found = len(self._result.committable)
         n_vaulted = sum(1 for r in self._result.rows if r.already_vaulted)
+        n_not_scanned = len(self._result.not_scanned)
+        if n_not_scanned:
+            self._set_status(tr(
+                "Done. {found} instance(s) with new credentials, "
+                "{vaulted} already vaulted, {not_scanned} not scanned.",
+                found=n_found,
+                vaulted=n_vaulted,
+                not_scanned=n_not_scanned,
+            ))
+            return
         self._set_status(tr(
             "Done. {found} instance(s) with new credentials, "
             "{vaulted} already vaulted.",
@@ -277,6 +304,9 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
             return row_key.value
         except Exception:  # noqa: BLE001
             return None
+
+    def on_data_table_row_highlighted(self, _event: DataTable.RowHighlighted) -> None:
+        self._show_reason()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "fleet_commit_all":

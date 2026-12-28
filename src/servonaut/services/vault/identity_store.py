@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import stat
 import tempfile
@@ -25,7 +26,34 @@ from .crypto import (
     wrap_aad,
     x25519_public,
 )
-from .errors import NO_LOCAL_IDENTITY, VaultUserError
+from .errors import KEYS_UNREADABLE, NO_LOCAL_IDENTITY, VaultUserError
+from .platform_support import require_vault_platform
+from .state_lock import remove_stale_temporaries, state_lock
+
+IDENTITY_EXISTS = "this computer already has vault keys: run `servonaut vault status`, which says what to do next"
+IDENTITY_REPLACED = (
+    "this computer's vault identity was changed by another Servonaut process; nothing was stored, "
+    "restart Servonaut and try again"
+)
+KEYS_DROPPED = (
+    "the vault was locked on this computer while this was running; nothing more was signed, "
+    "unlock it and try again"
+)
+
+_NO_KEYRING = (
+    "no trusted OS keyring is available; turn on Settings > Vault > "
+    "Allow encrypted file key storage (`vault.allow_file_key_store` in config.json), "
+    "or provide SERVONAUT_VAULT_DEVICE_KEY"
+)
+
+logger = logging.getLogger(__name__)
+
+
+class _DroppedKey(bytearray):
+    """What is left of a zeroed secret; reading it raises, so no run goes on with zeros."""
+
+    def __bytes__(self) -> bytes:
+        raise IdentityStoreError(KEYS_DROPPED)
 
 
 class IdentityStoreError(VaultUserError):
@@ -116,6 +144,7 @@ class IdentityStore:
         allow_file_key_store: bool = False,
         environment_key: str | None = None,
     ) -> None:
+        require_vault_platform()
         if path is None:
             custody_root = ensure_default_custody_root()
             self._path = custody_root / "vault" / "vault_keys.json"
@@ -124,10 +153,53 @@ class IdentityStore:
         self._allow_file_key_store = allow_file_key_store
         self._environment_key = environment_key
         self._identity: LocalIdentity | None = None
+        # The identity and device this process last read or wrote, whether what
+        # is in memory came from the file, and how the file looked then.
+        self._ours: tuple[str, str] | None = None
+        self._from_file = False
+        self._seen: tuple[int, int, int] | None = None
+        self._read_failed = False
 
     @property
     def identity(self) -> LocalIdentity | None:
+        """The unlocked identity; None once another process replaced or removed it."""
+        self._drop_if_replaced()
         return self._identity
+
+    def _drop_if_replaced(self) -> None:
+        """Lock when the file names another identity or device, or is gone.
+
+        A file that cannot be read proves neither, so memory is kept. The
+        content is only read again when the file itself has changed.
+        """
+        if self._identity is None or not self._from_file:
+            return
+        try:
+            seen = _file_state(self._path)
+            if seen == self._seen:
+                return
+            replaced = not self._stored_is(self._identity)
+        except FileNotFoundError:
+            replaced = True
+        except (OSError, IdentityStoreError):
+            if not self._read_failed:
+                self._read_failed = True
+                logger.warning("The stored vault identity cannot be read; keeping the unlocked one")
+            return
+        self._read_failed = False
+        if not replaced:
+            self._seen = seen
+            return
+        logger.warning("The stored vault identity changed or was removed; this process locked its vault")
+        self.wipe_memory()
+
+    def _remember_file(self, identity: LocalIdentity) -> None:
+        self._ours = (identity.identity_id, identity.device.device_id)
+        self._from_file = True
+        try:
+            self._seen = _file_state(self._path)
+        except OSError:
+            self._seen = None
 
     @property
     def path(self) -> Path:
@@ -146,37 +218,92 @@ class IdentityStore:
         """Whether durable custody is present without unlocking or modifying it."""
         return self._path.exists()
 
+    def stored_user_id(self) -> int | None:
+        """The account the key file belongs to, read without unlocking; ``None`` when not known."""
+        try:
+            found = _read_private_json(self._path).get("user_id")
+        except (IdentityStoreError, OSError, ValueError):
+            return None
+        return found if type(found) is int and found > 0 else None
+
+    def missing_identity_reason(self) -> str:
+        """What to say when no identity is unlocked: a key file that was not opened is not "none"."""
+        return KEYS_UNREADABLE if self.has_persisted_identity() else NO_LOCAL_IDENTITY
+
+    def check_can_keep_key(self, user_id: int) -> None:
+        """Refuse now where :meth:`save` could not protect the key of a new device.
+
+        Asked before a device is registered at the service, which would
+        otherwise be left with a device this computer never held.
+        """
+        if self._environment_key or os.environ.get("SERVONAUT_VAULT_DEVICE_KEY") or self._allow_file_key_store:
+            return
+        probe = str(uuid.uuid4())
+        if not _set_keyring_value(user_id, probe, "probe"):
+            raise IdentityStoreError(_NO_KEYRING)
+        _delete_keyring_value(user_id, probe)
+
     def signer(self) -> DeviceSigner:
-        if self._identity is None:
-            raise IdentityStoreError(NO_LOCAL_IDENTITY)
-        return self._identity.device
+        identity = self.identity
+        if identity is None:
+            raise IdentityStoreError(self.missing_identity_reason())
+        return identity.device
 
     def get_device_ssh_private_key(self) -> bytes | None:
         """Return the unlocked device SSH private key, if one was enrolled."""
-        if self._identity is None or self._identity.device_ssh_private_key is None:
+        identity = self.identity
+        if identity is None or identity.device_ssh_private_key is None:
             return None
-        return bytes(self._identity.device_ssh_private_key)
+        return bytes(identity.device_ssh_private_key)
 
     def store_device_ssh_private_key(self, private_key: bytes) -> None:
-        """Persist device SSH material inside the existing encrypted bundle."""
+        """Persist device SSH material inside the existing encrypted bundle.
+
+        Refused when the stored bundle is no longer the one unlocked here:
+        writing would bring replaced keys back. A device SSH key another
+        process stored first is taken over instead of *private_key*, so both
+        go on with the same one; read it back after this call.
+        """
         if not isinstance(private_key, bytes) or not private_key:
             raise IdentityStoreError("Device SSH private key must be non-empty bytes")
         identity = self._identity
         if identity is None:
-            raise IdentityStoreError(NO_LOCAL_IDENTITY)
-        replacement = replace(identity, device_ssh_private_key=bytearray(private_key))
-        # ``save`` zeroes what the old bundle held but the replacement does not
-        # share: here only the previous device SSH key, never the signing keys.
-        self.save(replacement)
+            raise IdentityStoreError(self.missing_identity_reason())
+        with state_lock(self._path):
+            # Keys that never were on disk have nothing to be checked against.
+            if (self._from_file or self._path.exists()) and not self._stored_is(identity):
+                raise IdentityStoreError(IDENTITY_REPLACED)
+            if identity.device_ssh_private_key is None and self._path.exists():
+                stored = self._read().device_ssh_private_key
+                if stored is not None:
+                    identity.device_ssh_private_key = stored
+                    self._remember_file(identity)
+                    return
+            replacement = replace(identity, device_ssh_private_key=bytearray(private_key))
+            # ``_write`` zeroes what the old bundle held but the replacement does
+            # not share: here only the previous device SSH key, never the signing keys.
+            self._write(replacement)
+
+    def _stored_is(self, identity: LocalIdentity) -> bool:
+        """Whether the stored bundle is of *identity* and its device."""
+        return self._path.exists() and self._stored_ids() == (identity.identity_id, identity.device.device_id)
+
+    def _stored_ids(self) -> tuple[Any, Any]:
+        """The identity and device the stored bundle names."""
+        document = _read_private_json(self._path)
+        device = document.get("device")
+        return document.get("identity_id"), device.get("device_id") if isinstance(device, dict) else None
 
     def adopt(self, identity: LocalIdentity) -> None:
         """Make an already verified recovered/approved identity the current one."""
         self._identity = identity
+        self._from_file = False
 
     def create(self, *, identity_id: str, user_id: int, device_id: str | None = None) -> LocalIdentity:
         """Generate a new identity and first-device key set in memory."""
         identity = self.generate_identity(identity_id=identity_id, user_id=user_id, device_id=device_id)
         self._identity = identity
+        self._from_file = False
         return identity
 
     @staticmethod
@@ -197,10 +324,26 @@ class IdentityStore:
         )
 
     def save(self, identity: LocalIdentity | None = None) -> None:
-        """Encrypt and atomically persist identity and device secrets."""
+        """Encrypt and atomically persist identity and device secrets.
+
+        Replaces whatever is stored: for a reset, a recovery or a device that
+        was added again. A first set-up uses :meth:`save_new`.
+        """
         identity = identity or self._identity
         if identity is None:
             raise IdentityStoreError("Cannot save an empty Team Vault identity")
+        with state_lock(self._path):
+            self._write(identity)
+
+    def save_new(self, identity: LocalIdentity) -> None:
+        """Persist the identity of a first set-up, never over a stored one."""
+        with state_lock(self._path):
+            if self._path.exists():
+                raise IdentityStoreError(IDENTITY_EXISTS)
+            self._write(identity)
+
+    def _write(self, identity: LocalIdentity) -> None:
+        """:meth:`save` for a caller that holds the state lock."""
         kek, source = self._load_or_create_kek(identity.user_id, identity.device.device_id)
         aad = wrap_aad("device", identity.identity_id, identity.user_id, identity.fingerprint_raw)
         payload = encode_bundle(bytes(identity.signing_seed), bytes(identity.encryption_secret_key))
@@ -224,11 +367,19 @@ class IdentityStore:
         previous = self._identity
         _write_private_json(self._path, document)
         self._identity = identity
+        self._remember_file(identity)
         if previous is not None and previous is not identity:
             self._zero_identity(previous, keep=identity)
 
     def load(self) -> LocalIdentity:
         """Unlock stored material and verify all public metadata before use."""
+        identity = self._read()
+        self._identity = identity
+        self._remember_file(identity)
+        return identity
+
+    def _read(self) -> LocalIdentity:
+        """Decrypt and verify the stored bundle, leaving this store as it is."""
         document = _read_private_json(self._path)
         try:
             if document.get("v") != 1:
@@ -270,29 +421,42 @@ class IdentityStore:
             raise IdentityStoreError("Vault device signing key metadata mismatch")
         if _b64_decode(str(device["enc_public_key"])) != local.device.encryption_public_key:
             raise IdentityStoreError("Vault device encryption key metadata mismatch")
-        self._identity = local
         return local
 
     def wipe(self) -> None:
-        """Remove local encrypted material and its keyring entry when possible."""
-        device_id = self._identity.device.device_id if self._identity else None
-        user_id = self._identity.user_id if self._identity else None
-        if device_id is None and self._path.exists():
-            try:
-                document = _read_private_json(self._path)
-                device_id = str(document.get("device", {}).get("device_id", ""))
-                candidate_user_id = document.get("user_id")
-                user_id = candidate_user_id if type(candidate_user_id) is int else None
-            except IdentityStoreError:
-                pass
-        if self._path.exists():
-            _require_private_file(self._path)
-            self._path.unlink()
-        if device_id and user_id:
-            _delete_keyring_value(user_id, device_id)
-        if self._identity is not None:
-            self._zero_identity(self._identity)
-        self._identity = None
+        """Remove local encrypted material and its keyring entry when possible.
+
+        Once this process holds, read or wrote an identity, a stored bundle of
+        another identity or device is another process's custody and stays.
+        """
+        identity = self._identity
+        ours = (identity.identity_id, identity.device.device_id) if identity else self._ours
+        with state_lock(self._path):
+            device_id = identity.device.device_id if identity else None
+            user_id = identity.user_id if identity else None
+            if device_id is None and self._path.exists():
+                try:
+                    document = _read_private_json(self._path)
+                    device_id = str(document.get("device", {}).get("device_id", ""))
+                    candidate_user_id = document.get("user_id")
+                    user_id = candidate_user_id if type(candidate_user_id) is int else None
+                except IdentityStoreError:
+                    pass
+            kept_device = None
+            if self._path.exists():
+                _require_private_file(self._path)
+                try:
+                    stored = self._stored_ids()
+                except IdentityStoreError:
+                    stored = ours  # unreadable: nobody's custody
+                if ours is not None and stored != ours:
+                    kept_device = stored[1]
+                else:
+                    self._path.unlink()
+            # The keyring entry goes by the device: the bundle that stays may need it.
+            if device_id and user_id and device_id != kept_device:
+                _delete_keyring_value(user_id, device_id)
+        self.wipe_memory()
 
     def wipe_memory(self) -> None:
         """Zero only the currently unlocked material, retaining durable custody."""
@@ -312,14 +476,16 @@ class IdentityStore:
         buffers (and the device) with the bundle it replaces; zeroing those
         would wipe the identity that stays current.
         """
-        def buffers(value: LocalIdentity) -> list[Any]:
-            return [value.signing_seed, value.encryption_secret_key, value.device.signing_seed,
-                    value.device.encryption_secret_key, value.device_ssh_private_key]
+        def secrets_of(value: LocalIdentity) -> list[tuple[Any, str]]:
+            return [(value, "signing_seed"), (value, "encryption_secret_key"), (value.device, "signing_seed"),
+                    (value.device, "encryption_secret_key"), (value, "device_ssh_private_key")]
 
-        kept = [] if keep is None else buffers(keep)
-        for buffer in buffers(identity):
-            if buffer is not None and not any(buffer is other for other in kept):
+        kept = [] if keep is None else [getattr(owner, name) for owner, name in secrets_of(keep)]
+        for owner, name in secrets_of(identity):
+            buffer = getattr(owner, name)
+            if isinstance(buffer, bytearray) and not any(buffer is other for other in kept):
                 secure_zero(buffer)
+                setattr(owner, name, _DroppedKey(len(buffer)))
 
     def _load_or_create_kek(self, user_id: int, device_id: str, *, create: bool = True) -> tuple[bytes, str]:
         env_key = self._environment_key
@@ -341,11 +507,7 @@ class IdentityStore:
             return key, "keyring"
         if self._allow_file_key_store:
             return self._load_or_create_file_kek(key, create=True), "file"
-        raise IdentityStoreError(
-            "no trusted OS keyring is available; turn on Settings > Vault > "
-            "Allow encrypted file key storage (`vault.allow_file_key_store` in config.json), "
-            "or provide SERVONAUT_VAULT_DEVICE_KEY"
-        )
+        raise IdentityStoreError(_NO_KEYRING)
 
     def _load_or_create_file_kek(self, generated: bytes, *, create: bool) -> bytes:
         key_path = self._path.with_name("device-kek")
@@ -356,6 +518,12 @@ class IdentityStore:
             raise IdentityStoreError("The explicit file device key is missing")
         _write_private_bytes(key_path, _b64(generated).encode("ascii"))
         return generated
+
+
+def _file_state(path: Path) -> tuple[int, int, int]:
+    """What changes when the file is replaced or written."""
+    info = path.stat()
+    return info.st_ino, info.st_mtime_ns, info.st_size
 
 
 def _b64(value: bytes) -> str:
@@ -499,6 +667,8 @@ def _write_private_bytes(path: Path, value: bytes) -> None:
     _ensure_private_directory(path.parent)
     if path.exists():
         _require_private_file(path)
+    # Every caller holds the identity's lock.
+    remove_stale_temporaries(path.parent, f".{path.name}.")
     fd, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         os.fchmod(fd, 0o600)

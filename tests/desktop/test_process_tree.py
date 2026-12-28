@@ -432,6 +432,7 @@ def test_posix_kill_all_ends_a_running_group_and_reports_it_empty() -> None:
             os.kill(grandchild_pid, signal.SIGKILL)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 @pytest.mark.parametrize(("ends", "is_empty"), [(True, True), (False, False)])
 def test_posix_kill_all_collects_a_child_that_can_no_longer_be_signalled(
     monkeypatch: pytest.MonkeyPatch, ends: bool, is_empty: bool,

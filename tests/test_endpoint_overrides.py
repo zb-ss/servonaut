@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import http.client
+import io
 import json
 import logging
 import threading
@@ -210,18 +211,11 @@ def test_unset_or_blank_means_no_override(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-class _PyPIResponse:
+class _PyPIResponse(io.BytesIO):
+    length = None  # as of a response that announced no size, or was read whole
+
     def __init__(self, version: str) -> None:
-        self._body = json.dumps({"info": {"version": version}}).encode("utf-8")
-
-    def read(self) -> bytes:
-        return self._body
-
-    def __enter__(self) -> "_PyPIResponse":
-        return self
-
-    def __exit__(self, *_exc: Any) -> None:
-        return None
+        super().__init__(json.dumps({"info": {"version": version}}).encode("utf-8"))
 
 
 class _RecordingOpener:

@@ -80,9 +80,9 @@ async def test_failed_refresh_keeps_the_cached_fleet(tui, seed, moto, monkeypatc
 
     expected = sorted(host.name for host in fleet.AWS_FLEET)
     async with tui() as t:
-        await t.wait_for_toast(
-            r"AWS refresh failed: .*Showing cached instances", severity="warning"
-        )
+        # Nobody asked for this refresh: the line says it, no notice does.
+        await t.wait_for_text("AWS · not refreshed:")
+        assert not any("AWS refresh failed" in m for _, m in t.toasts())
         assert _names(t) == expected
         assert cache_file.read_bytes() == before
 
@@ -92,7 +92,8 @@ async def test_failed_refresh_keeps_the_cached_fleet(tui, seed, moto, monkeypatc
         await t.press("r")
         await t.wait_until(
             lambda: len([m for s, m in t.toasts() if "AWS refresh failed" in m]) > warnings_before,
-            desc="second refresh warning",
+            desc="the warning for the refresh asked for",
         )
+        await t.wait_for_text("AWS · not refreshed:")
         assert _names(t) == expected
         assert cache_file.read_bytes() == before

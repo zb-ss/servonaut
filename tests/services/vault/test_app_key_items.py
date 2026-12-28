@@ -13,7 +13,11 @@ import pytest
 
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import crypto
-from servonaut.services.vault.app_keys import AppKeyItems, AppKeyRef
+from servonaut.services.vault.app_keys import (
+    AppKeyItems,
+    AppKeyRef,
+    PersonalVaultUnopenable,
+)
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.errors import (
     NO_LOCAL_IDENTITY,
@@ -136,7 +140,10 @@ class _State:
     def load(self):
         return self.data
 
-    def record_vault_head(self, vault_id, version, record_hash) -> None:
+    def reported_grant_note(self, _vault_id):
+        return None
+
+    def record_vault_head(self, vault_id, version, record_hash, checked_against=None) -> None:
         self.data["vault_heads"][vault_id] = {"version": version, "record_hash": record_hash}
 
     def record_item_revision(self, _item_id, _revision) -> None:
@@ -401,11 +408,61 @@ async def test_personal_vault_id_ignores_a_relabelled_vault(changes) -> None:
     assert not [call for call in world.calls if call[0] == "PUT"]
 
 
+def _ungranted_row(world, **changes) -> dict:
+    return {**world.vault, "kind": "personal", "my_grant": None, **changes}
+
+
+@pytest.mark.asyncio
+async def test_an_own_personal_vault_without_a_grant_is_reported_not_verified() -> None:
+    world = _World()
+    world.vaults.list_vaults = AsyncMock(return_value=[_ungranted_row(world)])
+    world.vaults.get_vault = AsyncMock(side_effect=AssertionError("must not be verified"))
+    world.vaults.create_personal = AsyncMock()
+
+    for call in (
+        world.keys.personal_vault_id(), world.keys.personal_vault_id(create=True),
+        world.keys.list(MEMORY_KEY), world.keys.read(MEMORY_KEY, "a" * 64),
+        world.keys.delete(MEMORY_KEY, "a" * 64),
+    ):
+        with pytest.raises(PersonalVaultUnopenable):
+            await call
+    world.vaults.create_personal.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_granted_vault_that_names_access_recovery_cannot_be_opened() -> None:
+    """Memory Sync and config sync both say so, without reading the vault."""
+    from servonaut.services.config_sync_service import ConfigKeyError, _key_refs
+    from servonaut.services.memory.custody_errors import custody_error_message
+
+    world = _World()
+    row = {**world.vault, "access_recovery": {"discardable": True}}
+    world.vaults.list_vaults = AsyncMock(return_value=[row])
+    world.vaults.get_vault = AsyncMock(side_effect=AssertionError("must not be read"))
+
+    with pytest.raises(PersonalVaultUnopenable) as memory:
+        await world.keys.list(MEMORY_KEY)
+    assert "cannot be opened with your vault identity, so Memory Sync" in custody_error_message(memory.value)
+    with pytest.raises(ConfigKeyError, match="cannot be opened with your vault identity, so config sync"):
+        await _key_refs(world.keys)
+
+
+@pytest.mark.asyncio
+async def test_an_ungranted_row_of_someone_else_is_not_reported_as_unopenable() -> None:
+    world = _World()
+    other = {**world.vault, "owner_user_id": 2, "scope": "user:2"}
+    world.vaults.list_vaults = AsyncMock(return_value=[
+        _ungranted_row(world, owner_user_id=2, scope="user:2")])
+    world.vaults.get_vault = AsyncMock(return_value=other)
+
+    assert await world.keys.personal_vault_id() is None
+
+
 @pytest.mark.asyncio
 async def test_reading_from_a_team_vault_is_refused_before_it_is_opened() -> None:
     world = _World()
     ref = await world.keys.create(MEMORY_KEY, memory_payload())
-    team = {**world.vault, "kind": "team"}
+    team = {**world.vault, "kind": "team", "scope": "team:5"}
     world.vaults.verify_vault = MagicMock(side_effect=AssertionError("vault must not be opened"))
 
     with pytest.raises(VaultStateError, match="personal vault"):

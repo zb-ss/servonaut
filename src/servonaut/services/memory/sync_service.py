@@ -293,6 +293,8 @@ class MemorySyncService:
         self._key_source: Optional[str] = None
         # Optional MemoryKeyCustody; None keeps the passphrase-only behaviour.
         self._key_custody: Optional[Any] = None
+        #: Why the last :meth:`unlock_from_vault` did not unlock, for messages.
+        self.unlock_problem: Optional[Exception] = None
 
         # Hook fired after key-material becomes available (or rotates).
         self._key_material_listener: Optional[Callable[[], None]] = None
@@ -428,6 +430,7 @@ class MemorySyncService:
         ``NOT_VAULT``. ``quiet`` is passed on to the custody (no lookup at the
         service when nothing local says the account has a key).
         """
+        self.unlock_problem = None
         if self.is_configured:
             return VaultUnlock.OK
         if self._key_custody is None:
@@ -438,6 +441,7 @@ class MemorySyncService:
             resolution = await self._key_custody.resolve(quiet=quiet)
         except (*NETWORK_ERRORS, MemoryBackendError) as exc:
             logger.debug("unlock_from_vault: resolve failed (%s)", type(exc).__name__)
+            self.unlock_problem = VaultCustodyUnavailable("keys_me_unavailable")
             return VaultUnlock.UNAVAILABLE
         kind = resolution.kind
         if kind is ResolutionKind.VAULT_KEY and resolution.material is not None:
@@ -448,10 +452,17 @@ class MemorySyncService:
                     source=self._source_of(resolution))
             return VaultUnlock.OK
         if kind is ResolutionKind.VAULT_LOCKED:
+            self.unlock_problem = VaultCustodyLocked(resolution.reason or "vault_locked")
             return VaultUnlock.VAULT_LOCKED
         if kind is ResolutionKind.UNAVAILABLE:
+            self.unlock_problem = VaultCustodyUnavailable(resolution.reason or "unavailable")
             return VaultUnlock.UNAVAILABLE
         return VaultUnlock.NOT_VAULT
+
+    def ask_key_service_again(self) -> None:
+        """For a command the person ran: do not wait for the next custody check."""
+        if self._key_custody is not None:
+            self._key_custody.ask_again()
 
     def set_key_material_listener(self, listener: Callable[[], None]) -> None:
         """Register a callback fired whenever the active keypair changes.

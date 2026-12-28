@@ -2338,6 +2338,7 @@ class TestAWSCreateOnCreateSuccessPath:
                 m.disabled = False
             return m
 
+        app.screen_stack = [screen]  # the wizard is on top
         with patch.object(type(screen), "app", new_callable=PropertyMock, return_value=app), \
              patch.object(screen, "query_one", side_effect=query_side), \
              patch.object(screen, "notify"), \
@@ -3627,6 +3628,7 @@ class TestAWSCreateOnCreateBtnDisable:
                 raise Exception("widget not found")  # triggers except block
             return m
 
+        app.screen_stack = [screen]  # the wizard is on top
         with patch.object(type(screen), "app", new_callable=PropertyMock, return_value=app), \
              patch.object(screen, "query_one", side_effect=query_side), \
              patch.object(screen, "notify"), \
@@ -3694,6 +3696,7 @@ class TestAWSCreateRefreshErrorHandler:
                 m.disabled = False
             return m
 
+        app.screen_stack = [screen]  # the wizard is on top
         with patch.object(type(screen), "app", new_callable=PropertyMock, return_value=app), \
              patch.object(screen, "query_one", side_effect=query_side), \
              patch.object(screen, "notify"), \

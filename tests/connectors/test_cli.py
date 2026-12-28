@@ -71,7 +71,11 @@ class _Cli:
     def typed(self, *answers: str) -> None:
         """Answers at a terminal."""
         remaining = list(answers)
-        self._monkeypatch.setattr("builtins.input", lambda prompt="": remaining.pop(0))
+        self.answered_by(lambda: remaining.pop(0) + "\n")
+
+    def answered_by(self, read_line) -> None:
+        """At a terminal, *read_line* gives the next typed line."""
+        self._monkeypatch.setattr(sys.stdin, "readline", lambda *_limit: read_line(), raising=False)
         self._monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
 
     def __call__(self, *words: str):
@@ -546,18 +550,38 @@ def test_list_names_accounts_whose_connector_is_not_added(cli):
 def test_keep_does_not_undo_what_was_saved_at_the_question(cli):
     _added(cli)
 
-    def answer(prompt: str = "") -> str:
+    def answer() -> str:
         outside = ConfigManager(cli.config_path)
         config = outside.load()
         config.default_username = "made-up"
         outside.save(config)
-        return "hostile"
+        return "hostile\n"
 
-    cli.typed()
-    cli._monkeypatch.setattr("builtins.input", answer)
+    cli.answered_by(answer)
     assert cli.run("--label", "second", "--keep")[0] == 0
     assert ConfigManager(cli.config_path).get().default_username == "made-up"
     assert [account.label for account in cli.accounts] == ["lab", "second"]
+
+
+def _end_of_input() -> str:
+    return ""
+
+
+def _ctrl_c() -> str:
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("stop", [_end_of_input, _ctrl_c])
+def test_stopping_at_the_question_changes_nothing(cli, stop):
+    _added(cli)
+    records = [record.family for record in cli.records]
+    cli.answered_by(stop)
+    for words in (("remove", "hostile"), ("run", str(cli.folder), "--python", cli.python, "--label", "second", "--keep")):
+        code, text = cli(*words)
+        assert code == 1 and "Stopped. Nothing more was changed." in text
+        assert "does not match" not in text
+    assert [record.family for record in cli.records] == records
+    assert [account.label for account in cli.accounts] == ["lab"]
 
 
 def test_remove_needs_a_name_it_knows_and_a_yes(cli, monkeypatch):

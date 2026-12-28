@@ -69,6 +69,9 @@ class FakeVaultService:
         if self.gate is not None:
             await self.gate.wait()
 
+    async def others_can_read(self, vault_id: str) -> bool:
+        return True
+
     async def list_vaults(self) -> list:
         if not self.vaults_listed:
             return []
