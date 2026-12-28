@@ -300,7 +300,6 @@ class ConnectorAccountsSection(AccountsSection):
         self.query_one(f"#{self._button_id('test_cancel')}").display = False
         # This section has no help text, so its line would only be a gap.
         self.query_one(".accounts-help").display = False
-        super().on_mount()
 
     # ------------------------------------------------------------------
     # The table
