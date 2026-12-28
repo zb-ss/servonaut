@@ -15,7 +15,7 @@ from servonaut.services.vault.errors import StartOverRefused
 from tests._async_bounds import wait_until
 from tests.test_vault_blocked_screen import _loaded, _personal, _text
 from tests.test_vault_screen import _StyledVaultHost
-from tests.test_vault_start_over_screen import _Service, result
+from tests.test_vault_start_over_screen import _Service, result, shows_step
 
 
 def _shared(vault_id: str = "v-team", grant: Any = True) -> dict[str, Any]:
@@ -50,8 +50,7 @@ async def _import_after_starting_over(app, pilot) -> Any:
     await pilot.press("N")
     await wait_until(lambda: getattr(app.screen, "_step", "") == "review")
     await pilot.press("ctrl+s")
-    await wait_until(lambda: app.screen._step == "name")
-    await pilot.pause()
+    await shows_step(app.screen, pilot, "name")
     await pilot.press(*"Personal", "enter", "enter")
     await wait_until(lambda: getattr(app.screen, "_step", "") == "done")
     await pilot.pause()
@@ -224,8 +223,7 @@ async def test_memory_sync_is_opened_without_reloading_the_vault_screen() -> Non
         await pilot.press("N")
         await wait_until(lambda: getattr(app.screen, "_step", "") == "review")
         await pilot.press("ctrl+s")
-        await wait_until(lambda: app.screen._step == "name")
-        await pilot.pause()
+        await shows_step(app.screen, pilot, "name")
         await pilot.press(*"Personal", "enter", "enter")
         await wait_until(lambda: getattr(app.screen, "_step", "") == "done")
         await pilot.pause()
