@@ -1060,11 +1060,11 @@ class Format2State:
         self.update(record)
 
     def recovery_reminder_vaults(self) -> list[str]:
-        """Vaults with a note that may be worth a line about their recovery key."""
+        """Vaults with a note that may be worth a line about their recovery key, or about a recovery."""
         state = self.load()
         owed = [vault_id for vault_id, had in _table(state, _HAD_KEY).items() if had is True]
         half = [vault_id for vault_id, entries in _table(state, _REGISTERED).items() if entries]
-        return sorted({*owed, *half, *_table(state, _UNWANTED)})
+        return sorted({*owed, *half, *_table(state, _UNWANTED), *_table(state, _OWED)})
 
     def restore_had_recovery_key(self, vault_id: str, had: bool | None) -> None:
         """Put back what was noted before an upgrade that the service refused."""

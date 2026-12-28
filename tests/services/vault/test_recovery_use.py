@@ -188,6 +188,31 @@ async def test_a_lost_answer_of_the_recovery_counts_when_it_went_through(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_a_stop_at_a_question_of_the_key_change_says_what_was_done_and_is_reminded_of(tmp_path: Path) -> None:
+    from servonaut.cli.prompting import StoppedAtQuestion
+    from servonaut.services.vault import recovery_reminder
+
+    async def stopped(_ask: Any, _typed: dict[str, bytes]) -> Any:
+        raise StoppedAtQuestion("Stopped. Nothing more was changed.")
+
+    owner = Loser(tmp_path)
+    await owner.lose()
+    rotate = f"`servonaut vault rotate --vault {VAULT}`"
+
+    with pytest.raises(StoppedAtQuestion) as caught:
+        await recovery_use.recover(owner.rotation, VAULT, owner.paper, ask=says_yes([]), key_change=stopped)
+
+    assert str(caught.value) == (
+        f"Stopped. The vault was recovered, but its key was not changed yet. Change it with {rotate}.")
+    (line,) = await recovery_reminder.lines(owner.client)
+    assert "was not changed yet after its recovery" in line and rotate in line
+
+    await owner.rotate()
+
+    assert await recovery_reminder.lines(owner.client) == []
+
+
+@pytest.mark.asyncio
 async def test_the_next_grant_run_makes_the_key_change_that_is_left(tmp_path: Path) -> None:
     owner = Loser(tmp_path)
     await owner.lose()

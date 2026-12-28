@@ -59,6 +59,10 @@ _NOT_GRANTED = (
 )
 _FOUND_REPORTED = "The recovery key {label} was registered with a vault identity that was reported as lost or stolen."
 _STOPPED = "the key change stopped unexpectedly"
+_LEFT_OPEN = (
+    "Stopped. The vault was recovered, but its key was not changed yet. Change it with "
+    "`servonaut vault rotate --vault {vault}`."
+)
 _REPORTED_GRANTER = (
     "The vault key was given to this recovery key with a vault identity that was reported as lost or stolen, so "
     "this computer does not accept it, and nothing was recovered. Ask somebody else who holds the vault to let "
@@ -340,6 +344,8 @@ async def _change_key(
             return False if key is not None and key.escrow_id in declined else ask(question)
 
         changed = await key_change(None if ask is None else answering, typed)
+    except KeyboardInterrupt as stop:  # Ctrl-C at one of the questions: the recovery stands
+        raise type(stop)(_LEFT_OPEN.format(vault=terminal_safe(vault_id))) from None
     except Exception as exc:  # the recovery stands; say what is left to do
         logger.warning("The vault key was not changed after a recovery: %s", type(exc).__name__)
         reason = vault_failure_reason(exc)

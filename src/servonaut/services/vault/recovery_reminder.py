@@ -11,6 +11,7 @@ from typing import Any
 from .display import shown_text, terminal_safe, unquoted
 from .recovery_key_v2 import listed_digests
 from .recovery_setup import NOT_UNASKED, Case, finished_keys, kept_as_made, read_case
+from .recovery_use import key_change_owed
 from .removed_keys import live_keys, short_id
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,9 @@ _OWED = (
     "No recovery key that this computer can check opens {vault}. Make one with `servonaut vault escrow setup "
     '--vault {id} --label "Recovery key"`, or keep the vault without one with `servonaut vault escrow setup '
     "--vault {id} --not-wanted`."
+)
+_NOT_CHANGED = (
+    "The key of {vault} was not changed yet after its recovery. Change it with `servonaut vault rotate --vault {id}`."
 )
 _HALF = (
     "A recovery key of {vault} that was kept on this computer is not shown to open it yet (id {key}). "
@@ -65,14 +69,18 @@ def _half(case: Case, escrow_id: str) -> str:
 
 
 def _about(case: Case) -> list[str]:
-    if not case.is_owner:
-        return []
-    state, vault_id = case.client._state, case.vault_id
     name = case.vault.get("name")
     names = {
         "vault": f'the vault "{unquoted(shown_text(name))}"' if name else "a vault",
-        "id": terminal_safe(vault_id),
+        "id": terminal_safe(case.vault_id),
     }
+    # An admin can recover a vault too; what follows about its recovery keys is for the owner.
+    said = [_NOT_CHANGED.format(**names)] if key_change_owed(case.client, case.vault) else []
+    return said + (_about_keys(case, names) if case.is_owner else [])
+
+
+def _about_keys(case: Case, names: dict[str, str]) -> list[str]:
+    state, vault_id = case.client._state, case.vault_id
     rows = {str(row.get("escrow_id")): row for row in live_keys(case.vault)}
     listed = sorted(rows)
     if state.recovery_key_unwanted(vault_id):
