@@ -480,6 +480,29 @@ class VerifiedRecoveryKey(Checked):
         require_checked(token)
 
 
+@dataclass(frozen=True)
+class AcceptedRecord:
+    """One exact version record a person accepted at a recovery, with the key that signed it.
+
+    It counts for that record of that vault and for nothing else: it is no identity.
+    """
+
+    vault_id: str
+    version: int
+    record_hash: bytes
+    identity_id: str
+    sig_public_key: bytes
+
+
+@dataclass(frozen=True)
+class RecoveryChain:
+    """A chain read to ask a person about a recovery.  Nothing of it is stored."""
+
+    chain: VerifiedChain
+    #: The records that only a key nothing pins has verified.
+    only_offered: tuple[AcceptedRecord, ...]
+
+
 def verify_chain(
     vault: Mapping[str, Any],
     *,
@@ -489,6 +512,7 @@ def verify_chain(
     sent_header: bool,
     held: tuple[int, bytes] | None,
     me: OwnIdentity | None = None,
+    accepted: Iterable[AcceptedRecord] = (),
 ) -> VerifiedChain:
     """Verify every version record of a vault object and return what they prove.
 
@@ -497,14 +521,44 @@ def verify_chain(
     only *me* counts.  *known* is the stored head or :data:`FIRST_SIGHT`, and *sent_header*
     whether this app told the service that it knows the newer format.  *held*
     is the version and key this computer holds from before, ``None`` if it
-    holds none: no later version may commit to that key again.  Every refusal
-    is a :class:`VaultRefused`.
+    holds none: no later version may commit to that key again.  *accepted* are
+    single records a person accepted whose maker is not in *creators*.  Every
+    refusal is a :class:`VaultRefused`.
     """
     keys = _creator_keys(creators, TrustedIdentity)
-    chain = _checked_chain(vault, vault_id, keys, known, sent_header, me)
+    noted = {record.version: record for record in accepted if record.vault_id == vault_id}
+    chain = _checked_chain(vault, vault_id, keys, known, sent_header, me, noted)
     if held is not None:
         _refuse_held_key(chain, held)
     return chain
+
+
+def verify_chain_for_recovery(
+    vault: Mapping[str, Any],
+    *,
+    vault_id: str,
+    creators: Iterable[TrustedIdentity],
+    candidates: Iterable[OfferedIdentity],
+    known: KnownHead | _Unknown,
+    sent_header: bool,
+    me: OwnIdentity | None,
+) -> RecoveryChain:
+    """The checks of :func:`verify_chain`, where *candidates* may also have made versions.
+
+    Only for asking about a recovery: what a candidate signed is shown to have
+    that signature, never to be right.  The caller stores nothing and opens
+    nothing but what the recovery key was given.
+    """
+    trusted = _creator_keys(creators, TrustedIdentity)
+    offered = _creator_keys(candidates, OfferedIdentity)
+    keys = {**offered, **trusted}
+    chain = _checked_chain(vault, vault_id, keys, known, sent_header, me)
+    only = tuple(
+        AcceptedRecord(vault_id, version.version, version.record_hash, version.creator_identity_id,
+                       offered[version.creator_identity_id])
+        for version in chain.versions
+        if version.creator_identity_id not in trusted and version.creator_identity_id in offered)
+    return RecoveryChain(chain, only)
 
 
 def _refuse_held_key(chain: VerifiedChain, held: tuple[int, bytes]) -> None:
@@ -537,9 +591,10 @@ def _checked_chain(
     known: KnownHead | _Unknown,
     sent_header: bool,
     me: OwnIdentity | None,
+    accepted: Mapping[int, AcceptedRecord] | None = None,
 ) -> VerifiedChain:
     try:
-        return _verify_chain(vault, vault_id, keys, known, sent_header, me)
+        return _verify_chain(vault, vault_id, keys, known, sent_header, me, accepted or {})
     except VaultRefused:
         raise
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
@@ -571,6 +626,7 @@ def _verify_chain(
     known: KnownHead | _Unknown,
     sent_header: bool,
     me: OwnIdentity | None,
+    accepted: Mapping[int, AcceptedRecord],
 ) -> VerifiedChain:
     require(isinstance(vault, Mapping) and isinstance(creator_keys, Mapping), "malformed")
     require(vault.get("vault_id") == wire_text(vault_id), "vault_mismatch")
@@ -580,12 +636,13 @@ def _verify_chain(
     keys = _trusted_creators(vault, scope, creator_keys, me)
     records = vault.get("versions")
     require(isinstance(records, list) and bool(records), "malformed")
-    unpinned = _unpinned_creators(records, keys)
+    unpinned = _unpinned_creators(records, keys, accepted)
     versions: list[VerifiedVersion] = []
     previous_hash = crypto.ZERO_HASH
     for expected, record in enumerate(records, start=1):
         previous = versions[-1] if versions else None
-        verified = _verify_record(record, vault_id, scope, expected, previous_hash, keys, unpinned)
+        verified = _verify_record(
+            record, vault_id, scope, expected, previous_hash, keys, unpinned, accepted.get(expected))
         require(previous is None or verified.format >= previous.format, "format_step_back")
         versions.append(verified)
         previous_hash = verified.record_hash
@@ -610,11 +667,21 @@ def require_scope(scope: Any) -> None:
     require(isinstance(scope, str) and _SCOPE.fullmatch(scope) is not None, "malformed")
 
 
-def _unpinned_creators(records: list, keys: Mapping[str, bytes]) -> tuple[str, ...]:
-    named = (record.get("creator_identity_id") for record in records if isinstance(record, Mapping))
+def _unpinned_creators(
+    records: list, keys: Mapping[str, bytes], accepted: Mapping[int, AcceptedRecord],
+) -> tuple[str, ...]:
+    """The creators without a trusted key, of the records that were not accepted one by one."""
+    named = (
+        record.get("creator_identity_id") for number, record in enumerate(records, start=1)
+        if isinstance(record, Mapping) and not _names(accepted.get(number), record))
     return tuple(dict.fromkeys(
         creator for creator in named if isinstance(creator, str) and creator and creator not in keys
     ))
+
+
+def _names(noted: AcceptedRecord | None, record: Mapping[str, Any]) -> bool:
+    return noted is not None and record.get("creator_identity_id") == noted.identity_id \
+        and record.get("record_hash") == base64.b64encode(noted.record_hash).decode("ascii")
 
 
 def _update_needed(vault: Mapping[str, Any], layout: int, sent_header: bool) -> bool:
@@ -663,6 +730,7 @@ def _verify_record(
     previous_hash: bytes,
     keys: Mapping[str, bytes],
     unpinned: tuple[str, ...],
+    noted: AcceptedRecord | None = None,
 ) -> VerifiedVersion:
     require(isinstance(record, Mapping), "malformed")
     # A field that is present but null belongs to the other format.
@@ -674,7 +742,11 @@ def _verify_record(
     prev_hash = wire_bytes(record.get("prev_hash"), crypto.FINGERPRINT_BYTES)
     require(prev_hash == previous_hash, "prev_hash")
     creator = wire_text(record.get("creator_identity_id"))
-    if creator not in keys:
+    signer = keys.get(creator)
+    by_record = signer is None and noted is not None and noted.identity_id == creator
+    if by_record:
+        signer = noted.sig_public_key
+    if signer is None:
         raise VaultRefused("creator_not_pinned", identity_id=creator, identity_ids=unpinned)
     if commitment is None:
         layout, public_key = FORMAT_ONE, wire_bytes(public_key, crypto.KEY_BYTES)
@@ -683,8 +755,10 @@ def _verify_record(
         layout, commitment = FORMAT_TWO, wire_bytes(commitment, crypto.FINGERPRINT_BYTES)
         message = crypto_v2.version_message(vault_id, scope, number, commitment, prev_hash, creator)
     signature = wire_bytes(record.get("signature"), crypto.SIGNATURE_BYTES)
-    require(crypto.verify(keys[creator], message, signature), "signature")
+    require(crypto.verify(signer, message, signature), "signature")
     record_hash = crypto.record_hash(message, signature)
+    if by_record and not hmac.compare_digest(record_hash, noted.record_hash):
+        raise VaultRefused("creator_not_pinned", identity_id=creator, identity_ids=unpinned or (creator,))
     require(hmac.compare_digest(record_hash, wire_bytes(record.get("record_hash"))), "record_hash")
     require("format" not in record or _is_int(record["format"], layout), "format_label")
     return checked(

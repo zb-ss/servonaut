@@ -12,9 +12,9 @@ from typing import Any
 
 from . import crypto, crypto_v2
 from .chain import (
-    FIRST_SIGHT, FORMAT_ONE, KnownHead, OfferedIdentity, OwnIdentity, TrustedIdentity, UnpinnedChain,
-    VaultRefused, VerifiedChain, check_unpinned_chain, offered_identity, require, trust_identity, verify_chain,
-    wire_bytes, wire_int, wire_text,
+    FIRST_SIGHT, FORMAT_ONE, AcceptedRecord, KnownHead, OfferedIdentity, OwnIdentity, RecoveryChain,
+    TrustedIdentity, UnpinnedChain, VaultRefused, VerifiedChain, check_unpinned_chain, offered_identity, require,
+    trust_identity, verify_chain, verify_chain_for_recovery, wire_bytes, wire_int, wire_text,
 )
 
 
@@ -52,7 +52,7 @@ class VaultReader:
     def read(
         self, vault: Mapping[str, Any], *, vault_id: str, identities: Mapping[str, Any],
         trusted_ids: Collection[str], me: OwnIdentity | None, sent_header: bool,
-        held: tuple[int, bytes] | None = None,
+        held: tuple[int, bytes] | None = None, accepted: Collection[AcceptedRecord] = (),
     ) -> VerifiedChain:
         """Verify the chain against the stored head and store the new head.
 
@@ -69,7 +69,8 @@ class VaultReader:
         for last_try in (False, True):
             known, newer = self._known(vault_id, sent_header)
             chain = verify_chain(
-                vault, vault_id=vault_id, creators=creators, known=known, sent_header=sent_header, held=held, me=me)
+                vault, vault_id=vault_id, creators=creators, known=known, sent_header=sent_header, held=held, me=me,
+                accepted=accepted)
             if newer is not None:
                 _require_only_older_part(chain.head.version, chain.update_needed, newer)
                 break
@@ -82,6 +83,25 @@ class VaultReader:
                 continue
             break
         return chain
+
+    def for_recovery(
+        self, vault: Mapping[str, Any], *, vault_id: str, identities: Mapping[str, Any],
+        trusted_ids: Collection[str], offered_ids: Collection[str], me: OwnIdentity | None, sent_header: bool,
+    ) -> RecoveryChain:
+        """The chain of a vault somebody is about to be asked about.  Nothing is stored.
+
+        *offered_ids* are listed creators that are not in *trusted_ids*; only
+        their self-signature is checked.
+        """
+        creators = self._creators(identities, trusted_ids, me)
+        candidates = [offered_identity(identities[key]) for key in sorted(set(offered_ids) & set(identities))]
+        known, newer = self._known(vault_id, sent_header)
+        read = verify_chain_for_recovery(
+            vault, vault_id=vault_id, creators=creators, candidates=candidates, known=known,
+            sent_header=sent_header, me=me)
+        if newer is not None:
+            _require_only_older_part(read.chain.head.version, read.chain.update_needed, newer)
+        return read
 
     def unpinned(
         self, vault: Mapping[str, Any], *, vault_id: str, identities: Mapping[str, Any],

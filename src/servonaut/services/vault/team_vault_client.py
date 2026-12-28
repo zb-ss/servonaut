@@ -11,8 +11,9 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from contextlib import contextmanager
 from datetime import date
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
@@ -289,6 +290,13 @@ def _value(identity: Any, name: str) -> Any:
     return getattr(identity, name)
 
 
+def _as_listed(identity: Mapping[str, Any]) -> tuple[str, int, bytes]:
+    """Id, user and fingerprint of an identity object whose self-signature verified."""
+    return str(identity.get("identity_id")), identity.get("user_id"), crypto.identity_fingerprint(
+        decode_b64(identity["sig_public_key"], "sig_public_key"),
+        decode_b64(identity["enc_public_key"], "enc_public_key"))
+
+
 def current_identity(store: Any) -> Any:
     """Read unlocked local identity material from the identity-store boundary."""
     for name in ("current_identity", "identity", "current"):
@@ -342,6 +350,9 @@ class TeamVaultClient:
         self._identity_store = identity_store
         self._pins = pins
         self._state = state
+        # Of a read that stopped at who made a version: the answer, and the chain a recovery asks under.
+        self._stopped: dict[str, Mapping[str, Any]] = {}
+        self._recovering: dict[str, VerifiedChain] = {}
 
     def _signer(self) -> Any:
         return self._identity_store.signer()
@@ -360,6 +371,9 @@ class TeamVaultClient:
         if method == "GET" or parts[5:] == ["discard"] or parts[4] not in self._newer:
             return
         chain = self._newer[parts[4]]
+        if chain is None and parts[5:6] == ["escrow"] and len(parts) == 8 \
+                and parts[7] in ("recovery-challenge", "recover"):
+            chain = self._recovering.get(parts[4])
         # Looking up who uses an item changes nothing, and deleting one needs no key.
         if parts[5:] == ["items", "usage"]:
             return
@@ -517,6 +531,22 @@ class TeamVaultClient:
     def newer_chain(self, vault_id: str) -> VerifiedChain | None:
         """The verified chain, if the last read of this vault was of the newer format."""
         return self._newer.get(vault_id)
+
+    def stopped_read(self, vault_id: str) -> Mapping[str, Any] | None:
+        """The answer whose last reading stopped at who made one of its versions."""
+        return self._stopped.get(vault_id)
+
+    @contextmanager
+    def recovering(self, chain: VerifiedChain | None) -> Iterator[None]:
+        """Allow the two requests of a recovery, and nothing else, under a provisionally read *chain*."""
+        if chain is None:
+            yield
+            return
+        self._recovering[chain.vault_id] = chain
+        try:
+            yield
+        finally:
+            del self._recovering[chain.vault_id]
 
     def require_may_write(self, vault: Mapping[str, Any], *, writes_with_key: bool = True) -> None:
         """Call after the vault was verified, before anything is written to it.
@@ -752,6 +782,13 @@ class TeamVaultClient:
         elif not current.registered_again:
             self._pins.observe(identity, confirm_changed=True, shown=pending.replaces)
         self.roster.approve(identity)  # one yes: the pin and the id it came under
+        self._add_to_known(vault, identity)
+
+    def _add_to_known(self, vault: Mapping[str, Any], identity: Mapping[str, Any]) -> None:
+        """A safety number the person compared counts as knowing that identity."""
+        user_id = self._signed_in_user() if self._switch.ready else None
+        if user_id is not None:
+            self._state.add_to_baseline(str(vault.get("vault_id")), user_id, _as_listed(identity))
 
     def _judge_reported_grant(self, vault: Mapping[str, Any], user_id: int) -> ReportedGrant | None:
         note = self.reported_grant_note(str(vault.get("vault_id")))
@@ -943,6 +980,8 @@ class TeamVaultClient:
             if not isinstance(identity, Mapping):
                 raise VaultStateError("vault identity has an invalid shape")
             self._pins.verify_identity(identity)
+        # Before the loop below pins anybody.
+        self._note_whom_we_knew(vault, vault_id, identities, local_id)
         # Before anything uses the answer, so that a report holds even if the rest fails.
         self.roster.remember_reports(vault, identities)
         reported = set() if personal else self.roster.reported(vault, identities)
@@ -992,9 +1031,14 @@ class TeamVaultClient:
         first = self._switch.ready and not self._state.has_seen_vault(vault_id)
         if takes_newer_path(vault, switch=self._switch, state=self._state):
             self._newer[vault_id] = None
-            chain = self._newer[vault_id] = read_newer(
-                self, vault, vault_id=vault_id, identities=identities, pinned_before=pinned_before,
-                trusted=signing_keys)
+            self._stopped.pop(vault_id, None)
+            try:
+                chain = self._newer[vault_id] = read_newer(
+                    self, vault, vault_id=vault_id, identities=identities, pinned_before=pinned_before,
+                    trusted=signing_keys)
+            except (VaultIdentityApprovalNeeded, VaultKeyReportedError, crypto.UnknownSignerError):
+                self._stopped[vault_id] = vault
+                raise
             if not chain.update_needed:
                 note_listed(self._state, vault, vault_format=2)
                 self._note_newer_account()
@@ -1152,6 +1196,27 @@ class TeamVaultClient:
         except (AttributeError, KeyError, TypeError):
             return False
 
+    def _note_whom_we_knew(
+        self, vault: Mapping[str, Any], vault_id: str, identities: Mapping[str, Any], local_id: str | None,
+    ) -> None:
+        """At the first sight of a vault, and when it shows no grant of its current key for us.
+
+        A later recovery asks which identities this computer knew by then.
+        """
+        user_id = self._signed_in_user() if self._switch.ready else None
+        if user_id is None:  # no signed read without an identity
+            return
+        grant = vault.get("my_grant")
+        live = isinstance(grant, Mapping) and grant.get("version") == vault.get("current_version")
+        first = not self._state.has_seen_vault(vault_id)
+        if live and not first:
+            return
+        self._state.note_baseline(
+            vault_id, user_id, why="first_sight" if first else "no_grant", day=date.today().isoformat(),
+            listed=[_as_listed(identity) for key, identity in identities.items()
+                    if str(key) != local_id and str(identity.get("identity_id")) == str(key)
+                    and _usable_user_id(identity.get("user_id"))])
+
     def require_openable(self, vault: Mapping[str, Any]) -> None:
         """Say "update Servonaut" where the service hands this app a vault it cannot read."""
         if not self._switch.ready:  # an app that reads the newer format judges such an answer itself
@@ -1265,11 +1330,17 @@ class TeamVaultClient:
             self.roster.prove(granter)
         if needs_approval:
             raise VaultIdentityApprovalNeeded(str(vault["vault_id"]), self._blocking(vault, {granter_id}))
-        if opened is not None:
-            return opened
-        return crypto.open_grant(
-            sealed, identity_encryption_public(identity), identity_encryption_secret(identity), version_key
-        )
+        if opened is None:
+            opened = crypto.open_grant(
+                sealed, identity_encryption_public(identity), identity_encryption_secret(identity), version_key)
+        if self._switch.ready and version_number == vault.get("current_version"):
+            self._forget_whom_we_knew(str(vault["vault_id"]), int(_value(identity, "user_id")))
+        return opened
+
+    def _forget_whom_we_knew(self, vault_id: str, user_id: int) -> None:
+        """The vault opens here, and no recovery still waits for its key change."""
+        if self._state.rotation_owed(vault_id, user_id) is None:
+            self._state.drop_baseline(vault_id, user_id)
 
     async def create_personal(self, name: str, identity: Any | None = None) -> dict[str, Any]:
         identity = current_identity(self._identity_store) if identity is None else identity

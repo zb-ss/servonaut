@@ -42,7 +42,9 @@ from .recovery_key_v2 import (
     recovery_keys_at_rotation,
 )
 from .state_note import disk_failed, not_noted
-from .removed_keys import excluded_ids, live_keys, may_remove, remove_command, returned_keys, short_id
+from .removed_keys import (
+    excluded_ids, live_keys, may_remove, quoted_label, remove_command, returned_keys, short_id,
+)
 from .reported_holder import reported_identity_ids
 from .roster_pins import IdentityPinChangedError, decode_b64
 from .typed_recovery_key import digest_if_typed
@@ -68,6 +70,26 @@ def takes(client: TeamVaultClient, vault_id: str) -> bool:
     return isinstance(chain, VerifiedChain) and chain.format == FORMAT_TWO
 
 
+_OTHER_KEYS_REMOVED = (
+    'The recovery key "{label}" is listed with other keys than the ones on your paper. It was removed, so the '
+    "new vault key isn't given to keys you don't hold. Make a new recovery key now: `servonaut vault escrow "
+    "setup --vault {vault} --label …`"
+)
+_OTHER_KEYS_STAY = (
+    'Recovered, but the vault key was not changed: the recovery key "{label}" is listed with other keys than the '
+    "ones on your paper, and the service didn't remove it. Remove it with `servonaut vault escrow remove --vault "
+    "{vault}`, then run `servonaut vault rotate --vault {vault}`."
+)
+DO_NOT_RESET = "Don't reset your vault identity before the vault key is changed."
+REPORTED_TYPED_KEY = (
+    "This recovery key was made with a vault identity that was reported as lost or stolen. Its paper may be lost "
+    "too. Make a new recovery key and remove this one."
+)
+
+
+class OtherKeysNotRemovedError(VaultRotationBlockedError):
+    """The key to be removed first still stands, so the next step is its removal."""
+
 @dataclass
 class _Run:
     """One attempt at one vault."""
@@ -86,6 +108,12 @@ class _Run:
     typed: dict[str, bytes] = field(default_factory=dict)
     #: What to say about a removal this computer could not note.
     unnoted: list[str] = field(default_factory=list)
+    #: What to say about recovery keys whose printed key was typed or used.
+    key_notes: list[str] = field(default_factory=list)
+    #: Those removed because they were listed with other keys.
+    other_keys: list[str] = field(default_factory=list)
+    #: The same by name, for what is said when the change then stops; kept across attempts.
+    other_removed: list[str] = field(default_factory=list)
 
     @property
     def vault_id(self) -> str:
@@ -111,7 +139,7 @@ class _Run:
 
 async def rotate_once(
     service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
-    approved: list[Any], typed: dict[str, bytes],
+    approved: list[Any], typed: dict[str, bytes], other_removed: list[str],
 ) -> dict[str, Any]:
     """Give a vault of the newer format a new key version.
 
@@ -125,7 +153,7 @@ async def rotate_once(
     if me is None:
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}unlock your vault identity first.")
     identity = current_identity(client._identity_store)
-    run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed)
+    run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed, other_removed=other_removed)
     run.settle()
     await _returned(run)
     metadata = await service._all_item_metadata(run.vault_id, waits)
@@ -179,6 +207,10 @@ async def rotate_once(
     notes = [*run.unnoted, *([unnoted] if unnoted else [])]
     if notes:
         result["state_note"] = " ".join(dict.fromkeys(notes))
+    if run.key_notes:
+        result["recovery_key_change_notes"] = list(dict.fromkeys(run.key_notes))
+    if run.other_keys:
+        result["other_keys_removed"] = list(run.other_keys)
     if waiting:
         result["pending"] = waiting
     if left_out:
@@ -398,11 +430,15 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
             raise VaultRotationBlockedError(
                 f"{_NOT_CHANGED}a recovery key removed on this computer is listed again ({listed}). Ask the "
                 "team's owner to remove it.")
-        gone = (*plan.declined, *plan.left_out)
+        gone = (*plan.declined, *plan.left_out, *plan.other_keys)
         if not gone:
+            if plan.reported_typed and plan.step is RotationStep.ROTATE:
+                run.key_notes.append(REPORTED_TYPED_KEY)
             return plan
-        for escrow_id in gone:
+        for escrow_id in (*plan.declined, *plan.left_out):
             await _remove(run, escrow_id)
+        for escrow_id in plan.other_keys:
+            await _remove_other_keys(run, escrow_id)
         await run.reread()
         run.settle()
         still = {str(row.get("escrow_id")) for row in run.vault.get("escrow") or () if not row.get("revoked_at")}
@@ -462,6 +498,32 @@ async def _remove(run: _Run, escrow_id: str) -> None:
             f"{remove_command(run.vault, escrow_id)}.") from exc
     if unnoted:
         run.unnoted.append(unnoted)
+
+
+async def _remove_other_keys(run: _Run, escrow_id: str) -> None:
+    """Remove a key that is listed with other keys than the printed ones."""
+    label = listed_label(run.vault, escrow_id)
+    try:
+        await _remove(run, escrow_id)
+    except VaultRotationBlockedError as exc:
+        if not isinstance(exc.__cause__, recovery_key_admin.RemovalRefused):
+            raise
+        raise OtherKeysNotRemovedError(
+            f"{_OTHER_KEYS_STAY.format(label=label, vault=terminal_safe(run.vault_id))} {DO_NOT_RESET}") from exc
+    run.other_keys.append(escrow_id)
+    run.other_removed.append(f'the recovery key "{label}"')
+    run.key_notes.append(other_keys_removed_note(label, run.vault_id))
+
+
+def listed_label(vault: Mapping[str, Any], escrow_id: str) -> str:
+    """The label the list shows for a key: the service's word, safe to print."""
+    return next(
+        (quoted_label(row.get("label")) for row in vault.get("escrow") or ()
+         if str(row.get("escrow_id")) == escrow_id), "")
+
+
+def other_keys_removed_note(label: str, vault_id: str) -> str:
+    return _OTHER_KEYS_REMOVED.format(label=label, vault=terminal_safe(vault_id))
 
 
 # --- The new version ------------------------------------------------------------

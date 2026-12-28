@@ -52,7 +52,7 @@ class Recovery(Registrar):
             grant = self.sealed[tail[1]]
             answer = {
                 "escrow_id": tail[1], "version": self.answer["current_version"],
-                "escrow_grant": {**grant, "granter_identity_id": ALICE.identity_id},
+                "escrow_grant": {"granter_identity_id": ALICE.identity_id, **grant},
                 "challenge": {"value": b64(secrets.token_bytes(40))},
             }
         else:
@@ -353,33 +353,6 @@ def test_a_key_change_is_owed_after_a_recovery_also_without_its_note(
     }
 
     assert recovery_use.key_change_owed(client, vault) is owed
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("reported", "said"), [
-    (True, "reported as lost or stolen"), (False, "somebody this computer does not know"),
-], ids=["reported", "unknown"])
-async def test_a_grant_to_the_recovery_key_by_somebody_not_accepted_stops_with_a_way_on(
-    tmp_path: Path, reported: bool, said: str,
-) -> None:
-    owner = Loser(tmp_path)
-    await owner.lose()
-    answer = owner.service.request_signed
-
-    async def granted_by_another(method: str, path: str, **kwargs: Any) -> dict:
-        got = await answer(method, path, **kwargs)
-        if path.endswith("recovery-challenge"):
-            got["escrow_grant"]["granter_identity_id"] = BOB.identity_id
-        return got
-
-    owner.service.request_signed = granted_by_another
-    owner.service.answer["identities"][BOB.identity_id] = {
-        **keyed(BOB), **({"trust_status": "compromised"} if reported else {})}
-
-    with pytest.raises(VaultUserError, match=said):
-        await owner.recover(ask=says_yes([]))
-
-    assert owner.asked_for() == ["recovery-challenge"] and owner.state.rotation_owed(VAULT, ALICE.user_id) is None
 
 
 @pytest.mark.parametrize(("pinned", "which"), [

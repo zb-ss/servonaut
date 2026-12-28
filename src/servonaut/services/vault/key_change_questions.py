@@ -8,6 +8,7 @@ from typing import Any
 
 from .display import terminal_safe
 from .recovery_key_v2 import RecoveryKeyQuestion
+from .recovery_trust import GiverFacts
 from .removed_keys import quoted_label, short_id
 from .rewrap_rule import Question
 
@@ -45,6 +46,8 @@ class KeyChangeQuestion:
     about: tuple[object, ...] = ()
     #: A yes is the printed recovery key, typed: the answer is that text.
     type_to_keep: bool = False
+    #: Who gave the vault key to a recovery key, when the question is about going on with it.
+    giver: GiverFacts | None = None
 
 
 KeyChangeAnswer = Callable[[KeyChangeQuestion], "bool | str | None | Awaitable[bool | str | None]"]
@@ -124,6 +127,80 @@ def about_recovery_key(
 def about_returned_key(lines: tuple[str, ...], prompt: str) -> KeyChangeQuestion:
     """A key of ``removed_keys.returned_question``."""
     return KeyChangeQuestion(lines, prompt)
+
+
+_GIVER_KNOWN = (
+    'Vault "{vault}": before you\'re let back in, check who gave the vault key to this recovery key.')
+_GIVER_NOTHING_TO_COMPARE = (
+    'Vault "{vault}": this computer knows nobody from before the loss, so it can\'t check who gave the vault key '
+    "to this recovery key.")
+_REPORTED = (
+    "That identity was reported as lost or stolen. Whoever had it may have read or changed items in this vault. "
+    "You're shown every item saved with it before it's kept.")
+_NOT_REPORTED = "No report about that identity is known here."
+_ANOTHER_ADMIN = (
+    "Another owner or admin can still let you back in. That's the better way: it needs no yes about this.")
+_NO_PROOF_OF_MAKER = (
+    "The service's record of this recovery key is incomplete or wrong: it doesn't show which of your identities "
+    "made the key.")
+_WRONG_PROOF = "The service's record of this recovery key holds a wrong proof for this identity."
+_CONFIRMED_AS_YOURS = "This recovery key confirms that the identity was yours."
+_COMPARE = (
+    "Compare it with a note or a device from before the loss. With nothing to compare it with, your yes rests on "
+    "the service's word alone.")
+_COMPARE_IF_NOTED = "If you wrote that number down before the loss, compare it now."
+_NOT_NOTED = (
+    "If you didn't, your yes rests on the service's word alone: the vault and its items are then whatever the "
+    "service shows.")
+_WHAT_A_YES_DOES = (
+    "A yes lets you back in and changes the vault key right away. It counts for this recovery only and approves "
+    "nobody.")
+_ALSO_VERSIONS = " It also accepts the changes of the vault key that identity made, in this vault only."
+_WITHOUT_A_YES = "Without a yes nothing is changed, and you can run this again."
+
+
+def _who_gave(giver: GiverFacts) -> str:
+    """Who it was, saying apart what this computer knew and what only the service says."""
+    name, known = giver.name, giver.known_before
+    if giver.whose == "own_earlier":
+        return ("It was an earlier vault identity of yours, which this computer approved before." if known else
+                "The service says it was an earlier vault identity of yours. This computer has never seen it.")
+    if giver.whose == "gone":
+        if known:
+            return f"It was {name}, who is no longer a member. This computer knew their vault identity before."
+        return (f"The service says it was somebody who is no longer a member (user {giver.user_id}). This computer "
+                "has never seen their vault identity.")
+    if giver.whose == "member" and known:
+        return f"It was {name}, a member of this team who is no owner or admin."
+    role = terminal_safe(giver.role)
+    if known:
+        return f"It was {name}, {role} of this team. This computer knew their vault identity before."
+    return (f"The service says it was {name}, {role} of this team. This computer has only just seen their vault "
+            "identity.")
+
+
+def about_giver(
+    giver: GiverFacts, vault_name: str, *, others_can_help: bool, made_versions: bool = False,
+) -> KeyChangeQuestion:
+    """Whether to go on with a recovery whose vault key came from *giver*.
+
+    *made_versions*: *giver* also made versions that only this yes accepts.
+    """
+    nothing = giver.nothing_known and not giver.known_before
+    lines = [(_GIVER_NOTHING_TO_COMPARE if nothing else _GIVER_KNOWN).format(vault=vault_name), _who_gave(giver)]
+    lines.append(_REPORTED if giver.reported else _NOT_REPORTED)
+    if giver.registered_the_key and giver.tag in ("missing", "wrong"):
+        lines.append(_NO_PROOF_OF_MAKER)
+    elif giver.tag == "wrong":
+        lines.append(_WRONG_PROOF)
+    if giver.reported and giver.tag == "verified":
+        lines.append(_CONFIRMED_AS_YOURS)
+    lines.append(f"Safety number: {giver.safety_number}")
+    lines.extend((_COMPARE_IF_NOTED, _NOT_NOTED) if nothing else (_COMPARE,))
+    if others_can_help:
+        lines.append(_ANOTHER_ADMIN)
+    lines.extend((_WHAT_A_YES_DOES + (_ALSO_VERSIONS if made_versions else ""), _WITHOUT_A_YES))
+    return KeyChangeQuestion(tuple(lines), "Go on with the recovery?", giver=giver)
 
 
 async def answer_of(ask: Callable[[KeyChangeQuestion], Any], question: KeyChangeQuestion) -> Any:

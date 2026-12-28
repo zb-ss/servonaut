@@ -1,0 +1,79 @@
+"""Reading a vault whose ordinary read stops at a version a recovery may answer for.
+
+A printed recovery key is taken by a person who may have lost everything this
+computer knew.  The vault key it was given can come from an identity the
+ordinary read does not believe, which may also have made versions.  Here such a
+chain is checked far enough to ask about it; nothing of it is stored.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from . import crypto, recovery_setup
+from .chain import AcceptedRecord, VaultRefused
+from .identity_map import identities_of
+from .newer_vault import own_identity
+from .team_vault_client import (
+    TeamVaultClient, VaultIdentityApprovalNeeded, VaultKeyReportedError, current_identity, is_personal_scope,
+)
+
+#: What the ordinary read says when it cannot believe the maker of a version.
+STOPS = (VaultIdentityApprovalNeeded, VaultKeyReportedError, crypto.UnknownSignerError)
+
+
+@dataclass
+class ProvisionalCase(recovery_setup.Case):
+    """A vault as a recovery may ask about it."""
+
+    #: The records only an identity nothing pins has signed.
+    only_offered: tuple[AcceptedRecord, ...]
+    #: What the ordinary read said; said again when no question can answer it.
+    stop: BaseException
+
+
+async def read(client: TeamVaultClient, vault_id: str) -> recovery_setup.Case:
+    """The case of a recovery: the ordinary one, or a provisional one where that read stops."""
+    try:
+        return await recovery_setup.read_case(client, vault_id)
+    except STOPS as stop:
+        return provisional(client, vault_id, stop)
+
+
+def provisional(client: TeamVaultClient, vault_id: str, stop: BaseException) -> ProvisionalCase:
+    """Check the answer the read stopped at with the makers it does not believe; else raise *stop*.
+
+    Only one identity can ever be answered for, the one that gave the vault key
+    to the recovery key, so two that are not believed leave nothing to ask.
+    """
+    vault = client.stopped_read(vault_id)
+    me = own_identity(client)
+    if vault is None or me is None or is_personal_scope(vault):
+        raise stop
+    identities = identities_of(vault, {})
+    trusted = {
+        str(key) for key, wire in identities.items()
+        if isinstance(wire, Mapping) and client._pins.is_pinned(wire) and not client.roster.waits(wire)
+    }
+    makers = {
+        str(row.get("creator_identity_id")) for row in vault.get("versions") or () if isinstance(row, Mapping)
+    }
+    try:
+        read_of = client._reader.for_recovery(
+            vault, vault_id=vault_id, identities=identities, trusted_ids=trusted,
+            offered_ids=makers - trusted - {me.identity_id}, me=me, sent_header=client._switch.usable())
+    except VaultRefused:
+        raise stop from None
+    case = ProvisionalCase(
+        client, vault, read_of.chain, me, current_identity(client._identity_store), read_of.only_offered, stop)
+    if read_of.chain.update_needed or len(makers_not_covered(case, ())) > 1:
+        raise stop
+    return case
+
+
+def makers_not_covered(case: recovery_setup.Case, covered: Collection[str]) -> set[str]:
+    """The makers of records only the provisional read verified, without those in *covered*."""
+    records = case.only_offered if isinstance(case, ProvisionalCase) else ()
+    return {record.identity_id for record in records} - set(covered)
