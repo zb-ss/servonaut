@@ -313,8 +313,7 @@ class TestTTSDownload:
         service, _ = _served_service(monkeypatch, tmp_path, _make_archive, expected_sha256="0" * 64)
         success, message = run_async(service.download_tts_model())
         assert success is False
-        assert "speech model failed verification" in message
-        assert "hash mismatch" in message
+        assert "speech model wasn't installed: the file on the server isn't the one" in message
         assert list(model_root.iterdir()) == []
 
     def test_download_replaces_an_existing_model(self, model_root, monkeypatch, tmp_path):
