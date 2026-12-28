@@ -48,6 +48,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_public_key,
 )
 
+from e2e.harness.fake_cloud import routes_vault_newer
 from e2e.harness.fake_cloud.routes_auth import bearer_ok, json_body, unauthorized
 from e2e.harness.fake_cloud.state import ScenarioStore
 
@@ -255,8 +256,15 @@ class VaultCloud:
         self.config_key_in_use: Optional[Callable[[int, str], bool]] = None
         self.reset()
 
+    def set_newer_format(self, vault_id: str, *, created: bool = False) -> None:
+        """Control: the vault is now in the newer format; with *created* it was made in it."""
+        with self._lock:
+            self._newer[vault_id] = created
+
     def reset(self) -> None:
         with self._lock:
+            #: Vaults in the newer format: True where the vault was made in it.
+            self._newer: dict[str, bool] = {}
             self._identities: dict[int, dict[str, Any]] = {}
             # Identities a user left behind with an identity reset (see ``retire_identity``).
             self._retired_identities: list[dict[str, Any]] = []
@@ -885,7 +893,18 @@ class VaultCloud:
                          "approval": {"state": "pending", "expires_at": _approval_expiry(), "attempts_remaining": 1}}
 
     def vault_list(self, user_id: int) -> list[dict[str, Any]]:
-        return [self._vault_payload(vault, user_id) for vault in self._vaults.values() if self._role(vault, user_id)]
+        rows, last = [], []
+        for vault_id, vault in self._vaults.items():
+            created = self._newer.get(vault_id)
+            if created or not self._role(vault, user_id):
+                continue
+            row = self._vault_payload(vault, user_id)
+            if self._newer:
+                row["my_grant_version"] = (row.get("my_grant") or {}).get("version")
+            if created is not None and row.get("my_grant") is None:
+                row["my_role"] = "viewer"
+            (rows if created is None else last).append(row)
+        return rows + last
 
     def _role(self, vault: dict[str, Any], user_id: int) -> Optional[str]:
         if vault["kind"] == "personal":
@@ -990,6 +1009,8 @@ class VaultCloud:
         if vault["kind"] == "team":
             answer["roster"] = copy.deepcopy(roster)
             answer["identities"] = self._referenced_identities(vault, roster)
+        if vault["vault_id"] in self._newer:
+            routes_vault_newer.reduce(self, answer)
         return answer
 
     def create_personal(self, user_id: int, body: dict[str, Any], *, team_slug: Optional[str] = None) -> tuple[int, dict[str, Any]]:
@@ -2038,6 +2059,10 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
         device, failure = vault.authenticate(request, allow_pending=pending, unsigned=unsigned)
         if failure:
             return failure
+        if device is not None:
+            refused = routes_vault_newer.gate(vault, store, request, handler.__name__, device.user_id)
+            if refused is not None:
+                return refused
         return await handler(request, device)
 
     def route(handler: Any, *, pending: bool = False, unsigned: bool = False) -> Any:

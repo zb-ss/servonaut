@@ -43,7 +43,18 @@ _VAULT_LOCKED = (
     "your vault to use Memory Sync here."
 )
 
+_PERSONAL_VAULT_NEEDS_UPDATE = (
+    "Your personal vault uses the new vault format, so Memory Sync cannot read "
+    "its key on this computer. Update Servonaut."
+)
+_CONFIG_VAULT_NEEDS_UPDATE = (
+    "Your personal vault uses the new vault format, so config sync cannot read "
+    "its key on this computer. Update Servonaut."
+)
+
 _CODE_MESSAGES = {
+    "personal_vault_needs_update": _PERSONAL_VAULT_NEEDS_UPDATE,
+    "config_personal_vault_needs_update": _CONFIG_VAULT_NEEDS_UPDATE,
     "vault_not_ready": _VAULT_NOT_READY,
     "fingerprint_mismatch": (
         "Your Memory Sync key changed on another device. Nothing was moved. "
@@ -109,6 +120,7 @@ _UNAVAILABLE_MESSAGES = {
         "Servonaut could not confirm your account. Check your connection and try again."
     ),
     "feature_disabled": _FEATURE_DISABLED,
+    "personal_vault_needs_update": _PERSONAL_VAULT_NEEDS_UPDATE,
 }
 
 _ENVELOPE_KEYS_MESSAGE = (

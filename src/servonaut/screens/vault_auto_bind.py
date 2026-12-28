@@ -24,9 +24,11 @@ from textual.widgets import Button, Checkbox, DataTable, Footer, Select, Static
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._vault_blocked import unopenable_sentence
 from servonaut.screens._demo_resolve import connection_instance, display_text, replace_instances, team_rows
 from servonaut.services.shared_servers import is_shared_row
 from servonaut.services.vault import crypto
+from servonaut.services.vault.app_update import needs_app_update
 from servonaut.services.vault.auto_bind import (
     FETCH_FAILED,
     FETCHED,
@@ -667,6 +669,12 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     or (team_entry.get("name") if team_entry else None)
                     or team_info.get("name") or v.get("label") or slug
                 )
+                if needs_app_update(v):
+                    not_offered.append(tr(
+                        "{vault}: its vault uses the new vault format; update Servonaut on this computer to open it",
+                        vault=label,
+                    ))
+                    continue
                 if v.get("my_grant") is None:
                     not_offered.append(tr("{vault}: your access to its vault is not granted yet", vault=label))
                     continue
@@ -685,7 +693,9 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                 else:
                     not_offered.append(tr("{vault}: only a team owner or admin can bind its keys", vault=label))
 
-            self._has_personal_vault = bool(personal_vault_id) or personal_fault is not None
+            # A vault that cannot be opened is not offered; why is said when nothing else is.
+            unopenable = unopenable_sentence(personal_fault) if personal_fault is not None else None
+            self._has_personal_vault = bool(personal_vault_id) or (personal_fault is not None and unopenable is None)
             self._team_vault_options_raw = team_vault_options_raw
             self._team_vault_map = team_vault_map
 
@@ -703,6 +713,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     if can_create
                     else tr("You have no personal vault yet: create a vault and import your SSH keys into it.")
                 )
+                message = unopenable or message
                 if not_offered:
                     reasons = trc("between list items that hold commas", "; ").join(not_offered)
                     refused = tr("Team vaults not offered: {vaults}.", vaults=reasons)

@@ -201,6 +201,12 @@ class SshRefResolver:
         except Exception as exc:  # A configured native binding fails closed.
             if failure := code_load_failure(exc):
                 raise VaultResolutionError(code_load_failure_message(failure)) from exc
+            # Imported here, like the rest of the vault: not everyone who resolves a key uses it.
+            from servonaut.services.vault.app_update import find_app_update
+            from servonaut.services.vault.errors import vault_failure_reason
+
+            if newer := find_app_update(exc):
+                raise VaultResolutionError(vault_failure_reason(newer)) from exc
             raise VaultResolutionError("Native Vault SSH credential could not be verified") from exc
         if lease is None:
             if binding_present:

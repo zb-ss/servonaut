@@ -23,6 +23,7 @@ from typing import Any, Optional
 
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.items import APP_KEY_LABELS
+from servonaut.services.vault.app_update import NEEDS_UPDATE, needs_app_update
 from servonaut.services.vault.display import (
     TEAM_VAULT_KEY_NOTE,
     approval_question,
@@ -34,11 +35,12 @@ from servonaut.services.vault.display import (
     terminal_safe,
 )
 from servonaut.services.vault.errors import (
-    UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultDuplicateKey, VaultKeyInUse, VaultUserError,
+    UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultAppUpdateNeeded, VaultDuplicateKey, VaultKeyInUse,
+    VaultUserError,
     vault_failure_reason,
 )
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
-from servonaut.services.vault import platform_support
+from servonaut.services.vault import onboarding, platform_support
 
 _EXIT_OK = 0
 _EXIT_ERROR = 1
@@ -459,6 +461,16 @@ def _vault_kind(vault: Mapping[str, Any]) -> str:
     return terminal_safe(vault.get("kind") or "")
 
 
+def _vault_records(vaults: Any) -> Any:
+    """``vault list --json``: the rows, marking those whose vault takes a newer Servonaut to open."""
+    if not isinstance(vaults, list):
+        return vaults
+    return [
+        {**vault, "needs_app_update": True} if isinstance(vault, Mapping) and needs_app_update(vault) else vault
+        for vault in vaults
+    ]
+
+
 def _print_vaults(vaults: Any) -> None:
     """``vault list`` for people: one line per vault, the columns the Vault screen shows."""
     rows = [vault for vault in vaults if isinstance(vault, Mapping)] if isinstance(vaults, list) else []
@@ -476,6 +488,9 @@ def _print_vaults(vaults: Any) -> None:
     widths = [max(len(row[column]) for row in table) for column in range(len(table[0]))]
     for row in table:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
+    for vault in rows:
+        if needs_app_update(vault):
+            print(onboarding.problem_step(NEEDS_UPDATE, vault).message)
 
 
 def _print_created_vault(vault: Any) -> None:
@@ -944,6 +959,9 @@ async def _auto_bind(services: Any, args: argparse.Namespace, output: bool) -> i
                     file=sys.stderr,
                 )
                 return _EXIT_ERROR
+            if needs_app_update(target):
+                print(onboarding.problem_step(NEEDS_UPDATE, target).message, file=sys.stderr)
+                return _EXIT_ERROR
     else:
         if team:
             team_vault = None
@@ -957,6 +975,9 @@ async def _auto_bind(services: Any, args: argparse.Namespace, output: bool) -> i
             if not team_vault:
                 team_name = terminal_safe(str((team_rec.get("name") if team_rec else None) or team))
                 print(f"You have no team vault for {team_name} yet: run `servonaut vault create --team {terminal_safe(team)}`.", file=sys.stderr)
+                return _EXIT_ERROR
+            if needs_app_update(team_vault):
+                print(onboarding.problem_step(NEEDS_UPDATE, team_vault).message, file=sys.stderr)
                 return _EXIT_ERROR
             if team_vault.get("my_grant") is None:
                 team_name = terminal_safe(str((team_rec.get("name") if team_rec else None) or team))
@@ -1329,7 +1350,7 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "list":
             vaults = await _invoke(services, "list_vaults")
             if output:
-                _print(vaults, json_output=True)
+                _print(_vault_records(vaults), json_output=True)
             else:
                 _print_vaults(vaults)
         elif command == "items":
@@ -1526,6 +1547,10 @@ async def _handle(args: argparse.Namespace) -> int:
         return _EXIT_ERROR
     except ClientUpdateRequiredError as exc:
         print(exc.message, file=sys.stderr)
+        return _EXIT_ERROR
+    except VaultAppUpdateNeeded as exc:
+        reason = str(exc)  # a sentence of its own stands alone
+        print(reason if reason.endswith(".") else f"Vault operation failed ({reason}).", file=sys.stderr)
         return _EXIT_ERROR
     except DeviceReportError as exc:
         if output:
