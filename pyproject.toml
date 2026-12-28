@@ -55,6 +55,8 @@ test = [
     "pytest-xdist>=3.8,<4",
     # Freezes the wall clock for the screenshot tests in tests/snapshots.
     "time-machine>=2.16,<4",
+    # Reads and writes the translation files (scripts/translations.py).
+    "babel>=2.14,<3",
 ]
 # Runs the desktop host tests (authenticated loopback server, Origin checks,
 # packaged assets) that otherwise skip. Pinned to the versions the desktop

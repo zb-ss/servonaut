@@ -19,6 +19,9 @@ from tests.test_vault_screen import _OnboardingService, _StyledVaultHost
 
 VAULT_ID = "v-1"
 SIZES = [pytest.param((160, 50), id="wide"), pytest.param((100, 30), id="narrow")]
+# Where the focus goes when a step is shown.
+FOCUS = {"review": "vso_cancel", "failed": "vso_cancel", "give_up": "vso_keep", "name": "vso_name",
+         "done": "vso_close", "unknown": "vso_retry"}
 
 
 def review(**changes: Any) -> StartOverReview:
@@ -75,18 +78,24 @@ def _text(screen: Any) -> str:
     return " ".join(" ".join(str(part.render()).split()) for part in parts)
 
 
+async def shows_step(screen: Any, pilot: Any, step: str) -> None:
+    """Wait for *step* and its focus, which the screen moves only after its next refresh."""
+    await wait_until(lambda: getattr(screen, "_step", "") == step)
+    await wait_until(lambda: screen.focused is not None and screen.focused.id == FOCUS[step])
+    await pilot.pause()
+
+
 async def _opened(app: Any, pilot: Any, step: str = "review") -> VaultStartOverScreen:
     await wait_until(lambda: getattr(app.screen, "_identity_state", "") == "ready" and not app.screen._busy_work)
-    app.push_screen(VaultStartOverScreen(VAULT_ID))
-    await wait_until(lambda: getattr(app.screen, "_step", "") == step)
-    await pilot.pause()
-    return app.screen
+    screen = VaultStartOverScreen(VAULT_ID)
+    app.push_screen(screen)
+    await shows_step(screen, pilot, step)
+    return screen
 
 
 async def _reach(screen: Any, pilot: Any, button: str, step: str) -> None:
     await pilot.click(f"#{button}")
-    await wait_until(lambda: screen._step == step)
-    await pilot.pause()
+    await shows_step(screen, pilot, step)
 
 
 def _shown(screen: Any) -> list[str]:
@@ -122,13 +131,13 @@ async def test_the_whole_way_reads_again_and_sends_only_for_the_typed_name(size)
 
         screen.query_one("#vso_name", Input).value = "Personal"
         await pilot.press("enter")
+        await wait_until(lambda: screen.focused is remove)
         await pilot.pause()
         # Enter moved to the button and sent nothing.
         assert screen.focused is remove and not service.confirmations
 
         await pilot.press("enter")
-        await wait_until(lambda: screen._step == "done")
-        await pilot.pause()
+        await shows_step(screen, pilot, "done")
         sent = service.confirmations[0]
         assert (sent.typed_name, sent.gives_up, sent.create_new_vault) == ("Personal", False, False)
         assert "New vault: Personal (empty)" in _text(screen)
@@ -460,8 +469,7 @@ async def test_looking_again_and_still_not_knowing_stays_on_that_step() -> None:
         screen.query_one("#vso_name", Input).value = "Personal"
         await pilot.pause()
         await pilot.click("#vso_remove")
-        await wait_until(lambda: screen._step == "unknown")
-        await pilot.pause()
+        await shows_step(screen, pilot, "unknown")
         assert screen.focused.id == "vso_retry"
 
         await pilot.press("enter")
