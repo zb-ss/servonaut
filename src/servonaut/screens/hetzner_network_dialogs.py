@@ -382,7 +382,6 @@ class HetznerNetworkConfirmation(ConfirmActionScreen):
         )
 
     def on_mount(self) -> None:
-        super().on_mount()
         self.refresh_after_demo_toggle()
 
     def refresh_after_demo_toggle(self) -> None:

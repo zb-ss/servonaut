@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, TYPE_CHECKING
 
-from servonaut.config.secrets import resolve_secret
+from servonaut.config.secrets import UnreadReferenceError, reference_problem, resolve_secret
 from servonaut.utils.atomic_file import write_json_atomic
 from servonaut.services.tool_failures import MissingLibraryError
 
@@ -24,6 +24,27 @@ logger = logging.getLogger(__name__)
 
 _OVH_CACHE_PATH = Path.home() / '.servonaut' / 'ovh_cache.json'
 _OVH_CACHE_TTL_SECONDS = 300  # 5 minutes
+
+
+class OVHCredentialError(UnreadReferenceError):
+    """A configured credential reference yields nothing; the message names it."""
+
+
+def _unread(config, names: tuple) -> str:
+    """Which references among *names* cannot be read, or ""."""
+    return reference_problem(
+        "OVH credentials", [(f"ovh.{name}", getattr(config, name, "")) for name in names],
+    )
+
+
+def credential_problem(config) -> str:
+    """Why no set of OVH credentials is complete although one is configured, or ""."""
+    # Either set is enough; an unread reference matters only when neither is complete.
+    client = ("client_id", "client_secret")
+    application = ("application_key", "application_secret", "consumer_key")
+    if any(all(resolve_secret(getattr(config, name, "")) for name in names) for names in (client, application)):
+        return ""
+    return _unread(config, client + application)
 
 
 class OVHFetchError(Exception):
@@ -62,6 +83,8 @@ def _classify_ovh_error(exc: Exception) -> str:
     """
     if isinstance(exc, ImportError):
         return "OVH: python-ovh is not installed — pip install 'servonaut[ovh]'"
+    if isinstance(exc, OVHCredentialError):
+        return str(exc)
     text = str(exc).lower()
     if any(marker in text for marker in _OVH_AUTH_ERROR_MARKERS):
         return (
@@ -223,6 +246,8 @@ class OVHService:
         consumer_key = resolve_secret(config.consumer_key)
         client_id = resolve_secret(config.client_id)
         client_secret = resolve_secret(config.client_secret)
+        if problem := credential_problem(config):
+            raise OVHCredentialError(problem)
         timeout_kwargs = (
             {"timeout": self._request_timeout} if self._request_timeout is not None else {}
         )
@@ -275,6 +300,8 @@ class OVHService:
             List of instance dictionaries compatible with app.instances format.
         """
         logger.debug("Fetching instances from OVHcloud")
+        if problem := credential_problem(self._config):
+            raise OVHCredentialError(problem)
         instances: List[dict] = []
         self._failed_sources = []
         self._source_errors = {}
@@ -617,7 +644,10 @@ class OVHService:
             return {
                 'success': False,
                 'account': '',
-                'message': "Authentication failed. Check your API credentials.",
+                'message': (
+                    str(e) if isinstance(e, OVHCredentialError)
+                    else "Authentication failed. Check your API credentials."
+                ),
             }
 
     async def check_credentials(self) -> Optional[str]:
@@ -654,6 +684,8 @@ class OVHService:
         application_secret = resolve_secret(config.application_secret)
 
         application_key = resolve_secret(config.application_key)
+        if problem := _unread(config, ("application_key", "application_secret")):
+            raise OVHCredentialError(problem)
 
         with _ambient_ovh_config(ovh, self._allow_ambient_config):
             client = ovh.Client(

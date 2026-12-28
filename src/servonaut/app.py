@@ -4548,37 +4548,19 @@ class ServonautApp(NoticeStartApp):
             self.switch_screen(HetznerRobotScreen())
         elif target_id == "nav_hetzner_manage":
             if not self.provider_available("hetzner"):
-                self.notify(
-                    tr(
-                        "Hetzner is not configured. Visit Settings → Hetzner "
-                        "to set up a token."
-                    ),
-                    severity="warning", markup=False,
-                )
+                self._say_hetzner_unavailable()
                 return
             from servonaut.screens.hetzner_manager import HetznerManagerScreen
             self.switch_screen(HetznerManagerScreen())
         elif target_id == "nav_hetzner_networks":
             if not self.provider_available("hetzner"):
-                self.notify(
-                    tr(
-                        "Hetzner is not configured. Visit Settings → Hetzner "
-                        "to set up a token."
-                    ),
-                    severity="warning", markup=False,
-                )
+                self._say_hetzner_unavailable()
                 return
             from servonaut.screens.hetzner_networks import HetznerNetworksScreen
             self.switch_screen(HetznerNetworksScreen())
         elif target_id == "nav_hetzner_ssh_keys":
             if not self.provider_available("hetzner"):
-                self.notify(
-                    tr(
-                        "Hetzner is not configured. Visit Settings → Hetzner "
-                        "to set up a token."
-                    ),
-                    severity="warning", markup=False,
-                )
+                self._say_hetzner_unavailable()
                 return
             from servonaut.screens.hetzner_ssh_keys import HetznerSSHKeysScreen
             self.switch_screen(HetznerSSHKeysScreen())
@@ -4601,8 +4583,10 @@ class ServonautApp(NoticeStartApp):
             provider = _S3_NAV_TO_PROVIDER[target_id]
             svc = getattr(self, f"{provider}_object_storage_service", None)
             if svc is None:
+                from servonaut.screens._provider_accounts import object_storage_problem
+
                 self.notify(
-                    tr(
+                    object_storage_problem(self, provider) or tr(
                         "{provider} Object Storage is not configured. "
                         "Visit Settings to add credentials.",
                         provider=provider.upper(),
@@ -4614,6 +4598,18 @@ class ServonautApp(NoticeStartApp):
             self.switch_screen(ObjectStorageScreen(provider=provider))
         elif target_id == "nav_quit":
             self.exit()
+
+    def _say_hetzner_unavailable(self) -> None:
+        """Say why a Hetzner page can't open."""
+        from servonaut.screens._provider_accounts import hetzner_token_problem
+
+        self.notify(
+            hetzner_token_problem(self) or tr(
+                "Hetzner is not configured. Visit Settings → Hetzner "
+                "to set up a token."
+            ),
+            severity="warning", markup=False,
+        )
 
     def open_memory_sync(self, *, push: bool = False) -> None:
         """Open standalone MemorySyncSetupScreen, refreshing if already on it."""

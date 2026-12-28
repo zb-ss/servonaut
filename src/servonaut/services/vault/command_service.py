@@ -1157,7 +1157,7 @@ class VaultCommandService:
     ) -> dict[str, Any]:
         self._apply_key_store_setting()
         if self.store.identity is not None:
-            raise VaultUserError("a vault identity is already unlocked")
+            raise VaultUserError("this computer is already set up; `servonaut vault status` shows how it stands")
         # A new facade starts locked. Never replace that ciphertext based on a
         # remote preflight: another device can create the remote identity
         # between requests, while this file remains the user's only custody.

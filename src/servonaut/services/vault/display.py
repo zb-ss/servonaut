@@ -483,7 +483,8 @@ def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
             how = f"; run `{terminal_safe(command)}`" if command else ""
             sentences.append(f"{said}: it opens with its recovery key only{how}.")
             continue
-        again = "" if failure.get("retry_helps") is False else " Run this again to retry it."
+        silent = failure.get("retry_helps") is False or failure.get("says_when") is True
+        again = "" if silent else " Run this again to retry it."
         sentences.append(f"{said}{f': {reason}' if reason else ''}.{again}")
     return sentences
 

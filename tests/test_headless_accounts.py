@@ -409,6 +409,27 @@ def test_an_error_response_is_tried_again_only_after_the_cache_ttl(staging_never
     assert len(attempts) == 2
 
 
+def test_a_token_that_cannot_be_read_is_looked_at_again_each_time(staging_never_listed):
+    """Nobody was asked, so a repaired file or variable counts at the next command."""
+    from servonaut.config.secrets import UnreadReferenceError
+
+    registry, services = staging_never_listed
+    staging = services[("hetzner", "staging")]
+    attempts = _failing(
+        staging, "The key could not be read: the file k is missing (a.b).", UnreadReferenceError,
+    )
+
+    for _ in range(2):
+        checked = _run(CachedFleet.from_registry(registry, _custom()).checked_rows("web-1"))
+        assert checked.notes == [
+            "Note: Hetzner project 'staging' could not be listed (The key could not be read: "
+            "the file k is missing (a.b)); its servers were not checked for 'web-1'"
+        ]
+
+    assert len(attempts) == 2
+    assert staging.record.load() is None
+
+
 def test_an_error_raised_from_a_timeout_counts_as_no_answer(staging_never_listed):
     from servonaut.services.accounts import listing_record
 

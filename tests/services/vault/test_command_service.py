@@ -28,6 +28,11 @@ from servonaut.services.vault.state_lock import StateLockError
 from servonaut.services.vault.team_vault_client import VaultStateError
 from servonaut.utils.validation import ValidationError
 
+_SERVICE_FAULT = (
+    "the Servonaut service had a problem and nothing is wrong with your setup; try again later"
+    "; HTTP 500, server_error"
+)
+
 
 def _config(*, auto_grant: bool = True) -> SimpleNamespace:
     return SimpleNamespace(vault=SimpleNamespace(
@@ -1022,7 +1027,7 @@ async def test_ssh_rotation_stops_before_any_host_when_the_vault_key_rotation_fa
 
     assert str(raised.value) == (
         "the vault key must be rotated before this SSH key can be replaced, and rotating it failed "
-        "(HTTP 500, server_error); no server was changed"
+        f"({_SERVICE_FAULT}); no server was changed"
     )
     assert not any(call.startswith(("connect:", "append:")) for call in world.calls)
 
@@ -1115,7 +1120,7 @@ async def test_binding_failure_after_the_item_write_keeps_the_new_keys(monkeypat
     result = await _rotate_on(service, "server-1", "server-2")
 
     assert result["rotated"] is False and result["item_written"] is True
-    assert result["error"] == "HTTP 500, server_error"
+    assert result["error"] == _SERVICE_FAULT
     # The vault item holds the new key now: every host keeps both keys.
     assert world.authorized == {
         "server-1": {_OLD_SSH_KEY, _NEW_SSH_KEY}, "server-2": {_OLD_SSH_KEY, _NEW_SSH_KEY},
@@ -2147,7 +2152,7 @@ async def test_krl_updated_event_delivers_only_to_enrolled_hosts_that_drifted() 
     (APIError(code="already_resolved", message="x", status=409), {"resolved": ["e-1"], "needs_owner": False, "failed": []}),
     (APIError(code="forbidden", message="x", status=403), {"resolved": [], "needs_owner": True, "failed": []}),
     (APIError(code="server_error", message="x", status=500),
-     {"resolved": [], "needs_owner": False, "failed": [{"exposure_id": "e-1", "reason": "HTTP 500, server_error"}]}),
+     {"resolved": [], "needs_owner": False, "failed": [{"exposure_id": "e-1", "reason": _SERVICE_FAULT}]}),
 ])
 async def test_rotated_exposure_resolution_reports_each_outcome(failure, expected) -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
@@ -3804,3 +3809,13 @@ async def test_a_ca_pin_changed_while_the_person_decides_is_shown_again(tmp_path
     assert shown == ["SHA256:old-user", "SHA256:other-user"]
     assert result["declined"] is True
     assert store.pinned("team-a") == CaPins("SHA256:other-user", "SHA256:host")
+
+
+@pytest.mark.asyncio
+async def test_setup_with_the_keys_open_says_that_this_computer_is_set_up(tmp_path) -> None:
+    store = IdentityStore(tmp_path / "vault_keys.json", environment_key="MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=")
+    store.create(identity_id="11111111-1111-4111-8111-111111111111", user_id=1)
+    service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config(), store=store)
+
+    with pytest.raises(VaultUserError, match="this computer is already set up; `servonaut vault status`"):
+        await service.setup(device_name=None, platform=None, recovery_confirmation=lambda _key: True)
