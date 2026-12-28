@@ -12,9 +12,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from servonaut.services.vault import crypto
 from servonaut.services.vault.ca_certificates import when_label
-from servonaut.services.vault.display import EXPOSURE_RESOLUTIONS, device_status_label, terminal_safe
+from servonaut.services.vault.display import EXPOSURE_RESOLUTIONS, device_status_label, safety_number, terminal_safe
 from servonaut.services.vault.items import APP_KEY_LABELS, APP_KEY_TYPES
 
 _EXPOSURE_REASONS = {
@@ -46,15 +45,6 @@ def _text(value: Any, default: str = "") -> str:
 
 def _when(value: Any, default: str = "never") -> str:
     return when_label(value) if value else default
-
-
-def safety_number(fingerprint: Any) -> str:
-    """The safety number of *fingerprint* (hex), or "" where it is not one."""
-    try:
-        raw = bytes.fromhex(fingerprint)
-        return crypto.safety_number(raw) if len(raw) == 32 else ""
-    except (TypeError, ValueError):
-        return ""
 
 
 #: Passed as ``own_fingerprint`` when this computer has a vault key file that could not be opened.

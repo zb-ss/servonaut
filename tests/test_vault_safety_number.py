@@ -1,0 +1,139 @@
+"""The Vault screen shows your own safety number; demo mode hides it in the details panel."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from textual.widgets import DataTable, Static
+
+from servonaut.screens.vault import VaultScreen
+from servonaut.services.vault.display import safety_number
+from tests._async_bounds import wait_until
+from tests.test_vault_screen import _StyledVaultHost
+from tests.test_vault_workspace_views import _Service
+
+pytestmark = pytest.mark.usefixtures("navigation_open")
+
+_OWN = "11" * 32
+_OTHER = "ab" * 32
+_DEVICE = "44444444-4444-4444-8444-444444444444"
+_NUMBER = safety_number(_OWN)
+
+
+class _Waiting(_Service):
+    """A member waiting for the team vault, on a computer whose device the list shows."""
+
+    def __init__(self, *, keys: bool = True) -> None:
+        super().__init__()
+        identity = SimpleNamespace(fingerprint=_OWN, device=SimpleNamespace(device_id=_DEVICE))
+        self.store = SimpleNamespace(identity=identity if keys else None)
+
+    async def status(self):
+        # The service names another identity: the number must not follow it.
+        return {
+            "remote": {"identity": {"identity_id": "i", "trust_status": "confirmed", "fingerprint": _OTHER}},
+            "local_identity": _OWN, "fingerprint": _OWN,
+        }
+
+    async def list_vaults(self):
+        vaults = await super().list_vaults()
+        vaults[1].update(my_role="member", my_grant=None, safety_number=safety_number(_OTHER))
+        return [vaults[1]]
+
+    async def list_devices(self):
+        return [{"device_id": _DEVICE, "name": "work laptop", "platform": "linux", "status": "active",
+                 "safety_number": safety_number(_OTHER)},
+                {"device_id": "55555555-5555-4555-8555-555555555555", "name": "old laptop",
+                 "platform": "linux", "status": "active"}]
+
+
+def _text(screen: Any, selector: str) -> str:
+    return " ".join(str(screen.query_one(selector, Static).render()).split())
+
+
+async def _loaded(app: Any) -> VaultScreen:
+    await wait_until(lambda: isinstance(app.screen, VaultScreen)
+                     and "Identity fingerprint" in str(app.screen.query_one("#vault_status", Static).render()))
+    return app.screen
+
+
+async def _facts(screen: VaultScreen, pilot: Any) -> str:
+    """The details of the selected row, once their delayed redraw has run."""
+    await pilot.pause()
+    await wait_until(lambda: screen._facts_timer is None)
+    return _text(screen, "#vault_inspector_facts")
+
+
+async def _demo(app: Any, pilot: Any, on: bool) -> None:
+    app.demo_mode = on
+    app.screen.refresh_after_demo_toggle()
+    await pilot.pause()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_a_waiting_member_reads_the_number_of_the_keys_held_here(size) -> None:
+    app = _StyledVaultHost(_Waiting())
+    async with app.run_test(size=size) as pilot:
+        screen = await _loaded(app)
+
+        facts = await _facts(screen, pilot)
+
+        assert f"Your safety number: {_NUMBER}" in facts
+        assert "asks you to read it to them" in facts
+        assert safety_number(_OTHER) not in facts
+        # No group of digits is cut where the line wraps.
+        widget = screen.query_one("#vault_inspector_facts", Static)
+        lines = [widget.render_line(row).text for row in range(widget.size.height)]
+        assert [word for line in lines for word in line.split() if word.isdigit() and len(word) == 5] == _NUMBER.split()
+
+
+@pytest.mark.asyncio
+async def test_only_this_computers_own_row_carries_the_number() -> None:
+    app = _StyledVaultHost(_Waiting())
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app)
+        screen.action_devices()
+        await wait_until(lambda: screen._table_mode == "devices")
+
+        assert f"Your safety number: {_NUMBER}" in await _facts(screen, pilot)
+
+        screen.query_one("#vault_table", DataTable).move_cursor(row=1)
+        await wait_until(lambda: "old laptop" in _text(screen, "#vault_inspector_facts"))
+        assert "safety number" not in await _facts(screen, pilot)
+
+
+@pytest.mark.asyncio
+async def test_without_keys_on_this_computer_there_is_no_number() -> None:
+    app = _StyledVaultHost(_Waiting(keys=False))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app)
+
+        assert "safety number" not in await _facts(screen, pilot)
+
+
+@pytest.mark.asyncio
+async def test_demo_mode_hides_the_identifiers_in_the_details_panel() -> None:
+    app = _StyledVaultHost(_Waiting())
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app)
+        await _demo(app, pilot, True)
+
+        facts = await _facts(screen, pilot)
+        assert "Your safety number: (hidden)" in facts and _NUMBER not in facts
+
+        screen.action_devices()
+        await wait_until(lambda: screen._table_mode == "devices")
+        facts = await _facts(screen, pilot)
+        assert "Device ID: (hidden)" in facts and _DEVICE not in facts and _NUMBER not in facts
+
+        screen._roster = [{"display_name": "Sam", "role": "member", "status": "active",
+                           "identity": {"fingerprint": _OTHER}}]
+        screen._table_mode = "roster"
+        screen._render_roster()
+        facts = await _facts(screen, pilot)
+        assert "Fingerprint: (hidden)" in facts and _OTHER not in facts
+
+        await _demo(app, pilot, False)
+        assert _OTHER in await _facts(screen, pilot)

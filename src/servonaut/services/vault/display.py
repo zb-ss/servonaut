@@ -5,6 +5,8 @@ import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
+from . import crypto
+
 # Bidirectional-text controls that can make a shown name read differently.
 _BIDI_CONTROLS = frozenset("‎‏‪‫‬‭‮⁦⁧⁨⁩")
 
@@ -115,6 +117,15 @@ EXPOSURE_RESOLUTIONS = {
     "accepted_risk": "accepted risk",
     "not_deployed": "the key is not on any server",
 }
+
+def safety_number(fingerprint: Any) -> str:
+    """The safety number of *fingerprint* (hex), or "" where it is not one."""
+    try:
+        raw = bytes.fromhex(fingerprint)
+        return crypto.safety_number(raw) if len(raw) == 32 else ""
+    except (TypeError, ValueError):
+        return ""
+
 
 _DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "active": "Active", "revoked": "Revoked"}
 

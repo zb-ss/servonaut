@@ -57,6 +57,7 @@ from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.app_update import needs_app_update
 from servonaut.services.vault.start_over import is_closed_personal, offer, vault_state
 from servonaut.services.vault.display import (
+    safety_number,
     approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, may_change_vault_key, key_change_refusal, own_identity_reported, role_label, roster_status_label,
     key_change_required,
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
@@ -1393,6 +1394,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._link_timer: Optional[Timer] = None
         self._link_checking = False
         self._link_fingerprint = ""
+        self._facts_name_your_number = False
         # Where the vault can't work the screen only says so: no dead controls.
         self._unsupported = platform_support.vault_unsupported()
         self._selected_needs_update = False
@@ -1572,6 +1574,25 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def scrub_for_display(self, value: object) -> str:
         """Redact rendered server/user metadata while preserving local state."""
         return _hide_device_name(self.app, scrub_for_demo(self.app, value), self._device_name)
+
+    def _private_fact(self, label: str, value: object) -> Content:
+        """A fact that identifies you or a computer: not shown in demo mode."""
+        if value and getattr(self.app, "demo_mode", False):
+            value = tr("(hidden)")
+        return self._fact(label, value)
+
+    def _own_safety_facts(self) -> list[Content]:
+        """"Your safety number", made from the keys on this computer; nothing without them."""
+        identity = getattr(getattr(self._service(), "store", None), "identity", None)
+        number = safety_number(getattr(identity, "fingerprint", None))
+        if not number:
+            return []
+        self._facts_name_your_number = True
+        return [self._private_fact(tr("Your safety number"), number)]
+
+    def _own_device_id(self) -> str:
+        identity = getattr(getattr(self._service(), "store", None), "identity", None)
+        return str(getattr(getattr(identity, "device", None), "device_id", "") or "")
 
     def _report_vault_failure(self, lead: Callable[[str], str], exc: BaseException) -> None:
         """Tell the user why a vault read failed; a vault waiting for an identity approval says what to do."""
@@ -1927,7 +1948,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._facts_timer is not None:
             self._facts_timer.stop()
             self._facts_timer = None
+        self._facts_name_your_number = False
         heading, facts = self._inspector_facts()
+        # A narrow screen keeps the facts to one row; your safety number needs more.
+        self.query_one("#vault_inspector").set_class(self._facts_name_your_number, "-own-number")
         if heading != self._facts_heading:
             self._facts_heading = heading
             self.query_one("#vault_inspector_heading", Static).update(heading)
@@ -2023,6 +2047,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         counts = row.get("counts") if isinstance(row.get("counts"), Mapping) else {}
         return [
             self._title_fact(row.get("name") or tr("Unnamed vault")),
+            *self._waiting_facts(row),
             self._fact(tr("Kind"), _KIND_WORD.get(row.get("kind"), row.get("kind"))),
             self._fact(tr("State"), state_word(vault_state(row))),
             self._fact(tr("Items"), counts.get("items", 0)),
@@ -2033,6 +2058,14 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
               else [literal(self._no_key_change_sentence(row))]),
             *self._blocked_facts(row),
         ]
+
+    def _waiting_facts(self, row: Mapping[str, Any]) -> list[Content]:
+        """What a member waiting for a team vault is asked for by the person who lets them in."""
+        number = self._own_safety_facts() if row.get("kind") == "team" and vault_state(row) == "waiting" else []
+        if not number:
+            return []
+        # TRANSLATORS: said to a member; "it" is their safety number, "them" that person.
+        return [*number, literal(tr("The person who lets you in asks you to read it to them."))]
 
     def _blocked_facts(self, row: Mapping[str, Any]) -> list[Content]:
         """Why this vault cannot be opened, under its facts."""
@@ -2100,8 +2133,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _device_facts(self, row: Mapping[str, Any]) -> list[Content]:
         return [
             self._title_fact(row.get("name"), row.get("status"), device_status_label(row.get("status"))),
+            *(self._own_safety_facts()
+              if row.get("device_id") and row.get("device_id") == self._own_device_id() else []),
             self._fact(tr("Platform"), row.get("platform")),
-            self._fact(tr("Device ID"), row.get("device_id")),
+            self._private_fact(tr("Device ID"), row.get("device_id")),
         ]
 
     def _member_facts(self, row: Mapping[str, Any]) -> list[Content]:
@@ -2109,7 +2144,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         return [
             self._title_fact(row.get("display_name") or row.get("user_id"), row.get("status"), roster_status_label(row)),
             self._fact(tr("Role"), role_label(row.get("role"))),
-            self._fact(tr("Fingerprint"), identity.get("fingerprint")),
+            self._private_fact(tr("Fingerprint"), identity.get("fingerprint")),
         ]
 
     def _exposure_facts(self, row: Mapping[str, Any]) -> list[Content]:
