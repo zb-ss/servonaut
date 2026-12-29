@@ -444,6 +444,49 @@ def test_identity_reset_polls_until_confirmed_before_runtime_closes(monkeypatch,
     Service.close.assert_called_once_with()
 
 
+def test_a_wait_of_hours_for_the_reset_email_keeps_going(monkeypatch, capsys) -> None:
+    # Attempt 1,024 is the first whose power of two no float can hold.
+    waits = 1100
+
+    class Service:
+        config = SimpleNamespace(vault=SimpleNamespace(
+            approval_poll_initial_seconds=2.0, approval_poll_max_seconds=10.0,
+        ))
+        approval_poll_delay = VaultCommandService.approval_poll_delay
+        close = MagicMock()
+        reset_impact = AsyncMock(return_value=ResetImpact(has_personal_vault=False))
+        polls = 0
+
+        async def reset_identity(self, **_kwargs):
+            return {"state": "pending_reset", "recovery_key": "offline-only"}
+
+        async def poll_reset_identity(self):
+            self.polls += 1
+            if self.polls <= waits:
+                return {"state": "pending_reset"}
+            return {"state": "confirmed", "device_id": "device-1"}
+
+    slept: list[float] = []
+
+    async def stand_in_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    service = Service()
+    monkeypatch.setattr(vault, "_confirm_recovery_key", lambda _key: True)
+    monkeypatch.setattr(vault.asyncio, "sleep", stand_in_sleep)
+    vault.set_vault_service_factory(lambda: service)
+    try:
+        assert vault.handle_vault_command(_parser().parse_args([
+            "vault", "reset-identity", "--reason", "rotate", "--yes", "--json",
+        ])) == 0
+    finally:
+        vault.set_vault_service_factory(None)
+
+    assert len(slept) == waits
+    assert slept[:4] == [2.0, 4.0, 8.0, 10.0] and set(slept[3:]) == {10.0}
+    assert json.loads(capsys.readouterr().out) == {"state": "confirmed", "device_id": "device-1"}
+
+
 def test_identity_reset_json_emits_only_confirmed_result(monkeypatch, capsys) -> None:
     class Service:
         close = MagicMock()
