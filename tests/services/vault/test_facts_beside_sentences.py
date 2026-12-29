@@ -51,7 +51,7 @@ def asked_of(author: Any, **changes: Any) -> Question:
 def change(monkeypatch: pytest.MonkeyPatch, roster: list, *, me: Any = ALICE) -> Any:
     """One judging with the reading of items taken out: only the questions are made."""
     made = object.__new__(key_change_items._Change)
-    made.client = SimpleNamespace(_switch=ON)
+    made.client = SimpleNamespace(_switch=ON, _state=SimpleNamespace(pinned_keys=lambda *_: None))
     made.vault, made.vault_id, made.wrappers = {"scope": "team:1", "roster": roster}, VAULT, {}
     made.signers = SimpleNamespace(me=me, former=())
     for name, fake in (("refuse_as_before", None), ("item_name", "db"), ("person_name", "somebody"),

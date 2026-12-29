@@ -11,7 +11,7 @@ import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from . import crypto, listed_identity, newer_grants, newer_items
+from . import crypto, listed_identity, newer_grants, newer_items, safety_numbers
 from .chain import FORMAT_TWO, VaultRefused, VerifiedChain, offered_identity
 from .display import quoted_person, shown_text, terminal_safe, unquoted
 from .errors import CONTACT_URL
@@ -20,6 +20,7 @@ from .items import APP_KEY_TYPES
 from .key_change_questions import ItemQuestion, KeyChangeAnswer, about_items, answer_of
 from .newer_vault import own_identity
 from .rewrap_rule import Former, Outcome, Question, Signers, Verdict, both_signatures_verify, judge_items
+from .identity_approval import shown_of
 from .roster_pins import IdentityPinChangedError, decode_b64
 from .team_vault_client import (
     VaultChangedMeanwhileError,
@@ -221,6 +222,16 @@ class _Change:
         return (self.client._switch.ready and me is not None and question.author_user_id == me.user_id
                 and question.author_identity_id != me.identity_id)
 
+    def author_number(self, question: Question) -> str | None:
+        """The number the author of an item is compared by; ``None`` with the newer format off."""
+        if not self.client._switch.ready:
+            return None
+        record = (identities_of(self.vault) or {}).get(question.author_identity_id)
+        if isinstance(record, Mapping) and record.get("fingerprint") == question.author_fingerprint.hex():
+            return shown_of(self.client, self.vault, record).numbers.number
+        return safety_numbers.of_pinned(
+            self.client._switch, self.client._state, question.author_user_id, question.author_fingerprint).number
+
     def standing(self, question: Question) -> str:
         """Where the author of an item stands now, as a code."""
         me = self.signers.me
@@ -395,7 +406,7 @@ class _Change:
             self.wrappers[question.item_id] = str(full.get("wrapper_identity_id"))
             shown.append(ItemQuestion(
                 question, self.item_name(full), self.person_name(question.author_user_id), self.reasons(question),
-                self.standing(question)))
+                self.standing(question), self.author_number(question)))
         named = ", ".join(
             f'{terminal_safe(entry.question.item_id)} "{entry.item_name}"' for entry in shown[:_NAMED])
         if len(shown) > _NAMED:

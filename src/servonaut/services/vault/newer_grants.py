@@ -29,6 +29,11 @@ if TYPE_CHECKING:
 MEMBER_ROLES = frozenset({"member", "admin", "owner"})
 
 
+def may_be_sealed_to(entry: Mapping[str, Any], to: TrustedIdentity | None) -> bool:
+    """Whether the identity a yes was given to may get the key in the place of this roster entry."""
+    return to is not None and entry.get("role") in MEMBER_ROLES and to.user_id == entry.get("user_id")
+
+
 def left_out(entry: Mapping[str, Any]) -> dict[str, Any]:
     """The row of a member who gets no access until they update, by name."""
     return {"user_id": entry.get("user_id"), "reason": APP_UPDATE_REASON, "name": member_label(entry)}

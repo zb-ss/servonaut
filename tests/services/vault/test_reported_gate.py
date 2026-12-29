@@ -59,6 +59,7 @@ def make(variant: str, answer: dict[str, Any], read: Callable[[], Any]) -> None:
 def team(path: Path, status: str = "granted") -> tuple[Team, Api, Any]:
     made = Team((BOB, status, True))
     api = Api()
+    api.vault = made.answer
     return made, api, client(path, api)
 
 

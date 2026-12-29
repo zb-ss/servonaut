@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from servonaut.services.api_client import LONG_TIMEOUT_SECONDS, APIError
 
-from . import crypto_v2, first_recipients, key_change_items, name_marks, newer_grants, review_code, rotation2
+from . import first_recipients, key_change_items, name_marks, newer_grants, review_code, rotation2, safety_numbers
 from .chain import OwnIdentity, VaultRefused, VerifiedRecoveryKey
 from .crypto import VaultCryptoError
 from .display import (
@@ -135,11 +135,15 @@ class Overview:
 
     def recipients(self) -> list[dict[str, Any]]:
         """Who gets the key, for a program to check."""
-        return [{
-            "user_id": entry.user_id, "name": self.names.get(entry.user_id) or f"user {entry.user_id}",
-            "safety_number": crypto_v2.safety_number(entry.identity.fingerprint, entry.identity.keys_fingerprint),
-            "marks": list(self.marks.get(entry.user_id, ())),
-        } for entry in self.review.recipients]
+        rows = []
+        for entry in self.review.recipients:
+            numbers = safety_numbers.covering(entry.identity.fingerprint, entry.identity.keys_fingerprint)
+            rows.append({
+                "user_id": entry.user_id, "name": self.names.get(entry.user_id) or f"user {entry.user_id}",
+                "safety_number": numbers.number, "safety_number_older": numbers.older or None,
+                "marks": list(self.marks.get(entry.user_id, ())),
+            })
+        return rows
 
 
 def _numbered(user_id: int, quoted: str) -> str:

@@ -70,8 +70,11 @@ class Api:
         self.sent: list[tuple[str, str, dict]] = []
         self.answer: dict[str, Any] = {}
         self.me: dict[str, Any] = {}
+        self.vault: dict[str, Any] = {}  # what a read of the vault answers
 
     async def request_signed(self, method: str, path: str, *, json: dict, device: Any) -> dict:
+        if method == "GET" and self.vault:
+            return dict(self.vault)
         self.sent.append((method, path, json))
         return dict(self.answer)
 
@@ -186,6 +189,7 @@ async def test_a_reported_identity_gets_no_access(tmp_path: Path, how: str) -> N
 @pytest.mark.asyncio
 async def test_a_person_who_has_to_be_approved_is_approved_with_their_keys(tmp_path: Path) -> None:
     team, api = Team((BOB, "awaiting_approval", True)), Api()
+    api.vault = team.answer
 
     await GrantProcessor(client(tmp_path, api), strict_verification=True).process_auto_grants(
         team.answer, approval=lambda *_: True)
@@ -279,6 +283,7 @@ async def test_a_stop_at_any_write_leaves_a_state_to_go_on_from(tmp_path: Path, 
     real = VaultLocalState.update
     for stop_at in range(1, 30):
         team, api = Team((BOB, "awaiting_approval", True)), Api()
+        api.vault = team.answer
         reading = client(tmp_path / str(stop_at), api)
         writes: list[None] = []
 

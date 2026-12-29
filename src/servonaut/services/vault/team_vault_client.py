@@ -171,7 +171,10 @@ class VaultIdentityApprovalNeeded(VaultStateError, VaultUserError):
     def __init__(self, vault_id: str, identities: Any) -> None:
         self.vault_id = vault_id
         self.identities: tuple[PendingIdentity, ...] = tuple(identities)
-        if any(identity.seen_for is not None for identity in self.identities):
+        numbers = [getattr(identity, "numbers", None) for identity in self.identities]
+        if numbers and all(said is not None and said.state is safety_numbers.State.WRONG for said in numbers):
+            super().__init__(f"this vault cannot be opened on this computer. {safety_numbers.WRONG_SENTENCE}")
+        elif any(identity.seen_for is not None for identity in self.identities):
             super().__init__(_APPROVAL_NEEDED_DISPUTED_ID)
         elif self.identities and all(identity.registered_again for identity in self.identities):
             super().__init__(_APPROVAL_NEEDED_REGISTERED_AGAIN)

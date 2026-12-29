@@ -265,20 +265,6 @@ class VaultFormat(ABC):
     @abstractmethod
     def approval_message(self, vault_id: str, recipient: TrustedIdentity, approver_identity_id: str) -> bytes: ...
 
-    def _approval_fields(self, recipient: TrustedIdentity) -> dict[str, str]:
-        return {"identity_id": recipient.identity_id, "fingerprint": recipient.fingerprint.hex()}
-
-    def approve(self, vault_id: str, recipient: TrustedIdentity, approver: OwnIdentity) -> dict[str, str]:
-        """The request body that approves a recipient the person has compared.
-
-        Its form goes by the recipient: one with a keys record is approved with
-        both fingerprints, in a vault of either format.
-        """
-        recipient, approver = self._trusted(recipient), self._own(approver)
-        maker = TWO if recipient.has_keys else self
-        message = maker.approval_message(vault_id, recipient, approver.identity_id)
-        return {**maker._approval_fields(recipient), "approval_signature": approver.sign(message)}
-
     # --- items -------------------------------------------------------------
 
     @abstractmethod
@@ -694,9 +680,6 @@ class FormatTwo(VaultFormat):
             vault_id, recipient.user_id, recipient.identity_id, recipient.fingerprint,
             recipient.keys_fingerprint, approver_identity_id,
         )
-
-    def _approval_fields(self, recipient: TrustedIdentity) -> dict[str, str]:
-        return {**super()._approval_fields(recipient), "keys_fingerprint": recipient.keys_fingerprint.hex()}
 
     def _wrap_key(self, vault_key: bytes, version: VerifiedVersion) -> bytes:
         self.check_key(vault_key, version)

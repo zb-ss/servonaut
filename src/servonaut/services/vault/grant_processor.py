@@ -13,7 +13,7 @@ from .held_back import REPORTED, held_back
 from .identity_approval import Shown, approval_body, approve_if_accepted, send_approval, shown_of
 from .reported_holder import approval_stands
 from .roster_pins import IdentityPinChangedError
-from .safety_numbers import State
+from .safety_numbers import State, json_fields
 from .chain import TrustedIdentity
 from .team_vault_client import (
     VaultChangedMeanwhileError,
@@ -200,14 +200,16 @@ class GrantProcessor:
                     await self._approve(vault, entry, shown, identity)
 
             if needs_local_check:
+                moved: list[bool] = []
                 if approval is not None:
                     approved = await approve_if_accepted(
                         self._vaults, vault, recipient,
                         lambda number, changed: approval(entry, number, changed),
-                        changed=is_changed, send=send,
+                        changed=is_changed, send=send, moved=lambda: moved.append(True),
                     )
                 if approved is None:
-                    pending.append(self._pending(entry, shown_of(self._vaults, vault, recipient), is_changed))
+                    row = self._pending(entry, shown_of(self._vaults, vault, recipient), is_changed, moved=bool(moved))
+                    pending.append(row)
                     continue
                 self._vaults.confirm_access(str(vault["vault_id"]), fingerprint)
             if chain is None:
@@ -274,9 +276,7 @@ class GrantProcessor:
         if approved is None:
             return newer_grants.recipient(self._vaults, vault, entry)
         to = approved.numbers.recipient
-        if to is None or entry.get("role") not in newer_grants.MEMBER_ROLES or to.user_id != entry.get("user_id"):
-            return None
-        return to
+        return to if newer_grants.may_be_sealed_to(entry, to) else None
 
     async def _confirm_changed_pin(
         self, vault: Mapping[str, Any], entry: Mapping[str, Any], recipient: Mapping[str, Any],
@@ -300,16 +300,21 @@ class GrantProcessor:
             self._vaults, str(vault["vault_id"]), entry["user_id"],
             approval_body(shown, str(vault["vault_id"]), identity))
 
-    @staticmethod
-    def _pending(entry: Mapping[str, Any], shown: Shown, changed: bool) -> dict[str, Any]:
+    def _pending(
+        self, entry: Mapping[str, Any], shown: Shown, changed: bool, *, moved: bool = False,
+    ) -> dict[str, Any]:
         row = {
             "user_id": int(entry["user_id"]),
             "identity_id": entry["identity"]["identity_id"],
             "safety_number": shown.numbers.number,
             "identity_changed": changed,
         }
+        if self._vaults._switch.ready:
+            row.update(json_fields(shown.numbers))
         if shown.numbers.state is State.WRONG:
             row["reason"] = shown.numbers.reason
+        elif moved:
+            row["reason"] = "keys_changed"
         return row
 
     @staticmethod

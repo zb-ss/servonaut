@@ -35,6 +35,8 @@ WRONG_SENTENCE = (
     "The keys the service lists for this person don't check out. No safety number is shown and "
     "nothing can be approved."
 )
+#: Under a question that shows two numbers.
+COMPARE_FIRST = "Compare the first number. If their Servonaut is older, it shows the second one."
 OWN_UNCHECKED_SENTENCE = (
     "This computer can't show your current safety number. Read it on another computer of yours."
 )
@@ -90,6 +92,33 @@ def roster_form(vault: Mapping[str, Any], identity_id: str) -> Any:
 def plain(fingerprint: bytes) -> Numbers:
     """The number of an identity alone: the only one there is with the newer format off."""
     return Numbers(crypto.safety_number(fingerprint))
+
+
+def of_hex(fingerprint: Any) -> str:
+    """The number of an identity alone, by its fingerprint in hex; ``""`` where it is not one."""
+    try:
+        raw = bytes.fromhex(fingerprint)
+        return plain(raw).number if len(raw) == 32 else ""
+    except (TypeError, ValueError):
+        return ""
+
+
+def covering(fingerprint: bytes, keys_fingerprint: bytes | None) -> Numbers:
+    """The numbers of an identity and of the keys record already checked for it, if it has one."""
+    return plain(fingerprint) if keys_fingerprint is None else _keyed(fingerprint, keys_fingerprint)
+
+
+def json_fields(numbers: Numbers | None) -> dict[str, str | None]:
+    """What `--json` adds beside ``safety_number``; only ever said with the newer format on."""
+    keys = None if numbers is None else numbers.keys_fingerprint
+    return {
+        "safety_number_older": None if numbers is None else numbers.older or None,
+        "keys_fingerprint": None if keys is None else keys.hex(),
+    }
+
+
+def older_line(older: str) -> str:
+    return f"{OLDER_LABEL}: {older}"
 
 
 def of_listed(client: Any, wire: Mapping[str, Any], *, listed: Any = NOT_GIVEN) -> Numbers:
@@ -148,7 +177,7 @@ def lines(numbers: Numbers, label: str = LABEL) -> list[str]:
     """The English lines that show *numbers*; nothing for an alarm, which has its own text."""
     said = [f"{label}: {numbers.number}"] if numbers.number else []
     if numbers.older:
-        said.append(f"{OLDER_LABEL}: {numbers.older}")
+        said.append(older_line(numbers.older))
     if numbers.state is State.UNCHECKED:
         said += [UNCHECKED_SENTENCE, UNCHECKED_REASON]
     elif numbers.state is State.WRONG:

@@ -619,7 +619,7 @@ async def _grants(
 
     async def approve(_vault: Any, entry: Mapping[str, Any], shown: Shown, by: Any) -> None:
         to = shown.numbers.recipient
-        if to is None or entry.get("role") not in newer_grants.MEMBER_ROLES or to.user_id != entry.get("user_id"):
+        if not newer_grants.may_be_sealed_to(entry, to):
             raise VaultRotationBlockedError(
                 f"{_NOT_CHANGED}{terminal_safe(member_label(entry))} cannot be approved as listed.")
         await send_approval(client, run.vault_id, entry["user_id"], approval_body(shown, run.vault_id, by))

@@ -128,7 +128,9 @@ async def test_the_first_change_names_everybody_else_and_the_next_one_nobody(fak
     fingerprint = bytes.fromhex(world.identity(MEMBER)["fingerprint"])
     (person,) = first["first_recipients"]
     assert person["user_id"] == MEMBER and person["name"]
-    assert person["safety_number"] == crypto.safety_number(fingerprint)
+    number = crypto.safety_number(fingerprint) if vault_format == 1 else crypto_v2.safety_number(
+        fingerprint, world.keys_fp(MEMBER))  # the number covers the keys where they are published
+    assert person["safety_number"] == number
     assert second["first_recipients"] == [] and await look(here, vault_id) == []
 
     join(world, vault_id)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import os
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,11 +14,17 @@ from e2e.harness.fake_cloud import vault_wire as wire
 from e2e.harness.fake_cloud.routes_vault_format2 import signed_keys_record
 from e2e.journeys.vault.test_fake_vault_first_recipients import THIRD, computer, join, shared
 from e2e.journeys.vault.test_fake_vault_format2 import MEMBER, OWNER, World
+from servonaut.services.api_client import APIError
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault import crypto, safety_numbers
 from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview, RunAnswers
+from servonaut.services.vault.items import VaultItemService
+from servonaut.services.vault.local_state import VaultLocalState
+from servonaut.services.vault.roster_pins import RosterPins
+from servonaut.services.vault.rotation import RotationService
+from servonaut.services.vault.team_vault_client import TeamVaultClient
 from tests.format2_position import only_on
 
 pytestmark = [pytest.mark.e2e_pr, only_on("the numbers that cover the published keys")]
@@ -365,3 +373,86 @@ async def test_a_changed_identity_with_a_wrong_record_waits_with_the_reason(fake
     [row] = result["pending_confirmation"]
     assert row["safety_number"] == "" and row["reason"]
     assert asked.numbers == [] and sent(here) == []
+
+
+def second_admin(world: World, vault_id: str) -> Any:
+    """Another admin of the team at their own computer, running an app without the newer format."""
+    world.cloud.set_member_role(vault_id, MEMBER, "admin")
+    identity = world.identity(MEMBER)
+    signing_seed, encryption_secret = world.cloud._fixture_keys[MEMBER]
+    local = SimpleNamespace(
+        identity_id=identity["identity_id"], user_id=MEMBER, signing_seed=signing_seed,
+        encryption_secret_key=encryption_secret, fingerprint=identity["fingerprint"], device=None)
+    state = VaultLocalState(Path.home() / "second" / "state.json")
+    pins = RosterPins(
+        lambda: state.load().get("identity_pins", {}),
+        update=lambda change: state.update(lambda data: change(data.setdefault("identity_pins", {}))))
+
+    class Api:
+        format2 = Format2Switch(False)
+
+        async def request_signed(self, method: str, path: str, *, json: dict, device: Any) -> dict:
+            signed_in = world.cloud._user_id
+            world.cloud._user_id = lambda: MEMBER  # the service takes the caller from the sign-in
+            try:
+                response = world.call(
+                    method, path, None if method == "GET" else json, header=None, persona=world.member)
+            finally:
+                world.cloud._user_id = signed_in
+            answer = response.json()
+            if response.status_code >= 400:
+                error = answer["error"]
+                raise APIError(code=error["code"], message="refused", status=response.status_code,
+                               details=error.get("details"))
+            return answer
+
+    api = Api()
+    vaults = TeamVaultClient(api, SimpleNamespace(identity=local, signer=lambda: None), pins, state)
+    return SimpleNamespace(vaults=vaults, api=api, rotation=RotationService(vaults, VaultItemService(api, vaults)))
+
+
+def waiting_as(world: World, vault_id: str, status: str) -> None:
+    """The third member has no key and is listed with *status*."""
+    vault = world.cloud._vaults[vault_id]
+    vault["grants"].pop(THIRD, None)
+    for entry in vault["roster"]:
+        if entry["user_id"] == THIRD:
+            entry.update(status=status, grant_status=status)
+
+
+WAITING = pytest.mark.parametrize("status", ["awaiting_approval", "identity_changed"])
+
+
+@WAITING
+@pytest.mark.asyncio
+async def test_an_approval_with_the_pair_counts_for_an_app_without_the_newer_format(fake_cloud, status):
+    """The service holds the approval; another admin, the format off, can then hand over the key."""
+    world, vault_id, here = await waiting_member(fake_cloud, 1)
+    await run(GRANT_RUN, recording(here), vault_id, Asked(True))
+    assert sent(here)[0]["keys_fingerprint"] == world.keys_fp(THIRD).hex()
+    waiting_as(world, vault_id, status)
+    there = recording(second_admin(world, vault_id))
+    listed = next(row for row in (await there.vaults.get_vault(vault_id))["roster"] if row["user_id"] == THIRD)
+    assert listed["status"] == status and listed["approval"]["keys_fingerprint"] == world.keys_fp(THIRD).hex()
+    asked = Asked(True)
+
+    result = await run(GRANT_RUN, there, vault_id, asked)
+
+    # It asks a person of its own, with the number it knows, and sends its own approval.
+    assert asked.numbers == [numbers_of(world, THIRD)[1]]
+    assert ["keys_fingerprint" in body for body in sent(there)] == [False]
+    assert [row["recipient_user_id"] for row in result["accepted"]] == [THIRD]
+    stored = world.cloud._vaults[vault_id]["approvals"][THIRD]
+    assert stored["keys_fingerprint"] == world.keys_fp(THIRD).hex()  # the pair is kept
+
+
+@WAITING
+@pytest.mark.asyncio
+async def test_the_service_takes_no_key_for_a_member_nobody_approved(fake_cloud, status):
+    world, vault_id, _here = await waiting_member(fake_cloud, 1)
+    waiting_as(world, vault_id, status)
+    grant = {"recipient_user_id": THIRD, "recipient_identity_id": world.identity(THIRD)["identity_id"]}
+
+    answer = world.call("POST", f"/api/v1/vaults/{vault_id}/grants", {"version": 1, "grants": [grant]}, header=None)
+
+    assert answer.status_code == 422 and answer.json()["error"]["details"]["reason"] == "approval_required"

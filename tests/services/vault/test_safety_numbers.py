@@ -195,35 +195,31 @@ def test_the_older_number_goes_with_one_constant(monkeypatch) -> None:
 
 _HOMES = ("crypto", "crypto_v2", "display")
 # Modules that still make a number themselves; this list only gets shorter.
+#: Who may still make a number itself: how often, and why.
 _STILL_DIRECT = {
-    "cli/vault_words.py",
-    "screens/vault.py",
-    "screens/vault_key_change.py",
-    "services/vault/command_service.py",
-    "services/vault/display.py",
-    "services/vault/first_recipients.py",
-    "services/vault/key_change_questions.py",
-    "services/vault/recovery_trust.py",
-    "services/vault/upgrade.py",
+    "screens/vault.py": 1,  # our own number from the fingerprint alone, until the screens take both
+    "screens/vault_key_change.py": 1,  # an author's number from the fingerprint alone, likewise
+    "screens/vault_add_computer.py": 1,  # our own number on a new computer, likewise
 }
 
 
-def _makes_a_number(tree: ast.AST) -> bool:
+def _numbers_made(tree: ast.AST) -> int:
+    """How often a module reaches for a hash function of safety numbers, however it spells the module."""
+    made = 0
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr == "safety_number":
-            if isinstance(node.value, ast.Name) and node.value.id in _HOMES:
-                return True
+            base = node.value
+            made += getattr(base, "attr", getattr(base, "id", "")) in _HOMES
         if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] in _HOMES:
-            if any(alias.name == "safety_number" for alias in node.names):
-                return True
-    return False
+            made += sum(alias.name == "safety_number" for alias in node.names)
+    return made
 
 
 def test_one_module_makes_safety_numbers() -> None:
     source = ROOT / "src" / "servonaut"
     found = {
-        path.relative_to(source).as_posix() for path in source.rglob("*.py")
-        if path.name != "safety_numbers.py" and _makes_a_number(ast.parse(path.read_text("utf-8")))
+        path.relative_to(source).as_posix(): made for path in source.rglob("*.py")
+        if path.name != "safety_numbers.py" and (made := _numbers_made(ast.parse(path.read_text("utf-8"))))
     }
 
     assert found == _STILL_DIRECT

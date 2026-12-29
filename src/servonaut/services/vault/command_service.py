@@ -34,7 +34,11 @@ from servonaut.services.retry_after import retry_after_seconds
 from servonaut.services.team_service import TeamService
 from servonaut.utils.validation import ValidationError
 
-from . import crypto, newer_grants, upgrade
+from .chain import OwnIdentity, VaultRefused
+from .identity_keys import OwnRecord, check_own_record
+from .display import NumberNoted
+from .identity_approval import shown_of
+from . import crypto, newer_grants, safety_numbers, upgrade
 from .identity_map import identities_of
 from .app_keys import AppKeyItems, PersonalVaultNeedsUpdate, PersonalVaultUnopenable
 from .app_update import client_switch, needs_app_update, update_needed_message, vault_called
@@ -160,6 +164,9 @@ from .vault_runs import ends_the_requests, failed_run, stops_every_vault
 
 
 logger = logging.getLogger(__name__)
+
+#: Kept in a member's row until it is handed out, never part of --json.
+_NUMBER_NOTE = "number_note"
 _T = TypeVar("_T")
 
 # Why a vault listed as personal can fail its check; other errors are not about the vault.
@@ -3455,13 +3462,16 @@ class VaultCommandService:
             if not isinstance(identity, Mapping):
                 continue
             fingerprint = self.pins.verify_identity(identity)
+            numbers, more, note = self._member_numbers(vault, identity)
             matches.append({
+                **more,
+                **note,
                 "vault_id": vault_id,
                 "user_id": entry.get("user_id"),
                 "display_name": entry.get("display_name"),
                 "identity_id": identity.get("identity_id"),
                 "fingerprint": fingerprint.hex(),
-                "safety_number": crypto.safety_number(fingerprint),
+                "safety_number": numbers,
                 "grantable": identity.get("grantable") is True,
                 "approved_here": self.pins.is_pinned(identity) and not self.pins.differs_from_current(identity),
                 "earlier_identities": earlier.get(entry.get("user_id"), []),
@@ -3474,9 +3484,59 @@ class VaultCommandService:
                     matches.append({
                         "vault_id": vault_id, "user_id": user_id, "display_name": None,
                         "identity_id": None, "fingerprint": None, "safety_number": None,
+                        **(safety_numbers.json_fields(None) if client_switch(self.vaults).ready else {}),
                         "grantable": False, "approved_here": False, "earlier_identities": rows,
                     })
         return matches
+
+    def _member_numbers(
+        self, vault: Mapping[str, Any], identity: Mapping[str, Any],
+    ) -> tuple[str | None, dict[str, Any], dict[str, str]]:
+        """The number of a listed identity, what `--json` adds to it, and the sentence it needs."""
+        shown = shown_of(self.vaults, vault, identity).numbers
+        if not client_switch(self.vaults).ready:
+            return shown.number, {}, {}
+        said = {
+            safety_numbers.State.WRONG: safety_numbers.WRONG_SENTENCE,
+            safety_numbers.State.UNCHECKED:
+                f"{safety_numbers.UNCHECKED_SENTENCE} {safety_numbers.UNCHECKED_REASON}",
+        }.get(shown.state)
+        note = {} if said is None else {_NUMBER_NOTE: said}
+        return shown.number or None, safety_numbers.json_fields(shown), note
+
+    async def own_numbers(self, remote: Mapping[str, Any] | None = None) -> safety_numbers.Numbers | None:
+        """Our own numbers; ``None`` with the newer format off.
+
+        They come from what this computer stored.  Keys never stored here count
+        only where the listed record matches the one this computer derives.
+        *remote* is an identity status already read.
+        """
+        switch, local = client_switch(self.vaults), self.store.identity
+        if not switch.ready or local is None:
+            return None
+        fingerprint = bytes.fromhex(local.fingerprint)
+        published = self.state.published_keys(fingerprint)
+        if remote is None:
+            try:
+                remote = await self.identity.status()
+            except Exception as exc:  # the number is shown from what is stored
+                logger.debug("Could not ask what the service lists for us: %s", type(exc).__name__)
+        wire = remote.get("identity") if isinstance(remote, Mapping) else None
+        if not isinstance(wire, Mapping) or wire.get("fingerprint") != local.fingerprint:
+            wire = {}
+        alarm, matched = False, None
+        if wire and switch.usable():
+            me = OwnIdentity(
+                local.identity_id, local.user_id, bytes(local.signing_seed), bytes(local.encryption_secret_key))
+            try:
+                if check_own_record(me, wire, published=published) is OwnRecord.PUBLISHED:
+                    matched = bytes.fromhex(wire["keys_v2"]["keys_fingerprint"])
+            except VaultRefused as exc:
+                alarm = exc.code in ("own_keys_differ", "own_keys_vanished")
+        if published is None and matched is not None:
+            return safety_numbers.covering(fingerprint, matched)
+        return safety_numbers.own(
+            switch, self.state, fingerprint, listed_record=wire.get("keys_v2"), alarm=alarm)
 
     async def verify_member(self, *, member: str) -> dict[str, Any]:
         """Return one verified roster identity's safety number.
@@ -3510,7 +3570,8 @@ class VaultCommandService:
         merged = self._merge_member_matches(matches)
         if len(merged) != 1:
             raise ValueError("member selector is ambiguous; use the numeric user id")
-        return merged[0]
+        note = merged[0].pop(_NUMBER_NOTE, None)
+        return merged[0] if note is None else NumberNoted(note, **merged[0])
 
     @staticmethod
     def _merge_member_matches(matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -4100,12 +4161,16 @@ class VaultCommandService:
         for key, identity in identities.items():
             if not isinstance(identity, Mapping) or str(identity.get("identity_id")) != str(key) or str(key) in active:
                 continue
-            fingerprint = self.pins.verify_identity(identity)
+            self.pins.verify_identity(identity)
             approved_here = self.pins.is_pinned(identity)
+            numbers, more, _note = self._member_numbers(vault, identity)
+            if not approved_here and more:
+                more = safety_numbers.json_fields(None)
             # A number this computer does not trust is never read out from here.
             found.setdefault(identity.get("user_id"), []).append({
+                **more,
                 "identity_id": str(key),
-                "safety_number": crypto.safety_number(fingerprint) if approved_here else None,
+                "safety_number": numbers if approved_here else None,
                 "approved_here": approved_here,
             })
         return found

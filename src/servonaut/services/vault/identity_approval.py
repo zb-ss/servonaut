@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from servonaut.services.api_client import APIError
@@ -52,6 +52,14 @@ class ShownNumber(str):
         said = super().__new__(cls, numbers.number)
         said.numbers, said.again = numbers, again
         return said
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """A copy is made from the numbers, not from the text, without the checked keys: they cannot be serialised."""
+        return _said_again, (replace(self.numbers, recipient=None), self.again)
+
+
+def _said_again(numbers: Numbers, again: bool) -> ShownNumber:
+    return ShownNumber(numbers, again=again)
 
 
 def shown_of(client: Any, vault: Mapping[str, Any], identity: Mapping[str, Any]) -> Shown:
@@ -158,6 +166,7 @@ async def approve_if_accepted(
     client: Any, vault: Mapping[str, Any], identity: Mapping[str, Any],
     answer: Callable[[ShownNumber, bool], Any], *, changed: bool,
     send: Callable[[Shown], Awaitable[None]] | None = None,
+    moved: Callable[[], None] | None = None,
 ) -> Shown | None:
     """Pin *identity* on a yes, send what the yes is for, then keep its id as approved.
 
@@ -181,7 +190,9 @@ async def approve_if_accepted(
     async def ask(is_changed: bool) -> bool:
         nonlocal shown
         current = shown_of(client, vault, identity)
-        for _question in range(2):  # once more where the listed keys changed meanwhile
+        for question in range(2):  # once more where the listed keys changed meanwhile
+            if question and not current.numbers.approvable:
+                break  # what is listed by now cannot be approved
             if not await yes_to(current, is_changed):
                 return False
             if current.keys_fingerprint is None:  # no published keys shown, so none to compare
@@ -194,6 +205,8 @@ async def approve_if_accepted(
             if now is None:
                 return False
             current = now
+        if moved is not None:
+            moved()
         return False
 
     def pin_both(pins_change: Callable[[dict[str, str]], None]) -> None:

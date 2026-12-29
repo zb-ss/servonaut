@@ -164,11 +164,9 @@ EXPOSURE_RESOLUTIONS = {
 
 def safety_number(fingerprint: Any) -> str:
     """The safety number of *fingerprint* (hex), or "" where it is not one."""
-    try:
-        raw = bytes.fromhex(fingerprint)
-        return crypto.safety_number(raw) if len(raw) == 32 else ""
-    except (TypeError, ValueError):
-        return ""
+    from . import safety_numbers  # it reaches back into this module
+
+    return safety_numbers.of_hex(fingerprint)
 
 
 _DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "active": "Active", "revoked": "Revoked"}
@@ -356,6 +354,21 @@ def approval_question(entry: Mapping[str, Any]) -> str:
 _REPORTED_LINE = "The Servonaut service lists this vault identity as reported lost or stolen."
 
 
+#: Said before a question that is put a second time.
+_ASKED_AGAIN = "The vault changed while you were answering. Look again: this may differ from what you saw."
+
+
+def _number_lines(safety_number: str) -> list[str]:
+    """The lines that show the number of a question, with the older one where there are two."""
+    numbers = getattr(safety_number, "numbers", None)
+    if numbers is None:
+        return [f"Safety number: {safety_number}"]
+    from . import safety_numbers  # it reaches back into this module
+
+    said = safety_numbers.lines(numbers)
+    return [*said, safety_numbers.COMPARE_FIRST] if numbers.older else said
+
+
 def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) -> list[str]:
     named = any(str(entry.get(key) or "").strip() for key in ("display_name", "name", "email"))
     label = member_label(entry) if named else f"a former member (user {entry.get('user_id')})"
@@ -368,19 +381,19 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
             "vault back, and change the vault key right away.",
             f"Items saved under that identity are shown as they are; this computer can't tell whether {label} "
             "saved them. Check them before you use them.",
-            f"Safety number: {safety_number}",
+            *_number_lines(safety_number),
             "Accept only if they confirm exactly this safety number over a channel you trust.",
         ]
     if entry.registered_again:
         who = registered_question_who(entry)
         first = who[:1].upper() + who[1:]
-        number = f"Safety number: {safety_number}"
+        number = _number_lines(safety_number)
         if entry.reported:
-            number = f"{_REPORTED_LINE} {number}"
+            number[0] = f"{_REPORTED_LINE} {number[0]}"
         if not entry.seen_for:
             return [
                 f"{first}'s vault identity was registered again, with the same keys you approved before.",
-                number,
+                *number,
                 f"Approve it only if {who} confirms that they did this.",
             ]
         said = (
@@ -390,14 +403,14 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
         if entry.seen_number:
             other = "the other keys" if entry.seen_for_self else entry.seen_for
             said.append(f"Safety number of {other}: {entry.seen_number}")
-        return [*said, number, f"Compare this safety number with {who} before approving."]
+        return [*said, *number, f"Compare this safety number with {who} before approving."]
     if entry.retired and entry.was_reported:
         whose = "your account" if entry.is_own_account else label
         return [
             f"This earlier vault identity of {whose} was reported as lost or stolen.",
             "Approving it lets this computer open the vault's older keys and change the vault key.",
             "Whoever has what was lost can show the same number today.",
-            f"Safety number: {safety_number}",
+            *_number_lines(safety_number),
             "Compare the safety number with one written down before the report. Without one, leave it unapproved.",
         ]
     if entry.retired and entry.replaced is not None:
@@ -405,7 +418,7 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
         when = f" on {entry.replaced}" if entry.replaced else ""
         return [
             f"This is an earlier vault identity of {whose}, which was replaced{when}.",
-            f"Safety number: {safety_number}",
+            *_number_lines(safety_number),
             "Compare the safety number with a computer or a note that still shows it.",
         ]
     if entry.retired:
@@ -441,7 +454,7 @@ def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) 
             "confirm they set Servonaut up again (a new computer, a reset): otherwise someone "
             "else may be using their account."
         )
-    lines.append(f"Safety number: {safety_number}")
+    lines.extend(_number_lines(safety_number))
     if own:
         lines.append("Approve it only if you created this identity on one of your own computers.")
         if entry.retired:
@@ -462,8 +475,9 @@ def member_approval_lines(entry: Mapping[str, Any], safety_number: str, changed:
     not the one this computer saw before. Every value may come from another
     user: callers show the lines as inert text.
     """
+    again = [_ASKED_AGAIN] if getattr(safety_number, "again", False) else []
     if isinstance(entry, IdentityApprovalRequest):
-        return _identity_request_lines(entry, safety_number)
+        return [*again, *_identity_request_lines(entry, safety_number)]
     role = str(entry.get("role") or "").strip()
     label = f"{member_label(entry)}{f' ({role})' if role else ''}"
     if changed and entry.get("status") == "granted":
@@ -478,9 +492,9 @@ def member_approval_lines(entry: Mapping[str, Any], safety_number: str, changed:
             "confirm they set Servonaut up again (a new computer, a reset): otherwise someone "
             "else may be using their account."
         )
-    lines.append(f"Safety number: {safety_number}")
+    lines.extend(_number_lines(safety_number))
     lines.append("Approve only if they confirm exactly this safety number over a channel you trust.")
-    return lines
+    return [*again, *lines]
 
 
 def grant_summary(results: Any) -> str:
@@ -512,6 +526,10 @@ def grant_summary(results: Any) -> str:
         terminal_safe(run[key])
         for run in runs for key in ("rotation_blocked", "rotation_not_allowed") if run.get(key)
     ]
+    if any(entry.get("safety_number") == "" for entry in pending):
+        from .safety_numbers import WRONG_SENTENCE  # it reaches back into this module
+
+        standing.append(WRONG_SENTENCE)
     standing += [str(run["unnamed_holders_note"]) for run in runs if run.get("unnamed_holders_note")]
     standing += [said for run in runs if (said := first_recipients_sentence(run.get("first_recipients")))]
     identity_sentences = _identity_sentences(runs)
@@ -648,6 +666,10 @@ class KeyWithheld(dict):
     def __init__(self, words: str, **row: Any) -> None:
         super().__init__(row)
         self.words = words
+
+
+class NumberNoted(KeyWithheld):
+    """A member's row whose number needs a sentence beside it: *words*, not part of --json."""
 
 
 class ServiceSaid(KeyWithheld):

@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from servonaut.services.format2_switch import release_switch
+from servonaut.services.vault.safety_numbers import json_fields
 from servonaut.services.vault import crypto
 from tests.services.vault.fake_state import FakeState
 from servonaut.services.vault.items import VaultItemService
@@ -217,6 +219,11 @@ def test_unpinned_identity_outside_the_roster_is_untrusted_but_does_not_fail_the
     )]
 
 
+def _newer_row_keys() -> dict:
+    """What a waiting row says besides, with the newer format on: nobody here has published keys."""
+    return json_fields(None) if release_switch().ready else {}
+
+
 @pytest.mark.asyncio
 async def test_auto_grants_skip_an_unconfirmed_member_and_grant_the_confirmed_one() -> None:
     from unittest.mock import AsyncMock
@@ -354,7 +361,7 @@ async def test_a_member_with_a_changed_identity_stays_pending_until_the_approver
 
     assert unattended["pending_confirmation"] == [{
         "user_id": 3, "identity_id": member["identity_id"],
-        "safety_number": safety_number, "identity_changed": True,
+        "safety_number": safety_number, "identity_changed": True, **_newer_row_keys(),
     }]
     client._signed.assert_not_awaited()
     assert client._pins.is_pinned(former)
@@ -583,7 +590,7 @@ async def test_a_granted_member_with_a_stale_pin_is_confirmed_without_a_new_gran
 
     assert unattended["pending_confirmation"] == [{
         "user_id": 3, "identity_id": member["identity_id"],
-        "safety_number": safety_number, "identity_changed": True, "already_granted": True,
+        "safety_number": safety_number, "identity_changed": True, **_newer_row_keys(), "already_granted": True,
     }]
     assert client._pins.is_pinned(former) and not client._pins.is_pinned(member)
 
