@@ -164,7 +164,7 @@ _KNOWN_HERE = {
     "own_earlier": "It was an earlier vault identity of yours, which this computer approved before.",
     "gone": "It was {name}, who is no longer a member. This computer knew their vault identity before.",
     "member": "It was {name}, a member of this team who is no owner or admin.",
-    "earlier": "It was an earlier vault identity of {name}, {role} of this team. They have a newer one now.",
+    "earlier": "It was an earlier vault identity of {name}, {role} of this team.",
 }
 _KNOWN_OWNER_OR_ADMIN = "It was {name}, {role} of this team. This computer knew their vault identity before."
 #: The same where only the service says who it was.
@@ -215,6 +215,8 @@ def _who_gave(giver: GiverFacts) -> str:
     # Whom this computer knew, it names as it noted them.
     name = giver.noted_name or giver.name
     said = _KNOWN_HERE.get(giver.whose, _KNOWN_OWNER_OR_ADMIN).format(name=name, role=terminal_safe(giver.role))
+    if giver.whose == "earlier" and giver.newer_listed:
+        said = f"{said} They have a newer one now."
     if giver.whose != "own_earlier" and name != giver.name and giver.role:
         said = f"{said} The service now calls them {giver.name}."
     return said

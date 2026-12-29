@@ -73,6 +73,19 @@ def unopenable_sentence(exc: BaseException) -> Optional[str]:
     return _PERSONAL_SENTENCES.get(exc.problem or "")
 
 
+def unfinished_sentence(vault_id: str, *, waiting: bool) -> str:
+    """What to say of a vault shown as recovered with its key not changed; *waiting*: identities to approve."""
+    finish = tr(
+        "The service shows this vault as recovered with its recovery key, with its key not changed yet. "
+        "Finish with `servonaut vault escrow recover --vault {vault}`.", vault=vault_id)
+    if not waiting:
+        return finish
+    first = tr(
+        "This vault cannot be opened on this computer until a vault identity is approved. "
+        "Choose Process grants (g) to compare its safety number.")
+    return f"{first} {finish}"
+
+
 def state_word(state: str) -> str:
     """The word for a ``vault_state`` code."""
     return _STATE_WORDS[state]

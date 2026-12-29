@@ -148,3 +148,13 @@ def test_polling_passes_no_approval_and_logs_a_closed_vault(caplog):
     with caplog.at_level("WARNING"):
         asyncio.run(scenario())
     assert f"Vault {VAULT_C} cannot be opened" in caplog.text
+
+
+def test_a_vault_that_is_not_finished_recovering_is_logged_as_that(caplog):
+    from servonaut.services.vault import background
+
+    background._LOGGED_BLOCKED_VAULTS.clear()
+    with caplog.at_level("WARNING"):
+        background.log_blocked_vault(VAULT_A, unfinished=True)
+
+    assert [record.getMessage() for record in caplog.records] == [f"Vault {VAULT_A} is not finished recovering."]

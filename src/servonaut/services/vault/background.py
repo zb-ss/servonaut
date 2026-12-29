@@ -46,7 +46,7 @@ def _is_canonical_uuid(value: Any) -> bool:
         return False
 
 
-def log_blocked_vault(vault_id: Any) -> None:
+def log_blocked_vault(vault_id: Any, *, unfinished: bool = False) -> None:
     """Log once per vault that it needs an identity approval; the text names no member, item or number."""
     # The id comes from an unverified response: only a canonical UUID is logged or remembered
     # by itself; anything else shares one fixed placeholder, so the set stays small.
@@ -54,6 +54,9 @@ def log_blocked_vault(vault_id: Any) -> None:
     if label in _LOGGED_BLOCKED_VAULTS:
         return
     _LOGGED_BLOCKED_VAULTS.add(label)
+    if unfinished:
+        logger.warning("Vault %s is not finished recovering.", label)
+        return
     logger.warning("Vault %s cannot be opened on this computer until a vault identity is approved.", label)
 
 
