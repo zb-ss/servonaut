@@ -7,7 +7,11 @@ import pytest
 from textual.widgets import Button, DataTable, Input, Static
 
 from servonaut.screens.vault import VaultRecoveryConfirmModal
-from servonaut.screens.vault_recovery_keys import RemoveRecoveryKeyScreen, VaultRecoveryLabelModal
+from servonaut.screens.vault_recovery_keys import (
+    NewRecoveryKeyModal,
+    RemoveRecoveryKeyScreen,
+    VaultRecoveryLabelModal,
+)
 from servonaut.services.vault.crypto_v2 import format_vault_recovery_key
 from servonaut.services.vault.errors import CONTACT_URL, VaultUserError
 from servonaut.services.vault.recovery_key_admin import RemovalRefused
@@ -473,6 +477,33 @@ async def test_the_result_says_what_became_of_the_key(made, says, never) -> None
         assert says in line, line
         if never is not None:
             assert never not in line, line
+
+
+@pytest.mark.asyncio
+async def test_no_field_of_the_shown_key_has_the_focus_even_for_a_moment(monkeypatch) -> None:
+    focused: list[str | None] = []
+    set_focus = NewRecoveryKeyModal.set_focus
+
+    def noted(screen, widget, *args, **kwargs):
+        focused.append(getattr(widget, "id", None))
+        return set_focus(screen, widget, *args, **kwargs)
+
+    monkeypatch.setattr(NewRecoveryKeyModal, "set_focus", noted)
+    app = _StyledVaultHost(_KeyService())
+    async with app.run_test(size=(160, 50)) as pilot:
+        dialog = await _to_key_dialog(app, pilot, await _open(app, pilot))
+        await wait_until(lambda: dialog.focused is not None)
+        await pilot.pause()
+        assert set(focused) == {"vault_recovery_cancel"}, focused
+
+
+@pytest.mark.asyncio
+async def test_a_shown_key_that_failed_without_a_sentence_says_where_to_look() -> None:
+    app = _StyledVaultHost(_KeyService(made=RuntimeError("x")))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _open(app, pilot)
+        assert await _make(app, pilot, screen) == (
+            "Making the new recovery key failed (RuntimeError). Look in the list whether it is there.")
 
 
 @pytest.mark.asyncio

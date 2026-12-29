@@ -12,7 +12,7 @@ from servonaut.i18n import tr, trc, trn
 from servonaut.screens._vault_command_words import failure_words, said_words
 from servonaut.screens._vault_questions import VaultQuestions
 from servonaut.services.vault.display import rotation_summary
-from servonaut.services.vault.errors import CONTACT_URL
+from servonaut.services.vault.errors import CONTACT_URL, VaultUserError
 from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.team_vault_client import VaultKeyChangeSuperseded, VaultKeyChangeUnknown
 from servonaut.utils.markup import cell, literal
@@ -40,12 +40,17 @@ def _written_day(added: Any) -> str:
 
 
 def not_made_sentence(
-    app: Any, exc: Exception, shown: list[Any], questions: Any, scrub: Callable[[object], str],
+    app: Any, exc: Exception, shown: list[Any], questions: Any, scrub: Callable[[object], str], *, check: str,
 ) -> str:
-    """What became of a key that was not made; *shown* holds the dialogs that showed one."""
+    """What became of a key that was not made; *shown* holds the dialogs that showed one.
+
+    *check* says where to look, for a failure that doesn't say itself what became of a shown key.
+    """
     reason = scrub(failure_words(app, exc))
     if shown and shown[0].was_cancelled:
         return tr("No recovery key was made. The key that was shown is worthless.")
+    if shown and not isinstance(exc, VaultUserError):
+        return tr("Making the new recovery key failed ({reason}). {check}", reason=reason, check=check)
     # After the key was shown, and after a question, the service's sentence says what became of it.
     if shown or (questions is not None and questions.declined):
         return reason
@@ -351,7 +356,8 @@ class RecoveryKeysPart:
                     vault_id=vault_id, label=label, recovery_confirmation=confirm, ask=questions.ask, terminal=True)
         except Exception as exc:
             await self._after_recovery_change(vault_id, not_made_sentence(
-                self.app, exc, shown, questions, self.scrub_text))
+                self.app, exc, shown, questions, self.scrub_text,
+                check=tr("Look in the list whether it is there.")))
             return
         await self._after_recovery_change(vault_id, made_sentence(
             self.app, label, made, vault=self.scrub_text(self._vault_name(vault_id)), scrub=self.scrub_text))

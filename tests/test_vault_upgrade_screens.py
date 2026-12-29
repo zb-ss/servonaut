@@ -391,15 +391,11 @@ async def _label_dialog(opened) -> VaultRecoveryLabelModal:
     return opened.app.screen
 
 
-def _on_cancel(opened) -> bool:
-    """The dialog's own focus. While it is built, its first field holds it for a moment."""
-    return getattr(opened.app.screen.focused, "id", None) == "vault_recovery_cancel"
-
-
 async def _key_dialog(opened) -> NewRecoveryKeyModal:
     label = await _label_dialog(opened)
     label.query_one("#vault_key_label_continue", Button).press()
-    await wait_until(lambda: isinstance(opened.app.screen, NewRecoveryKeyModal) and _on_cancel(opened))
+    await wait_until(lambda: isinstance(opened.app.screen, NewRecoveryKeyModal)
+                     and opened.app.screen.focused is not None)
     await wait_for_layout(opened.app.screen)
     return opened.app.screen
 
@@ -422,7 +418,8 @@ async def test_the_one_removed_keys_label_is_filled_in_and_the_new_key_is_named(
         label.query_one("#vault_key_label_continue", Button).press()
         await wait_until(lambda: isinstance(opened.app.screen, NewRecoveryKeyModal))
         dialog = opened.app.screen
-        await wait_until(lambda: _on_cancel(opened))
+        await wait_until(lambda: dialog.focused is not None)
+        assert dialog.focused.id == "vault_recovery_cancel"
         await _keep(opened, dialog)
         said = opened.text()
         assert f"“{VAULT}” now uses stronger encryption." in said

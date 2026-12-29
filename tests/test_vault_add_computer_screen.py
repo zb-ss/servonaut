@@ -237,8 +237,17 @@ async def _tick(pilot, dialog, *indexes, read: bool = True) -> None:
     for index in indexes:
         box = dialog.query_one(f"#vdf_take_{index}", Checkbox)
         box.value = True
+    await pilot.pause(0.2)
     if read:
-        dialog.query_one("#vdf_main").scroll_end(animate=False)
+        await _read_through(pilot, dialog)
+
+
+async def _read_through(pilot, dialog) -> None:
+    """Page down to the end, so that every row was on screen."""
+    box = dialog.query_one("#vdf_main")
+    while box.scroll_y < box.max_scroll_y:
+        await pilot.press("pagedown")
+        await pilot.pause()
     await pilot.pause(0.2)
 
 
@@ -299,8 +308,13 @@ async def test_nothing_is_replaced_before_the_list_was_read_to_its_end() -> None
         await _tick(pilot, dialog, 0, read=False)
         button, box = _replace(dialog), dialog.query_one("#vdf_main")
         assert button.display and button.disabled
-        assert box.border_subtitle == "Scroll to the end to replace anything"
-        box.scroll_end(animate=False)
+        assert box.border_subtitle == "Scroll through the whole list before you continue."
+        box.scroll_end(animate=False)  # a jump leaves the rows in between unread
+        await pilot.pause(0.2)
+        assert button.disabled
+        box.scroll_home(animate=False)
+        await pilot.pause()
+        await _read_through(pilot, dialog)
         await wait_until(lambda: not button.disabled)
         box.scroll_home(animate=False)  # once read, it stays read
         await pilot.pause(0.2)
