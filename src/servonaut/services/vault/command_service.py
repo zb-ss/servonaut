@@ -110,7 +110,7 @@ from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name,
 from .key_change_questions import KeyChangeAnswer
 from .local_state import LocalStateError, VaultLocalState
 from . import background, onboarding
-from . import recovery_use
+from . import recovery_read, recovery_use
 from .removal import StartOverFlow, recovery_key_labels, seen_gone_in_this_run
 from .start_over import (
     StartOverConfirmation,
@@ -503,6 +503,7 @@ async def _process_vault_grants(
     approved += outcome["approved"]
     waiting = outcome["pending"]
     reported_items = earlier_change = keys_line = unnamed = None
+    key_notes: list[str] = []
     held = False
     rotation = vault.get("rotation", {})
     reported_keys: list[Any] = []
@@ -523,6 +524,7 @@ async def _process_vault_grants(
             reported_items = (rotated or {}).get("reported_items_note")
             earlier_change = (rotated or {}).get("earlier_change")
             keys_line = (rotated or {}).get("recovery_keys_line")
+            key_notes = list((rotated or {}).get("recovery_key_change_notes") or ())
             unnamed = (rotated or {}).get("unnamed_holders_note")
             if taken:
                 # The rest of this run must not use the key that was just replaced.
@@ -546,6 +548,7 @@ async def _process_vault_grants(
     run.pop("earlier_change", None)
     run.pop("rotation_not_allowed", None)
     run.pop("recovery_keys_line", None)
+    run.pop("recovery_key_change_notes", None)
     run.pop("unnamed_holders_note", None)
     run.pop("reported_recovery_keys", None)
     if reported_keys:
@@ -554,6 +557,8 @@ async def _process_vault_grants(
         run["unnamed_holders_note"] = unnamed
     if keys_line:
         run["recovery_keys_line"] = keys_line
+    if key_notes:
+        run["recovery_key_change_notes"] = key_notes
     if is_administrator and key_change_required(vault) and not may_change_vault_key(vault):
         run["rotation_not_allowed"] = key_change_not_allowed(vault, reported=_own_reported(service, vault))
     if reported_items:
@@ -1079,9 +1084,14 @@ class VaultCommandService:
 
     async def recovery_notice(self, vault_id: str) -> list[str]:
         """What to say before a recovery key of the newer format is typed; raises where it cannot help."""
-        await self.vaults.get_vault(vault_id)
-        if not _verified_newer(self.vaults, vault_id):
-            return []
+        try:
+            await self.vaults.get_vault(vault_id)
+        except recovery_read.STOPS:
+            if self.vaults.stopped_read(vault_id) is None:
+                raise  # not a read a recovery can ask about
+        else:
+            if not _verified_newer(self.vaults, vault_id):
+                return []
         return await recovery_use.notice(self.vaults, vault_id)
 
     async def escrow_recovery_refusal(self, vault_id: str) -> str | None:
@@ -3845,8 +3855,13 @@ class VaultCommandService:
         refusal = await self.escrow_recovery_refusal(vault_id)
         if refusal is not None:
             raise VaultUserError(refusal)
-        vault = await self.vaults.get_vault(vault_id)
-        if _verified_newer(self.vaults, vault_id):
+        try:
+            vault, stopped = await self.vaults.get_vault(vault_id), False
+        except recovery_read.STOPS:
+            if self.vaults.stopped_read(vault_id) is None:
+                raise
+            vault, stopped = None, True
+        if stopped or _verified_newer(self.vaults, vault_id):
             return await recovery_use.recover(
                 self.rotation, vault_id, escrow_key, ask=ask,
                 key_change=lambda answer, typed: self.rotation.rotate(vault_id, ask=answer, typed=typed))

@@ -410,6 +410,7 @@ class RotationService:
         kept = dict(typed or {})  # and what either attempt is shown
         reported_answers: dict[tuple[str, ...], bool] = {}
         removed: list[str] = []  # keys already removed, to be said if the change then stops
+        other_keys: list[str] = []  # those of them that were listed with other keys than printed ones
         if approval is not None and key_change_items.switched_on(self._vaults):
             approval = keeping_a_no(approval)
         try:
@@ -417,7 +418,7 @@ class RotationService:
                 return self._with_earlier(vault_id, await self._rotate_once(
                     vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved,
                     typed=kept, reported_answers=reported_answers,
-                    removed=removed))
+                    removed=removed, other_keys=other_keys))
             except Exception as exc:
                 if not _changed_meanwhile(exc):
                     raise
@@ -426,15 +427,18 @@ class RotationService:
                 return self._with_earlier(vault_id, await self._rotate_once(
                     vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved,
                     typed=kept, reported_answers=reported_answers,
-                    removed=removed))
+                    removed=removed, other_keys=other_keys))
             except Exception as exc:
                 if _changed_meanwhile(exc):
                     raise VaultChangedMeanwhileError(_twice_ahead(first, exc) or _twice_differed(exc)) from exc
                 raise
         except Exception as exc:
-            if not removed:
+            if not removed and not other_keys:
                 raise
-            raise VaultRotationBlockedError(_after_removal(vault_id, removed, exc)) from exc
+            said = _after_removal(vault_id, [*removed, *other_keys], exc)
+            if other_keys:
+                said = f"{said} {rotation2.DO_NOT_RESET}"
+            raise VaultRotationBlockedError(said) from exc
 
     def _with_earlier(self, vault_id: str, result: dict[str, Any]) -> dict[str, Any]:
         made = getattr(self._vaults, "take_earlier_change", lambda _vault_id: None)(vault_id)
@@ -446,6 +450,7 @@ class RotationService:
         self, vault_id: str, *, approval: Approval | None, recovery_key: RecoveryKeyAnswer | None,
         ask: KeyChangeAnswer | None, waits: _ReadWaits, approved: list[Mapping[str, Any]],
         typed: dict[str, bytes], reported_answers: dict[tuple[str, ...], bool], removed: list[str],
+        other_keys: list[str],
     ) -> dict[str, Any]:
         vault = await self._vaults.get_vault(vault_id)
         if not may_change_vault_key(vault):
@@ -458,7 +463,8 @@ class RotationService:
             raise VaultRotationBlockedError(twice)
         if rotation2.takes(self._vaults, vault_id):
             result = await rotation2.rotate_once(
-                self, vault, approval=approval, ask=ask, waits=waits, approved=approved, typed=typed)
+                self, vault, approval=approval, ask=ask, waits=waits, approved=approved, typed=typed,
+                other_removed=other_keys)
             result.pop("reported_recovery_keys", None)  # never taken from the service
             return result
         old_key = self._vaults.open_my_grant(vault)

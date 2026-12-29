@@ -205,6 +205,16 @@ def check_own_record(identity: OwnIdentity, wire: Any, *, published: bytes | Non
     return OwnRecord.PUBLISHED if _signed(record, identity) else OwnRecord.DAMAGED
 
 
+def shown_keys_fingerprint(wire: Mapping[str, Any], shown: Any) -> bytes | None:
+    """The keys fingerprint of an offered identity whose keys record it signed; ``None``: it has none."""
+    if wire.get("keys_v2") is None:
+        return None
+    record = _parse(wire["keys_v2"])
+    if not _signed(record, shown):
+        raise VaultRefused("keys_invalid", identity_id=shown.identity_id)
+    return record.fingerprint
+
+
 def peer_keys(
     wire: Any, trusted: TrustedIdentity, *, pinned: bytes | None, listed: Any = NOT_GIVEN
 ) -> PeerKeys:

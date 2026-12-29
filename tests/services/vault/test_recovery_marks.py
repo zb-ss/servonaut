@@ -9,7 +9,7 @@ import pytest
 
 from servonaut.services import format2_switch
 from servonaut.services.api_client import APIError
-from servonaut.services.vault import recovery_setup, recovery_use
+from servonaut.services.vault import recovery_use
 from servonaut.services.vault.chain import OwnIdentity
 from servonaut.services.vault.display import member_approval_lines
 from servonaut.services.vault.identity_review import IdentityReview
@@ -273,51 +273,7 @@ async def test_a_recovery_asks_for_the_paper_of_a_key_an_approved_earlier_identi
 
     await owner.recover(ask=says_yes(asked, False))
 
-    assert [question.type_to_keep for question in asked] == [True]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("own", [True, False], ids=["own account", "somebody else"])
-async def test_a_giver_nobody_here_knows_is_named_by_a_number(tmp_path: Path, own: bool) -> None:
-    owner = Reset(tmp_path)
-    await owner.lose()
-    await owner.approve_earlier()
-    other = person("e") if own else BOB
-    owner.service.answer["identities"][other.identity_id] = keyed(other)
-    answered = owner.service.request_signed
-
-    async def by_another(method: str, path: str, **kwargs: Any) -> dict:
-        got = await answered(method, path, **kwargs)
-        if path.endswith("recovery-challenge"):
-            got["escrow_grant"]["granter_identity_id"] = other.identity_id
-        return got
-
-    owner.service.request_signed = by_another
-
-    with pytest.raises(VaultUserError, match="somebody this computer does not know") as said:
-        await owner.recover(ask=says_yes([]))
-
-    assert other.identity_id[:8] in str(said.value)
-    assert ("grants process" in str(said.value)) is own and ("safety number" in str(said.value)) is own
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("role", ["member", "viewer", "off the list"])
-async def test_who_gave_the_key_counts_whatever_their_role_is_today(tmp_path: Path, role: str) -> None:
-    owner = Loser(tmp_path)
-    await owner.lose()
-    if role == "off the list":
-        owner.service.answer["identities"][BOB.identity_id] = keyed(BOB)
-        owner.client._pins.observe(keyed(BOB))
-    else:
-        add_member(owner, role)
-    case = await recovery_setup.read_case(owner.client, VAULT)
-
-    assert BOB.identity_id in recovery_use._givers(owner.client, case)
-
-    owner.service.answer["identities"][BOB.identity_id]["trust_status"] = "compromised"
-    case = await recovery_setup.read_case(owner.client, VAULT)
-    assert BOB.identity_id not in recovery_use._givers(owner.client, case)
+    assert [question.type_to_keep for question in asked if question.giver is None] == [True]
 
 
 @pytest.mark.asyncio

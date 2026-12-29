@@ -28,6 +28,7 @@ from . import crypto, crypto_v2, hybrid_kem
 from .chain import (
     FORMAT_ONE,
     FORMAT_TWO,
+    OfferedIdentity,
     OwnIdentity,
     TrustedIdentity,
     VaultRefused,
@@ -457,11 +458,15 @@ class VaultFormat(ABC):
         grant: Mapping[str, Any],
         version: VerifiedVersion,
         recovery: VerifiedRecoveryKey,
-        granter: TrustedIdentity,
+        granter: TrustedIdentity | OfferedIdentity,
         secret: bytes,
     ) -> bytes:
-        """The vault key from the recovery key's grant.  *secret* is the parsed recovery key."""
-        version, granter = self._version(version), self._trusted(granter)
+        """The vault key from the recovery key's grant.  *secret* is the parsed recovery key.
+
+        Only the signing key of *granter* is used; whether it may be believed is the caller's to decide.
+        """
+        require(isinstance(granter, (TrustedIdentity, OfferedIdentity)), "unverified")
+        version = self._version(version)
         recovery = self._recovery(recovery, version.vault_id)
         require(isinstance(grant, Mapping), "malformed")
         require(grant.get("granter_identity_id") == granter.identity_id, "other_identity")
@@ -767,14 +772,16 @@ class FormatTwo(VaultFormat):
 
     def verify_grant_proof(
         self, record: Mapping[str, Any], version: VerifiedVersion, recovery: VerifiedRecoveryKey,
-        granter: TrustedIdentity,
+        granter: TrustedIdentity | OfferedIdentity,
     ) -> bool:
         """Whether *record* shows that *granter* gave this recovery key the key of *version*.
 
         ``False``: there is no proof for this version by this granter.  A proof
-        that is there and wrong is refused, never read as no proof.
+        that is there and wrong is refused, never read as no proof.  As with
+        :meth:`open_recovery_grant`, whether *granter* may be believed is the caller's to decide.
         """
-        version, granter = self._version(version), self._trusted(granter)
+        require(isinstance(granter, (TrustedIdentity, OfferedIdentity)), "unverified")
+        version = self._version(version)
         recovery = self._recovery(recovery, version.vault_id)
         require(isinstance(record, Mapping) and record.get("escrow_id") == recovery.escrow_id,
                 "grant_proof_invalid")

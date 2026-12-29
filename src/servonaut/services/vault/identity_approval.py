@@ -55,4 +55,5 @@ async def approve_if_accepted(
     if send is not None:
         await send()
     client.roster.approve(identity)
+    client.note_compared(identity)
     return True

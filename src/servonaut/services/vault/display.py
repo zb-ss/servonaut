@@ -578,11 +578,13 @@ def _recovery_key_lines(runs: list[Mapping[str, Any]]) -> list[str]:
     """Which recovery keys open the vaults whose key was changed in this run."""
     lines = []
     for run in runs:
-        if not run.get("recovery_keys_line"):
+        notes = run.get("recovery_key_change_notes") or ()
+        said = [str(line) for line in (run.get("recovery_keys_line"), *notes) if line]
+        if not said:
             continue
         name = (run.get("vault") or {}).get("name")
         about = f'In "{shown_text(name)}": ' if len(runs) > 1 and name else ""
-        lines.append(about + str(run["recovery_keys_line"]))
+        lines.append(about + " ".join(said))
     return lines
 
 
@@ -757,6 +759,7 @@ def rotation_summary(result: Any) -> str:
         sentences.append(reported)
     if answer.get("state_note"):
         sentences.append(str(answer["state_note"]))
+    sentences += [str(note) for note in answer.get("recovery_key_change_notes") or ()]
     return " ".join(sentences)
 
 

@@ -8,6 +8,7 @@ from typing import Any
 
 from .display import terminal_safe
 from .recovery_key_v2 import RecoveryKeyQuestion
+from .recovery_trust import GiverFacts
 from .removed_keys import ReturnedKey, quoted_label, short_id
 from .rewrap_rule import Question
 
@@ -57,6 +58,8 @@ class KeyChangeQuestion:
     about: tuple[object, ...] = ()
     #: A yes is the printed recovery key, typed: the answer is that text.
     type_to_keep: bool = False
+    #: Who gave the vault key to a recovery key, when the question is about going on with it.
+    giver: GiverFacts | None = None
     # What a screen shows beside the sentences; an answer does not depend on any of it.
     kind: str = field(default="", compare=False)
     #: Another set of items is asked about after this one.
@@ -149,6 +152,96 @@ def about_recovery_key(
 def about_returned_key(question: ReturnedKey) -> KeyChangeQuestion:
     """A key of ``removed_keys.returned_keys``."""
     return KeyChangeQuestion(question.lines, question.prompt, kind="returned_key", returned=question)
+
+
+_GIVER_KNOWN = (
+    'Vault "{vault}": before you\'re let back in, check who gave the vault key to this recovery key.')
+_GIVER_NOTHING_TO_COMPARE = (
+    'Vault "{vault}": this computer knows nobody there from well before it lost access, so it can\'t check who '
+    "gave the vault key to this recovery key.")
+#: Who gave the key, where this computer knew them: by ``GiverFacts.whose``.
+_KNOWN_HERE = {
+    "own_earlier": "It was an earlier vault identity of yours, which this computer approved before.",
+    "gone": "It was {name}, who is no longer a member. This computer knew their vault identity before.",
+    "member": "It was {name}, a member of this team who is no owner or admin.",
+    "earlier": "It was an earlier vault identity of {name}, {role} of this team. They have a newer one now.",
+}
+_KNOWN_OWNER_OR_ADMIN = "It was {name}, {role} of this team. This computer knew their vault identity before."
+#: The same where only the service says who it was.
+_SAID_BY_THE_SERVICE = {
+    "own_earlier": (
+        "The service says it was an earlier vault identity of yours. This computer doesn't know it from before "
+        "it lost access."),
+    "gone": (
+        "The service says it was somebody who is no longer a member (user {user_id}). This computer doesn't know "
+        "their vault identity from before it lost access."),
+    "earlier": (
+        "The service says it was an earlier vault identity of {name}, {role} of this team. This computer doesn't "
+        "know it from before it lost access."),
+}
+_SAID_OF_A_MEMBER = (
+    "The service says it was {name}, {role} of this team. This computer first saw their vault identity shortly "
+    "before it lost access, or after that.")
+_REPORTED = (
+    "That identity was reported as lost or stolen. Whoever had it may have read or changed items in this vault. "
+    "You're shown every item saved with it before it's kept.")
+_NOT_REPORTED = "No report about that identity is known here."
+_ANOTHER_ADMIN = (
+    "Another owner or admin can still let you back in. That's the better way: it needs no yes about this.")
+_NO_PROOF_OF_MAKER = (
+    "The service's record of this recovery key is incomplete or wrong: it doesn't show which of your identities "
+    "made the key.")
+_WRONG_PROOF = "The service's record of this recovery key holds a wrong proof for this identity."
+_CONFIRMED_AS_YOURS = "This recovery key confirms that the identity was yours."
+_COMPARE = (
+    "Compare it with a note or a device from before the loss. With nothing to compare it with, your yes rests on "
+    "the service's word alone.")
+_COMPARE_IF_NOTED = "If you wrote that number down before the loss, compare it now."
+_NOT_NOTED = (
+    "If you didn't, your yes rests on the service's word alone: the vault and its items are then whatever the "
+    "service shows.")
+_WHAT_A_YES_DOES = (
+    "A yes lets you back in and changes the vault key right away. It counts for this recovery only and approves "
+    "nobody.")
+_ALSO_VERSIONS = " It also accepts the changes of the vault key that identity made, in this vault only."
+_WITHOUT_A_YES = "Without a yes nothing is changed, and you can run this again."
+
+
+def _who_gave(giver: GiverFacts) -> str:
+    """Who it was, saying apart what this computer knew and what only the service says."""
+    if not giver.known_before:
+        return _SAID_BY_THE_SERVICE.get(giver.whose, _SAID_OF_A_MEMBER).format(
+            name=giver.name, role=terminal_safe(giver.role), user_id=giver.user_id)
+    # Whom this computer knew, it names as it noted them.
+    name = giver.noted_name or giver.name
+    said = _KNOWN_HERE.get(giver.whose, _KNOWN_OWNER_OR_ADMIN).format(name=name, role=terminal_safe(giver.role))
+    if giver.whose != "own_earlier" and name != giver.name and giver.role:
+        said = f"{said} The service now calls them {giver.name}."
+    return said
+
+
+def about_giver(
+    giver: GiverFacts, vault_name: str, *, others_can_help: bool, made_versions: bool = False,
+) -> KeyChangeQuestion:
+    """Whether to go on with a recovery whose vault key came from *giver*.
+
+    *made_versions*: *giver* also made versions that only this yes accepts.
+    """
+    nothing = giver.nothing_known and not giver.known_before
+    lines = [(_GIVER_NOTHING_TO_COMPARE if nothing else _GIVER_KNOWN).format(vault=vault_name), _who_gave(giver)]
+    lines.append(_REPORTED if giver.reported else _NOT_REPORTED)
+    if giver.registered_the_key and giver.tag in ("missing", "wrong"):
+        lines.append(_NO_PROOF_OF_MAKER)
+    elif giver.tag == "wrong":
+        lines.append(_WRONG_PROOF)
+    if giver.reported and giver.tag == "verified":
+        lines.append(_CONFIRMED_AS_YOURS)
+    lines.append(f"Safety number: {giver.safety_number}")
+    lines.extend((_COMPARE_IF_NOTED, _NOT_NOTED) if nothing else (_COMPARE,))
+    if others_can_help:
+        lines.append(_ANOTHER_ADMIN)
+    lines.extend((_WHAT_A_YES_DOES + (_ALSO_VERSIONS if made_versions else ""), _WITHOUT_A_YES))
+    return KeyChangeQuestion(tuple(lines), "Go on with the recovery?", giver=giver, kind="giver")
 
 
 async def answer_of(ask: Callable[[KeyChangeQuestion], Any], question: KeyChangeQuestion) -> Any:

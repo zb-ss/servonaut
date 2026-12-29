@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import sys
 import time
@@ -36,10 +37,11 @@ def servonaut_cmd() -> list[str]:
     return [sys.executable, "-c", _NEWER_APP]
 
 
-def _at_terminal(journey, home, servonaut_cmd, *args, yes: bool = True, paper: str = ""):
+def _at_terminal(journey, home, servonaut_cmd, *args, yes: bool = True, paper: str = "", no_to: str = ""):
     """Run one command on a pty: yes to each question, the asked groups of a shown recovery key.
 
-    *paper* is typed where the printed recovery key is asked for.
+    *paper* is typed where the printed recovery key is asked for.  A question shown
+    after the words of *no_to* is answered with no.
     """
     process, master = _start_on_pty(
         [*servonaut_cmd, *args], env=journey.child_env(home), cwd=home.base, size=(250, 50))
@@ -68,7 +70,7 @@ def _at_terminal(journey, home, servonaut_cmd, *args, yes: bool = True, paper: s
                 os.write(master, b"\n")
                 printed.append("named")
             else:
-                os.write(master, b"y\n" if yes else b"n\n")
+                os.write(master, b"n\n" if not yes or (no_to and no_to in text) else b"y\n")
                 asked += 1
         returncode = process.wait(timeout=40)
     finally:
@@ -177,3 +179,119 @@ def test_the_printed_key_brings_a_lost_vault_back_and_changes_its_key(
     assert vault._vaults[vault_id]["current_version"] == 3
     shown = cli(home, "vault", "status")
     assert paper not in shown.stdout + shown.stderr
+
+
+_GIVER_QUESTION = "Go on with the recovery?"
+
+
+def _new_identity_on_a_new_computer(journey, fake_cloud, cli, account_home, servonaut_cmd):
+    """A team vault with one item and a printed key; its owner then starts again elsewhere."""
+    from e2e.journeys.vault.test_start_over_newer_cli import TEAM_ID, TEAM_SLUG, _import_key, _reset_identity
+
+    _configure_test_custody(journey)
+    fake_cloud.configure(plan="teams", mcp_connections=0)
+    fake_cloud.account.configure(teams=[])
+    fake_cloud.account.create_team(
+        name="Example team", slug=TEAM_SLUG, team_id=TEAM_ID, owner_user_id=fake_cloud.entitlements()["user_id"])
+    fake_cloud.vault.set_format2(publish_keys=True, upgrades=True)
+    before = account_home("newer-recovery-before")
+    setup, _key = _setup_with_recovery_confirmation(journey, before, servonaut_cmd)
+    assert setup.returncode == 0, setup.text
+    _assert_only_getpass_tty_access(journey)
+    created = cli(before, "vault", "create", "--team", TEAM_SLUG, "--name", "Team vault", "--json")
+    assert created.returncode == 0, created.describe()
+    vault_id = json.loads(created.stdout)["vault_id"]
+    _import_key(cli, before, vault_id)
+    code, made = _at_terminal(
+        journey, before, servonaut_cmd, "vault", "escrow", "setup", "--vault", vault_id, "--label", "safe")
+    assert code == 0, made
+    journey.take_escapes()  # getpass opens the pty of the test as /dev/tty
+    paper = next(word for word in made.split() if word.startswith("SVTR2-"))
+
+    here = account_home("newer-recovery-here")
+    _reset_identity(journey, fake_cloud, here, servonaut_cmd)
+    return here, vault_id, paper
+
+
+def _sent_to_recovery_keys(fake_cloud):
+    return [
+        request["path"].rsplit("/", 1)[1] for request in fake_cloud.requests(method="POST")
+        if "/escrow/" in request["path"]]
+
+
+def test_an_owner_with_a_new_identity_on_a_new_computer_gets_back_in_with_the_printed_key(
+    journey, fake_cloud, cli, account_home, servonaut_cmd,
+):
+    here, vault_id, paper = _new_identity_on_a_new_computer(journey, fake_cloud, cli, account_home, servonaut_cmd)
+
+    code, recovered = _at_terminal(
+        journey, here, servonaut_cmd, "vault", "escrow", "recover", "--vault", vault_id, paper=paper)
+
+    assert code == 0, recovered
+    assert _GIVER_QUESTION in recovered, recovered
+    assert "It also accepts the changes of the vault key" in recovered, recovered
+    assert "Recovered, and the vault key was changed." in recovered, recovered
+    listed = cli(here, "vault", "list")
+    assert listed.returncode == 0 and "Team vault" in listed.stdout, listed.describe()
+    items = cli(here, "vault", "items", "--vault", vault_id, "--json")
+    assert items.returncode == 0, items.describe()
+    assert json.loads(items.stdout), items.describe()
+
+
+def test_an_owner_who_says_no_to_who_gave_the_vault_key_changes_nothing(
+    journey, fake_cloud, cli, account_home, servonaut_cmd,
+):
+    here, vault_id, paper = _new_identity_on_a_new_computer(journey, fake_cloud, cli, account_home, servonaut_cmd)
+    version = fake_cloud.vault._vaults[vault_id]["current_version"]
+    sent = len(_sent_to_recovery_keys(fake_cloud))
+
+    code, said = _at_terminal(
+        journey, here, servonaut_cmd, "vault", "escrow", "recover", "--vault", vault_id, paper=paper,
+        no_to=_GIVER_QUESTION)
+
+    assert code != 0 and _GIVER_QUESTION in said, said
+    assert "Nothing was recovered and nothing was changed." in " ".join(said.split()), said
+    assert _sent_to_recovery_keys(fake_cloud)[sent:] == ["recovery-challenge"]
+    assert fake_cloud.vault._vaults[vault_id]["current_version"] == version
+
+
+def test_a_recovery_whose_key_change_failed_is_finished_on_the_other_computer(
+    journey, fake_cloud, cli, account_home, servonaut_cmd, monkeypatch,
+):
+    here, vault_id, paper = _new_identity_on_a_new_computer(journey, fake_cloud, cli, account_home, servonaut_cmd)
+    # The owner's other computer: the same sign-in and identity, and it has recovered nothing.
+    other = account_home("newer-recovery-other")
+    shutil.copytree(here.base, other.base, dirs_exist_ok=True, symlinks=True)
+    vault = fake_cloud.vault
+    change = vault._format2_rotate
+    failed: list[bool] = []
+
+    def once(*args, **kwargs):
+        if failed:
+            return change(*args, **kwargs)
+        failed.append(True)
+        return web.json_response({"error": {"code": "server_error", "message": "later"}}, status=500)
+
+    monkeypatch.setattr(vault, "_format2_rotate", once)
+    code, recovered = _at_terminal(
+        journey, here, servonaut_cmd, "vault", "escrow", "recover", "--vault", vault_id, paper=paper)
+    assert failed and code != 0, recovered
+    version = vault._vaults[vault_id]["current_version"]
+    sent = len(_sent_to_recovery_keys(fake_cloud))
+
+    code, told = _at_terminal(journey, other, servonaut_cmd, "vault", "rotate", "--vault", vault_id)
+
+    said = " ".join(told.split())
+    assert code != 0 and f"servonaut vault escrow recover --vault {vault_id}" in said, told
+    assert "Process grants" not in said, told
+
+    code, finished = _at_terminal(
+        journey, other, servonaut_cmd, "vault", "escrow", "recover", "--vault", vault_id, paper=paper)
+
+    assert code == 0, finished
+    assert _GIVER_QUESTION in finished and "Recovered, and the vault key was changed." in finished, finished
+    # Nothing was recovered a second time: the key change was all that was left.
+    assert _sent_to_recovery_keys(fake_cloud)[sent:] == []
+    assert vault._vaults[vault_id]["current_version"] == version + 1
+    items = cli(other, "vault", "items", "--vault", vault_id, "--json")
+    assert items.returncode == 0 and json.loads(items.stdout), items.describe()

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import VaultUserError
-from .format2_state import Format2State, discard_in
+from .format2_state import Format2State, discard_in, note_accepted
 from .state_lock import remove_stale_temporaries, state_lock
 
 # For a head recorded without saying what it was checked against.
@@ -226,7 +226,13 @@ class VaultLocalState(Format2State):
 
         self.update(settle)
 
-    def owe_recovery_key_change(self, note: Any) -> None:
+    def accept_recovery(self, accepted: Any, note: Any) -> None:
+        """What a recovery goes on with and the note of its key change, in one write before the request."""
+        if (accepted.binding.vault_id, accepted.binding.escrow_id) != (note.vault_id, note.escrow_id):
+            raise LocalStateError("Refusing to note one recovery as another")
+        self.owe_recovery_key_change(note, also=lambda state: note_accepted(state, note.user_id, accepted))
+
+    def owe_recovery_key_change(self, note: Any, *, also: Callable[[dict[str, Any]], None] | None = None) -> None:
         """The note of a recovery and, with it, the mark that everybody is asked about again.
 
         Both are written before the request goes out, and no answer takes the
@@ -239,6 +245,8 @@ class VaultLocalState(Format2State):
             if found is None or found.get("user_id") not in (None, note.user_id):
                 _put(state, "ask_before_access", note.vault_id,
                      {"user_id": note.user_id, "confirmed": []})
+            if also is not None:
+                also(state)
 
         self.owe_rotation(note, also=mark)
 
