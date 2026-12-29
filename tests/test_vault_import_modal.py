@@ -976,7 +976,7 @@ async def test_ctrl_f_focuses_the_search_box(tmp_path: Path) -> None:
             await wait_until(lambda: app.focused is modal.query_one("#vault_import_search"))
 
 
-def _many_host(tmp_path: Path, count: int = 12):
+def _many_host(tmp_path: Path, count: int = 12, *, team_vault: bool = False):
     """A host whose local files and Bitwarden items are ``key-1`` .. ``key-N``."""
     from textual.app import App
 
@@ -1000,7 +1000,8 @@ def _many_host(tmp_path: Path, count: int = 12):
             return True
 
         def on_mount(self) -> None:
-            self.push_screen(VaultImportModal(service, "vault-1", tmp_path, session_service=session))
+            self.push_screen(VaultImportModal(
+                service, "vault-1", tmp_path, session_service=session, team_vault=team_vault))
 
     async def immediate_thread(function, *args, **kwargs):
         return function(*args, **kwargs)
@@ -1039,6 +1040,24 @@ async def test_import_button_counts_selected_keys_hidden_by_the_filter(tmp_path:
             modal.query_one("#vault_import_search").value = ""
             await _press(app, pilot, "#vault_import_none")
             await wait_until(lambda: button.disabled and label_words(button) == "Import selected (0)")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_vault", [True, False])
+async def test_only_a_personal_vault_starts_with_the_local_keys_ticked(tmp_path: Path, team_vault: bool) -> None:
+    """Everybody with access can copy a key out of a team vault, so none goes there unasked."""
+    from textual.widgets import Button
+
+    app, patches = _many_host(tmp_path, 3, team_vault=team_vault)
+    with patches[0], patches[1]:
+        async with app.run_test(size=(100, 30)) as pilot:
+            modal, picker = await _open_many(app, pilot, "local", 3)
+            button = modal.query_one("#vault_import_confirm", Button)
+            ticked = 0 if team_vault else 3
+            await wait_until(lambda: label_words(button) == f"Import selected ({ticked})")
+            assert button.disabled is team_vault
+            await _press(app, pilot, "#vault_import_all")
+            await wait_until(lambda: label_words(button) == "Import selected (3)" and not button.disabled)
 
 
 @pytest.mark.asyncio

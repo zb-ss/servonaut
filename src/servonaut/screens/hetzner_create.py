@@ -73,6 +73,7 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickBox
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.redrawn_table import RedrawnTable
 
@@ -203,7 +204,7 @@ class HetznerCreateScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen)
                         ),
                         Input(placeholder=tr("e.g. demo-web-01"), id="hetzner_input_name"),
                         *(
-                            [Checkbox(tr("Mark as disposable for reviewed cleanup"), id="hetzner_create_disposable")]
+                            [TickBox(tr("Mark as disposable for reviewed cleanup"), id="hetzner_create_disposable")]
                             if self._source_image is None else []
                         ),
                         classes="compute-form-section compute-identity-section",

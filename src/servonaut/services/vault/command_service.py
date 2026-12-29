@@ -13,6 +13,7 @@ import datetime as datetime_module
 import hmac
 import inspect
 import logging
+import math
 import os
 import platform as platform_module
 import re
@@ -83,6 +84,7 @@ from .errors import (
     VaultAppUpdateNeeded,
     VaultDeviceRejected,
     VaultUserError,
+    keys_of_another_account,
     is_transport_failure,
     loggable_failure,
     vault_failure_reason,
@@ -90,7 +92,7 @@ from .errors import (
 from .grant_processor import GrantProcessor, describe_run
 from .identity_review import IdentityReview, RunAnswers
 from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform
-from .identity_store import IDENTITY_EXISTS, IdentityStore, IdentityStoreError
+from .identity_store import IDENTITY_EXISTS, IdentityStore, IdentityStoreError, home_relative
 from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
@@ -1007,9 +1009,14 @@ class VaultCommandService:
         if (
             isinstance(initial, bool) or not isinstance(initial, (int, float)) or initial <= 0
             or isinstance(maximum, bool) or not isinstance(maximum, (int, float)) or maximum < initial
+            or not math.isfinite(maximum)
         ):
             raise VaultStateError("vault approval polling configuration is invalid")
-        return min(float(initial) * (2 ** attempt), float(maximum))
+        # A wait can last for hours: stop doubling at the maximum, a float can't
+        # hold the power of two of a large attempt number.
+        if attempt >= math.ceil(math.log2(maximum) - math.log2(initial)):
+            return float(maximum)
+        return min(math.ldexp(float(initial), attempt), float(maximum))
 
     def set_device_pending_callback(
         self, callback: Callable[[Mapping[str, Any]], Any] | None,
@@ -1156,6 +1163,7 @@ class VaultCommandService:
         recovery_confirmation: Callable[[str], bool | Awaitable[bool]],
     ) -> dict[str, Any]:
         self._apply_key_store_setting()
+        await self.refuse_other_account_keys()
         if self.store.identity is not None:
             raise VaultUserError("this computer is already set up; `servonaut vault status` shows how it stands")
         # A new facade starts locked. Never replace that ciphertext based on a
@@ -1292,6 +1300,7 @@ class VaultCommandService:
     ) -> dict[str, Any]:
         """Restore an identity bundle into a freshly registered local device."""
         self._apply_key_store_setting()
+        await self.refuse_other_account_keys()
         # A mistyped key is refused here, before a device is registered for it.
         _check_recovery_key(recovery_key)
         user_id = await self._user_id()
@@ -1338,6 +1347,7 @@ class VaultCommandService:
         terminal response destroys them.
         """
         self._apply_key_store_setting()
+        await self.refuse_other_account_keys()
         user_id = await self._user_id()
         self.store.check_can_keep_key(user_id)
         pending = self.identity.begin_pending_device()
@@ -1473,6 +1483,7 @@ class VaultCommandService:
         self, *, reason: str, recovery_confirmation: Callable[[str], bool | Awaitable[bool]] | None = None,
     ) -> dict[str, Any]:
         """Create a replacement only after its recovery key has been recorded."""
+        await self.refuse_other_account_keys()
         user_id = await self._user_id()
         replacement = self.store.generate_identity(identity_id=str(uuid.uuid4()), user_id=user_id)
         try:
@@ -1589,6 +1600,22 @@ class VaultCommandService:
             logger.debug("Could not tell the signed-in account (%s)", type(exc).__name__)
             return None
 
+    async def keys_belong_to_another_account(self) -> bool:
+        """Whether the key file here names another account than the one signed in.
+
+        ``False`` when either cannot be told: saving keys checks the file again.
+        """
+        owner = _key_file_owner(self)
+        if owner is None:
+            return False
+        account = await self._account_of_keys()
+        return type(account) is int and owner != account
+
+    async def refuse_other_account_keys(self) -> None:
+        """Stop before anything is asked or sent that would end in replacing another account's keys."""
+        if await self.keys_belong_to_another_account():
+            raise VaultUserError(keys_of_another_account(home_relative(self.store.path)))
+
     async def next_step(self, status: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """What this user should do next with their vault (fixed text, safe to show)."""
         if status is None:
@@ -1597,7 +1624,7 @@ class VaultCommandService:
         owner = _key_file_owner(self)
         account = await self._account_of_keys() if owner is not None else None
         if type(account) is int and owner != account:
-            return onboarding.KEYS_OTHER_ACCOUNT.to_dict()
+            return onboarding.keys_other_account(home_relative(self.store.path)).to_dict()
         if step is onboarding.RESET_IDENTITY:
             step = onboarding.before_reset(step, await self.reset_impact())
         if step in (onboarding.ADD_DEVICE, onboarding.RECOVER_DEVICE) and self.store.has_persisted_identity():
@@ -4317,6 +4344,10 @@ class VaultCommandService:
 
     async def ca_status(self, *, team: str) -> dict[str, Any]:
         return (await self._ca(team).get_status()).to_dict()
+
+    async def ca_server_names(self, *, team: str) -> dict[str, str]:
+        """Shared server names by id; empty when they can't be read."""
+        return await self._team_server_names(team)
 
     async def ca_enable(self, *, team: str) -> dict[str, Any]:
         return (await self._ca(team).enable()).to_dict()

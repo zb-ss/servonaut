@@ -33,6 +33,7 @@ SHA_PINNED_WORKFLOWS = (
     "release-install-scripts.yml",
     "release-mirror.yml",
     "release.yml",
+    "unit-suite.yml",
     "waiting-for-author.yml",
 )
 
@@ -353,11 +354,126 @@ def _mcp_publisher_script() -> str:
     return textwrap.dedent(step.split("        run: |\n", 1)[1])
 
 
-def test_publish_test_gate_runs_pytest_in_parallel() -> None:
-    source = (WORKFLOWS / "publish.yml").read_text(encoding="utf-8")
-    steps = _steps(_jobs(source)["test"])
-    run_step = next(step for step in steps if step.startswith("name: Run tests"))
-    assert re.search(r"^\s*run: python -m pytest\b.*\s-n auto\b", run_step, re.MULTILINE)
+def _workflow_jobs(name: str) -> dict[str, str]:
+    return _jobs((WORKFLOWS / name).read_text(encoding="utf-8"))
+
+
+def _release_suite() -> str:
+    return _workflow_jobs("unit-suite.yml")["unit"]
+
+
+def _condition(job: str) -> str:
+    """A job's `if`, folded to one line."""
+    match = re.search(r"^    if: (>-\n((?:      .*\n)+)|.*\n)", job, re.MULTILINE)
+    assert match, job
+    return " ".join((match.group(2) or match.group(1)).split())
+
+
+def test_release_suite_parts_are_complete() -> None:
+    assert set(_workflow_jobs("unit-suite.yml")) == {"unit"}
+    job = _release_suite()
+    matrix = re.search(r"^      matrix:\n((?:        .*\n)+)", job, re.MULTILINE)
+    assert matrix
+    entries = [line.strip() for line in matrix.group(1).splitlines()]
+    (parts,) = [line for line in entries if not line.startswith("#")]
+    listed = re.fullmatch(r"shard: \[([0-9, ]+)\]", parts)
+    assert listed, "the parts are the only matrix dimension"
+    shards = [int(value) for value in listed.group(1).split(",")]
+    assert len(shards) > 1 and shards == list(range(1, len(shards) + 1))
+    # N is the number of jobs, so it can't disagree with the list.
+    assert "SERVONAUT_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}\n" in job
+
+
+def test_release_suite_runs_everything_and_cannot_pass_by_skipping() -> None:
+    job = _release_suite()
+    assert "      fail-fast: false\n" in job
+    assert re.search(r"^    timeout-minutes: [0-9]+\n", job, re.MULTILINE)
+    assert not re.search(r"^    if:", job, re.MULTILINE)
+    assert "continue-on-error" not in job
+    assert 'SERVONAUT_TEST_ALL_THEMES: "1"' in job
+    (run,) = [step for step in _steps(job) if step.startswith("name: Run tests")]
+    assert "if:" not in run
+    (command,) = re.findall(r"^\s*run: (python -m pytest.*)$", run, re.MULTILINE)
+    assert " -n auto " in command and " -p tests._ci_shard " in command
+    # Nothing is left out of the release run, the screenshot tests included.
+    assert "--ignore" not in command and "--deselect" not in command
+    assert " -k " not in command and " -m " not in command.removeprefix("python -m")
+    install = 'pip install -e ".[test,hetzner,ovh,mcp,gcp,azure]"'
+    assert install in job
+    assert install in _workflow_jobs("ci.yml")["unit"]
+
+
+def test_release_suite_holds_no_secret_and_only_reads() -> None:
+    source = (WORKFLOWS / "unit-suite.yml").read_text(encoding="utf-8")
+    assert "secrets" not in source and "github.token" not in source
+    assert _top_level_block(source, "permissions") == ["contents: read"]
+    assert not re.search(r"^    permissions:", _release_suite(), re.MULTILINE)
+    for workflow, name in (("publish.yml", "test"), ("release.yml", "suite")):
+        caller = _workflow_jobs(workflow)[name]
+        assert "    uses: ./.github/workflows/unit-suite.yml\n" in caller
+        assert "    permissions:\n      contents: read\n" in caller
+        assert "secrets" not in caller
+
+
+def test_publishing_needs_every_part_of_the_suite() -> None:
+    jobs = _workflow_jobs("publish.yml")
+    assert "      revision: ${{ needs.eligibility.outputs.revision }}\n" in jobs["test"]
+    assert "version:" not in jobs["test"]
+    assert "    needs: [eligibility, cadence, test]\n" in jobs["publish"]
+    assert "    needs: [eligibility, publish]\n" in jobs["mcp-registry"]
+    # Without a status function a job runs only when all it needs succeeded.
+    for name, job in jobs.items():
+        if re.search(r"^    if:", job, re.MULTILINE):
+            assert not re.search(r"always\(|failure\(|cancelled\(|!", _condition(job)), name
+        assert "continue-on-error" not in job, name
+
+
+def test_release_suite_tests_what_the_candidate_is_cut_from() -> None:
+    jobs = _workflow_jobs("release.yml")
+    suite, candidate = jobs["suite"], jobs["candidate"]
+    assert "    needs: plan\n" in suite
+    assert "      revision: ${{ needs.plan.outputs.base }}\n" in suite
+    assert "      version: ${{ needs.plan.outputs.tag }}\n" in suite
+    # The cut uses the same plan outputs, never the branch as it is by then.
+    assert "      BASE: ${{ needs.plan.outputs.base }}\n" in candidate
+    assert "      TAG: ${{ needs.plan.outputs.tag }}\n" in candidate
+    (cut,) = [s for s in _steps(candidate) if s.startswith("name: Cut the candidate")]
+    assert 'git switch --detach "$BASE"' in cut
+    assert 'v="${TAG#v}"' in cut and 'set-version "$v"' in cut
+    assert "    needs: [plan, suite]\n" in candidate
+    # The final stage does not wait for this suite.
+    for name in ("approval", "promote"):
+        assert "suite" not in re.search(r"^    needs: .*$", jobs[name], re.MULTILINE).group()
+
+
+def _runs(job: str, **values: str) -> bool:
+    """Whether a job's `if` holds, for the few operators these conditions use."""
+    expression = _condition(job)
+    for name, value in values.items():
+        expression = expression.replace("needs." + name.replace("__", "."), repr(value))
+    assert "needs." not in expression and "!" not in expression.replace("!=", "")
+    return eval(expression.replace("&&", " and ").replace("||", " or "))  # noqa: S307
+
+
+@pytest.mark.parametrize("dry_run", ["false", "true"])
+@pytest.mark.parametrize("stage", ["candidate", "final"])
+@pytest.mark.parametrize("action", ["new", "next", "release", "none", "promote", ""])
+def test_release_suite_runs_whenever_a_candidate_is_planned(
+    stage: str, action: str, dry_run: str
+) -> None:
+    jobs = _workflow_jobs("release.yml")
+    plan = {
+        "plan__outputs__stage": stage,
+        "plan__outputs__action": action,
+        "plan__outputs__dry_run": dry_run,
+    }
+    planned = stage == "candidate" and action in ("new", "next", "release")
+    condition = _condition(jobs["suite"])
+    assert "dry_run" not in condition
+    assert _runs(jobs["suite"], **plan) is planned
+    for result in ("success", "failure", "cancelled", "skipped"):
+        cut = _runs(jobs["candidate"], suite__result=result, **plan)
+        assert cut is (planned and dry_run == "false" and result == "success")
 
 
 def test_mcp_publisher_is_pinned_to_a_release_and_checksum() -> None:
