@@ -123,6 +123,9 @@ class VaultRecoveryLabelModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[
 class NewRecoveryKeyModal(CloseWhenShownMixin, VaultRecoveryConfirmModal):
     """The new key of a vault, with what to write on its sheet."""
 
+    # Cancel is the harmless answer, from the first moment; the fields are one Tab away.
+    AUTO_FOCUS = "#vault_recovery_cancel"
+
     def __init__(
         self, printed: str, *, vault: Name, label: Name, key: Name, cancel: str = "", cancel_hint: str = "",
     ) -> None:
@@ -139,10 +142,6 @@ class NewRecoveryKeyModal(CloseWhenShownMixin, VaultRecoveryConfirmModal):
     def _sheet_words(self) -> str:
         return tr("Write on the sheet: {vault} · {label} · {key}, then the key:",
                   vault=self._vault_name(), label=self._label_name(), key=self._key_id())
-
-    def on_mount(self) -> None:
-        # Cancel is the harmless answer; the fields are one Tab away.
-        self.query_one("#vault_recovery_cancel", Button).focus()
 
     def refresh_after_demo_toggle(self) -> None:
         self._sheet = self._sheet_words()

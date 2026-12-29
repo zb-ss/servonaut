@@ -402,11 +402,9 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
             exc, shown, questions = facts
             if shown and shown[0].was_cancelled:  # "Not now" on the key itself
                 return [none]
-            if shown and not isinstance(exc, VaultUserError):  # an error without a sentence of its own
-                return [line(tr(
-                    "Making the new recovery key failed ({reason}). Look under Recovery keys to see whether it "
-                    "is listed.", reason=self._scrub(failure_words(self.app, exc))), "$warning")]
-            return [line(not_made_sentence(self.app, exc, shown, questions, self._scrub), "$warning")]
+            return [line(not_made_sentence(
+                self.app, exc, shown, questions, self._scrub,
+                check=tr("Look under Recovery keys to see whether it is listed.")), "$warning")]
         label, made = facts
         answer = made if isinstance(made, dict) else {}
         if answer.get("listed_as_made", True) is True and answer.get("can_open_vault") is True:

@@ -21,6 +21,7 @@ from textual.widgets import Button, Checkbox, Footer, Static
 from servonaut.i18n import tr, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
+from servonaut.screens._read_through import ReadThrough, read_first_hint
 from servonaut.services.vault.display import safety_number, strip_terminal_controls, terminal_safe
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
@@ -251,7 +252,7 @@ class _Entry(Vertical):
         self.query_one(".vdf-values", Static).update(self._values())
 
 
-class VaultDifferencesScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
+class VaultDifferencesScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, WorkspaceScreen):
     """Every handed-over entry that differs, decided once.
 
     Gives the ticked entries.  Keeping, leaving or closing gives none.
@@ -261,6 +262,7 @@ class VaultDifferencesScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScre
     CHAT_MIN_CONTENT_WIDTH = 64
     CONTENT_NARROW_WIDTH = 110
     AUTO_FOCUS = "#vdf_keep"
+    _LISTS = ("#vdf_main",)
 
     DEFAULT_CSS = """
     VaultDifferencesScreen #vdf_heading { height: auto; }
@@ -277,10 +279,7 @@ class VaultDifferencesScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScre
 
     BINDINGS = [
         Binding("escape", "press_button('vdf_keep')", tr("Keep what is here"), show=True),
-        Binding("up", "scroll_body(-2)", tr("Scroll"), key_display="↑↓"),
-        Binding("down", "scroll_body(2)", tr("Scroll"), show=False),
-        Binding("pageup", "scroll_page(-1)", tr("Page up"), show=False),
-        Binding("pagedown", "scroll_page(1)", tr("Page down"), show=False),
+        *ReadThrough._SCROLL_BINDINGS,
     ]
 
     def __init__(
@@ -295,8 +294,6 @@ class VaultDifferencesScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScre
         self._person = person
         self._vault_names = dict(vault_names or {})
         self._members = dict(members or {})
-        #: Whether the end of the list was in view: only then can anything be replaced.
-        self._read = False
 
     def _heading_text(self) -> str:
         count = len(self._conflicts)
@@ -356,18 +353,12 @@ class VaultDifferencesScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScre
     def on_mount(self) -> None:
         if self.is_being_dismantled():
             return
-        box = self.query_one("#vdf_main", VerticalScroll)
-        box.border_title = tr("Stored here and handed over")
-        for measure in ("scroll_y", "virtual_size"):
-            self.watch(box, measure, self._queue_replace)
+        self.query_one("#vdf_main", VerticalScroll).border_title = tr("Stored here and handed over")
+        self._watch_lists()
         self._sync_replace()
 
-    def on_resize(self) -> None:
-        self._queue_replace()
-
-    def _queue_replace(self) -> None:
-        if self.is_attached:
-            self.call_after_refresh(self._sync_replace)
+    def _looked(self) -> None:
+        self._sync_replace()
 
     def _ticked(self) -> list[Any]:
         return [
@@ -376,23 +367,21 @@ class VaultDifferencesScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScre
         ]
 
     def _sync_replace(self) -> None:
-        """The button counts the ticks, and waits until the list was read to its end."""
+        """The button counts the ticks, and waits until every row of the list was on screen."""
         try:
             box = self.query_one("#vdf_main", VerticalScroll)
             button = self.query_one("#vdf_replace", Button)
         except NoMatches:
             return
-        if box.size.height and box.scroll_y >= box.max_scroll_y:
-            self._read = True
         more = box.max_scroll_y > 0
         ticked = len(self._ticked())
-        if ticked and not self._read:
-            box.border_subtitle = tr("Scroll to the end to replace anything")
+        if ticked and not self._read_to_end:
+            box.border_subtitle = read_first_hint()
         else:
             box.border_subtitle = tr("Scroll for all details") if more else ""
         label = trn("Replace the {count} ticked entry", "Replace the {count} ticked entries", count=ticked)
         button.display = bool(ticked)
-        button.disabled = not self._read
+        button.disabled = not self._read_to_end
         if str(button.label) != label:
             button.label = label
             button.refresh(layout=True)
@@ -400,13 +389,6 @@ class VaultDifferencesScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScre
 
     def on_checkbox_changed(self) -> None:
         self._sync_replace()
-
-    def action_scroll_body(self, rows: int) -> None:
-        self.query_one("#vdf_main", VerticalScroll).scroll_relative(y=rows, animate=False)
-
-    def action_scroll_page(self, direction: int) -> None:
-        box = self.query_one("#vdf_main", VerticalScroll)
-        box.scroll_relative(y=direction * max(1, box.size.height - 1), animate=False)
 
     def navigation_hold_reason(self) -> str | None:
         """The adding waits for this answer: leaving would leave it waiting for good."""
@@ -419,5 +401,5 @@ class VaultDifferencesScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScre
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "vdf_keep":
             self.dismiss([])
-        elif event.button.id == "vdf_replace" and self._read:
+        elif event.button.id == "vdf_replace" and self._read_to_end:
             self.dismiss(self._ticked())
