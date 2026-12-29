@@ -248,11 +248,12 @@ async def test_only_true_is_a_yes(tmp_path, said: Any) -> None:
     await made.changes()
     sent: list[bool] = []
 
-    async def send() -> None:
+    async def send(_shown: Any) -> None:
         sent.append(True)
 
     accepted = await approve_if_accepted(
-        made.service.client, NEW.wire, lambda _changed: said, changed=True, send=send)
+        made.service.client, await made.service.client.get_vault(VAULT_ID), NEW.wire,
+        lambda _number, _changed: said, changed=True, send=send)
 
     assert not accepted and not sent
 

@@ -215,6 +215,31 @@ def shown_keys_fingerprint(wire: Mapping[str, Any], shown: Any) -> bytes | None:
     return record.fingerprint
 
 
+def _require_listed(listed: Any, fingerprint: bytes) -> None:
+    """The short form of a roster entry, where one is given, names the record's fingerprint."""
+    if listed is not NOT_GIVEN:
+        require(
+            isinstance(listed, Mapping)
+            and listed.get("suite") == crypto_v2.SUITE
+            and listed.get("keys_fingerprint") == fingerprint.hex(),
+            "keys_invalid",
+        )
+
+
+def declared_keys_fingerprint(record: Any, *, listed: Any = NOT_GIVEN) -> bytes | None:
+    """What a teammate's keys record declares, where no signature can be checked.
+
+    The rules of :func:`peer_keys` that need no signature: the record has its
+    shape, and it is there exactly as the roster entry shows it.
+    """
+    if record is None:
+        require(listed is None or listed is NOT_GIVEN, "keys_invalid")
+        return None
+    fingerprint = _parse(record).fingerprint
+    _require_listed(listed, fingerprint)
+    return fingerprint
+
+
 def peer_keys(
     wire: Any, trusted: TrustedIdentity, *, pinned: bytes | None, listed: Any = NOT_GIVEN
 ) -> PeerKeys:
@@ -240,13 +265,7 @@ def peer_keys(
     record = _parse(wire["keys_v2"])
     if not _signed(record, plain):
         raise VaultRefused("keys_invalid", identity_id=who)
-    if listed is not NOT_GIVEN:
-        require(
-            isinstance(listed, Mapping)
-            and listed.get("suite") == crypto_v2.SUITE
-            and listed.get("keys_fingerprint") == record.fingerprint.hex(),
-            "keys_invalid",
-        )
+    _require_listed(listed, record.fingerprint)
     if pinned is not None and not hmac.compare_digest(pinned, record.fingerprint):
         raise VaultRefused("keys_changed", identity_id=who)
     keyed = checked(

@@ -13,7 +13,7 @@ from typing import Any
 
 from ..format2_switch import Format2Switch
 from . import crypto_v2
-from . import crypto
+from . import safety_numbers
 from .identity_map import identities_of
 from .chain import TrustedIdentity, trust_identity
 from .display import member_label
@@ -111,8 +111,8 @@ class RosterKeys:
         """The safety number of the other pin an ID was first seen with; empty if none."""
         if self.other_holder(identity) is None:
             return ""
-        _, fingerprint = self._state.identity_id_holder(str(identity.get("identity_id")))
-        return crypto.safety_number(fingerprint)
+        user_id, fingerprint = self._state.identity_id_holder(str(identity.get("identity_id")))
+        return safety_numbers.of_pinned(self._switch, self._state, user_id, fingerprint).number
 
     def see(
         self, vault: Mapping[str, Any], *, personal: bool,

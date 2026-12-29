@@ -29,8 +29,10 @@ from servonaut.services.vault import chain, crypto, crypto_v2, formats
 from servonaut.services.vault.chain import OwnIdentity, TrustedIdentity, VaultRefused, verify_chain
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.grant_processor import GrantProcessor
+from servonaut.services.vault.identity_approval import Shown
 from servonaut.services.vault.items import VaultItemService
 from servonaut.services.vault.rotation import RotationService
+from servonaut.services.vault.safety_numbers import Numbers
 from servonaut.services.vault.team_vault_client import TeamVaultClient
 
 #: ``Signers`` for tests that are not about the remembered marks, which it requires.
@@ -303,7 +305,8 @@ def test_granting_and_approving_match_the_services_of_today(vectors: bool, fixed
 
     vaults = FakeVaults(vault, key, me)
     entry = {"user_id": other.user_id, "identity": wire_identity(other)}
-    asyncio.run(RotationService(vaults, None)._approve_recipient(vault, entry, other.fingerprint, legacy(me)))
+    shown = Shown(other.user_id, other.identity_id, other.fingerprint, Numbers("shown"))
+    asyncio.run(RotationService(vaults, None)._approve_recipient(vault, entry, shown, legacy(me)))
     assert json.dumps(ONE.approve(VAULT_ID, other.public, me)) == json.dumps(vaults.sent[0][2])
 
 

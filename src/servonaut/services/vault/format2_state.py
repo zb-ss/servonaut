@@ -374,17 +374,29 @@ class Format2State(HeldIdentities):
         The identity must be pinned already.  Pins of earlier identities stay,
         as their identity pins do.
         """
-        name, shown = _pin_name(user_id, identity_fingerprint), _hex(keys_fingerprint)
+        name = _pin_name(user_id, identity_fingerprint)
+        _hex(keys_fingerprint)
         _name(suite)
+        self.update_identities(lambda state: _pin_keys_in(state, name, suite, keys_fingerprint))
+
+    def pin_approved(
+        self, pins_change: Callable[[dict[str, str]], None], user_id: int, identity_fingerprint: bytes,
+        keys_fingerprint: bytes | None,
+    ) -> None:
+        """Store what a person said yes to, the identity and its keys, in one write.
+
+        *pins_change* writes the identity pin.  Another keys fingerprint than the
+        stored one refuses, and so does ``None`` where one is stored: then
+        neither is written.
+        """
+        name = _pin_name(user_id, identity_fingerprint)
 
         def pin(state: dict[str, Any]) -> None:
-            require(name in _table(state, "identity_pins"), "unverified")
-            table = _table(state, _KEYS_PINS)
-            pins = _record(table, name)
-            if suite in pins:
-                require(_bytes32(pins[suite]) == keys_fingerprint, "keys_changed")
-            table[name] = {**pins, suite: shown}
-            state[_KEYS_PINS] = table
+            pins_change(state.setdefault("identity_pins", {}))
+            if keys_fingerprint is None:
+                require(crypto_v2.SUITE not in _record(_table(state, _KEYS_PINS), name), "keys_changed")
+            else:
+                _pin_keys_in(state, name, crypto_v2.SUITE, keys_fingerprint)
 
         self.update_identities(pin)
 
@@ -1830,6 +1842,16 @@ def _marks(state: Mapping[str, Any], key: str) -> list[str]:
 def _mark_in(state: Mapping[str, Any], mine: str) -> str | None:
     marks = _marks(state, _EXPOSED)
     return mine if mine in marks else None
+
+
+def _pin_keys_in(state: dict[str, Any], name: str, suite: str, keys_fingerprint: bytes) -> None:
+    require(name in _table(state, "identity_pins"), "unverified")
+    table = _table(state, _KEYS_PINS)
+    pins = _record(table, name)
+    if suite in pins:
+        require(_bytes32(pins[suite]) == keys_fingerprint, "keys_changed")
+    table[name] = {**pins, suite: _hex(keys_fingerprint)}
+    state[_KEYS_PINS] = table
 
 
 def _pin_name(user_id: int, identity_fingerprint: bytes) -> str:

@@ -17,7 +17,14 @@ from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
 from . import crypto, first_recipients, key_change_items, recovery_key_admin, rotation2
 from . import left_out as left_out_holders
-from .identity_approval import approve_if_accepted, given_already, keeping_a_no
+from .identity_approval import (
+    Shown,
+    approval_body,
+    approve_if_accepted,
+    given_already,
+    keeping_a_no,
+    send_approval,
+)
 from .identity_map import identities_of
 from .display import (
     UNKNOWN_STATUS_REASON,
@@ -902,8 +909,8 @@ class RotationService:
         held_for_approval: list[Mapping[str, Any]] | None = None, approved: list[Mapping[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """The grants of the new key; names those left to be asked about in *waiting*."""
-        async def approve(of: Mapping[str, Any], entry: Mapping[str, Any], fingerprint: bytes, by: Any) -> None:
-            await self._approve_recipient(of, entry, fingerprint, by)
+        async def approve(of: Mapping[str, Any], entry: Mapping[str, Any], shown: Shown, by: Any) -> None:
+            await self._approve_recipient(of, entry, shown, by)
             if approved is not None:
                 approved.append(entry)
 
@@ -1000,9 +1007,9 @@ class RotationService:
                 stands = key_change_items.switched_on(self._vaults) and given_already(approved or [], entry) \
                     and not pins.differs_from_current(recipient)
                 if not stands and (approval is None or not await approve_if_accepted(
-                    self._vaults, recipient,
-                    lambda is_changed: approval(entry, crypto.safety_number(fingerprint), is_changed),
-                    changed=changed, send=lambda: approve(vault, entry, fingerprint, identity),
+                    self._vaults, vault, recipient,
+                    lambda number, is_changed: approval(entry, number, is_changed),
+                    changed=changed, send=lambda shown: approve(vault, entry, shown, identity),
                 )):
                     if held_for_approval is not None:
                         held_for_approval.append(entry)
@@ -1016,24 +1023,11 @@ class RotationService:
         return recipients
 
     async def _approve_recipient(
-        self, vault: Mapping[str, Any], entry: Mapping[str, Any], fingerprint: bytes, identity: Any,
+        self, vault: Mapping[str, Any], entry: Mapping[str, Any], shown: Shown, identity: Any,
     ) -> None:
-        recipient = entry["identity"]
-        signature = crypto.sign(
-            identity_signing_seed(identity),
-            crypto.recipient_approval_message(
-                str(vault["vault_id"]), int(entry["user_id"]), str(recipient["identity_id"]),
-                fingerprint, str(identity.identity_id),
-            ),
-        )
-        await self._vaults._signed(
-            "POST", f"/api/v1/vaults/{vault['vault_id']}/recipients/{entry['user_id']}/approve",
-            {
-                "identity_id": recipient["identity_id"],
-                "fingerprint": fingerprint.hex(),
-                "approval_signature": base64.b64encode(signature).decode(),
-            },
-        )
+        await send_approval(
+            self._vaults, str(vault["vault_id"]), entry["user_id"],
+            approval_body(shown, str(vault["vault_id"]), identity))
 
     def _checked_escrows(
         self, vault: Mapping[str, Any], identity: Any, *,

@@ -271,7 +271,9 @@ def test_a_grant_that_opened_in_another_vault_is_no_comparison(tmp_path: Path) -
 @pytest.mark.parametrize("way", ["on the approval list", "where a grant waits for it"])
 @pytest.mark.asyncio
 async def test_both_ways_of_approving_make_an_identity_compared(tmp_path: Path, way: str) -> None:
-    team, reading = locked_out(admin_team()), client(tmp_path, Api())
+    api = Api()
+    team, reading = locked_out(admin_team()), client(tmp_path, api)
+    api.answer = team.answer  # read again after a yes
     carol = keyed(CAROL)
     team.answer["identities"][CAROL.identity_id] = carol
     if way == "on the approval list":
@@ -279,7 +281,8 @@ async def test_both_ways_of_approving_make_an_identity_compared(tmp_path: Path, 
         (pending,) = [item for item, _identity in reading._candidates(team.answer).values()]
         reading.approve_identity(team.answer, pending)
     else:
-        assert await approve_if_accepted(reading, carol, lambda _changed: True, changed=False)
+        assert await approve_if_accepted(
+            reading, team.answer, carol, lambda _number, _changed: True, changed=False)
 
     pin = f"{CAROL.user_id}:{CAROL.public.fingerprint.hex()}"
     assert pin in reading._state.load()["identities_compared_here"]

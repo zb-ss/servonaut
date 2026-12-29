@@ -10,10 +10,13 @@ from . import crypto
 from . import newer_grants
 from .display import UNKNOWN_STATUS_REASON, UNLISTED_IDENTITY_REASON, roster_status
 from .held_back import REPORTED, held_back
-from .identity_approval import approve_if_accepted
+from .identity_approval import Shown, approval_body, approve_if_accepted, send_approval, shown_of
 from .reported_holder import approval_stands
 from .roster_pins import IdentityPinChangedError
+from .safety_numbers import State
+from .chain import TrustedIdentity
 from .team_vault_client import (
+    VaultChangedMeanwhileError,
     TeamVaultClient,
     current_identity,
     identity_encryption_public,
@@ -91,6 +94,16 @@ class GrantProcessor:
         *,
         approval: Approval | None = None,
     ) -> dict[str, Any]:
+        """Grant whoever may get the key; *approval* asks a person where their yes is needed."""
+        try:
+            return await self._run(vault, approval=approval)
+        except VaultChangedMeanwhileError:
+            if approval is None or not self._vaults._switch.ready:
+                raise
+        # An approval was refused because keys changed under it: read again and ask anew, once.
+        return await self._run(await self._vaults.get_vault(str(vault.get("vault_id"))), approval=approval)
+
+    async def _run(self, vault: Mapping[str, Any], *, approval: Approval | None) -> dict[str, Any]:
         self._vaults.verify_vault(vault)
         newer_chain = getattr(self._vaults, "newer_chain", None)
         chain = None if newer_chain is None else newer_chain(str(vault.get("vault_id")))
@@ -140,7 +153,7 @@ class GrantProcessor:
                     and self._vaults._pins.differs_from_current(recipient)
                     and self._declares_entry_user(entry, recipient)
                 ):
-                    await self._confirm_changed_pin(entry, recipient, approval, pending)
+                    await self._confirm_changed_pin(vault, entry, recipient, approval, pending)
                 continue
             if status not in ACCESS_STATUSES and not (chain is not None and status == "awaiting_update"):
                 if status not in NO_ACCESS_STATUSES:
@@ -175,31 +188,26 @@ class GrantProcessor:
                     and not self._vaults.approved_by_me(str(vault["vault_id"]), entry, fingerprint, vault=vault))
             )
             needs_local_check = is_changed or doubtful or (needs_approval and (self._strict or not web_approval))
-            keyed = None
+            approved = None
 
-            async def send() -> None:
+            async def send(shown: Shown) -> None:
                 """The service's approval, where this person's yes has to be recorded there."""
-                nonlocal keyed
                 if not (needs_approval or doubtful):
                     return
-                if chain is None:
-                    await self._approve(vault, entry, fingerprint, identity)
-                elif (keyed := newer_grants.recipient(self._vaults, vault, entry)) is not None:
-                    await self._vaults._signed(
-                        "POST", f"/api/v1/vaults/{vault['vault_id']}/recipients/{entry['user_id']}/approve",
-                        newer_grants.approval(self._vaults, chain, keyed),
-                    )
+                # A vault of the newer format takes an approval of published keys only.
+                if chain is None or (shown.keys_fingerprint is not None
+                                     and entry.get("role") in newer_grants.MEMBER_ROLES):
+                    await self._approve(vault, entry, shown, identity)
 
             if needs_local_check:
-                if approval is None:
-                    pending.append(self._pending(entry, fingerprint, is_changed))
-                    continue
-                if not await approve_if_accepted(
-                    self._vaults, recipient,
-                    lambda changed: approval(entry, crypto.safety_number(fingerprint), changed),
-                    changed=is_changed, send=send,
-                ):
-                    pending.append(self._pending(entry, fingerprint, is_changed))
+                if approval is not None:
+                    approved = await approve_if_accepted(
+                        self._vaults, vault, recipient,
+                        lambda number, changed: approval(entry, number, changed),
+                        changed=is_changed, send=send,
+                    )
+                if approved is None:
+                    pending.append(self._pending(entry, shown_of(self._vaults, vault, recipient), is_changed))
                     continue
                 self._vaults.confirm_access(str(vault["vault_id"]), fingerprint)
             if chain is None:
@@ -207,7 +215,7 @@ class GrantProcessor:
                     self._grant(vault, version, version_key, vault_key, recipient, fingerprint, identity)
                 )
                 continue
-            keyed = keyed or newer_grants.recipient(self._vaults, vault, entry)
+            keyed = self._sealed_to(vault, entry, approved)
             if keyed is None:
                 unsupported.append({"user_id": entry.get("user_id"), "reason": "not_eligible"})
                 continue
@@ -259,48 +267,50 @@ class GrantProcessor:
         logger.debug("Skipping a roster entry whose identity declares a different user")
         return False
 
+    def _sealed_to(
+        self, vault: Mapping[str, Any], entry: Mapping[str, Any], approved: Shown | None,
+    ) -> TrustedIdentity | None:
+        """Whom a grant of the newer format is sealed to: the keys a yes was given to, where one was."""
+        if approved is None:
+            return newer_grants.recipient(self._vaults, vault, entry)
+        to = approved.numbers.recipient
+        if to is None or entry.get("role") not in newer_grants.MEMBER_ROLES or to.user_id != entry.get("user_id"):
+            return None
+        return to
+
     async def _confirm_changed_pin(
-        self, entry: Mapping[str, Any], recipient: Mapping[str, Any], approval: Approval | None,
-        pending: list[dict[str, Any]],
+        self, vault: Mapping[str, Any], entry: Mapping[str, Any], recipient: Mapping[str, Any],
+        approval: Approval | None, pending: list[dict[str, Any]],
     ) -> bool:
         """Re-pin an already granted member after the approver compares the safety number."""
-        fingerprint = self._vaults._pins.verify_identity(recipient)
+        self._vaults._pins.verify_identity(recipient)
         if approval is None or not await approve_if_accepted(
-            self._vaults, recipient, lambda changed: approval(entry, crypto.safety_number(fingerprint), changed),
-            changed=True,
+            self._vaults, vault, recipient,
+            lambda number, changed: approval(entry, number, changed), changed=True,
         ):
-            pending.append({**self._pending(entry, fingerprint, True), "already_granted": True})
+            row = self._pending(entry, shown_of(self._vaults, vault, recipient), True)
+            pending.append({**row, "already_granted": True})
             return False
         return True
 
     async def _approve(
-        self, vault: Mapping[str, Any], entry: Mapping[str, Any], fingerprint: bytes, identity: Any
+        self, vault: Mapping[str, Any], entry: Mapping[str, Any], shown: Shown, identity: Any
     ) -> None:
-        recipient = entry["identity"]
-        signature = crypto.sign(
-            identity_signing_seed(identity),
-            crypto.recipient_approval_message(
-                str(vault["vault_id"]), int(entry["user_id"]), str(recipient["identity_id"]),
-                fingerprint, str(identity.identity_id),
-            ),
-        )
-        await self._vaults._signed(
-            "POST", f"/api/v1/vaults/{vault['vault_id']}/recipients/{entry['user_id']}/approve",
-            {
-                "identity_id": recipient["identity_id"],
-                "fingerprint": fingerprint.hex(),
-                "approval_signature": base64.b64encode(signature).decode(),
-            },
-        )
+        await send_approval(
+            self._vaults, str(vault["vault_id"]), entry["user_id"],
+            approval_body(shown, str(vault["vault_id"]), identity))
 
     @staticmethod
-    def _pending(entry: Mapping[str, Any], fingerprint: bytes, changed: bool) -> dict[str, Any]:
-        return {
+    def _pending(entry: Mapping[str, Any], shown: Shown, changed: bool) -> dict[str, Any]:
+        row = {
             "user_id": int(entry["user_id"]),
             "identity_id": entry["identity"]["identity_id"],
-            "safety_number": crypto.safety_number(fingerprint),
+            "safety_number": shown.numbers.number,
             "identity_changed": changed,
         }
+        if shown.numbers.state is State.WRONG:
+            row["reason"] = shown.numbers.reason
+        return row
 
     @staticmethod
     def _grant(
