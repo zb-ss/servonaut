@@ -37,7 +37,7 @@ from .recovery_key_v2 import (
     owner_verified_keys,
     proven_recovery_keys,
 )
-from .recovery_keys import check_label
+from .recovery_keys import ShownRecoveryKey, check_label
 from .recovery_line import current_line
 from .removed_keys import command_key, excluded_ids, live_keys, short_id
 from .team_vault_client import VaultStateError, current_identity, require_current_grant
@@ -509,7 +509,7 @@ async def make(
         own_record=own_record, exposed=exposed, signers=case.signers(),
         note=state.rotation_owed(vault_id, case.me.user_id),
         removal=state.removal_rotation_owed(vault_id, case.me.user_id))
-    kept = confirm(made.printed)
+    kept = confirm(ShownRecoveryKey(made.printed, made.short_id))
     if inspect.isawaitable(kept):
         kept = await kept
     if kept is not True:
