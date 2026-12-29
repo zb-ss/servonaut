@@ -39,10 +39,11 @@ class FakeState(Format2State):
         state = copy.deepcopy(self.data)
         if self._pins is not None:
             state["identity_pins"] = dict(self._pins())
-        return state
+        return self._with_held(state)
 
     def update(self, change: Callable[[dict[str, Any]], None]) -> None:
-        state = self.load()
+        with self._stored_only():
+            state = self.load()
         change(state)  # a refusal raises before anything is stored
         if self._pins is not None:
             pins, written = self._pins(), state.pop("identity_pins", {})

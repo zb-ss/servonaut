@@ -12,7 +12,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from . import crypto, recovery_setup
-from .chain import AcceptedRecord, VaultRefused
+from .chain import AcceptedRecord, OwnIdentity, VaultRefused
 from .identity_map import identities_of
 from .newer_vault import own_identity
 from .team_vault_client import (
@@ -55,6 +55,16 @@ def provisional(client: TeamVaultClient, vault_id: str, stop: BaseException) -> 
     trusted = client.stopped_makers(vault_id)
     if trusted is None:  # it stopped before it got to the versions
         raise stop
+    with client.identities_of_stop(vault_id):
+        return _checked(client, vault, identities=identities, trusted=trusted, me=me, stop=stop)
+
+
+def _checked(
+    client: TeamVaultClient, vault: Mapping[str, Any], *, identities: Mapping[str, Any],
+    trusted: frozenset[str], me: OwnIdentity, stop: BaseException,
+) -> ProvisionalCase:
+    """The provisional case, if it can be asked about; else raise *stop*."""
+    vault_id = str(vault.get("vault_id"))
     makers = {
         str(row.get("creator_identity_id")) for row in vault.get("versions") or () if isinstance(row, Mapping)
     }

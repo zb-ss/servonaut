@@ -59,7 +59,8 @@ class VaultLocalState(Format2State):
     def load(self) -> dict[str, Any]:
         """Return the persisted state, or an empty state before first use."""
         if not self._path.exists():
-            return {"v": 1, "identity_pins": {}, "vault_heads": {}, "item_revisions": {}, "ca_audit_heads": {}}
+            return self._with_held(
+                {"v": 1, "identity_pins": {}, "vault_heads": {}, "item_revisions": {}, "ca_audit_heads": {}})
         _require_safe_file(self._path)
         try:
             with self._path.open("r", encoding="utf-8") as handle:
@@ -71,7 +72,7 @@ class VaultLocalState(Format2State):
         for key in ("identity_pins", "vault_heads", "item_revisions", "ca_audit_heads"):
             if not isinstance(data.get(key, {}), dict):
                 raise LocalStateError("Vault local state has an invalid shape")
-        return data
+        return self._with_held(data)
 
     def update(self, change: Callable[[dict[str, Any]], None]) -> None:
         """Apply one caller's *change* to the state as it is now, and persist it.
@@ -81,13 +82,14 @@ class VaultLocalState(Format2State):
         and it must not wait for anything or call ``update`` again.
         """
         # Most calls repeat what is already recorded: those take no lock.
-        if not _changed_by(change, self.load()):
-            return
-        _ensure_safe_directory(self._path.parent)
-        with state_lock(self._path):
-            state = self.load()
-            if _changed_by(change, state):
-                self._write(state)
+        with self._stored_only():
+            if not _changed_by(change, self.load()):
+                return
+            _ensure_safe_directory(self._path.parent)
+            with state_lock(self._path):
+                state = self.load()
+                if _changed_by(change, state):
+                    self._write(state)
 
     def _write(self, state: dict[str, Any]) -> None:
         """Atomically persist an already validated public state document."""

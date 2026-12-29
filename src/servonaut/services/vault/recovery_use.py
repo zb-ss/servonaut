@@ -116,6 +116,11 @@ class VaultNoItemOpensError(VaultRotationBlockedError):
 async def notice(client: Any, vault_id: str) -> list[str]:
     """What to say before the key is typed; raises where typing it could not help."""
     case = await recovery_read.read(client, vault_id)
+    with client.identities_of_stop(vault_id):
+        return await _said_before(client, case)
+
+
+async def _said_before(client: Any, case: recovery_setup.Case) -> list[str]:
     client.require_own_not_reported(case.vault, case.identity)
     own_record, exposed = await upgrade._own_record(client, case.me)
     require_able(case.chain, case.me, case.is_owner, own_record, exposed)
@@ -170,6 +175,15 @@ async def recover(
     """Recover with the typed key, then change the vault key; *service* is the rotation service."""
     client = service._vaults
     case = await recovery_read.read(client, vault_id)
+    with client.identities_of_stop(vault_id):
+        found, typed, declined = await _up_to_the_key_change(client, case, vault_id, printed, ask)
+    return await _change_key(service, vault_id, found, typed, declined, ask=ask, key_change=key_change)
+
+
+async def _up_to_the_key_change(
+    client: Any, case: recovery_setup.Case, vault_id: str, printed: str, ask: KeyChangeAnswer | None,
+) -> tuple[FoundRecoveryKey, dict[str, bytes], set[str]]:
+    """Everything a recovery asks and sends before the vault key is changed."""
     client.require_own_not_reported(case.vault, case.identity)
     _require_not_replaced(client, vault_id, typed_key(printed, vault_format=FORMAT_TWO))
     found = await _find(client, case, printed)
@@ -192,7 +206,7 @@ async def recover(
     else:
         await decide_others()
         await _send(client, case, found, ask)
-    return await _change_key(service, vault_id, found, typed, declined, ask=ask, key_change=key_change)
+    return found, typed, declined
 
 
 def _require_not_replaced(client: Any, vault_id: str, secret: bytes) -> None:

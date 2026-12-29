@@ -363,6 +363,8 @@ class TeamVaultClient:
         self._state = state
         # Of a read that stopped at who made a version: the answer, and the chain a recovery asks under.
         self._stopped: dict[str, Mapping[str, Any]] = {}
+        # By vault, what a read that stopped saw and did not store.
+        self._unstored: dict[str, list] = {}
         #: Per vault, the identities the latest read of the newer format believed as makers.
         self._makers_read: dict[str, frozenset[str]] = {}
         self._recovering: dict[str, VerifiedChain] = {}
@@ -794,10 +796,15 @@ class TeamVaultClient:
         if found is None or (found[0].user_id, found[0].fingerprint) != (pending.user_id, pending.fingerprint):
             raise VaultStateError("identity is not waiting for approval")
         current, identity = found
-        if current.retired and not current.registered_again:
-            self._pins.approve_retired(identity)
+        # One seen for the first time by a read that stopped is not stored yet.
+        unstored = current.registered_again and not self._pins.is_pinned(identity)
+        if current.retired:
+            if unstored or not current.registered_again:
+                self._pins.approve_retired(identity)
         elif not current.registered_again:
             self._pins.observe(identity, confirm_changed=True, shown=pending.replaces)
+        elif unstored:
+            self._pins.observe(identity)
         self.roster.approve(identity)  # one yes: the pin and the id it came under
         self._add_to_known(vault, identity)
 
@@ -963,9 +970,45 @@ class TeamVaultClient:
     ) -> tuple[int, bytes]:
         """Verify all referenced identities and the complete version chain.
 
+        What the read learns about other people's identities is stored once the
+        vault was accepted; a read that stops stores none of it.
+
         A current identity that is unconfirmed or differs from its pin is left
         untrusted instead of failing the vault.
         """
+        vault_id = str(vault.get("vault_id", ""))
+        self._unstored.pop(vault_id, None)
+        # Filled by the first pass that gets there, so that a second one does not ask again.
+        first: list[bool] = []
+        for last_try in (False, True):
+            with self._state.holding_identities() as held:
+                try:
+                    return self._read_vault(
+                        vault, first=first, confirm_changed_identities=confirm_changed_identities)
+                except IdentityPinChangedError:
+                    # Another copy of the app stored another identity meanwhile: read against that one.
+                    if last_try:
+                        raise
+                except Exception:
+                    self._unstored[vault_id] = list(held)
+                    raise
+
+    @contextmanager
+    def identities_of_stop(self, vault_id: str) -> Iterator[None]:
+        """Show the identities as the last read of this vault saw them, if it stopped.
+
+        For what goes on from such a read.  None of them is stored by this.
+        """
+        held = self._unstored.get(vault_id)
+        if held is None:
+            yield
+            return
+        with self._state.seeing_identities(held):
+            yield
+
+    def _read_vault(
+        self, vault: Mapping[str, Any], *, first: list[bool], confirm_changed_identities: bool,
+    ) -> tuple[int, bytes]:
         vault_id = str(vault.get("vault_id", ""))
         scope = str(vault.get("scope", ""))
         versions = vault.get("versions")
@@ -1048,7 +1091,8 @@ class TeamVaultClient:
                 continue
             signing_keys[str(identity_id)] = decode_b64(identity["sig_public_key"], "sig_public_key")
         # Asked before this read stores a head.
-        first = self._switch.ready and not self._state.has_seen_vault(vault_id)
+        if not first:
+            first.append(self._switch.ready and not self._state.has_seen_vault(vault_id))
         if takes_newer_path(vault, switch=self._switch, state=self._state):
             self._newer[vault_id] = None
             self._stopped.pop(vault_id, None)
@@ -1062,10 +1106,11 @@ class TeamVaultClient:
                 if not personal and recovered_elsewhere(vault, local_id):
                     raise VaultRecoveryUnfinished(vault_id) from stop
                 raise
+            self._state.store_held_identities()
             if not chain.update_needed:
                 note_listed(self._state, vault, vault_format=2)
                 self._note_newer_account()
-            self._keep_verified(vault, first=first)
+            self._keep_verified(vault, first=first[0])
             return chain.head.version, chain.head.record_hash
         self._newer.pop(vault_id, None)
         records: list[dict[str, Any]] = []
@@ -1125,9 +1170,10 @@ class TeamVaultClient:
                     raise
                 continue
             break
+        self._state.store_held_identities()
         self._settle_key_change(vault, records)
         note_listed(self._state, vault, vault_format=1)
-        self._keep_verified(vault, first=first)
+        self._keep_verified(vault, first=first[0])
         return head
 
     @staticmethod

@@ -930,7 +930,7 @@ class VaultCommandService:
         return self.state.load().get("identity_pins", {})
 
     def _update_pins(self, change: Callable[[dict[str, str]], None]) -> None:
-        self.state.update(lambda state: change(state.setdefault("identity_pins", {})))
+        self.state.update_identities(lambda state: change(state.setdefault("identity_pins", {})))
 
     async def _user_id(self) -> int:
         value = self.auth.user_id
@@ -3378,6 +3378,41 @@ class VaultCommandService:
     async def resolve_exposure(self, *, vault_id: str, exposure_id: str, resolution: str, note: str | None = None) -> dict[str, Any]:
         return await self.rotation.resolve_exposure(vault_id, exposure_id, resolution=resolution, note=note or "")
 
+    def _matches_in_vault(self, vault: Mapping[str, Any], vault_id: str, member: str) -> list[dict[str, Any]]:
+        """Who in one vault answers to *member*."""
+        matches: list[dict[str, Any]] = []
+        roster = [entry for entry in vault.get("roster", []) if isinstance(entry, Mapping)]
+        earlier = self._earlier_identities(vault)
+        for entry in roster:
+            if not self._member_matches(entry, member):
+                continue
+            identity = entry.get("identity")
+            if not isinstance(identity, Mapping):
+                continue
+            fingerprint = self.pins.verify_identity(identity)
+            matches.append({
+                "vault_id": vault_id,
+                "user_id": entry.get("user_id"),
+                "display_name": entry.get("display_name"),
+                "identity_id": identity.get("identity_id"),
+                "fingerprint": fingerprint.hex(),
+                "safety_number": crypto.safety_number(fingerprint),
+                "grantable": identity.get("grantable") is True,
+                "approved_here": self.pins.is_pinned(identity) and not self.pins.differs_from_current(identity),
+                "earlier_identities": earlier.get(entry.get("user_id"), []),
+            })
+        if member.isdigit():
+            # A user who only has earlier identities in this vault can still be read out by number.
+            rostered = {entry.get("user_id") for entry in roster}
+            for user_id, rows in earlier.items():
+                if str(user_id) == member and user_id not in rostered:
+                    matches.append({
+                        "vault_id": vault_id, "user_id": user_id, "display_name": None,
+                        "identity_id": None, "fingerprint": None, "safety_number": None,
+                        "grantable": False, "approved_here": False, "earlier_identities": rows,
+                    })
+        return matches
+
     async def verify_member(self, *, member: str) -> dict[str, Any]:
         """Return one verified roster identity's safety number.
 
@@ -3395,36 +3430,8 @@ class VaultCommandService:
                 self.vaults.verify_vault(vault)
             except VaultIdentityApprovalNeeded:
                 pass  # a closed vault still lists its members: safety numbers come from self-signed identities
-            roster = [entry for entry in vault.get("roster", []) if isinstance(entry, Mapping)]
-            earlier = self._earlier_identities(vault)
-            for entry in roster:
-                if not self._member_matches(entry, member):
-                    continue
-                identity = entry.get("identity")
-                if not isinstance(identity, Mapping):
-                    continue
-                fingerprint = self.pins.verify_identity(identity)
-                matches.append({
-                    "vault_id": vault_id,
-                    "user_id": entry.get("user_id"),
-                    "display_name": entry.get("display_name"),
-                    "identity_id": identity.get("identity_id"),
-                    "fingerprint": fingerprint.hex(),
-                    "safety_number": crypto.safety_number(fingerprint),
-                    "grantable": identity.get("grantable") is True,
-                    "approved_here": self.pins.is_pinned(identity) and not self.pins.differs_from_current(identity),
-                    "earlier_identities": earlier.get(entry.get("user_id"), []),
-                })
-            if member.isdigit():
-                # A user who only has earlier identities in this vault can still be read out by number.
-                rostered = {entry.get("user_id") for entry in roster}
-                for user_id, rows in earlier.items():
-                    if str(user_id) == member and user_id not in rostered:
-                        matches.append({
-                            "vault_id": vault_id, "user_id": user_id, "display_name": None,
-                            "identity_id": None, "fingerprint": None, "safety_number": None,
-                            "grantable": False, "approved_here": False, "earlier_identities": rows,
-                        })
+            with self.vaults.identities_of_stop(vault_id):
+                matches += self._matches_in_vault(vault, vault_id, member)
         if not matches:
             raise ValueError("no verified vault member matches that selector")
         merged = self._merge_member_matches(matches)

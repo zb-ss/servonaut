@@ -32,6 +32,7 @@ from .chain import (
     require,
 )
 from .formats import recovery_keys_digest
+from .held_identities import HeldIdentities
 from .identity_keys import is_exposed, learned_exposed
 from .pins_blob import LocalAnchors, Merged, stored_head
 from .recovery_key_v2 import (
@@ -300,7 +301,7 @@ def _merge_seen(stored: Seen, new: Seen) -> Seen | SeenWrite:
     return Seen(stored.revision, stored.ciphertext_sha256, next(iter(authors), None), next(iter(publics), None))
 
 
-class Format2State:
+class Format2State(HeldIdentities):
     """The new records of the state file.  The class that holds the file inherits this."""
 
     load: Callable[[], dict[str, Any]]
@@ -381,7 +382,7 @@ class Format2State:
             table[name] = {**pins, suite: shown}
             state[_KEYS_PINS] = table
 
-        self.update(pin)
+        self.update_identities(pin)
 
     # --- the identity ids of pinned people ---------------------------------
 
@@ -461,7 +462,7 @@ class Format2State:
             if new or table != before:
                 state[_IDENTITY_IDS] = {**table, **new}
 
-        self.update(bind)
+        self.update_identities(bind)
         return frozenset(waiting)
 
     def identity_id_proven(self, identity: TrustedIdentity) -> bool:
@@ -556,7 +557,7 @@ class Format2State:
                 state[_PIN_DAYS] = {**noted, **fresh}
 
         if new or days:
-            self.update(record)
+            self.update_identities(record)
 
     # --- our own keys ------------------------------------------------------
 
