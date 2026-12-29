@@ -360,6 +360,12 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_remove_recovery_key",
         "vault_upgrade",
         "vault_recovery_sheet",  # Reason: Static line inside VaultRecoveryConfirmModal; dialog text styling
+        "vault_question_later",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
+        "vault_question_lines",  # Reason: Static in VaultQuestionModal's body; shared dialog styling
+        "vault_question_owner",  # Reason: Static in VaultQuestionModal's status area; shared dialog styling
+        "vault_question_remove",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
+        "vault_question_typed",  # Reason: SecretInput in VaultQuestionModal; shared dialog input styling
+        "vault_question_yes",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
         "vso_account",
         "vso_actions",
         "vso_back",

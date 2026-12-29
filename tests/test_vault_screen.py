@@ -1174,7 +1174,7 @@ class _GrantsService(_OnboardingService):
         }])
         self.decisions: list[bool] = []
 
-    async def process_grants(self, *, vault_id=None, interactive=False, approval=None):
+    async def process_grants(self, *, vault_id=None, interactive=False, approval=None, key_change=None):
         assert approval is not None, "the Vault screen must ask about members who need an approval"
         entry = {"user_id": 8, "display_name": "Member Two", "email": "member@example.com",
                  "role": "member", "status": "identity_changed"}
@@ -1236,7 +1236,7 @@ class _IdentityService(_OnboardingService):
         self.blocks_vault = blocks_vault
         self.decisions: list[bool] = []
 
-    async def process_grants(self, *, vault_id=None, interactive=False, approval=None):
+    async def process_grants(self, *, vault_id=None, interactive=False, approval=None, key_change=None):
         from servonaut.services.vault.display import IdentityApprovalRequest
 
         request = IdentityApprovalRequest(
