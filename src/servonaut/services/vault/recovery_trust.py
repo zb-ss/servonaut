@@ -101,6 +101,8 @@ class GiverFacts:
     identity: OfferedIdentity | TrustedIdentity = field(repr=False, compare=False)
     #: What this computer first called that person; ``""``: it never noted a name.
     noted_name: str = ""
+    #: The member list shows an identity of that person, so an ``earlier`` one has a successor.
+    newer_listed: bool = False
 
 
 def standing(facts: GiverFacts) -> Standing:
@@ -162,7 +164,8 @@ def giver_facts(
         keys_fingerprint=keys, safety_number=number, name=name, role=role, whose=whose,
         known_before=own_now or (known_before(baseline, wire) and not client.roster.waits(wire)),
         reported=reported, tag="none", registered_the_key=record.get("owner_identity_id") == giver_id,
-        nothing_known=baseline is None or not baseline.known, identity=identity, noted_name=noted)
+        nothing_known=baseline is None or not baseline.known, identity=identity, noted_name=noted,
+        newer_listed=bool(row is not None and (row.get("identity") or {}).get("identity_id")))
 
 
 # --- what a yes is for ----------------------------------------------------------

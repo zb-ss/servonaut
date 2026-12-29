@@ -59,7 +59,7 @@ from servonaut.screens.vault_start_over import (
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
-from servonaut.screens._vault_blocked import blocked_sentence, state_word
+from servonaut.screens._vault_blocked import blocked_sentence, state_word, unfinished_sentence
 from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services import format2_switch
 from servonaut.services.vault import onboarding, platform_support
@@ -73,7 +73,7 @@ from servonaut.services.vault.display import (
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
     shown_text, strip_terminal_controls, terminal_safe,
 )
-from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
+from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded, VaultRecoveryUnfinished
 from servonaut.services.vault.errors import (
     APP_KEY_NOT_SHOWN, VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure, vault_failure_reason,
 )
@@ -1737,6 +1737,11 @@ class VaultScreen(
     def _report_vault_failure(self, lead: Callable[[str], str], exc: BaseException) -> None:
         """Tell the user why a vault read failed; a vault waiting for an identity approval says what to do."""
         if self._newer_on() and self._say_newer_refusal(exc):
+            return
+        if isinstance(exc, VaultRecoveryUnfinished):  # before its parent: it has its own step
+            message = unfinished_sentence(terminal_safe(exc.vault_id), waiting=bool(exc.identities))
+            self._status(message)
+            self.app.notify(message, severity="warning", markup=False)
             return
         if isinstance(exc, VaultIdentityApprovalNeeded):
             message = (
