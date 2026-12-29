@@ -709,10 +709,6 @@ def key_change_required(vault: Mapping[str, Any]) -> bool:
     )
 
 
-# Said instead of offering what the service will refuse to somebody who is neither.
-OWNER_OR_ADMIN_ONLY = "Only an owner or admin of the team can do this."
-
-
 def vault_allows(vault: Mapping[str, Any], permission: str) -> bool:
     """Whether the vault's ``permissions`` allow *permission* (``write_items``, ``rotate``,
     ``grant``, ``manage`` or ``view_exposures``).
@@ -721,11 +717,6 @@ def vault_allows(vault: Mapping[str, Any], permission: str) -> bool:
     """
     permissions = vault.get("permissions")
     return not isinstance(permissions, Mapping) or permissions.get(permission) is not False
-
-
-def refused_by_role(vault: Mapping[str, Any], permission: str) -> bool:
-    """Whether *permission* is missing because the reader is neither owner nor admin."""
-    return not vault_allows(vault, permission) and vault.get("my_role") not in {"owner", "admin"}
 
 
 def may_change_vault_key(vault: Mapping[str, Any]) -> bool:

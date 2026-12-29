@@ -46,8 +46,6 @@ from servonaut.services.vault.display import (
     grant_summary,
     member_approval_lines,
     key_change_required_line,
-    OWNER_OR_ADMIN_ONLY,
-    refused_by_role,
     rotation_summary,
     vault_key_rotated_first,
     ssh_rotation_failure,
@@ -62,6 +60,7 @@ from servonaut.services.vault.reset_impact import (
     OWNER_ONLY, UNCONFIRMED, replaced_recovery_key_note, spent_recovery_key_note,
 )
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
+from servonaut.services.vault.role_limits import OWNER_OR_ADMIN_ONLY, refused_by_role
 from servonaut.services.vault import onboarding, platform_support
 
 _EXIT_OK = 0

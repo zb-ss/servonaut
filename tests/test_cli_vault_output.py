@@ -9,6 +9,7 @@ import pytest
 
 from servonaut.cli import vault
 from servonaut.services.api_client import APIError, NotFoundError
+from servonaut.services.vault.role_limits import refused_by_role
 
 _VAULT = "11111111-1111-1111-1111-111111111111"
 _RECORD = {"nonce": "made-up-nonce", "ciphertext": "made-up-ciphertext",
@@ -232,3 +233,18 @@ def test_an_owner_or_admin_reaches_the_service(capsys, role):
 
     assert called == ["list_exposures"]
     assert "Only an owner or admin" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("vault, by_role", [
+    ({"kind": "team", "my_role": "member"}, True),
+    ({"kind": "team", "my_role": "admin"}, False),
+    ({"kind": "personal"}, False),
+    ({"kind": "personal", "my_role": "owner"}, False),
+    ({"kind": "team", "my_role": "member", "format": 99}, False),
+    ({"kind": "team", "my_role": "member", "my_grant": {"update_required": True}}, False),
+], ids=["member", "admin", "personal", "personal-owner", "newer-format", "update-asked-for"])
+def test_only_a_team_role_is_named_as_the_reason(vault, by_role):
+    refused = {**vault, "permissions": {"rotate": False}}
+
+    assert refused_by_role(refused, "rotate") is by_role
+    assert refused_by_role({**vault, "permissions": {"rotate": True}}, "rotate") is False

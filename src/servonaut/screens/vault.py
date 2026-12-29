@@ -57,10 +57,11 @@ from servonaut.screens._vault_blocked import blocked_sentence, state_word
 from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.app_update import needs_app_update
+from servonaut.services.vault.role_limits import refused_by_role
 from servonaut.services.vault.start_over import is_closed_personal, offer, vault_state
 from servonaut.services.vault.display import (
     safety_number,
-    approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, may_change_vault_key, refused_by_role, vault_allows, key_change_refusal, own_identity_reported, role_label, roster_status_label,
+    approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, may_change_vault_key, vault_allows, key_change_refusal, own_identity_reported, role_label, roster_status_label,
     key_change_required,
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
     strip_terminal_controls, terminal_safe,
