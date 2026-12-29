@@ -155,6 +155,7 @@ async def rotate_once(
     identity = current_identity(client._identity_store)
     run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed, other_removed=other_removed)
     run.settle()
+    _ask_everybody_after_recovery(run)
     await _returned(run)
     metadata = await service._all_item_metadata(run.vault_id, waits)
     digest = service._refusal_digest(run.vault, metadata, identity)
@@ -220,6 +221,14 @@ async def rotate_once(
     if said:
         result["reported_items_note"] = said[0]
     return result
+
+
+def _ask_everybody_after_recovery(run: _Run) -> None:
+    """Whichever command finishes a recovery, and on whichever computer, everybody is asked about."""
+    from . import recovery_use  # it reaches back into the key change
+
+    if recovery_use.key_change_owed(run.client, run.vault):
+        run.client._state.ask_everybody_again(run.vault_id, run.me.user_id)
 
 
 def _forget_kept(client: Any, vault_id: str, sealed: Any) -> str | None:

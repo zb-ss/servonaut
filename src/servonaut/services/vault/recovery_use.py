@@ -69,6 +69,14 @@ _NOT_GRANTED = (
     "The service says the vault key was already given to you, but this computer finds no grant that opens the "
     "vault, so nothing was recovered. Try again later or ask support: {url}"
 )
+_APPROVE_THE_MAKER = (
+    "Before you can finish the recovery here, approve who changed this vault's key: "
+    "`servonaut vault grants process`. Then run this again."
+)
+_CANNOT_CHECK_THE_GIVER = (
+    "This computer can't check who gave this recovery key the current vault key. Finish on the computer where you "
+    "recovered, or ask an owner or admin to change the vault key."
+)
 _LISTED_DIFFERENTLY = "The service listed it differently than it used it a moment ago."
 _STOPPED = "the key change stopped unexpectedly"
 _LEFT_OPEN = (
@@ -143,7 +151,7 @@ def key_change_owed(client: Any, vault: Mapping[str, Any]) -> bool:
 
     The note of the recovery says so here.  The vault says it too, to the
     owner's other computers: our own grant of the current version is one we gave
-    ourselves, and whoever made that version is nobody's current identity.
+    ourselves, for a version another identity made.
     """
     read = getattr(client, "newer_chain", None)  # None with the newer format switched off
     chain = None if read is None else read(str(vault.get("vault_id")))
@@ -154,14 +162,7 @@ def key_change_owed(client: Any, vault: Mapping[str, Any]) -> bool:
     note = client._state.rotation_owed(str(vault.get("vault_id")), me.user_id)
     if note is not None and note.version == chain.head.version:
         return True
-    if grant.get("version") != vault.get("current_version") or grant.get("granter_identity_id") != me.identity_id:
-        return False
-    creator = chain.head.creator_identity_id
-    listed = {
-        str(entry["identity"].get("identity_id")) for entry in vault.get("roster") or ()
-        if isinstance(entry, Mapping) and isinstance(entry.get("identity"), Mapping) and entry.get("role") != "viewer"
-    }
-    return creator != me.identity_id and creator not in listed
+    return newer_vault.recovered_elsewhere(vault, me.identity_id)
 
 
 async def recover(
@@ -189,6 +190,7 @@ async def recover(
         # An earlier recovery went through and its key change did not.
         if not key_change_owed(client, case.vault):
             raise VaultUserError(_OPEN_ALREADY)
+        client._state.owe_recovery_key_change(_owed(case, found))  # noted here too, should it fail once more
     else:
         await decide_others()
         await _send(client, case, found, ask)
@@ -345,8 +347,9 @@ async def _take_up(
     """A recovery sent from elsewhere whose key change is owed: ask about the giver here and note it.
 
     Nothing is sent.  The recovery key's record says who gave it the vault key;
-    where it says nothing about this version the read's own stop stands, and a
-    wrong proof or a grant of our own that does not hold is refused.
+    where this computer cannot check that, or a maker is somebody else, what is
+    said names the way on.  A wrong proof, or a grant of our own that does not
+    hold, is refused.
     """
     if not newer_vault.recovered_elsewhere(case.vault, case.me.identity_id):
         raise case.stop
@@ -357,13 +360,16 @@ async def _take_up(
         if isinstance(row, Mapping) and row.get("escrow_id") == found.escrow_id), {})
     proof = record.get("grant_proof")
     if not isinstance(proof, Mapping) or proof.get("version") != head.version:
-        raise case.stop
+        raise VaultUserError(_CANNOT_CHECK_THE_GIVER)
     facts = giver_facts(
         client, case, found, str(proof.get("granter_identity_id")),
         client._state.baseline(case.vault_id, case.me.user_id))
-    if facts is None or recovery_read.makers_not_covered(case, {facts.identity_id}) \
-            or not TWO.verify_grant_proof(record, head, found.recovery, facts.identity):
-        raise case.stop
+    if facts is None or not TWO.verify_grant_proof(record, head, found.recovery, facts.identity):
+        raise VaultUserError(_CANNOT_CHECK_THE_GIVER)
+    if others := recovery_read.makers_not_covered(case, {facts.identity_id}):
+        # A yes about the giver says nothing about another maker.
+        waiting = {pending.identity_id for pending in getattr(case.stop, "identities", ())}
+        raise VaultUserError(_APPROVE_THE_MAKER if others <= waiting else _CANNOT_CHECK_THE_GIVER)
     await first()
     verdict = standing(facts)
     if verdict is Standing.REFUSE:
@@ -374,12 +380,16 @@ async def _take_up(
     binding = Binding(
         case.vault_id, found.escrow_id, facts.identity_id, facts.fingerprint, facts.keys_fingerprint,
         head.version, wire_bytes(proof.get("sealed_key_sha256"), FINGERPRINT_BYTES))
-    owed = RotationOwed(
-        case.vault_id, head.version, found.escrow_id,
-        recovery_keys_digest(found.recovery.public_key, found.recovery.proof_public_key), case.me.user_id)
     client._state.accept_recovery(AcceptedRecovery(
         binding, head.record_hash, "yes" if asks else "known", facts.reported, date.today().isoformat(),
-        case.only_offered), owed)
+        case.only_offered), _owed(case, found))
+
+
+def _owed(case: recovery_setup.Case, found: FoundRecoveryKey) -> RotationOwed:
+    """The key change a recovery with the *found* key leaves for the vault as read."""
+    return RotationOwed(
+        case.vault_id, found.chain.head.version, found.escrow_id,
+        recovery_keys_digest(found.recovery.public_key, found.recovery.proof_public_key), case.me.user_id)
 
 
 async def _judge(

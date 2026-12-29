@@ -42,7 +42,9 @@ from servonaut.screens._vault_recover_part import RecoverVaultPart
 from servonaut.screens._vault_recovery_keys_part import RecoveryKeysPart
 from servonaut.screens._vault_status_part import NewerStatusPart
 from servonaut.screens._vault_upgrade_part import UpgradePart
-from servonaut.screens._vault_reset import confirm_reset, let_in_message, spent_recovery_key_message
+from servonaut.screens._vault_reset import (
+    confirm_reset, let_in_message, replaced_recovery_key_message, spent_recovery_key_message,
+)
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
@@ -59,7 +61,7 @@ from servonaut.screens.vault_start_over import (
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
-from servonaut.screens._vault_blocked import blocked_sentence, state_word
+from servonaut.screens._vault_blocked import blocked_sentence, state_word, unfinished_sentence
 from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services import format2_switch
 from servonaut.services.vault import onboarding, platform_support
@@ -73,7 +75,7 @@ from servonaut.services.vault.display import (
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
     shown_text, strip_terminal_controls, terminal_safe,
 )
-from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
+from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded, VaultRecoveryUnfinished
 from servonaut.services.vault.errors import (
     APP_KEY_NOT_SHOWN, VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure, vault_failure_reason,
 )
@@ -1737,6 +1739,11 @@ class VaultScreen(
     def _report_vault_failure(self, lead: Callable[[str], str], exc: BaseException) -> None:
         """Tell the user why a vault read failed; a vault waiting for an identity approval says what to do."""
         if self._newer_on() and self._say_newer_refusal(exc):
+            return
+        if isinstance(exc, VaultRecoveryUnfinished):  # before its parent: it has its own step
+            message = unfinished_sentence(terminal_safe(exc.vault_id), waiting=bool(exc.identities))
+            self._status(message)
+            self.app.notify(message, severity="warning", markup=False)
             return
         if isinstance(exc, VaultIdentityApprovalNeeded):
             message = (
@@ -3904,11 +3911,12 @@ class VaultScreen(
             return
         try:
             async with self._busy(tr('Resolving the exposure…')):
-                result = await _invoke(service, "resolve_exposure", vault_id=self._selected_vault_id, exposure_id=str(exposure.get("exposure_id") or ""), resolution=values["resolution"], note=values.get("note"))
+                await _invoke(service, "resolve_exposure", vault_id=self._selected_vault_id, exposure_id=str(exposure.get("exposure_id") or ""), resolution=values["resolution"], note=values.get("note"))
         except Exception as exc:
             self.app.notify(tr("Exposure resolution failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
             return
-        self._status(tr("Exposure resolved: {result}", result=result))
+        how = {value: label for label, value in _EXPOSURE_RESOLUTIONS}[values["resolution"]]
+        self._status(tr("Exposure resolved. {how}.", how=how))
 
     def action_rotate_exposure(self) -> None:
         if not self._allows_identity_action("ready"):
@@ -4258,20 +4266,28 @@ class VaultScreen(
         service = self._service()
         if service is None:
             return
+        shown: list[bool] = []
+
+        async def recorded(recovery_key: str) -> bool:
+            shown.append(await confirmation(recovery_key))
+            return shown[-1]
         try:
             progress = self._words(tr("Replacing your identity recovery key…"), tr('Replacing your recovery key…'))
             async with self._busy(progress, holds_screen=True):
-                result = await _invoke(service, "rotate_recovery_key", recovery_confirmation=confirmation)
+                await _invoke(service, "rotate_recovery_key", recovery_confirmation=recorded)
         except Exception as exc:
             reason = vault_failure_reason(exc)
             self.app.notify(self._words(
-                tr("Your identity recovery key was not replaced ({reason}).", reason=reason),
+                tr("Replacing your identity recovery key failed ({reason}).", reason=reason),
                 tr("Recovery-key rotation failed ({reason}).", reason=reason),
             ), severity="error", markup=False)
+            if any(shown):
+                self._status(replaced_recovery_key_message(exc))
             return
+        # Never the answer itself: it holds the new key.
         self._status(self._words(
-            tr("Identity recovery key replaced: {result}", result=result),
-            tr("Recovery key replaced: {result}", result=result),
+            tr("Your new identity recovery key is in use. The old one no longer works."),
+            tr("Your new recovery key is in use. The old recovery key no longer works."),
         ))
 
     def action_reset(self) -> None:

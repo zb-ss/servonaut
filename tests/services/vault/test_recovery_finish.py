@@ -1,6 +1,7 @@
 """A recovery finished from elsewhere, a kept yes, and the narrow edges of both."""
 from __future__ import annotations
 
+import base64
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 from servonaut.cli import vault as cli_vault
 from servonaut.services import format2_switch
 from servonaut.services.api_client import APIError
-from servonaut.services.vault import chain, recovery_read, recovery_setup
+from servonaut.services.vault import chain, recovery_read, recovery_setup, team_vault_client
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.format2_state import RotationOwed
 from servonaut.services.vault.local_state import LocalStateError
@@ -66,21 +67,135 @@ async def test_a_recovery_sent_from_elsewhere_is_asked_about_here_and_finished(t
     assert owner.asked_for() == ["rotate"] and owner.service.answer["current_version"] == 3
 
 
+def forget_the_maker(owner: Any) -> None:
+    """As on a computer that has the maker pinned: a later read does not stop."""
+    owner.client._pins.observe(keyed(BOB))
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["rotate", "grants process", "a read"])
-async def test_until_then_the_commands_name_the_one_that_finishes_it(tmp_path: Path, command: str) -> None:
+@pytest.mark.parametrize("command", ["rotate", "a read"])
+async def test_the_stop_keeps_who_can_be_approved_and_names_the_way_to_finish(tmp_path: Path, command: str) -> None:
     owner = await recovered_elsewhere(tmp_path)
 
     with pytest.raises(VaultRecoveryUnfinished) as said:
         if command == "rotate":
             await owner.rotation.rotate(VAULT, ask=says_yes([]))
-        elif command == "grants process":
-            await VaultCommandService.process_grants(grant_run(owner, None), vault_id=VAULT)
         else:
             await owner.client.get_vault(VAULT)
 
-    assert _FINISH in str(said.value) and "Process grants" not in str(said.value)
+    text = str(said.value)
+    assert [pending.identity_id for pending in said.value.identities] == [BOB.identity_id]
+    assert "Process grants" in text and _FINISH in text and ".." not in text
+    assert text.index("Process grants") < text.index("The service shows this vault as recovered")
     assert owner.asked_for() == []
+
+
+@pytest.mark.asyncio
+async def test_with_nobody_to_approve_only_the_way_to_finish_is_said(tmp_path: Path, monkeypatch: Any) -> None:
+    owner = await recovered_elsewhere(tmp_path)
+    monkeypatch.setattr(owner.client, "_blocking", lambda *_args: [])
+    vault = await owner.client.fetch_vault(VAULT)
+
+    with pytest.raises(VaultRecoveryUnfinished) as said:
+        owner.client.access_blockers(vault)
+
+    assert str(said.value).startswith("The service shows this vault as recovered") and _FINISH in str(said.value)
+
+
+@pytest.mark.asyncio
+async def test_approving_the_maker_leads_to_the_key_change(tmp_path: Path) -> None:
+    owner = await recovered_elsewhere(tmp_path)
+    vault = await owner.client.fetch_vault(VAULT)
+    (pending,) = owner.client.access_blockers(vault)
+
+    owner.client.approve_identity(vault, pending)
+    assert owner.client.access_blockers(vault) == []
+    done = await owner.recover(ask=says_yes([]))
+
+    assert done["vault_key_changed"] is True, done
+    assert owner.asked_for() == ["rotate"] and owner.service.answer["current_version"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_vault_that_opens_here_with_the_change_owed_is_not_called_done(tmp_path: Path) -> None:
+    owner = await recovered_elsewhere(tmp_path)
+    # A listed admin made the key: this computer takes them at first sight and the vault opens.
+    owner.service.answer["roster"].append(entry(BOB, "granted", "admin"))
+    await owner.client.get_vault(VAULT)
+
+    done = await owner.recover(ask=says_yes([]))
+
+    assert done["vault_key_changed"] is True, done
+    assert owner.asked_for() == ["rotate"] and owner.service.answer["current_version"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_maker_who_is_not_the_giver_has_to_be_approved_first(tmp_path: Path) -> None:
+    owner = await lost(tmp_path, BOB, CAROL)
+    owner.client._pins.observe(keyed(BOB))
+    changed_by(owner, BOB, gives=CAROL)
+    await left_unchanged(owner)
+    owner.service.fail.clear()
+    owner.service.sent.clear()
+    for table in ("recovery_accepted", "recovery_owed", "ask_before_access", "recovery_baseline"):
+        owner.state.update(lambda state, name=table: state.pop(name, None))
+    owner.state.update(lambda state: [
+        state["identity_pins"].pop(name) for name in list(state["identity_pins"])
+        if name.partition(":")[0] == str(BOB.user_id)])
+    asked: list[Any] = []
+
+    with pytest.raises(VaultUserError) as said:
+        await owner.recover(ask=says_yes(asked))
+
+    assert "approve who changed this vault's key: `servonaut vault grants process`" in str(said.value)
+    assert "escrow recover" not in str(said.value)
+    assert asked == [] and owner.asked_for() == [] and stored(owner) is None
+    assert owner.state.rotation_owed(VAULT, ALICE.user_id) is None
+
+
+@pytest.mark.asyncio
+async def test_an_approval_is_advised_only_where_it_leads_on(tmp_path: Path, monkeypatch: Any) -> None:
+    owner = await recovered_elsewhere(tmp_path)
+    monkeypatch.setattr(recovery_read, "makers_not_covered", lambda _case, _covered: {CAROL.identity_id})
+
+    with pytest.raises(VaultUserError) as said:  # Bob waits for an approval, but it is Carol who is not covered
+        await owner.recover(ask=says_yes([]))
+
+    assert "can't check who gave this recovery key" in str(said.value) and "approve who" not in str(said.value)
+    assert owner.asked_for() == []
+
+
+@pytest.mark.asyncio
+async def test_a_key_change_that_fails_again_is_remembered_on_this_computer_too(tmp_path: Path) -> None:
+    owner = await recovered_elsewhere(tmp_path)
+    vault = await owner.client.fetch_vault(VAULT)
+    (pending,) = owner.client.access_blockers(vault)
+    owner.client.approve_identity(vault, pending)
+    owner.service.fail[("POST", "rotate")] = (APIError(status=500, code="server_error", message="oops"), False)
+
+    done = await owner.recover(ask=says_yes([]))
+
+    assert done["vault_key_changed"] is False, done
+    owed = owner.state.rotation_owed(VAULT, ALICE.user_id)
+    assert (owed.version, owed.escrow_id) == (2, owner.key)
+    assert owner.state.ask_before_access(VAULT) == {"user_id": ALICE.user_id, "confirmed": []}
+
+
+@pytest.mark.asyncio
+async def test_a_bare_claim_of_a_grant_to_ourselves_asks_nothing(tmp_path: Path) -> None:
+    owner = await lost(tmp_path)
+    changed_by(owner, BOB)
+    owner.service.answer["my_grant"] = {
+        "version": 2, "granter_identity_id": ALICE.identity_id, "sealed_private_key": "AAAA",
+        "signature": "AAAA"}
+    asked: list[Any] = []
+
+    with pytest.raises(Exception) as stopped:
+        await owner.recover(ask=says_yes(asked))
+
+    assert not isinstance(stopped.value, VaultIdentityApprovalNeeded)
+    assert asked == [] and stored(owner) is None and owner.asked_for() == []
+    assert owner.state.rotation_owed(VAULT, ALICE.user_id) is None
 
 
 @pytest.mark.asyncio
@@ -110,8 +225,11 @@ async def test_without_the_record_of_who_gave_the_key_the_reading_stops(tmp_path
     with pytest.raises(Exception) as stopped:
         await owner.recover(ask=says_yes(asked))
 
-    expected = "VaultRefusedContradiction" if missing == "a wrong proof" else "VaultRecoveryUnfinished"
-    assert type(stopped.value).__name__ == expected
+    if missing == "a wrong proof":
+        assert type(stopped.value).__name__ == "VaultRefusedContradiction"
+    else:
+        assert str(stopped.value).startswith("This computer can't check who gave this recovery key")
+        assert "escrow recover" not in str(stopped.value)
     assert asked == [] and owner.asked_for() == [] and stored(owner) is None
 
 
@@ -335,3 +453,70 @@ def test_the_command_heads_a_reason_only_where_it_does_not_say_it_itself(reason:
     out, err = capsys.readouterr()
     assert reason in err
     assert ("changing the vault key did not finish" in out) is (not reason.startswith("Recovered"))
+
+
+# --- what the service alone says ----------------------------------------------------
+
+
+@pytest.mark.parametrize(("maker", "scope", "said"), [
+    (BOB, "team", True), (ALICE, "team", False), (BOB, "user", False),
+], ids=["made by somebody else", "made by us", "a personal vault"])
+def test_only_a_team_key_somebody_else_made_counts_as_recovered(
+    maker: chain.OwnIdentity, scope: str, said: bool, tmp_path: Path, monkeypatch: Any,
+) -> None:
+    from test_newer_grants import Api, Team, client
+
+    team, reading = Team((BOB, "granted", True)), client(tmp_path, Api())
+    team.answer["my_grant"] = {"version": 1, "granter_identity_id": ALICE.identity_id}
+    team.answer["versions"][0]["creator_identity_id"] = maker.identity_id
+    if scope == "user":
+        team.answer["scope"], team.answer["kind"] = f"user:{ALICE.user_id}", "personal"
+
+    def stop(*_args: Any, **_kwargs: Any) -> Any:
+        raise VaultIdentityApprovalNeeded(VAULT, ())
+
+    monkeypatch.setattr(team_vault_client, "read_newer", stop)
+
+    with pytest.raises(VaultIdentityApprovalNeeded) as stopped:
+        reading.verify_vault(team.answer)
+
+    assert isinstance(stopped.value, VaultRecoveryUnfinished) is said
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_from_elsewhere_counts_as_a_loss_and_is_noted_at_that_read(tmp_path: Path) -> None:
+    owner = await recovered_elsewhere(tmp_path)
+    assert owner.state.baseline(VAULT, ALICE.user_id) is None
+
+    with pytest.raises(VaultRecoveryUnfinished):
+        await owner.client.get_vault(VAULT)
+
+    assert owner.state.baseline(VAULT, ALICE.user_id).why == "no_grant"
+
+
+@pytest.mark.asyncio
+async def test_the_note_taken_from_elsewhere_holds_the_sealed_key_of_the_proof(tmp_path: Path) -> None:
+    owner = await recovered_elsewhere(tmp_path)
+    proof = next(row for row in owner.keys() if row["escrow_id"] == owner.key)["grant_proof"]
+
+    owner.service.fail[("POST", "rotate")] = (APIError(status=500, code="server_error", message="oops"), False)
+    await owner.recover(ask=says_yes([]))
+
+    assert stored(owner).binding.sealed_key_sha256 == base64.b64decode(proof["sealed_key_sha256"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed_now", [True, False], ids=["a newer one listed", "none listed"])
+async def test_a_successor_is_named_only_when_the_member_list_shows_one(tmp_path: Path, listed_now: bool) -> None:
+    owner = await locked_out(tmp_path, BOB, "admin")
+    granted_by(owner, BOB)
+    row = owner.service.answer["roster"][1] = entry(BOB_LATER, "granted", "admin")
+    listed(owner, BOB_LATER)
+    if not listed_now:
+        row["identity"] = None
+    owner.service.answer["identities"][BOB.identity_id]["trust_status"] = "retired"
+
+    text = await recovered(owner, [])
+
+    assert "It was an earlier vault identity of" in text
+    assert ("They have a newer one now." in text) is listed_now
