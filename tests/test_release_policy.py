@@ -526,7 +526,9 @@ def test_stable_publishing_jobs_all_depend_on_channel_gate() -> None:
         job = jobs[name]
         assert re.search(r"^    needs: .*eligibility", job, re.MULTILINE)
         assert "if: needs.eligibility.outputs.publish == 'true'" in job
-        if name != "cadence":
+        if name == "test":
+            assert "revision: ${{ needs.eligibility.outputs.revision }}" in job
+        elif name != "cadence":
             assert "ref: ${{ needs.eligibility.outputs.revision }}" in job
     assert "needs: [eligibility, cadence, test]" in jobs["publish"]
     assert "needs: [eligibility, publish]" in jobs["mcp-registry"]
@@ -1538,7 +1540,7 @@ def test_every_schedule_maps_to_a_stage() -> None:
 
 def test_final_waits_for_approval_before_anything_is_written() -> None:
     jobs = release_jobs()
-    assert set(jobs) == {"plan", "candidate", "approval", "promote"}
+    assert set(jobs) == {"plan", "suite", "candidate", "approval", "promote"}
     approval = jobs["approval"]
     assert "    environment: release-approval\n" in approval
     assert "    permissions: {}\n" in approval
@@ -2383,6 +2385,43 @@ def test_candidate_plan_refuses_without_the_index(repo: Path, tmp_path: Path) ->
     assert result.returncode == 1
     assert "::error::Could not read the published versions from PyPI." in result.stdout
     assert gh_calls(tmp_path) == []
+
+
+# The suite that runs before the tag -----------------------------------------
+
+
+@pytest.mark.parametrize("given", ["v1.2.4rc1", "1.2.4rc1"])
+def test_suite_writes_the_version_as_a_candidate_cut_does(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory, given: str
+) -> None:
+    tooling = repo / ".release-tooling/.github/scripts"
+    tooling.mkdir(parents=True)
+    shutil.copy(POLICY, tooling / "release-policy.py")
+    temp = tmp_path_factory.mktemp("runner")  # outside the checkout, as on CI
+    result = run_step(
+        "unit-suite.yml", "Write the version to be released",
+        prelude=f'python() {{ "{sys.executable}" "$@"; }}\n', cwd=repo,
+        RUNNER_TEMP=str(temp), VERSION=given,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'version = "1.2.4rc1"' in (repo / "pyproject.toml").read_text(encoding="utf-8")
+    assert "__version__ = '1.2.4rc1'" in (
+        repo / "src/servonaut/__init__.py"
+    ).read_text(encoding="utf-8")
+    assert not (repo / ".release-tooling").exists()
+    changed = git(repo, "status", "--porcelain").splitlines()
+    assert [line.split()[-1] for line in changed] == [
+        "pyproject.toml", "src/servonaut/__init__.py"
+    ]
+
+
+@pytest.mark.parametrize(
+    "revision,code",
+    [("a" * 40, 0), ("", 1), ("master", 1), ("a" * 39, 1), ("release/1.2.4", 1)],
+)
+def test_suite_tests_only_an_exact_commit(revision: str, code: int) -> None:
+    result = run_step("unit-suite.yml", "Require an exact commit", REVISION=revision)
+    assert result.returncode == code, result.stdout + result.stderr
 
 
 # The binary candidate gate applies to stable releases only -------------------
