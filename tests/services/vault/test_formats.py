@@ -29,8 +29,10 @@ from servonaut.services.vault import chain, crypto, crypto_v2, formats
 from servonaut.services.vault.chain import OwnIdentity, TrustedIdentity, VaultRefused, verify_chain
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.grant_processor import GrantProcessor
+from servonaut.services.vault.identity_approval import Shown, approval_body
 from servonaut.services.vault.items import VaultItemService
 from servonaut.services.vault.rotation import RotationService
+from servonaut.services.vault.safety_numbers import Numbers, covering
 from servonaut.services.vault.team_vault_client import TeamVaultClient
 
 #: ``Signers`` for tests that are not about the remembered marks, which it requires.
@@ -292,6 +294,14 @@ def test_rotation_matches_the_service_of_today(vectors: bool, fixed_seal: None, 
                                       "wrap_signature": me.sign(message)}]
 
 
+def approved(vault_id: str, recipient: TrustedIdentity, approver: OwnIdentity) -> dict[str, str]:
+    """The request the app builds for a yes to *recipient*."""
+    keys = recipient.keys_fingerprint if recipient.has_keys else None
+    shown = Shown(recipient.user_id, recipient.identity_id, recipient.fingerprint,
+                  covering(recipient.fingerprint, keys))
+    return approval_body(shown, vault_id, approver)
+
+
 @pytest.mark.parametrize("vectors", [True, False])
 def test_granting_and_approving_match_the_services_of_today(vectors: bool, fixed_seal: None) -> None:
     me, other = (BOB, ALICE) if vectors else (random_identity(1), random_identity(2))
@@ -303,8 +313,9 @@ def test_granting_and_approving_match_the_services_of_today(vectors: bool, fixed
 
     vaults = FakeVaults(vault, key, me)
     entry = {"user_id": other.user_id, "identity": wire_identity(other)}
-    asyncio.run(RotationService(vaults, None)._approve_recipient(vault, entry, other.fingerprint, legacy(me)))
-    assert json.dumps(ONE.approve(VAULT_ID, other.public, me)) == json.dumps(vaults.sent[0][2])
+    shown = Shown(other.user_id, other.identity_id, other.fingerprint, Numbers("shown"))
+    asyncio.run(RotationService(vaults, None)._approve_recipient(vault, entry, shown, legacy(me)))
+    assert json.dumps(approved(VAULT_ID, other.public, me)) == json.dumps(vaults.sent[0][2])
 
 
 @pytest.mark.parametrize("vectors", [True, False])
@@ -478,7 +489,7 @@ def test_second_format_grant_item_and_approval_match_the_vectors() -> None:
     approval = V2["identity_keys"]["approval"]
     message = TWO.approval_message(approval["vault_id"], ALICE.with_keys, BOB.identity_id)
     assert message.hex() == approval["message_hex"]
-    body = TWO.approve(approval["vault_id"], ALICE.with_keys, BOB)
+    body = approved(approval["vault_id"], ALICE.with_keys, BOB)
     assert body["keys_fingerprint"] == V2["identity_keys"]["keys_fingerprint_hex"]
     assert base64.b64decode(body["approval_signature"]).hex() == approval["signature_hex"]
 
@@ -565,7 +576,7 @@ def test_nothing_is_taken_from_an_unchecked_record(fmt: formats.VaultFormat, raw
         lambda: fmt.open_grant(grant, version, raw_record, ALICE),
         lambda: fmt.open_grant(grant, version, BOB.public, raw_record),
         lambda: fmt.grant_message(raw_record, ALICE.public, b"s", BOB.identity_id),
-        lambda: fmt.approve(VAULT_ID, raw_record, BOB),
+        lambda: fmt.approval_message(VAULT_ID, raw_record, BOB.identity_id),
         lambda: fmt.wrap_item_key(key, raw_record, b"i" * 32, **bound),
         lambda: fmt.unwrap_item_key(key, raw_record, b"w", **bound),
         lambda: fmt.wrap_message(raw_record, wrapped_item_key=b"w", ciphertext_sha256=b"c" * 32,
@@ -708,7 +719,7 @@ def test_second_format_needs_published_keys() -> None:
     key, version = made(TWO)
     refused("no_keys", TWO.seal_grant, key, version, ALICE.public, BOB)
     refused("no_keys", TWO.grant_message, version, ALICE.public, b"s", BOB.identity_id)
-    refused("no_keys", TWO.approve, VAULT_ID, ALICE.public, BOB)
+    refused("no_keys", TWO.approval_message, VAULT_ID, ALICE.public, BOB.identity_id)
 
 
 def test_a_recovery_key_is_used_only_as_registered(fmt: formats.VaultFormat) -> None:
@@ -783,14 +794,15 @@ def test_a_new_version_needs_a_real_vault_and_scope(fmt, vault_id: Any, scope: s
     refused(code, fmt.new_version, vault_id=vault_id, scope=scope, creator=BOB)
 
 
-@pytest.mark.parametrize("vault", [ONE, TWO], ids=["one", "two"])
-def test_the_approval_goes_by_the_recipients_keys(vault: formats.VaultFormat) -> None:
-    body = ONE.approve(VAULT_ID, ALICE.with_keys, BOB)
-    assert body == TWO.approve(VAULT_ID, ALICE.with_keys, BOB)
-    assert body["keys_fingerprint"] == ALICE.with_keys.keys_fingerprint.hex()
-    plain = ONE.approve(VAULT_ID, ALICE.public, BOB)
-    assert set(plain) == {"identity_id", "fingerprint", "approval_signature"}
-    refused("no_keys", TWO.approve, VAULT_ID, ALICE.public, BOB)
+@pytest.mark.parametrize("recipient, checked_by", [(ALICE.public, ONE), (ALICE.with_keys, TWO)], ids=["one", "two"])
+def test_the_approval_goes_by_the_recipients_keys(recipient: TrustedIdentity, checked_by: formats.VaultFormat) -> None:
+    """What is signed is the message the other side checks, for either kind of recipient."""
+    body = approved(VAULT_ID, recipient, BOB)
+
+    assert ("keys_fingerprint" in body) is recipient.has_keys
+    message = checked_by.approval_message(VAULT_ID, recipient, BOB.identity_id)
+    crypto.verify(BOB.public.sig_public_key, message, base64.b64decode(body["approval_signature"]))
+    refused("no_keys", TWO.approval_message, VAULT_ID, ALICE.public, BOB.identity_id)
 
 
 def registered(vault: formats.VaultFormat, label: Any, secret_label: str = "safe") -> tuple[Any, Any]:

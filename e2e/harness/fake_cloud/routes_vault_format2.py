@@ -971,6 +971,18 @@ class VaultFormat2:
                               recipient_user_id=user, reason="approval_required")
         return None
 
+    def _unapproved_recipient(self, vault: dict[str, Any], grants: object, user_id: int) -> Optional[web.Response]:
+        """No grant is taken for a member who needs an approval and has none."""
+        if not isinstance(grants, list):
+            return None
+        for grant in grants:
+            recipient = grant.get("recipient_user_id") if isinstance(grant, dict) else None
+            if (recipient != user_id and recipient in self._members(vault) and self._identity(recipient)
+                    and self._needs_approval(vault, recipient)):
+                return _error("grant_coverage", "A recipient needs an approval first", 422,
+                              recipient_user_id=recipient, reason="approval_required")
+        return None
+
     def _needs_approval(self, vault: dict[str, Any], user_id: int) -> bool:
         """A member who must be approved before anyone hands them the key."""
         if vault["kind"] != "team" or self._live_grant(vault, user_id):
@@ -1098,6 +1110,9 @@ class VaultFormat2:
         for grant in body.get("grants") or []:
             if isinstance(grant, dict) and _size_of(grant.get("sealed_private_key")) == wire.SEALED_GRANT_BYTES:
                 return _problem("grants.sealed_private_key")
+        refusal = self._unapproved_recipient(vault, body.get("grants"), user_id)
+        if refusal is not None:
+            return refusal
         if "escrow_grants" not in body:
             return None
         escrow_grants = body["escrow_grants"]

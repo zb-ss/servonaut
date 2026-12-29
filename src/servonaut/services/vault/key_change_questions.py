@@ -6,7 +6,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .display import safety_number, terminal_safe
+from .display import terminal_safe
+from .safety_numbers import COMPARE_FIRST, of_hex, older_line
 from .recovery_key_v2 import RecoveryKeyQuestion
 from .recovery_trust import GiverFacts
 from .removed_keys import ReturnedKey, quoted_label, short_id
@@ -24,6 +25,8 @@ class ItemQuestion:
     reasons: tuple[str, ...] = ()
     #: Where the author stands: ``own``, ``own_earlier``, ``viewer``, ``member`` or ``not_member``.
     standing: str = field(default="", compare=False)
+    #: The author's safety number; ``None``: that of the identity alone, ``""``: none to compare.
+    author_number: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -90,9 +93,12 @@ def about_items(
         question = entry.question
         seen = "seen on this computer before" if question.author_seen_before else "never seen on this computer"
         # The name comes last, alone: no text of an item stands in front of what the app says.
+        number = entry.author_number
+        if number is None:
+            number = of_hex(question.author_fingerprint.hex())
+        said = f"safety number {number}" if number else "no safety number to compare"
         lines.append(
-            f"  A {terminal_safe(question.item_type)} item written by {entry.author_name}, "
-            f"safety number {safety_number(question.author_fingerprint.hex())}, {seen}:")
+            f"  A {terminal_safe(question.item_type)} item written by {entry.author_name}, {said}, {seen}:")
         if question.identity_here_differs:
             lines.append("    This computer knows that person under another identity: the name is not confirmed.")
         if question.author_compromised is None and not reported:
@@ -239,6 +245,8 @@ def about_giver(
     if giver.reported and giver.tag == "verified":
         lines.append(_CONFIRMED_AS_YOURS)
     lines.append(f"Safety number: {giver.safety_number}")
+    if giver.older_number:
+        lines.extend((older_line(giver.older_number), COMPARE_FIRST))
     lines.extend((_COMPARE_IF_NOTED, _NOT_NOTED) if nothing else (_COMPARE,))
     if others_can_help:
         lines.append(_ANOTHER_ADMIN)

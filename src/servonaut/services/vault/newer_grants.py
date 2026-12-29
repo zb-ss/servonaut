@@ -26,7 +26,12 @@ from .roster_pins import IdentityPinChangedError
 if TYPE_CHECKING:
     from .team_vault_client import TeamVaultClient
 
-_MEMBER_ROLES = frozenset({"member", "admin", "owner"})
+MEMBER_ROLES = frozenset({"member", "admin", "owner"})
+
+
+def may_be_sealed_to(entry: Mapping[str, Any], to: TrustedIdentity | None) -> bool:
+    """Whether the identity a yes was given to may get the key in the place of this roster entry."""
+    return to is not None and entry.get("role") in MEMBER_ROLES and to.user_id == entry.get("user_id")
 
 
 def left_out(entry: Mapping[str, Any]) -> dict[str, Any]:
@@ -125,7 +130,7 @@ def recipient(
     the first time are pinned unless *pin* is off; keys that changed or vanished stop the vault.
     """
     shown = entry.get("identity")
-    if not isinstance(shown, Mapping) or entry.get("role") not in _MEMBER_ROLES:
+    if not isinstance(shown, Mapping) or entry.get("role") not in MEMBER_ROLES:
         return None
     listed = (identities_of(vault) or {}).get(str(shown.get("identity_id")))
     if not isinstance(listed, Mapping) or client.roster.waits(listed) \
@@ -151,11 +156,6 @@ def grant(
 ) -> dict[str, Any]:
     """The signed wire grant of the newest version to *to*."""
     return format_for(chain.head).seal_grant(vault_key, chain.head, to, _me(client))
-
-
-def approval(client: TeamVaultClient, chain: VerifiedChain, to: TrustedIdentity) -> dict[str, str]:
-    """The body that records that a person compared *to*'s safety number."""
-    return format_for(chain.head).approve(chain.vault_id, to, _me(client))
 
 
 # --- Making a vault --------------------------------------------------------------

@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from .display import IdentityApprovalRequest, member_label, named_user
+from .identity_approval import Shown, ShownNumber, listed_now, same_as_shown
 from .reported_holder import reported_identity_ids
 from .roster_pins import IdentityPinChangedError
+from .safety_numbers import State, json_fields
 from .team_vault_client import PendingIdentity, TeamVaultClient
 
 Approval = Callable[[Mapping[str, Any], str, bool], bool | Awaitable[bool]]
@@ -17,13 +20,18 @@ _ROSTER_FIELDS = ("display_name", "name", "email", "role")
 
 def outcome_entry(pending: PendingIdentity) -> dict[str, Any]:
     """The wire shape of one identity in a run's ``identity_approvals``."""
-    return {
+    entry = {
         "user_id": pending.user_id,
         "identity_id": pending.identity_id,
         "safety_number": pending.safety_number,
         "retired": pending.retired,
         "blocks_vault": pending.blocks_vault,
     }
+    if pending.numbers is not None:  # the newer format is on
+        entry.update(json_fields(pending.numbers))
+        if pending.numbers.state is State.WRONG:
+            entry["reason"] = pending.numbers.reason
+    return entry
 
 
 class RunAnswers:
@@ -124,21 +132,31 @@ class IdentityReview:
         approved: list[dict[str, Any]] = []
         waiting: list[dict[str, Any]] = []
         for item in pending:
-            if approval is None or answers.asked(item.user_id, item.identity_id, item.safety_number):
+            if approval is None or not item.safety_number \
+                    or answers.asked(item.user_id, item.identity_id, item.safety_number):
                 waiting.append(outcome_entry(item))
                 continue
-            if await self._ask_and_approve(vault, item, approval, answers):
-                approved.append(outcome_entry(item))
-            else:
-                waiting.append(outcome_entry(item))
+            yes, asked, moved = await self._ask_and_approve(vault, item, approval, answers)
+            if yes:  # said of the last question, the one the yes was given to
+                approved.append(outcome_entry(asked))
+                continue
+            entry = outcome_entry(asked)
+            if moved:
+                entry["reason"] = "keys_changed"
+            waiting.append(entry)
         return {"approved": approved, "pending": waiting}
 
     async def _ask_and_approve(
         self, vault: Mapping[str, Any], item: PendingIdentity, approval: Approval, answers: RunAnswers,
-    ) -> bool:
+    ) -> tuple[bool, PendingIdentity, bool]:
+        """Whether it was approved, as last asked about, and whether its keys never held still."""
+        moved = False
         # Twice: another process may change the pin while the person decides.
         for last_try in (False, True):
-            answer = approval(self.request_for(vault, item), item.safety_number, True)
+            if not item.safety_number:
+                break  # the keys listed by now don't check out: there is nothing to approve
+            number = item.safety_number if item.numbers is None else ShownNumber(item.numbers, again=last_try)
+            answer = approval(self.request_for(vault, item), number, True)
             if inspect.isawaitable(answer):
                 answer = await answer
             answers.record(
@@ -149,6 +167,15 @@ class IdentityReview:
             if item.reported:
                 # The person may have taken a while: judged on what the vault says now.
                 vault = await self._vaults.fetch_vault(str(vault.get("vault_id")))
+            elif item.keys_fingerprint is not None:
+                shown = Shown(item.user_id, item.identity_id, bytes.fromhex(item.fingerprint), item.numbers)
+                fresh, now = await listed_now(self._vaults, str(vault.get("vault_id")), shown)
+                if not same_as_shown(now, shown):
+                    moved = last_try and now is not None
+                    if now is None or last_try:
+                        break
+                    vault, item = fresh, replace(item, numbers=now.numbers)
+                    continue
             try:
                 self._vaults.approve_identity(vault, item)
             except IdentityPinChangedError:
@@ -158,5 +185,5 @@ class IdentityReview:
                     (p for p in self._vaults.pending_identities(vault) if p.identity_id == item.identity_id), item,
                 )
                 continue
-            return True
-        return False
+            return True, item, False
+        return False, item, moved

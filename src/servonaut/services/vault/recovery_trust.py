@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from . import crypto, crypto_v2
+from . import crypto, crypto_v2, safety_numbers
 from .chain import AcceptedRecord, OfferedIdentity, TrustedIdentity, VaultRefused, offered_identity
 from .display import member_label, terminal_safe
 from .identity_keys import shown_keys_fingerprint
@@ -204,15 +204,14 @@ def giver_facts(
     reported = _reported(client, case, listed, giver_id)
     noted = terminal_safe(client._state.known_name(identity.user_id) or "")
     name = member_label(row) if row is not None else noted or f"user {identity.user_id}"
-    number = crypto.safety_number(identity.fingerprint) if keys is None \
-        else crypto_v2.safety_number(identity.fingerprint, keys)
+    numbers = safety_numbers.covering(identity.fingerprint, keys)
     record = record_of(case.records(), found.escrow_id)
     tag = "none"
     if whose == "own_earlier":
         tag = _own_tag_state(case, record, found.secret, found.escrow_id, identity, keys)
     return GiverFacts(
         identity_id=giver_id, user_id=identity.user_id, fingerprint=identity.fingerprint,
-        keys_fingerprint=keys, safety_number=number, name=name, role=role, whose=whose,
+        keys_fingerprint=keys, safety_number=numbers.number, older_number=numbers.older, name=name, role=role, whose=whose,
         known_before=own_now or (known_before(baseline, wire) and not client.roster.waits(wire)),
         reported=reported, tag=tag, registered_the_key=record.get("owner_identity_id") == giver_id,
         nothing_known=baseline is None or not baseline.known, identity=identity, noted_name=noted,

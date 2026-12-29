@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from servonaut.services.vault.display import safety_number
 from servonaut.cli import vault as cli_vault
 from servonaut.cli import vault_words
 from servonaut.services.memory import custody_move
@@ -43,15 +44,15 @@ _SAYS_OWN = [
 def test_your_safety_number_is_the_number_of_the_keys_held_here(said):
     text = "\n".join(said(OWN))
 
-    assert vault_words.safety_number(OWN) in text
-    assert vault_words.safety_number(OTHER) not in text
+    assert safety_number(OWN) in text
+    assert safety_number(OTHER) not in text
 
 
 @pytest.mark.parametrize("said", _SAYS_OWN)
 def test_without_keys_no_number_is_shown(said):
     text = "\n".join(said(None))
 
-    assert vault_words.safety_number(OTHER) not in text
+    assert safety_number(OTHER) not in text
     assert "holds no vault keys, so it cannot show" in text
 
 
@@ -193,7 +194,7 @@ def test_status_with_locked_keys_says_locked_and_nothing_about_missing_keys(caps
     out = capsys.readouterr().out
     assert "The vault keys on this computer are locked, so your safety number cannot be shown." in out
     assert "holds no vault keys" not in out and "another vault identity" not in out
-    assert vault_words.safety_number(OTHER) not in out
+    assert safety_number(OTHER) not in out
 
 
 def test_identity_confirm_with_locked_keys_says_locked():

@@ -46,6 +46,7 @@ from .removed_keys import (
     ReturnedKey, excluded_ids, live_keys, may_remove, quoted_label, remove_command, returned_keys, short_id,
 )
 from .reported_holder import reported_identity_ids
+from .identity_approval import Shown, approval_body, send_approval
 from .roster_pins import IdentityPinChangedError, decode_b64
 from .typed_recovery_key import digest_if_typed
 from .team_vault_client import (
@@ -614,14 +615,15 @@ async def _grants(
     left_out.extend(newer_grants.left_out(entry) for entry in without)
     chosen = {**vault, "roster": [entry for entry in roster if entry not in without]}
 
-    async def approve(_vault: Any, entry: Mapping[str, Any], _fingerprint: bytes, _identity: Any) -> None:
-        to = newer_grants.recipient(client, vault, entry)
-        if to is None:
+    said_yes: dict[str, TrustedIdentity] = {}
+
+    async def approve(_vault: Any, entry: Mapping[str, Any], shown: Shown, by: Any) -> None:
+        to = shown.numbers.recipient
+        if not newer_grants.may_be_sealed_to(entry, to):
             raise VaultRotationBlockedError(
                 f"{_NOT_CHANGED}{terminal_safe(member_label(entry))} cannot be approved as listed.")
-        await client._signed(
-            "POST", f"/api/v1/vaults/{run.vault_id}/recipients/{entry['user_id']}/approve",
-            newer_grants.approval(client, run.chain, to))
+        await send_approval(client, run.vault_id, entry["user_id"], approval_body(shown, run.vault_id, by))
+        said_yes[shown.identity_id] = to
         approved.append(entry)
 
     recipients = await run.service._recipients(
@@ -632,7 +634,9 @@ async def _grants(
     grants = [TWO.seal_grant(made.vault_key, made.facts, run.me.with_keys, run.me)]
     for wire in recipients[1:]:
         entry = entries.get(str(wire.get("identity_id")))
-        to = None if entry is None else newer_grants.recipient(client, vault, entry)
+        to = said_yes.get(str(wire.get("identity_id")))
+        if to is None and entry is not None:
+            to = newer_grants.recipient(client, vault, entry)
         if to is None:
             if entry is not None and entry.get("status") == "granted":
                 raise VaultChangedMeanwhileError()  # who holds the key is never only listed afterwards

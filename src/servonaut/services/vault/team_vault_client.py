@@ -31,6 +31,7 @@ from .errors import (
 )
 from .local_state import VaultHeadMovedError
 from . import newer_grants
+from . import safety_numbers
 from .chain import FORMAT_ONE, FORMAT_TWO, VaultRefused, VerifiedChain
 from .formats import TWO
 from .format2_state import clearly_refused
@@ -39,6 +40,7 @@ from .roster_keys import RosterKeys
 from .removed_keys import note_listed
 from .reported_holder import ReportedGrant, reported_grant, signed_key_refusal
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
+from .safety_numbers import Numbers
 from .start_over import DiscardPreview, RemovalCounts, parse_preview, parse_removed
 from .vault_reader import VaultReader
 
@@ -127,10 +129,18 @@ class PendingIdentity:
     was_reported: bool = False
     #: An earlier identity that was replaced and never reported: the day, ``""`` if unknown.
     replaced: str | None = None
+    #: What the question about them shows; ``None`` with the newer format off.
+    numbers: Numbers | None = field(default=None, compare=False)
 
     @property
     def safety_number(self) -> str:
-        return crypto.safety_number(bytes.fromhex(self.fingerprint))
+        if self.numbers is not None:
+            return self.numbers.number
+        return safety_numbers.plain(bytes.fromhex(self.fingerprint)).number
+
+    @property
+    def keys_fingerprint(self) -> bytes | None:
+        return None if self.numbers is None else self.numbers.keys_fingerprint
 
 
 _APPROVAL_HINT = (
@@ -165,7 +175,10 @@ class VaultIdentityApprovalNeeded(VaultStateError, VaultUserError):
     def __init__(self, vault_id: str, identities: Any) -> None:
         self.vault_id = vault_id
         self.identities: tuple[PendingIdentity, ...] = tuple(identities)
-        if any(identity.seen_for is not None for identity in self.identities):
+        numbers = [getattr(identity, "numbers", None) for identity in self.identities]
+        if numbers and all(said is not None and said.state is safety_numbers.State.WRONG for said in numbers):
+            super().__init__(f"this vault cannot be opened on this computer. {safety_numbers.WRONG_SENTENCE}")
+        elif any(identity.seen_for is not None for identity in self.identities):
             super().__init__(_APPROVAL_NEEDED_DISPUTED_ID)
         elif self.identities and all(identity.registered_again for identity in self.identities):
             super().__init__(_APPROVAL_NEEDED_REGISTERED_AGAIN)
@@ -788,10 +801,17 @@ class TeamVaultClient:
                     seen_for=self.roster.other_holder(identity),
                     seen_number=self.roster.holder_number(identity),
                     replaces=None if retired else self._pins.current(identity),
+                    numbers=self._numbers_of(vault, identity),
                 ),
                 identity,
             )
         return found
+
+    def _numbers_of(self, vault: Mapping[str, Any], identity: Mapping[str, Any]) -> Numbers | None:
+        if not self._switch.ready:
+            return None
+        listed = safety_numbers.roster_form(vault, str(identity.get("identity_id")))
+        return safety_numbers.of_listed(self, identity, listed=listed)
 
     def _replaced_on(self, vault: Mapping[str, Any], identity: Mapping[str, Any]) -> str | None:
         """For an earlier identity that was replaced without any report; ``None`` for any other.
@@ -855,13 +875,26 @@ class TeamVaultClient:
         if found is None or (found[0].user_id, found[0].fingerprint) != (pending.user_id, pending.fingerprint):
             raise VaultStateError("identity is not waiting for approval")
         current, identity = found
+        if current.numbers is not None and not current.numbers.approvable:
+            raise VaultStateError("identity is not waiting for approval")
+        if current.keys_fingerprint != pending.keys_fingerprint:
+            raise IdentityPinChangedError("the keys of this identity changed; compare the safety number again")
+        store = None
+        if self._switch.ready:
+            from .identity_approval import Shown, pin_store  # it reaches back into this module
+
+            store = pin_store(self, Shown(
+                current.user_id, current.identity_id, bytes.fromhex(current.fingerprint), current.numbers))
         # One seen for the first time by a read that stopped is not stored yet.
         unstored = current.registered_again and not self._pins.is_pinned(identity)
-        if current.retired:
-            if unstored or not current.registered_again:
-                self._pins.approve_retired(identity)
-        elif unstored or not current.registered_again:
-            self._pins.observe(identity, confirm_changed=True, shown=pending.replaces)
+        if unstored or not current.registered_again:
+            if current.retired:
+                self._pins.approve_retired(identity, store=store)
+            else:
+                self._pins.observe(identity, confirm_changed=True, shown=pending.replaces, store=store)
+        elif current.keys_fingerprint is not None:
+            # Pinned under the earlier id already: only the keys are new here.
+            self._state.pin_keys(current.user_id, bytes.fromhex(current.fingerprint), current.keys_fingerprint)
         self.roster.approve(identity)  # one yes: the pin and the id it came under
         self._add_to_known(vault, identity)
 
@@ -881,6 +914,16 @@ class TeamVaultClient:
         return reported_grant(
             vault, user_id=user_id, note=note, fingerprint_of=self._pins.verify_identity, remembered=remembered)
 
+    def _reported_numbers(self, vault: Mapping[str, Any], identity_id: str) -> Numbers | None:
+        """The numbers of the reported identity a grant came from.
+
+        Its yes accepts that one grant and pins nothing, so a listed record that
+        does not check out leaves the identity's own number to compare.
+        """
+        record = (identities_of(vault) or {}).get(identity_id)
+        numbers = self._numbers_of(vault, record) if isinstance(record, Mapping) else None
+        return numbers if numbers is not None and numbers.approvable else None
+
     def _approve_reported_grant(self, vault: Mapping[str, Any], pending: PendingIdentity) -> None:
         """Write the note that accepts this grant, judged again on *vault* as it is now."""
         self.verify_vault(vault)
@@ -888,6 +931,9 @@ class TeamVaultClient:
         verdict = self._judge_reported_grant(vault, user_id)
         if verdict is None or verdict.refusal is not None or (
                 verdict.user_id, verdict.fingerprint) != (pending.user_id, pending.fingerprint):
+            raise VaultChangedMeanwhileError()
+        numbers = self._reported_numbers(vault, verdict.identity_id)
+        if (None if numbers is None else numbers.keys_fingerprint) != pending.keys_fingerprint:
             raise VaultChangedMeanwhileError()
         self._note_reported_grant(vault, verdict)
 
@@ -1476,6 +1522,7 @@ class TeamVaultClient:
             raise VaultReportedHolderApprovalNeeded(str(vault["vault_id"]), [PendingIdentity(
                 user_id=verdict.user_id, identity_id=granter_id, fingerprint=verdict.fingerprint,
                 retired=False, blocks_vault=True, reported=True,
+                numbers=self._reported_numbers(vault, granter_id),
             )])
         if not is_personal_scope(vault) and not needs_approval and not accepted_before:
             self.roster.prove(granter)

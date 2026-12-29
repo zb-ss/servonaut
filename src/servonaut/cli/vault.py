@@ -32,6 +32,7 @@ from servonaut.cli.prompting import (
     yes_no,
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
+from servonaut.services.vault.safety_numbers import Numbers
 from servonaut.services.vault.removed_keys import ReturnedKey, short_id
 from servonaut.services.vault.ca_certificates import when_label
 from servonaut.services.vault.reported_holder import saved_under_sentence
@@ -540,6 +541,17 @@ def _own_fingerprint(services: Any) -> Optional[str]:
         return found
     has_file = getattr(store, "has_persisted_identity", None)
     return vault_words.KEYS_LOCKED if callable(has_file) and has_file() is True else None
+
+
+async def _own_shown(services: Any, status: Any = None) -> Numbers | str | None:
+    """The numbers to show for this computer's identity where the newer format is on, else :func:`_own_fingerprint`."""
+    fingerprint = _own_fingerprint(services)
+    ask = getattr(services, "own_numbers", None)
+    if fingerprint in (None, vault_words.KEYS_LOCKED) or ask is None or not release_switch().ready:
+        return fingerprint
+    remote = status.get("remote") if isinstance(status, Mapping) else None
+    numbers = await _invoke(services, "own_numbers", remote=remote)
+    return fingerprint if numbers is None else numbers
 
 
 async def _print_step_after(services: Any, *, told_to_confirm: bool = False) -> None:
@@ -1056,7 +1068,7 @@ async def _say_first_recipients(services: Any, args: argparse.Namespace, output:
     stream = sys.stderr if output or getattr(args, "yes", False) else sys.stdout
     print("These people get this vault's key from this computer for the first time:", file=stream)
     for person in people:
-        line = f"  {first_recipient_label(person)}  safety number {terminal_safe(person.get('safety_number'))}"
+        line = f"  {first_recipient_label(person)}  safety number {terminal_safe(person.get('safety_number') or 'not shown')}"
         if person.get("new_since"):
             day = date.fromisoformat(person["new_since"])
             line += f"  new on this computer since {day.day} {day:%b}"
@@ -1256,7 +1268,7 @@ async def _print_reset_done(
 ) -> None:
     """The result, and the next step as `vault status` words it."""
     if not output:
-        _say(vault_words.reset_done(_own_fingerprint(services)))
+        _say(vault_words.reset_done(await _own_shown(services)))
         await _print_step_after(services)
         return
     try:
@@ -2152,8 +2164,10 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_key_changes_required(listed_vaults, _own_user_id(services), _switch_of(services))
                 _say_owed_key_changes(services, _plain(listed_vaults))
                 _say_refused_removals(services, _plain(listed_vaults))
+                shown = await _own_shown(services, status)
                 details = vault_words.status(
                     status, _own_device_id(services), _own_fingerprint(services),
+                    numbers=None if isinstance(shown, str) else shown,
                     # The step has said whose keys these are.
                     number=not step or step.get("code") != "keys_other_account",
                 )
@@ -2170,7 +2184,7 @@ async def _handle(args: argparse.Namespace) -> int:
             if output:
                 _print_json(result)
             else:
-                _say(vault_words.set_up(result, _own_fingerprint(services)))
+                _say(vault_words.set_up(result, await _own_shown(services)))
                 told = _print_confirmation(result, after_setup=True)
                 await _print_step_after(services, told_to_confirm=told)
         elif command == "recover":
@@ -2180,7 +2194,7 @@ async def _handle(args: argparse.Namespace) -> int:
             if output:
                 _print_json(result)
             else:
-                _say(vault_words.recovered(result, _own_fingerprint(services)))
+                _say(vault_words.recovered(result, await _own_shown(services)))
                 await _print_step_after(services)
         elif command == "identity":
             result = await _invoke(services, "confirm_identity")
@@ -2188,7 +2202,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_json(result)
             else:
                 _print_confirmation(result, after_setup=False)
-                _say(vault_words.identity_confirmed(_own_fingerprint(services)))
+                _say(vault_words.identity_confirmed(await _own_shown(services)))
         elif command == "reset-identity":
             await _refuse_other_account_keys(services)
             impact = await _invoke(services, "reset_impact", reason=args.reason)
@@ -2247,7 +2261,7 @@ async def _handle(args: argparse.Namespace) -> int:
                         else:
                             _say_left_out(added)
                             if not unconfirmed:
-                                _say(vault_words.device_joined(_own_fingerprint(services)))
+                                _say(vault_words.device_joined(await _own_shown(services)))
                         if unconfirmed:
                             print(_plain(added.get("next_step")), file=sys.stderr)
                             return _EXIT_ERROR

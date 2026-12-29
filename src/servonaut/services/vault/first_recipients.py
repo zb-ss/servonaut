@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from . import crypto, newer_grants
+from .identity_approval import shown_of
+from . import newer_grants
 from .display import NAME_LENGTH, shown_text
 from .identity_approval import given_already
 from .key_change_items import switched_on
@@ -86,11 +87,14 @@ def judge(
             continue
         seen = client._state.first_seen(user_id)
         recent = new_since(client._state, user_id, () if read is None else read[1], date.today())
+        numbers = shown_of(client, vault, shown).numbers
+        older = {"safety_number_older": numbers.older or None} if client._switch.ready else {}
         first.append({
+            **older,
             "user_id": user_id,
             "name": shown_text(entry.get("display_name") or entry.get("name") or "", limit=NAME_LENGTH)
             or shown_text(entry.get("email") or ""),
-            "safety_number": crypto.safety_number(fingerprint),
+            "safety_number": numbers.number or None,
             "first_seen": None if seen is None else seen.isoformat(),
             "new_since": None if recent is None else recent.isoformat(),
         })
