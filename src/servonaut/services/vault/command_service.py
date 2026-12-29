@@ -433,9 +433,15 @@ class _ApprovalCounter:
         # Why the service refuses this identity's recovery key grants, once it did.
         self.recovery_refusal: str | None = None
 
+    @property
+    def unattended(self) -> bool:
+        """The app's own run: nobody started it, and nobody is shown what it has to say."""
+        return self._selected is None
+
     def rotating(self, vault_id: str) -> dict[str, Any]:
-        """What a key change of this vault is handed; nothing where nobody is asked about items."""
-        return {} if self.key_change is None else {"ask": self.key_change.for_vault(vault_id)}
+        """What a key change of this vault is handed beside the vault itself."""
+        asked = {} if self.key_change is None else {"ask": self.key_change.for_vault(vault_id)}
+        return {**asked, "unattended": True} if self.unattended else asked
 
     async def __call__(self, entry: Mapping[str, Any], safety_number: str, changed: bool) -> Any:
         recipient = None if isinstance(entry, IdentityApprovalRequest) or not isinstance(entry, Mapping) else entry.get("identity")
@@ -535,6 +541,8 @@ async def _process_vault_grants(
             blocked[exc.vault_id] = exc
             if isinstance(exc, recovery_use.VaultNoItemOpensError):  # nobody is given that key
                 grant_flow, held = False, True
+    if not approvals.unattended and _verified_newer(service.vaults, str(vault.get("vault_id"))):
+        key_notes += _recognised(service.vaults, str(vault["vault_id"]))
     if grant_flow:
         run = await service.grants.process_auto_grants(vault, approval=ask)
     else:
@@ -580,6 +588,15 @@ def _own_reported(service: Any, vault: Mapping[str, Any]) -> bool:
     return own_identity_reported(vault, getattr(local, "user_id", None))
 
 
+def _recognised(vaults: Any, vault_id: str) -> list[str]:
+    """What a recovery recognised and nobody has been shown yet."""
+    try:
+        return recovery_use.take_recognised(vaults, vault_id)
+    except Exception as exc:  # noqa: BLE001 - it stays noted and the next run says it
+        logger.info("What a recovery recognised is not said yet (%s)", type(exc).__name__)
+        return []
+
+
 def _verified_newer(vaults: Any, vault_id: str) -> bool:
     """Whether the last read of this vault verified it as one of the newer format."""
     read = getattr(vaults, "newer_chain", None)
@@ -609,7 +626,8 @@ async def _catch_up_recovery_keys(
         return {}
     try:
         if newer:  # only the keys made and kept on this computer
-            return await recovery_setup.finish_noted(service.vaults, str(vault["vault_id"]), approvals.untold)
+            return await recovery_setup.finish_noted(
+                service.vaults, str(vault["vault_id"]), approvals.untold, take_back=not approvals.unattended)
         if reread:
             vault = await service.vaults.get_vault(str(vault["vault_id"]))
         identity = current_identity(service.store)
@@ -3795,9 +3813,12 @@ class VaultCommandService:
         check_label(label)
         vault = await self.vaults.get_vault(vault_id)
         if _verified_newer(self.vaults, vault_id):
-            return await recovery_setup.make(
+            made = await recovery_setup.make(
                 self.vaults, vault_id, label, confirm=recovery_confirmation, ask=ask, terminal=terminal,
                 key_change=lambda: self.rotate(vault_id=vault_id, ask=ask))
+            if said := _recognised(self.vaults, vault_id):
+                made = {**made, "notes": [*made.get("notes", ()), *said]}
+            return made
         identity = current_identity(self.store)
         # A key made for a vault that cannot be opened here would open nothing.
         self.vaults.open_my_grant(vault)
