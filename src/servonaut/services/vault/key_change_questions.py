@@ -78,6 +78,12 @@ class KeyChangeQuestion:
 KeyChangeAnswer = Callable[[KeyChangeQuestion], "bool | str | None | Awaitable[bool | str | None]"]
 
 
+def author_safety_number(entry: ItemQuestion) -> str:
+    """The number the author of an item is compared by; ``""`` where there is none to compare."""
+    number = entry.author_number
+    return of_hex(entry.question.author_fingerprint.hex()) if number is None else number
+
+
 def about_items(
     entries: tuple[ItemQuestion, ...], *, reported: bool, more_follow: bool = False,
 ) -> KeyChangeQuestion:
@@ -93,9 +99,7 @@ def about_items(
         question = entry.question
         seen = "seen on this computer before" if question.author_seen_before else "never seen on this computer"
         # The name comes last, alone: no text of an item stands in front of what the app says.
-        number = entry.author_number
-        if number is None:
-            number = of_hex(question.author_fingerprint.hex())
+        number = author_safety_number(entry)
         said = f"safety number {number}" if number else "no safety number to compare"
         lines.append(
             f"  A {terminal_safe(question.item_type)} item written by {entry.author_name}, {said}, {seen}:")

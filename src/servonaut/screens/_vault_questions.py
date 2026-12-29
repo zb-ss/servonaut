@@ -18,6 +18,7 @@ from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._vault_command_words import said_words
 from servonaut.services.vault.display import terminal_safe
+from servonaut.services.vault.safety_numbers import without_numbers
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
@@ -32,7 +33,6 @@ from servonaut.widgets.secret_input import SecretInput
 
 # A run of hex this long is a fingerprint or an id; demo mode shows none of it.
 _HEX = re.compile(r"\b[0-9a-fA-F]{8,}\b|\b[0-9a-fA-F]{4}(?:[ -][0-9a-fA-F]{4}){3,}\b")
-_SAFETY_NUMBER = "Safety number:"  # not-ui: matches a service line
 # The service's lines about typing a key: the screen says both in its own words.
 _TYPE_IT = "Type its printed key to keep it."  # not-ui: matches a service line
 _NOT_THAT_KEY = "That is not the printed key of this recovery key."  # not-ui: matches a service line
@@ -67,9 +67,8 @@ class Answering(CloseWhenShownMixin):
         shown = self._show(text)
         if not getattr(self.app, "demo_mode", False):
             return shown
-        if shown.startswith(_SAFETY_NUMBER):
-            return f"{_SAFETY_NUMBER} {tr('(hidden)')}"
-        return _HEX.sub(tr("(hidden)"), shown)
+        hidden = tr("(hidden)")
+        return _HEX.sub(hidden, without_numbers(shown, hidden))
 
     def _asked_again_notice(self) -> str:
         return tr("The vault changed while you were answering. Look again: this may differ from what you saw.")

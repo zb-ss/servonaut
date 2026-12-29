@@ -504,3 +504,21 @@ def test_too_much_to_hand_over_names_the_recovery_key(monkeypatch: pytest.Monkey
 
     with pytest.raises(VaultRefused, match="use the recovery key on the new computer"):
         build(FULL)
+
+
+def test_a_difference_between_identities_names_the_newer_keys_of_each() -> None:
+    here = LocalAnchors(identity_pins=pins_of((42, "mine", ("mine",))),
+                        keys_pins={f"42:{h('mine')}": {SUITE: h("my keys")}})
+
+    (conflict,) = merge(here, handed(FULL)).conflicts
+
+    assert (conflict.keys_here, conflict.keys_handed_over) == (h("my keys"), h("k2"))
+
+
+def test_a_difference_between_keys_names_the_identity_they_belong_to() -> None:
+    here = LocalAnchors(identity_pins=pins_of((42, "a2", ("a2",))),
+                        keys_pins={f"42:{h('a2')}": {SUITE: h("mine")}})
+
+    (conflict,) = merge(here, handed(FULL)).conflicts
+
+    assert (conflict.kind, conflict.fingerprint) == ("keys", h("a2"))

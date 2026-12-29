@@ -69,6 +69,11 @@ class Conflict:
     host_handed_over: str | None = None
     #: Earlier identities of the member, not stored here, that a yes to the shown one also takes.
     earlier: int = 0
+    #: ``identity``: the newer keys each of the two identities has, where one is known.
+    keys_here: str | None = None
+    keys_handed_over: str | None = None
+    #: ``keys``: the identity whose two sets of newer keys differ.
+    fingerprint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -349,7 +354,12 @@ def _merge_identities(identities: dict, keys: dict, pins: crypto_v2.Pins, refuse
             earlier = sum(
                 1 for pin in entries
                 if pin.fingerprint.hex() != theirs and f"{name}:{pin.fingerprint.hex()}" not in identities)
-            if refused(Conflict("identity", name, here, theirs, earlier=earlier)):
+            if refused(Conflict(
+                    "identity", name, here, theirs, earlier=earlier,
+                    keys_here=next(iter(keys.get(f"{name}:{here}", {}).values()), None),
+                    keys_handed_over=next((
+                        key.keys_fingerprint.hex() for pin in entries if pin.fingerprint.hex() == theirs
+                        for key in pin.keys), None))):
                 continue
         clash = _keys_clash(keys, user_id, entries)
         if clash is not None and refused(clash):
@@ -372,7 +382,9 @@ def _keys_clash(keys: dict, user_id: int, entries: list[crypto_v2.IdentityPin]) 
             here = stored.get(key.suite)
             if here is not None and here != key.keys_fingerprint.hex():
                 # One identity has one set of keys: a yes could only replace a pin.
-                return Conflict("keys", str(user_id), here, key.keys_fingerprint.hex(), askable=False)
+                return Conflict(
+                    "keys", str(user_id), here, key.keys_fingerprint.hex(), askable=False,
+                    fingerprint=pin.fingerprint.hex())
     return None
 
 

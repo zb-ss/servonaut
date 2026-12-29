@@ -9,6 +9,7 @@ number there is.
 from __future__ import annotations
 
 import enum
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -171,6 +172,20 @@ def own(switch: Any, state: Any, fingerprint: bytes, *, listed_record: Any = Non
         older = first.number if SHOW_OLDER_NUMBER else ""
         return Numbers("", older=older, state=State.OWN_UNCHECKED)
     return first
+
+
+#: How a line that is one person's number begins.
+NUMBER_LINES = (f"{OWN_LABEL}:", f"{OLDER_LABEL}:", f"{LABEL}:")
+# A number inside another sentence, or on two lines: twelve groups of five digits.
+_A_NUMBER = re.compile(r"\b[0-9]{5}(?:\s[0-9]{5}){11}\b")
+
+
+def without_numbers(line: str, hidden: str) -> str:
+    """*line* with no safety number in it, for a screen that is being recorded."""
+    for prefix in NUMBER_LINES:
+        if line.startswith(prefix):
+            return f"{prefix} {hidden}"
+    return _A_NUMBER.sub(hidden, line)
 
 
 def lines(numbers: Numbers, label: str = LABEL) -> list[str]:

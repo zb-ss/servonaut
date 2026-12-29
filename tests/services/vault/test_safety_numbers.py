@@ -198,8 +198,6 @@ _HOMES = ("crypto", "crypto_v2", "display")
 #: Who may still make a number itself: how often, and why.
 _STILL_DIRECT = {
     "screens/vault.py": 1,  # our own number from the fingerprint alone, until the screens take both
-    "screens/vault_key_change.py": 1,  # an author's number from the fingerprint alone, likewise
-    "screens/vault_add_computer.py": 1,  # our own number on a new computer, likewise
 }
 
 

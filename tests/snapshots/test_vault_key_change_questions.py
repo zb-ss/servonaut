@@ -1,10 +1,13 @@
 """The questions of a vault key change: the plain dialog and the drawn screens."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from servonaut.screens._vault_questions import VaultQuestionModal, VaultQuestions
-from servonaut.services.vault.key_change_questions import KeyChangeQuestion
+from servonaut.services.vault.key_change_questions import KeyChangeQuestion, about_items
+from servonaut.services.vault.safety_numbers import covering
 
 from tests import _vault_drawn_questions as drawn
 from tests._async_bounds import wait_for_layout, wait_until
@@ -12,6 +15,7 @@ from tests.test_vault_newer_switch_off import _SwitchedService
 from tests.test_vault_screen import _StyledVaultHost
 
 SIZES = pytest.mark.parametrize("size", [(160, 50), (100, 30)], ids=["160x50", "100x30"])
+_NEWER = covering(bytes([7]) * 32, bytes([9]) * 32).number
 
 _QUESTIONS = {
     "long": KeyChangeQuestion(
@@ -59,6 +63,11 @@ _DRAWN = {
     "recovery": drawn.recovery(),
     "recovery_typed": drawn.recovery("record_changed", type_to_keep=True),
     "left_out": drawn.LEFT_OUT,
+    # An author whose number covers their newer keys, and one whose keys don't check out.
+    "items_numbers": about_items((
+        replace(drawn.item(1, name="web-1 deploy"), author_number=_NEWER),
+        replace(drawn.item(2, user=8, author="Sam Example", name="database password", kind="secret"), author_number=""),
+    ), reported=False),
 }
 
 
