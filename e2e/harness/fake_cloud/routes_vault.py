@@ -1041,17 +1041,17 @@ class VaultCloud(VaultFormat2, VaultRecovery):
 
     def _referenced_identities(self, vault: dict[str, Any], roster: list[dict[str, Any]]) -> dict[str, Any]:
         """The identities a team vault response names: its roster's, its versions'
-        creators and its grants' granters (never an unrelated user's)."""
+        creators, its grants' granters and whoever signed an item, also somebody
+        who is no longer a member (never an unrelated user's)."""
         wanted = {entry.get("identity_id") for entry in roster}
         wanted |= {version.get("creator_identity_id") for version in vault["versions"]}
         wanted |= {grant.get("granter_identity_id") for grant in vault["grants"].values()}
         wanted |= {record.get("approver_identity_id") for record in vault.get("approval_records", {}).values()}
-        authored = set()
         for item in self._items.get(vault["vault_id"], {}).values():
-            authored |= {item.get("author_identity_id"), item.get("wrapper_identity_id")}
+            wanted |= {item.get(f"{role}_identity_id") for role in ("author", "wrapper", "deleter")}
         wanted |= self._recovery_identity_ids(vault["vault_id"])
         # A retired identity is named wherever a version, grant, recovery key or item still refers to it.
-        named = [row for row in self._retired_identities if row["identity_id"] in wanted | authored]
+        named = [row for row in self._retired_identities if row["identity_id"] in wanted]
         current = [identity for identity in self._identities.values() if identity["identity_id"] in wanted]
         return {identity["identity_id"]: self._public_identity(identity) for identity in [*current, *named]}
 
