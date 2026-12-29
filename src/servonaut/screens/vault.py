@@ -2203,7 +2203,7 @@ class VaultScreen(
             self._title_fact(row.get("name") or tr("Unnamed vault")),
             *self._waiting_facts(row),
             self._fact(tr("Kind"), _KIND_WORD.get(row.get("kind"), row.get("kind"))),
-            self._fact(tr("State"), state_word(vault_state(row, self._format_switch()))),
+            self._fact(tr("State"), state_word(vault_state(row, self._format_switch(), faults=self._newer_on()))),
             self._fact(tr("Items"), counts.get("items", 0)),
             self._fact(tr("Open exposures"), counts.get("open_exposures", 0)),
             self._fact(tr("Vault ID"), row.get("vault_id")),
@@ -2805,7 +2805,8 @@ class VaultScreen(
         if isinstance(status, Mapping):
             listed = self._vaults  # a reload may replace it while this one waits
             step = onboarding.next_step(
-                status, listed, can_create_personal=await self._can_create_personal(service)
+                status, listed, can_create_personal=await self._can_create_personal(service),
+                switch=self._format_switch(),
             )
             if step is onboarding.RESET_IDENTITY:
                 loss = await self._reset_impact(service)

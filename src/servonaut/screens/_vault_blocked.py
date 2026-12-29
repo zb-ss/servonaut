@@ -8,6 +8,8 @@ from servonaut.i18n import tr, trc, trn
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.onboarding import HOLDER_NEEDS_SUPPORT, escrow_recover_command
 from servonaut.services.vault.app_update import NEEDS_UPDATE
+from servonaut.services.vault.chain import FORMAT_TWO
+from servonaut.services.vault.errors import CONTACT_URL
 from servonaut.services.vault.start_over import can_discard, holder_names, shows_newer_format
 
 Show = Callable[[object], str]
@@ -20,6 +22,7 @@ _STATE_WORDS = {
     "waiting": trc("vault state", "waiting for access"),
     "no_access": trc("vault state", "no access"),
     "needs_update": trc("vault state", "needs a newer Servonaut"),
+    "service_fault": trc("vault state", "service fault"),
 }
 _PERSONAL_SENTENCES = {
     NEEDS_UPDATE: tr("Your personal vault uses the new vault format. Update Servonaut on this computer to open it."),
@@ -71,6 +74,32 @@ def unopenable_sentence(exc: BaseException) -> Optional[str]:
     if not isinstance(exc, PersonalVaultUnopenable):
         return None
     return _PERSONAL_SENTENCES.get(exc.problem or "")
+
+
+def installation_sentence() -> str:
+    """Said where this app reads the newer format and a library here is too old for it."""
+    return tr(
+        "This installation can't open vaults that use stronger encryption: one of its libraries is too old. "
+        "Your other vaults work as before. Install Servonaut again from the current package to open all of them.")
+
+
+def service_fault_sentence(vault: Mapping[str, Any], show: Show) -> str:
+    """Said where the service asks an app that reads a vault's format to update."""
+    if vault.get("kind") == "personal":
+        return tr(
+            "The Servonaut service describes your personal vault in a way that does not fit this version of "
+            "Servonaut. That is a fault of the service, not of this computer. Nothing was read or changed. Your "
+            "other vaults work as before. If this does not go away, contact support at {url}.", url=CONTACT_URL)
+    name = vault.get("name") or tr("Unnamed vault")
+    return tr(
+        "The Servonaut service describes the team vault “{vault}” in a way that does not fit this version of "
+        "Servonaut. That is a fault of the service, not of this computer. Nothing was read or changed. Your "
+        "other vaults work as before. If this does not go away, contact support at {url}.",
+        url=CONTACT_URL, vault=show(name))
+
+
+def _later_format(vault: Mapping[str, Any]) -> bool:
+    return type(vault.get("format")) is int and vault["format"] > FORMAT_TWO
 
 
 def state_word(state: str) -> str:
@@ -127,6 +156,8 @@ def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show, *, newer: 
 
     With *newer* the sentences name the vault recovery key and the identity recovery key.
     """
+    if newer and code == NEEDS_UPDATE and not _later_format(vault):
+        return installation_sentence()  # an update would not help
     newer_format = _newer_personal_sentence(code, vault, newer)
     if newer_format is not None:
         return newer_format

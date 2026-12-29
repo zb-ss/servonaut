@@ -1,10 +1,51 @@
 """What the Vault screen says about the newer format: notices, faults and waiting members."""
 from __future__ import annotations
 
+import inspect
+import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from textual.content import Content
+from textual.css.query import NoMatches
+from textual.widgets import Button
+
+from servonaut.i18n import tr, trc, trn
+from servonaut.screens._vault_blocked import installation_sentence, service_fault_sentence
+from servonaut.services import format2_switch
+from servonaut.services.vault.app_update import asks_wrongly
+from servonaut.services.vault.display import roster_status
+from servonaut.services.vault.errors import CONTACT_URL, refusal_code
+from servonaut.services.vault.own_keys import OwnKeysState
+from servonaut.services.vault.removed_keys import short_id
+from servonaut.services.vault.start_over import vault_state
+from servonaut.utils.markup import literal
+
+logger = logging.getLogger(__name__)
+
+_AWAITING_UPDATE = "awaiting_update"
+# Members who hold access, or never get it: nobody waits to let them in.
+_NOT_WAITING = frozenset({"granted", "not_eligible"})
+# A reminder the service gives only once: it is kept while the screen lives.
+_SAID_ONCE = "listed_unwanted"
+
+
+@dataclass(frozen=True)
+class _Notice:
+    """The one thing that comes before the usual status line."""
+
+    #: The identity state at the top right; ``None`` keeps the usual one.
+    label: Optional[str]
+    sentence: str
+    #: The button of the next step; empty when no button helps.
+    button: str = ""
+
+
+def _keys_alarm_sentence() -> str:
+    return tr(
+        "The service holds encryption keys for you that this computer did not make. Nothing new will be "
+        "encrypted with them. Your existing vaults still open. Contact support at {url}.", url=CONTACT_URL)
 
 
 class NewerStatusPart:
@@ -12,33 +53,262 @@ class NewerStatusPart:
 
     SHOWN: tuple[str, ...] = ()
 
+    _newer_note: Optional[_Notice] = None
+    _newer_own_keys: str = ""
+    _newer_exposed: bool = False
+    _newer_fingerprint: str = ""
+    _newer_said_once: Optional[dict[tuple[str, str], str]] = None
+
     async def _newer_notice(self, service: Any, status: Any, line: str) -> str:
         """The status line of a load, with the notice that matters most in front."""
-        return line
+        own = await self._ask_newer(service, "check_own_keys")
+        alarm = getattr(own, "state", None) is OwnKeysState.ALARM
+        self._newer_exposed = await self._ask_newer(service, "identity_exposed") is True
+        notes = self._keep_notes(await self._ask_newer(service, "recovery_key_notes"))
+        usable = self._newer_switch().usable()
+        self._newer_own_keys = self._own_keys_word(getattr(own, "state", None), usable)
+        self._newer_note = self._first_notice(alarm, notes, usable)
+        self._newer_fingerprint = ""
+        if self._newer_note is None:
+            return line
+        rest = self._without_fingerprint(status, line)
+        note = self._newer_note
+        # A reset that is really due keeps its own words; no notice asks for one.
+        if note.label is not None and self._identity_action != "vault_reset":
+            self._identity_summary(note.label, self._identity_action)
+        return " · ".join(part for part in (note.sentence, rest) if part)
+
+    async def _ask_newer(self, service: Any, method: str) -> Any:
+        """A reading that is extra to the load: a failure is logged and says nothing."""
+        target = getattr(service, method, None)
+        if not callable(target):
+            return None
+        try:
+            result = target()
+            return await result if inspect.isawaitable(result) else result
+        except Exception as exc:  # noqa: BLE001 - the vault list stands without it
+            logger.debug("Vault status reading %s failed: %s", method, type(exc).__name__)
+            return None
+
+    def _newer_switch(self) -> format2_switch.Format2Switch:
+        return self._format_switch() or format2_switch.release_switch()
+
+    def _keep_notes(self, notes: Any) -> list[tuple[str, str, str]]:
+        """``(vault id, key id, code)`` of the reminders that stand now."""
+        now = [
+            (str(note.get("vault_id") or ""), str(note.get("key") or ""), str(note.get("code") or ""))
+            for note in (notes if isinstance(notes, list) else []) if isinstance(note, Mapping)
+        ]
+        kept = dict(self._newer_said_once or {})
+        for vault_id, key, code in now:
+            kept.pop((vault_id, key), None)
+            if code == _SAID_ONCE:
+                kept[(vault_id, key)] = code
+        self._newer_said_once = kept
+        once = [(vault_id, key, code) for (vault_id, key), code in kept.items()]
+        return once + [note for note in now if note[2] != _SAID_ONCE]
+
+    def forget_recovery_key_note(self, vault_id: str, key: str) -> None:
+        """A kept reminder about a key that was removed here since."""
+        (self._newer_said_once or {}).pop((vault_id, key), None)
+
+    def _first_notice(
+        self, alarm: bool, notes: list[tuple[str, str, str]], usable: bool,
+    ) -> Optional[_Notice]:
+        if alarm:
+            return _Notice(tr("Keys need attention"), _keys_alarm_sentence())
+        unwanted = self._unwanted_key_notice(notes)
+        if unwanted is not None:
+            return unwanted
+        faulty = next((vault for vault in self._vaults if self._asked_wrongly(vault)), None)
+        if faulty is not None:
+            # Said before the facts, which have no room for it on a small terminal.
+            return _Notice(None, service_fault_sentence(faulty, self.scrub_text))
+        if self._newer_exposed:
+            return _Notice(tr("Reset needed for stronger encryption"), self._exposed_sentence())
+        if not usable:
+            return _Notice(tr("Identity available"), installation_sentence())
+        for vault_id, _key, code in notes:
+            name = self._noted_vault_name(vault_id)
+            if code == "owed" and name is not None:
+                return _Notice(None, tr("“{vault}” has no recovery key.", vault=name), "vault_new_recovery_key")
+        return None
+
+    def _exposed_sentence(self) -> str:
+        """What an identity that an older app was given can't do, and what a reset would cost."""
+        said = tr(
+            "This vault identity was handed to an older Servonaut when a computer was added. Your vaults open "
+            "as before. To upgrade a vault, or to change one that uses stronger encryption, the identity has to "
+            "be reset first.")
+        switch = self._newer_switch()
+        if not any(
+            vault.get("kind") == "personal" and vault_state(vault, switch, faults=True) == "open"
+            for vault in self._vaults
+        ):
+            return said
+        warning = tr("A reset makes what is in your personal vault unreadable: save it elsewhere before.")
+        return f"{said} {warning}"
+
+    def _unwanted_key_notice(self, notes: list[tuple[str, str, str]]) -> Optional[_Notice]:
+        for vault_id, key, code in notes:
+            name = self._noted_vault_name(vault_id)
+            if code != _SAID_ONCE or name is None:
+                continue
+            return _Notice(tr("Recovery key needs attention"), tr(
+                "You said that “{vault}” stays without a recovery key, but the service lists one (ID {key}). "
+                "If you didn't make it, remove it.", vault=name, key=self.scrub_text(short_id(key))),
+                "vault_remove_recovery_key")
+        return None
+
+    def _noted_vault_name(self, vault_id: str) -> Optional[str]:
+        """The listed vault's name as shown; ``None`` for a vault that is not listed."""
+        for vault in self._vaults:
+            if vault.get("vault_id") == vault_id:
+                return self.scrub_text(vault.get("name") or tr("Unnamed vault"))
+        return None
+
+    def _without_fingerprint(self, status: Any, line: str) -> str:
+        """Take the identity fingerprint out of *line*; the selected vault's facts hold it meanwhile."""
+        fingerprint = getattr(status, "fingerprint", None)
+        if fingerprint is None and isinstance(status, Mapping):
+            fingerprint = status.get("fingerprint") or status.get("local_identity")
+        if not fingerprint:
+            return line
+        said = tr("Identity fingerprint: {fingerprint}", fingerprint=fingerprint)
+        parts = line.split(" · ")
+        if said not in parts:
+            return line
+        parts.remove(said)
+        self._newer_fingerprint = str(fingerprint)
+        return " · ".join(parts)
+
+    def _own_keys_word(self, state: Any, usable: bool) -> str:
+        if not usable:
+            return trc("own keys", "not possible on this installation")
+        if state is OwnKeysState.PUBLISHED:
+            return trc("own keys", "ready on this account")
+        # An exposed identity is never published: waiting would not help.
+        if state in (OwnKeysState.NOT_PUBLISHED, OwnKeysState.UNAVAILABLE) and not self._newer_exposed:
+            return trc("own keys", "waiting for the service")
+        return ""
+
+    def _asked_wrongly(self, vault: Optional[Mapping[str, Any]]) -> bool:
+        return vault is not None and asks_wrongly(vault, self._newer_switch())
 
     def _newer_vault_facts(self, row: Mapping[str, Any]) -> list[Content]:
         """Facts of the selected vault that only the newer format has."""
-        return []
+        facts = []
+        if self._newer_own_keys:
+            facts.append(self._fact(tr("Stronger encryption keys"), self._newer_own_keys))
+        if self._newer_fingerprint:
+            facts.append(self._private_fact(tr("Identity fingerprint"), self._newer_fingerprint))
+        if self._asked_wrongly(row):
+            facts += [Content(""), Content(service_fault_sentence(row, self.scrub_text))]
+        return facts
 
     def _newer_member_facts(self, row: Mapping[str, Any]) -> list[Content]:
         """What is said under a selected member who can't be let in."""
-        return []
+        if roster_status(row) != _AWAITING_UPDATE:
+            return []
+        name = self.scrub_text(row.get("display_name") or row.get("user_id"))
+        return [
+            Content(""),
+            literal(tr("{name} cannot open this vault until Servonaut is updated on their computer. There is "
+                       "nothing to do for {name} here.", name=name)),
+            literal(tr("After the update {name} shows as “Waiting for access”, and Process grants lets them in.",
+                       name=name)),
+        ]
+
+    def _members_waiting(self) -> tuple[int, int]:
+        """Of the loaded members: how many wait for an update, and how many wait at all."""
+        states = [roster_status(row) for row in self._roster]
+        return states.count(_AWAITING_UPDATE), sum(state not in _NOT_WAITING for state in states)
 
     def _roster_status(self, text: str) -> str:
         """The status line of the member list."""
-        return text
+        update, waiting = self._members_waiting()
+        if not update:
+            return text
+        if update == waiting:
+            return trn(
+                "Members loaded. {count} member waits for an update of Servonaut: nobody can be let in now.",
+                "Members loaded. {count} members wait for an update of Servonaut: nobody can be let in now.",
+                count=update)
+        said = trn(
+            "Members loaded. {count} member waits for an update of Servonaut.",
+            "Members loaded. {count} members wait for an update of Servonaut.",
+            count=update)
+        return f"{said} {text}"
+
+    def _nobody_can_be_let_in(self) -> bool:
+        """Whether every member the open list waits for has to update first."""
+        if self._table_mode != "roster":
+            return False
+        update, waiting = self._members_waiting()
+        return bool(update) and update == waiting
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        """The key of a held Process grants goes with its button."""
+        if action == "grants" and self._newer_on() and self._nobody_can_be_let_in():
+            return False
+        return super().check_action(action, parameters)
 
     def _apply_newer_state(self, idle: bool, state: str, selected: Optional[Mapping[str, Any]]) -> None:
         """Hold the actions that the newer format rules out."""
+        from servonaut.screens.vault import _ACTIONS_NEEDING_THE_VAULT_KEY
+
+        try:
+            if self._asked_wrongly(selected):
+                # Its keys go out of the footer the same way as for a vault that needs an update.
+                self._selected_needs_update = True
+                for button_id in _ACTIONS_NEEDING_THE_VAULT_KEY:
+                    self.query_one(f"#{button_id}", Button).disabled = True
+            if self._nobody_can_be_let_in():
+                self.query_one("#vault_grants", Button).disabled = True
+        except NoMatches:
+            return  # the screen is closing
+
+    def _works(self, button_id: str) -> bool:
+        """Whether the part that owns a button has it working."""
+        return any(button_id in part.__dict__.get("SHOWN", ()) for part in type(self).__mro__)
 
     def _newer_next_step(self, primary: Optional[str]) -> Optional[str]:
         """The "Next:" line of a notice; None keeps the screen's own."""
-        return None
+        note = self._newer_note
+        if note is None or not note.button or self._identity_state != "ready" or not self._works(note.button):
+            return None
+        return {
+            "vault_new_recovery_key": tr("Next: New recovery key"),
+            "vault_remove_recovery_key": tr("Next: Remove key"),
+        }.get(note.button)
 
     def _reset_words(self) -> dict[str, Any]:
         """What the identity reset dialog is told about the newer format."""
-        return {}
+        return {"exposed": True} if self._newer_exposed else {}
 
     def _say_newer_refusal(self, exc: BaseException) -> bool:
         """Say a refusal of the newer format in the screen's words; False for any other failure."""
-        return False
+        sentence = self._refusal_sentence(refusal_code(exc))
+        if sentence is None:
+            return False
+        self._status(sentence)
+        self.app.notify(sentence, severity="error", markup=False)
+        return True
+
+    def _refusal_sentence(self, code: Optional[str]) -> Optional[str]:
+        if code in ("keys_vanished", "keys_changed"):
+            return _keys_alarm_sentence()
+        if code == "kem_unavailable":
+            return installation_sentence()
+        vault = self._selected_vault()
+        if vault is None:
+            return None
+        if code in ("server_fault", "format_label"):
+            return service_fault_sentence(vault, self.scrub_text)
+        if code == "rolled_back":
+            name = vault.get("name") or tr("Unnamed vault")
+            return tr(
+                "The service showed an older state of “{vault}” than this computer has already checked. Nothing "
+                "was read or changed. If this does not go away, contact support at {url}.",
+                url=CONTACT_URL, vault=self.scrub_text(name))
+        return None
