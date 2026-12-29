@@ -19,7 +19,7 @@ from . import newer_grants, newer_items, newer_vault, recovery_read, recovery_se
 from .chain import VaultRefused
 from .crypto import FINGERPRINT_BYTES, IntegrityError, VaultCryptoError
 from .display import shown_text, terminal_safe, unquoted
-from .errors import CONTACT_URL, OWN_IDENTITY_REPORTED, VaultUserError, vault_failure_reason
+from .errors import CONTACT_URL, OWN_IDENTITY_REPORTED, VaultUserError, loggable_failure, vault_failure_reason
 from .format2_state import RotationOwed, clearly_refused
 from .formats import FORMAT_TWO, TWO, recovery_keys_digest, wire_bytes
 from .key_change_questions import KeyChangeAnswer, KeyChangeQuestion, about_giver, about_recovery_key, answer_of
@@ -42,7 +42,9 @@ from .recovery_trust import (
 from .removed_keys import excluded_ids, quoted_label, short_id
 from .roster_pins import decode_b64
 from .rotation import _live_rows, _ReadWaits
-from .team_vault_client import VaultRotationBlockedError, VaultStateError, require_current_grant
+from .team_vault_client import (
+    VaultRecoveryUnknown, VaultRotationBlockedError, VaultStateError, require_current_grant,
+)
 from .typed_recovery_key import digest_if_typed
 
 logger = logging.getLogger(__name__)
@@ -361,10 +363,23 @@ async def _send(
                         client._state.accept_recovery(replace(noted, second_factor_only=True), recovery.owed)
                     elif clearly_refused(exc.status, exc.code):
                         client._state.drop_recovery_accepted(vault_id, case.me.user_id)
+                    else:
+                        raise _unknown(exc) from exc
                     raise
+            except VaultUserError:  # refused here, before anything was sent
+                raise
+            except Exception as exc:  # no answer: the note stays for the next run
+                raise _unknown(exc) from exc
             break
     if found.recovery.owner_verified:
         client._state.remember_known_recovery_key(found.recovery, day=date.today().isoformat())
+
+
+def _unknown(exc: Exception) -> VaultRecoveryUnknown:
+    logger.warning("No answer came to a recovery: %s", loggable_failure(exc))
+    return VaultRecoveryUnknown(
+        "No answer came to the recovery, so it is not known whether it went through. "
+        "Run it again with the same recovery key: it goes on from there.")
 
 
 def _tagged_makers(

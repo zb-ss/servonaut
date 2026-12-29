@@ -14,7 +14,7 @@ from textual.widgets import Button, Input, Static
 from servonaut.i18n import tr, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
-from servonaut.screens.confirm_action import ConfirmActionScreen
+from servonaut.screens.vault_first_recipients import NamingConfirmScreen
 from servonaut.screens.vault import VaultRecoveryConfirmModal
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.recovery_keys import MAX_LABEL_LENGTH, check_label
@@ -149,7 +149,7 @@ class NewRecoveryKeyModal(CloseWhenShownMixin, VaultRecoveryConfirmModal):
         self.query_one("#vault_recovery_sheet", Static).update(self._sheet)
 
 
-class RemoveRecoveryKeyScreen(ConfirmActionScreen):
+class RemoveRecoveryKeyScreen(NamingConfirmScreen):
     """Removing a recovery key, confirmed by typing a word."""
 
     def __init__(self, *, vault: Name, label: Name, key: Name, others: Optional[int]) -> None:

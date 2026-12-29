@@ -16,7 +16,7 @@ from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.rotation import RotationService
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.formats import TWO
-from servonaut.services.vault.team_vault_client import VaultUserError
+from servonaut.services.vault.team_vault_client import VaultRecoveryUnknown, VaultUserError
 
 from test_formats import ALICE, BOB
 from test_newer_grants import VAULT, entry, keyed
@@ -131,7 +131,7 @@ async def test_an_older_grant_by_somebody_else_does_not_take_the_mark_back(tmp_p
     await owner.lose()
     add_member(owner)
     owner.service.fail[("POST", "recover")] = (ConnectionError("gone"), False)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes([]))
     owner.service.answer["my_grant"] = grant_by(owner, BOB)
 

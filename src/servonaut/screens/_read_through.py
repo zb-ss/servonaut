@@ -33,6 +33,10 @@ class ReadThrough:
         Binding("end", "scroll_end(1)", tr("End"), show=False),
     ]
 
+    def _read_first_hint(self) -> str:
+        """Why the yes is still closed; a screen with a text instead of a list says so."""
+        return read_first_hint()
+
     def _watch_lists(self) -> None:
         self._forget_read()
         for listed in self._lists():
