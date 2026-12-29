@@ -26,6 +26,7 @@ from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._vault_blocked import unopenable_sentence
 from servonaut.screens._demo_resolve import connection_instance, display_text, replace_instances, team_rows
+from servonaut.screens._vault_command_words import failure_words, said_words
 from servonaut.services.shared_servers import is_shared_row
 from servonaut.services.vault import crypto
 from servonaut.services.vault.app_update import needs_app_update
@@ -42,7 +43,6 @@ from servonaut.services.vault.auto_bind import (
 )
 from servonaut.services.vault.display import strip_terminal_controls, terminal_safe
 from servonaut.services.vault.ec2_host_keys import key_family_from_public_key
-from servonaut.services.vault.errors import vault_failure_reason
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
@@ -530,12 +530,12 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             detail.update("")
             return
         row = self._rows[table.cursor_row]
-        text = f"{self._server_name(row)}: {row.status_text_for('tui')}"
+        text = f"{self._server_name(row)}: {said_words(self.app, row.status_text_for('tui'))}"
         if row.login and row.login_source:
             login_line = tr("Login: {login} (from {source})", login=row.login, source=row.login_source)
             text += f"\n{login_line}"
         for note in row.notes:
-            note_line = tr("Note: {note}", note=note)
+            note_line = tr("Note: {note}", note=said_words(self.app, note))
             text += f"\n{note_line}"
         if row.host_keys:
             prints = "\n".join(f"  {crypto.ssh_public_fingerprint(key)}" for key in row.host_keys)
@@ -616,7 +616,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             try:
                 vaults = await service.list_vaults()
             except Exception as exc:
-                self._status(tr("Could not load your vaults ({reason}).", reason=vault_failure_reason(exc)))
+                self._status(tr("Could not load your vaults ({reason}).", reason=failure_words(self.app, exc)))
                 return
             # Kept rather than raised: team vaults stay usable when the personal one does not check.
             personal_vault_id, personal_fault = None, None
@@ -738,7 +738,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     self._rows, self._selected = [], set()
                     self._render_rows()
                     self._status(tr(
-                        "Could not load your vaults ({reason}).", reason=vault_failure_reason(personal_fault),
+                        "Could not load your vaults ({reason}).", reason=failure_words(self.app, personal_fault),
                     ))
                     return
                 if not personal_vault_id:
@@ -764,7 +764,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             try:
                 keys = await service.ssh_key_choices(vault_id=self._vault_id, name_limit=None)
             except Exception as exc:
-                self._status(tr("Could not read your vault's SSH keys ({reason}).", reason=vault_failure_reason(exc)))
+                self._status(tr("Could not read your vault's SSH keys ({reason}).", reason=failure_words(self.app, exc)))
                 return
             if not keys:
                 can_import = bool(self._vault_id and callable(getattr(service, "import_keys", None)))
@@ -828,7 +828,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     rows = await plan_auto_bind(service, self._servers(), keys)
             except Exception as exc:
                 logger.warning("Auto-bind review failed: %s", type(exc).__name__)
-                self._status(tr("Could not check your servers ({reason}).", reason=vault_failure_reason(exc)))
+                self._status(tr("Could not check your servers ({reason}).", reason=failure_words(self.app, exc)))
                 return
         self._rows = rows
         self._selected = {index for index, row in enumerate(rows) if row.ready}
@@ -978,7 +978,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             with self._busy.running(tr("Creating vault…"), hold=_ACTIONS):
                 await service.create_vault(team=choice.get("team"), name=None, grant_policy="auto")
         except Exception as exc:
-            self.app.notify(tr("Could not create the vault ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not create the vault ({reason}).", reason=failure_words(self.app, exc)), severity="error", markup=False)
             return
         self.app.notify(tr("Vault created."), markup=False)
         self.action_reload()
