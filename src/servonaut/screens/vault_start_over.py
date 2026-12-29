@@ -18,7 +18,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.widgets import Button, Footer, Input, Static
+from textual.widgets import Button, Checkbox, Footer, Input, Static
 
 from servonaut.i18n import tr, trc, trn
 from servonaut.screens._busy_work import BusyWork
@@ -30,6 +30,7 @@ from servonaut.services.vault.errors import (
     loggable_failure,
     vault_failure_reason,
 )
+from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.start_over import (
     CONFIRM_PHRASE,
     RemovalCounts,
@@ -92,6 +93,8 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
 
     DEFAULT_CSS = """
     VaultStartOverScreen #vso_heading { height: auto; }
+    VaultStartOverScreen #vso_keys { height: auto; margin: 1 0; }
+    VaultStartOverScreen #vso_keys > Checkbox { width: 1fr; height: auto; }
     VaultStartOverScreen #vso_actions { height: auto; }
     VaultStartOverScreen #vso_boxes { height: 1fr; }
     VaultStartOverScreen #vso_boxes > VerticalScroll { border-subtitle-color: $text-muted; }
@@ -124,6 +127,8 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         self._review: Optional[StartOverReview] = None
         self._result: Optional[StartOverResult] = None
         self._gives_up = False
+        # One per printed key asked about, each with its label: a newer vault only.
+        self._ticks: list[tuple[Checkbox, Optional[tuple[str, str, str]]]] = []
         # An earlier request removed the vault: the notice says so already.
         self._finished_earlier = False
         self._was_covered = False
@@ -150,6 +155,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
                 with Horizontal(id="vso_boxes"):
                     with VerticalScroll(id="vso_main"):
                         yield Static("", id="vso_text", markup=False)
+                        yield Vertical(id="vso_keys")
                         yield Input(id="vso_name")
                         yield Static("", id="vso_more", markup=False)
                     with VerticalScroll(id="vso_side"):
@@ -283,17 +289,14 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
             self._fail(self._refusal_text(exc, tr("Could not read what would be removed ({reason}).",
                                                   reason=vault_failure_reason(exc))))
             return
-        if review.newer:  # the list row did not show it: only the command line goes on
-            self._fail(tr("Your personal vault uses the new vault format. To start over with it, run "
-                          "`servonaut vault start-over` in a terminal."))
-            return
         self._review = review
         if then == "continue" and shown is not None and _removes(shown) != _removes(review):
             self._notice = tr("The vault changed while you were reading. Nothing was removed: read it again.")
             then = ""
         if then == "continue":
             self._gives_up = False
-            self._show("give_up" if review.give_up else "name")
+            # Of a newer vault the printed keys are asked about even where none is listed.
+            self._show("give_up" if review.give_up or review.newer else "name")
         else:
             self._show("review")
 
@@ -317,6 +320,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
             would_remove=review.would_remove, items_by_type=review.items_by_type,
             ssh_key_fingerprints=review.ssh_key_fingerprints, give_up=review.give_up,
             recovery_key_labels=review.recovery_key_labels, gives_up=self._gives_up,
+            lost_keys=review.recovery_keys if self._gives_up else (),
             typed_name=review.confirm_word if self._typed_matches(typed) else typed,
             # Made afterwards, so that the removal is known before anything else can fail.
             create_new_vault=False,
@@ -381,8 +385,38 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
 
     @on(Button.Pressed, "#vso_without")
     def _give_up(self) -> None:
+        if self._step != "give_up" or not self._all_ticked():
+            return
         self._gives_up = True
         self._show("name")
+
+    @on(Checkbox.Changed)
+    def _key_answered(self) -> None:
+        if self._step == "give_up":
+            self.query_one("#vso_without", Button).disabled = not self._all_ticked()
+
+    def _all_ticked(self) -> bool:
+        return all(box.value for box, _key in self._ticks)
+
+    def _ask_about_keys(self) -> None:
+        """One checkbox for each printed key, and one for any other: none is ticked."""
+        review = self._review
+        asked: list[Optional[tuple[str, str, str]]] = [*review.recovery_keys, None] if review.newer else []
+        self._ticks = [(Checkbox(literal(self._scrub(self._key_question(key)))), key) for key in asked]
+        holder = self.query_one("#vso_keys", Vertical)
+        holder.remove_children()
+        holder.mount_all([box for box, _key in self._ticks])
+
+    def _key_question(self, key: Optional[tuple[str, str, str]]) -> str:
+        if key is None:
+            if self._review.recovery_keys:
+                return tr("I have no other printed recovery key for this vault (starts with SVTR2-)")
+            return tr("I no longer have a printed recovery key for this vault (starts with SVTR2-)")
+        escrow_id, _public, label = key
+        shown = tr("(hidden)") if self._redactor() is not None else terminal_safe(short_id(escrow_id))
+        if label:
+            return tr("I no longer have the printed key of “{label}” ({id})", label=self._shown_name(label), id=shown)
+        return tr("I no longer have the printed key with the ID {id}", id=shown)
 
     @on(Button.Pressed, "#vso_remove")
     def _confirm(self) -> None:
@@ -432,6 +466,8 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
                 self.query_one("#vso_name", Input).value = ""
         changed, self._step = step != self._step, step
         try:
+            if changed and step == "give_up":
+                self._ask_about_keys()
             if changed:  # a new step is read from its beginning
                 for box in self._boxes(1):
                     box.scroll_to(y=0, animate=False)
@@ -451,10 +487,15 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
             self.query_one("#vso_continue", Button).disabled = self._needs_second_factor()
         if step == "name":
             self.query_one("#vso_remove", Button).disabled = not self._name_matches()
+        if step == "give_up":
+            self.query_one("#vso_without", Button).disabled = not self._all_ticked()
         if step == "done":
             self.query_one("#vso_memory", Button).display = self._memory_key_went()
             self.query_one("#vso_import", Button).display = self._can_import()
         self.query_one("#vso_name", Input).display = step == "name"
+        self.query_one("#vso_keys").display = step == "give_up" and bool(self._ticks)
+        for box, key in self._ticks:
+            box.label = literal(self._scrub(self._key_question(key)))
         self.query_one("#vso_step", Static).update(literal(self._scrub(self._step_line())))
         self.query_one("#vso_account", Static).update(literal(self._scrub(self._account_line())))
         self.query_one("#vso_text", Static).update(literal(self._scrub("\n".join(self._lines()))))
@@ -464,18 +505,24 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         more = self._reminder_lines()
         below = self.query_one("#vso_more", Static)
         below.display = bool(more)
-        below.update(literal("\n".join(more)))
+        below.update(literal(self._scrub("\n".join(more))))
         self._queue_scroll_hints()
 
     def _reminder_lines(self) -> list[str]:
-        """Said again where the name is typed: what a short terminal may not have shown."""
+        """Under the boxes of the printed keys, why they matter; where the name is typed, what is said again."""
         review = self._review
+        if self._step == "give_up" and review is not None and review.newer:
+            return self._newer_key_lines()
         if self._step != "name" or review is None:
             return []
         lines = []
         if review.would_remove.memory_key_retired:
             lines.append(tr("Memory Sync: its key is retired."))
-        if not review.can_create_new_vault:
+        if review.new_vault_blocker == "identity_exposed":
+            lines.append(tr("No new vault can be made with this vault identity."))
+        elif review.new_vault_blocker:
+            lines.append(tr("No new vault can be made just now."))
+        elif not review.can_create_new_vault:
             lines.append(tr("Your plan has no personal vault: no new one is made."))
         if review.earlier_request_unanswered is not None:
             lines.append(tr("An earlier request may still be carried out."))
@@ -535,6 +582,12 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         return tr("Signed in as {email}", email=terminal_safe(email)) if email else ""
 
     def _step_line(self) -> str:
+        if self._review is not None and self._review.newer:
+            if self._step == "review":
+                return tr("Step 1 of 2 · Read what is removed. Nothing is removed until you type {word}.",
+                          word=CONFIRM_PHRASE)
+            if self._step == "name":
+                return tr("Step 2 of 2 · Type {word}", word=CONFIRM_PHRASE)
         if self._step == "review":
             return tr("Step 1 of 2 · Read what is removed. Nothing is removed until you type the vault's name.")
         if self._step == "give_up":
@@ -562,15 +615,26 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
     def _review_lines(self) -> list[str]:
         review = self._review
         name = self._vault_name()
-        if "recovery_key" in review.give_up:
+        if review.newer:
+            why = tr('Your personal vault "{vault}" cannot be opened on this computer with your vault identity.',
+                     vault=name)
+        elif "recovery_key" in review.give_up:
             why = tr('Your personal vault "{vault}" can only be opened with its own recovery key.', vault=name)
         elif review.give_up:
             why = tr('Your personal vault "{vault}" cannot be opened by this version of Servonaut.', vault=name)
         else:
             why = tr('Your personal vault "{vault}" cannot be opened any more: as far as the Servonaut service '
                      "knows, no device and no recovery key holds its key.", vault=name)
+        first: list[str] = []
+        way_out: list[str] = []
+        if review.newer:
+            first = [tr("This computer could not check the vault. What follows is as the Servonaut service "
+                        "reports it."), ""]
+            # The way to keep what is in it comes before what a removal takes.
+            keys = self._newer_key_lines()
+            way_out = [*keys, ""] if keys else []
         return [
-            f"{why} {tr('Starting over removes it for good.')}", "",
+            *first, f"{why} {tr('Starting over removes it for good.')}", "", *way_out,
             *self._item_lines(), "", *self._server_lines(), "", *self._other_lines(),
         ]
 
@@ -620,16 +684,38 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         if counts.memory_key_retired:
             lines.append(tr("Memory Sync: its key is retired. Memory already uploaded stays on the service, but "
                             "you can no longer open it."))
-        lines.append("")
-        lines.append(
-            tr("Afterwards: a new empty personal vault is created for you.") if review.can_create_new_vault else
-            tr("Afterwards: your plan does not include a personal vault. You can remove the old one, but you "
-               "cannot create a new one.")
-        )
+        lines += ["", self._afterwards_line()]
         if review.earlier_request_unanswered is not None:
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(review.earlier_request_unanswered))
             lines += ["", tr("A request to remove this vault was sent on {when} and got no answer. Your vault is "
                              "still there right now, but that request may still be carried out.", when=when)]
+        return lines
+
+    def _afterwards_line(self) -> str:
+        review = self._review
+        if review.new_vault_blocker == "identity_exposed":
+            return tr("Afterwards: no new vault can be made with this vault identity. To have one, keep this "
+                      "vault for now, choose Reset identity on the Vault screen and then start over.")
+        if review.new_vault_blocker:
+            return tr("Afterwards: a new personal vault cannot be made just now. Keep this vault and try again "
+                      "later, or remove it and create the new one later.")
+        if review.can_create_new_vault:
+            return tr("Afterwards: a new empty personal vault is created for you.")
+        return tr("Afterwards: your plan does not include a personal vault. You can remove the old one, but you "
+                  "cannot create a new one.")
+
+    def _newer_key_lines(self) -> list[str]:
+        """What a printed key of a newer vault can and cannot do; nothing where none is at stake."""
+        review = self._review
+        lines = []
+        if "recovery_key" in review.give_up:
+            lines.append(tr(
+                "This vault has its own recovery key. It starts with SVTR2- and was shown once, when it was set "
+                "up. Servonaut cannot open this vault with that recovery key after an identity reset yet. A later "
+                "version may be able to. If you want to wait for it, keep the vault. Removing the vault ends that "
+                "chance for good."))
+        if review.recovery_started:
+            lines.append(tr("A recovery of this vault was started on this computer and its result is not known."))
         return lines
 
     def _side_lines(self) -> list[str]:
@@ -679,6 +765,11 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _give_up_lines(self) -> list[str]:
         review = self._review
+        if review.newer:  # the boxes come first, so that they are in view
+            return [
+                tr("Tick each line to go on. If you still have one of these printed keys, keep the vault."),
+                tr("A printed key that starts with SVTR1- does not open this vault."),
+            ]
         lines: list[str] = []
         if "recovery_key" in review.give_up:
             lines += [tr(
@@ -787,6 +878,7 @@ def _removes(review: StartOverReview) -> tuple[Any, ...]:
         review.version, review.record_hash, review.would_remove, dict(review.items_by_type),
         sorted(review.ssh_key_fingerprints), set(review.give_up), sorted(review.recovery_key_labels),
         review.vault_name, review.servers, review.servers_may_be_incomplete, review.can_create_new_vault,
+        sorted(review.recovery_keys), review.recovery_started, review.new_vault_blocker,
     )
 
 

@@ -2358,8 +2358,8 @@ class VaultScreen(
         """Only for a personal vault that cannot be opened and may be replaced."""
         return (
             vault is not None and vault.get("kind") == "personal" and onboarding.is_closed(vault, self._format_switch())
-            # Of a newer vault only the command line starts over so far.
-            and not shows_newer_format(vault)
+            # A newer vault is started over here only while the newer format is on.
+            and (self._newer_on() or not shows_newer_format(vault))
             and offer(vault, self._identity_status, self._format_switch()).kind != "not_offered"
         )
 
