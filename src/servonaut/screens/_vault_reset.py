@@ -55,8 +55,10 @@ def let_in_message(impact: ResetImpact, scrub: Scrub) -> str:
               names=_names(impact.unchecked, scrub))
 
 
-def _doubt_line(doubt: str) -> str:
+def _doubt_line(doubt: str, newer: bool) -> str:
     """Why a recovery key is not counted as a way back."""
+    if newer:
+        return _newer_doubt_line(doubt)
     if doubt == "owner_only":
         return tr("Only the owner of the vault can use its recovery key.")
     if doubt == "own_keys":
@@ -67,7 +69,19 @@ def _doubt_line(doubt: str) -> str:
     return tr("Its recovery key may not open it: it may not have the vault's current key yet.")
 
 
-def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
+def _newer_doubt_line(doubt: str) -> str:
+    """The same, naming the vault recovery key where the newer format is on."""
+    if doubt == "owner_only":
+        return tr("Only the owner of the vault can use its vault recovery key.")
+    if doubt == "own_keys":
+        return tr("Its vault recovery key can be used only once your keys are published: `servonaut vault status` "
+                  "publishes them.")
+    if doubt == "unconfirmed":
+        return tr("Its vault recovery key may not open it: this computer cannot confirm that it does.")
+    return tr("Its vault recovery key may not open it: it may not have the vault's current key yet.")
+
+
+def _vault_lines(vault: VaultAtStake, scrub: Scrub, newer: bool = False) -> list[str]:
     """What is at stake with one vault, the loss itself first."""
     name = _quoted(vault.name, scrub)
     lines = []
@@ -80,18 +94,24 @@ def _vault_lines(vault: VaultAtStake, scrub: Scrub) -> list[str]:
         lines.append(tr("{vault}: you are the only one who can open it. After the reset its items are lost for "
                         "the whole team.", vault=name))
     if vault.recovery_key_unsure:
-        lines.append(_doubt_line(vault.recovery_key_doubt))
+        lines.append(_doubt_line(vault.recovery_key_doubt, newer))
     if vault.recovery_keys_at_risk:
-        lines.append(tr("This reset can also remove the recovery keys you made."))
+        lines.append(tr("This reset can also remove the vault recovery keys you made.") if newer
+                     else tr("This reset can also remove the recovery keys you made."))
     lines.append(tr("Waiting for access: {names}", names=_waiting(vault, scrub)))
     return lines
 
 
-def _general_lines(impact: ResetImpact, scrub: Scrub) -> list[str]:
-    lines = [tr("{vault}: after the reset you can open it only with its recovery key. Have that printed "
-                "key at hand.",
-                vault=_quoted(vault.name, scrub))
-             for vault in impact.recovery_only]
+def _recovery_only_line(vault: VaultAtStake, scrub: Scrub, newer: bool) -> str:
+    if newer:
+        return tr("{vault}: after the reset you can open it only with its vault recovery key. Have that printed "
+                  "key at hand.", vault=_quoted(vault.name, scrub))
+    return tr("{vault}: after the reset you can open it only with its recovery key. Have that printed "
+              "key at hand.", vault=_quoted(vault.name, scrub))
+
+
+def _general_lines(impact: ResetImpact, scrub: Scrub, newer: bool = False) -> list[str]:
+    lines = [_recovery_only_line(vault, scrub, newer) for vault in impact.recovery_only]
     if impact.unchecked:
         lines.append(tr("Could not check who else can open: {names}. Do not rely on anyone else having the key.",
                         names=_names(impact.unchecked, scrub)))
@@ -105,15 +125,19 @@ def _general_lines(impact: ResetImpact, scrub: Scrub) -> list[str]:
         lines.append(tr("Your personal vault: its items cannot be opened after the reset. Choose Start over on "
                         "the Vault screen to get a new, empty one."))
     if impact.personal_vault_newer:
-        lines.append(tr("Servonaut cannot open it with its recovery key after an identity reset yet either. A "
-                        "later version may be able to. If you want to wait for it, keep the vault."))
+        lines.append(
+            tr("Servonaut cannot open it with its vault recovery key after an identity reset yet either. A "
+               "later version may be able to. If you want to wait for it, keep the vault.")
+            if newer else
+            tr("Servonaut cannot open it with its recovery key after an identity reset yet either. A "
+               "later version may be able to. If you want to wait for it, keep the vault."))
     return lines
 
 
 _NAMED_DEVICES = 3
 
 
-def device_lines(devices: object, scrub: Scrub) -> list[str]:
+def device_lines(devices: object, scrub: Scrub, newer: bool = False) -> list[str]:
     """What to try first, and which devices still hold the identity; asked for "I lost every device".
 
     ``()`` when the question does not arise; anything that is not a list means
@@ -121,8 +145,13 @@ def device_lines(devices: object, scrub: Scrub) -> list[str]:
     """
     if devices == ():
         return []
-    lines = [tr("If you still have your recovery key (it starts with SVRK1-), cancel and use Recover: nothing "
-                "is lost.")]
+    lines = [
+        tr("If you still have your identity recovery key (it starts with SVRK1-), cancel and use Recover: "
+           "nothing is lost.")
+        if newer else
+        tr("If you still have your recovery key (it starts with SVRK1-), cancel and use Recover: nothing "
+           "is lost.")
+    ]
     if not isinstance(devices, list):
         return [*lines, tr("Could not read which devices still hold your vault identity.")]
     holding = [device for device in devices if isinstance(device, Mapping) and device.get("status") == "active"]
@@ -142,25 +171,27 @@ def device_lines(devices: object, scrub: Scrub) -> list[str]:
     ]
 
 
-def description_lines(impact: ResetImpact, vault: VaultAtStake | None, scrub: Scrub) -> list[str]:
+def description_lines(
+    impact: ResetImpact, vault: VaultAtStake | None, scrub: Scrub, newer: bool = False,
+) -> list[str]:
     """The dialog's text. A short terminal shows only the first lines, so the vault asked about leads."""
     if vault is None:
-        return [tr("This starts a replacement identity request."), *_general_lines(impact, scrub)]
-    lines = _vault_lines(vault, scrub)
+        return [tr("This starts a replacement identity request."), *_general_lines(impact, scrub, newer)]
+    lines = _vault_lines(vault, scrub, newer)
     lines.append(tr("To keep it, cancel and let somebody else in first with Process grants."))
     if len(impact.team_vaults) > 1:
         lines.append(tr("Team vaults at stake, each asked about in turn: {names}",
                         names=_names(tuple(other.name for other in impact.team_vaults), scrub)))
-    return [*lines, *_general_lines(impact, scrub)]
+    return [*lines, *_general_lines(impact, scrub, newer)]
 
 
 def _dialog(
-    impact: ResetImpact, vault: VaultAtStake | None, scrub: Scrub, devices: object,
+    impact: ResetImpact, vault: VaultAtStake | None, scrub: Scrub, devices: object, newer: bool,
 ) -> ConfirmActionScreen:
-    described = description_lines(impact, vault, scrub)
+    described = description_lines(impact, vault, scrub, newer)
     # The vault that would be lost stays first; what avoids the reset comes right after it.
     first = len(_vault_lines(vault, scrub)) if vault is not None else 0
-    lines = [*described[:first], *device_lines(devices, scrub), *described[first:]]
+    lines = [*described[:first], *device_lines(devices, scrub, newer), *described[first:]]
     return ConfirmActionScreen(
         tr("Reset vault identity"), literal("\n".join(lines)),
         [tr("Existing team grants require approval again.")],
@@ -168,18 +199,27 @@ def _dialog(
     )
 
 
-async def confirm_reset(app: Any, impact: ResetImpact, scrub: Scrub, *, devices: object = ()) -> bool:
+async def confirm_reset(
+    app: Any, impact: ResetImpact, scrub: Scrub, *, devices: object = (), newer: bool = False,
+) -> bool:
     """Ask; a vault that would be lost for its team is confirmed by typing its name, one by one."""
     # A team vault that could not be checked is asked about like one that would be lost.
     blind = impact.team_vaults and (impact.unchecked or not impact.complete)
     for vault in (*impact.team_vaults, None) if blind else impact.team_vaults or (None,):
-        if not await app.push_screen_wait(_dialog(impact, vault, scrub, devices)):
+        if not await app.push_screen_wait(_dialog(impact, vault, scrub, devices, newer)):
             return False
     return True
 
 
-def spent_recovery_key_message(exc: BaseException) -> str:
+def spent_recovery_key_message(exc: BaseException, *, newer: bool = False) -> str:
     """What to do with the recovery key shown for a reset request that failed."""
+    if newer:
+        if request_was_refused(exc):
+            return tr("The reset was refused, so the identity recovery key shown just now belongs to nothing: "
+                      "destroy your copy.")
+        return tr("It is not known whether the reset request arrived. Do not confirm a reset e-mail from this "
+                  "attempt: this computer kept nothing of it, and the identity recovery key shown just now is "
+                  "not yours.")
     if request_was_refused(exc):
         return tr("The reset was refused, so the recovery key shown just now belongs to nothing: destroy your "
                   "copy.")
