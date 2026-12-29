@@ -283,7 +283,8 @@ def test_a_recovery_whose_key_change_failed_is_finished_on_the_other_computer(
 
     said = " ".join(told.split())
     assert code != 0 and f"servonaut vault escrow recover --vault {vault_id}" in said, told
-    assert "Process grants" not in said, told
+    # The maker's identity can still be approved, so that step comes first and the recovery after it.
+    assert said.index("Process grants") < said.index("The service shows this vault as recovered"), told
 
     code, finished = _at_terminal(
         journey, other, servonaut_cmd, "vault", "escrow", "recover", "--vault", vault_id, paper=paper)

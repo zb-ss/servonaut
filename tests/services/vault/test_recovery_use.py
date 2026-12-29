@@ -347,10 +347,10 @@ async def test_a_plain_yes_does_not_keep_a_key_that_cannot_be_checked(tmp_path: 
 
 @pytest.mark.parametrize(("granter", "creator", "listed", "owed"), [
     ("me", "gone", [], True),
+    ("me", "teammate", ["teammate"], True),
     ("me", "me", [], False),
     ("other", "gone", [], False),
-    ("me", "teammate", ["teammate"], False),
-], ids=["recovered", "changed", "approved", "a teammate made it"])
+], ids=["recovered", "recovered, a teammate made it", "changed", "approved"])
 def test_a_key_change_is_owed_after_a_recovery_also_without_its_note(
     monkeypatch: pytest.MonkeyPatch, granter: str, creator: str, listed: list[str], owed: bool,
 ) -> None:
@@ -360,6 +360,7 @@ def test_a_key_change_is_owed_after_a_recovery_also_without_its_note(
     client = SimpleNamespace(newer_chain=lambda _vault_id: chain, _state=state)
     vault = {
         "vault_id": VAULT, "current_version": 2, "my_grant": {"version": 2, "granter_identity_id": granter},
+        "versions": [{"version": 2, "creator_identity_id": creator}],
         "roster": [{"role": "admin", "identity": {"identity_id": who}} for who in listed],
     }
 

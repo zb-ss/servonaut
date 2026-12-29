@@ -1650,3 +1650,25 @@ async def test_opening_vault_rechecks_the_plan_and_teams(monkeypatch) -> None:
         await wait_until(lambda: recheck.await_count == 1)
         recheck.assert_awaited_once_with(app, manual=False)
         await pilot.pause()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+@pytest.mark.parametrize("waiting", [True, False], ids=["identities wait", "nobody to approve"])
+async def test_an_unfinished_recovery_says_how_to_finish_it(size, waiting) -> None:
+    from servonaut.services.vault.team_vault_client import (
+        VaultIdentityApprovalNeeded, VaultRecoveryUnfinished,
+    )
+
+    pending = [SimpleNamespace(seen_for=None, registered_again=False, retired=False)] if waiting else []
+    failure = VaultRecoveryUnfinished("team-v", VaultIdentityApprovalNeeded("team-v", pending))
+    app = _StyledVaultHost(_ClosedVaultService(failure))
+    async with app.run_test(size=size, notifications=True) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen.query_one("#vault_table", DataTable).row_count == 1)
+        screen.action_roster()
+        await wait_until(lambda: "`servonaut vault escrow recover --vault team-v`" in _status_text(screen))
+
+        said = _status_text(screen)
+        assert said.startswith(_CLOSED_STATUS) is waiting
+        assert ("Process grants" in said) is waiting
