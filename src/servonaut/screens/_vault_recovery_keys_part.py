@@ -84,7 +84,7 @@ def made_notes(app: Any, made: Any, scrub: Callable[[object], str]) -> list[str]
     answer = made if isinstance(made, Mapping) else {}
     said = [scrub(said_words(app, note)) for note in answer.get("notes") or ()]
     if answer.get("recovery_keys_line"):
-        said.append(scrub(answer["recovery_keys_line"]))
+        said.append(scrub(said_words(app, answer["recovery_keys_line"])))
     return said
 
 

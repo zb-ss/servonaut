@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from typing import Any, Optional
 
 from textual import on
@@ -18,12 +19,22 @@ from servonaut.screens._busy_work import BusyJob, BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._read_through import ReadThrough, read_first_hint
+from servonaut.screens._vault_command_words import failure_words, said_words
 from servonaut.screens._vault_questions import VaultQuestions
 from servonaut.screens._vault_recovery_keys_part import made_notes, made_sentence, not_made_sentence
-from servonaut.screens._vault_upgrade_words import Line, Words, blocker_words, gap, inset, is_blocker, line
+from servonaut.screens._vault_upgrade_words import (
+    Line,
+    Words,
+    blocker_words,
+    gap,
+    inset,
+    is_blocker,
+    line,
+    worded_refusal,
+)
 from servonaut.services.vault import upgrade
 from servonaut.services.vault.display import terminal_safe
-from servonaut.services.vault.errors import VaultUserError, loggable_failure, vault_failure_reason
+from servonaut.services.vault.errors import VaultUserError, loggable_failure
 from servonaut.services.vault.team_vault_client import (
     VaultKeyChangeSuperseded,
     VaultKeyChangeUnknown,
@@ -162,6 +173,19 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
             return str(redactor.redact_name(name))
         return name
 
+    def _said(self, sentence: str) -> str:
+        """A service sentence as this screen says it: the button instead of the command."""
+        return said_words(self.app, sentence)
+
+    def vault_names(self) -> list[str]:
+        """The names this review holds: a command inside one is part of the name."""
+        if self._overview is None:
+            return [str(self._vault_title)]
+        in_full = self._overview.in_full if isinstance(self._overview.in_full, Mapping) else {}
+        people = [str(value) for row in in_full.get("people") or () for value in row[1:3] if value]
+        keys = [str(key.label) for key in self._overview.review.removed_recovery_keys if key.label]
+        return [str(self._vault_title), *people, *map(str, self._overview.devices.values()), *keys]
+
     def _shown_vault(self) -> str:
         return self._scrub(self._vault_title)
 
@@ -169,7 +193,7 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
         identity = getattr(getattr(self._service(), "store", None), "identity", None)
         return Words(
             self._overview, show=self._scrub, hide_name=self._hide_name,
-            own_id=getattr(identity, "user_id", None), demo=self._demo())
+            own_id=getattr(identity, "user_id", None), demo=self._demo(), said=self._said)
 
     # -- layout ----------------------------------------------------------------
 
@@ -301,7 +325,9 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
             asked = Line(Content.assemble(before, (name, "bold"), after))
             return tr("Confirm"), [asked, *words.grave()], [], tr("What happens"), words.what_happens(name), False
         if step == "blocked":
-            return tr("Why not"), self._blocked_lines(), [], "", [], False
+            first = tr("“{vault}” cannot be upgraded from this computer now.", vault=self._shown_vault())
+            lines = self._blocked_lines(line(first, "bold"), self._blockers, self._problem)
+            return tr("Why not"), lines, [], "", [], False
         if step in ("unread", "failed"):
             return tr("Result"), self._failed_lines(), [], "", [], False
         if step == "done":
@@ -318,16 +344,19 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
             return [line(tr("The vault was upgraded. Making its new recovery key…"))]
         return []
 
-    def _blocked_lines(self) -> list[Line]:
-        lines = [line(tr("“{vault}” cannot be upgraded from this computer now.", vault=self._shown_vault()), "bold")]
+    def _blocked_lines(
+        self, first: Line, codes: tuple[str, ...], problem: Optional[BaseException],
+    ) -> list[Line]:
+        """*first*, why each blocker stops the upgrade, and what can be done."""
+        lines = [first]
         advice = []
-        for code in self._blockers:
-            why, what = blocker_words(code, personal_opens=self._personal_opens)
+        for code in codes:
+            why, what = blocker_words(code, personal_opens=self._personal_opens, said=self._said)
             lines += [gap(), line(why, "$warning")]
             if what and what not in advice:
                 advice.append(what)
-        if self._problem is not None:
-            lines += [gap(), line(self._scrub(vault_failure_reason(self._problem)), "$warning")]
+        if problem is not None:
+            lines += [gap(), line(self._scrub(failure_words(self.app, problem)), "$warning")]
         if advice:
             lines += [gap(), line(tr("What you can do"), "bold"), *(inset(what) for what in advice)]
         return lines
@@ -336,7 +365,10 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
         exc = self._problem
         if exc is None:  # asked, and left as "not now"
             return [line(tr("Nothing was changed."))]
-        reason = self._scrub(vault_failure_reason(exc))
+        code = worded_refusal(exc)
+        if code:  # a blocker met only now is said as the blocked view says it
+            return self._blocked_lines(line(tr("Nothing was changed.")), (code,), None)
+        reason = self._scrub(failure_words(self.app, exc))
         if self._step == "unread":
             return [line(tr("The vault could not be read ({reason}).", reason=reason), "$warning")]
         # The service's own sentences say what became of the vault.
@@ -358,7 +390,7 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
         ]
         for key in ("reported_items_note", "earlier_change", "state_note"):
             if (self._result or {}).get(key):
-                lines += [gap(), line(self._scrub(self._result[key]), "$warning")]
+                lines += [gap(), line(self._scrub(self._said(self._result[key])), "$warning")]
         return lines
 
     def _new_key_lines(self, words: Words) -> list[Line]:
@@ -373,7 +405,7 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
             if shown and not isinstance(exc, VaultUserError):  # an error without a sentence of its own
                 return [line(tr(
                     "Making the new recovery key failed ({reason}). Look under Recovery keys to see whether it "
-                    "is listed.", reason=self._scrub(vault_failure_reason(exc))), "$warning")]
+                    "is listed.", reason=self._scrub(failure_words(self.app, exc))), "$warning")]
             return [line(not_made_sentence(self.app, exc, shown, questions, self._scrub), "$warning")]
         label, made = facts
         answer = made if isinstance(made, dict) else {}
