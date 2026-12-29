@@ -52,7 +52,7 @@ here when you had to decide on one.
 | certificate | Zertifikat |
 | command | Befehl |
 | compromised, reported compromised | kompromittiert, als kompromittiert gemeldet |
-| computer / device | Computer / Gerät |
+| computer, machine / device | Computer / Gerät |
 | chat panel | Chat-Bereich |
 | Config sync | Konfig-Sync |
 | confirm | bestätigen |
@@ -91,6 +91,7 @@ here when you had to decide on one.
 | issue (a certificate) | ausstellen |
 | key (SSH, API, vault) | Schlüssel |
 | key (keyboard) | Taste |
+| key file | Schlüsseldatei |
 | key pair | Schlüsselpaar |
 | keychain, keyring | Schlüsselbund |
 | keyword scan | Stichwort-Scan |
@@ -107,6 +108,7 @@ here when you had to decide on one.
 | outcome | Ergebnis |
 | passphrase / password | Passphrase / Passwort |
 | pending | ausstehend |
+| permission | Berechtigung |
 | pin, pinned (a host key) | anheften, angeheftet |
 | placement group | Placement-Gruppe |
 | plan (subscription) | Tarif |
@@ -124,6 +126,7 @@ here when you had to decide on one.
 | relay | Relay |
 | remediation | Behebung |
 | rename | umbenennen |
+| reset (a Google Cloud server) | zurücksetzen |
 | resize | Größe ändern |
 | resolve, resolved (a finding, an exposure) | erledigen, erledigt |
 | restore | wiederherstellen |
@@ -139,10 +142,11 @@ here when you had to decide on one.
 | security group | Sicherheitsgruppe |
 | select, choose, pick | auswählen |
 | server type | Servertyp |
+| service account | Dienstkonto |
 | settings | Einstellungen |
 | set up, setup | einrichten, Einrichtung |
 | share / shared (with a team) | freigeben / freigegeben |
-| sign in / sign out | anmelden / abmelden |
+| sign in / sign out, a login | anmelden / abmelden, Anmeldung |
 | snapshot | Snapshot |
 | speech model | the one that reads replies aloud: Sprachausgabemodell; the one for dictation: Spracherkennungsmodell |
 | start / stop | starten / stoppen |
@@ -167,12 +171,13 @@ here when you had to decide on one.
 | voice input / voice output | Spracheingabe / Sprachausgabe |
 | volume | Volume |
 | whole number | ganze Zahl |
+| zone | Zone |
 
 These stay as they are: Servonaut, Servonaut AI, Memory Sync, Bitwarden, AWS,
 EC2, WAF, CloudTrail, CloudWatch, OVH, OVHcloud, Hetzner, Hetzner Cloud, Robot,
-Google Cloud, Azure, SSH, SCP, SFTP, MCP, API, CLI, DNS, CPU, RAM, IP, ID, URL,
-JSON, Docker, Ollama, and OVH's "Application Key", "Application Secret" and
-"Consumer Key".
+Google Cloud, Compute Engine, gcloud, Azure, SSH, SCP, SFTP, MCP, API, CLI,
+DNS, CPU, RAM, IP, ID, URL, JSON, Docker, Ollama, and OVH's "Application Key",
+"Application Secret" and "Consumer Key".
 
 ## Same word, same place
 
