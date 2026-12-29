@@ -53,7 +53,7 @@ class Reading:
         self.state = VaultLocalState(path / "vault" / "state.json")
         self.pins = RosterPins(
             lambda: self.state.load().get("identity_pins", {}),
-            update=lambda change: self.state.update(lambda data: change(data.setdefault("identity_pins", {}))),
+            update=lambda change: self.state.update_identities(lambda data: change(data.setdefault("identity_pins", {}))),
         )
         if pinned:
             self.pins.observe(wire(BOB))

@@ -33,6 +33,7 @@ from .chain import (
     require,
 )
 from .formats import recovery_keys_digest
+from .held_identities import HeldIdentities
 from .identity_keys import is_exposed, learned_exposed
 from .pins_blob import LocalAnchors, Merged, stored_head
 from .recovery_key_v2 import (
@@ -44,6 +45,7 @@ from .recovery_key_v2 import (
 )
 from .recovery_trust import AcceptedRecovery, Baseline, Binding
 from .rewrap_rule import Seen
+from .roster_pins import IdentityPinChangedError
 
 logger = logging.getLogger(__name__)
 
@@ -301,7 +303,7 @@ def _merge_seen(stored: Seen, new: Seen) -> Seen | SeenWrite:
     return Seen(stored.revision, stored.ciphertext_sha256, next(iter(authors), None), next(iter(publics), None))
 
 
-class Format2State:
+class Format2State(HeldIdentities):
     """The new records of the state file.  The class that holds the file inherits this."""
 
     load: Callable[[], dict[str, Any]]
@@ -352,7 +354,7 @@ class Format2State:
                 old[vault_id] = {**_record(old, vault_id), **entry}
                 state[_HEADS_V1] = old
 
-        self.update(record)
+        self.update_once_accepted(record)
 
     # --- keys of other people ----------------------------------------------
 
@@ -382,7 +384,7 @@ class Format2State:
             table[name] = {**pins, suite: shown}
             state[_KEYS_PINS] = table
 
-        self.update(pin)
+        self.update_identities(pin)
 
     # --- the identity ids of pinned people ---------------------------------
 
@@ -423,6 +425,7 @@ class Format2State:
         yes = frozenset(pair(identity)[:2] for identity in granted)
         later = frozenset(held_back)
         waiting: set[str] = set()
+        asked: frozenset[str] | None = None  # what this read was told waits
 
         def bind(state: dict[str, Any]) -> None:
             waiting.clear()
@@ -459,11 +462,14 @@ class Format2State:
                         waiting.add(identity_id)
                         continue
                 new[identity_id] = name
+            if asked is not None and waiting - asked:
+                raise IdentityPinChangedError("another identity holds this id by now")
             if new or table != before:
                 state[_IDENTITY_IDS] = {**table, **new}
 
-        self.update(bind)
-        return frozenset(waiting)
+        self.update_identities(bind)
+        asked = frozenset(waiting)
+        return asked
 
     def identity_id_proven(self, identity: TrustedIdentity) -> bool:
         """Whether this pin holds the id and has signed something over it."""
@@ -557,7 +563,7 @@ class Format2State:
                 state[_PIN_DAYS] = {**noted, **fresh}
 
         if new or days:
-            self.update(record)
+            self.update_identities(record)
 
     # --- our own keys ------------------------------------------------------
 
@@ -1324,7 +1330,7 @@ class Format2State:
         if stored is None or _noted_change(chain, stored) is None:
             return
         listed = None if records is None else listed_recovery_keys(records)
-        self.update(lambda state: _settle_removal(state, chain, user_id, listed, _NOTHING_MADE))
+        self.update_once_accepted(lambda state: _settle_removal(state, chain, user_id, listed, _NOTHING_MADE))
 
     def settle_rotation(
         self, chain: VerifiedChain, *, me: OwnIdentity, records: Iterable[Any] | None,
@@ -1509,7 +1515,7 @@ class Format2State:
                     return
             _drop_account(state, _ACCEPTED, vault_id, account)
 
-        self.update(drop)
+        self.update_once_accepted(drop)
 
     # --- adding this computer ----------------------------------------------
 

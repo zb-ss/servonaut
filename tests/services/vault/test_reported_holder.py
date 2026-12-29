@@ -103,7 +103,7 @@ class _Computer:
 
     def __init__(self, tmp_path, *, pinned=(FORMER,)) -> None:
         self.state_path = tmp_path / "vault" / "state.json"
-        seen = pins_of(self.state_path)
+        seen = pins_of(VaultLocalState(self.state_path))
         for identity in pinned:
             if identity is FORMER:
                 seen.approve_retired(identity)
@@ -116,10 +116,8 @@ class _Computer:
         self.client = self.restart()
 
     def restart(self):
-        self.client = TeamVaultClient(
-            None, SimpleNamespace(identity=self.local), pins_of(self.state_path),
-            VaultLocalState(self.state_path),
-        )
+        state = VaultLocalState(self.state_path)
+        self.client = TeamVaultClient(None, SimpleNamespace(identity=self.local), pins_of(state), state)
         return self.client
 
     @property
