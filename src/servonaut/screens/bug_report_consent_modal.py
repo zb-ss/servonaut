@@ -17,7 +17,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, RadioButton, RadioSet, Static
+from textual.widgets import Button, Checkbox, RadioSet, Static
 
 from servonaut.i18n import tr
 from servonaut.services.bug_report_service import BugReportConsent
@@ -27,6 +27,7 @@ from servonaut.widgets.dialogs import (
     DialogFrame,
     DialogNotificationSpace,
 )
+from servonaut.widgets.tick_boxes import TickBox, TickRadioButton
 
 
 class BugReportConsentModal(ModalScreen[Optional[BugReportConsent]]):
@@ -90,7 +91,7 @@ class BugReportConsentModal(ModalScreen[Optional[BugReportConsent]]):
                     classes="dialog-description dialog-muted",
                 ),
                 Vertical(
-                    Checkbox(
+                    TickBox(
                         tr(
                             "Last {limit} lines of {path} (secrets are scrubbed)",
                             limit=200, path="~/.servonaut/logs/servonaut.log",
@@ -99,13 +100,13 @@ class BugReportConsentModal(ModalScreen[Optional[BugReportConsent]]):
                         compact=True,
                         id="chk-include-logs",
                     ),
-                    Checkbox(
+                    TickBox(
                         tr("Configuration snapshot (api keys & secrets are removed)"),
                         value=True,
                         compact=True,
                         id="chk-include-config",
                     ),
-                    Checkbox(
+                    TickBox(
                         tr("Anonymous instance counts by provider (no names, no ids)"),
                         value=True,
                         compact=True,
@@ -115,13 +116,13 @@ class BugReportConsentModal(ModalScreen[Optional[BugReportConsent]]):
                 ),
                 Static(tr("Send report via:"), id="channel-label"),
                 RadioSet(
-                    RadioButton(
+                    TickRadioButton(
                         tr("Open prefilled GitHub issue (opens in browser)"),
                         value=True,
                         compact=True,
                         id="radio-github",
                     ),
-                    RadioButton(
+                    TickRadioButton(
                         tr("Submit via Servonaut backend (you can be anonymous)"),
                         compact=True,
                         id="radio-backend",

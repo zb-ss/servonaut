@@ -41,6 +41,7 @@ from servonaut.services.retry_after import wait_text
 from servonaut.utils.markup import literal, message_content, scrub
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.styles import CSS_FILES
+from servonaut.widgets.tick_boxes import TickBox, TickList
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
 logger = logging.getLogger(__name__)
@@ -256,9 +257,9 @@ class BulkShareScreen(WorkspaceScreen):
                                     yield Static("", id="bulk-readers")
                                 with Container(id="bulk-modules-panel") as modules:
                                     modules.border_title = tr("Modules to share")
-                                    yield SelectionList(*_module_options(), id="bulk-modules-list")
+                                    yield TickList(*_module_options(), id="bulk-modules-list")
                                     yield Static(AUTHORED_MODULES_TEXT, id="bulk-authored-hint")
-                            yield Checkbox(
+                            yield TickBox(
                                 tr("Update existing shares to these settings"),
                                 value=False,
                                 id="bulk-update-existing",

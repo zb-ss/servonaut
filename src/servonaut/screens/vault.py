@@ -76,6 +76,7 @@ from servonaut.widgets.action_button import ActionButton, ActionRow, action_labe
 from servonaut.widgets.filterable_selection import SortOrder
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickList
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.dialogs import (
     DIALOG_MINIMAL,
@@ -569,7 +570,7 @@ class VaultSharedServerPicker(Vertical):
     def compose(self) -> ComposeResult:
         yield Select([], prompt=tr("Loading teams…"), disabled=True, id=self._team_id)
         if self._multiple:
-            servers = SelectionList[str](id=self._server_id, disabled=True)
+            servers = TickList[str](id=self._server_id, disabled=True)
             servers.display = False
             yield servers
         else:
@@ -913,7 +914,7 @@ class VaultImportedReferenceModal(ButtonKeysMixin, ModalScreen[Optional[dict[str
                     "Use a server's Use vault key action to bind an imported key to personal or shared servers. "
                     "No server binding or Bitwarden reference will change until you confirm later steps.")
                 ),
-                SelectionList(*self._options({0}), id="vault_import_bind_list"),
+                TickList(*self._options({0}), id="vault_import_bind_list"),
             ),
             actions=DialogActions(
                 Button(action_label(tr("Keep references"), "esc"), id="vault_import_bind_cancel"),
