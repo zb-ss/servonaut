@@ -95,7 +95,7 @@ async def test_a_giver_this_computer_has_only_just_seen_is_asked_about(tmp_path:
     said = await recovered(owner, asked := [])
 
     assert f"The service says it was person {BOB.user_id}, {role} of this team." in said
-    assert "only just seen" in said and "No report about that identity is known here." in said
+    assert "first saw their vault identity shortly before" in said and "No report about that identity is known here." in said
     assert f"Safety number: {asked[0].giver.safety_number}" in said
 
 
@@ -173,7 +173,7 @@ async def test_on_a_computer_that_knew_nobody_the_question_says_it_rests_on_the_
     said = await recovered(owner, [])
 
     assert said.startswith('Vault "')
-    assert "this computer knows nobody from before the loss" in said
+    assert "this computer knows nobody there from well before it lost access" in said
     assert "your yes rests on the service's word alone" in said
     assert "If you wrote that number down before the loss, compare it now." in said
     assert "sound" not in said
@@ -219,7 +219,7 @@ async def test_a_giver_listed_by_the_second_read_goes_on(tmp_path: Path) -> None
 
     owner.service.request_signed = listed_late
 
-    assert "only just seen" in await recovered(owner, [])
+    assert "shortly before it lost access, or after that." in await recovered(owner, [])
 
 
 @pytest.mark.asyncio
@@ -407,15 +407,6 @@ async def test_a_clearly_refused_recover_takes_the_note_back(tmp_path: Path, sta
         await owner.recover(ask=says_yes([]))
 
     assert owner.state.recovery_accepted(VAULT, ALICE.user_id) is None
-
-
-@pytest.mark.asyncio
-async def test_the_note_is_closed_by_the_key_change(tmp_path: Path) -> None:
-    owner = await lost(tmp_path)
-
-    await recovered(owner, [])
-
-    assert owner.state.load()["recovery_accepted"][VAULT][str(ALICE.user_id)]["open"] is False
 
 
 @pytest.mark.asyncio

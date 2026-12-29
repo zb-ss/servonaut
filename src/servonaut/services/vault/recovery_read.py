@@ -52,10 +52,9 @@ def provisional(client: TeamVaultClient, vault_id: str, stop: BaseException) -> 
     if vault is None or me is None or is_personal_scope(vault):
         raise stop
     identities = identities_of(vault, {})
-    trusted = {
-        str(key) for key, wire in identities.items()
-        if isinstance(wire, Mapping) and client._pins.is_pinned(wire) and not client.roster.waits(wire)
-    }
+    trusted = client.stopped_makers(vault_id)
+    if trusted is None:  # it stopped before it got to the versions
+        raise stop
     makers = {
         str(row.get("creator_identity_id")) for row in vault.get("versions") or () if isinstance(row, Mapping)
     }

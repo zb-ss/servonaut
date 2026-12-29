@@ -772,14 +772,16 @@ class FormatTwo(VaultFormat):
 
     def verify_grant_proof(
         self, record: Mapping[str, Any], version: VerifiedVersion, recovery: VerifiedRecoveryKey,
-        granter: TrustedIdentity,
+        granter: TrustedIdentity | OfferedIdentity,
     ) -> bool:
         """Whether *record* shows that *granter* gave this recovery key the key of *version*.
 
         ``False``: there is no proof for this version by this granter.  A proof
-        that is there and wrong is refused, never read as no proof.
+        that is there and wrong is refused, never read as no proof.  As with
+        :meth:`open_recovery_grant`, whether *granter* may be believed is the caller's to decide.
         """
-        version, granter = self._version(version), self._trusted(granter)
+        require(isinstance(granter, (TrustedIdentity, OfferedIdentity)), "unverified")
+        version = self._version(version)
         recovery = self._recovery(recovery, version.vault_id)
         require(isinstance(record, Mapping) and record.get("escrow_id") == recovery.escrow_id,
                 "grant_proof_invalid")

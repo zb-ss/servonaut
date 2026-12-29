@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -9,12 +10,13 @@ import pytest
 
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import recovery_setup
+from servonaut.services.vault.format2_state import RotationOwed
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.recovery_trust import known_before
 
 from test_formats import ALICE, BOB
 from test_newer_grants import CAROL, OFF, ON, VAULT, Api, Team, client, keyed
-from test_recovery_use import Loser, says_yes
+from test_recovery_use import Loser, long_ago, says_yes
 
 pytestmark = pytest.mark.skipif(not ON.ready, reason="needs the newer format")
 
@@ -34,6 +36,11 @@ def note_of(reading: Any) -> Any:
     return reading._state.baseline(VAULT, ALICE.user_id)
 
 
+def closed_on(state: Any) -> str | None:
+    note = state.load()["recovery_baseline"][VAULT][str(ALICE.user_id)]
+    return note.get("opened")
+
+
 def pins_of(reading: Any) -> dict[str, str]:
     return reading._state.load().get("identity_pins", {})
 
@@ -51,7 +58,7 @@ def test_the_first_read_of_a_vault_notes_whom_this_computer_knew_before_it_pins_
 def test_a_read_that_shows_no_grant_notes_the_people_pinned_until_then(tmp_path: Path) -> None:
     team, reading = admin_team(), client(tmp_path, Api())
     reading.verify_vault(team.answer)
-    reading._state.drop_baseline(VAULT, ALICE.user_id)
+    long_ago(reading._state)
 
     reading.verify_vault(locked_out(team).answer)
 
@@ -101,7 +108,7 @@ def test_an_identity_with_other_keys_under_a_known_id_is_not_known(tmp_path: Pat
     team, reading = admin_team(), client(tmp_path, Api())
     reading.verify_vault(team.answer)
     reading._state.pin_keys(BOB.user_id, BOB.public.fingerprint, BOB.with_keys.keys_fingerprint)
-    reading._state.drop_baseline(VAULT, ALICE.user_id)
+    long_ago(reading._state)
     reading.verify_vault(locked_out(team).answer)
     note = note_of(reading)
 
@@ -130,7 +137,7 @@ def test_an_ordinary_member_who_opens_the_vault_keeps_no_note(tmp_path: Path) ->
 
     reading.open_my_grant(team.answer, for_newer=True)
 
-    assert note_of(reading) is None
+    assert closed_on(reading._state) == date.today().isoformat()
 
 
 def test_a_member_who_waits_for_approval_keeps_the_note_until_the_grant_opens(tmp_path: Path) -> None:
@@ -138,16 +145,16 @@ def test_a_member_who_waits_for_approval_keeps_the_note_until_the_grant_opens(tm
     grant, team.answer["my_grant"] = team.answer["my_grant"], None
     reading.verify_vault(team.answer)
     reading.verify_vault(team.answer)
-    assert note_of(reading) is not None
+    assert closed_on(reading._state) is None
 
     team.answer["my_grant"] = grant
     reading.open_my_grant(team.answer, for_newer=True)
 
-    assert note_of(reading) is None
+    assert closed_on(reading._state) is not None
 
 
 @pytest.mark.asyncio
-async def test_the_note_goes_when_the_vault_opens_again_and_with_a_settled_recovery(tmp_path: Path) -> None:
+async def test_the_note_is_closed_when_the_vault_opens_again_and_with_a_settled_recovery(tmp_path: Path) -> None:
     owner = Loser(tmp_path)
     await owner.lose()
     owner.service.fail[("POST", "rotate")] = (APIError(status=500, code="server_error", message="oops"), False)
@@ -157,13 +164,13 @@ async def test_the_note_goes_when_the_vault_opens_again_and_with_a_settled_recov
     case = await recovery_setup.read_case(owner.client, VAULT)
     owner.client.open_my_grant(case.vault, for_newer=True)
     # The vault opens again, but its key change is still owed.
-    assert owner.state.baseline(VAULT, ALICE.user_id) is not None
+    assert closed_on(owner.state) is None
 
     done = await owner.recover(ask=says_yes([]))
 
     assert done["vault_key_changed"] is True, done
     await recovery_setup.read_case(owner.client, VAULT)
-    assert owner.state.baseline(VAULT, ALICE.user_id) is None
+    assert closed_on(owner.state) == date.today().isoformat()
 
 
 def test_the_note_goes_with_a_discarded_vault(tmp_path: Path) -> None:
@@ -193,3 +200,68 @@ def test_nothing_is_noted_with_the_switch_off(tmp_path: Path) -> None:
         pass
 
     assert "recovery_baseline" not in reading._state.load()
+
+
+@pytest.mark.parametrize(("closed_for", "open_again"), [(0, True), (29, True), (-2, True), (30, False), (400, False)])
+def test_losing_access_again_soon_brings_the_earlier_note_back(
+    tmp_path: Path, closed_for: int, open_again: bool,
+) -> None:
+    team, reading = locked_out(admin_team()), client(tmp_path, Api())
+    reading.verify_vault(team.answer)  # nobody is known yet; this read pins the admin
+    day = date.today() - timedelta(days=closed_for)
+    reading._state.close_baseline(VAULT, ALICE.user_id, day=day.isoformat())
+    reading._state.update(lambda state: state.setdefault("vault_heads_v2", {}).clear())
+
+    reading._state.note_baseline(
+        VAULT, ALICE.user_id, why="no_grant", day=date.today().isoformat(),
+        listed=[(BOB.identity_id, BOB.user_id, BOB.public.fingerprint)])
+
+    assert closed_on(reading._state) is None
+    assert list(note_of(reading).known) == ([] if open_again else [BOB.identity_id])
+
+
+def test_a_read_that_opens_the_vault_leaves_a_closed_note_closed(tmp_path: Path) -> None:
+    team, reading = admin_team(), client(tmp_path, Api())
+    reading.open_my_grant(team.answer, for_newer=True)
+
+    reading.verify_vault(team.answer)
+
+    assert closed_on(reading._state) is not None
+
+
+def test_a_note_stays_open_while_a_key_change_is_owed(tmp_path: Path) -> None:
+    team, reading = locked_out(admin_team()), client(tmp_path, Api())
+    reading.verify_vault(team.answer)
+    owed = RotationOwed(VAULT, 1, "44444444-4444-4444-8444-444444444444", b"d" * 32, ALICE.user_id)  # leak-guard:allow
+    reading._state.owe_rotation(owed)
+
+    reading._state.close_baseline(VAULT, ALICE.user_id, day=date.today().isoformat())
+
+    assert closed_on(reading._state) is None
+
+
+@pytest.mark.parametrize("approved", [True, False], ids=["approved by safety number", "only seen"])
+def test_at_the_first_sight_of_a_vault_only_a_compared_identity_is_known(tmp_path: Path, approved: bool) -> None:
+    team, reading = locked_out(admin_team()), client(tmp_path, Api())
+    reading._pins.observe(team.answer["identities"][BOB.identity_id])  # pinned by another vault
+    if approved:
+        reading.note_compared(team.answer["identities"][BOB.identity_id])
+
+    reading.verify_vault(team.answer)
+
+    assert list(note_of(reading).known) == ([BOB.identity_id] if approved else [])
+
+
+def test_a_grant_that_opened_in_another_vault_is_no_comparison(tmp_path: Path) -> None:
+    opened, reading = admin_team(), client(tmp_path, Api())
+    reading.verify_vault(opened.answer)
+    reading.open_my_grant(opened.answer, for_newer=True)
+    listed = [(ALICE.identity_id, ALICE.user_id, ALICE.public.fingerprint)]
+
+    reading._state.note_baseline(
+        "77777777-7777-4777-8777-777777777777",  # leak-guard:allow
+        ALICE.user_id, why="first_sight", day=date.today().isoformat(), listed=listed)
+
+    other = reading._state.baseline("77777777-7777-4777-8777-777777777777", ALICE.user_id)  # leak-guard:allow
+    assert other is not None and not other.known
+    assert "identities_compared_here" not in reading._state.load()

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import sys
 import time
@@ -252,3 +253,45 @@ def test_an_owner_who_says_no_to_who_gave_the_vault_key_changes_nothing(
     assert "Nothing was recovered and nothing was changed." in " ".join(said.split()), said
     assert _sent_to_recovery_keys(fake_cloud)[sent:] == ["recovery-challenge"]
     assert fake_cloud.vault._vaults[vault_id]["current_version"] == version
+
+
+def test_a_recovery_whose_key_change_failed_is_finished_on_the_other_computer(
+    journey, fake_cloud, cli, account_home, servonaut_cmd, monkeypatch,
+):
+    here, vault_id, paper = _new_identity_on_a_new_computer(journey, fake_cloud, cli, account_home, servonaut_cmd)
+    # The owner's other computer: the same sign-in and identity, and it has recovered nothing.
+    other = account_home("newer-recovery-other")
+    shutil.copytree(here.base, other.base, dirs_exist_ok=True, symlinks=True)
+    vault = fake_cloud.vault
+    change = vault._format2_rotate
+    failed: list[bool] = []
+
+    def once(*args, **kwargs):
+        if failed:
+            return change(*args, **kwargs)
+        failed.append(True)
+        return web.json_response({"error": {"code": "server_error", "message": "later"}}, status=500)
+
+    monkeypatch.setattr(vault, "_format2_rotate", once)
+    code, recovered = _at_terminal(
+        journey, here, servonaut_cmd, "vault", "escrow", "recover", "--vault", vault_id, paper=paper)
+    assert failed and code != 0, recovered
+    version = vault._vaults[vault_id]["current_version"]
+    sent = len(_sent_to_recovery_keys(fake_cloud))
+
+    code, told = _at_terminal(journey, other, servonaut_cmd, "vault", "rotate", "--vault", vault_id)
+
+    said = " ".join(told.split())
+    assert code != 0 and f"servonaut vault escrow recover --vault {vault_id}" in said, told
+    assert "Process grants" not in said, told
+
+    code, finished = _at_terminal(
+        journey, other, servonaut_cmd, "vault", "escrow", "recover", "--vault", vault_id, paper=paper)
+
+    assert code == 0, finished
+    assert _GIVER_QUESTION in finished and "Recovered, and the vault key was changed." in finished, finished
+    # Nothing was recovered a second time: the key change was all that was left.
+    assert _sent_to_recovery_keys(fake_cloud)[sent:] == []
+    assert vault._vaults[vault_id]["current_version"] == version + 1
+    items = cli(other, "vault", "items", "--vault", vault_id, "--json")
+    assert items.returncode == 0 and json.loads(items.stdout), items.describe()

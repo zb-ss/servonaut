@@ -79,6 +79,7 @@ def read_newer(
     held_back = client.roster.see(
         vault, personal=personal, pinned_before=frozenset(pinned_before), signed=signed)
     creators = set(trusted) - held_back
+    client._makers_read[vault_id] = frozenset(creators)
     sent_header = client._switch.usable()
     accepted = () if me is None else client._state.accepted_records(vault_id, me.user_id)
     try:
@@ -113,6 +114,22 @@ def read_newer(
     return chain
 
 
+def recovered_elsewhere(vault: Mapping[str, Any], me_id: str | None) -> bool:
+    """Whether the grant of the current version is one we gave ourselves for a key another identity made.
+
+    Only a recovery leaves that behind, so a read that does not believe the
+    maker says how to finish it rather than whom to approve.
+    """
+    grant, current = vault.get("my_grant"), vault.get("current_version")
+    if me_id is None or not isinstance(grant, Mapping):
+        return False
+    if (grant.get("granter_identity_id"), grant.get("version")) != (me_id, current):
+        return False
+    return any(
+        isinstance(row, Mapping) and row.get("version") == current and row.get("creator_identity_id") != me_id
+        for row in vault.get("versions") or ())
+
+
 def _forget_accepted(
     client: TeamVaultClient, vault_id: str, user_id: int, identities: Mapping[str, Any], accepted: Any,
 ) -> None:
@@ -120,7 +137,7 @@ def _forget_accepted(
     listed = [identities.get(record.identity_id) for record in accepted]
     if all(isinstance(wire, Mapping) and client._pins.is_pinned(wire) and not client.roster.waits(wire)
            for wire in listed):
-        client._state.drop_recovery_accepted(vault_id, user_id)
+        client._state.drop_recovery_accepted(vault_id, user_id, only=accepted)
 
 
 def _settle_removal_note(client: TeamVaultClient, vault: Mapping[str, Any], chain: Any) -> None:

@@ -87,6 +87,12 @@ _THROWN = "thrown_away_recovery_keys"
 _BASELINE = "recovery_baseline"
 # What a recovery went on with, per vault and account.
 _ACCEPTED = "recovery_accepted"
+# Identities a person approved here by safety number, whichever vault it was for.
+_COMPARED_HERE = "identities_compared_here"
+#: How long after an access the note of an earlier loss counts again when access is lost anew.
+#: A newer note would list whoever was first seen in between, so only an access that lasted
+#: this long makes those identities known.
+_NOTE_COUNTS_AGAIN_DAYS = 30
 #: Everything kept about one vault, which goes when it is discarded.
 _PER_VAULT = (
     _HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _REFUSED,
@@ -1319,9 +1325,9 @@ class Format2State:
                 _check(name.isdigit())
                 if chain.head.version > _rotation_owed(chain.vault_id, int(name), _entry(notes, name)).version:
                     del notes[name]
-                    _drop_baseline(state, chain.vault_id, name)
+                    if name == account and chain.head.creator_identity_id == me.identity_id:
+                        _close_baseline(state, chain.vault_id, name, date.today().isoformat())
             _settle_removal(state, chain, me.user_id, listed, made)
-            _close_recovery(state, chain, me, account)
 
         self.update(settle)
 
@@ -1329,10 +1335,14 @@ class Format2State:
 
     def note_baseline(
         self, vault_id: str, user_id: int, *, why: str, listed: Collection[tuple[str, int, bytes]], day: str,
+        lost: bool = True,
     ) -> None:
-        """Note which of *listed* (id, user id, fingerprint) are pinned now; a stored note stays.
+        """Note which of *listed* (id, user id, fingerprint) are pinned now.
 
-        Call before the read that shows them pins anybody.
+        At the first sight of a vault only those approved here by safety number count.  A stored
+        note stays; one closed by an access since is open again, unchanged, when
+        access is *lost* within :data:`_NOTE_COUNTS_AGAIN_DAYS`.  Call before the
+        read that shows the identities pins anybody.
         """
         _name(vault_id)
         account = _account(user_id)
@@ -1343,13 +1353,25 @@ class Format2State:
         def record(state: dict[str, Any]) -> None:
             table = _table(state, _BASELINE)
             notes = _record(table, vault_id)
-            if account in notes or _discarded(state, vault_id):
+            if _discarded(state, vault_id):
                 return
+            if account in notes:
+                stored = notes[account]
+                if not lost or not isinstance(stored, dict) or "opened" not in stored:
+                    return
+                if _counts_again(stored["opened"], day):
+                    still = {key: value for key, value in stored.items() if key != "opened"}
+                    table[vault_id] = {**notes, account: still}
+                    state[_BASELINE] = table
+                    return
             pins = _table(state, "identity_pins")
+            compared = state.get(_COMPARED_HERE)
+            compared = compared if isinstance(compared, list) else []
             known = {
                 identity_id: _known_entry(state, pin_name, fingerprint)
                 for identity_id, pin_name, person, fingerprint in shown
                 if fingerprint in (pins.get(str(person)), pins.get(pin_name))
+                and (why != "first_sight" or pin_name in compared)
             }
             table[vault_id] = {**notes, account: {"day": day, "why": why, "known": known}}
             state[_BASELINE] = table
@@ -1390,10 +1412,21 @@ class Format2State:
 
         self.update(record)
 
-    def drop_baseline(self, vault_id: str, user_id: int) -> None:
+    def close_baseline(self, vault_id: str, user_id: int, *, day: str) -> None:
+        """Note the day access was back, unless a key change after a recovery is still owed."""
         _name(vault_id)
         account = _account(user_id)
-        self.update(lambda state: _drop_baseline(state, vault_id, account))
+
+        def close(state: dict[str, Any]) -> None:
+            if _entry(_record(_table(state, _OWED), vault_id), account) is None:
+                _close_baseline(state, vault_id, account, day)
+
+        self.update(close)
+
+    def note_compared_identity(self, user_id: int, fingerprint: bytes) -> None:
+        """Remember an identity approved here by safety number."""
+        name = _pin_name(user_id, fingerprint)
+        self.update(lambda state: _add(state, _COMPARED_HERE, [name]))
 
     # --- what a recovery went on with ---------------------------------------
 
@@ -1407,11 +1440,22 @@ class Format2State:
         accepted = self.recovery_accepted(vault_id, user_id)
         return () if accepted is None else accepted.records
 
-    def drop_recovery_accepted(self, vault_id: str, user_id: int) -> None:
-        """A recovery the service refused went on with nothing."""
+    def drop_recovery_accepted(
+        self, vault_id: str, user_id: int, *, only: tuple[AcceptedRecord, ...] | None = None,
+    ) -> None:
+        """Drop the note of a recovery; with *only*, just the note that holds those records."""
         _name(vault_id)
         account = _account(user_id)
-        self.update(lambda state: _drop_account(state, _ACCEPTED, vault_id, account))
+
+        def drop(state: dict[str, Any]) -> None:
+            if only is not None:
+                entry = _record(_table(state, _ACCEPTED), vault_id).get(account)
+                stored = _accepted_recovery(vault_id, entry)
+                if stored is None or stored.records != only:
+                    return
+            _drop_account(state, _ACCEPTED, vault_id, account)
+
+        self.update(drop)
 
     # --- adding this computer ----------------------------------------------
 
@@ -1529,8 +1573,20 @@ def _known_entry(state: Mapping[str, Any], pin_name: str, fingerprint: str) -> d
     return {"fingerprint": fingerprint, "keys": keys if isinstance(keys, str) else ""}
 
 
-def _drop_baseline(state: dict[str, Any], vault_id: str, account: str) -> None:
-    _drop_account(state, _BASELINE, vault_id, account)
+def _counts_again(opened: object, day: str) -> bool:
+    """Whether a note closed on *opened* still counts on *day*; an unreadable day keeps the note."""
+    try:
+        return (date.fromisoformat(day) - date.fromisoformat(str(opened))).days < _NOTE_COUNTS_AGAIN_DAYS
+    except ValueError:
+        return True
+
+
+def _close_baseline(state: dict[str, Any], vault_id: str, account: str, day: str) -> None:
+    table = state.get(_BASELINE)
+    notes = table.get(vault_id) if isinstance(table, dict) else None
+    note = notes.get(account) if isinstance(notes, dict) else None
+    if isinstance(note, dict) and "opened" not in note:
+        notes[account] = {**note, "opened": day}
 
 
 def _drop_account(state: dict[str, Any], key: str, vault_id: str, account: str) -> None:
@@ -1562,7 +1618,7 @@ def note_accepted(state: dict[str, Any], user_id: int, accepted: AcceptedRecover
              "sig_public_key": record.sig_public_key.hex(), "by": accepted.by}
             for record in accepted.records
         ],
-        "day": accepted.day, "open": True, "second_factor_only": accepted.second_factor_only,
+        "day": accepted.day, "second_factor_only": accepted.second_factor_only,
     }
     table[binding.vault_id] = notes
     state[_ACCEPTED] = table
@@ -1587,16 +1643,6 @@ def _accepted_recovery(vault_id: str, entry: object) -> AcceptedRecovery | None:
             entry.get("second_factor_only") is True)
     except (KeyError, TypeError, VaultRefused):
         return None
-
-
-def _close_recovery(state: dict[str, Any], chain: VerifiedChain, me: OwnIdentity, account: str) -> None:
-    """A newer version that this account made is the key change the recovery was for."""
-    table = state.get(_ACCEPTED)
-    notes = table.get(chain.vault_id) if isinstance(table, dict) else None
-    entry = notes.get(account) if isinstance(notes, dict) else None
-    if isinstance(entry, dict) and type(entry.get("version")) is int and chain.head.version > entry["version"] \
-            and chain.head.creator_identity_id == me.identity_id:
-        notes[account] = {**entry, "open": False}
 
 
 def discard_in(state: dict[str, Any], vault_id: str) -> None:

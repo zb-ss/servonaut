@@ -65,6 +65,16 @@ class Recovery(Registrar):
         return answer
 
 
+def long_ago(state: Any) -> None:
+    """Date the note of whom this computer knew so that the access since then has lasted."""
+    def age(stored: dict[str, Any]) -> None:
+        for notes in stored.get("recovery_baseline", {}).values():
+            for note in notes.values():
+                note["opened"] = "2000-01-01"
+
+    state.update(age)
+
+
 class Loser(Maker):
     """An owner with a recovery key who can no longer open the vault."""
 
@@ -78,6 +88,7 @@ class Loser(Maker):
         await self.make()
         self.paper = self.shown[-1]
         self.key = self.keys()[-1]["escrow_id"]
+        long_ago(self.state)
         self.service.answer["my_grant"] = None
         self.service.answer["access_recovery"] = {"state": "escrow", "escrow_ids": [self.key]}
         self.service.sent.clear()

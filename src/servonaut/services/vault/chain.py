@@ -414,7 +414,11 @@ class KnownHead:
 
 @dataclass(frozen=True)
 class VerifiedChain(Checked):
-    """A chain whose creators are all pinned."""
+    """A chain whose creators are pinned or accepted at a recovery.
+
+    The provisional read of a recovery hands out one more: its makers are still
+    to be asked about, and nothing of it is stored.
+    """
 
     vault_id: str
     scope: str

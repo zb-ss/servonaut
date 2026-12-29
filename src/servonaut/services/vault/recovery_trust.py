@@ -87,7 +87,8 @@ class GiverFacts:
     name: str
     #: The role of that person on the team today; ``""``: no longer a member.
     role: str
-    #: ``own_now``, ``own_earlier``, ``owner_or_admin``, ``member`` or ``gone``.
+    #: ``own_now``, ``own_earlier``, ``owner_or_admin``, ``member``, ``earlier`` (one
+    #: somebody on the team has since replaced) or ``gone``.
     whose: str
     known_before: bool
     reported: bool
@@ -98,6 +99,8 @@ class GiverFacts:
     nothing_known: bool
     #: The keys the signature is checked with: listed and self-signed, or our own.
     identity: OfferedIdentity | TrustedIdentity = field(repr=False, compare=False)
+    #: What this computer first called that person; ``""``: it never noted a name.
+    noted_name: str = ""
 
 
 def standing(facts: GiverFacts) -> Standing:
@@ -141,13 +144,15 @@ def giver_facts(
         whose = "own_earlier"
     elif row is None:
         whose = "gone"
+    elif str((row.get("identity") or {}).get("identity_id")) != giver_id:
+        whose = "earlier"
     else:
         whose = "owner_or_admin" if role in _TRUSTED_ROLES else "member"
     reported = (
         giver_id in case.signers().compromised() | client.roster.reported(case.vault, listed)
         or client.roster.gone(case.vault).get(giver_id) == "compromised")
-    name = member_label(row) if row is not None else \
-        terminal_safe(client._state.known_name(identity.user_id) or f"user {identity.user_id}")
+    noted = terminal_safe(client._state.known_name(identity.user_id) or "")
+    name = member_label(row) if row is not None else noted or f"user {identity.user_id}"
     number = crypto.safety_number(identity.fingerprint) if keys is None \
         else crypto_v2.safety_number(identity.fingerprint, keys)
     record = next((entry for entry in case.records()
@@ -157,7 +162,7 @@ def giver_facts(
         keys_fingerprint=keys, safety_number=number, name=name, role=role, whose=whose,
         known_before=own_now or (known_before(baseline, wire) and not client.roster.waits(wire)),
         reported=reported, tag="none", registered_the_key=record.get("owner_identity_id") == giver_id,
-        nothing_known=baseline is None or not baseline.known, identity=identity)
+        nothing_known=baseline is None or not baseline.known, identity=identity, noted_name=noted)
 
 
 # --- what a yes is for ----------------------------------------------------------

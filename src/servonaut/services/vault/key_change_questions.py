@@ -132,8 +132,31 @@ def about_returned_key(lines: tuple[str, ...], prompt: str) -> KeyChangeQuestion
 _GIVER_KNOWN = (
     'Vault "{vault}": before you\'re let back in, check who gave the vault key to this recovery key.')
 _GIVER_NOTHING_TO_COMPARE = (
-    'Vault "{vault}": this computer knows nobody from before the loss, so it can\'t check who gave the vault key '
-    "to this recovery key.")
+    'Vault "{vault}": this computer knows nobody there from well before it lost access, so it can\'t check who '
+    "gave the vault key to this recovery key.")
+#: Who gave the key, where this computer knew them: by ``GiverFacts.whose``.
+_KNOWN_HERE = {
+    "own_earlier": "It was an earlier vault identity of yours, which this computer approved before.",
+    "gone": "It was {name}, who is no longer a member. This computer knew their vault identity before.",
+    "member": "It was {name}, a member of this team who is no owner or admin.",
+    "earlier": "It was an earlier vault identity of {name}, {role} of this team. They have a newer one now.",
+}
+_KNOWN_OWNER_OR_ADMIN = "It was {name}, {role} of this team. This computer knew their vault identity before."
+#: The same where only the service says who it was.
+_SAID_BY_THE_SERVICE = {
+    "own_earlier": (
+        "The service says it was an earlier vault identity of yours. This computer doesn't know it from before "
+        "it lost access."),
+    "gone": (
+        "The service says it was somebody who is no longer a member (user {user_id}). This computer doesn't know "
+        "their vault identity from before it lost access."),
+    "earlier": (
+        "The service says it was an earlier vault identity of {name}, {role} of this team. This computer doesn't "
+        "know it from before it lost access."),
+}
+_SAID_OF_A_MEMBER = (
+    "The service says it was {name}, {role} of this team. This computer first saw their vault identity shortly "
+    "before it lost access, or after that.")
 _REPORTED = (
     "That identity was reported as lost or stolen. Whoever had it may have read or changed items in this vault. "
     "You're shown every item saved with it before it's kept.")
@@ -161,22 +184,15 @@ _WITHOUT_A_YES = "Without a yes nothing is changed, and you can run this again."
 
 def _who_gave(giver: GiverFacts) -> str:
     """Who it was, saying apart what this computer knew and what only the service says."""
-    name, known = giver.name, giver.known_before
-    if giver.whose == "own_earlier":
-        return ("It was an earlier vault identity of yours, which this computer approved before." if known else
-                "The service says it was an earlier vault identity of yours. This computer has never seen it.")
-    if giver.whose == "gone":
-        if known:
-            return f"It was {name}, who is no longer a member. This computer knew their vault identity before."
-        return (f"The service says it was somebody who is no longer a member (user {giver.user_id}). This computer "
-                "has never seen their vault identity.")
-    if giver.whose == "member" and known:
-        return f"It was {name}, a member of this team who is no owner or admin."
-    role = terminal_safe(giver.role)
-    if known:
-        return f"It was {name}, {role} of this team. This computer knew their vault identity before."
-    return (f"The service says it was {name}, {role} of this team. This computer has only just seen their vault "
-            "identity.")
+    if not giver.known_before:
+        return _SAID_BY_THE_SERVICE.get(giver.whose, _SAID_OF_A_MEMBER).format(
+            name=giver.name, role=terminal_safe(giver.role), user_id=giver.user_id)
+    # Whom this computer knew, it names as it noted them.
+    name = giver.noted_name or giver.name
+    said = _KNOWN_HERE.get(giver.whose, _KNOWN_OWNER_OR_ADMIN).format(name=name, role=terminal_safe(giver.role))
+    if giver.whose != "own_earlier" and name != giver.name and giver.role:
+        said = f"{said} The service now calls them {giver.name}."
+    return said
 
 
 def about_giver(
