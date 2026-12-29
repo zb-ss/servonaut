@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from servonaut.services.api_client import APIError
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
-from . import crypto, key_change_items, recovery_key_admin, rotation2
+from . import crypto, first_recipients, key_change_items, recovery_key_admin, rotation2
 from . import left_out as left_out_holders
 from .identity_approval import approve_if_accepted, given_already, keeping_a_no
 from .identity_map import identities_of
@@ -394,7 +394,7 @@ class RotationService:
 
     async def rotate(
         self, vault_id: str, *, approval: Approval | None = None, recovery_key: RecoveryKeyAnswer | None = None,
-        ask: KeyChangeAnswer | None = None, typed: Mapping[str, bytes] | None = None,
+        ask: KeyChangeAnswer | None = None, typed: Mapping[str, bytes] | None = None, unattended: bool = False,
     ) -> dict[str, Any]:
         """Give the vault a new key version; tried once more when the vault changed meanwhile.
 
@@ -411,6 +411,7 @@ class RotationService:
         reported_answers: dict[tuple[str, ...], bool] = {}
         removed: list[str] = []  # keys already removed, to be said if the change then stops
         other_keys: list[str] = []  # those of them that were listed with other keys than printed ones
+        taken_back: list[str] = []  # what is said of kept keys that were removed; a stop says it too
         if approval is not None and key_change_items.switched_on(self._vaults):
             approval = keeping_a_no(approval)
         try:
@@ -418,7 +419,7 @@ class RotationService:
                 return self._with_earlier(vault_id, await self._rotate_once(
                     vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved,
                     typed=kept, reported_answers=reported_answers,
-                    removed=removed, other_keys=other_keys))
+                    removed=removed, other_keys=other_keys, taken_back=taken_back, unattended=unattended))
             except Exception as exc:
                 if not _changed_meanwhile(exc):
                     raise
@@ -427,18 +428,21 @@ class RotationService:
                 return self._with_earlier(vault_id, await self._rotate_once(
                     vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved,
                     typed=kept, reported_answers=reported_answers,
-                    removed=removed, other_keys=other_keys))
+                    removed=removed, other_keys=other_keys, taken_back=taken_back, unattended=unattended))
             except Exception as exc:
                 if _changed_meanwhile(exc):
                     raise VaultChangedMeanwhileError(_twice_ahead(first, exc) or _twice_differed(exc)) from exc
                 raise
         except Exception as exc:
-            if not removed and not other_keys:
+            if not removed and not other_keys and not taken_back:
                 raise
-            said = _after_removal(vault_id, [*removed, *other_keys], exc)
+            if removed or other_keys:
+                said = _after_removal(vault_id, [*removed, *other_keys], exc)
+            else:
+                said = vault_failure_reason(exc)
             if other_keys:
                 said = f"{said} {rotation2.DO_NOT_RESET}"
-            raise VaultRotationBlockedError(said) from exc
+            raise VaultRotationBlockedError(" ".join([*taken_back, said])) from exc
 
     def _with_earlier(self, vault_id: str, result: dict[str, Any]) -> dict[str, Any]:
         made = getattr(self._vaults, "take_earlier_change", lambda _vault_id: None)(vault_id)
@@ -450,7 +454,7 @@ class RotationService:
         self, vault_id: str, *, approval: Approval | None, recovery_key: RecoveryKeyAnswer | None,
         ask: KeyChangeAnswer | None, waits: _ReadWaits, approved: list[Mapping[str, Any]],
         typed: dict[str, bytes], reported_answers: dict[tuple[str, ...], bool], removed: list[str],
-        other_keys: list[str],
+        other_keys: list[str], taken_back: list[str], unattended: bool = False,
     ) -> dict[str, Any]:
         vault = await self._vaults.get_vault(vault_id)
         if not may_change_vault_key(vault):
@@ -464,7 +468,7 @@ class RotationService:
         if rotation2.takes(self._vaults, vault_id):
             result = await rotation2.rotate_once(
                 self, vault, approval=approval, ask=ask, waits=waits, approved=approved, typed=typed,
-                other_removed=other_keys)
+                other_removed=other_keys, taken_back=taken_back, unattended=unattended)
             result.pop("reported_recovery_keys", None)  # never taken from the service
             return result
         old_key = self._vaults.open_my_grant(vault)
@@ -532,6 +536,11 @@ class RotationService:
             crypto.version_message(
                 vault_id, str(vault["scope"]), new_version, new_public, previous_hash, str(identity.identity_id)),
             version_signature)
+        met = None
+        if newer_rule:  # from what is about to be sent
+            met = first_recipients.judge(
+                self._vaults, vault, first_recipients.sealed_to(grants, str(identity.identity_id)), newer=False,
+                approved=approved)
         unremoved = await self._remove_declined(vault, declined, removed)
         try:
             async def send() -> dict[str, Any]:
@@ -552,7 +561,8 @@ class RotationService:
                 )
 
             noted = getattr(self._vaults, "send_key_change", None)
-            result = await (send() if noted is None else noted(vault_id, new_version, sent_hash, send))
+            named = {"named": met.marks} if met and met.marks else {}
+            result = await (send() if noted is None else noted(vault_id, new_version, sent_hash, send, **named))
             result = {"current_version": new_version} if result is None else result
         except APIError as exc:
             refusal = _coverage_refusal(
@@ -568,6 +578,9 @@ class RotationService:
         result.pop("unnamed_holders_note", None)
         result.pop("state_note", None)
         result.pop("reported_recovery_keys", None)
+        result.pop("first_recipients", None)
+        if met is not None:
+            result["first_recipients"] = met.first
         if notes := [note for note in (*unremoved, unnoted) if note]:
             result["state_note"] = " ".join(notes)
         if escrow_grants and (keys := keys_of_reported_identities(
@@ -824,6 +837,21 @@ class RotationService:
             return self._not_verified(vault, vault_id, row, item)
         return f"Key rotation did not run: {advice}"
 
+    async def first_recipients(self, vault: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """Who a key change made now would seal the key to for the first time.
+
+        From *vault* as read: nothing is sealed, pinned, asked or stored.  A
+        change asked for now would seal to the same people.
+        """
+        if not key_change_items.switched_on(self._vaults) or not may_change_vault_key(vault):
+            return []
+        identity = current_identity(self._vaults._identity_store)
+        recipients = await self._recipients(vault, identity, None, [], None, None, look=True)
+        return first_recipients.judge(
+            self._vaults, vault, first_recipients.sealed_to(
+                [{"recipient_identity_id": row["identity_id"]} for row in recipients], str(identity.identity_id)),
+            newer=rotation2.takes(self._vaults, str(vault["vault_id"]))).first
+
     async def list_exposures(
         self, vault_id: str, *, status: str = "open", cursor: str | None = None, limit: int = 50
     ) -> dict[str, Any]:
@@ -896,11 +924,14 @@ class RotationService:
 
     async def _recipients(
         self, vault: Mapping[str, Any], identity: Any, approval: Approval | None, waiting: list[str],
-        left_out: list[dict[str, Any]] | None, approve: Callable[..., Awaitable[None]], *,
+        left_out: list[dict[str, Any]] | None, approve: Callable[..., Awaitable[None]] | None, *,
         held_for_approval: list[Mapping[str, Any]] | None = None,
-        approved: list[Mapping[str, Any]] | None = None,
+        approved: list[Mapping[str, Any]] | None = None, look: bool = False,
     ) -> list[Mapping[str, Any]]:
-        """Who gets the new key, oneself first; *approve* records an approval a person just gave."""
+        """Who gets the new key, oneself first; *approve* records an approval a person just gave.
+
+        With *look* nothing is pinned.
+        """
         own_id = str(identity.identity_id)
         own = {"identity_id": own_id, "user_id": identity.user_id, "enc_public_key": base64.b64encode(identity_encryption_public(identity)).decode(), "fingerprint": identity.fingerprint, "grantable": True}
         recipients: list[Mapping[str, Any]] = [own]
@@ -954,7 +985,8 @@ class RotationService:
                 continue
             doubtful = not approval_stands(vault, entry.get("approval")) or (
                 confirmed is not None and pins.verify_identity(recipient).hex() not in confirmed
-                and not self._vaults.approved_by_me(vault_id, entry, pins.verify_identity(recipient))
+                and not self._vaults.approved_by_me(
+                    vault_id, entry, pins.verify_identity(recipient), vault=vault)
             )
             changed = status == "identity_changed" or pins.differs_from_current(recipient)
             # A roster recipient awaiting approval, or whose identity differs
@@ -978,7 +1010,7 @@ class RotationService:
                         waiting.append(listed_member_name(vault, recipient) or "a member")
                     continue
                 self._vaults.confirm_access(vault_id, fingerprint)
-            else:
+            elif not look:
                 pins.observe(recipient)
             recipients.append(recipient)
         return recipients

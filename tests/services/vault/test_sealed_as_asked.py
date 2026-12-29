@@ -397,10 +397,10 @@ async def test_nothing_is_called_registered_when_the_last_read_fails(
     grant, read = recovery_setup.grant, recovery_setup.read_case
     granted: list[bool] = []
 
-    async def granting(*args: Any) -> Any:
+    async def granting(*args: Any, **kwargs: Any) -> Any:
         if swapped:
             swap(maker)
-        done = await grant(*args)
+        done = await grant(*args, **kwargs)
         granted.append(True)
         return done
 

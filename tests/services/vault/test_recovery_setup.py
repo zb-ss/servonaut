@@ -41,9 +41,11 @@ class Registrar(Keeper):
         if planned is not None and not planned[1]:
             raise planned[0]
         if tail == "escrow":
+            registered = dict(json)
+            tags = [{"identity_id": ALICE.identity_id, "owner_tag": registered.pop("owner_tag")}]
             self.answer["escrow"].append({
-                **json, "owner_identity_id": ALICE.identity_id, "revoked_at": None, "grant_proof": None,
-                "granted_version": None})
+                **registered, "owner_identity_id": ALICE.identity_id, "revoked_at": None, "grant_proof": None,
+                "granted_version": None, "owner_tags": tags})
         else:
             assert json["format"] == 2
             for grant in json["escrow_grants"]:

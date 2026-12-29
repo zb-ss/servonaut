@@ -3,6 +3,9 @@
     PYTHONPATH=src python tests/tools/generate_vault_vectors_v2.py          # write the file
     PYTHONPATH=src python tests/tools/generate_vault_vectors_v2.py --check  # verify it
 
+``--check`` also computes the cases of the owner tag's own file.  That file is
+copied from the service's repository byte for byte and is never written here.
+
 Every new key and nonce is SHA-256 of a visible label.  The identities, the
 device and the format 1 records are read from the format 1 vectors.  Sealed
 values and ML-DSA signatures are random: they are stored once, then checked by
@@ -24,6 +27,7 @@ from servonaut.services.vault import crypto, crypto_v2, hybrid_kem
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "vault"
 V1_PATH = FIXTURES / "vault-test-vectors-v1.json"
 V2_PATH = FIXTURES / "vault-test-vectors-v2.json"
+OWNER_PATH = FIXTURES / "vault-recovery-owner-vectors-v2.json"
 
 NEW_VAULT_ID = "11111111-1111-4111-8111-111111111111"
 ESCROW_ID = "e1d2c3b4-a596-4877-8695-a4b3c2d1e0f9"
@@ -501,12 +505,30 @@ def check(path: Path = V2_PATH) -> list[str]:
     return changed
 
 
+def check_owner(path: Path = OWNER_PATH) -> list[str]:
+    """The values of the owner tag file that the app computes differently."""
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    wrong = [] if stored.get("cases") else ["cases"]
+    for case in stored.get("cases", []):
+        secret = bytes.fromhex(case["recovery_key_hex"])
+        fields = {name: case[name] for name in ("vault_id", "scope", "escrow_id", "user_id", "identity_id")}
+        fields["fingerprint"] = bytes.fromhex(case["fingerprint_hex"])
+        fields["keys_fingerprint"] = bytes.fromhex(case["keys_fingerprint_hex"])
+        computed = {
+            "owner_key_hex": crypto_v2.recovery_owner_key(secret, case["escrow_id"]),
+            "message_hex": crypto_v2.recovery_owner_message(**fields),
+            "owner_tag_hex": crypto_v2.recovery_owner_tag(secret, **fields),
+        }
+        wrong += [f"{case['name']}: {name}" for name, value in computed.items() if value.hex() != case[name]]
+    return wrong
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="verify the file instead of writing it")
     args = parser.parse_args(argv)
     if args.check:
-        changed = check()
+        changed = check() + check_owner()
         for name in changed:
             print(f"differs: {name}")
         print("vectors are wrong" if changed else "vectors are right")

@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from servonaut.services.api_client import APIError
 
-from . import key_change_items, newer_grants, newer_items, recovery_key_admin
+from . import first_recipients, key_change_items, newer_grants, newer_items, recovery_key_admin
 from . import left_out as left_out_holders
 from .chain import FORMAT_TWO, OwnIdentity, TrustedIdentity, VaultRefused, VerifiedChain, VerifiedVersion
 from .crypto import VaultCryptoError
@@ -114,6 +114,8 @@ class _Run:
     other_keys: list[str] = field(default_factory=list)
     #: The same by name, for what is said when the change then stops; kept across attempts.
     other_removed: list[str] = field(default_factory=list)
+    #: What is said of kept keys that were taken back; kept across attempts.
+    taken_back: list[str] = field(default_factory=list)
 
     @property
     def vault_id(self) -> str:
@@ -139,7 +141,8 @@ class _Run:
 
 async def rotate_once(
     service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
-    approved: list[Any], typed: dict[str, bytes], other_removed: list[str],
+    approved: list[Any], typed: dict[str, bytes], other_removed: list[str], taken_back: list[str],
+    unattended: bool = False,
 ) -> dict[str, Any]:
     """Give a vault of the newer format a new key version.
 
@@ -153,9 +156,12 @@ async def rotate_once(
     if me is None:
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}unlock your vault identity first.")
     identity = current_identity(client._identity_store)
-    run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed, other_removed=other_removed)
+    run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed, other_removed=other_removed,
+               taken_back=taken_back)
     run.settle()
     _ask_everybody_after_recovery(run)
+    if unattended:
+        _require_nothing_to_take_back(run)
     await _returned(run)
     metadata = await service._all_item_metadata(run.vault_id, waits)
     digest = service._refusal_digest(run.vault, metadata, identity)
@@ -191,25 +197,36 @@ async def rotate_once(
     unnamed = left_out_holders.unnamed_line(count)
     await _confirm_left_out(run, without, found, grants, approved, unnamed, count)
     left_out = left_out_holders.replace_rows(left_out, found)
+    met = first_recipients.judge(
+        client, run.vault, first_recipients.sealed_to(grants, str(identity.identity_id)), newer=True,
+        approved=approved)
     await _send(run, {
         "expected_version": run.chain.head.version, "version": made.record, "grants": grants,
         "escrow_grants": escrow_grants, "item_rewraps": rewraps,
-    }, made.facts.record_hash)
+    }, made.facts.record_hash, met.marks)
     unnoted = None
     try:
         for key in recovery.verified:
             client._state.remember_known_recovery_key(key, day=date.today().isoformat())
     except Exception as exc:  # noqa: BLE001 - the change was made
         unnoted = not_noted(exc)
+    try:
+        from . import recovery_use  # it reaches back into the key change
+
+        if not unattended:  # nobody is shown: the next run somebody started says it
+            run.key_notes.extend(recovery_use.take_recognised(client, run.vault_id))
+    except Exception as exc:  # noqa: BLE001 - the change was made
+        unnoted = not_noted(exc)
     unnoted = await _settle_after(run, made.facts, [key.escrow_id for key in recovery.seal]) or unnoted
     unnoted = _forget_kept(client, run.vault_id, recovery.seal) or unnoted
     result: dict[str, Any] = {
-        "vault_id": run.vault_id, "version": made.facts.version, "recovery_keys_line": line_for(recovery.seal)}
+        "vault_id": run.vault_id, "version": made.facts.version, "recovery_keys_line": line_for(recovery.seal),
+        "first_recipients": met.first}
     notes = [*run.unnoted, *([unnoted] if unnoted else [])]
     if notes:
         result["state_note"] = " ".join(dict.fromkeys(notes))
-    if run.key_notes:
-        result["recovery_key_change_notes"] = list(dict.fromkeys(run.key_notes))
+    if run.taken_back or run.key_notes:
+        result["recovery_key_change_notes"] = list(dict.fromkeys([*run.taken_back, *run.key_notes]))
     if run.other_keys:
         result["other_keys_removed"] = list(run.other_keys)
     if waiting:
@@ -425,6 +442,7 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
         raise VaultRotationBlockedError(
             f"{_NOT_CHANGED}a recovery key that was to be removed is still listed. Remove it with "
             f"{remove_command(run.vault, still[0])}.")
+    await _remove_untagged(run)
     while True:
         plan = _plan(run, answers)
         if plan.step is RotationStep.ASK:
@@ -454,6 +472,41 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
         still = {str(row.get("escrow_id")) for row in run.vault.get("escrow") or () if not row.get("revoked_at")}
         if still.intersection(gone):
             raise VaultChangedMeanwhileError()
+
+
+def _case(run: _Run) -> Any:
+    from . import recovery_setup  # it reaches back into the key change
+
+    return recovery_setup.Case(
+        run.client, run.vault, run.chain, run.me, current_identity(run.client._identity_store))
+
+
+def _require_nothing_to_take_back(run: _Run) -> None:
+    """In a run nobody is shown no key is removed, so the change waits for one somebody started."""
+    from . import recovery_setup  # it reaches back into the key change
+
+    if recovery_setup.untagged_kept(_case(run)):
+        raise VaultRotationBlockedError(
+            f"{_NOT_CHANGED}a recovery key kept on this computer has to be removed first. Run {run.command()} "
+            "in a terminal.")
+
+
+async def _remove_untagged(run: _Run) -> None:
+    """A kept key that lacks its noted owner tag never gets the new vault key: it is removed first."""
+    from . import recovery_setup  # it reaches back into the key change
+
+    case = _case(run)
+    gone = recovery_setup.untagged_kept(case)
+    for escrow_id in gone:
+        sentence = recovery_setup.kept_sentence(case, escrow_id)
+        label = listed_label(run.vault, escrow_id)
+        run.client._state.throw_away_recovery_key(run.vault_id, escrow_id)
+        run.taken_back.append(sentence)  # before the request: it is said however this ends
+        await _remove(run, escrow_id)
+        run.other_removed.append(f'the recovery key "{label}"')
+    if gone:
+        await run.reread()
+        run.settle()
 
 
 async def _keep_by_typing(run: _Run, question: RecoveryKeyQuestion) -> bool:
@@ -606,7 +659,7 @@ def _rewrap(
     }
 
 
-async def _send(run: _Run, body: dict[str, Any], record_hash: bytes) -> None:
+async def _send(run: _Run, body: dict[str, Any], record_hash: bytes, named: tuple[str, ...]) -> None:
     from .rotation import _coverage_refusal
 
     if (removal := run.client._state.removal_rotation_owed(run.vault_id, run.me.user_id)) is not None:
@@ -614,10 +667,11 @@ async def _send(run: _Run, body: dict[str, Any], record_hash: bytes) -> None:
             run.vault_id, user_id=removal.user_id, version=body["version"]["version"],
             record_hash=base64.b64encode(record_hash).decode(),
             sealed_ids=[row["escrow_id"] for row in body["escrow_grants"]])
+    run.client._state.mark_kept_keys_sent(run.vault_id, [row["escrow_id"] for row in body["escrow_grants"]])
     try:
         await run.client.send_key_change(
             run.vault_id, body["version"]["version"], record_hash,
-            lambda: run.client._signed("POST", f"/api/v1/vaults/{run.vault_id}/rotate", body))
+            lambda: run.client._signed("POST", f"/api/v1/vaults/{run.vault_id}/rotate", body), named=named)
     except APIError as exc:
         refusal = _coverage_refusal(run.vault, exc)
         if refusal is None:

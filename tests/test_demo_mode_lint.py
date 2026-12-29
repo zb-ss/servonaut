@@ -59,6 +59,8 @@ class AllowlistEntry(NamedTuple):
 # ---------------------------------------------------------------------------
 
 _ALLOWLIST: List[AllowlistEntry] = [
+    AllowlistEntry("screens/vault_recovery_keys.py", "refresh_after_demo_toggle", "update",
+                   "Redraws names the dialog gets from its caller already scrubbed for the current demo mode."),
     AllowlistEntry("widgets/fleet_notes.py", "_draw", "update",
                    "Draws rows the server list already redacted: demo mode gets each note's demo wording."),
     AllowlistEntry("screens/_hetzner_placement_display.py", "refresh_after_demo_toggle", "update",

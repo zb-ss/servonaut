@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import date
 from typing import Any
@@ -20,6 +21,8 @@ from .team_vault_client import current_identity
 
 #: Shown the label and short id of the key, and whether another one stays to open the vault.
 RemovalConfirmation = Callable[[str, str, bool], "bool | Awaitable[bool]"]
+
+logger = logging.getLogger(__name__)
 
 _UNKNOWN_KEY = (
     "This vault has no vault recovery key with this id. Run `servonaut vault escrow list --vault {vault}`."
@@ -196,6 +199,25 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> str | None
             raise
         return removal_not_noted(exc, vault_id)
     return None
+
+
+async def take_back_unused(vaults: Any, vault_id: str, escrow_id: str) -> bool:
+    """Remove a key registered a moment ago that was never given the vault key.
+
+    Nothing was sealed to it, so no change of the vault key follows.  It is
+    remembered as removed whatever the service answers, and is never given
+    the vault key.  False: the removal is not confirmed.
+    """
+    path = f"/api/v1/vaults/{vault_id}/escrow/{escrow_id}"
+    confirmed = ""
+    try:
+        vaults.refuse_change("DELETE", path)
+        await vaults._signed("DELETE", path)
+        confirmed = date.today().isoformat()
+    except Exception as exc:  # noqa: BLE001 - the caller says that it may still be listed
+        logger.warning("A recovery key was not removed: %s", type(exc).__name__)
+    vaults._state.remember_removed_recovery_key(vault_id, escrow_id, confirmed_on=confirmed)
+    return bool(confirmed)
 
 
 async def _still_stands(vaults: Any, vault_id: str, escrow_id: str) -> bool:

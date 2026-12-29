@@ -60,6 +60,10 @@ class Recovery(Registrar):
                 **json["grant"], "version": self.answer["current_version"],
                 "granter_identity_id": ALICE.identity_id}
             self.answer["access_recovery"] = None
+            record = next(row for row in self.answer["escrow"] if row["escrow_id"] == tail[1])
+            record["owner_tags"] = [
+                *(entry for entry in record.get("owner_tags", ()) if entry["identity_id"] != ALICE.identity_id),
+                {"identity_id": ALICE.identity_id, "owner_tag": json["owner_tag"]}]
         if planned is not None:
             raise planned[0]
         return answer

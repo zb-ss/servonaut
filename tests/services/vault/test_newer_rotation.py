@@ -157,6 +157,7 @@ async def test_the_key_is_changed_and_the_items_stay_readable(tmp_path: Path) ->
 
     result = await owner.rotate()
 
+    assert [person["user_id"] for person in result.pop("first_recipients")] == [BOB.user_id]
     assert result == {
         "vault_id": VAULT, "version": 2,
         "recovery_keys_line": 'Recovery keys that open this vault now: "paper".'}

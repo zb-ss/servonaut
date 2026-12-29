@@ -43,6 +43,17 @@ class RecoveryKeyGrants:
     failed: list[str] = field(default_factory=list)  # still cannot
 
 
+class ShownRecoveryKey(str):
+    """A printed recovery key for its one showing, with the short id that belongs on its sheet."""
+
+    short_id: str
+
+    def __new__(cls, printed: str, key_id: str) -> "ShownRecoveryKey":
+        shown = super().__new__(cls, printed)
+        shown.short_id = key_id
+        return shown
+
+
 def check_label(label: Any) -> None:
     if (
         not isinstance(label, str) or not 1 <= len(label) <= MAX_LABEL_LENGTH

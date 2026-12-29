@@ -80,7 +80,7 @@ def _client(tmp_path: Path, switch: Format2Switch, identity: Any = None) -> Team
     state = _state(tmp_path)
     pins = RosterPins(
         lambda: state.load().get("identity_pins", {}),
-        update=lambda change: state.update(lambda data: change(data.setdefault("identity_pins", {}))),
+        update=lambda change: state.update_identities(lambda data: change(data.setdefault("identity_pins", {}))),
     )
     api = SimpleNamespace()
     client = TeamVaultClient(api, SimpleNamespace(identity=identity), pins, state)

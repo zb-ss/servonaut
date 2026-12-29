@@ -359,6 +359,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_recovery_keys",
         "vault_remove_recovery_key",
         "vault_upgrade",
+        "vault_key_label",  # Reason: the dialog's only Input; dialog input styling applies
         "vault_recovery_sheet",  # Reason: Static line inside VaultRecoveryConfirmModal; dialog text styling
         "vault_question_later",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
         "vault_question_lines",  # Reason: Static in VaultQuestionModal's body; shared dialog styling

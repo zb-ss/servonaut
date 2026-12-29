@@ -18,6 +18,7 @@ import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, is_dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
@@ -38,7 +39,7 @@ from servonaut.services.vault.team_vault_client import key_change_note
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.services.vault.items import APP_KEY_LABELS
-from servonaut.services.vault.app_update import NEEDS_UPDATE, client_switch, needs_app_update
+from servonaut.services.vault.app_update import NEEDS_UPDATE, asks_wrongly, client_switch, needs_app_update
 from servonaut.services.vault.start_over import is_closed_personal, vault_state
 from servonaut.services.vault.display import (
     KeyWithheld,
@@ -51,15 +52,18 @@ from servonaut.services.vault.display import (
     key_change_required_line,
     member_approval_lines,
     rotation_summary,
+    first_recipient_label,
     shown_text,
     ssh_rotation_failure,
     terminal_safe,
+    unquoted,
     vault_key_rotated_first,
 )
 from servonaut.services.vault.errors import (
     UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultAppUpdateNeeded, VaultDeviceRejected,
     VaultDuplicateKey, VaultKeyInUse, VaultUserError,
     vault_failure_reason,
+    CONTACT_URL,
     NOT_CONFIRMED_YET,
 )
 from servonaut.services.vault.recovery_line import NONE_OPENS
@@ -195,9 +199,13 @@ def add_vault_parser(subparsers: Any) -> None:
         "--yes", action="store_true",
         help="Confirm the recovery consequences. A team vault only you can open is still typed out by name.",
     )
-    recovery_key = commands.add_parser("recovery-key", help="Manage the recovery key.")
+    # With the newer format a vault has recovery keys of its own, so this one is named by what it opens.
+    newer = release_switch().ready
+    recovery_key = commands.add_parser(
+        "recovery-key", help="Manage the identity recovery key." if newer else "Manage the recovery key.")
     recovery_sub = recovery_key.add_subparsers(dest="vault_recovery_command", required=True)
-    recovery_sub.add_parser("rotate", help="Replace the recovery key.")
+    recovery_sub.add_parser(
+        "rotate", help="Replace the identity recovery key." if newer else "Replace the recovery key.")
 
     devices = commands.add_parser("devices", help="List, approve, or revoke devices.")
     device_sub = devices.add_subparsers(dest="vault_devices_command", required=True)
@@ -316,7 +324,8 @@ def add_vault_parser(subparsers: Any) -> None:
         "--fetch-host-keys", action="store_true",
         help="Connect once to record host keys for servers missing them (still connects once per server with --dry-run).",
     )
-    rotate = commands.add_parser("rotate", help="Rotate a vault encryption version.")
+    rotate = commands.add_parser(
+        "rotate", help="Change the vault key." if newer else "Rotate a vault encryption version.")
     rotate.add_argument("--vault", required=True, help=_VAULT_HELP)
     rotate.add_argument("--yes", action="store_true")
     if release_switch().ready:
@@ -357,11 +366,11 @@ def add_vault_parser(subparsers: Any) -> None:
     )
     verify.add_argument("member")
 
-    escrow = commands.add_parser("escrow", help="Manage a vault's offline recovery keys.")
+    escrow = commands.add_parser(
+        "escrow", help="Manage a vault's recovery keys." if newer else "Manage a vault's offline recovery keys.")
     escrow_sub = escrow.add_subparsers(dest="vault_escrow_command", required=True)
     escrow_setup = escrow_sub.add_parser("setup", help="Create an offline escrow recovery key.")
     escrow_setup.add_argument("--vault", required=True, help=_VAULT_HELP)
-    newer = release_switch().ready
     escrow_setup.add_argument("--label", required=not newer)
     if newer:
         escrow_setup.add_argument(
@@ -578,7 +587,7 @@ def _vault_kind(vault: Mapping[str, Any]) -> str:
 _VAULT_STATE_WORDS = {
     "open": "open", "cannot_open": "cannot be opened", "recovery_key": "recovery key only",
     "held_by_member": "held by a member", "waiting": "waiting for access", "no_access": "no access",
-    "needs_update": "needs an update",
+    "needs_update": "needs an update", "service_fault": "service fault",
 }
 
 
@@ -600,13 +609,29 @@ def _switch_of(services: Any) -> Any:
 
 
 def _vault_records(vaults: Any, switch: Any = None) -> Any:
-    """``vault list --json``: the rows, marking those whose vault takes a newer Servonaut to open."""
+    """``vault list --json``: the rows, marking those this version does not open and why."""
     if not isinstance(vaults, list):
         return vaults
-    return [
-        {**vault, "needs_app_update": True} if isinstance(vault, Mapping) and needs_app_update(vault, switch) else vault
-        for vault in vaults
-    ]
+    return [_marked_row(vault, switch) if isinstance(vault, Mapping) else vault for vault in vaults]
+
+
+def _marked_row(vault: Mapping[str, Any], switch: Any) -> Mapping[str, Any]:
+    if asks_wrongly(vault, switch):  # an update would not help
+        return {**vault, "service_fault": True}
+    return {**vault, "needs_app_update": True} if needs_app_update(vault, switch) else vault
+
+
+def _service_fault_line(vault: Mapping[str, Any]) -> str:
+    """Said under the list where the service asks an app that reads a vault's format to update."""
+    if vault.get("kind") == "personal":
+        subject = "your personal vault"
+    else:
+        subject = f"the team vault \"{unquoted(shown_text(vault.get('name') or '', 'Unnamed vault'))}\""
+    return (
+        f"The Servonaut service describes {subject} in a way that does not fit this version of Servonaut. That is "
+        "a fault of the service, not of this computer. Nothing was read or changed. Your other vaults work as "
+        f"before. If this does not go away, contact support at {CONTACT_URL}."
+    )
 
 
 def _print_vaults(vaults: Any, user_id: Any = None, switch: Any = None) -> None:
@@ -620,7 +645,7 @@ def _print_vaults(vaults: Any, user_id: Any = None, switch: Any = None) -> None:
         counts = vault.get("counts") if isinstance(vault.get("counts"), Mapping) else {}
         table.append((
             shown_text(vault.get("name") or "", "Unnamed vault"), _vault_kind(vault),
-            _VAULT_STATE_WORDS[vault_state(vault, switch)],
+            _VAULT_STATE_WORDS[vault_state(vault, switch, faults=True)],
             str(counts.get("items", 0)), str(counts.get("open_exposures", 0)),
             terminal_safe(vault.get("vault_id") or ""),
         ))
@@ -628,7 +653,9 @@ def _print_vaults(vaults: Any, user_id: Any = None, switch: Any = None) -> None:
     for row in table:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
     for vault in rows:
-        if needs_app_update(vault, switch):
+        if asks_wrongly(vault, switch):
+            print(_service_fault_line(vault))
+        elif needs_app_update(vault, switch):
             print(onboarding.problem_step(NEEDS_UPDATE, vault).message)
     _print_key_changes_required(rows, user_id, switch)
 
@@ -1001,6 +1028,34 @@ def _say_recovery_keys(listed: Mapping[str, Any], output: bool) -> None:
         print(line)
 
 
+async def _say_first_recipients(services: Any, args: argparse.Namespace, output: bool) -> None:
+    """Before a key change is confirmed: who gets the key from this computer for the first time.
+
+    Said, not asked.  With ``--yes`` or ``--json`` it goes to standard error, so
+    that the log of a script has it.
+    """
+    if not release_switch().ready:
+        return
+    try:
+        people = await _invoke(services, "first_recipients", vault_id=args.vault)
+    except Exception as exc:  # noqa: BLE001 - the change itself says what is wrong
+        logger.debug("Could not look up who gets the key for the first time (%s)", type(exc).__name__)
+        return
+    if not people:
+        return
+    stream = sys.stderr if output or getattr(args, "yes", False) else sys.stdout
+    print("These people get this vault's key from this computer for the first time:", file=stream)
+    for person in people:
+        line = f"  {first_recipient_label(person)}  safety number {terminal_safe(person.get('safety_number'))}"
+        if person.get("new_since"):
+            day = date.fromisoformat(person["new_since"])
+            line += f"  new on this computer since {day.day} {day:%b}"
+        print(line, file=stream)
+    print(
+        "Compare a safety number with the person if you don't expect them here: "
+        "`servonaut vault verify-member <user id>`.", file=stream)
+
+
 async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: bool) -> int:
     """Remove a vault recovery key and change the vault key, after one question for both."""
     def confirm(label: str, key_id: str, others: bool) -> bool:
@@ -1009,6 +1064,7 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
             args, f'The printed vault recovery key "{label}" (id {key_id}) stops working.{last} '
                   "Remove it and change the vault key now?")
 
+    await _say_first_recipients(services, args, output)
     removed = await _invoke(services, "remove_recovery_key", vault_id=args.vault, key=args.key, confirm=confirm)
     if removed is None:
         return _EXIT_ABORTED
@@ -2334,6 +2390,7 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "upgrade":
             return await _upgrade(services, args, output)
         elif command == "rotate":
+            await _say_first_recipients(services, args, output)
             if not _confirm(args, "Change the key of this vault"):
                 return _EXIT_ABORTED
             asking = _rotation_questions(output)

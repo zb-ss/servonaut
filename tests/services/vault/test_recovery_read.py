@@ -10,7 +10,7 @@ import pytest
 
 from servonaut.services import format2_switch
 from servonaut.services.api_client import APIError
-from servonaut.services.vault import chain, crypto, key_change_items, recovery_setup
+from servonaut.services.vault import chain, crypto, key_change_items, recovery_setup, recovery_use
 from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.formats import TWO
@@ -109,6 +109,22 @@ async def test_a_reported_maker_who_is_the_giver_is_a_question_and_not_the_stop_
 
     assert done["vault_key_changed"] is True, done
     assert "was reported as lost or stolen" in text_of(asked)
+
+
+@pytest.mark.asyncio
+async def test_a_maker_first_seen_by_the_stopped_reading_counts_for_the_recovery(tmp_path: Path) -> None:
+    owner = await lost(tmp_path, BOB, CAROL)
+    listed(owner, BOB, "admin")
+    listed(owner, CAROL, "admin", trust_status="compromised")
+    changed_by(owner, BOB)
+    changed_by(owner, CAROL)
+    asked: list[Any] = []
+
+    said = await recovery_use.notice(owner.client, VAULT)
+    done = await owner.recover(ask=says_yes(asked))
+
+    assert said is not None and done["vault_key_changed"] is True, done
+    assert len(giver_questions(asked)) == 1
 
 
 @pytest.mark.asyncio

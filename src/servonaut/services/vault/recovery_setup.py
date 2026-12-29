@@ -6,6 +6,7 @@ next one finishes: it gives that key the vault key, and never throws it away.
 """
 from __future__ import annotations
 
+import base64
 import inspect
 import logging
 from collections.abc import Awaitable, Callable, Mapping
@@ -18,12 +19,13 @@ from servonaut.services.api_client import APIError
 from . import key_change_items, recovery_key_admin, rotation2, upgrade
 from .chain import VaultRefused, VerifiedChain, VerifiedRecoveryKey
 from .crypto import VaultCryptoError
-from .display import terminal_safe
-from .errors import VaultUserError, vault_failure_reason
+from .display import first_recipients_sentence, terminal_safe
+from .errors import CONTACT_URL, VaultUserError, vault_failure_reason
 from .format2_state import clearly_refused
-from .formats import TWO, recovery_keys_digest
+from .formats import TWO, is_label, recovery_keys_digest
 from .key_change_questions import KeyChangeAnswer, about_recovery_key, answer_of
 from .newer_grants import own_identity
+from .owner_tags import listed_tags, record_of
 from .recovery_key_v2 import (
     Owed,
     OwedRecovery,
@@ -35,7 +37,7 @@ from .recovery_key_v2 import (
     owner_verified_keys,
     proven_recovery_keys,
 )
-from .recovery_keys import check_label
+from .recovery_keys import ShownRecoveryKey, check_label
 from .recovery_line import current_line
 from .removed_keys import command_key, excluded_ids, live_keys, short_id
 from .team_vault_client import VaultStateError, current_identity, require_current_grant
@@ -56,6 +58,20 @@ _UNREGISTERED = (
 _UNKNOWN = (
     "It is not known whether the service took the vault recovery key. Keep the printed key and run "
     "`servonaut vault grants process --vault {vault}`, which gives it the vault key if it was registered."
+)
+_UNTAGGED = (
+    "The recovery key was not kept: the service didn't store the proof of which identity made it. Throw the paper "
+    "away and make the key again. If it happens again, ask support: {url}"
+)
+_UNTAGGED_KEPT = (
+    "The recovery key {name} was not kept: the service didn't store the proof of which identity made it. Throw the "
+    "paper for that key away and make the key again. If it happens again, ask support: {url}"
+)
+_SENT = " It may already have been given the vault key, so the vault key "
+_CHANGE_DUE = _SENT + "has to be changed: `servonaut vault rotate --vault {vault}`."
+_CHANGE_DONE = _SENT + "was changed."
+_STILL_LISTED = (
+    " It may still be listed: remove it with `servonaut vault escrow remove --vault {vault} --key {key}`."
 )
 _NOT_THERE = (
     "The service does not list the vault recovery key {key} that was kept on this computer. Unless it appears "
@@ -209,6 +225,17 @@ class Granted:
     problem: str | None
     #: Listed with other public keys than asked for: nothing was sealed to those.
     other: frozenset[str] = frozenset()
+    #: Listed without the owner tag registered with it: nothing was sealed to those.
+    untagged: frozenset[str] = frozenset()
+
+
+def _untagged(case: Case, tags: Mapping[str, bytes]) -> frozenset[str]:
+    """The listed keys that do not show the tag this identity registered them with."""
+    listed = _listed(case)
+    return frozenset(
+        escrow_id for escrow_id, tag in tags.items()
+        if escrow_id in listed
+        and listed_tags(record_of(case.records(), escrow_id)).get(case.me.identity_id) != tag)
 
 
 def _sealable(case: Case, wanted: Mapping[str, Sealable]) -> list[VerifiedRecoveryKey]:
@@ -229,12 +256,17 @@ def _sealable(case: Case, wanted: Mapping[str, Sealable]) -> list[VerifiedRecove
     return keys
 
 
-async def grant(client: Any, vault_id: str, wanted: Mapping[str, Sealable]) -> Granted:
+async def grant(
+    client: Any, vault_id: str, wanted: Mapping[str, Sealable], *, tags: Mapping[str, bytes] | None = None,
+) -> Granted:
     """Give the current vault key to the recovery keys that are exactly as *wanted*.
 
-    A lost answer is settled by reading the vault again.
+    *tags* are the owner tags noted when keys were registered here: such a key is
+    given the vault key only if the read it is sealed on lists it with its tag.  A lost
+    answer is settled by reading the vault again.
     """
     problem = None
+    tags = tags or {}
     for attempt in (1, 2):
         try:
             case = await read_case(client, vault_id)
@@ -242,7 +274,9 @@ async def grant(client: Any, vault_id: str, wanted: Mapping[str, Sealable]) -> G
             require_current_grant(case.vault)
             client.require_no_key_change_due(vault_id)
             client.require_may_write(case.vault)
-            if keys := _sealable(case, wanted):
+            unsealed = _untagged(case, tags)
+            if keys := [key for key in _sealable(case, wanted) if key.escrow_id not in unsealed]:
+                client._state.mark_kept_keys_sent(vault_id, [key.escrow_id for key in keys])
                 await client._signed("POST", f"/api/v1/vaults/{vault_id}/grants", {
                     "format": 2, "version": case.chain.head.version, "grants": [],
                     "escrow_grants": [
@@ -266,9 +300,11 @@ async def grant(client: Any, vault_id: str, wanted: Mapping[str, Sealable]) -> G
         other = frozenset(
             escrow_id for escrow_id, digest in listed_digests(case.records()).items()
             if escrow_id in wanted and digest != wanted[escrow_id].digest)
+        # Other keys under an id are not the key made here; one that has the vault key stays.
+        untagged = _untagged(case, tags) - other - proven
     except Exception as exc:  # noqa: BLE001 - the next run looks again
         return Granted(frozenset(), problem or vault_failure_reason(exc))
-    return Granted(proven, problem, other)
+    return Granted(proven, problem, other, untagged)
 
 
 def _owed(case: Case, answers: dict[RecoveryKeyQuestion, bool]) -> OwedRecovery:
@@ -296,6 +332,34 @@ async def _decide(ask: KeyChangeAnswer | None, question: RecoveryKeyQuestion, th
     raise VaultUserError(f"Nothing was made: {shown.lines[0]} Nothing was decided about it.")
 
 
+def _noted_tags(client: Any, vault_id: str, escrow_ids: set[str]) -> dict[str, bytes]:
+    tags = client._state.registered_owner_tags(vault_id)
+    return {escrow_id: tag for escrow_id, tag in tags.items() if escrow_id in escrow_ids}
+
+
+def untagged_kept(case: Case) -> list[str]:
+    """Kept keys, listed as made, that lack their noted tag and are not proven to have the vault key."""
+    tags = _noted_tags(case.client, case.vault_id, kept_as_made(case))
+    return sorted(_untagged(case, tags) - finished_keys(case))
+
+
+def kept_sentence(case: Case, escrow_id: str) -> str:
+    """For a key kept from an earlier run: the sentence says which paper is meant."""
+    label = record_of(case.records(), escrow_id).get("label")
+    name = f'"{terminal_safe(label)}" ({short_id(escrow_id)})' if is_label(label) else short_id(escrow_id)
+    return _UNTAGGED_KEPT.format(name=name, url=CONTACT_URL)
+
+
+def _first_time(changed: Any) -> str:
+    """Who got the changed key for the first time, to go on with a sentence; else empty."""
+    said = first_recipients_sentence(changed.get("first_recipients") if isinstance(changed, Mapping) else None)
+    return f" {said}" if said else ""
+
+
+def _removed_and_changed(changed: Any) -> str:
+    return f"Removed, and the vault key was changed.{_first_time(changed)}"
+
+
 async def _settle(
     client: Any, vault_id: str, ask: KeyChangeAnswer | None, key_change: KeyChange,
 ) -> tuple[list[str], list[str]]:
@@ -315,13 +379,25 @@ async def _settle(
         for escrow_id in owed.declined:
             unnoted = await recovery_key_admin.send_removal(client, vault_id, escrow_id)
             said += [unnoted] if unnoted else []
-        await key_change()
-        said.append("Removed, and the vault key was changed.")
+        said.append(_removed_and_changed(await key_change()))
         case = await read_case(client, vault_id)
         owed = _owed(case, answers)
     if owed.step is Owed.GRANT:
+        unasked = {escrow_id for escrow_id, _digest_, signed_by in owed.sealable if signed_by is None}
         done = await grant(client, vault_id, {
-            escrow_id: Sealable(digest, signed_by) for escrow_id, digest, signed_by in owed.sealable})
+            escrow_id: Sealable(digest, signed_by) for escrow_id, digest, signed_by in owed.sealable},
+            tags=_noted_tags(client, vault_id, unasked))
+        for escrow_id in sorted(done.untagged):
+            sentence, sent = await _take_back(client, vault_id, escrow_id, kept_sentence(case, escrow_id))
+            if sent:
+                try:
+                    changed = await key_change()
+                except Exception as exc:  # the paper is thrown away: that must still be said
+                    reason = vault_failure_reason(exc)
+                    due = _CHANGE_DUE.format(vault=terminal_safe(vault_id))
+                    raise VaultUserError(f"{sentence}{due} {reason}") from exc
+                sentence += _CHANGE_DONE + _first_time(changed)
+            said.append(sentence)
         said += [_FINISHED.format(key=short_id(escrow_id)) for escrow_id in sorted(done.proven)]
         answered = {escrow_id for escrow_id, _digest_, signed_by in owed.sealable if signed_by is not None}
         said += [
@@ -334,12 +410,14 @@ async def _settle(
 
 
 async def finish_noted(
-    client: Any, vault_id: str, untold: list[tuple[str, list[str]]] | None = None,
+    client: Any, vault_id: str, untold: list[tuple[str, list[str]]] | None = None, *, take_back: bool = True,
 ) -> dict[str, Any]:
-    """At a later run: give the keys the person kept here the vault key.  Nothing is removed.
+    """At a later run: give the keys the person kept here the vault key.
 
-    A run over several vaults passes *untold* and marks what was said when it
-    hands everything over.
+    A key listed without its noted tag is removed and said.  Without
+    *take_back* it only gets nothing: in a run nobody is shown, the person would
+    go on believing in the paper.  A run over several vaults passes *untold* and
+    marks what was said when it hands everything over.
     """
     state = client._state
     if not state.registered_recovery_keys(vault_id):
@@ -374,7 +452,14 @@ async def finish_noted(
                 key=short_id(escrow_id), vault=terminal_safe(vault_id)) for escrow_id in held)]
         said["recovery_keys_failed"] = len(held)
     if wanted:
-        done = await grant(client, vault_id, {escrow_id: Sealable(noted[escrow_id]) for escrow_id in wanted})
+        done = await grant(
+            client, vault_id, {escrow_id: Sealable(noted[escrow_id]) for escrow_id in wanted},
+            tags=_noted_tags(client, vault_id, wanted))
+        for escrow_id in sorted(done.untagged) if take_back else ():
+            sentence, sent = await _take_back(client, vault_id, escrow_id, kept_sentence(case, escrow_id))
+            if sent:
+                sentence += _CHANGE_DUE.format(vault=terminal_safe(vault_id))
+            said["recovery_key_notes"] = [*said.get("recovery_key_notes", []), sentence]
         if done.proven:
             said["recovery_keys_granted"] = len(done.proven)
         if wanted - done.proven:
@@ -433,18 +518,22 @@ async def make(
         own_record=own_record, exposed=exposed, signers=case.signers(),
         note=state.rotation_owed(vault_id, case.me.user_id),
         removal=state.removal_rotation_owed(vault_id, case.me.user_id))
-    kept = confirm(made.printed)
+    kept = confirm(ShownRecoveryKey(made.printed, made.short_id))
     if inspect.isawaitable(kept):
         kept = await kept
     if kept is not True:
         raise VaultUserError("escrow recovery key was not confirmed")
     escrow_id = made.facts.escrow_id
     # Noted before the request: a stop after it must not leave the kept key unknown.
-    state.remember_registered_recovery_key(made.facts, version=case.chain.head.version)
+    tag = base64.b64decode(made.registration["owner_tag"])
+    state.remember_registered_recovery_key(made.facts, version=case.chain.head.version, tag=tag)
     state.remember_known_recovery_key(made.facts, day=date.today().isoformat())
     state.mark_recovery_key_unwanted(vault_id, False)
     taken = await _register(client, vault_id, escrow_id, made.registration)
-    done = await grant(client, vault_id, {escrow_id: Sealable(_digest(made.facts))})
+    done = await grant(client, vault_id, {escrow_id: Sealable(_digest(made.facts))}, tags={escrow_id: tag})
+    if escrow_id in done.untagged:
+        sentence, sent = await _take_back(client, vault_id, escrow_id, _UNTAGGED.format(url=CONTACT_URL))
+        raise VaultUserError(sentence + (_CHANGE_DUE.format(vault=terminal_safe(vault_id)) if sent else ""))
     proven, problem = done.proven, done.problem
     if escrow_id in done.other:
         notes = [*notes, _OTHER_KEY.format(key=short_id(escrow_id), vault=terminal_safe(vault_id))]
@@ -474,6 +563,29 @@ async def make(
         result["notes"] = notes
     mark_told(client, vault_id, told)
     return result
+
+
+async def _take_back(client: Any, vault_id: str, escrow_id: str, said: str) -> tuple[str, bool]:
+    """Remove a key listed without its owner tag: the sentence, and whether a key change follows.
+
+    One the vault key was sent to is removed as any key that may have it,
+    whatever the service shows of it.
+    """
+    sent = escrow_id in client._state.sent_kept_keys(vault_id)
+    client._state.throw_away_recovery_key(vault_id, escrow_id)
+    if not sent:
+        removed = await recovery_key_admin.take_back_unused(client, vault_id, escrow_id)
+    else:
+        try:
+            unnoted = await recovery_key_admin.send_removal(client, vault_id, escrow_id)
+            said += f" {unnoted}" if unnoted else ""
+            removed = True
+        except Exception as exc:  # noqa: BLE001 - the removal is noted and stays owed
+            logger.warning("A recovery key was not removed: %s", type(exc).__name__)
+            removed = False
+    if not removed:
+        said += _STILL_LISTED.format(vault=terminal_safe(vault_id), key=command_key(escrow_id))
+    return said, sent
 
 
 async def _register(client: Any, vault_id: str, escrow_id: str, body: dict[str, Any]) -> bool:

@@ -908,6 +908,52 @@ def recovery_key_seeds(recovery_key: bytes, escrow_id: str) -> tuple[bytes, byte
     )
 
 
+def recovery_owner_key(recovery_key: bytes, escrow_id: str) -> bytes:
+    """The key of one recovery key's owner tags."""
+    recovery_key = _require_length(recovery_key, KEY_BYTES, "recovery key")
+    _uuid(escrow_id, "recovery key id")
+    return _hkdf(recovery_key, escrow_id, b"svn-tv-escrow-owner-key-v2")
+
+
+def recovery_owner_message(
+    *,
+    vault_id: str,
+    scope: str,
+    escrow_id: str,
+    user_id: int,
+    identity_id: str,
+    fingerprint: bytes,
+    keys_fingerprint: bytes,
+) -> bytes:
+    return msg(
+        "svn-tv-escrow-owner-v2",
+        _suite(),
+        _uuid(vault_id, "vault id"),
+        _text(scope),
+        _uuid(escrow_id, "recovery key id"),
+        u64(user_id),
+        _uuid(identity_id, "identity id"),
+        _hash32(fingerprint, "fingerprint"),
+        _hash32(keys_fingerprint, "keys fingerprint"),
+    )
+
+
+def recovery_owner_tag(recovery_key: bytes, **fields: object) -> bytes:
+    """What shows, with the printed key alone, that an identity is its owner's.
+
+    A MAC, not a signature: only the holder of the printed key makes or checks
+    it.  *fields* are those of :func:`recovery_owner_message`.
+    """
+    key = recovery_owner_key(recovery_key, fields["escrow_id"])
+    return hmac.new(key, recovery_owner_message(**fields), hashlib.sha256).digest()
+
+
+def recovery_owner_tag_verifies(recovery_key: bytes, tag: bytes, **fields: object) -> bool:
+    """Whether *tag* is the tag of these values; anything of another length is not."""
+    expected = recovery_owner_tag(recovery_key, **fields)
+    return isinstance(tag, bytes) and hmac.compare_digest(expected, tag)
+
+
 def escrow_message(
     vault_id: str,
     escrow_id: str,

@@ -139,7 +139,7 @@ async def test_a_grant_run_with_an_older_service_changes_a_due_key() -> None:
 
     run = await _process_vault_grants(service, vault, None, _ApprovalCounter(None), {})
 
-    service.rotation.rotate.assert_awaited_once_with(VAULT_ID)
+    service.rotation.rotate.assert_awaited_once_with(VAULT_ID, unattended=True)
     assert "rotation_not_allowed" not in run
 
 

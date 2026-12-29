@@ -1041,7 +1041,8 @@ class VaultCloud(VaultFormat2, VaultRecovery):
 
     def _referenced_identities(self, vault: dict[str, Any], roster: list[dict[str, Any]]) -> dict[str, Any]:
         """The identities a team vault response names: its roster's, its versions'
-        creators and its grants' granters (never an unrelated user's)."""
+        creators, its grants' granters and whoever signed an item, also somebody
+        who is no longer a member (never an unrelated user's)."""
         wanted = {entry.get("identity_id") for entry in roster}
         wanted |= {version.get("creator_identity_id") for version in vault["versions"]}
         wanted |= {grant.get("granter_identity_id") for grant in vault["grants"].values()}
@@ -1077,7 +1078,7 @@ class VaultCloud(VaultFormat2, VaultRecovery):
             {"escrow_id": escrow_id, "label": "Office safe", "enc_public_key": base64.b64encode(bytes(32)).decode(),
              "owner_identity_id": vault["versions"][0]["creator_identity_id"],
              "signature": base64.b64encode(bytes(64)).decode(), "created_at": vault["created_at"], "revoked_at": None,
-             "granted_version": None}
+             "granted_version": None, "owner_tags": []}
             for escrow_id in self._escrows.get(vault["vault_id"], [])
             if escrow_id not in self._recovery_records
         ]

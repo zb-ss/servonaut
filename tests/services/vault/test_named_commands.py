@@ -156,7 +156,7 @@ async def test_the_same_question_about_one_vault_is_asked_once(tmp_path) -> None
 
     assert len(asked) == 1 and service.rotations == []
     assert asked[0].lines[0].startswith("These items are kept only if you say so")  # one vault: nothing to tell apart
-    assert command_service._ApprovalCounter(None).rotating(VAULT_ID) == {}
+    assert command_service._ApprovalCounter(None).rotating(VAULT_ID) == {"unattended": True}
 
 
 @pytest.mark.asyncio

@@ -1940,6 +1940,7 @@ class VaultScreen(
         }[view]
         self.query_one("#vault_records_heading", Static).update(heading)
         self.query_one("#vault_records_context", Static).update(context)
+        self.query_one("#vault_records_hint", Static).update(self._records_hint(view))
         empty = self.query_one("#vault_records_empty", Static)
         empty.update({
             "vaults": tr("No vaults available. Use Create vault to review the vaults your account can create."),
@@ -1959,6 +1960,8 @@ class VaultScreen(
             self._view_counts[count_key] = count
         self._remember_view()
         self._sync_inspector()
+        if self._newer_on():  # the recovery key view puts its own group first
+            self._order_groups(self._identity_action)
         # What is offered differs from view to view, also when a view has no row to highlight.
         self._apply_action_state()
         self._apply_roles()
@@ -1989,6 +1992,8 @@ class VaultScreen(
         actions = self.query_one("#vault_actions")
         groups = [self.query_one(f"#{group_id}") for group_id in _GROUP_ORDER]
         lead = next((g for g in groups if next_action and g.query(f"#{next_action}")), None)
+        if lead is None and self._table_mode == "recovery_keys":
+            lead = next(g for g in groups if g.id == "vault_recovery_group")
         if lead is not None:
             groups.remove(lead)
             groups.insert(0, lead)
@@ -2208,7 +2213,7 @@ class VaultScreen(
             self._title_fact(row.get("name") or tr("Unnamed vault")),
             *self._waiting_facts(row),
             self._fact(tr("Kind"), _KIND_WORD.get(row.get("kind"), row.get("kind"))),
-            self._fact(tr("State"), state_word(vault_state(row, self._format_switch()))),
+            self._fact(tr("State"), state_word(vault_state(row, self._format_switch(), faults=self._newer_on()))),
             self._fact(tr("Items"), counts.get("items", 0)),
             self._fact(tr("Open exposures"), counts.get("open_exposures", 0)),
             self._fact(tr("Vault ID"), row.get("vault_id")),
@@ -2810,7 +2815,8 @@ class VaultScreen(
         if isinstance(status, Mapping):
             listed = self._vaults  # a reload may replace it while this one waits
             step = onboarding.next_step(
-                status, listed, can_create_personal=await self._can_create_personal(service)
+                status, listed, can_create_personal=await self._can_create_personal(service),
+                switch=self._format_switch(),
             )
             if step is onboarding.RESET_IDENTITY:
                 loss = await self._reset_impact(service)

@@ -194,7 +194,9 @@ class World:
         message = wire.recovery_key_message(vault_id, escrow_id, "offline", kem, bytes(proof.verify_key),
                                             identity_id)
         return proof, {"escrow_id": escrow_id, "label": "offline", "format": 2, "kem_public_key": b64(kem),
-                       "proof_public_key": b64(bytes(proof.verify_key)), "signature": self.sign(message)}
+                       "proof_public_key": b64(bytes(proof.verify_key)), "signature": self.sign(message),
+                       # The service cannot check one; it asks for 32 bytes.
+                       "owner_tag": b64(os.urandom(32))}
 
     def recovery_grant(self, vault_id: str, body: dict[str, Any], version: int, commitment: bytes) -> dict[str, Any]:
         value = sealed()
@@ -1532,6 +1534,10 @@ def test_registering_a_recovery_key_refusals(fake_cloud):
         assert details(world.call("POST", path, {**key, field: value}))["field"] == field
     _proof, key = world.recovery_key(vault_id)
     assert code(world.call("POST", path, {**key, "signature": b64(bytes(64))})) == (422, "invalid_signature")
+    for refused in ({**key, "owner_tag": b64(bytes(31))}, {**key, "owner_tag": None},
+                    {name: value for name, value in key.items() if name != "owner_tag"}):
+        response = world.call("POST", path, refused)
+        assert code(response) == (422, "validation_failed") and details(response)["field"] == "owner_tag"
     for _ in range(3):
         _proof, key = world.recovery_key(vault_id)
         assert world.call("POST", path, key).status_code == 201
@@ -1887,6 +1893,32 @@ def test_deleting_an_item_of_a_format2_vault(fake_cloud):
     gone = world.call("GET", path)
     assert code(gone) == (410, "item_deleted") and details(gone)["tombstone"]["revision"] == 2
     assert code(world.call("DELETE", path, body))[1] == "item_deleted"
+
+
+@pytest.mark.parametrize("role", ["author", "wrapper", "deleter"])
+def test_whoever_signed_an_item_stays_named_after_leaving_the_team(fake_cloud, role):
+    world = World(fake_cloud)
+    vault_id = world.upgraded_team()
+    item_id = world.put_item(vault_id)
+    own_id = world.identity()["identity_id"]
+    if role == "deleter":
+        signature = world.sign(wire.item_tombstone_message(vault_id, item_id, 2, own_id))
+        deleted = world.call("DELETE", f"/api/v1/vaults/{vault_id}/items/{item_id}",
+                             {"revision": 2, "deleter_identity_id": own_id, "signature": signature})
+        assert deleted.status_code == 200, deleted.text
+    former = world.cloud.seed_identity(4299)["identity"]["identity_id"]
+
+    def named():
+        vault = world.call("GET", f"/api/v1/vaults/{vault_id}").json()
+        assert former not in [(entry.get("identity") or {}).get("identity_id") for entry in vault["roster"]]
+        return former in vault["identities"]
+
+    assert not named()
+    item = world.cloud._items[vault_id][item_id]
+    signed = item["tombstone"] if role == "deleter" else item
+    assert signed[f"{role}_identity_id"] == own_id  # where the service keeps the signer
+    signed[f"{role}_identity_id"] = former
+    assert named()
 
 
 @pytest.mark.parametrize("upgraded", [True, False])

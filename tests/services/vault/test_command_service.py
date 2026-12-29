@@ -1195,13 +1195,17 @@ async def test_escrow_confirmation_happens_before_any_registration_request() -> 
     service.vaults = Vaults()
     service.store = SimpleNamespace(identity=SimpleNamespace(identity_id="identity"))
 
+    shown: list[str] = []
+
     with pytest.raises(RuntimeError, match="not confirmed"):
         await service.setup_escrow(
             vault_id="11111111-1111-4111-8111-111111111111", label="offline",
-            recovery_confirmation=lambda _key: False,
+            recovery_confirmation=lambda key: shown.append(key) or False,
         )
 
     assert calls == ["get"]
+    (key,) = shown
+    assert key.startswith("SVTR1-") and len(key.short_id) == 8  # the id goes on the sheet
 
 
 @pytest.mark.asyncio

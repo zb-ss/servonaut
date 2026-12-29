@@ -116,11 +116,13 @@ def _refuse_key_from_reported(client: TeamVaultClient, vault: Mapping[str, Any],
     raise VaultUserError(f"{what} that was reported as lost or compromised, so nothing is written under this key: {todo}.")
 
 
-def recipient(client: TeamVaultClient, vault: Mapping[str, Any], entry: Mapping[str, Any]) -> TrustedIdentity | None:
+def recipient(
+    client: TeamVaultClient, vault: Mapping[str, Any], entry: Mapping[str, Any], *, pin: bool = True,
+) -> TrustedIdentity | None:
     """The pinned identity of *entry* with its verified keys; ``None`` if it may not be given access.
 
     Call after the person's identity was accepted for this run.  Keys seen for
-    the first time are pinned; keys that changed or vanished stop the vault.
+    the first time are pinned unless *pin* is off; keys that changed or vanished stop the vault.
     """
     shown = entry.get("identity")
     if not isinstance(shown, Mapping) or entry.get("role") not in _MEMBER_ROLES:
@@ -139,7 +141,7 @@ def recipient(client: TeamVaultClient, vault: Mapping[str, Any], entry: Mapping[
     seen = peer_keys(listed, plain, pinned=pinned, listed=shown.get("keys_v2"))
     if seen.state is PeerState.NO_KEYS:
         return None
-    if seen.state is PeerState.FIRST_SIGHT:
+    if seen.state is PeerState.FIRST_SIGHT and pin:
         client._state.pin_keys(plain.user_id, plain.fingerprint, seen.identity.keys_fingerprint)
     return seen.identity
 
