@@ -187,11 +187,14 @@ def description_lines(
 
 def _dialog(
     impact: ResetImpact, vault: VaultAtStake | None, scrub: Scrub, devices: object, newer: bool,
+    exposed: bool,
 ) -> ConfirmActionScreen:
     described = description_lines(impact, vault, scrub, newer)
     # The vault that would be lost stays first; what avoids the reset comes right after it.
     first = len(_vault_lines(vault, scrub)) if vault is not None else 0
     lines = [*described[:first], *device_lines(devices, scrub, newer), *described[first:]]
+    if exposed:
+        lines.append(tr("Afterwards your identity can be used with stronger encryption."))
     return ConfirmActionScreen(
         tr("Reset vault identity"), literal("\n".join(lines)),
         [tr("Existing team grants require approval again.")],
@@ -201,12 +204,13 @@ def _dialog(
 
 async def confirm_reset(
     app: Any, impact: ResetImpact, scrub: Scrub, *, devices: object = (), newer: bool = False,
+    exposed: bool = False,
 ) -> bool:
     """Ask; a vault that would be lost for its team is confirmed by typing its name, one by one."""
     # A team vault that could not be checked is asked about like one that would be lost.
     blind = impact.team_vaults and (impact.unchecked or not impact.complete)
     for vault in (*impact.team_vaults, None) if blind else impact.team_vaults or (None,):
-        if not await app.push_screen_wait(_dialog(impact, vault, scrub, devices, newer)):
+        if not await app.push_screen_wait(_dialog(impact, vault, scrub, devices, newer, exposed)):
             return False
     return True
 
