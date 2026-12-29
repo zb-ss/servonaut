@@ -523,7 +523,8 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
                 value=index,
                 label=label + note,
                 search_text=" ".join(pieces),
-                selected=not note and not key.encrypted and not key.error,
+                # Everybody with access to a team vault can copy what goes into it, so each key is a choice.
+                selected=not (self._team_vault or note or key.encrypted or key.error),
                 disabled=bool(note) or bool(key.error),
                 sort_keys={"name": name.casefold(), "fingerprint": shown_fingerprint},
             ))
