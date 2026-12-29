@@ -19,6 +19,7 @@ from servonaut.services.vault.team_vault_client import (
 
 # The service says these itself; matched so that nothing is said twice or left unsaid.
 _NOT_CHANGED = "The vault key was not changed"  # not-ui: matches a service sentence
+_UNDECIDED = "Nothing was decided about it."  # not-ui: matches a service sentence
 _ALREADY_REMOVED = " already removed"  # not-ui: matches a service sentence
 
 
@@ -79,6 +80,13 @@ class KeyChangePart:
             self._status(tr(
                 "Nothing was decided, so the vault key of “{vault}” was not changed. Nothing was sent.",
                 vault=name))
+            next_step = self._offer_key_change
+        elif (isinstance(exc, VaultRotationBlockedError) and reason.startswith(_NOT_CHANGED)
+              and reason.endswith(_UNDECIDED) and questions is not None and not questions.declined):
+            # A typed key was asked for and not given: every try was used up.
+            self._status(tr(
+                "Three tries didn't give this recovery key's printed key, so the vault key of “{vault}” was not "
+                "changed. Have the paper beside you, then choose Change vault key again.", vault=name))
             next_step = self._offer_key_change
         elif self._say_newer_refusal(exc):
             return

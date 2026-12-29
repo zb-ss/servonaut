@@ -1046,12 +1046,13 @@ class VaultCloud(VaultFormat2, VaultRecovery):
         wanted |= {version.get("creator_identity_id") for version in vault["versions"]}
         wanted |= {grant.get("granter_identity_id") for grant in vault["grants"].values()}
         wanted |= {record.get("approver_identity_id") for record in vault.get("approval_records", {}).values()}
-        authored = set()
+        # Everybody who signed an item is named too, also somebody who has left the team.
         for item in self._items.get(vault["vault_id"], {}).values():
-            authored |= {item.get("author_identity_id"), item.get("wrapper_identity_id")}
+            wanted |= {item.get("author_identity_id"), item.get("wrapper_identity_id"),
+                       (item.get("tombstone") or {}).get("deleter_identity_id")}
         wanted |= self._recovery_identity_ids(vault["vault_id"])
         # A retired identity is named wherever a version, grant, recovery key or item still refers to it.
-        named = [row for row in self._retired_identities if row["identity_id"] in wanted | authored]
+        named = [row for row in self._retired_identities if row["identity_id"] in wanted]
         current = [identity for identity in self._identities.values() if identity["identity_id"] in wanted]
         return {identity["identity_id"]: self._public_identity(identity) for identity in [*current, *named]}
 

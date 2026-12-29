@@ -1,4 +1,4 @@
-"""The plain question dialog of a vault key change."""
+"""The questions of a vault key change: the plain dialog and the drawn screens."""
 from __future__ import annotations
 
 import pytest
@@ -6,7 +6,8 @@ import pytest
 from servonaut.screens._vault_questions import VaultQuestionModal, VaultQuestions
 from servonaut.services.vault.key_change_questions import KeyChangeQuestion
 
-from tests._async_bounds import wait_until
+from tests import _vault_drawn_questions as drawn
+from tests._async_bounds import wait_for_layout, wait_until
 from tests.test_vault_newer_switch_off import _SwitchedService
 from tests.test_vault_screen import _StyledVaultHost
 
@@ -43,6 +44,36 @@ def test_the_plain_question(screen_snapshot, size, name) -> None:
         questions = VaultQuestions(app, vault_name="Platform", show=screen.scrub_text)
         screen.run_worker(questions.ask(_QUESTIONS[name]))
         await wait_until(lambda: isinstance(app.screen, VaultQuestionModal) and app.screen.focused is not None)
+        await pilot.pause()
+        await pilot.pause()
+
+    screen_snapshot(app, size, scene)
+
+
+_DRAWN = {
+    "items": drawn.TWO_PEOPLE,
+    "items_long": drawn.LONG_LIST,
+    "items_reported": drawn.REPORTED,
+    "returned": drawn.returned_question(),
+    "removed_listed": drawn.returned_question("removed_listed", confirmed="2026-05-04"),
+    "recovery": drawn.recovery(),
+    "recovery_typed": drawn.recovery("record_changed", type_to_keep=True),
+    "left_out": drawn.LEFT_OUT,
+}
+
+
+@SIZES
+@pytest.mark.parametrize("name", list(_DRAWN))
+def test_the_drawn_question(screen_snapshot, size, name) -> None:
+    app = _StyledVaultHost(_SwitchedService(on=True))
+
+    async def scene(pilot) -> None:
+        await wait_until(lambda: getattr(app.screen, "_identity_state", "") == "ready" and not app.screen._busy_work)
+        screen = app.screen
+        questions = VaultQuestions(app, vault_name="Platform", show=screen.scrub_text)
+        screen.run_worker(questions.ask(_DRAWN[name]))
+        await wait_until(lambda: app.screen is not screen and app.screen.focused is not None)
+        await wait_for_layout(app.screen)
         await pilot.pause()
         await pilot.pause()
 

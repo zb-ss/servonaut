@@ -9,12 +9,14 @@ from typing import Any, Optional
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
+from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
 
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
+from servonaut.services.vault.display import terminal_safe
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
@@ -35,7 +37,51 @@ _TYPE_IT = "Type its printed key to keep it."  # not-ui: matches a service line
 _NOT_THAT_KEY = "That is not the printed key of this recovery key."  # not-ui: matches a service line
 
 
-class VaultQuestionModal(ButtonKeysMixin, CloseWhenShownMixin, ModalScreen[Any]):
+class Answering(CloseWhenShownMixin):
+    """What every question screen shares: one answer, handed over once, and "not now" without one."""
+
+    #: Set when the work that asked is gone: the screen closes as soon as it is on top.
+    abandoned = False
+    _on_closed: Optional[Callable[[Any], None]] = None
+    _show: Callable[[object], str]
+
+    def _hidden_in_demo(self, value: str) -> str:
+        """A fingerprint or key id as it may be shown."""
+        return tr("(hidden)") if getattr(self.app, "demo_mode", False) else value
+
+    def _as_name(self, value: object) -> str:
+        """A name or label from the vault as it may be shown: inert, a stand-in in demo mode."""
+        name = terminal_safe(value)
+        redactor = getattr(self.app, "redaction_service", None)
+        if name and redactor is not None and getattr(self.app, "demo_mode", False):
+            return str(redactor.redact_name(name))
+        return name
+
+    def _shown(self, text: object) -> str:
+        """A sentence of the service as it may be shown."""
+        shown = self._show(text)
+        if not getattr(self.app, "demo_mode", False):
+            return shown
+        if shown.startswith(_SAFETY_NUMBER):
+            return f"{_SAFETY_NUMBER} {tr('(hidden)')}"
+        return _HEX.sub(tr("(hidden)"), shown)
+
+    def _asked_again_notice(self) -> str:
+        return tr("The vault changed while you were answering. Look again: this may differ from what you saw.")
+
+    def on_unmount(self) -> None:
+        # Closed by anything but its own buttons: nobody answered.
+        if self._on_closed is not None:
+            self._on_closed(None)
+
+    def _give(self, answer: Optional[str]) -> None:
+        """Hand the answer over before closing: closing alone counts as "not now"."""
+        if self._on_closed is not None:
+            self._on_closed(answer)
+        self.dismiss(answer)  # type: ignore[attr-defined]
+
+
+class VaultQuestionModal(ButtonKeysMixin, Answering, ModalScreen[Any]):
     """One question of a service in its own sentences; "Not now" unless the person says otherwise.
 
     Dismisses with ``"yes"``, ``"remove"``, the typed printed key, or ``None``.
@@ -47,11 +93,13 @@ class VaultQuestionModal(ButtonKeysMixin, CloseWhenShownMixin, ModalScreen[Any])
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
     DEFAULT_CSS = """
     #vault_question_modal > .dialog-heading { max-height: 3; }
-    #vault_question_notice { color: $warning; margin-bottom: 1; }
+    #vault_question_notice { margin-bottom: 1; }
     #vault_question_prompt { text-style: bold; }
     /* A shorter terminal drops the heading's margin; there is still room for the empty row. */
     VaultQuestionModal.-dialog-tight #vault_question_modal > .dialog-body { padding-top: 1; }
     """
+    #: The yes is not offered before a subclass says so.
+    _HOLDS_YES = False
     # Escape is "Not now". A yes has no key: questions follow each other and a
     # repeated key must not answer one that was not read.
     BINDINGS = [Binding("escape", "press_button('vault_question_later')", tr("Not now"), show=False)]
@@ -68,8 +116,6 @@ class VaultQuestionModal(ButtonKeysMixin, CloseWhenShownMixin, ModalScreen[Any])
         #: Why the key typed last was not taken.
         self._wrong_key = wrong_key
         self._on_closed = closed
-        #: Set when the work that asked is gone: the dialog closes as soon as it is on top.
-        self.abandoned = False
 
     # --- What is shown ---------------------------------------------------
 
@@ -89,15 +135,10 @@ class VaultQuestionModal(ButtonKeysMixin, CloseWhenShownMixin, ModalScreen[Any])
         about_a_key = getattr(question, "removes_on_no", False) or getattr(question, "returned", None) is not None
         return tr("Keep it") if about_a_key else tr("Yes")
 
-    def _shown(self, text: object) -> str:
-        shown = self._show(text)
-        if not getattr(self.app, "demo_mode", False):
-            return shown
-        if shown.startswith(_SAFETY_NUMBER):
-            return f"{_SAFETY_NUMBER} {tr('(hidden)')}"
-        return _HEX.sub(tr("(hidden)"), shown)
+    def _heading_text(self) -> str:
+        return self._heading()
 
-    def _lines(self) -> str:
+    def _lines(self) -> str | Content:
         lines = list(self._question.lines)
         if getattr(self._question, "type_to_keep", False) and _TYPE_IT in lines:
             # The field's prompt says it; what follows is why an earlier try was not taken.
@@ -110,7 +151,7 @@ class VaultQuestionModal(ButtonKeysMixin, CloseWhenShownMixin, ModalScreen[Any])
         if self._wrong_key:
             return self._shown(self._wrong_key)
         if self._asked_again:
-            return tr("The vault changed while you were answering. Look again: this may differ from what you saw.")
+            return self._asked_again_notice()
         return ""
 
     def _prompt(self) -> str:
@@ -121,42 +162,61 @@ class VaultQuestionModal(ButtonKeysMixin, CloseWhenShownMixin, ModalScreen[Any])
             return tr("You can't answer this here.")
         return self._shown(self._question.prompt)
 
+    def _hint_text(self) -> str:
+        """What still stands between the person and the yes."""
+        return ""
+
+    def _texts(self) -> dict[str, str | Content]:
+        """Every text of the dialog by the id that shows it, for the first paint and every redraw."""
+        texts: dict[str, str | Content] = {
+            "vault_question_heading": self._heading_text(),
+            "vault_question_notice": Content.styled(self._notice(), "$warning") if self._notice() else "",
+            "vault_question_lines": self._lines(),
+            "vault_question_hint": Content.styled(self._hint_text(), "$warning"),
+            "vault_question_owner": "",
+            "vault_question_prompt": self._prompt(),
+        }
+        if getattr(self._question, "removes_on_no", False) and not self._offered()[1]:
+            texts["vault_question_owner"] = tr("Only the vault's owner can remove it.")
+        return texts
+
     def compose(self) -> ComposeResult:
-        question = self._question
         may_keep, may_remove = self._offered()
-        typed = may_keep and getattr(question, "type_to_keep", False)
-        body: list[Static] = []
-        if notice := self._notice():
-            body.append(Static(literal(notice), id="vault_question_notice"))
-        body.append(Static(literal(self._lines()), id="vault_question_lines"))
-        status: list[Any] = []
-        if getattr(question, "removes_on_no", False) and not may_remove:
-            status.append(Static(literal(tr("Only the vault's owner can remove it.")), id="vault_question_owner"))
-        status.append(Static(literal(self._prompt()), id="vault_question_prompt"))
+        typed = may_keep and getattr(self._question, "type_to_keep", False)
+        texts = {
+            name: Static(text if isinstance(text, Content) else literal(text), id=name)
+            for name, text in self._texts().items() if text or (name == "vault_question_hint" and self._HOLDS_YES)
+        }
+        if "vault_question_hint" in texts:
+            texts["vault_question_hint"].display = False
+        body = [texts[name] for name in ("vault_question_notice", "vault_question_lines") if name in texts]
+        status: list[Any] = [
+            texts[name] for name in ("vault_question_hint", "vault_question_owner", "vault_question_prompt")
+            if name in texts
+        ]
         if typed:
             status.append(SecretInput(placeholder=tr("The printed recovery key"), id="vault_question_typed"))
         buttons = [Button(action_label(tr("Not now"), "esc"), id="vault_question_later")]
         if may_remove:
             buttons.append(Button(tr("Remove it"), id="vault_question_remove", variant="error"))
         if may_keep:
-            buttons.append(Button(self._yes_words(), id="vault_question_yes", variant="primary", disabled=typed))
+            buttons.append(Button(self._yes_words(), id="vault_question_yes", variant="primary",
+                                  disabled=typed or self._HOLDS_YES))
         yield SafeHeader()
         yield DialogNotificationSpace()
-        yield DialogFrame(
-            heading=Static(literal(self._heading()), id="vault_question_heading"),
+        frame = DialogFrame(
+            heading=texts["vault_question_heading"],
             body=DialogBody(*body),
             status=Vertical(*status),
             actions=DialogActions(*buttons),
-            size="large", id="vault_question_modal",
+            size="standard", id="vault_question_modal",
         )
+        # As wide as a large dialog, and only as high as its text.
+        frame.styles.width = 86
+        yield frame
         yield Footer()
 
     # --- Answering -------------------------------------------------------
-
-    def on_unmount(self) -> None:
-        # Closed by anything but its own buttons: nobody answered.
-        if self._on_closed is not None:
-            self._on_closed(None)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "vault_question_typed":
@@ -168,12 +228,6 @@ class VaultQuestionModal(ButtonKeysMixin, CloseWhenShownMixin, ModalScreen[Any])
         keep = self.query_one("#vault_question_yes", Button)
         if not keep.disabled:
             keep.focus()
-
-    def _give(self, answer: Optional[str]) -> None:
-        """Hand the answer over before closing: closing alone counts as "not now"."""
-        if self._on_closed is not None:
-            self._on_closed(answer)
-        self.dismiss(answer)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         answer: Optional[str] = None
@@ -193,11 +247,11 @@ class VaultQuestionModal(ButtonKeysMixin, CloseWhenShownMixin, ModalScreen[Any])
         self._give(answer)
 
     def refresh_after_demo_toggle(self) -> None:
-        self.query_one("#vault_question_heading", Static).update(literal(self._heading()))
-        self.query_one("#vault_question_lines", Static).update(literal(self._lines()))
-        for notice in self.query("#vault_question_notice"):
-            notice.update(literal(self._notice()))
-        self.query_one("#vault_question_prompt", Static).update(literal(self._prompt()))
+        texts = self._texts()
+        for static in self.query(Static):
+            if static.id in texts:
+                text = texts[static.id]
+                static.update(text if isinstance(text, Content) else literal(text))
 
 
 class VaultQuestions:
@@ -211,6 +265,8 @@ class VaultQuestions:
     declined = False
     #: A removal was answered: something may have been sent, whatever happens next.
     removing = False
+    #: Items were asked about, so a question about reported ones is the second step.
+    _asked_items = False
     asked = 0
 
     def __init__(
@@ -247,11 +303,43 @@ class VaultQuestions:
             return False, lines[-1]
         return True, ""
 
+    def _screen(
+        self, question: Any, *, asked_again: bool, wrong_key: str, closed: Callable[[Any], None],
+    ) -> Any:
+        """The screen drawn for this kind of question, else the service's own sentences in a plain dialog."""
+        from servonaut.screens import vault_key_change as drawn
+
+        kind = getattr(question, "kind", "")
+        given: dict[str, Any] = {"show": self._show, "asked_again": asked_again, "closed": closed}
+
+        def vault_name() -> str:
+            return self._show(self._vault_name)
+
+        if kind in ("items", "reported_items") and getattr(question, "items", None):
+            step = None
+            if kind == "items":
+                self._asked_items = True
+                step = (1, 2) if question.more_follow else None
+            elif self._asked_items:
+                step = (2, 2)
+            return drawn.VaultKeepItemsScreen(question, vault_name=vault_name, step=step, **given)
+        dialogs = {
+            "returned_key": (drawn.VaultReturnedKeyModal, "returned"),
+            "recovery_key": (drawn.VaultRecoveryKeyQuestionModal, "recovery"),
+            "left_out": (drawn.VaultLeftOutModal, "left_out"),
+        }
+        dialog, data = dialogs.get(kind, (VaultQuestionModal, ""))
+        if not data or not getattr(question, data, None):
+            return VaultQuestionModal(question, heading=self._heading, wrong_key=wrong_key, **given)
+        if dialog is drawn.VaultReturnedKeyModal:
+            given["vault_name"] = vault_name
+        return dialog(question, heading=self._heading, wrong_key=wrong_key, **given)
+
     async def _answer(self, question: Any) -> Any:
         """Show the question and wait; ``None`` when it closes without an answer."""
         self.asked += 1
         app = self._app
-        if any(isinstance(screen, VaultQuestionModal) and not screen.abandoned for screen in app.screen_stack):
+        if any(isinstance(screen, Answering) and not screen.abandoned for screen in app.screen_stack):
             return None
         answered: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
 
@@ -260,10 +348,7 @@ class VaultQuestions:
                 answered.set_result(value)
 
         asked_again, wrong_key = self._asked_before(question)
-        dialog = VaultQuestionModal(
-            question, heading=self._heading, show=self._show, asked_again=asked_again, wrong_key=wrong_key,
-            closed=close,
-        )
+        dialog = self._screen(question, asked_again=asked_again, wrong_key=wrong_key, closed=close)
         message = getattr(self._work, "message", None)
         if message is not None:
             self._work.say(tr("Waiting for your answer…"))

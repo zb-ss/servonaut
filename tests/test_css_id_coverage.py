@@ -366,6 +366,9 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_question_remove",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
         "vault_question_typed",  # Reason: SecretInput in VaultQuestionModal; shared dialog input styling
         "vault_question_yes",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
+        "vkc_content",  # Reason: workspace content column of VaultKeepItemsScreen; shared workspace styling
+        "vkc_continue",  # Reason: ActionButton in VaultKeepItemsScreen's action row; shared button styling
+        "vkc_later",  # Reason: ActionButton in VaultKeepItemsScreen's action row; shared button styling
         "vso_account",
         "vso_actions",
         "vso_back",

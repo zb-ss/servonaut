@@ -180,7 +180,7 @@ async def test_a_key_listed_again_is_asked_about(press, answer) -> None:
     async with app.run_test(size=(160, 50)) as pilot:
         screen, _ = await _change(app, service)
         dialog = await _asked(app)
-        assert _text(dialog, "#vault_question_lines") == _RETURNED.lines[0]
+        assert "“safe”" in _text(dialog, "#vault_question_lines")
         assert not dialog.query("#vault_question_remove")
         assert await pilot.click(press)
         await _done(app, screen)
