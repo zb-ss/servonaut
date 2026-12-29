@@ -423,6 +423,10 @@ async def test_a_yes_opens_only_after_everything_was_on_screen_and_has_no_key() 
         assert service.said_yes is True
 
 
+def _everything(dialog: Any) -> str:
+    return " ".join(_plain(node) for node in dialog.query(Static))
+
+
 @pytest.mark.asyncio
 async def test_an_older_number_has_its_own_lines() -> None:
     service = _RecoverService(giver=_facts_of(older_number=_OLDER))
@@ -432,6 +436,9 @@ async def test_an_older_number_has_its_own_lines() -> None:
         dialog = await _to_giver(app, pilot, screen)
         number = _plain(dialog.query_one("#vrg_number", Static))
         assert "\nOlder Servonaut apps show:\n00040 00041" in number
+        said = _everything(dialog)
+        assert said.count("Older Servonaut apps show:") == 1 and said.count("00040 00041") == 1
+        assert "it shows the second one" in said
         await pilot.press("escape")
 
 
@@ -460,6 +467,7 @@ async def test_demo_mode_hides_the_giver_s_numbers() -> None:
         await pilot.pause()
         number = _plain(dialog.query_one("#vrg_number", Static))
         assert number == "Safety number:\n(hidden)\nOlder Servonaut apps show:\n(hidden)"
+        assert "00040" not in _everything(dialog) and "00001" not in _everything(dialog)
         await pilot.press("escape")
 
 

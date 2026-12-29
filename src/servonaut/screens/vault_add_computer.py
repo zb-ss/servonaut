@@ -22,7 +22,8 @@ from servonaut.i18n import tr, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._read_through import ReadThrough, read_first_hint
-from servonaut.services.vault.display import safety_number, strip_terminal_controls, terminal_safe
+from servonaut.services.vault.display import strip_terminal_controls, terminal_safe
+from servonaut.services.vault.safety_numbers import covering
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.dialogs import (
@@ -162,16 +163,28 @@ class _Entry(Vertical):
         return (tr("Team {name} · SSH certificate authority · can't be replaced", name=name) if fixed
                 else tr("Team {name} · SSH certificate authority", name=name))
 
-    def _value(self, value: object) -> str:
+    def _number(self, fingerprint: str, keys: Optional[str]) -> str:
+        """The safety number of an identity with these keys, as two lines; ``""`` if these are no fingerprints."""
+        try:
+            identity = bytes.fromhex(fingerprint)
+            newer = None if keys is None else bytes.fromhex(keys)
+        except ValueError:
+            return ""
+        if len(identity) != 32:
+            return ""
+        return two_lines(covering(identity, newer).number)
+
+    def _value(self, value: object, keys: Optional[str] = None) -> str:
         """A stored or handed-over value in the form a person can compare."""
         if getattr(self.app, "demo_mode", False):
             return tr("(hidden)")
         text = str(value)
+        number = ""
         if self.conflict.kind == "identity":
-            number = safety_number(text)
-            if number:
-                return two_lines(number)
-        return terminal_safe(text)
+            number = self._number(text, keys)
+        elif self.conflict.kind == "keys" and self.conflict.fingerprint is not None:
+            number = self._number(self.conflict.fingerprint, text)
+        return number or terminal_safe(text)
 
     def _vault_values(self) -> tuple[str, str]:
         """Both states of a vault; where their formats differ, each says which it has."""
@@ -195,7 +208,12 @@ class _Entry(Vertical):
     def _values(self) -> str:
         conflict = self.conflict
         here, theirs = (self._vault_values() if conflict.kind == "vault"
-                        else (self._value(conflict.here), self._value(conflict.handed_over)))
+                        else (self._value(conflict.here, conflict.keys_here),
+                              self._value(conflict.handed_over, conflict.keys_handed_over)))
+        if conflict.kind == "keys" and conflict.fingerprint is not None:
+            return "\n".join((
+                tr("Both are the same identity with different newer keys."),
+                tr("Here, safety number:"), here, tr("Handed over, safety number:"), theirs))
         if conflict.kind == "identity":
             return "\n".join((
                 tr("Here, safety number:"), here, tr("Handed over, safety number:"), theirs))

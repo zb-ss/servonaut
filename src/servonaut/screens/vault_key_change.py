@@ -20,7 +20,7 @@ from servonaut.i18n import tr, trc, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._read_through import ReadThrough, read_first_hint
 from servonaut.screens._vault_questions import Answering, VaultQuestionModal
-from servonaut.services.vault.display import safety_number
+from servonaut.services.vault.key_change_questions import author_safety_number
 from servonaut.services.vault.removed_keys import short_id
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
@@ -174,14 +174,18 @@ class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScr
 
     def _identity(self, entries: list[Any]) -> Content:
         first = entries[0].question
-        number = self._hidden_in_demo(safety_number(first.author_fingerprint.hex()))
+        number = author_safety_number(entries[0])
         parts = [Content.styled(self._person_line(entries), "bold")]
         if first.author_seen_before:
             parts.append(Content(tr("This computer has seen this identity before.")))
         else:
             parts.append(Content.styled(tr(
                 "This computer has never seen this identity: the name is only what the service says."), "$warning"))
-        parts.append(Content(tr("Safety number: {number}", number=number)))
+        if number:
+            parts.append(Content(tr("Safety number: {number}", number=self._hidden_in_demo(number))))
+        else:
+            parts.append(Content.styled(tr(
+                "No safety number: the keys the service lists for this person don't check out."), "$warning"))
         if any(entry.question.identity_here_differs for entry in entries):
             parts.append(Content.styled(tr(
                 "This computer knows this person under another identity: the name is not confirmed."), "$warning"))

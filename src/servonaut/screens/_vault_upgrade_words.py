@@ -12,6 +12,7 @@ from servonaut.screens._vault_status_part import exposed_sentence
 from servonaut.services.vault.display import quoted_person, role_label
 from servonaut.services.vault.format_upgrade import StepRefused
 from servonaut.services.vault.removed_keys import short_id
+from servonaut.services.vault.safety_numbers import covering
 
 #: Names said in one line; the review lists everybody.
 _NAMED = 5
@@ -167,6 +168,8 @@ class Words:
             "Can open it afterwards ({count})", "Can open it afterwards ({count})", count=self.can_count()), "bold"))
         for entry in self.review.recipients:
             lines.append(Line(self.person(entry.user_id, self._marks_of(entry)), True))
+            if entry.first_sight:
+                lines.append(self._number_of(entry))
         if self.overview.known_since:
             lines += [gap(), line(tr(
                 "This computer has known this vault only since {day}, so it cannot say who was added before that.",
@@ -181,6 +184,12 @@ class Words:
             lines += [gap(), line(
                 tr("Some items need your decision first. Continue asks about them."), "$warning")]
         return lines
+
+    def _number_of(self, entry: Any) -> Line:
+        """The safety number of somebody whose keys this computer sees for the first time."""
+        identity = entry.identity
+        number = covering(identity.fingerprint, identity.keys_fingerprint).number
+        return inset(tr("Safety number: {number}", number=tr("(hidden)") if self._demo else number))
 
     def _marks_of(self, entry: Any) -> list[str]:
         marks = []

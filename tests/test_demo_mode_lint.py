@@ -69,6 +69,9 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "Shows the app's own sentence that the list has to be read first."),
     AllowlistEntry("screens/vault_first_recipients.py", "refresh_after_demo_toggle", "update",
                    "Redraws rows that demo mode replaces with scrubbed names and hidden numbers."),
+    AllowlistEntry("screens/vault.py", "refresh_after_demo_toggle", "update",
+                   "The approval question after the toggle: lines and vault name are scrubbed again, and every "
+                   "safety number is hidden."),
     AllowlistEntry("screens/vault_recover.py", "refresh_after_demo_toggle", "update",
                    "Redraws texts through the scrubber the dialog was given; numbers are hidden in demo mode."),
     AllowlistEntry("screens/vault_recover.py", "_looked", "update",

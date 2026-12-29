@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 from servonaut.services.vault import format_upgrade, upgrade
@@ -25,6 +26,14 @@ _PEOPLE = {
 ESCROW = "1674d230-0000-4000-8000-000000000000"
 
 
+@dataclass(frozen=True)
+class _Keys:
+    """What the screen reads of a recipient's checked identity."""
+
+    fingerprint: bytes
+    keys_fingerprint: bytes
+
+
 def overview(
     *, recipients=(1, 2, 3, 4), without=(5, 6), awaiting=(7,), unusable=(8,), loses=(5,), devices=("d-1",),
     member_devices=(2,), secrets=3, emergency=1, removed=(("Office safe", ESCROW),), sole=True, differs=True,
@@ -36,7 +45,8 @@ def overview(
         vault_id=VAULT_ID, version=version, record_hash=b"r",
         recipients=tuple(
             format_upgrade.Recipient(
-                user_id=user_id, role=people[user_id][2], identity=None,
+                user_id=user_id, role=people[user_id][2],
+                identity=_Keys(fingerprint=bytes([user_id % 256]) * 32, keys_fingerprint=bytes([(user_id + 8) % 256]) * 32),
                 first_access=user_id == 3, first_sight=user_id == 4)
             for user_id in recipients),
         without_keys=tuple(without), unusable_keys=tuple((user_id, "keys_invalid") for user_id in unusable),
