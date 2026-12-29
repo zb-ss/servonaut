@@ -56,8 +56,11 @@ from servonaut.services.vault.errors import (
     VaultDuplicateKey, VaultKeyInUse, VaultUserError,
     vault_failure_reason,
 )
-from servonaut.services.vault.reset_impact import OWNER_ONLY, UNCONFIRMED, spent_recovery_key_note
+from servonaut.services.vault.reset_impact import (
+    OWNER_ONLY, UNCONFIRMED, replaced_recovery_key_note, spent_recovery_key_note,
+)
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
+from servonaut.services.vault.role_limits import OWNER_OR_ADMIN_ONLY, refused_by_role
 from servonaut.services.vault import onboarding, platform_support
 
 _EXIT_OK = 0
@@ -718,8 +721,10 @@ def _confirm_reset(args: argparse.Namespace, impact: Any) -> bool:
     return True
 
 
-async def _request_reset(services: Any, reason: str) -> Any:
-    """Ask for the reset. A recovery key shown for a request that failed belongs to nothing."""
+async def _with_new_recovery_key(
+    services: Any, method: str, note: Callable[[BaseException], str], **kwargs: Any,
+) -> Any:
+    """Run *method*, which shows a new recovery key; *note* says what that key is worth if it then fails."""
     shown: list[bool] = []
 
     def confirm(recovery_key: str) -> bool:
@@ -728,11 +733,16 @@ async def _request_reset(services: Any, reason: str) -> Any:
         return accepted
 
     try:
-        return await _invoke(services, "reset_identity", reason=reason, recovery_confirmation=confirm)
+        return await _invoke(services, method, recovery_confirmation=confirm, **kwargs)
     except Exception as exc:
         if any(shown):
-            print(spent_recovery_key_note(exc), file=sys.stderr)
+            print(note(exc), file=sys.stderr)
         raise
+
+
+async def _request_reset(services: Any, reason: str) -> Any:
+    """Ask for the reset. A recovery key shown for a request that failed belongs to nothing."""
+    return await _with_new_recovery_key(services, "reset_identity", spent_recovery_key_note, reason=reason)
 
 
 _RESET_WAITING = (
@@ -1560,6 +1570,37 @@ def _not_an_item_id(args: argparse.Namespace, exc: Exception) -> Optional[str]:
             f"`servonaut vault items --vault {shlex.quote(terminal_safe(vault))} --names`.")
 
 
+def _needed_permission(args: argparse.Namespace) -> Optional[str]:
+    """The vault permission this command needs, when it changes a vault or reads its exposures.
+
+    None for ``grants process``: a member approves a changed identity on this computer with it.
+    """
+    command = args.vault_command
+    if command == "escrow":
+        return "manage" if args.vault_escrow_command == "setup" else None
+    return {
+        "import": "write_items", "rename": "write_items", "delete": "write_items",
+        "rotate": "rotate", "exposures": "view_exposures",
+    }.get(command)
+
+
+async def _ruled_out_by_role(services: Any, args: argparse.Namespace) -> bool:
+    """Whether the reader's role in the named vault rules the command out, asked before any question."""
+    permission = _needed_permission(args)
+    vault_id = getattr(args, "vault", None)
+    if permission is None or not vault_id:
+        return False
+    try:
+        vaults = await _invoke(services, "list_vaults")
+    except Exception:  # the command itself reports what is wrong
+        logger.debug("Could not read the role in the vault", exc_info=True)
+        return False
+    return any(
+        isinstance(row, Mapping) and row.get("vault_id") == vault_id and refused_by_role(row, permission)
+        for row in (vaults if isinstance(vaults, list) else [])
+    )
+
+
 async def _handle(args: argparse.Namespace) -> int:
     command = args.vault_command
     output = bool(getattr(args, "json", False))
@@ -1569,6 +1610,9 @@ async def _handle(args: argparse.Namespace) -> int:
         if getattr(args, "vault", None):
             args._raw_vault = args.vault
             args.vault = await _vault_id(services, args.vault)
+        if await _ruled_out_by_role(services, args):
+            print(OWNER_OR_ADMIN_ONLY, file=sys.stderr)
+            return _EXIT_ERROR
         if command == "status":
             status = await _invoke(services, "status")
             step = await _next_step(services, status)
@@ -1628,7 +1672,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _say(vault_words.reset_requested(reset))
             await _finish_reset(services, output, impact.recovery_only)
         elif command == "recovery-key":
-            result = await _invoke(services, "rotate_recovery_key", recovery_confirmation=_confirm_recovery_key)
+            result = await _with_new_recovery_key(services, "rotate_recovery_key", replaced_recovery_key_note)
             if output:
                 _print_json(result)
             else:

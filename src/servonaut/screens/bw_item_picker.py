@@ -39,6 +39,7 @@ from servonaut.services.bw_session_service import (
 )
 from servonaut.services.plan_labels import PRICING_URL
 from servonaut.widgets.redrawn_table import RedrawnTable
+from servonaut.widgets.tick_boxes import TickBox
 
 logger = logging.getLogger(__name__)
 
@@ -226,7 +227,7 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
         table.add_columns(tr("Name"), tr("Type"), tr("Username"))
         body.mount(
             Input(placeholder=tr("Search vault items…"), id="bw_picker_search"),
-            Checkbox(
+            TickBox(
                 tr("{folder} folder only", folder=escape(self._resolved_folder_name())),
                 value=True,
                 id="bw_picker_folder_toggle",

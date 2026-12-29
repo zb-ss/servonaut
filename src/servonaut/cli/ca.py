@@ -10,12 +10,13 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, is_dataclass
 from typing import Any, Optional
 
+from servonaut.cli import ca_words
 from servonaut.cli.prompting import StoppedAtQuestion, read_line, yes_no
 from servonaut.cli.vault import refuse_unsupported_platform
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault import platform_support
 from servonaut.services.vault.ca_certificates import certificate_line
-from servonaut.services.vault.display import flatten_rows, terminal_safe
+from servonaut.services.vault.display import terminal_safe
 from servonaut.services.vault.errors import SSH_CA_SWITCHED_OFF, is_feature_disabled, vault_failure_reason
 
 _EXIT_OK = 0
@@ -137,15 +138,47 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _print(value: Any, as_json: bool) -> None:
-    payload = _plain(value)
-    if as_json:
-        print(json.dumps(payload, indent=2, sort_keys=True, default=str))
-    elif isinstance(payload, Mapping):
-        for key, item in flatten_rows(payload):
-            print(f"{key}: {item}")
+def _print_json(value: Any) -> None:
+    print(json.dumps(_plain(value), indent=2, sort_keys=True, default=str))
+
+
+async def _server_names(services: Any, team: str) -> Mapping[str, str]:
+    """Shared server names by id, for the plain output; the ids stand in when they can't be read."""
+    try:
+        names = await _invoke(services, "ca_server_names", team=team)
+    except Exception:  # noqa: BLE001 - names are a courtesy
+        return {}
+    return names if isinstance(names, Mapping) else {}
+
+
+def _changes_rules(policy_json: Optional[str]) -> bool:
+    return bool(policy_json is not None and json.loads(policy_json))
+
+
+async def _say(args: argparse.Namespace, services: Any, value: Any) -> None:
+    """Print a command's answer: the whole record with ``--json``, else what it means."""
+    if args.json:
+        _print_json(value)
+        return
+    command, plain = args.ca_command, _plain(value)
+    names: Mapping[str, str] = {}
+    if command in {"status", "enable", "policy", "krl", "break-glass-scan"}:
+        names = await _server_names(services, args.team)
+    if command == "status":
+        lines = ca_words.status(plain, args.team, names)
+    elif command == "enable":
+        lines = ca_words.enabled(plain, args.team, names)
+    elif command == "policy":
+        lines = ca_words.policy(plain, args.team, names, saved=_changes_rules(args.policy_json))
+    elif command == "krl":
+        lines = ca_words.delivered(plain, names)
+    elif command == "break-glass-scan":
+        lines = ca_words.scanned(plain, names)
+    elif command in {"enroll", "refresh", "unenroll"}:
+        lines = ca_words.host_job(plain, command, args.server)
     else:
-        print(payload)
+        lines = {"revoke": ca_words.revoked, "audit": ca_words.audit, "trust": ca_words.trusted}[command](plain)
+    print("\n".join(lines))
 
 
 def _confirm(args: argparse.Namespace, action: str) -> bool:
@@ -207,7 +240,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 )
             outcome = _job_outcome(value)
             if outcome != "succeeded":
-                _print(value, bool(args.json))
+                await _say(args, services, value)
                 consequence = (
                     "the host keeps its previous setup" if outcome == "rolled_back" else
                     "the host may be partly changed; check its SSH configuration (sshd -t) before you rely on it"
@@ -250,7 +283,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 return _EXIT_ABORTED
         else:
             raise ValueError(f"Unknown CA command: {args.ca_command}")
-        _print(value, bool(args.json))
+        await _say(args, services, value)
     except ClientUpdateRequiredError as exc:
         print(exc.message, file=sys.stderr)
         return _EXIT_ERROR
@@ -271,9 +304,8 @@ def _report_ca_switched_off(args: argparse.Namespace) -> int:
     """Certificates not yet switched on is an answer for ``status``; any other command did nothing."""
     if args.ca_command == "status":
         if args.json:
-            _print(
+            _print_json(
                 {"enabled": False, "available": False, "reason": "feature_disabled", "message": SSH_CA_SWITCHED_OFF},
-                True,
             )
         else:
             print(SSH_CA_SWITCHED_OFF)

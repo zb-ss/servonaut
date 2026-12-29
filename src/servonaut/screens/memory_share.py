@@ -42,6 +42,7 @@ from servonaut.styles import CSS_FILES
 from servonaut.utils.markup import literal, message_content, scrub
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickList
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
 
@@ -386,7 +387,7 @@ class ShareInstanceScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen)
                             ),
                             Container(
                                 Label(tr("Modules to share"), classes="memory-secondary-heading"),
-                                SelectionList(
+                                TickList(
                                     *_module_options(),
                                     id="share-modules-list",
                                 ),

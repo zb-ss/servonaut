@@ -28,6 +28,7 @@ from servonaut.widgets.dialogs import (
     DialogFrame,
     DialogNotificationSpace,
 )
+from servonaut.widgets.tick_boxes import TickList
 
 
 def _server_name(server: dict) -> str:
@@ -107,7 +108,7 @@ class ShareServersConfirmModal(ButtonKeysMixin, ModalScreen[Optional[List[dict]]
                     Button(action_label(tr("Select none"), "ctrl+n"), id="share_confirm_none"),
                     id="share_confirm_pick",
                 ),
-                SelectionList(id="share_confirm_list"),
+                TickList(id="share_confirm_list"),
                 Static(tr("Highlight a server to edit its name, SSH username and port:"), id="share_confirm_editor_label"),
                 Input(placeholder=tr("Server name"), id="share_confirm_name"),
                 Horizontal(
