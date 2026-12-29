@@ -241,14 +241,15 @@ class VaultLocalState(Format2State):
         stays as it is, with its confirmations.
         """
         def mark(state: dict[str, Any]) -> None:
-            found = _access_mark(state, note.vault_id)
-            if found is None or found.get("user_id") not in (None, note.user_id):
-                _put(state, "ask_before_access", note.vault_id,
-                     {"user_id": note.user_id, "confirmed": []})
+            _mark_everybody(state, note.vault_id, note.user_id)
             if also is not None:
                 also(state)
 
         self.owe_rotation(note, also=mark)
+
+    def ask_everybody_again(self, vault_id: str, user_id: int) -> None:
+        """The same mark where the key change of a recovery made on another computer is finished."""
+        self.update(lambda state: _mark_everybody(state, vault_id, user_id))
 
     def confirm_access(self, vault_id: str, user_id: int, fingerprint: str) -> None:
         """Remember that the person let this identity in; only a marked vault keeps track."""
@@ -452,6 +453,12 @@ def _reported_note(state: dict[str, Any], vault_id: str) -> dict[str, Any] | Non
         return None
     note = notes[vault_id] if isinstance(notes, dict) else None
     return dict(note) if _is_reported_grant_note(note) else {"damaged": True}
+
+
+def _mark_everybody(state: dict[str, Any], vault_id: str, user_id: int) -> None:
+    found = _access_mark(state, vault_id)
+    if found is None or found.get("user_id") not in (None, user_id):
+        _put(state, "ask_before_access", vault_id, {"user_id": user_id, "confirmed": []})
 
 
 def _access_mark(state: dict[str, Any], vault_id: str) -> dict[str, Any] | None:

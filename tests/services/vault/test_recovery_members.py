@@ -8,9 +8,11 @@ import pytest
 
 from servonaut.services import format2_switch
 from servonaut.services.vault import crypto, recovery_use
+from servonaut.services.vault.chain import VaultRefused
 
 from test_formats import ALICE, BOB
-from test_newer_grants import VAULT
+from test_newer_grants import CAROL, VAULT
+from test_recovery_finish import recovered_elsewhere
 from test_recovery_giver import listed, lost
 from test_recovery_use import Loser, Recovery, says_yes
 
@@ -77,3 +79,38 @@ async def test_a_member_is_asked_about_with_the_safety_number(tmp_path: Path, kn
     assert done["vault_key_changed"] is True, done
     assert shown == [(BOB.user_id, crypto.safety_number(BOB.fingerprint))]
     assert given_the_new_key(owner) == sorted([ALICE.user_id, *([BOB.user_id] if answer else [])])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("command", "maker_approved"), [
+    ("recover", False), ("recover", True), ("rotate", True),  # a rotation stops at a maker nobody approved
+])
+async def test_finishing_on_another_computer_asks_about_the_members_too(
+    tmp_path: Path, command: str, maker_approved: bool,
+) -> None:
+    owner = await recovered_elsewhere(tmp_path)
+    listed(owner, CAROL, "member")
+    if maker_approved:
+        vault = await owner.client.fetch_vault(VAULT)
+        (maker,) = owner.client.access_blockers(vault)
+        owner.client.approve_identity(vault, maker)
+
+    if command == "recover":
+        rotated = (await owner.recover(ask=says_yes([])))["rotation"]
+    else:
+        rotated = await owner.rotation.rotate(VAULT, ask=says_yes([]))
+
+    assert given_the_new_key(owner) == [ALICE.user_id]
+    assert [(row["user_id"], row["reason"]) for row in rotated["skipped"]] == [(CAROL.user_id, "waits_for_approval")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shown", ["a text", ["a list"], 7], ids=["text", "list", "number"])
+async def test_a_member_row_that_holds_no_identity_object_is_refused_at_the_read(tmp_path: Path, shown: Any) -> None:
+    owner = await with_a_member(tmp_path, known=True)
+    owner.service.answer["roster"][-1]["identity"] = shown
+
+    with pytest.raises(VaultRefused, match="does not fit this app; nothing was changed"):
+        await owner.recover(ask=says_yes([]))
+
+    assert owner.asked_for() == []

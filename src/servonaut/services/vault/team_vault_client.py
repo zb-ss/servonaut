@@ -979,9 +979,11 @@ class TeamVaultClient:
             raise VaultStateError("vault is missing its verifiable state")
         self._refuse_removed(vault_id)
         self._leave_out_rows_for_nobody(vault)
-        if self._switch.ready:  # every later rule compares user ids in this one form
+        if self._switch.ready:  # every later rule compares user ids and reads identities in this one form
             for entry in vault.get("roster") or ():
-                if isinstance(entry, Mapping) and not _usable_user_id(entry.get("user_id")):
+                if isinstance(entry, Mapping) and not (
+                    _usable_user_id(entry.get("user_id")) and isinstance(entry.get("identity") or {}, Mapping)
+                ):
                     raise VaultRefused("server_fault")
         personal = is_personal_scope(vault)
         # A team answer may leave the label out; a personal one may not.
