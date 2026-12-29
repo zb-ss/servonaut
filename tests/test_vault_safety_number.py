@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from textual.widgets import DataTable, Static
+from textual.widgets import Button, DataTable, Static
 
 from servonaut.screens.vault import VaultScreen
 from servonaut.services.vault.display import safety_number
@@ -189,3 +189,30 @@ async def test_a_locked_identity_shows_the_way_for_another_accounts_keys_in_full
 
         assert sentence in _on_screen(screen, "#vault_status")
         assert "Setup and device enrollment are unavailable." in _on_screen(screen, "#vault_status")
+
+
+class _OtherAccountsKeys(_ForeignKeys):
+    async def keys_belong_to_another_account(self):
+        return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_another_accounts_keys_are_said_in_full(size) -> None:
+    app = _StyledVaultHost(_OtherAccountsKeys())
+    async with app.run_test(size=size) as pilot:
+        await wait_until(lambda: isinstance(app.screen, VaultScreen))
+        screen = app.screen
+        sentence = (
+            "The vault keys on this computer belong to another Servonaut account. "
+            "Sign in as that account, or move ~/.servonaut/vault/vault_keys.json somewhere safe to use "
+            "this account here. To switch back, swap the two files."
+        )
+        await wait_until(lambda: sentence in _text(screen, "#vault_status"))
+        await pilot.pause()
+
+        assert sentence in _on_screen(screen, "#vault_status")
+        assert "could not be unlocked" not in _text(screen, "#vault_status")
+        assert not screen.query_one("#vault_workspace").display
+        for button_id in ("vault_setup", "vault_recover", "vault_add_device"):
+            assert screen.query_one(f"#{button_id}", Button).disabled

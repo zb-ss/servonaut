@@ -155,34 +155,16 @@ jobs:
             --record "$WORK/qualification-record.json" \
             --channel stable
 
+  # The whole unit suite, in parts. The publish job needs this job, so it runs
+  # only when every part succeeded.
   test:
     needs: [eligibility, candidate]
     if: needs.eligibility.outputs.publish == 'true'
-    runs-on: ubuntu-latest
-    env:
-      SERVONAUT_TEST_ALL_THEMES: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.eligibility.outputs.revision }}
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        # Match ci.yml — install the optional provider SDKs so tests that
-        # import hcloud / ovh / mcp run their real code paths instead of
-        # failing with ModuleNotFoundError. Without this, the same 8
-        # hetzner tests that block ci would block the release-time publish.
-        run: pip install -e ".[test,hetzner,ovh,mcp,gcp,azure]"
-
-      # The release gate runs the suite in parallel, like ci.yml, so it
-      # finishes within the job time limit.
-      - name: Run tests
-        run: python -m pytest --tb=short -q -n auto
+    permissions:
+      contents: read
+    uses: ./.github/workflows/unit-suite.yml
+    with:
+      revision: ${{ needs.eligibility.outputs.revision }}
 
   publish:
     needs: [eligibility, cadence, test]

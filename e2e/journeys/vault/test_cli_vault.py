@@ -220,6 +220,8 @@ def test_vault_cli_default_factory_setup_device_add_items_binding_and_ca(
         "--set", '{"role_logins": {"member": ["deploy"]}, "interactive_ttl_seconds": 3600}',
     )
     assert updated.returncode == 0, updated.stderr
-    assert "policy.role_logins.member.1: deploy" in updated.stdout
-    assert "policy.interactive_ttl_seconds: 3600" in updated.stdout
+    said = updated.stdout.splitlines()
+    assert said[0] == "The team's certificate rules are saved."
+    assert said[1].startswith("Certificates last 1 h for people")
+    assert "  member: deploy" in said
     fake_cloud.assert_no_unexpected_errors(("PUT", r"/api/v1/teams/example-team/ssh-ca/policy", 422))

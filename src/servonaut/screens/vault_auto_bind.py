@@ -46,6 +46,7 @@ from servonaut.services.vault.errors import vault_failure_reason
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickBox
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.dialogs import (
     DialogActions, DialogBody, DialogContent, DialogFrame, DialogNotificationSpace,
@@ -73,7 +74,7 @@ INTRO = tr(
 )
 
 
-class _AutoBindTrustCheckbox(Checkbox):
+class _AutoBindTrustCheckbox(TickBox):
     """Keep the native consent label complete when it wraps."""
 
     def get_content_height(self, container: Size, viewport: Size, width: int) -> int:
@@ -199,7 +200,7 @@ class VaultAutoBindReviewModal(ButtonKeysMixin, ModalScreen[bool]):
         yield DialogFrame(
             heading=Vertical(*heading),
             body=_AutoBindReviewBody(*items, id="auto_bind_review_scroll"),
-            status=Checkbox(
+            status=TickBox(
                 tr("I checked these fingerprints: pin them"),
                 value=self._all_verified,
                 id="vault_auto_bind_review_use_trusted",

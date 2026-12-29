@@ -29,6 +29,7 @@ from textual.widgets import Button, Input, SelectionList, Static
 from textual.widgets.selection_list import Selection
 
 from servonaut.i18n import tr, trc
+from servonaut.widgets.tick_boxes import TickList
 
 
 @dataclass(frozen=True)
@@ -240,7 +241,7 @@ class FilterableSelection(Vertical):
             yield sort_button
             for tool in self._tools:
                 yield tool
-        yield SelectionList(id=f"{prefix}_list")
+        yield TickList(id=f"{prefix}_list")
 
     def on_mount(self) -> None:
         self._ready = True

@@ -13,6 +13,7 @@ from textual.widgets import Button, Static
 
 from servonaut.screens.vault import VaultRecoveryConfirmModal
 from servonaut.styles import CSS_FILES
+from servonaut.widgets.dialogs.frame import DialogBody
 from tests._async_bounds import wait_until
 
 KEY = "SVRK1-" + "ABCD-" * 12 + "ABCDE"
@@ -62,3 +63,17 @@ async def test_actions_and_hint_stay_inside_the_frame(size: tuple[int, int]) -> 
         for widget in actions:
             assert widget.region.height > 0, widget.id
             assert inner.contains_region(widget.region), (widget.id, widget.region, inner)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(80, 28), (100, 30), (100, 33), (100, 38), (100, 39), (160, 50)])
+async def test_the_whole_key_is_in_view_without_scrolling(size: tuple[int, int]) -> None:
+    app = _Host()
+    async with app.run_test(size=size) as pilot:
+        screen = VaultRecoveryConfirmModal(KEY, cancel_hint=HINT)
+        await app.push_screen(screen)
+        body = screen.query_one(DialogBody)
+        key = screen.query_one("#vault_recovery_key", Static)
+        await _wait_for_settled_layout(pilot, screen, (body, key))
+        assert body.region.contains_region(key.region), (key.region, body.region)
+        assert body.max_scroll_y == 0

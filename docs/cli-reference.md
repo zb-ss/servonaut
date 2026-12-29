@@ -706,6 +706,8 @@ the same step:
 
 Servonaut also keeps your Memory Sync key and your config sync key in your personal vault, as items named "Servonaut Memory Sync key" and "Servonaut config sync key". `servonaut vault items` lists them by those names and never shows their contents; they cannot be deleted while they are in use. Your recovery key (it starts with `SVRK1-`) is the only way back into the vault if you lose all your devices. Without both, the vault and these keys cannot be opened again; see [Starting over](#starting-over-with-an-empty-personal-vault). To move an account that still uses a passphrase, run `servonaut memory move-key-to-vault`; see [Moving an existing account to the vault](memory.md#moving-an-existing-account-to-the-vault).
 
+A computer keeps one vault key file, `~/.servonaut/vault/vault_keys.json`. When it belongs to another Servonaut account, `vault setup`, `vault recover`, `vault devices add` and `vault reset-identity` don't replace it and say so. Sign in as that account, or move the file somewhere safe to use yours here. Keep both files: to switch back, swap them.
+
 Use `servonaut vault devices approve <device-id>` only while comparing the
 six-digit safety code on both devices. A mismatch rejects that registration;
 start again with the new device rather than retrying it. `devices revoke` asks
