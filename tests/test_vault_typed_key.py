@@ -200,3 +200,22 @@ async def test_the_identity_recovery_key_is_asked_again_too(refusal, starts) -> 
         assert _said(modal).startswith(starts) and _said(modal).endswith(".")
         await _continue(app, pilot, "SVRK1-RIGHT")
         await wait_until(lambda: service.typed == ["SVRK1-TYPO", "SVRK1-RIGHT"] and app.screen is screen)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("given", "kept"), [("", "TYPED"), ("GIVEN", "GIVEN")], ids=["nothing given", "a key given"])
+async def test_opening_the_dialog_never_empties_the_field(monkeypatch, given, kept) -> None:
+    opened = VaultSecretPromptModal.on_mount
+
+    def typed_first(modal) -> None:
+        _field(modal).value = "TYPED"
+        opened(modal)
+
+    monkeypatch.setattr(VaultSecretPromptModal, "on_mount", typed_first)
+    app = _StyledVaultHost(_Service())
+    async with app.run_test(size=(160, 50)) as pilot:
+        app.push_screen(VaultSecretPromptModal("Recover", "Type it.", printed_key=True, value=given))
+        await _on_top(app, pilot, VaultSecretPromptModal)
+        await wait_until(lambda: app.focused is _field(app.screen))
+
+        assert _field(app.screen).value == kept

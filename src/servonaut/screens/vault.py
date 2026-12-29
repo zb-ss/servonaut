@@ -310,7 +310,8 @@ class VaultSecretPromptModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
 
     def on_mount(self) -> None:
         field = self.query_one("#vault_secret_input", Input)
-        field.value = self._value
+        if self._value:  # never empties what is in the field already
+            field.value = self._value
         field.focus()
         if self._error:  # only then: the dialog looks as ever without it
             entry = self.query_one(SecretInput)
