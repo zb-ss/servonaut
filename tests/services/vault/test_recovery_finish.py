@@ -154,6 +154,34 @@ async def test_a_maker_who_is_not_the_giver_has_to_be_approved_first(tmp_path: P
 
 
 @pytest.mark.asyncio
+async def test_an_approval_is_advised_only_where_it_leads_on(tmp_path: Path, monkeypatch: Any) -> None:
+    owner = await recovered_elsewhere(tmp_path)
+    monkeypatch.setattr(recovery_read, "makers_not_covered", lambda _case, _covered: {CAROL.identity_id})
+
+    with pytest.raises(VaultUserError) as said:  # Bob waits for an approval, but it is Carol who is not covered
+        await owner.recover(ask=says_yes([]))
+
+    assert "can't check who gave this recovery key" in str(said.value) and "approve who" not in str(said.value)
+    assert owner.asked_for() == []
+
+
+@pytest.mark.asyncio
+async def test_a_key_change_that_fails_again_is_remembered_on_this_computer_too(tmp_path: Path) -> None:
+    owner = await recovered_elsewhere(tmp_path)
+    vault = await owner.client.fetch_vault(VAULT)
+    (pending,) = owner.client.access_blockers(vault)
+    owner.client.approve_identity(vault, pending)
+    owner.service.fail[("POST", "rotate")] = (APIError(status=500, code="server_error", message="oops"), False)
+
+    done = await owner.recover(ask=says_yes([]))
+
+    assert done["vault_key_changed"] is False, done
+    owed = owner.state.rotation_owed(VAULT, ALICE.user_id)
+    assert (owed.version, owed.escrow_id) == (2, owner.key)
+    assert owner.state.ask_before_access(VAULT) == {"user_id": ALICE.user_id, "confirmed": []}
+
+
+@pytest.mark.asyncio
 async def test_a_bare_claim_of_a_grant_to_ourselves_asks_nothing(tmp_path: Path) -> None:
     owner = await lost(tmp_path)
     changed_by(owner, BOB)
