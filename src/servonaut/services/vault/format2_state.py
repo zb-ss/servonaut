@@ -44,6 +44,7 @@ from .recovery_key_v2 import (
 )
 from .recovery_trust import AcceptedRecovery, Baseline, Binding
 from .rewrap_rule import Seen
+from .roster_pins import IdentityPinChangedError
 
 logger = logging.getLogger(__name__)
 
@@ -352,7 +353,7 @@ class Format2State(HeldIdentities):
                 old[vault_id] = {**_record(old, vault_id), **entry}
                 state[_HEADS_V1] = old
 
-        self.update(record)
+        self.update_once_accepted(record)
 
     # --- keys of other people ----------------------------------------------
 
@@ -423,6 +424,7 @@ class Format2State(HeldIdentities):
         yes = frozenset(pair(identity)[:2] for identity in granted)
         later = frozenset(held_back)
         waiting: set[str] = set()
+        asked: frozenset[str] | None = None  # what this read was told waits
 
         def bind(state: dict[str, Any]) -> None:
             waiting.clear()
@@ -459,11 +461,14 @@ class Format2State(HeldIdentities):
                         waiting.add(identity_id)
                         continue
                 new[identity_id] = name
+            if asked is not None and waiting - asked:
+                raise IdentityPinChangedError("another identity holds this id by now")
             if new or table != before:
                 state[_IDENTITY_IDS] = {**table, **new}
 
         self.update_identities(bind)
-        return frozenset(waiting)
+        asked = frozenset(waiting)
+        return asked
 
     def identity_id_proven(self, identity: TrustedIdentity) -> bool:
         """Whether this pin holds the id and has signed something over it."""
@@ -1290,7 +1295,7 @@ class Format2State(HeldIdentities):
         if stored is None or _noted_change(chain, stored) is None:
             return
         listed = None if records is None else listed_recovery_keys(records)
-        self.update(lambda state: _settle_removal(state, chain, user_id, listed, _NOTHING_MADE))
+        self.update_once_accepted(lambda state: _settle_removal(state, chain, user_id, listed, _NOTHING_MADE))
 
     def settle_rotation(
         self, chain: VerifiedChain, *, me: OwnIdentity, records: Iterable[Any] | None,
@@ -1456,7 +1461,7 @@ class Format2State(HeldIdentities):
                     return
             _drop_account(state, _ACCEPTED, vault_id, account)
 
-        self.update(drop)
+        self.update_once_accepted(drop)
 
     # --- adding this computer ----------------------------------------------
 

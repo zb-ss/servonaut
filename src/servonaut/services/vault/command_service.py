@@ -146,6 +146,7 @@ from .team_vault_client import (
     VaultIdentityMissingError,
     VaultItemNotTrustedError,
     VaultItemSignerNotApproved,
+    VaultKeyReportedError,
     VaultStateError,
     _positive_int,
     _uuid,
@@ -3422,6 +3423,7 @@ class VaultCommandService:
         response before its fingerprint is shown.
         """
         matches: list[dict[str, Any]] = []
+        unread = False
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
             if not isinstance(vault_id, str) or is_closed_personal(summary, client_switch(self.vaults)):
@@ -3431,10 +3433,14 @@ class VaultCommandService:
                 self.vaults.verify_vault(vault)
             except VaultIdentityApprovalNeeded:
                 pass  # a closed vault still lists its members: safety numbers come from self-signed identities
-            with self.vaults.identities_of_stop(vault_id):
-                matches += self._matches_in_vault(vault, vault_id, member)
+            except (VaultKeyReportedError, crypto.UnknownSignerError):
+                unread = True
+                continue
+            # Only what is stored: "approved here" must not count what a stopped read merely saw.
+            matches += self._matches_in_vault(vault, vault_id, member)
         if not matches:
-            raise ValueError("no verified vault member matches that selector")
+            also = "; some vaults couldn't be read" if unread else ""
+            raise ValueError(f"no verified vault member matches that selector{also}")
         merged = self._merge_member_matches(matches)
         if len(merged) != 1:
             raise ValueError("member selector is ambiguous; use the numeric user id")

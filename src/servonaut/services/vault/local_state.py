@@ -226,7 +226,7 @@ class VaultLocalState(Format2State):
             _put(state, "reported_grants", vault_id, None)
             _put(state, "ask_before_access", vault_id, {"user_id": user_id, "confirmed": []})
 
-        self.update(settle)
+        self.update_once_accepted(settle)
 
     def accept_recovery(self, accepted: Any, note: Any) -> None:
         """What a recovery goes on with and the note of its key change, in one write before the request."""
@@ -325,7 +325,7 @@ class VaultLocalState(Format2State):
                     raise LocalStateError("Vault version rollback detected")
             heads[vault_id] = {"version": version, "record_hash": record_hash}
 
-        self.update(record)
+        self.update_once_accepted(record)
 
     def record_item_revision(self, item_id: str, revision: int) -> None:
         """Record a verified item revision, rejecting a rollback locally."""

@@ -124,8 +124,7 @@ class VaultNoItemOpensError(VaultRotationBlockedError):
 async def notice(client: Any, vault_id: str) -> list[str]:
     """What to say before the key is typed; raises where typing it could not help."""
     case = await recovery_read.read(client, vault_id)
-    with client.identities_of_stop(vault_id):
-        return await _said_before(client, case)
+    return await _said_before(client, case)
 
 
 async def _said_before(client: Any, case: recovery_setup.Case) -> list[str]:
@@ -183,8 +182,7 @@ async def recover(
     """Recover with the typed key, then change the vault key; *service* is the rotation service."""
     client = service._vaults
     case = await recovery_read.read(client, vault_id)
-    with client.identities_of_stop(vault_id):
-        found, typed, declined = await _up_to_the_key_change(client, case, vault_id, printed, ask)
+    found, typed, declined = await _up_to_the_key_change(client, case, vault_id, printed, ask)
     return await _change_key(service, vault_id, found, typed, declined, ask=ask, key_change=key_change)
 
 

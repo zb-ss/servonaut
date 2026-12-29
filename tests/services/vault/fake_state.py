@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from servonaut.services.vault.format2_state import Format2State
@@ -57,10 +56,10 @@ class FakeState(Format2State):
                 self.data[key] = value
 
 
-def pins_of(path: Path) -> RosterPins:
-    """The identity pins of the state file at *path*, as the app keeps them."""
+def pins_of(state: VaultLocalState) -> RosterPins:
+    """The identity pins kept in *state*, wired as the app wires them."""
     return RosterPins(
-        lambda: VaultLocalState(path).load().get("identity_pins", {}),
-        update=lambda change: VaultLocalState(path).update(
-            lambda state: change(state.setdefault("identity_pins", {}))),
+        lambda: state.load().get("identity_pins", {}),
+        update=lambda change: state.update_identities(
+            lambda data: change(data.setdefault("identity_pins", {}))),
     )

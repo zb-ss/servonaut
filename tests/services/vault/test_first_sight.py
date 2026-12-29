@@ -11,14 +11,18 @@ from typing import Any
 import pytest
 
 from servonaut.services.format2_switch import Format2Switch
-from servonaut.services.vault import crypto
+from servonaut.services.vault import chain, crypto
+from servonaut.services.vault.command_service import VaultCommandService
+from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultIdentityApprovalNeeded, VaultStateError
 
+from test_command_service import _config
 from test_formats import ALICE, BOB
+from test_newer_grants import CAROL, keyed
 from test_team_vault_client import _identity, _team_vault
-from test_vault_reader import vault, wire
+from test_vault_reader import VAULT_ID, Reading, vault, wire
 
 ON = Format2Switch(True, usable=lambda: True)
 OFF = Format2Switch(False)
@@ -331,3 +335,390 @@ def test_an_answer_without_a_vault_id_is_refused_as_incomplete(
 
     with pytest.raises(VaultStateError, match="^vault is missing its verifiable state$"):
         client(tmp_path, switch).verify_vault(answer)
+
+
+@pytest.mark.parametrize("switch", [ON, OFF], ids=["format 2 on", "format 2 off"])
+@pytest.mark.asyncio
+async def test_a_member_search_calls_nobody_approved_from_a_read_that_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, switch: Format2Switch,
+) -> None:
+    """Through the app's own wiring of the pins to its state."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    service = VaultCommandService(SimpleNamespace(format2=switch), SimpleNamespace(user_id=1), _config())
+    answer = {"now": STOPS["a maker to approve"]()}
+
+    async def list_vaults() -> list[dict]:
+        return [{"vault_id": answer["now"]["vault_id"]}]
+
+    async def fetch_vault(_vault_id: str) -> dict:
+        return answer["now"]
+
+    monkeypatch.setattr(service.vaults, "list_vaults", list_vaults)
+    monkeypatch.setattr(service.vaults, "fetch_vault", fetch_vault)
+    before = stored(service.vaults)
+
+    found = await service.verify_member(member="2")
+
+    assert found["identity_id"] == _MEMBER_ID and found["approved_here"] is False
+    assert stored(service.vaults) == before
+
+    another = _identity(b"q" * 32, b"r" * 32, _OTHER_ID, 2, grantable=True)
+    first = team()
+    first["identities"] = {_OWNER_ID: first["identities"][_OWNER_ID], _OTHER_ID: another}
+    first["roster"][1] = {"user_id": 2, "identity": another}
+    answer["now"] = first
+
+    found = await service.verify_member(member="2")
+
+    assert found["identity_id"] == _OTHER_ID and found["approved_here"] is True
+    assert service.pins.current(another) == another["fingerprint"]
+    assert service.vaults.pending_identities(first) == []
+
+
+@pytest.mark.asyncio
+async def test_a_yes_goes_through_after_another_copy_stored_an_identity(tmp_path: Path) -> None:
+    reading = client(tmp_path)
+    answer = team()
+    twin = _identity(bytes([1]) * 32, bytes([101]) * 32, _OTHER_ID, 5, grantable=True)
+    answer["identities"][_OTHER_ID] = twin
+    answer["roster"].append({"user_id": 5, "identity": twin})
+    with pytest.raises(VaultIdentityApprovalNeeded) as caught:
+        reading.verify_vault(answer)
+    theirs = _identity(b"q" * 32, b"r" * 32, _FORMER_ID, 1, grantable=True)
+    reading._pins.observe(theirs)
+    asked: list[str] = []
+
+    def yes(_request: Any, number: str, _changed: bool) -> bool:
+        asked.append(number)
+        return True
+
+    outcome = await IdentityReview(reading).review(answer, caught.value.identities, yes)
+
+    assert len(asked) == 2 and len(outcome["approved"]) == 1 and not outcome["pending"]
+    assert reading.verify_vault(answer)[0] == 1
+    assert reading._pins.current(person(_OWNER_ID, 1)) == person(_OWNER_ID, 1)["fingerprint"]
+
+
+@pytest.mark.parametrize("switch", [ON, OFF], ids=["format 2 on", "format 2 off"])
+def test_a_read_that_loses_to_another_copy_leaves_no_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, switch: Format2Switch,
+) -> None:
+    reading = client(tmp_path, switch)
+    theirs = _identity(b"q" * 32, b"r" * 32, _OWNER_ID, 1, grantable=True)
+    _another_copy_stores(reading, monkeypatch, theirs)
+
+    with pytest.raises(VaultIdentityApprovalNeeded):
+        reading.verify_vault(team())
+
+    assert not reading._state.has_seen_vault(team()["vault_id"])
+    # The vault as that other identity made it opens: nothing is held against it.
+    keys = {name: value for name, value in theirs.items() if name not in ("identity_id", "user_id")}
+    made_by_them = team(creator_seed=ord("q"), owner=keys)
+    assert reading.verify_vault(made_by_them)[0] == 1
+
+
+def test_a_newer_read_that_loses_to_another_copy_leaves_no_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reading = client(tmp_path, me=ALICE)
+    theirs = _identity(b"q" * 32, b"r" * 32, _FORMER_ID, BOB.user_id, grantable=True)
+    _another_copy_stores(reading, monkeypatch, theirs)
+
+    with pytest.raises(VaultIdentityApprovalNeeded):
+        reading.verify_vault(newer())
+
+    assert not reading._state.has_seen_vault(VAULT_ID)
+
+
+@pytest.mark.parametrize("answer, switch, me", [
+    (team, ON, None), (team, OFF, None), (newer, ON, ALICE),
+], ids=["format 1, format 2 on", "format 1, format 2 off", "format 2"])
+def test_a_write_that_fails_leaves_neither_head_nor_identities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: Any, switch: Format2Switch, me: Any,
+) -> None:
+    reading = client(tmp_path, switch, me=me)
+    vault_id, before = answer()["vault_id"], stored(reading)
+    write = reading._state._write
+
+    def full(state: dict[str, Any]) -> None:
+        if state.get("identity_pins"):
+            raise OSError(28, "No space left on device")
+        write(state)
+
+    monkeypatch.setattr(reading._state, "_write", full)
+    with pytest.raises(OSError):
+        reading.verify_vault(answer())
+
+    assert stored(reading) == before and not reading._state.has_seen_vault(vault_id)
+    assert reading._state.first_read(vault_id) is None
+
+    monkeypatch.setattr(reading._state, "_write", write)
+    reading.verify_vault(answer())
+
+    assert reading._state.has_seen_vault(vault_id) and stored(reading) != before
+    assert (reading._state.first_read(vault_id) is not None) is switch.ready
+
+
+@pytest.mark.parametrize("answer, me", [(team, None), (newer, ALICE)], ids=["format 1", "format 2"])
+def test_the_head_and_the_identities_are_one_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: Any, me: Any,
+) -> None:
+    reading = client(tmp_path, me=me)
+    write, seen = reading._state._write, []
+
+    def counted(state: dict[str, Any]) -> None:
+        heads = bool(state.get("vault_heads") or state.get("vault_heads_v2"))
+        seen.append((heads, bool(state.get("identity_pins"))))
+        write(state)
+
+    monkeypatch.setattr(reading._state, "_write", counted)
+    reading.verify_vault(answer())
+
+    assert [step for step in seen if step != (False, False)][0] == (True, True)
+
+
+def _with_second_version(answer: dict) -> dict:
+    """The owner changed the vault key once."""
+    seed, public = bytes([1]) * 32, crypto.x25519_public(b"w" * 32)
+    previous = base64.b64decode(answer["versions"][0]["record_hash"])
+    message = crypto.version_message(answer["vault_id"], answer["scope"], 2, public, previous, _OWNER_ID)
+    signature = crypto.sign(seed, message)
+    answer["versions"].append({
+        "version": 2, "public_key": base64.b64encode(public).decode(),
+        "prev_hash": base64.b64encode(previous).decode(),
+        "record_hash": base64.b64encode(crypto.record_hash(message, signature)).decode(),
+        "creator_identity_id": _OWNER_ID, "signature": base64.b64encode(signature).decode(),
+    })
+    return {**answer, "current_version": 2}
+
+
+def _meanwhile(reading: TeamVaultClient, monkeypatch: pytest.MonkeyPatch, another_writer: Any) -> None:
+    """*another_writer* stores something between this read and its write."""
+    store = reading._state.store_held_identities
+
+    def late() -> None:
+        monkeypatch.setattr(reading._state, "store_held_identities", store)
+        another_writer()
+        store()
+
+    monkeypatch.setattr(reading._state, "store_held_identities", late)
+
+
+def test_a_head_stored_meanwhile_is_read_against(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reading = client(tmp_path)
+    answer = _with_second_version(team())
+    older = base64.b64decode(answer["versions"][0]["record_hash"]).hex()
+    other = VaultLocalState(reading._state._path)
+    _meanwhile(reading, monkeypatch, lambda: other.record_vault_head(answer["vault_id"], 1, older))
+
+    assert reading.verify_vault(answer)[0] == 2
+
+    assert other.load()["vault_heads"][answer["vault_id"]]["version"] == 2
+
+
+def test_a_newer_head_stored_meanwhile_is_read_against(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reading = client(tmp_path, me=ALICE)
+    _meanwhile(reading, monkeypatch, lambda: Reading(tmp_path).read(vault(2)))
+
+    assert reading.verify_vault(newer())[0] == 3
+
+    assert reading._state.known_head(VAULT_ID).version == 3
+
+
+def test_a_first_read_stays_one_when_it_is_read_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reading = client(tmp_path)
+    vault_id = team()["vault_id"]
+    other = VaultLocalState(reading._state._path)
+    head = base64.b64decode(team()["versions"][0]["record_hash"]).hex()
+    theirs = _identity(b"q" * 32, b"r" * 32, _OTHER_ID, 2, grantable=True)
+
+    def another_writer() -> None:
+        other.record_vault_head(vault_id, 1, head)
+        other.update(lambda data: data["identity_pins"].update({"2": theirs["fingerprint"]}))
+
+    _meanwhile(reading, monkeypatch, another_writer)
+
+    assert reading.verify_vault(team())[0] == 1
+
+    assert reading._state.first_read(vault_id) is not None
+
+
+def test_an_id_bound_to_somebody_else_meanwhile_is_asked_about(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reading = client(tmp_path)
+    holder = person(_OWNER_ID, 5)
+    other = VaultLocalState(reading._state._path)
+
+    def another_writer() -> None:
+        fingerprint = bytes.fromhex(holder["fingerprint"])
+        other.update(lambda data: data["identity_pins"].update({"5": holder["fingerprint"]}))
+        trusted = chain.trust_identity(holder, user_id=5, pinned=fingerprint, bound_ids=frozenset())
+        other.bind_identity_ids([trusted])
+
+    _meanwhile(reading, monkeypatch, another_writer)
+
+    with pytest.raises(VaultIdentityApprovalNeeded) as caught:
+        reading.verify_vault(team())
+
+    assert [item.identity_id for item in caught.value.identities] == [_OWNER_ID]
+    assert reading._state.load()["identity_ids"][_OWNER_ID] == f"5:{holder['fingerprint']}"
+    assert not reading._state.has_seen_vault(team()["vault_id"])
+
+
+def test_holding_for_one_state_holds_nothing_for_another(tmp_path: Path) -> None:
+    holding, other = client(tmp_path / "one"), client(tmp_path / "two")
+
+    with holding._state.holding_identities():
+        other._pins.observe(person(_MEMBER_ID, 2))
+        assert json.loads(stored(other))["identity_pins"]
+
+
+def test_an_accepted_read_forgets_what_an_earlier_stopped_one_saw(tmp_path: Path) -> None:
+    reading = client(tmp_path)
+    stopped = team(creator=_FORMER_ID, creator_seed=3, former=(FORMER,))
+    extra = person(_OTHER_ID, 5)
+    stopped["identities"][_OTHER_ID] = extra
+    stopped["roster"].append({"user_id": 5, "identity": extra})
+    with pytest.raises(VaultIdentityApprovalNeeded):
+        reading.verify_vault(stopped)
+
+    reading.verify_vault(team())
+
+    with reading.identities_of_stop(team()["vault_id"]):
+        assert not reading._pins.is_pinned(extra)
+
+
+def test_what_is_approved_while_looking_again_is_stored_at_once(tmp_path: Path) -> None:
+    reading = client(tmp_path)
+
+    with reading._state.seeing_identities([]):
+        reading._pins.observe(person(_MEMBER_ID, 2))
+
+    assert reading._pins.is_pinned(person(_MEMBER_ID, 2))
+
+
+def test_a_held_pin_gives_way_to_one_stored_meanwhile(tmp_path: Path) -> None:
+    reading = client(tmp_path)
+    member = person(_MEMBER_ID, 2)
+    theirs = _identity(b"q" * 32, b"r" * 32, _OTHER_ID, 2, grantable=True)
+    other = VaultLocalState(reading._state._path)
+
+    with reading._state.holding_identities():
+        reading._pins.observe(member)
+        other.update(lambda data: data["identity_pins"].update({"2": theirs["fingerprint"]}))
+
+        assert reading._pins.current(member) == theirs["fingerprint"]
+
+
+def test_an_identity_retired_before_the_yes_is_approved_as_an_earlier_one(tmp_path: Path) -> None:
+    reading = client(tmp_path)
+    answer = team()
+    twin = _identity(bytes([1]) * 32, bytes([101]) * 32, _OTHER_ID, 5, grantable=True)
+    answer["identities"][_OTHER_ID] = twin
+    answer["roster"].append({"user_id": 5, "identity": twin})
+    with pytest.raises(VaultIdentityApprovalNeeded) as caught:
+        reading.verify_vault(answer)
+    later = {**answer, "roster": answer["roster"][1:]}
+
+    reading.approve_identity(later, caught.value.identities[0])
+
+    owner = person(_OWNER_ID, 1)
+    assert reading._pins.is_pinned(owner) and reading._pins.current(owner) is None
+
+
+@pytest.mark.parametrize("accepted", [True, False], ids=["accepted", "refused"])
+def test_listed_keys_are_stored_only_with_an_accepted_vault(tmp_path: Path, accepted: bool) -> None:
+    reading = client(tmp_path, me=ALICE)
+    listed = [keyed(BOB), keyed(CAROL)]
+    answer = newer(
+        identities={entry["identity_id"]: entry for entry in listed},
+        roster=[{"user_id": entry["user_id"], "identity": entry} for entry in listed])
+    before = stored(reading)
+
+    if accepted:
+        reading.verify_vault(answer)
+    else:
+        with pytest.raises(Exception):
+            reading.verify_vault(_signature_of_another_record(answer))
+
+    assert bool(reading._state.load().get("keys_pins")) is accepted
+    assert (stored(reading) == before) is not accepted
+
+
+def _report_note(state: VaultLocalState, _chain: Any) -> tuple[str, Any]:
+    state.set_reported_grant_note(VAULT_ID, {"version": 1})
+    seen = state.reported_grant_note(VAULT_ID)
+    return "reported_grants", lambda: state.settle_reported_grant(VAULT_ID, ALICE.user_id, seen)
+
+
+def _recovery_note(state: VaultLocalState, _chain: Any) -> tuple[str, Any]:
+    state.update(lambda data: data.update(recovery_accepted={VAULT_ID: {str(ALICE.user_id): {}}}))
+    return "recovery_accepted", lambda: state.drop_recovery_accepted(VAULT_ID, ALICE.user_id)
+
+
+def _removal_note(state: VaultLocalState, read: Any) -> tuple[str, Any]:
+    made = {"version": read.head.version, "record_hash": base64.b64encode(read.head.record_hash).decode()}
+    note = {"version": 1, "escrow_ids": ["gone"], "made": {**made, "sealed_ids": []}}
+    state.update(lambda data: data.update(removal_owed={VAULT_ID: {str(ALICE.user_id): note}}))
+    return "removal_owed", lambda: state.settle_noted_removal(read, user_id=ALICE.user_id, records=[])
+
+
+@pytest.mark.parametrize("noted", [_report_note, _recovery_note, _removal_note])
+def test_what_a_read_settles_is_written_with_what_it_saw(tmp_path: Path, noted: Any) -> None:
+    state = client(tmp_path, me=ALICE)._state
+    table, settle = noted(state, Reading(tmp_path).read(vault()))
+    before = json.loads(state._path.read_text())[table]
+
+    with state.holding_identities():
+        settle()
+        assert json.loads(state._path.read_text())[table] == before
+        state.store_held_identities()
+
+    assert json.loads(state._path.read_text()).get(table) != before
+
+
+def test_a_note_that_cannot_be_settled_does_not_stop_the_read(tmp_path: Path) -> None:
+    reading = client(tmp_path, me=ALICE)
+    head = Reading(tmp_path / "apart").read(vault()).head
+    made = {"version": head.version, "record_hash": base64.b64encode(head.record_hash).decode(), "sealed_ids": []}
+    damaged = {"escrow_ids": ["gone"], "made": made}  # no version of its own
+    reading._state.update(lambda data: data.update(removal_owed={VAULT_ID: {str(ALICE.user_id): damaged}}))
+
+    assert reading.verify_vault(newer())[0] == head.version
+
+    assert reading._state.has_seen_vault(VAULT_ID)
+
+
+@pytest.mark.parametrize("stop", ["a reported maker", "an unknown maker"])
+@pytest.mark.asyncio
+async def test_a_member_search_goes_on_past_a_vault_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    service = VaultCommandService(SimpleNamespace(format2=ON), SimpleNamespace(user_id=1), _config())
+    theirs = _identity(b"q" * 32, b"r" * 32, _OWNER_ID, 1, grantable=True)
+    keys = {name: value for name, value in theirs.items() if name not in ("identity_id", "user_id")}
+    readable = team(creator_seed=ord("q"), owner=keys)
+    extra = person(_OTHER_ID, 5)
+    readable["identities"][_OTHER_ID] = extra
+    readable["roster"].append({"user_id": 5, "identity": extra})
+    answers = {"closed": STOPS[stop](), "readable": readable}
+
+    async def list_vaults() -> list[dict]:
+        return [{"vault_id": name} for name in answers]
+
+    async def fetch_vault(vault_id: str) -> dict:
+        return answers[vault_id]
+
+    monkeypatch.setattr(service.vaults, "list_vaults", list_vaults)
+    monkeypatch.setattr(service.vaults, "fetch_vault", fetch_vault)
+
+    answers = {"closed": answers["closed"]}
+    with pytest.raises(ValueError, match="some vaults couldn't be read"):
+        await service.verify_member(member="2")  # listed there, and nothing is taken from it
+
+    answers["readable"] = readable
+    found = await service.verify_member(member="5")
+
+    assert found["identity_id"] == _OTHER_ID

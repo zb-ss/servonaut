@@ -368,8 +368,8 @@ class TeamVaultClient:
         self._state = state
         # Of a read that stopped at who made a version: the answer, and the chain a recovery asks under.
         self._stopped: dict[str, Mapping[str, Any]] = {}
-        # By vault, what a read that stopped saw and did not store.
-        self._unstored: dict[str, list] = {}
+        # By vault, the identities a read saw that was not accepted; none of them is stored.
+        self._held_back: dict[str, list] = {}
         #: Per vault, the identities the latest read of the newer format believed as makers.
         self._makers_read: dict[str, frozenset[str]] = {}
         self._recovering: dict[str, VerifiedChain] = {}
@@ -806,10 +806,8 @@ class TeamVaultClient:
         if current.retired:
             if unstored or not current.registered_again:
                 self._pins.approve_retired(identity)
-        elif not current.registered_again:
+        elif unstored or not current.registered_again:
             self._pins.observe(identity, confirm_changed=True, shown=pending.replaces)
-        elif unstored:
-            self._pins.observe(identity)
         self.roster.approve(identity)  # one yes: the pin and the id it came under
         self._add_to_known(vault, identity)
 
@@ -975,14 +973,15 @@ class TeamVaultClient:
     ) -> tuple[int, bytes]:
         """Verify all referenced identities and the complete version chain.
 
-        What the read learns about other people's identities is stored once the
-        vault was accepted; a read that stops stores none of it.
+        What the read learns about other people's identities is stored together
+        with the head once the vault was accepted; a read that stops stores none
+        of it.
 
         A current identity that is unconfirmed or differs from its pin is left
         untrusted instead of failing the vault.
         """
         vault_id = str(vault.get("vault_id", ""))
-        self._unstored.pop(vault_id, None)
+        self._held_back.pop(vault_id, None)
         # Filled by the first pass that gets there, so that a second one does not ask again.
         first: list[bool] = []
         for last_try in (False, True):
@@ -990,12 +989,14 @@ class TeamVaultClient:
                 try:
                     return self._read_vault(
                         vault, first=first, confirm_changed_identities=confirm_changed_identities)
-                except IdentityPinChangedError:
-                    # Another copy of the app stored another identity meanwhile: read against that one.
-                    if last_try:
+                except (IdentityPinChangedError, VaultHeadMovedError, VaultRefused) as exc:
+                    # Another copy of the app stored an identity or a head meanwhile: read against that.
+                    moved = not isinstance(exc, VaultRefused) or exc.code == "head_moved"
+                    if last_try or not moved:
+                        self._held_back[vault_id] = list(held)
                         raise
                 except Exception:
-                    self._unstored[vault_id] = list(held)
+                    self._held_back[vault_id] = list(held)
                     raise
 
     @contextmanager
@@ -1004,7 +1005,7 @@ class TeamVaultClient:
 
         For what goes on from such a read.  None of them is stored by this.
         """
-        held = self._unstored.get(vault_id)
+        held = self._held_back.get(vault_id)
         if held is None:
             yield
             return

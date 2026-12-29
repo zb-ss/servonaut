@@ -45,7 +45,7 @@ def switched_on(service: _Service, tmp_path) -> _Service:
     state = VaultLocalState(tmp_path / "state.json")
 
     def update_pins(change) -> None:
-        state.update(lambda held: change(held.setdefault("identity_pins", {})))
+        state.update_identities(lambda held: change(held.setdefault("identity_pins", {})))
 
     async def get(_path: str) -> dict:
         return {}

@@ -2,15 +2,15 @@
 
 A read takes in who is listed before it knows whether the vault is accepted.
 What it would remember about them is held here: the read sees it, and it is
-stored in one write when the vault was accepted.  A read that stops leaves the
-stored identities as they were.
+stored in one write when the vault was accepted, together with its head and
+what the read settles.  A read that stops leaves all of that as it was.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import crypto
@@ -25,6 +25,8 @@ class _Held:
     changes: list[Change]
     # False: only looked at again, and what is written meanwhile goes to the store.
     keeping: bool
+    # Stored in the same write and never shown: the head and what it settles.
+    accepted: list[Change] = field(default_factory=list)
     # A task started meanwhile has a copy of the context and may outlive the ``with``.
     over: bool = False
 
@@ -79,8 +81,17 @@ class HeldIdentities:
         change(self.load())  # refuses now what it would refuse when stored
         held.changes.append(change)
 
+    def update_once_accepted(self, change: Change) -> None:
+        """``update`` for what only an accepted vault may leave behind: its head and what that settles."""
+        held = self._held()
+        if held is None or not held.keeping:
+            self.update(change)
+            return
+        change(self.load())  # refuses now what it would refuse when stored
+        held.accepted.append(change)
+
     def store_held_identities(self) -> None:
-        """Store what is held, in one write, checked against what is stored by then.
+        """Store all that is held, in one write, checked against what is stored by then.
 
         A change that no longer applies raises, and then nothing is stored.
         What comes after this goes to the store at once.
@@ -88,7 +99,7 @@ class HeldIdentities:
         held = self._held()
         if held is None or not held.keeping:
             return
-        changes = list(held.changes)
+        changes = [*held.changes, *held.accepted]
 
         def store(state: dict[str, Any]) -> None:
             for change in changes:
@@ -97,6 +108,7 @@ class HeldIdentities:
         if changes:
             self.update(store)
         held.changes.clear()
+        held.accepted.clear()
         held.keeping = False
 
     def _held(self) -> _Held | None:
