@@ -2025,7 +2025,19 @@ class VaultScreen(
         table = self.query_one("#vault_table", DataTable)
         table.clear(columns=True); table.add_columns(tr("Name"), tr("Platform"), tr("Status"), tr("Device ID"))
         for row in self._devices:
-            table.add_row(cell(self.scrub_text(row.get("name") or "")), cell(self.scrub_text(row.get("platform") or "")), cell(self.scrub_text(device_status_label(row.get("status")))), cell(self.scrub_text(row.get("device_id") or "")))
+            table.add_row(cell(self.scrub_text(self._device_row_name(row) or "")), cell(self.scrub_text(row.get("platform") or "")), cell(self.scrub_text(device_status_label(row.get("status")))), cell(self.scrub_text(row.get("device_id") or "")))
+
+    def _device_row_name(self, row: Mapping[str, Any]) -> object:
+        """A listed device's name, marked where it is this computer.
+
+        Demo mode shows this computer's name as "this computer" already.
+        """
+        name = row.get("name")
+        own = row.get("device_id") and row.get("device_id") == self._own_device_id()
+        if not own or getattr(self.app, "demo_mode", False):
+            return name
+        name = name or tr("Unnamed")
+        return tr("{name} (this computer)", name=name)
 
     def _render_roster(self) -> None:
         self._records_heading("roster", len(self._roster), scoped=True)
@@ -2435,7 +2447,7 @@ class VaultScreen(
 
     def _device_facts(self, row: Mapping[str, Any]) -> list[Content]:
         return [
-            self._title_fact(row.get("name"), row.get("status"), device_status_label(row.get("status"))),
+            self._title_fact(self._device_row_name(row), row.get("status"), device_status_label(row.get("status"))),
             *(self._own_safety_facts()
               if row.get("device_id") and row.get("device_id") == self._own_device_id() else []),
             self._fact(tr("Platform"), row.get("platform")),
@@ -2880,6 +2892,8 @@ class VaultScreen(
     async def _on_pending_device_event(self, device: Mapping[str, Any]) -> None:
         """Present only a REST-reread pending-device summary to the approver."""
         self._status(tr("A new device is waiting for approval."))
+        self._note_waiting_devices([device], keep=True)
+        self._apply_action_state()
         await show_pending_device(self.app, self._service(), device)
 
     async def _load(self) -> None:
@@ -2910,6 +2924,8 @@ class VaultScreen(
             return
         if isinstance(status, Mapping):
             self._identity_status = status
+            remote = status.get("remote")
+            self._note_waiting_devices(remote.get("devices") if isinstance(remote, Mapping) else None)
         if readiness not in {"unverified", "ready"}:
             self._resume_after_update_refusal()
         if readiness == "first_user":
@@ -3363,7 +3379,7 @@ class VaultScreen(
                 reason=name_failure,
             ))
         else:
-            self._status(tr("Items loaded. Use Rename key, Delete key or Delete multiple on SSH keys; press V to reveal."))
+            self._status(tr("Items loaded. Use Rename key, Delete key or Delete multiple on SSH keys; press v to reveal."))
 
     def _reported_items_line(self, service: Any, vault_id: str) -> Optional[str]:
         """While the key change is due: which of these items the reported member saved."""
@@ -3452,6 +3468,7 @@ class VaultScreen(
                 "REVEAL",
                 tr("Reveal"),
                 severity="warning",
+                consequences_label=tr("Good to know:"),
             ),
             callback,
         )
@@ -4148,6 +4165,7 @@ class VaultScreen(
                     "ROTATE",
                     tr("Rotate key"),
                     severity="warning",
+                    consequences_label=tr("Good to know:"),
                 ),
                 confirmed, self._selected_vault_id or "", only_when_due=True,
             )
@@ -4229,6 +4247,7 @@ class VaultScreen(
                 if not identity or not expires_at:
                     raise RuntimeError("missing pending-device approval state")  # not-ui: developer error
                 work.say(tr("Waiting for another device to approve “{name}”…", name=name))
+                self._say_who_approves()
                 self._status(tr(
                     "On a device where your vault is unlocked, open Vault, choose Devices, select “{name}” "
                     "and choose Approve device. No other device? Choose Stop waiting, then Recover.",
@@ -4239,6 +4258,7 @@ class VaultScreen(
             # Once the keys are stored only the person's own stop removes them.
             saved = _computer_keys_saved(service)
             removing = self._stopped_adding and saved is not None
+            self._set_identity_state(self._identity_state)  # nothing is waited for any more
             said = None if removing and saved == "owed" else saved
             self._say_stopped_adding(said)  # at once: telling the service may take long
             await _cancel_pending_device(service, remove_saved=removing)
@@ -4248,6 +4268,7 @@ class VaultScreen(
             raise
         except Exception as exc:
             _log_identity_failure("device registration", exc)  # not-ui: log field
+            self._set_identity_state(self._identity_state)
             await _cancel_pending_device(service)
             if self._newer_on() and self._adding_refused(exc):
                 return
@@ -4264,6 +4285,14 @@ class VaultScreen(
                 tr("Not taken over, {entry}", entry=self.scrub_for_display(str(entry))),
                 severity="warning", markup=False)
         await self._load()
+
+    def _say_who_approves(self) -> None:
+        """While this computer waits, adding it again is not what helps."""
+        if not self._newer_on():
+            return
+        next_step = self.query_one("#vault_next_step", Static)
+        next_step.update(self.scrub_for_display(tr("Next: Approve this computer on a computer that opens your vaults")))
+        next_step.add_class("-shown")
 
     def _say_stopped_adding(self, saved: Optional[str]) -> None:
         """What is left of the computer whose adding was stopped, by what is stored."""
@@ -4296,6 +4325,7 @@ class VaultScreen(
                 "replace",  # not-ui: the word to type
                 tr("Replace"),
                 severity="warning",
+                consequences_label=tr("Good to know:"),
             )):
                 accepted.append(conflict)
         return accepted
@@ -4352,6 +4382,7 @@ class VaultScreen(
         # The list names this computer too, so demo mode has to know its name.
         self._device_name = self._device_name or _device_name(service)
         self._table_mode = "devices"
+        self._note_waiting_devices(self._devices)
         self._render_devices()
         self._status(tr("Device list loaded. To approve a pending device, select it and choose Approve device, then compare its safety number."))
         pending = next((row for row, device in enumerate(self._devices) if device.get("status") == "pending"), None)
@@ -4408,6 +4439,7 @@ class VaultScreen(
         except Exception as exc:
             self.app.notify(tr("Device approval failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
+        await self._reread_devices(service, device_id)
         self._status(tr("Device approved: it can open your vaults now."))
         if self._newer_on() and self._say_left_out(result):
             return
@@ -4420,6 +4452,27 @@ class VaultScreen(
                     count=left_out,
                 ),
                 severity="warning", markup=False)
+
+    async def _reread_devices(self, service: Any, device_id: str) -> None:
+        """Show the devices as they are after an approval, with the cursor on the approved one."""
+        try:
+            async with self._busy(tr('Loading devices…')):
+                listed = await _invoke(service, "list_devices")
+            rows = [dict(row) for row in listed or [] if isinstance(row, Mapping)]
+        except Exception as exc:  # noqa: BLE001 - the approval went through all the same
+            logger.info("Could not read the devices again (%s)", loggable_failure(exc))
+            rows = [{**row, "status": "active"} if row.get("device_id") == device_id else row
+                    for row in self._devices]
+        self._note_waiting_devices(rows)
+        if self._table_mode != "devices":
+            return
+        self._devices = rows
+        self._render_devices()
+        at = next((index for index, row in enumerate(rows) if row.get("device_id") == device_id), None)
+        if at is not None:
+            self.query_one("#vault_table", DataTable).move_cursor(row=at)
+        self._sync_facts()
+        self._apply_action_state()
 
     def action_recover(self) -> None:
         if not self._allows_identity_action(*_NEEDS_THIS_DEVICE):
@@ -4828,15 +4881,17 @@ class VaultScreen(
                 if vault.get("vault_id") == vault_id:
                     self.query_one("#vault_table", DataTable).move_cursor(row=row)
                     break
-            if imported_count > 0 and any(
+            bindable = sum(
                 isinstance(reference, Mapping)
                 and reference.get("source") == "ssh"
                 and reference.get("type") != "break_glass"
                 for reference in references
-            ):
-                self._status(tr(
-                    "{summary} Next: use Bind to server or Auto-bind keys to attach this key to a server.",
-                    summary=message,
+            )
+            if imported_count > 0 and bindable:
+                self._status(trn(
+                    "{summary} Use Bind to server or Auto-bind keys to attach this key to a server.",
+                    "{summary} Use Bind to server or Auto-bind keys to attach these keys to a server.",
+                    count=bindable, summary=message,
                 ))
                 self._next_action = "vault_bind_key"
             else:
@@ -5072,7 +5127,7 @@ class VaultScreen(
                 Content.assemble(
                     literal(tr("Vault: {name}", name=self._vault_label(selected))), "\n",
                     self._words(
-                        tr("Everybody who can open this vault gets a new vault key; the old one stops working."),
+                        tr("Everybody with access gets a new key. The old one stops working."),
                         tr("A new vault key version will replace every current grant."),
                     ),
                 ),
@@ -5086,6 +5141,7 @@ class VaultScreen(
                 self._words("CHANGE", "ROTATE"),  # not-ui: the word to type
                 self._words(tr("Change vault key"), tr("Rotate")),
                 severity="warning",
+                consequences_label=tr("Good to know:"),
             ),
             callback, vault_id,
         )

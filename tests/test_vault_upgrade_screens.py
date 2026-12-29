@@ -419,7 +419,7 @@ async def test_the_one_removed_keys_label_is_filled_in_and_the_new_key_is_named(
         await wait_until(lambda: isinstance(opened.app.screen, NewRecoveryKeyModal))
         dialog = opened.app.screen
         await wait_until(lambda: dialog.focused is not None)
-        assert dialog.focused.id == "vault_recovery_cancel"
+        assert dialog.focused.id == f"vault_recovery_group_{dialog._checks[0]}"
         await _keep(opened, dialog)
         said = opened.text()
         assert f"“{VAULT}” now uses stronger encryption." in said

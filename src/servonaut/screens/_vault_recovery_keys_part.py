@@ -391,6 +391,7 @@ class RecoveryKeysPart:
         try:
             async with self._busy(tr("Loading the vault's recovery keys…")):
                 listed = await self._service().list_recovery_keys(vault_id=vault_id)
+                await self._note_after_change(self._service())
         except Exception as exc:  # noqa: BLE001 - what happened is said all the same
             unread = tr("The list could not be read again ({reason}).",
                         reason=self.scrub_text(self.failure_reason(exc)))

@@ -53,6 +53,7 @@ class ConfirmActionScreen(CloseWhenShownMixin, ModalScreen[bool]):
         severity: str = "danger",
         *,
         description_on_demo_toggle: Callable[[], Content] | None = None,
+        consequences_label: str | None = None,
     ) -> None:
         """Initialize the confirmation modal.
 
@@ -67,6 +68,8 @@ class ConfirmActionScreen(CloseWhenShownMixin, ModalScreen[bool]):
             action_label: Label for the confirm button.
             severity: "danger" (red) or "warning" (amber).
             description_on_demo_toggle: Rebuilds sensitive preview text after a demo toggle.
+            consequences_label: Heading of the list where it doesn't name actions;
+                "This will:" otherwise.
         """
         super().__init__(classes="dialog-screen")
         self._title = title
@@ -76,6 +79,7 @@ class ConfirmActionScreen(CloseWhenShownMixin, ModalScreen[bool]):
         self._action_label = action_label
         self._severity = severity
         self._description_on_demo_toggle = description_on_demo_toggle
+        self._consequences_label = consequences_label
 
     def compose(self) -> ComposeResult:
         """Compose the confirmation modal UI."""
@@ -108,7 +112,7 @@ class ConfirmActionScreen(CloseWhenShownMixin, ModalScreen[bool]):
                     id="modal_description",
                     classes="dialog-description",
                 ),
-                Static(tr("This will:"), id="consequences_label"),
+                Static(self._consequences_label or tr("This will:"), id="consequences_label"),
                 *consequence_widgets,
             ),
             status=Vertical(

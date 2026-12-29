@@ -123,8 +123,8 @@ class VaultRecoveryLabelModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[
 class NewRecoveryKeyModal(CloseWhenShownMixin, VaultRecoveryConfirmModal):
     """The new key of a vault, with what to write on its sheet."""
 
-    # Cancel is the harmless answer, from the first moment; the fields are one Tab away.
-    AUTO_FOCUS = "#vault_recovery_cancel"
+    # What is typed goes into the first field. Enter in an empty field confirms nothing.
+    AUTO_FOCUS = "#vault_recovery_confirm_modal Input"
 
     def __init__(
         self, printed: str, *, vault: Name, label: Name, key: Name, cancel: str = "", cancel_hint: str = "",

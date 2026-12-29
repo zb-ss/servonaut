@@ -425,7 +425,7 @@ async def test_not_keeping_the_shown_key_makes_none(size) -> None:
         screen = await _open(app, pilot)
         dialog = await _to_key_dialog(app, pilot, screen)
         cancel = dialog.query_one("#vault_recovery_cancel", Button)
-        assert cancel.has_focus
+        assert dialog.query_one(f"#vault_recovery_group_{dialog._checks[0]}", Input).has_focus
         assert dialog.region.contains_region(cancel.region)
         sheet = dialog.query_one("#vault_recovery_sheet", Static)
         assert sheet.render().plain == "Write on the sheet: Personal · Office safe · 33333333, then the key:"
@@ -490,7 +490,7 @@ async def test_the_result_says_what_became_of_the_key(made, says, never) -> None
 
 
 @pytest.mark.asyncio
-async def test_no_field_of_the_shown_key_has_the_focus_even_for_a_moment(monkeypatch) -> None:
+async def test_the_first_field_has_the_focus_from_the_first_moment(monkeypatch) -> None:
     focused: list[str | None] = []
     set_focus = NewRecoveryKeyModal.set_focus
 
@@ -504,7 +504,7 @@ async def test_no_field_of_the_shown_key_has_the_focus_even_for_a_moment(monkeyp
         dialog = await _to_key_dialog(app, pilot, await _open(app, pilot))
         await wait_until(lambda: dialog.focused is not None)
         await pilot.pause()
-        assert set(focused) == {"vault_recovery_cancel"}, focused
+        assert set(focused) == {f"vault_recovery_group_{dialog._checks[0]}"}, focused
 
 
 @pytest.mark.asyncio

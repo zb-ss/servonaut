@@ -189,7 +189,11 @@ def description_lines(
     if vault is None:
         return [tr("This starts a replacement identity request."), *_general_lines(impact, scrub, newer)]
     lines = _vault_lines(vault, scrub, newer)
-    lines.append(tr("To keep it, cancel and let somebody else in first with Process grants."))
+    if newer and vault.may_make_recovery_key:
+        lines.append(tr("To keep it, cancel and let somebody else in first with Process grants, or make a "
+                        "recovery key with New recovery key."))
+    else:
+        lines.append(tr("To keep it, cancel and let somebody else in first with Process grants."))
     if len(impact.team_vaults) > 1:
         lines.append(tr("Team vaults at stake, each asked about in turn: {names}",
                         names=_names(tuple(other.name for other in impact.team_vaults), scrub)))
@@ -210,6 +214,7 @@ def _dialog(
         tr("Reset vault identity"), literal("\n".join(lines)),
         [tr("Existing team grants require approval again.")],
         vault.confirm_word if vault else "RESET", tr("Reset"), severity="danger",
+        consequences_label=tr("Good to know:"),
     )
 
 

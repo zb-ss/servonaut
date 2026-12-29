@@ -1101,8 +1101,12 @@ class VaultCloud(VaultFormat2, VaultRecovery):
     def create_personal(self, user_id: int, body: dict[str, Any], *, team_slug: Optional[str] = None) -> tuple[int, dict[str, Any]]:
         with self._lock:
             identity = self._identity(user_id)
-            if identity is None or not identity["grantable"]:
+            if identity is None:
                 return 409, {"error": {"code": "no_identity", "message": "A grantable identity is required"}}
+            if identity.get("trust_status") == "compromised":
+                return 409, {"error": {"code": "identity_compromised", "message": "Identity is compromised"}}
+            if not identity["grantable"]:
+                return 409, {"error": {"code": "identity_unconfirmed", "message": "Confirm your vault identity first"}}
             kind = "team" if team_slug is not None else "personal"
             existing = next((v for v in self._vaults.values() if v["kind"] == kind and ((v.get("team") or {}).get("slug") == team_slug if team_slug else v["owner_user_id"] == user_id)), None)
             if existing:
