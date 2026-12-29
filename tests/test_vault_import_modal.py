@@ -1548,3 +1548,36 @@ async def test_team_vault_note_and_key_rows_stay_visible_with_the_real_css(tmp_p
             assert note.region.bottom <= listing.region.y
             # At least three key rows are on screen without scrolling.
             assert listing.region.height >= 3 and listing.region.bottom <= screen_region.bottom
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["bitwarden", "ssh"])
+async def test_a_dialog_closed_at_once_starts_nothing(tmp_path: Path, monkeypatch, source: str) -> None:
+    """Closed between opening and loading: no unlock prompt over the page below, and no search for keys."""
+    from textual.app import App
+
+    begin, begun, started = VaultImportModal._start_initial_source, [], []
+
+    def closed_first(modal) -> None:
+        modal.dismiss(None)
+        begin(modal)
+        begun.append(modal._source)
+
+    async def load(modal) -> None:
+        started.append(modal._source)
+
+    monkeypatch.setattr(VaultImportModal, "_start_initial_source", closed_first)
+    monkeypatch.setattr(VaultImportModal, "_load_bitwarden", load)
+    monkeypatch.setattr(VaultImportModal, "_load_local", load)
+    app = App()
+    async with app.run_test(size=(120, 36)) as pilot:
+        below = app.screen
+        app.push_screen(VaultImportModal(
+            _service(), "team-vault-1", tmp_path, session_service=MagicMock(), resolver=MagicMock(),
+            initial_source=source))
+        await wait_until(lambda: bool(begun))
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert started == []
+        assert app.screen is below

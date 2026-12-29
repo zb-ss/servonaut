@@ -1960,7 +1960,8 @@ async def test_bw_vault_manager_migrate_to_vault_preselects_and_picks_target() -
             and bool(app_many.screen.query("#vault_import_confirm"))
         )
         modal = app_many.screen
-        await wait_until(lambda: not modal._loading)
+        # Not loading is also true before the loading begins: wait for what it brings.
+        await wait_until(lambda: len(modal._bw_items) == 3 and not modal._loading)
         assert modal._vault_id == "v-team"
         assert modal._allow_break_glass is False
         assert modal._team_vault is True
