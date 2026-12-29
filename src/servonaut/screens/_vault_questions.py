@@ -320,6 +320,10 @@ class VaultQuestions:
         def vault_name() -> str:
             return self._show(self._vault_name)
 
+        if kind == "giver" and getattr(question, "giver", None) is not None:
+            from servonaut.screens.vault_recover import VaultRecoveryGiverScreen
+
+            return VaultRecoveryGiverScreen(question, vault_name=vault_name, **given)
         if kind in ("items", "reported_items") and getattr(question, "items", None):
             step = None
             if kind == "items":

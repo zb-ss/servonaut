@@ -105,6 +105,8 @@ class GiverFacts:
     noted_name: str = ""
     #: The member list shows an identity of that person, so an ``earlier`` one has a successor.
     newer_listed: bool = False
+    #: The number an older Servonaut shows for this identity; ``""``: it shows the same one.
+    older_number: str = ""
 
 
 def standing(facts: GiverFacts) -> Standing:

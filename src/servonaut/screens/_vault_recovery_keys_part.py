@@ -89,7 +89,7 @@ def made_notes(app: Any, made: Any, scrub: Callable[[object], str]) -> list[str]
     answer = made if isinstance(made, Mapping) else {}
     said = [scrub(said_words(app, note)) for note in answer.get("notes") or ()]
     if answer.get("recovery_keys_line"):
-        said.append(scrub(answer["recovery_keys_line"]))
+        said.append(scrub(said_words(app, answer["recovery_keys_line"])))
     return said
 
 
@@ -103,7 +103,7 @@ class RecoveryKeysPart:
     #: Removed here and listed again, learnt when a list was read: ``{(vault, key): (label, may remove)}``.
     _newer_listed_again: Optional[dict[tuple[str, str], tuple[str, bool]]] = None
     #: The next step of the view: the status line it belongs to and its words.
-    _recovery_step: Optional[tuple[str, str]] = None
+    _recovery_step: Optional[tuple[str, str, str]] = None
 
     def _offers_recovery_keys(self, selected: Optional[Mapping[str, Any]]) -> bool:
         """Whether the recovery key view is offered."""
@@ -223,14 +223,14 @@ class RecoveryKeysPart:
         stays where it is, so the line stays in view on a small terminal and no
         button that removes something is one key away.
         """
-        self._recovery_step = (self._status_raw, text)
+        self._recovery_step = (self._table_mode, self._status_raw, text)
         self._apply_roles()
 
     def _recovery_next_step(self) -> Optional[str]:
-        if self._table_mode != "recovery_keys" or self._recovery_step is None:
+        if self._recovery_step is None:
             return None
-        said, text = self._recovery_step
-        return text if said == self._status_raw else None
+        view, said, text = self._recovery_step
+        return text if (view, said) == (self._table_mode, self._status_raw) else None
 
     def _render_recovery_keys(self) -> None:
         """Fill the table with the loaded recovery keys."""
@@ -414,6 +414,7 @@ class RecoveryKeysPart:
                         vault=lambda: self.scrub_text(name), label=lambda: self.scrub_text(_label_of(row)),
                         key=lambda: self.scrub_text(short_id(escrow_id)),
                         others=(opening or None) if others_stay else 0)
+                    dialog.name_first(await self._first_recipients(vault_id))
                     if await dialogs.answer_of(self.app, dialog) is not True:
                         return False
                 confirmed.append(True)

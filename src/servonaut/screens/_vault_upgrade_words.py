@@ -45,10 +45,11 @@ class Words:
 
     def __init__(
         self, overview: Any, *, show: Callable[[object], str], hide_name: Callable[[object], str],
-        own_id: Optional[int], demo: bool,
+        own_id: Optional[int], demo: bool, said: Callable[[str], str],
     ) -> None:
         self.overview, self.review = overview, overview.review
         self._show, self._hide_name, self._own_id, self._demo = show, hide_name, own_id, demo
+        self._said = said
         people = overview.in_full.get("people") if isinstance(overview.in_full, Mapping) else None
         self._people = {row[0]: (row[1], row[2]) for row in people or ()}
         self._names = self._unambiguous()
@@ -94,7 +95,8 @@ class Words:
         role = self.overview.roles.get(user_id, "")
         if role:
             parts.append(f" · {self._show(role_label(role))}")
-        said = "; ".join([*marks, *(self._show(mark) for mark in self.overview.marks.get(user_id, ()))])
+        noted = (self._show(self._said(mark)) for mark in self.overview.marks.get(user_id, ()))
+        said = "; ".join([*marks, *noted])
         if said:
             parts.append(f" ({said})")
         return Content.assemble(*parts)
@@ -378,10 +380,19 @@ class Words:
         return lines
 
 
-def blocker_words(code: str, *, personal_opens: bool) -> tuple[str, str]:
-    """``(why, what to do)`` for a blocker; the advice is empty where there is none."""
+def blocker_words(code: str, *, personal_opens: bool, said: Callable[[str], str]) -> tuple[str, str]:
+    """``(why, what to do)`` for a blocker; the advice is empty where there is none.
+
+    *said* words the service's own sentence, used where this screen has none.
+    """
+    own = _own_blocker_words(personal_opens)
+    return own.get(code) or (said(StepRefused.texts.get(code, code)), "")
+
+
+def _own_blocker_words(personal_opens: bool) -> dict[str, tuple[str, str]]:
+    """The blockers this screen has words of its own for."""
     update = tr("Choose Refresh on the Vault screen, then try again.")
-    known = {
+    return {
         "already_upgraded": (tr("This vault uses stronger encryption already."), ""),
         "upgrades_unavailable": (
             tr("The Servonaut service does not offer this upgrade yet."), tr("Try again later.")),
@@ -394,8 +405,18 @@ def blocker_words(code: str, *, personal_opens: bool) -> tuple[str, str]:
         "recovery_key_owner_only": (
             tr("This vault has a recovery key, so only its owner can upgrade it."), tr("Ask the vault's owner.")),
     }
-    return known.get(code) or (StepRefused.texts.get(code, code), "")
 
 
 def is_blocker(code: object) -> bool:
     return code in StepRefused.texts
+
+
+def worded_refusal(exc: BaseException) -> str:
+    """The blocker code of a refused step this screen has words for, else empty.
+
+    The service refuses a step before it sends a change, so such a refusal
+    leaves the vault as it was.
+    """
+    cause = exc.__cause__
+    code = cause.code if isinstance(cause, StepRefused) else ""
+    return code if is_blocker(code) and code in _own_blocker_words(False) else ""

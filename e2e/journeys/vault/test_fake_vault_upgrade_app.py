@@ -1226,3 +1226,71 @@ async def test_a_stop_before_the_grant_is_finished_by_the_next_run(fake_cloud):
 
     assert await recovery_setup.finish_noted(here.vaults, vault_id) == {"recovery_keys_granted": 1}
     assert await recovery_reminder.lines(here.vaults) == []
+
+
+# -- a refused step comes before any change is sent ---------------------------------
+
+
+def _writes(world: World) -> list[str]:
+    """Every request from now on that is not a read."""
+    sent: list[str] = []
+    call = world.call
+
+    def noted(method: str, path: str, *args: Any, **more: Any) -> Any:
+        if method != "GET":
+            sent.append(f"{method} {path}")
+        return call(method, path, *args, **more)
+
+    world.call = noted
+    return sent
+
+
+@pytest.mark.parametrize("point", [
+    "kem_unavailable", "already_upgraded", "upgrades_unavailable", "a_blocker", "review_changed",
+    "a_new_question", "access_unaccounted",
+])
+@pytest.mark.asyncio
+async def test_a_refused_step_leaves_the_service_without_a_single_write(fake_cloud, monkeypatch, point):
+    world = World(fake_cloud)
+    confirm: Any = lambda overview: True
+    ask: Any = None
+    if point == "a_blocker":  # the reader's own keys were never published
+        vault_id = world.team()
+        world.publish(MEMBER)
+        here = computer(world, "here")
+    else:
+        vault_id, here = await team(world, member_publishes=point != "review_changed")
+    if point == "kem_unavailable":
+        monkeypatch.setattr(Format2Switch, "usable", lambda switch: False)
+    elif point == "already_upgraded":
+        await upgraded(here, vault_id)
+    elif point == "upgrades_unavailable":
+        world.cloud.set_format2(publish_keys=True, upgrades=False)
+    elif point == "review_changed":  # a member turns up with keys between the yes and the second reading
+        def confirm(overview: Any) -> bool:
+            world.publish(MEMBER)
+            return True
+    elif point == "a_new_question":  # an item needs a decision that the first reading did not ask for
+        def confirm(overview: Any) -> bool:
+            theirs = "77777777-7777-4777-8777-777777777777"  # leak-guard:allow, an invented id
+            world.cloud.set_member_role(vault_id, MEMBER, "admin")
+            _write_item(world.cloud, vault_id, world.member, theirs)
+            world.cloud.report_identity_compromised(MEMBER)
+            stored(world, vault_id)["rotation"] = {**stored(world, vault_id)["rotation"], "required": False}
+            return True
+
+        def ask(question: KeyChangeQuestion) -> bool:
+            return True
+    elif point == "access_unaccounted":
+        def unaccounted(*args: Any, **facts: Any) -> Any:
+            raise StepRefused("access_unaccounted", user_id=MEMBER)
+
+        monkeypatch.setattr(upgrade, "review_upgrade", unaccounted)
+    sent = _writes(world)
+
+    with pytest.raises(VaultUserError) as refused:
+        await upgraded(here, vault_id, confirm=confirm, ask=ask)
+
+    cause = refused.value.__cause__
+    assert isinstance(cause, StepRefused), refused.value
+    assert sent == []

@@ -182,7 +182,7 @@ _SAID_BY_THE_SERVICE = {
 _SAID_OF_A_MEMBER = (
     "The service says it was {name}, {role} of this team. This computer first saw their vault identity shortly "
     "before it lost access, or after that.")
-_REPORTED = (
+REPORTED = (
     "That identity was reported as lost or stolen. Whoever had it may have read or changed items in this vault. "
     "You're shown every item saved with it before it's kept.")
 _NOT_REPORTED = "No report about that identity is known here."
@@ -231,7 +231,7 @@ def about_giver(
     """
     nothing = giver.nothing_known and not giver.known_before
     lines = [(_GIVER_NOTHING_TO_COMPARE if nothing else _GIVER_KNOWN).format(vault=vault_name), _who_gave(giver)]
-    lines.append(_REPORTED if giver.reported else _NOT_REPORTED)
+    lines.append(REPORTED if giver.reported else _NOT_REPORTED)
     if giver.tag == "wrong":
         lines.append(_WRONG_RECORD)
     elif giver.tag == "missing" and giver.registered_the_key:
