@@ -26,7 +26,7 @@ from .crypto import (
     wrap_aad,
     x25519_public,
 )
-from .errors import KEYS_UNREADABLE, NO_LOCAL_IDENTITY, VaultUserError
+from .errors import KEYS_UNREADABLE, NO_LOCAL_IDENTITY, VaultUserError, keys_of_another_account
 from .platform_support import require_vault_platform
 from .state_lock import remove_stale_temporaries, state_lock
 
@@ -47,6 +47,14 @@ _NO_KEYRING = (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def home_relative(path: Path) -> str:
+    """*path* as shown to the user: below ``~`` when it is in the home directory."""
+    try:
+        return f"~/{path.relative_to(Path.home())}"
+    except ValueError:
+        return str(path)
 
 
 class _DroppedKey(bytearray):
@@ -326,21 +334,30 @@ class IdentityStore:
     def save(self, identity: LocalIdentity | None = None) -> None:
         """Encrypt and atomically persist identity and device secrets.
 
-        Replaces whatever is stored: for a reset, a recovery or a device that
-        was added again. A first set-up uses :meth:`save_new`.
+        Replaces what is stored: for a reset, a recovery or a device that was
+        added again. A first set-up uses :meth:`save_new`. The keys of another
+        account are never replaced; a file that names no account is.
         """
         identity = identity or self._identity
         if identity is None:
             raise IdentityStoreError("Cannot save an empty Team Vault identity")
         with state_lock(self._path):
+            self._refuse_other_account(identity.user_id)
             self._write(identity)
 
     def save_new(self, identity: LocalIdentity) -> None:
         """Persist the identity of a first set-up, never over a stored one."""
         with state_lock(self._path):
+            self._refuse_other_account(identity.user_id)
             if self._path.exists():
                 raise IdentityStoreError(IDENTITY_EXISTS)
             self._write(identity)
+
+    def _refuse_other_account(self, user_id: int) -> None:
+        """Refuse when the key file names an account other than *user_id*; hold the state lock."""
+        owner = self.stored_user_id()
+        if owner is not None and owner != user_id:
+            raise IdentityStoreError(keys_of_another_account(home_relative(self._path)))
 
     def _write(self, identity: LocalIdentity) -> None:
         """:meth:`save` for a caller that holds the state lock."""

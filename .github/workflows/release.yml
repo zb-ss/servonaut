@@ -10,7 +10,9 @@ name: Release
 #   publish workflow uploads it to PyPI, where pip and pipx install it only
 #   when asked for pre-releases. While release/X.Y.Z is open, each run cuts
 #   the next candidate from the head of that branch instead, so fixes
-#   cherry-picked onto it are tested as a new candidate.
+#   cherry-picked onto it are tested as a new candidate. The unit suite runs
+#   on the commit to be cut, with the candidate's version, and nothing is
+#   tagged unless every part of it passes.
 #
 # final (Thursday, and on demand): promotes the latest candidate once it is
 #   approved in the release-approval environment. Only the version changes
@@ -223,10 +225,26 @@ jobs:
           [ "$ACTION" = "release" ] && args+=("$TAG")
           bash .github/scripts/candidate-on-pypi.sh "${args[@]}"
 
-  candidate:
+  # The unit suite runs on the commit the candidate is cut from, with the
+  # candidate's version written, before anything is tagged. Dry runs run it too.
+  suite:
     needs: plan
     if: >-
       needs.plan.outputs.stage == 'candidate'
+      && (needs.plan.outputs.action == 'new' || needs.plan.outputs.action == 'next'
+          || needs.plan.outputs.action == 'release')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/unit-suite.yml
+    with:
+      revision: ${{ needs.plan.outputs.base }}
+      version: ${{ needs.plan.outputs.tag }}
+
+  candidate:
+    needs: [plan, suite]
+    if: >-
+      needs.suite.result == 'success'
+      && needs.plan.outputs.stage == 'candidate'
       && (needs.plan.outputs.action == 'new' || needs.plan.outputs.action == 'next'
           || needs.plan.outputs.action == 'release')
       && needs.plan.outputs.dry_run == 'false'

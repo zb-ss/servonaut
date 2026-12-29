@@ -268,7 +268,7 @@ def test_a_user_ca_rollover_is_carried_through_by_ca_refresh(journey, fake_cloud
                           answer=LOOPBACK)
     assert enrolled.prompted, enrolled.text
     assert enrolled.returncode == 0, enrolled.text
-    assert "result.status: succeeded" in enrolled.text, enrolled.text
+    assert "is enrolled: it accepts" in enrolled.text, enrolled.text
     assert _installed_ca_keys(server_1) == {gen1["fingerprint"]}
     assert _host_row(fake_cloud)["status"] == "enrolled"
     assert _host_row(fake_cloud)["user_ca_generations"] == [1]
@@ -310,7 +310,7 @@ def test_a_user_ca_rollover_is_carried_through_by_ca_refresh(journey, fake_cloud
     roles = _ca_roles(refreshed.text)
     assert "active" in roles.get(gen1["fingerprint"], "") and "next" in roles.get(gen2["fingerprint"], ""), roles
     assert refreshed.returncode == 0, refreshed.text
-    assert "result.status: succeeded" in refreshed.text, refreshed.text
+    assert "is refreshed: its SSH certificate setup" in refreshed.text, refreshed.text
     jobs = fake_cloud.vault.list_enrollments(TEAM_SLUG, None)["data"]
     assert [job["kind"] for job in jobs if job["server_id"] == SERVER_ID] == ["refresh", "enroll"]
     assert jobs[0]["enrollment_id"] == queued[0]["enrollment_id"] and jobs[0]["status"] == "succeeded"
@@ -395,7 +395,7 @@ def test_a_user_ca_rollover_is_carried_through_by_ca_refresh(journey, fake_cloud
     # After the rollover a host job installs only the active CA.
     assert set(_ca_roles(failed.text)) == {gen2["fingerprint"]}, failed.text
     assert failed.returncode == 1, failed.text
-    assert "result.status: rolled_back" in failed.text and "did not complete (rolled_back)" in failed.text, failed.text
+    assert "did not complete: rolled back" in failed.text and "did not complete (rolled_back)" in failed.text, failed.text
     assert not server_1.config_test_failures
     assert _managed_files(server_1) == before
     assert server_1.active is not None and "trustedusercakeys" in server_1.active
@@ -459,7 +459,7 @@ def test_a_user_ca_rollover_is_carried_through_by_ca_refresh(journey, fake_cloud
     assert trusted.prompted, trusted.text
     assert gen2["fingerprint"] in trusted.text and gen3["fingerprint"] in trusted.text, trusted.text
     assert trusted.returncode == 0, trusted.text
-    assert "changed: True" in trusted.text, trusted.text
+    assert "now trusts the team's changed SSH CA" in trusted.text, trusted.text
     pinned = json.loads(_pins_file(owner).read_bytes())["teams"][TEAM_SLUG]
     assert pinned["user_ca_fingerprint"] == gen3["fingerprint"], pinned
     assert pinned["host_ca_fingerprint"] == fingerprint(host_ca), pinned
