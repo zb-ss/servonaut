@@ -231,8 +231,17 @@ def spent_recovery_key_message(exc: BaseException, *, newer: bool = False) -> st
               "attempt: this computer kept nothing of it, and the recovery key shown just now is not yours.")
 
 
-def replaced_recovery_key_message(exc: BaseException) -> str:
-    """Which recovery key to keep after replacing it failed with the new one already written down."""
+def replaced_recovery_key_message(exc: BaseException, *, newer: bool = False) -> str:
+    """Which recovery key to keep after replacing it failed with the new one already written down.
+
+    With *newer* it is named the identity recovery key.
+    """
+    if newer:
+        if request_was_refused(exc):
+            return tr("Your identity recovery key was not replaced: the old one still works. Destroy your copy "
+                      "of the new one.")
+        return tr("It is not known whether your new identity recovery key is in use. Keep the old and the new "
+                  "one, and replace the identity recovery key again: after that only the newest one works.")
     if request_was_refused(exc):
         return tr("Your recovery key was not replaced: the old one still works. Destroy your copy of the new one.")
     return tr("It is not known whether your new recovery key is in use. Keep the old and the new one, and replace "

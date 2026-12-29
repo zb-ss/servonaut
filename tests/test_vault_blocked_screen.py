@@ -205,7 +205,8 @@ async def test_a_reported_key_holder_is_named_as_the_way_back(size) -> None:
 
         status = _text(screen, "#vault_status")
         assert "Dana [bold]Example still can, but their vault identity was reported" in status
-        assert "Nobody there may reset it yet" in status and "vault rotate --vault" in status
+        assert "Nobody there may reset it yet" in status
+        assert ("choose Change vault key right away" if SWITCHED_ON else "vault rotate --vault") in status
 
 
 @pytest.mark.asyncio

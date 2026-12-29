@@ -12,6 +12,7 @@ import logging
 import math
 import secrets
 import time
+from dataclasses import replace
 from pathlib import Path
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import Any, Optional
@@ -1642,10 +1643,17 @@ class VaultScreen(
         newer = self._newer_on()
         self.set_class(newer, "-newer")
         if newer:
+            self._describe_key("R", tr("Change vault key"))
+            self._describe_key("K", tr("Replace identity recovery key"))
             self.query_one("#vault_rotate", ActionButton).set_text(tr("Change vault key"), short=tr("Change key"))
             self.query_one("#vault_recovery_rotate", ActionButton).set_text(
                 tr("Replace identity recovery key"), short=tr("Identity key"))
         self._show_newer_buttons()
+
+    def _describe_key(self, key: str, description: str) -> None:
+        """What this screen's key help says for *key*; the class's bindings stay as they are."""
+        bindings = self._bindings.key_to_bindings
+        bindings[key] = [replace(binding, description=description) for binding in bindings[key]]
 
     def _show_newer_buttons(self) -> None:
         """Show the newer format's controls that work and are offered now; the others take no room."""
@@ -1756,7 +1764,8 @@ class VaultScreen(
         if self._newer_on() and self._say_newer_refusal(exc):
             return
         if isinstance(exc, VaultRecoveryUnfinished):  # before its parent: it has its own step
-            message = unfinished_sentence(terminal_safe(exc.vault_id), waiting=bool(exc.identities))
+            message = unfinished_sentence(
+                terminal_safe(exc.vault_id), waiting=bool(exc.identities), newer=self._newer_on())
             self._status(message)
             self.app.notify(message, severity="warning", markup=False)
             return
@@ -2228,7 +2237,8 @@ class VaultScreen(
             self._title_fact(row.get("name") or tr("Unnamed vault")),
             *self._waiting_facts(row),
             self._fact(tr("Kind"), _KIND_WORD.get(row.get("kind"), row.get("kind"))),
-            self._fact(tr("State"), state_word(vault_state(row, self._format_switch(), faults=self._newer_on()))),
+            self._fact(tr("State"), state_word(vault_state(row, self._format_switch(), faults=self._newer_on()),
+                                          newer=self._newer_on())),
             self._fact(tr("Items"), counts.get("items", 0)),
             self._fact(tr("Open exposures"), counts.get("open_exposures", 0)),
             self._fact(tr("Vault ID"), row.get("vault_id")),
@@ -4305,7 +4315,7 @@ class VaultScreen(
                 tr("Recovery-key rotation failed ({reason}).", reason=reason),
             ), severity="error", markup=False)
             if any(shown):
-                self._status(replaced_recovery_key_message(exc))
+                self._status(replaced_recovery_key_message(exc, newer=self._newer_on()))
             return
         # Never the answer itself: it holds the new key.
         self._status(self._words(

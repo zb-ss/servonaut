@@ -61,6 +61,7 @@ from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._fleet_filter import provider_label
 from servonaut.screens._vault_bind import resolve_bw_ssh_key_path
 from servonaut.screens._vault_blocked import unopenable_sentence
+from servonaut.screens._vault_command_words import newer_on
 from servonaut.services.vault.auto_bind import MATCHED_BY_KEY_FILE, MATCHED_BY_KEY_PAIR, match_ssh_key
 from servonaut.services.vault import platform_support
 from servonaut.screens._vault_platform_text import vault_unsupported_text
@@ -805,7 +806,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
 
             select.set_options([])
             select.prompt = tr("Vaults could not be loaded")
-            self._say(unopenable_sentence(exc)
+            self._say(unopenable_sentence(exc, newer=newer_on(self.app))
                       or tr("Could not load your vaults ({reason}).", reason=vault_failure_reason(exc)))
             return
         vault_actions = self.query_one("#vault_bind_vault_actions", Horizontal)
