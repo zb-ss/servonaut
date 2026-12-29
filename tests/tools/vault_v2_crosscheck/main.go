@@ -2,6 +2,7 @@
 // using only the Go standard library (1.27 or newer).
 //
 //	go run . ../../fixtures/vault/vault-test-vectors-v2.json         # check the vectors
+//	go run . -owner ../../fixtures/vault/vault-recovery-owner-vectors-v2.json
 //	go run . -seal ../../fixtures/vault/vault-test-vectors-v2.json   # seal the grant's vault key
 //	go run . -known-answer                 # seal the value the app opens to check its library
 //	go run . -open-known-answer <hex>      # open it and print the public key hashes
@@ -14,6 +15,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/hpke"
 	"crypto/mldsa"
 	"crypto/mlkem"
@@ -219,6 +221,29 @@ func run(all vectors, sealOnly bool) error {
 	return nil
 }
 
+// runOwnerTags computes every case of the owner tag file.
+func runOwnerTags(all vectors) {
+	cases, ok := all["cases"].([]any)
+	if !ok || len(cases) == 0 {
+		fail("no owner tag cases")
+	}
+	for _, entry := range cases {
+		c := vectors(entry.(map[string]any))
+		name := c.text("name")
+		escrowID := c.text("escrow_id")
+		key := seed(c.raw("recovery_key_hex"), escrowID, "svn-tv-escrow-owner-key-v2")
+		equal(name+": owner key", key, c.raw("owner_key_hex"))
+		message := msg("svn-tv-escrow-owner-v2", suite, []byte(c.text("vault_id")), []byte(c.text("scope")),
+			[]byte(escrowID), u64(c.number("user_id")), []byte(c.text("identity_id")),
+			c.raw("fingerprint_hex"), c.raw("keys_fingerprint_hex"))
+		equal(name+": owner message", message, c.raw("message_hex"))
+		tag := hmac.New(sha256.New, key)
+		tag.Write(message)
+		equal(name+": owner tag", tag.Sum(nil), c.raw("owner_tag_hex"))
+	}
+	fmt.Printf("%d checks passed\n", checks)
+}
+
 // The fixed inputs of the known answer the app checks its library against. The
 // seed is the private key of the MLKEM1024-P384 values in draft-ietf-hpke-pq-05.
 const knownSeed = "0ba4a1ff718a4444da0016d59f449e28d8abdeac107ee105e5ac0dc1e8219b37"
@@ -249,6 +274,7 @@ func openKnownAnswer(value string) {
 func main() {
 	sealOnly := flag.Bool("seal", false, "seal the grant's vault key and print it as hex")
 	makeKnown := flag.Bool("known-answer", false, "seal the known answer and print it as hex")
+	ownerTags := flag.Bool("owner", false, "check the owner tag file")
 	openKnown := flag.String("open-known-answer", "", "open a known answer given as hex")
 	flag.Parse()
 	if *makeKnown {
@@ -265,6 +291,10 @@ func main() {
 	var all vectors
 	if err := json.Unmarshal(must(os.ReadFile(flag.Arg(0))), &all); err != nil {
 		fail(err.Error())
+	}
+	if *ownerTags {
+		runOwnerTags(all)
+		return
 	}
 	if err := run(all, *sealOnly); err != nil {
 		fail(err.Error())

@@ -1,0 +1,49 @@
+"""The plain question dialog of a vault key change."""
+from __future__ import annotations
+
+import pytest
+
+from servonaut.screens._vault_questions import VaultQuestionModal, VaultQuestions
+from servonaut.services.vault.key_change_questions import KeyChangeQuestion
+
+from tests._async_bounds import wait_until
+from tests.test_vault_newer_switch_off import _SwitchedService
+from tests.test_vault_screen import _StyledVaultHost
+
+SIZES = pytest.mark.parametrize("size", [(160, 50), (100, 30)], ids=["160x50", "100x30"])
+
+_QUESTIONS = {
+    "long": KeyChangeQuestion(
+        ("These items are kept only if you say so:",
+         *(f"  An SSH key item written by Alex Example, number {n}, never seen on this computer:" for n in range(12))),
+        "Keep them in the vault?", kind="something_new"),
+    "typed": KeyChangeQuestion(
+        ('Vault recovery key "office safe" (1234abcd).', "No identity of the owner known here signed it.",
+         "Type its printed key to keep it."),
+        "Printed recovery key to keep it, r to remove it, Enter = not now:", removes_on_no=True,
+        type_to_keep=True, kind="recovery_key"),
+    "giver": KeyChangeQuestion(
+        ('Vault "Platform": check who gave the vault key to this recovery key.',
+         "The service says it was Sam Example, an admin of this team.",
+         "Safety number: 11111 22222 33333 44444 55555 66666",
+         "A yes lets you back in and changes the vault key right away.",
+         "Without a yes nothing is changed, and you can run this again."),
+        "Go on with the recovery?", kind="giver"),
+}
+
+
+@SIZES
+@pytest.mark.parametrize("name", list(_QUESTIONS))
+def test_the_plain_question(screen_snapshot, size, name) -> None:
+    app = _StyledVaultHost(_SwitchedService(on=True))
+
+    async def scene(pilot) -> None:
+        await wait_until(lambda: getattr(app.screen, "_identity_state", "") == "ready" and not app.screen._busy_work)
+        screen = app.screen
+        questions = VaultQuestions(app, vault_name="Platform", show=screen.scrub_text)
+        screen.run_worker(questions.ask(_QUESTIONS[name]))
+        await wait_until(lambda: isinstance(app.screen, VaultQuestionModal) and app.screen.focused is not None)
+        await pilot.pause()
+        await pilot.pause()
+
+    screen_snapshot(app, size, scene)

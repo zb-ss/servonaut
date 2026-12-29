@@ -194,7 +194,9 @@ class World:
         message = wire.recovery_key_message(vault_id, escrow_id, "offline", kem, bytes(proof.verify_key),
                                             identity_id)
         return proof, {"escrow_id": escrow_id, "label": "offline", "format": 2, "kem_public_key": b64(kem),
-                       "proof_public_key": b64(bytes(proof.verify_key)), "signature": self.sign(message)}
+                       "proof_public_key": b64(bytes(proof.verify_key)), "signature": self.sign(message),
+                       # The service cannot check one; it asks for 32 bytes.
+                       "owner_tag": b64(os.urandom(32))}
 
     def recovery_grant(self, vault_id: str, body: dict[str, Any], version: int, commitment: bytes) -> dict[str, Any]:
         value = sealed()
@@ -1532,6 +1534,10 @@ def test_registering_a_recovery_key_refusals(fake_cloud):
         assert details(world.call("POST", path, {**key, field: value}))["field"] == field
     _proof, key = world.recovery_key(vault_id)
     assert code(world.call("POST", path, {**key, "signature": b64(bytes(64))})) == (422, "invalid_signature")
+    for refused in ({**key, "owner_tag": b64(bytes(31))}, {**key, "owner_tag": None},
+                    {name: value for name, value in key.items() if name != "owner_tag"}):
+        response = world.call("POST", path, refused)
+        assert code(response) == (422, "validation_failed") and details(response)["field"] == "owner_tag"
     for _ in range(3):
         _proof, key = world.recovery_key(vault_id)
         assert world.call("POST", path, key).status_code == 201

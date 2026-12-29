@@ -13,6 +13,7 @@ import enum
 import logging
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -32,6 +33,7 @@ from .chain import (
     require,
 )
 from .formats import recovery_keys_digest
+from .held_identities import HeldIdentities
 from .identity_keys import is_exposed, learned_exposed
 from .pins_blob import LocalAnchors, Merged, stored_head
 from .recovery_key_v2 import (
@@ -43,6 +45,7 @@ from .recovery_key_v2 import (
 )
 from .recovery_trust import AcceptedRecovery, Baseline, Binding
 from .rewrap_rule import Seen
+from .roster_pins import IdentityPinChangedError
 
 logger = logging.getLogger(__name__)
 
@@ -300,7 +303,7 @@ def _merge_seen(stored: Seen, new: Seen) -> Seen | SeenWrite:
     return Seen(stored.revision, stored.ciphertext_sha256, next(iter(authors), None), next(iter(publics), None))
 
 
-class Format2State:
+class Format2State(HeldIdentities):
     """The new records of the state file.  The class that holds the file inherits this."""
 
     load: Callable[[], dict[str, Any]]
@@ -351,7 +354,7 @@ class Format2State:
                 old[vault_id] = {**_record(old, vault_id), **entry}
                 state[_HEADS_V1] = old
 
-        self.update(record)
+        self.update_once_accepted(record)
 
     # --- keys of other people ----------------------------------------------
 
@@ -381,7 +384,7 @@ class Format2State:
             table[name] = {**pins, suite: shown}
             state[_KEYS_PINS] = table
 
-        self.update(pin)
+        self.update_identities(pin)
 
     # --- the identity ids of pinned people ---------------------------------
 
@@ -422,6 +425,7 @@ class Format2State:
         yes = frozenset(pair(identity)[:2] for identity in granted)
         later = frozenset(held_back)
         waiting: set[str] = set()
+        asked: frozenset[str] | None = None  # what this read was told waits
 
         def bind(state: dict[str, Any]) -> None:
             waiting.clear()
@@ -458,11 +462,14 @@ class Format2State:
                         waiting.add(identity_id)
                         continue
                 new[identity_id] = name
+            if asked is not None and waiting - asked:
+                raise IdentityPinChangedError("another identity holds this id by now")
             if new or table != before:
                 state[_IDENTITY_IDS] = {**table, **new}
 
-        self.update(bind)
-        return frozenset(waiting)
+        self.update_identities(bind)
+        asked = frozenset(waiting)
+        return asked
 
     def identity_id_proven(self, identity: TrustedIdentity) -> bool:
         """Whether this pin holds the id and has signed something over it."""
@@ -556,7 +563,7 @@ class Format2State:
                 state[_PIN_DAYS] = {**noted, **fresh}
 
         if new or days:
-            self.update(record)
+            self.update_identities(record)
 
     # --- our own keys ------------------------------------------------------
 
@@ -962,7 +969,39 @@ class Format2State:
         entries = _record(_table(self.load(), _REGISTERED), _name(vault_id))
         return {escrow_id: _registered(entry) for escrow_id, entry in entries.items()}
 
-    def remember_registered_recovery_key(self, key: VerifiedRecoveryKey, *, version: int | None = None) -> None:
+    def registered_owner_tags(self, vault_id: str) -> dict[str, bytes]:
+        """Of those keys, by id: the owner tag each was registered with, where one is noted."""
+        entries = _record(_table(self.load(), _REGISTERED), _name(vault_id))
+        return {
+            escrow_id: _bytes32(entry["owner_tag"]) for escrow_id, entry in entries.items()
+            if "owner_tag" in _record(entries, escrow_id)}
+
+    def sent_kept_keys(self, vault_id: str) -> frozenset[str]:
+        """Of the kept keys, those a request with the vault key sealed to them went out for."""
+        entries = _record(_table(self.load(), _REGISTERED), _name(vault_id))
+        sent = {escrow_id: _record(entries, escrow_id).get("sent", False) for escrow_id in entries}
+        _check(all(isinstance(mark, bool) for mark in sent.values()))
+        return frozenset(escrow_id for escrow_id, mark in sent.items() if mark)
+
+    def mark_kept_keys_sent(self, vault_id: str, escrow_ids: Iterable[str]) -> None:
+        """Before the request: from now on the service may hold the vault key sealed to these."""
+        _name(vault_id)
+        ids = [_name(escrow_id) for escrow_id in escrow_ids]
+
+        def mark(state: dict[str, Any]) -> None:
+            table = _table(state, _REGISTERED)
+            entries = _record(table, vault_id)
+            if found := [escrow_id for escrow_id in ids if escrow_id in entries]:
+                for escrow_id in found:
+                    entries[escrow_id] = {**_record(entries, escrow_id), "sent": True}
+                table[vault_id] = entries
+                state[_REGISTERED] = table
+
+        self.update(mark)
+
+    def remember_registered_recovery_key(
+        self, key: VerifiedRecoveryKey, *, version: int | None = None, tag: bytes | None = None,
+    ) -> None:
         """For a key made here (``MadeRecoveryKey.facts``), before its grant is sent."""
         require(isinstance(key, VerifiedRecoveryKey) and key.owner_verified, "unverified")
         vault_id, escrow_id = key.vault_id, key.escrow_id
@@ -974,7 +1013,9 @@ class Format2State:
             table = _table(state, _REGISTERED)
             entries = _record(table, vault_id)
             if _entry(entries, escrow_id) is None:
-                entries[escrow_id] = {"keys_digest": digest.hex(), **({} if version is None else {"version": version})}
+                entries[escrow_id] = {
+                    "keys_digest": digest.hex(), **({} if version is None else {"version": version}),
+                    **({} if tag is None else {"owner_tag": tag.hex()})}
                 table[vault_id] = entries
                 state[_REGISTERED] = table
 
@@ -1289,7 +1330,7 @@ class Format2State:
         if stored is None or _noted_change(chain, stored) is None:
             return
         listed = None if records is None else listed_recovery_keys(records)
-        self.update(lambda state: _settle_removal(state, chain, user_id, listed, _NOTHING_MADE))
+        self.update_once_accepted(lambda state: _settle_removal(state, chain, user_id, listed, _NOTHING_MADE))
 
     def settle_rotation(
         self, chain: VerifiedChain, *, me: OwnIdentity, records: Iterable[Any] | None,
@@ -1435,6 +1476,25 @@ class Format2State:
         entry = _record(_table(self.load(), _ACCEPTED), _name(vault_id)).get(_account(user_id))
         return _accepted_recovery(vault_id, entry)
 
+    def take_recognised(self, vault_id: str, user_id: int) -> tuple[str, ...]:
+        """The safety numbers the last recovery still has to say; they are handed out once."""
+        accepted = self.recovery_accepted(vault_id, user_id)
+        if accepted is None or not accepted.say:
+            return ()
+
+        taken: list[str] = []
+
+        def take(state: dict[str, Any]) -> None:
+            taken.clear()  # the change can run twice
+            entry = _record(_table(state, _ACCEPTED), _name(vault_id)).get(_account(user_id))
+            if _accepted_recovery(vault_id, entry) != accepted:  # gone or changed: nothing is written back
+                return
+            note_accepted(state, user_id, replace(accepted, say=()))
+            taken.extend(accepted.say)
+
+        self.update(take)
+        return tuple(taken)
+
     def accepted_records(self, vault_id: str, user_id: int) -> tuple[AcceptedRecord, ...]:
         """The version records of this vault this account accepted at a recovery."""
         accepted = self.recovery_accepted(vault_id, user_id)
@@ -1455,7 +1515,7 @@ class Format2State:
                     return
             _drop_account(state, _ACCEPTED, vault_id, account)
 
-        self.update(drop)
+        self.update_once_accepted(drop)
 
     # --- adding this computer ----------------------------------------------
 
@@ -1618,7 +1678,7 @@ def note_accepted(state: dict[str, Any], user_id: int, accepted: AcceptedRecover
              "sig_public_key": record.sig_public_key.hex(), "by": accepted.by}
             for record in accepted.records
         ],
-        "day": accepted.day, "second_factor_only": accepted.second_factor_only,
+        "day": accepted.day, "second_factor_only": accepted.second_factor_only, "say": list(accepted.say),
     }
     table[binding.vault_id] = notes
     state[_ACCEPTED] = table
@@ -1640,7 +1700,7 @@ def _accepted_recovery(vault_id: str, entry: object) -> AcceptedRecovery | None:
         _check(all(type(record.version) is int for record in records))
         return AcceptedRecovery(
             binding, _bytes32(entry["head_hash"]), giver["by"], giver["reported"], _name(entry["day"]), records,
-            entry.get("second_factor_only") is True)
+            entry.get("second_factor_only") is True, tuple(_name(number) for number in entry.get("say", ())))
     except (KeyError, TypeError, VaultRefused):
         return None
 

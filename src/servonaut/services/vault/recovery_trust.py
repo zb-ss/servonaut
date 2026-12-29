@@ -17,6 +17,8 @@ from .chain import AcceptedRecord, OfferedIdentity, TrustedIdentity, VaultRefuse
 from .display import member_label, terminal_safe
 from .identity_keys import shown_keys_fingerprint
 from .identity_map import identities_of
+from .owner_tags import record_of, tag_state
+from .recovery_key_v2 import tagged_identity
 from .roster_pins import decode_b64
 
 if TYPE_CHECKING:
@@ -118,6 +120,56 @@ def standing(facts: GiverFacts) -> Standing:
     return Standing.ASK
 
 
+def _listed_identity(wire: Any, identity_id: str) -> tuple[OfferedIdentity, bytes | None] | None:
+    """A listed identity whose own signatures verify, with its keys fingerprint."""
+    try:
+        if not isinstance(wire, Mapping) or str(wire.get("identity_id")) != identity_id:
+            return None
+        identity = offered_identity(wire)
+        return identity, shown_keys_fingerprint(wire, identity)
+    except (VaultRefused, crypto.VaultCryptoError, ValueError):
+        return None
+
+
+def _reported(client: TeamVaultClient, case: Any, listed: Mapping[str, Any], identity_id: str) -> bool:
+    return (
+        identity_id in case.signers().compromised() | client.roster.reported(case.vault, listed)
+        or client.roster.gone(case.vault).get(identity_id) == "compromised")
+
+
+def _own_tag_state(
+    case: Any, record: Mapping[str, Any], secret: bytes, escrow_id: str, identity: OfferedIdentity,
+    keys: bytes | None,
+) -> str:
+    return tag_state(
+        record, secret, vault_id=case.vault_id, scope=case.chain.head.scope, escrow_id=escrow_id,
+        user_id=case.me.user_id, identity_id=identity.identity_id, fingerprint=identity.fingerprint,
+        keys_fingerprint=keys)
+
+
+def tagged_owners(client: TeamVaultClient, case: Any, secret: bytes) -> list[TrustedIdentity]:
+    """Earlier identities of one's own that the typed key shows to have registered it.
+
+    Each is good for the signature of that key's record, and nothing else; a
+    reported one is not taken.
+    """
+    listed = identities_of(case.vault) or {}
+    owners = []
+    for record in case.records():
+        if not isinstance(record, Mapping):
+            continue
+        owner_id, escrow_id = str(record.get("owner_identity_id")), str(record.get("escrow_id"))
+        shown = _listed_identity(listed.get(owner_id), owner_id)
+        if owner_id == case.me.identity_id or shown is None or shown[0].user_id != case.me.user_id:
+            continue
+        identity, keys = shown
+        if _own_tag_state(case, record, secret, escrow_id, identity, keys) != "verified":
+            continue
+        if not _reported(client, case, listed, owner_id):
+            owners.append(tagged_identity(identity))
+    return owners
+
+
 def giver_facts(
     client: TeamVaultClient, case: Any, found: Any, giver_id: str, baseline: Baseline | None,
 ) -> GiverFacts | None:
@@ -126,17 +178,14 @@ def giver_facts(
     listed = identities_of(case.vault) or {}
     wire = listed.get(giver_id)
     own_now = giver_id == me.identity_id
-    try:
-        if own_now:
-            identity = me.public  # our own keys: there is no signature to check
-            keys = me.with_keys.keys_fingerprint
-        else:
-            if not isinstance(wire, Mapping) or str(wire.get("identity_id")) != giver_id:
-                return None
-            identity = offered_identity(wire)
-            keys = shown_keys_fingerprint(wire, identity)
-    except (VaultRefused, crypto.VaultCryptoError, ValueError):
-        return None
+    if own_now:
+        identity = me.public  # our own keys: there is no signature to check
+        keys = me.with_keys.keys_fingerprint
+    else:
+        shown = _listed_identity(wire, giver_id)
+        if shown is None:
+            return None
+        identity, keys = shown
     roster = [entry for entry in case.vault.get("roster") or () if isinstance(entry, Mapping)]
     row = next((entry for entry in roster if entry.get("user_id") == identity.user_id), None)
     role = "" if row is None else str(row.get("role"))
@@ -150,20 +199,20 @@ def giver_facts(
         whose = "earlier"
     else:
         whose = "owner_or_admin" if role in _TRUSTED_ROLES else "member"
-    reported = (
-        giver_id in case.signers().compromised() | client.roster.reported(case.vault, listed)
-        or client.roster.gone(case.vault).get(giver_id) == "compromised")
+    reported = _reported(client, case, listed, giver_id)
     noted = terminal_safe(client._state.known_name(identity.user_id) or "")
     name = member_label(row) if row is not None else noted or f"user {identity.user_id}"
     number = crypto.safety_number(identity.fingerprint) if keys is None \
         else crypto_v2.safety_number(identity.fingerprint, keys)
-    record = next((entry for entry in case.records()
-                   if isinstance(entry, Mapping) and entry.get("escrow_id") == found.escrow_id), {})
+    record = record_of(case.records(), found.escrow_id)
+    tag = "none"
+    if whose == "own_earlier":
+        tag = _own_tag_state(case, record, found.secret, found.escrow_id, identity, keys)
     return GiverFacts(
         identity_id=giver_id, user_id=identity.user_id, fingerprint=identity.fingerprint,
         keys_fingerprint=keys, safety_number=number, name=name, role=role, whose=whose,
         known_before=own_now or (known_before(baseline, wire) and not client.roster.waits(wire)),
-        reported=reported, tag="none", registered_the_key=record.get("owner_identity_id") == giver_id,
+        reported=reported, tag=tag, registered_the_key=record.get("owner_identity_id") == giver_id,
         nothing_known=baseline is None or not baseline.known, identity=identity, noted_name=noted,
         newer_listed=bool(row is not None and (row.get("identity") or {}).get("identity_id")))
 
@@ -198,3 +247,5 @@ class AcceptedRecovery:
     records: tuple[AcceptedRecord, ...] = ()
     #: ``recover`` was refused for the second factor alone: the next run need not ask again.
     second_factor_only: bool = False
+    #: Safety numbers of identities a tag alone let through, which still have to be said.
+    say: tuple[str, ...] = ()

@@ -146,6 +146,7 @@ from .team_vault_client import (
     VaultIdentityMissingError,
     VaultItemNotTrustedError,
     VaultItemSignerNotApproved,
+    VaultKeyReportedError,
     VaultStateError,
     _positive_int,
     _uuid,
@@ -433,9 +434,15 @@ class _ApprovalCounter:
         # Why the service refuses this identity's recovery key grants, once it did.
         self.recovery_refusal: str | None = None
 
+    @property
+    def unattended(self) -> bool:
+        """The app's own run: nobody started it, and nobody is shown what it has to say."""
+        return self._selected is None
+
     def rotating(self, vault_id: str) -> dict[str, Any]:
-        """What a key change of this vault is handed; nothing where nobody is asked about items."""
-        return {} if self.key_change is None else {"ask": self.key_change.for_vault(vault_id)}
+        """What a key change of this vault is handed beside the vault itself."""
+        asked = {} if self.key_change is None else {"ask": self.key_change.for_vault(vault_id)}
+        return {**asked, "unattended": True} if self.unattended else asked
 
     async def __call__(self, entry: Mapping[str, Any], safety_number: str, changed: bool) -> Any:
         recipient = None if isinstance(entry, IdentityApprovalRequest) or not isinstance(entry, Mapping) else entry.get("identity")
@@ -535,6 +542,8 @@ async def _process_vault_grants(
             blocked[exc.vault_id] = exc
             if isinstance(exc, recovery_use.VaultNoItemOpensError):  # nobody is given that key
                 grant_flow, held = False, True
+    if not approvals.unattended and _verified_newer(service.vaults, str(vault.get("vault_id"))):
+        key_notes += _recognised(service.vaults, str(vault["vault_id"]))
     if grant_flow:
         run = await service.grants.process_auto_grants(vault, approval=ask)
     else:
@@ -580,6 +589,15 @@ def _own_reported(service: Any, vault: Mapping[str, Any]) -> bool:
     return own_identity_reported(vault, getattr(local, "user_id", None))
 
 
+def _recognised(vaults: Any, vault_id: str) -> list[str]:
+    """What a recovery recognised and nobody has been shown yet."""
+    try:
+        return recovery_use.take_recognised(vaults, vault_id)
+    except Exception as exc:  # noqa: BLE001 - it stays noted and the next run says it
+        logger.info("What a recovery recognised is not said yet (%s)", type(exc).__name__)
+        return []
+
+
 def _verified_newer(vaults: Any, vault_id: str) -> bool:
     """Whether the last read of this vault verified it as one of the newer format."""
     read = getattr(vaults, "newer_chain", None)
@@ -609,7 +627,8 @@ async def _catch_up_recovery_keys(
         return {}
     try:
         if newer:  # only the keys made and kept on this computer
-            return await recovery_setup.finish_noted(service.vaults, str(vault["vault_id"]), approvals.untold)
+            return await recovery_setup.finish_noted(
+                service.vaults, str(vault["vault_id"]), approvals.untold, take_back=not approvals.unattended)
         if reread:
             vault = await service.vaults.get_vault(str(vault["vault_id"]))
         identity = current_identity(service.store)
@@ -931,7 +950,7 @@ class VaultCommandService:
         return self.state.load().get("identity_pins", {})
 
     def _update_pins(self, change: Callable[[dict[str, str]], None]) -> None:
-        self.state.update(lambda state: change(state.setdefault("identity_pins", {})))
+        self.state.update_identities(lambda state: change(state.setdefault("identity_pins", {})))
 
     async def _user_id(self) -> int:
         value = self.auth.user_id
@@ -3379,6 +3398,41 @@ class VaultCommandService:
     async def resolve_exposure(self, *, vault_id: str, exposure_id: str, resolution: str, note: str | None = None) -> dict[str, Any]:
         return await self.rotation.resolve_exposure(vault_id, exposure_id, resolution=resolution, note=note or "")
 
+    def _matches_in_vault(self, vault: Mapping[str, Any], vault_id: str, member: str) -> list[dict[str, Any]]:
+        """Who in one vault answers to *member*."""
+        matches: list[dict[str, Any]] = []
+        roster = [entry for entry in vault.get("roster", []) if isinstance(entry, Mapping)]
+        earlier = self._earlier_identities(vault)
+        for entry in roster:
+            if not self._member_matches(entry, member):
+                continue
+            identity = entry.get("identity")
+            if not isinstance(identity, Mapping):
+                continue
+            fingerprint = self.pins.verify_identity(identity)
+            matches.append({
+                "vault_id": vault_id,
+                "user_id": entry.get("user_id"),
+                "display_name": entry.get("display_name"),
+                "identity_id": identity.get("identity_id"),
+                "fingerprint": fingerprint.hex(),
+                "safety_number": crypto.safety_number(fingerprint),
+                "grantable": identity.get("grantable") is True,
+                "approved_here": self.pins.is_pinned(identity) and not self.pins.differs_from_current(identity),
+                "earlier_identities": earlier.get(entry.get("user_id"), []),
+            })
+        if member.isdigit():
+            # A user who only has earlier identities in this vault can still be read out by number.
+            rostered = {entry.get("user_id") for entry in roster}
+            for user_id, rows in earlier.items():
+                if str(user_id) == member and user_id not in rostered:
+                    matches.append({
+                        "vault_id": vault_id, "user_id": user_id, "display_name": None,
+                        "identity_id": None, "fingerprint": None, "safety_number": None,
+                        "grantable": False, "approved_here": False, "earlier_identities": rows,
+                    })
+        return matches
+
     async def verify_member(self, *, member: str) -> dict[str, Any]:
         """Return one verified roster identity's safety number.
 
@@ -3387,6 +3441,7 @@ class VaultCommandService:
         response before its fingerprint is shown.
         """
         matches: list[dict[str, Any]] = []
+        unread = False
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
             if not isinstance(vault_id, str) or is_closed_personal(summary, client_switch(self.vaults)):
@@ -3394,40 +3449,19 @@ class VaultCommandService:
             vault = await self.vaults.fetch_vault(vault_id)
             try:
                 self.vaults.verify_vault(vault)
-            except VaultIdentityApprovalNeeded:
-                pass  # a closed vault still lists its members: safety numbers come from self-signed identities
-            roster = [entry for entry in vault.get("roster", []) if isinstance(entry, Mapping)]
-            earlier = self._earlier_identities(vault)
-            for entry in roster:
-                if not self._member_matches(entry, member):
+            except VaultIdentityApprovalNeeded as stop:
+                # A closed vault still lists its members: safety numbers come from self-signed identities.
+                if not stop.identities:  # no approval leads on from here
+                    unread = True
                     continue
-                identity = entry.get("identity")
-                if not isinstance(identity, Mapping):
-                    continue
-                fingerprint = self.pins.verify_identity(identity)
-                matches.append({
-                    "vault_id": vault_id,
-                    "user_id": entry.get("user_id"),
-                    "display_name": entry.get("display_name"),
-                    "identity_id": identity.get("identity_id"),
-                    "fingerprint": fingerprint.hex(),
-                    "safety_number": crypto.safety_number(fingerprint),
-                    "grantable": identity.get("grantable") is True,
-                    "approved_here": self.pins.is_pinned(identity) and not self.pins.differs_from_current(identity),
-                    "earlier_identities": earlier.get(entry.get("user_id"), []),
-                })
-            if member.isdigit():
-                # A user who only has earlier identities in this vault can still be read out by number.
-                rostered = {entry.get("user_id") for entry in roster}
-                for user_id, rows in earlier.items():
-                    if str(user_id) == member and user_id not in rostered:
-                        matches.append({
-                            "vault_id": vault_id, "user_id": user_id, "display_name": None,
-                            "identity_id": None, "fingerprint": None, "safety_number": None,
-                            "grantable": False, "approved_here": False, "earlier_identities": rows,
-                        })
+            except (VaultKeyReportedError, crypto.UnknownSignerError):
+                unread = True
+                continue
+            # Only what is stored: "approved here" must not count what a stopped read merely saw.
+            matches += self._matches_in_vault(vault, vault_id, member)
         if not matches:
-            raise ValueError("no verified vault member matches that selector")
+            also = "; some vaults couldn't be read" if unread else ""
+            raise ValueError(f"no verified vault member matches that selector{also}")
         merged = self._merge_member_matches(matches)
         if len(merged) != 1:
             raise ValueError("member selector is ambiguous; use the numeric user id")
@@ -3795,9 +3829,12 @@ class VaultCommandService:
         check_label(label)
         vault = await self.vaults.get_vault(vault_id)
         if _verified_newer(self.vaults, vault_id):
-            return await recovery_setup.make(
+            made = await recovery_setup.make(
                 self.vaults, vault_id, label, confirm=recovery_confirmation, ask=ask, terminal=terminal,
                 key_change=lambda: self.rotate(vault_id=vault_id, ask=ask))
+            if said := _recognised(self.vaults, vault_id):
+                made = {**made, "notes": [*made.get("notes", ()), *said]}
+            return made
         identity = current_identity(self.store)
         # A key made for a vault that cannot be opened here would open nothing.
         self.vaults.open_my_grant(vault)

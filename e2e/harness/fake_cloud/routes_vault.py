@@ -1076,7 +1076,7 @@ class VaultCloud(VaultFormat2, VaultRecovery):
             {"escrow_id": escrow_id, "label": "Office safe", "enc_public_key": base64.b64encode(bytes(32)).decode(),
              "owner_identity_id": vault["versions"][0]["creator_identity_id"],
              "signature": base64.b64encode(bytes(64)).decode(), "created_at": vault["created_at"], "revoked_at": None,
-             "granted_version": None}
+             "granted_version": None, "owner_tags": []}
             for escrow_id in self._escrows.get(vault["vault_id"], [])
             if escrow_id not in self._recovery_records
         ]

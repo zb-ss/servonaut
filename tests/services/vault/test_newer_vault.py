@@ -29,7 +29,7 @@ def client(path: Path, switch: Format2Switch = ON, me: chain.OwnIdentity | None 
     state = VaultLocalState(path / "vault" / "state.json")
     pins = RosterPins(
         lambda: state.load().get("identity_pins", {}),
-        update=lambda change: state.update(lambda data: change(data.setdefault("identity_pins", {}))),
+        update=lambda change: state.update_identities(lambda data: change(data.setdefault("identity_pins", {}))),
     )
     local = None if me is None else SimpleNamespace(
         identity_id=me.identity_id, user_id=me.user_id, signing_seed=me.signing_seed,

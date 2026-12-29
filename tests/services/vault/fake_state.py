@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from servonaut.services.vault.format2_state import Format2State
@@ -39,10 +38,11 @@ class FakeState(Format2State):
         state = copy.deepcopy(self.data)
         if self._pins is not None:
             state["identity_pins"] = dict(self._pins())
-        return state
+        return self._with_held(state)
 
     def update(self, change: Callable[[dict[str, Any]], None]) -> None:
-        state = self.load()
+        with self._stored_only():
+            state = self.load()
         change(state)  # a refusal raises before anything is stored
         if self._pins is not None:
             pins, written = self._pins(), state.pop("identity_pins", {})
@@ -56,10 +56,10 @@ class FakeState(Format2State):
                 self.data[key] = value
 
 
-def pins_of(path: Path) -> RosterPins:
-    """The identity pins of the state file at *path*, as the app keeps them."""
+def pins_of(state: VaultLocalState) -> RosterPins:
+    """The identity pins kept in *state*, wired as the app wires them."""
     return RosterPins(
-        lambda: VaultLocalState(path).load().get("identity_pins", {}),
-        update=lambda change: VaultLocalState(path).update(
-            lambda state: change(state.setdefault("identity_pins", {}))),
+        lambda: state.load().get("identity_pins", {}),
+        update=lambda change: state.update_identities(
+            lambda data: change(data.setdefault("identity_pins", {}))),
     )
