@@ -10,7 +10,7 @@ from servonaut.i18n import tr
 from servonaut.screens._vault_questions import VaultQuestions
 from servonaut.services.vault.app_update import needs_app_update
 from servonaut.services.vault.display import rotation_summary, terminal_safe
-from servonaut.services.vault.errors import VaultUserError, vault_failure_reason
+from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.recovery_use import Recovered
 from servonaut.services.vault.start_over import (
     ANOTHER_ADMIN, ESCROW, HELD_BY_MEMBER, is_closed, team_state,
@@ -65,7 +65,8 @@ class RecoverVaultPart:
             self._status(self._not_recovered(exc))
             return
         if lines and not await self.app.push_screen_wait(VaultRecoveryNoticeModal(
-                vault_name=lambda: self.scrub_text(name), lines=lines, show=self.scrub_text)):
+                vault_name=lambda: self.scrub_text(name), lines=[self.app_sentence(line) for line in lines],
+                show=self.scrub_text)):
             return
         printed = await self.app.push_screen_wait(VaultSecretPromptModal(
             tr("Recover “{vault}”", vault=self.scrub_text(name)),
@@ -85,7 +86,7 @@ class RecoverVaultPart:
         await self._say_recovery(vault_id, name, result)
 
     def _not_recovered(self, exc: Exception) -> str:
-        reason = self.scrub_text(vault_failure_reason(exc))
+        reason = self.scrub_text(self.failure_reason(exc))
         if isinstance(exc, VaultUserError):  # the service's own whole sentence
             return reason
         return tr("The recovery did not finish ({reason}).", reason=reason)
@@ -93,19 +94,19 @@ class RecoverVaultPart:
     def _recovery_words(self, name: str, result: Any) -> list[str]:
         if not isinstance(result, Recovered):  # a vault of the older format: nothing more happens
             return [tr("You have access to “{vault}” again.", vault=self.scrub_text(name))]
-        said = [self.scrub_text(note) for note in result.get("notes") or ()]
+        said = [self.scrub_text(self.app_sentence(note)) for note in result.get("notes") or ()]
         if result.get("vault_key_changed") is True:
             said.append(tr("Recovered, and the vault key was changed."))
             rotated = result.get("rotation")
             rotated = dict(rotated) if isinstance(rotated, Mapping) else {}
             if rotated.get("earlier_change"):
-                said.append(self.scrub_text(rotated["earlier_change"]))
-            said.append(self.scrub_text(rotation_summary(rotated)))
+                said.append(self.scrub_text(self.app_sentence(rotated["earlier_change"])))
+            said.append(self.scrub_text(self.app_sentence(rotation_summary(rotated))))
             return said
         reason = str(result.get("reason") or "")
         if not reason.startswith(_SAYS_RECOVERED):
             said.append(tr("Recovered, but changing the vault key did not finish."))
-        said.append(self.scrub_text(terminal_safe(reason)))
+        said.append(self.scrub_text(self.app_sentence(terminal_safe(reason))))
         if result.get("next"):
             said.append(tr("Choose Change vault key."))
         return said

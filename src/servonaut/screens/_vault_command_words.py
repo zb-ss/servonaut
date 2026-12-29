@@ -16,7 +16,10 @@ from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple, Optional
 
 from servonaut.i18n import tr
+from servonaut.services import format2_switch
+from servonaut.services.vault.app_update import client_switch
 from servonaut.services.vault.display import NAME_LENGTH, shown_text, terminal_safe, unquoted
+from servonaut.services.vault.errors import vault_failure_reason
 
 
 class _Button(NamedTuple):
@@ -140,3 +143,32 @@ def app_words(sentence: str, *, newer: bool, names: Iterable[str] = ()) -> str:
         return words
 
     return _PATTERN.sub(replaced, sentence)
+
+
+# -- for the screens -----------------------------------------------------------
+
+
+def newer_on(app: Any) -> bool:
+    """Whether the screens of *app* take part in the newer vault format."""
+    client = getattr(getattr(app, "vault_command_service", None), "vaults", None)
+    return (client_switch(client) or format2_switch.release_switch()).ready
+
+
+def _names_in_view(app: Any) -> list[str]:
+    """The names the open screens hold; a screen with some tells them in ``vault_names()``."""
+    names: list[str] = []
+    for screen in getattr(app, "screen_stack", ()):
+        held = getattr(screen, "vault_names", None)
+        if callable(held):
+            names += held()
+    return names
+
+
+def said_words(app: Any, sentence: str) -> str:
+    """A service sentence as a screen of *app* shows it: the one way from the screens here."""
+    return app_words(sentence, newer=newer_on(app), names=_names_in_view(app))
+
+
+def failure_words(app: Any, exc: BaseException) -> str:
+    """Why something failed, as a screen of *app* says it."""
+    return said_words(app, vault_failure_reason(exc))

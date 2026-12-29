@@ -32,6 +32,18 @@ _NOT_WAITING = frozenset({"granted", "not_eligible"})
 _SAID_ONCE = "listed_unwanted"
 
 
+def exposed_sentence(personal_opens: bool) -> str:
+    """What an identity that an older app was given can't do, and what a reset would cost."""
+    said = tr(
+        "This vault identity was handed to an older Servonaut when a computer was added. Your vaults open "
+        "as before. To upgrade a vault, or to change one that uses stronger encryption, the identity has to "
+        "be reset first.")
+    if not personal_opens:
+        return said
+    warning = tr("A reset makes what is in your personal vault unreadable: save it elsewhere before.")
+    return f"{said} {warning}"
+
+
 @dataclass(frozen=True)
 class _Notice:
     """The one thing that comes before the usual status line."""
@@ -144,19 +156,11 @@ class NewerStatusPart:
         return None
 
     def _exposed_sentence(self) -> str:
-        """What an identity that an older app was given can't do, and what a reset would cost."""
-        said = tr(
-            "This vault identity was handed to an older Servonaut when a computer was added. Your vaults open "
-            "as before. To upgrade a vault, or to change one that uses stronger encryption, the identity has to "
-            "be reset first.")
         switch = self._newer_switch()
-        if not any(
+        return exposed_sentence(any(
             vault.get("kind") == "personal" and vault_state(vault, switch, faults=True) == "open"
             for vault in self._vaults
-        ):
-            return said
-        warning = tr("A reset makes what is in your personal vault unreadable: save it elsewhere before.")
-        return f"{said} {warning}"
+        ))
 
     def _listed_again_notice(self) -> Optional[_Notice]:
         """A key removed here that a list showed again, of a vault that is still listed."""

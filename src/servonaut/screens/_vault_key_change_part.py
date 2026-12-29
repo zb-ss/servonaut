@@ -11,7 +11,6 @@ from textual.widgets import Button, DataTable, Static
 from servonaut.i18n import tr
 from servonaut.screens._vault_questions import VaultQuestions
 from servonaut.services.vault.display import rotation_summary, terminal_safe
-from servonaut.services.vault.errors import vault_failure_reason
 from servonaut.services.vault.team_vault_client import (
     VaultChangedMeanwhileError,
     VaultKeyChangeSuperseded,
@@ -82,12 +81,12 @@ class KeyChangePart:
         except Exception as exc:
             self._say_key_not_changed(exc, name, questions)
             return True
-        self._status(rotation_summary(result))
+        self._status(self.app_sentence(rotation_summary(result)))
         return True
 
     def _say_key_not_changed(self, exc: Exception, name: str, questions: Any) -> None:
         """Say what became of the vault key, and name the next step where one helps."""
-        reason = vault_failure_reason(exc)
+        reason = self.failure_reason(exc)
         # A removal made earlier wraps what stopped the change.
         stopped_by = (exc, exc.__cause__)
         removed = isinstance(exc, VaultRotationBlockedError) and _ALREADY_REMOVED in str(exc)

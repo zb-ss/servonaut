@@ -1,7 +1,7 @@
 """The Vault screen's view of a vault's printed recovery keys."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import date
 from typing import Any, Optional
 
@@ -9,9 +9,10 @@ from textual.content import Content
 from textual.widgets import DataTable, Static
 
 from servonaut.i18n import tr, trc, trn
+from servonaut.screens._vault_command_words import failure_words, said_words
 from servonaut.screens._vault_questions import VaultQuestions
 from servonaut.services.vault.display import rotation_summary
-from servonaut.services.vault.errors import CONTACT_URL, vault_failure_reason
+from servonaut.services.vault.errors import CONTACT_URL
 from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.team_vault_client import VaultKeyChangeSuperseded, VaultKeyChangeUnknown
 from servonaut.utils.markup import cell, literal
@@ -36,6 +37,55 @@ def _written_day(added: Any) -> str:
         trc("month", "Nov"), trc("month", "Dec"),
     )
     return tr("{day} {month} {year}", day=day.day, month=months[day.month - 1], year=day.year)
+
+
+def not_made_sentence(
+    app: Any, exc: Exception, shown: list[Any], questions: Any, scrub: Callable[[object], str],
+) -> str:
+    """What became of a key that was not made; *shown* holds the dialogs that showed one."""
+    reason = scrub(failure_words(app, exc))
+    if shown and shown[0].was_cancelled:
+        return tr("No recovery key was made. The key that was shown is worthless.")
+    # After the key was shown, and after a question, the service's sentence says what became of it.
+    if shown or (questions is not None and questions.declined):
+        return reason
+    return tr("No recovery key was made. {reason}", reason=reason)
+
+
+def made_sentence(app: Any, label: str, made: Any, *, vault: str, scrub: Callable[[object], str]) -> str:
+    """What became of a new key; never "opens" for one that isn't listed as made.
+
+    *vault* is the vault's name as it may be shown.
+    """
+    answer = made if isinstance(made, Mapping) else {}
+    key = scrub(short_id(str(answer.get("escrow_id") or "")))
+    named = {"label": scrub(label), "key": key}
+    listed = answer.get("listed_as_made", True)  # the older format says nothing of it
+    said = []
+    if listed is None:
+        said.append(tr("The service took the recovery key, but the vault could not be read afterwards. Refresh "
+                       "to see whether it is listed."))
+    elif listed is True:
+        if answer.get("can_open_vault") is True:
+            said.append(tr("Recovery key “{label}” ({key}) opens “{vault}” now.", vault=vault, **named))
+        else:
+            reason = scrub(answer.get("grant_error") or tr("the service didn't say why"))
+            said.append(tr("Recovery key “{label}” ({key}) is registered but does not open the vault yet "
+                           "({reason}). Process grants finishes it.", reason=reason, **named))
+    # Otherwise the key was taken back or changed: the service's notes say which.
+    said += made_notes(app, answer, scrub)
+    if not said:
+        said.append(tr("Recovery key “{label}” ({key}) is not listed as it was made: don't count on it.", **named))
+    return " ".join(said)
+
+
+def made_notes(app: Any, made: Any, scrub: Callable[[object], str]) -> list[str]:
+    """What the service added to a new key: its notes and what it says of all the keys."""
+    answer = made if isinstance(made, Mapping) else {}
+    said = [scrub(said_words(app, note)) for note in answer.get("notes") or ()]
+    if answer.get("recovery_keys_line"):
+        said.append(scrub(answer["recovery_keys_line"]))
+    return said
 
 
 class RecoveryKeysPart:
@@ -300,44 +350,11 @@ class RecoveryKeysPart:
                 made = await service.setup_escrow(
                     vault_id=vault_id, label=label, recovery_confirmation=confirm, ask=questions.ask, terminal=True)
         except Exception as exc:
-            await self._after_recovery_change(vault_id, self._not_made_sentence(exc, shown, questions))
+            await self._after_recovery_change(vault_id, not_made_sentence(
+                self.app, exc, shown, questions, self.scrub_text))
             return
-        await self._after_recovery_change(vault_id, self._made_sentence(vault_id, label, made))
-
-    def _not_made_sentence(self, exc: Exception, shown: list[Any], questions: Any) -> str:
-        reason = self.scrub_text(vault_failure_reason(exc))
-        if shown and shown[0].was_cancelled:
-            return tr("No recovery key was made. The key that was shown is worthless.")
-        # After the key was shown, and after a question, the service's sentence says what became of it.
-        if shown or (questions is not None and questions.declined):
-            return reason
-        return tr("No recovery key was made. {reason}", reason=reason)
-
-    def _made_sentence(self, vault_id: str, label: str, made: Any) -> str:
-        """What became of a new key; never "opens" for one that isn't listed as made."""
-        answer = made if isinstance(made, Mapping) else {}
-        key = self.scrub_text(short_id(str(answer.get("escrow_id") or "")))
-        named = {"label": self.scrub_text(label), "key": key}
-        listed = answer.get("listed_as_made", True)  # the older format says nothing of it
-        said = []
-        if listed is None:
-            said.append(tr("The service took the recovery key, but the vault could not be read afterwards. Refresh "
-                           "to see whether it is listed."))
-        elif listed is True:
-            if answer.get("can_open_vault") is True:
-                said.append(tr("Recovery key “{label}” ({key}) opens “{vault}” now.",
-                               vault=self.scrub_text(self._vault_name(vault_id)), **named))
-            else:
-                reason = self.scrub_text(answer.get("grant_error") or tr("the service didn't say why"))
-                said.append(tr("Recovery key “{label}” ({key}) is registered but does not open the vault yet "
-                               "({reason}). Process grants finishes it.", reason=reason, **named))
-        # Otherwise the key was taken back or changed: the service's notes say which.
-        said += [self.scrub_text(note) for note in answer.get("notes") or ()]
-        if answer.get("recovery_keys_line"):
-            said.append(self.scrub_text(answer["recovery_keys_line"]))
-        if not said:
-            said.append(tr("Recovery key “{label}” ({key}) is not listed as it was made: don't count on it.", **named))
-        return " ".join(said)
+        await self._after_recovery_change(vault_id, made_sentence(
+            self.app, label, made, vault=self.scrub_text(self._vault_name(vault_id)), scrub=self.scrub_text))
 
     async def _after_recovery_change(self, vault_id: str, said: str) -> Optional[list[dict[str, Any]]]:
         """Show the list as it is now, then what happened; None when the list can't be read."""
@@ -347,7 +364,7 @@ class RecoveryKeysPart:
                 listed = await self._service().list_recovery_keys(vault_id=vault_id)
         except Exception as exc:  # noqa: BLE001 - what happened is said all the same
             unread = tr("The list could not be read again ({reason}).",
-                        reason=self.scrub_text(vault_failure_reason(exc)))
+                        reason=self.scrub_text(self.failure_reason(exc)))
             said = f"{said} {unread}"
         else:
             if self._load_is_current(vault_id):
@@ -430,23 +447,23 @@ class RecoveryKeysPart:
                 vault_id=vault_id, ask=questions.ask, recovery_key=questions.returned)
         except (VaultKeyChangeUnknown, VaultKeyChangeSuperseded) as exc:
             said = [tr("Recovery key “{label}” ({key}) was removed.", **named),
-                    self.scrub_text(vault_failure_reason(exc))]
+                    self.scrub_text(self.failure_reason(exc))]
             if isinstance(exc, VaultKeyChangeUnknown):
                 next_step = tr("Next: Refresh")
         except Exception as exc:
             said = [tr("Recovery key “{label}” ({key}) was removed, but the vault key was not changed yet "
-                       "({reason}).", reason=self.scrub_text(vault_failure_reason(exc)), **named)]
+                       "({reason}).", reason=self.scrub_text(self.failure_reason(exc)), **named)]
             next_step = tr("Next: Change vault key")
         else:
             said = [tr("Recovery key “{label}” ({key}) was removed and the vault key was changed.", **named),
-                    self.scrub_text(rotation_summary(result))]
+                    self.scrub_text(self.app_sentence(rotation_summary(result)))]
         if isinstance(removed, Mapping) and removed.get("state_note"):
-            said.append(self.scrub_text(removed["state_note"]))
+            said.append(self.scrub_text(self.app_sentence(removed["state_note"])))
         return " ".join(said), next_step
 
     async def _say_not_removed(self, vault_id: str, escrow_id: str, exc: Exception, confirmed: bool) -> None:
         """After a removal that stopped: the list says what became of the key, and so what helps."""
-        reason = self.scrub_text(vault_failure_reason(exc))
+        reason = self.scrub_text(self.failure_reason(exc))
         if not confirmed:
             self._status(tr("The recovery key was not removed ({reason}).", reason=reason))
             return

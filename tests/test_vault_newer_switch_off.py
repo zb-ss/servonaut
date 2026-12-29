@@ -252,6 +252,8 @@ def _fill_the_parts(monkeypatch) -> None:
     for name in ("_offers_new_recovery_key", "_offers_remove_recovery_key"):
         monkeypatch.setattr(RecoveryKeysPart, name, lambda self, selected: True)
     monkeypatch.setattr(RecoverVaultPart, "_offers_recover_vault", lambda self, selected: True)
+    # And the upgrade needs no offer from the service here.
+    monkeypatch.setattr(UpgradePart, "_offers_upgrade", lambda self, selected: True)
 
 
 @pytest.mark.asyncio

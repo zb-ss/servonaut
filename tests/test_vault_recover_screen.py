@@ -1,6 +1,7 @@
 """The Vault screen's recovery with a printed key, and who gets a new vault key for the first time."""
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -320,6 +321,51 @@ async def test_a_lost_answer_is_said_and_recovering_stays_on_offer() -> None:
         service.recover_escrow = lost
         assert await _recovered(app, pilot, screen, "No answer came") == said
         assert _offered(screen)
+
+
+_RUN_ROTATE = f"Run `servonaut vault rotate --vault {_TEAM}`."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("starts", "answer"), [
+    ("Nothing was recovered.", VaultUserError(f"Nothing was recovered. {_RUN_ROTATE}")),
+    ("One key was left out.", _changed(_TEAM, notes=[f"One key was left out. {_RUN_ROTATE}"])),
+    ("Recovered, but", Recovered(
+        vault_id=_TEAM, recovered=True, vault_key_changed=False, reason=f"It changed meanwhile. {_RUN_ROTATE}")),
+], ids=["stopped", "note", "reason"])
+async def test_what_the_service_says_names_the_button_and_not_the_command(starts, answer) -> None:
+    service = _RecoverService(notice=[f"Not finished yet. {_RUN_ROTATE}"], answer=answer)
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app, pilot)
+        screen.action_recover_vault()
+        notice = await _on_top(app, pilot, VaultRecoveryNoticeModal)
+        assert "Not finished yet. Choose Change vault key." in _plain(notice.query_one("#vault_notice_lines", Static))
+        await pilot.press("escape")
+        await _done(screen)
+
+        said = await _recovered(app, pilot, screen, starts)
+        assert "Choose Change vault key." in said and "servonaut vault rotate" not in said
+
+
+@pytest.mark.asyncio
+async def test_the_question_about_the_giver_names_the_button_too() -> None:
+    service = _RecoverService(giver=_facts_of())
+    ask_first = service.recover_escrow
+
+    async def with_a_command(*, vault_id, escrow_key, ask):
+        async def longer(question):
+            return await ask(replace(question, lines=(*question.lines, _RUN_ROTATE)))
+
+        return await ask_first(vault_id=vault_id, escrow_key=escrow_key, ask=longer)
+
+    service.recover_escrow = with_a_command
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app, pilot)
+        dialog = await _to_giver(app, pilot, screen)
+        assert _plain(dialog.query_one("#vrg_after", Static)).endswith("Choose Change vault key.")
+        await pilot.press("escape")
 
 
 # Who gave the key ------------------------------------------------------------

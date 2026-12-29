@@ -148,7 +148,7 @@ class VaultRecoveryGiverScreen(ReadThrough, ButtonKeysMixin, Answering, Workspac
         """The service's sentences before and after the line with the number."""
         lines = list(self._question.lines)
         at = next((i for i, line in enumerate(lines) if line.startswith(_SAFETY_NUMBER)), len(lines))
-        return [self._shown(line) for line in lines[:at]], [self._shown(line) for line in lines[at + 1:]]
+        return [self._said(line) for line in lines[:at]], [self._said(line) for line in lines[at + 1:]]
 
     def _texts(self) -> dict[str, str | Content]:
         before, after = self._paragraphs()
@@ -166,7 +166,7 @@ class VaultRecoveryGiverScreen(ReadThrough, ButtonKeysMixin, Answering, Workspac
                 for line, text in zip(self._question.lines[1:], before[1:])),
             "vrg_number": self._number(),
             "vrg_after": "\n\n".join(after),
-            "vrg_prompt": Content.styled(self._shown(self._question.prompt), "bold"),
+            "vrg_prompt": Content.styled(self._said(self._question.prompt), "bold"),
             "vrg_hint": Content.styled("" if self._read_to_end else self._read_first_hint(), "$warning"),
         }
 

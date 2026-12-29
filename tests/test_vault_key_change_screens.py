@@ -468,7 +468,7 @@ async def test_the_key_change_without_people_waits_until_all_of_them_were_on_scr
 
 async def test_the_yes_is_off_until_the_list_was_looked_at(monkeypatch: pytest.MonkeyPatch) -> None:
     """A click that lands before the first look must find nothing to press."""
-    monkeypatch.setattr(VaultLeftOutModal, "_looked", lambda self, body: None)
+    monkeypatch.setattr(VaultLeftOutModal, "_looked", lambda self: None)
     async with _open() as asked:
         dialog = await asked.ask(drawn.LEFT_OUT)
         assert dialog.query_one("#vault_question_yes", Button).disabled

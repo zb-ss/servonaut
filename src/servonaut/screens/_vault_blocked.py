@@ -121,15 +121,15 @@ def state_word(state: str) -> str:
 
 
 def _newer_personal_sentence(code: str, vault: Mapping[str, Any], newer: bool) -> Optional[str]:
-    """This screen does not start over with a newer vault: the command is named instead."""
+    """What is said of a closed personal vault of the newer format; the command is named while it is off."""
     if vault.get("kind") != "personal" or not shows_newer_format(vault):
         return None
     if code == "start_over":
         if newer:
             return tr(
                 "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no "
-                "device and no vault recovery key holds its key. To start over with an empty vault, run "
-                "`servonaut vault start-over` in a terminal; the items in the old one are lost.")
+                "device and no vault recovery key holds its key. To start over with an empty vault, choose "
+                "Start over; the items in the old one are lost.")
         return tr(
             "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device "
             "and no recovery key holds its key. To start over with an empty vault, run `servonaut vault "
@@ -161,7 +161,7 @@ def _newer_keep_sentence(vault: Mapping[str, Any]) -> str:
         "Your personal vault can only be opened with its own vault recovery key (it starts with SVTR2-). "
         "Servonaut cannot open this vault with that key after an identity reset yet. A later version may "
         "be able to. If you want to wait for it, keep the vault. If you no longer have the key, you can "
-        "start over with an empty vault: run `servonaut vault start-over` in a terminal.")
+        "start over with an empty vault: choose Start over.")
 
 
 def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show, *, newer: bool = False) -> str:

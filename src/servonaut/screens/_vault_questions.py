@@ -16,6 +16,7 @@ from textual.widgets import Button, Footer, Input, Static
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
+from servonaut.screens._vault_command_words import said_words
 from servonaut.services.vault.display import terminal_safe
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import action_label
@@ -56,6 +57,10 @@ class Answering(CloseWhenShownMixin):
         if name and redactor is not None and getattr(self.app, "demo_mode", False):
             return str(redactor.redact_name(name))
         return name
+
+    def _said(self, sentence: str) -> str:
+        """A line of the service's question as shown: a command in it names its button."""
+        return self._shown(said_words(self.app, sentence))
 
     def _shown(self, text: object) -> str:
         """A sentence of the service as it may be shown."""
@@ -143,13 +148,13 @@ class VaultQuestionModal(ButtonKeysMixin, Answering, ModalScreen[Any]):
         if getattr(self._question, "type_to_keep", False) and _TYPE_IT in lines:
             # The field's prompt says it; what follows is why an earlier try was not taken.
             lines = lines[:lines.index(_TYPE_IT)]
-        return "\n".join(self._shown(line) for line in lines)
+        return "\n".join(self._said(line) for line in lines)
 
     def _notice(self) -> str:
         if self._wrong_key == _NOT_THAT_KEY:
             return tr("That isn't the printed key of this recovery key.")
         if self._wrong_key:
-            return self._shown(self._wrong_key)
+            return self._said(self._wrong_key)
         if self._asked_again:
             return self._asked_again_notice()
         return ""
@@ -160,7 +165,7 @@ class VaultQuestionModal(ButtonKeysMixin, Answering, ModalScreen[Any]):
             return tr("To keep it, type its printed key.")
         if not may_keep and not may_remove:
             return tr("You can't answer this here.")
-        return self._shown(self._question.prompt)
+        return self._said(self._question.prompt)
 
     def _hint_text(self) -> str:
         """What still stands between the person and the yes."""
