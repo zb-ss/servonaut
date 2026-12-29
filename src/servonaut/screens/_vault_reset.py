@@ -176,3 +176,11 @@ def spent_recovery_key_message(exc: BaseException) -> str:
                   "copy.")
     return tr("It is not known whether the reset request arrived. Do not confirm a reset e-mail from this "
               "attempt: this computer kept nothing of it, and the recovery key shown just now is not yours.")
+
+
+def replaced_recovery_key_message(exc: BaseException) -> str:
+    """Which recovery key to keep after replacing it failed with the new one already written down."""
+    if request_was_refused(exc):
+        return tr("Your recovery key was not replaced: the old one still works. Destroy your copy of the new one.")
+    return tr("It is not known whether your new recovery key is in use. Keep the old and the new one, and replace "
+              "the recovery key again: after that only the newest one works.")

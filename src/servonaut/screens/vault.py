@@ -35,7 +35,9 @@ from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, literal
 from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
-from servonaut.screens._vault_reset import confirm_reset, let_in_message, spent_recovery_key_message
+from servonaut.screens._vault_reset import (
+    confirm_reset, let_in_message, replaced_recovery_key_message, spent_recovery_key_message,
+)
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
@@ -3714,11 +3716,12 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             async with self._busy(tr('Resolving the exposure…')):
-                result = await _invoke(service, "resolve_exposure", vault_id=self._selected_vault_id, exposure_id=str(exposure.get("exposure_id") or ""), resolution=values["resolution"], note=values.get("note"))
+                await _invoke(service, "resolve_exposure", vault_id=self._selected_vault_id, exposure_id=str(exposure.get("exposure_id") or ""), resolution=values["resolution"], note=values.get("note"))
         except Exception as exc:
             self.app.notify(tr("Exposure resolution failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
             return
-        self._status(tr("Exposure resolved: {result}", result=result))
+        how = {value: label for label, value in _EXPOSURE_RESOLUTIONS}[values["resolution"]]
+        self._status(tr("Exposure resolved. {how}.", how=how))
 
     def action_rotate_exposure(self) -> None:
         if not self._allows_identity_action("ready"):
@@ -3982,13 +3985,21 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         service = self._service()
         if service is None:
             return
+        shown: list[bool] = []
+
+        async def recorded(recovery_key: str) -> bool:
+            shown.append(await confirmation(recovery_key))
+            return shown[-1]
         try:
             async with self._busy(tr('Replacing your recovery key…'), holds_screen=True):
-                result = await _invoke(service, "rotate_recovery_key", recovery_confirmation=confirmation)
+                await _invoke(service, "rotate_recovery_key", recovery_confirmation=recorded)
         except Exception as exc:
             self.app.notify(tr("Recovery-key rotation failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            if any(shown):
+                self._status(replaced_recovery_key_message(exc))
             return
-        self._status(tr("Recovery key replaced: {result}", result=result))
+        # Never the answer itself: it holds the new key.
+        self._status(tr("Your new recovery key is in use. The old recovery key no longer works."))
 
     def action_reset(self) -> None:
         if not self._allows_identity_action("ready"):

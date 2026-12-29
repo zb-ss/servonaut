@@ -56,7 +56,9 @@ from servonaut.services.vault.errors import (
     VaultDuplicateKey, VaultKeyInUse, VaultUserError,
     vault_failure_reason,
 )
-from servonaut.services.vault.reset_impact import OWNER_ONLY, UNCONFIRMED, spent_recovery_key_note
+from servonaut.services.vault.reset_impact import (
+    OWNER_ONLY, UNCONFIRMED, replaced_recovery_key_note, spent_recovery_key_note,
+)
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
 from servonaut.services.vault import onboarding, platform_support
 
@@ -718,8 +720,10 @@ def _confirm_reset(args: argparse.Namespace, impact: Any) -> bool:
     return True
 
 
-async def _request_reset(services: Any, reason: str) -> Any:
-    """Ask for the reset. A recovery key shown for a request that failed belongs to nothing."""
+async def _with_new_recovery_key(
+    services: Any, method: str, note: Callable[[BaseException], str], **kwargs: Any,
+) -> Any:
+    """Run *method*, which shows a new recovery key; *note* says what that key is worth if it then fails."""
     shown: list[bool] = []
 
     def confirm(recovery_key: str) -> bool:
@@ -728,11 +732,16 @@ async def _request_reset(services: Any, reason: str) -> Any:
         return accepted
 
     try:
-        return await _invoke(services, "reset_identity", reason=reason, recovery_confirmation=confirm)
+        return await _invoke(services, method, recovery_confirmation=confirm, **kwargs)
     except Exception as exc:
         if any(shown):
-            print(spent_recovery_key_note(exc), file=sys.stderr)
+            print(note(exc), file=sys.stderr)
         raise
+
+
+async def _request_reset(services: Any, reason: str) -> Any:
+    """Ask for the reset. A recovery key shown for a request that failed belongs to nothing."""
+    return await _with_new_recovery_key(services, "reset_identity", spent_recovery_key_note, reason=reason)
 
 
 _RESET_WAITING = (
@@ -1628,7 +1637,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _say(vault_words.reset_requested(reset))
             await _finish_reset(services, output, impact.recovery_only)
         elif command == "recovery-key":
-            result = await _invoke(services, "rotate_recovery_key", recovery_confirmation=_confirm_recovery_key)
+            result = await _with_new_recovery_key(services, "rotate_recovery_key", replaced_recovery_key_note)
             if output:
                 _print_json(result)
             else:
