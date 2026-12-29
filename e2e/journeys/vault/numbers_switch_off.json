@@ -211,6 +211,7 @@
   ],
   "err": [],
   "sent": [
+   "GET /api/v1/vaults {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
    "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
    "GET /api/v1/vaults/<id>/items {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
    "POST /api/v1/vaults/<id>/rotate {\"escrow_grants\": [], \"expected_version\": 1, \"grants\": [{\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4242, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}, {\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4243, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}, {\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4244, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}], \"item_rewraps\": [], \"version\": {\"prev_hash\": \"<bytes>\", \"public_key\": \"<bytes>\", \"signature\": \"<bytes>\", \"version\": 2}} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
@@ -532,6 +533,7 @@
   ],
   "err": [],
   "sent": [
+   "GET /api/v1/vaults {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
    "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
    "GET /api/v1/vaults/<id>/items {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
    "POST /api/v1/vaults/<id>/rotate {\"escrow_grants\": [], \"expected_version\": 2, \"grants\": [{\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4242, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}, {\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4243, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}, {\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4244, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}], \"item_rewraps\": [], \"version\": {\"prev_hash\": \"<bytes>\", \"public_key\": \"<bytes>\", \"signature\": \"<bytes>\", \"version\": 3}} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
