@@ -16,7 +16,9 @@ from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.roster_pins import RosterPins
-from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultIdentityApprovalNeeded, VaultStateError
+from servonaut.services.vault.team_vault_client import (
+    TeamVaultClient, VaultIdentityApprovalNeeded, VaultRecoveryUnfinished, VaultStateError,
+)
 
 from test_command_service import _config
 from test_formats import ALICE, BOB
@@ -722,3 +724,31 @@ async def test_a_member_search_goes_on_past_a_vault_it_cannot_read(
     found = await service.verify_member(member="5")
 
     assert found["identity_id"] == _OTHER_ID
+
+
+@pytest.mark.asyncio
+async def test_a_member_search_takes_nothing_from_a_vault_no_approval_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    service = VaultCommandService(SimpleNamespace(format2=ON), SimpleNamespace(user_id=1), _config())
+    service.vaults = client(tmp_path, ON, me=ALICE)
+    answer = newer()
+    answer["identities"] = {**answer["identities"], BOB.identity_id: {
+        **answer["identities"][BOB.identity_id], "trust_status": "compromised"}}
+    answer["my_grant"] = {"granter_identity_id": ALICE.identity_id, "version": answer["current_version"]}
+    listed = next(row["user_id"] for row in answer["roster"] if row["user_id"] != BOB.user_id)
+
+    async def list_vaults() -> list[dict]:
+        return [{"vault_id": VAULT_ID, "kind": "team"}]
+
+    async def fetch_vault(_vault_id: str) -> dict:
+        return answer
+
+    monkeypatch.setattr(service.vaults, "list_vaults", list_vaults)
+    monkeypatch.setattr(service.vaults, "fetch_vault", fetch_vault)
+    with pytest.raises(VaultRecoveryUnfinished):
+        service.vaults.verify_vault(answer)
+
+    with pytest.raises(ValueError, match="some vaults couldn't be read"):
+        await service.verify_member(member=str(listed))

@@ -3431,8 +3431,11 @@ class VaultCommandService:
             vault = await self.vaults.fetch_vault(vault_id)
             try:
                 self.vaults.verify_vault(vault)
-            except VaultIdentityApprovalNeeded:
-                pass  # a closed vault still lists its members: safety numbers come from self-signed identities
+            except VaultIdentityApprovalNeeded as stop:
+                # A closed vault still lists its members: safety numbers come from self-signed identities.
+                if not stop.identities:  # no approval leads on from here
+                    unread = True
+                    continue
             except (VaultKeyReportedError, crypto.UnknownSignerError):
                 unread = True
                 continue
