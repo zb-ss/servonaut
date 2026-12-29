@@ -14,6 +14,7 @@ from textual.widgets import Button, Footer, Input, Static
 
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
@@ -34,7 +35,7 @@ _TYPE_IT = "Type its printed key to keep it."  # not-ui: matches a service line
 _NOT_THAT_KEY = "That is not the printed key of this recovery key."  # not-ui: matches a service line
 
 
-class VaultQuestionModal(ButtonKeysMixin, ModalScreen[Any]):
+class VaultQuestionModal(ButtonKeysMixin, CloseWhenShownMixin, ModalScreen[Any]):
     """One question of a service in its own sentences; "Not now" unless the person says otherwise.
 
     Dismisses with ``"yes"``, ``"remove"``, the typed printed key, or ``None``.
@@ -56,7 +57,7 @@ class VaultQuestionModal(ButtonKeysMixin, ModalScreen[Any]):
     BINDINGS = [Binding("escape", "press_button('vault_question_later')", tr("Not now"), show=False)]
 
     def __init__(
-        self, question: Any, *, heading: str, show: Callable[[object], str], asked_again: bool = False,
+        self, question: Any, *, heading: Callable[[], str], show: Callable[[object], str], asked_again: bool = False,
         wrong_key: str = "", closed: Optional[Callable[[Any], None]] = None,
     ) -> None:
         super().__init__()
@@ -142,7 +143,7 @@ class VaultQuestionModal(ButtonKeysMixin, ModalScreen[Any]):
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static(literal(self._heading), id="vault_question_heading"),
+            heading=Static(literal(self._heading()), id="vault_question_heading"),
             body=DialogBody(*body),
             status=Vertical(*status),
             actions=DialogActions(*buttons),
@@ -151,10 +152,6 @@ class VaultQuestionModal(ButtonKeysMixin, ModalScreen[Any]):
         yield Footer()
 
     # --- Answering -------------------------------------------------------
-
-    def on_screen_resume(self) -> None:
-        if self.abandoned:
-            self.dismiss(None)
 
     def on_unmount(self) -> None:
         # Closed by anything but its own buttons: nobody answered.
@@ -196,6 +193,7 @@ class VaultQuestionModal(ButtonKeysMixin, ModalScreen[Any]):
         self._give(answer)
 
     def refresh_after_demo_toggle(self) -> None:
+        self.query_one("#vault_question_heading", Static).update(literal(self._heading()))
         self.query_one("#vault_question_lines", Static).update(literal(self._lines()))
         for notice in self.query("#vault_question_notice"):
             notice.update(literal(self._notice()))
@@ -263,7 +261,7 @@ class VaultQuestions:
 
         asked_again, wrong_key = self._asked_before(question)
         dialog = VaultQuestionModal(
-            question, heading=self._heading(), show=self._show, asked_again=asked_again, wrong_key=wrong_key,
+            question, heading=self._heading, show=self._show, asked_again=asked_again, wrong_key=wrong_key,
             closed=close,
         )
         message = getattr(self._work, "message", None)
@@ -276,8 +274,7 @@ class VaultQuestions:
             if not answered.done() or answered.cancelled():
                 # The work was cancelled: the dialog must not stay with nobody to answer.
                 dialog.abandoned = True
-                if dialog.is_attached and app.screen is dialog:
-                    dialog.dismiss(None)
+                dialog.dismiss_when_shown(None)
             if message is not None:
                 self._work.say(message)
 

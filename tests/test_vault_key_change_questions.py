@@ -321,6 +321,30 @@ async def test_the_question_and_not_now_stay_in_view(size) -> None:
         await pilot.press("escape")
 
 
+async def test_turning_demo_mode_on_hides_the_name_in_an_open_question() -> None:
+    class Redactor:
+        def scrub_stream(self, text: str) -> str:
+            return text.replace("Night shift", "vault-1")
+
+    app = _StyledVaultHost(_Asking())
+    app.demo_mode = False
+    app.redaction_service = Redactor()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _ready(app)
+        question = KeyChangeQuestion(("Night shift has two owners.",), "Change Night shift?", kind="items")
+        worker = screen.run_worker(VaultQuestions(app, vault_name="Night shift", show=screen.scrub_text).ask(question))
+        dialog = await _asked(app)
+        parts = ("#vault_question_heading", "#vault_question_lines", "#vault_question_prompt")
+        assert all("Night shift" in _text(dialog, part) for part in parts)
+
+        app.demo_mode = True
+        dialog.refresh_after_demo_toggle()
+
+        assert all("vault-1" in _text(dialog, part) and "Night" not in _text(dialog, part) for part in parts)
+        await pilot.press("escape")
+        await worker.wait()
+
+
 async def test_demo_mode_shows_no_fingerprint() -> None:
     question = KeyChangeQuestion(
         (f"identity {_ESCROW}, never seen", "Safety number: 1111 2222 3333 4444"), "Go on?", kind="giver")
