@@ -10,6 +10,7 @@ from textual.widgets import DataTable, Static
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.vault import VaultMemberApprovalModal
 from servonaut.screens.vault_import_modal import VaultImportModal
+from tests.format2_position import SWITCHED_ON
 from tests._async_bounds import wait_until
 from tests._vault_target_harness import FakeVaultService, VaultHost, move_cursor, press, ready
 
@@ -40,8 +41,10 @@ async def test_rotate_dialog_names_the_vault_and_keeps_its_other_lines() -> None
 
     description, title = await _open({"B": HOSTILE}, steps)
     assert description.startswith(f"Vault: {HOSTILE}\n")
-    assert description.endswith("A new vault key version will replace every current grant.")
-    assert title == "Rotate vault key"
+    assert description.endswith(
+        "Everybody who can open this vault gets a new vault key; the old one stops working." if SWITCHED_ON
+        else "A new vault key version will replace every current grant.")
+    assert title == ("Change vault key" if SWITCHED_ON else "Rotate vault key")
 
 
 async def test_import_dialog_names_the_vault() -> None:

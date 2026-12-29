@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from . import crypto, recovery_setup
 from .chain import AcceptedRecord, OwnIdentity, VaultRefused

@@ -159,14 +159,19 @@ class VaultIdentityApprovalNeeded(VaultStateError, VaultUserError):
 
 
 class VaultRecoveryUnfinished(VaultIdentityApprovalNeeded):
-    """We gave ourselves the key with a recovery, elsewhere, and it is not changed yet; the text is safe to show."""
+    """The service shows a recovery of ours from elsewhere whose key change is owed; the text is safe to show.
 
-    def __init__(self, vault_id: str) -> None:
-        super().__init__(vault_id, ())
-        self.args = (
-            "This vault was recovered with its recovery key and its key was not changed yet. Finish with "
-            f"`servonaut vault escrow recover --vault {terminal_safe(vault_id)}`.",
-        )
+    It takes the place of *stop*, the reason the read gave, and keeps the
+    identities that wait there: approving them still leads on.
+    """
+
+    def __init__(self, vault_id: str, stop: BaseException) -> None:
+        waiting = getattr(stop, "identities", ())
+        super().__init__(vault_id, waiting)
+        said = (
+            "The service shows this vault as recovered with its recovery key, with its key not changed yet. "
+            f"Finish with `servonaut vault escrow recover --vault {terminal_safe(vault_id)}`.")
+        self.args = (f"{str(stop).rstrip('.')}. {said}" if waiting else said,)
 
 
 class VaultReportedHolderApprovalNeeded(VaultIdentityApprovalNeeded):
@@ -946,9 +951,9 @@ class TeamVaultClient:
         """Identities that keep this vault closed on this computer; real integrity faults propagate."""
         try:
             self.verify_vault(vault)
-        except VaultRecoveryUnfinished:  # no approval leads on from here
-            raise
         except VaultIdentityApprovalNeeded as exc:
+            if isinstance(exc, VaultRecoveryUnfinished) and not exc.identities:
+                raise  # no approval leads on from here
             return list(exc.identities)
         if isinstance(vault.get("my_grant"), Mapping):
             try:
@@ -1104,7 +1109,7 @@ class TeamVaultClient:
             except (VaultIdentityApprovalNeeded, VaultKeyReportedError, crypto.UnknownSignerError) as stop:
                 self._stopped[vault_id] = vault
                 if not personal and recovered_elsewhere(vault, local_id):
-                    raise VaultRecoveryUnfinished(vault_id) from stop
+                    raise VaultRecoveryUnfinished(vault_id, stop) from stop
                 raise
             self._state.store_held_identities()
             if not chain.update_needed:
@@ -1276,7 +1281,9 @@ class TeamVaultClient:
         if user_id is None:  # no signed read without an identity
             return
         grant = vault.get("my_grant")
-        live = isinstance(grant, Mapping) and grant.get("version") == vault.get("current_version")
+        # A recovery from elsewhere that still owes its key change counts as a loss of access.
+        live = isinstance(grant, Mapping) and grant.get("version") == vault.get("current_version") \
+            and not recovered_elsewhere(vault, local_id)
         first = not self._state.has_seen_vault(vault_id)
         if live and not first:
             return

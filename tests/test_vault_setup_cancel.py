@@ -15,6 +15,7 @@ from servonaut.screens.vault import VaultRecoveryConfirmModal
 from servonaut.services.vault import command_service
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.errors import VaultUserError
+from tests.format2_position import SWITCHED_ON
 from tests._async_bounds import wait_until
 from tests.test_vault_screen import _StyledVaultHost, _VaultStatusService
 
@@ -356,7 +357,8 @@ class _IdentityActionService(_VaultStatusService):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action,expected", [
-    ("recovery_rotate", "Cancel keeps your current recovery key."),
+    ("recovery_rotate", "Cancel keeps your current identity recovery key." if SWITCHED_ON
+     else "Cancel keeps your current recovery key."),
     ("reset", "Cancel keeps your current vault identity."),
 ])
 async def test_rotation_and_reset_pass_their_cancel_hint(
@@ -367,9 +369,9 @@ async def test_rotation_and_reset_pass_their_cancel_hint(
     hints: list[str] = []
 
     class _Spy(VaultRecoveryConfirmModal):
-        def __init__(self, recovery_key: str, *, cancel_hint: str = "") -> None:
+        def __init__(self, recovery_key: str, *, cancel_hint: str = "", **words: str) -> None:
             hints.append(cancel_hint)
-            super().__init__(recovery_key, cancel_hint=cancel_hint)
+            super().__init__(recovery_key, cancel_hint=cancel_hint, **words)
 
     monkeypatch.setattr(vault_module, "VaultRecoveryConfirmModal", _Spy)
     app = _StyledVaultHost(_IdentityActionService(remote_identity=None))

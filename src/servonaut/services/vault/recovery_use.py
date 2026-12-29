@@ -69,6 +69,14 @@ _NOT_GRANTED = (
     "The service says the vault key was already given to you, but this computer finds no grant that opens the "
     "vault, so nothing was recovered. Try again later or ask support: {url}"
 )
+_APPROVE_THE_MAKER = (
+    "Before you can finish the recovery here, approve who changed this vault's key: "
+    "`servonaut vault grants process`. Then run this again."
+)
+_CANNOT_CHECK_THE_GIVER = (
+    "This computer can't check who gave this recovery key the current vault key. Finish on the computer where you "
+    "recovered, or ask an owner or admin to change the vault key."
+)
 _LISTED_DIFFERENTLY = "The service listed it differently than it used it a moment ago."
 _STOPPED = "the key change stopped unexpectedly"
 _LEFT_OPEN = (
@@ -201,7 +209,8 @@ async def _up_to_the_key_change(
         await _send(client, case, found, ask, first=decide_others)
     elif _holds_the_key(client, case):
         # An earlier recovery went through and its key change did not.
-        if not key_change_owed(client, case.vault):
+        if not (key_change_owed(client, case.vault)
+                or newer_vault.recovered_elsewhere(case.vault, case.me.identity_id)):
             raise VaultUserError(_OPEN_ALREADY)
     else:
         await decide_others()
@@ -359,8 +368,9 @@ async def _take_up(
     """A recovery sent from elsewhere whose key change is owed: ask about the giver here and note it.
 
     Nothing is sent.  The recovery key's record says who gave it the vault key;
-    where it says nothing about this version the read's own stop stands, and a
-    wrong proof or a grant of our own that does not hold is refused.
+    where this computer cannot check that, or a maker is somebody else, what is
+    said names the way on.  A wrong proof, or a grant of our own that does not
+    hold, is refused.
     """
     if not newer_vault.recovered_elsewhere(case.vault, case.me.identity_id):
         raise case.stop
@@ -371,13 +381,16 @@ async def _take_up(
         if isinstance(row, Mapping) and row.get("escrow_id") == found.escrow_id), {})
     proof = record.get("grant_proof")
     if not isinstance(proof, Mapping) or proof.get("version") != head.version:
-        raise case.stop
+        raise VaultUserError(_CANNOT_CHECK_THE_GIVER)
     facts = giver_facts(
         client, case, found, str(proof.get("granter_identity_id")),
         client._state.baseline(case.vault_id, case.me.user_id))
-    if facts is None or recovery_read.makers_not_covered(case, {facts.identity_id}) \
-            or not TWO.verify_grant_proof(record, head, found.recovery, facts.identity):
-        raise case.stop
+    if facts is None or not TWO.verify_grant_proof(record, head, found.recovery, facts.identity):
+        raise VaultUserError(_CANNOT_CHECK_THE_GIVER)
+    if recovery_read.makers_not_covered(case, {facts.identity_id}):
+        # A yes about the giver says nothing about another maker.
+        waiting = getattr(case.stop, "identities", ())
+        raise VaultUserError(_APPROVE_THE_MAKER if waiting else _CANNOT_CHECK_THE_GIVER)
     await first()
     verdict = standing(facts)
     if verdict is Standing.REFUSE:

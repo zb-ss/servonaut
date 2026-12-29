@@ -27,6 +27,7 @@ from servonaut.services.vault.errors import SSH_CA_SWITCHED_OFF
 from servonaut.styles import CSS_FILES
 from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.widgets.action_button import ActionButton
+from tests.format2_position import SWITCHED_ON
 from tests._async_bounds import wait_for_layout, wait_until
 
 def test_vault_screen_exposes_safe_metadata_actions() -> None:
@@ -273,7 +274,8 @@ async def test_narrow_vault_keeps_metadata_visible_and_scrolls_clear_actions() -
         action_scroll = screen.query_one("#vault_action_scroll", VerticalScroll)
         assert action_scroll.region.height <= 10
         assert screen.query_one("#vault_rotate_exposure", ActionButton).words == "Rotate exposed SSH key"
-        assert screen.query_one("#vault_rotate", ActionButton).words == "Rotate vault key"
+        assert screen.query_one("#vault_rotate", ActionButton).words == (
+            "Change vault key" if SWITCHED_ON else "Rotate vault key")
 
         first = screen.query_one("#vault_refresh", Button)
         last = screen.query_one("#vault_rotate", Button)
@@ -1648,3 +1650,25 @@ async def test_opening_vault_rechecks_the_plan_and_teams(monkeypatch) -> None:
         await wait_until(lambda: recheck.await_count == 1)
         recheck.assert_awaited_once_with(app, manual=False)
         await pilot.pause()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+@pytest.mark.parametrize("waiting", [True, False], ids=["identities wait", "nobody to approve"])
+async def test_an_unfinished_recovery_says_how_to_finish_it(size, waiting) -> None:
+    from servonaut.services.vault.team_vault_client import (
+        VaultIdentityApprovalNeeded, VaultRecoveryUnfinished,
+    )
+
+    pending = [SimpleNamespace(seen_for=None, registered_again=False, retired=False)] if waiting else []
+    failure = VaultRecoveryUnfinished("team-v", VaultIdentityApprovalNeeded("team-v", pending))
+    app = _StyledVaultHost(_ClosedVaultService(failure))
+    async with app.run_test(size=size, notifications=True) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen.query_one("#vault_table", DataTable).row_count == 1)
+        screen.action_roster()
+        await wait_until(lambda: "`servonaut vault escrow recover --vault team-v`" in _status_text(screen))
+
+        said = _status_text(screen)
+        assert said.startswith(_CLOSED_STATUS) is waiting
+        assert ("Process grants" in said) is waiting

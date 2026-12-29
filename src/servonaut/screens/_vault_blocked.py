@@ -48,6 +48,20 @@ _PERSONAL_SENTENCES = {
         "waiting. Finish or cancel the reset first."
     ),
 }
+# The sentences above that name a recovery key, naming the vault recovery key.
+_NEWER_PERSONAL_SENTENCES = {
+    "start_over": tr(
+        "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device "
+        "and no vault recovery key holds its key. "
+        "To start over with an empty vault, choose Start over on the Vault screen; the items in the old one "
+        "are lost."
+    ),
+    "keep_vault_recovery_key": tr(
+        "Your personal vault can only be opened with its own vault recovery key (it starts with SVTR1-). "
+        "The key still works, but Servonaut cannot yet open a personal vault with it after an identity "
+        "reset. Keep the key and the vault if you want to wait until it can."
+    ),
+}
 # How many key holders are named before the rest are only counted.
 _NAMED_HOLDERS = 2
 
@@ -59,22 +73,42 @@ def unopenable_sentence(exc: BaseException) -> Optional[str]:
     return _PERSONAL_SENTENCES.get(exc.problem or "")
 
 
+def unfinished_sentence(vault_id: str, *, waiting: bool) -> str:
+    """What to say of a vault shown as recovered with its key not changed; *waiting*: identities to approve."""
+    finish = tr(
+        "The service shows this vault as recovered with its recovery key, with its key not changed yet. "
+        "Finish with `servonaut vault escrow recover --vault {vault}`.", vault=vault_id)
+    if not waiting:
+        return finish
+    first = tr(
+        "This vault cannot be opened on this computer until a vault identity is approved. "
+        "Choose Process grants (g) to compare its safety number.")
+    return f"{first} {finish}"
+
+
 def state_word(state: str) -> str:
     """The word for a ``vault_state`` code."""
     return _STATE_WORDS[state]
 
 
-def _newer_personal_sentence(code: str, vault: Mapping[str, Any]) -> Optional[str]:
+def _newer_personal_sentence(code: str, vault: Mapping[str, Any], newer: bool) -> Optional[str]:
     """This screen does not start over with a newer vault: the command is named instead."""
     if vault.get("kind") != "personal" or not shows_newer_format(vault):
         return None
     if code == "start_over":
+        if newer:
+            return tr(
+                "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no "
+                "device and no vault recovery key holds its key. To start over with an empty vault, run "
+                "`servonaut vault start-over` in a terminal; the items in the old one are lost.")
         return tr(
             "Your personal vault cannot be opened any more: as far as the Servonaut service knows, no device "
             "and no recovery key holds its key. To start over with an empty vault, run `servonaut vault "
             "start-over` in a terminal; the items in the old one are lost.")
     if code != "keep_vault_recovery_key":
         return None
+    if newer:
+        return _newer_keep_sentence(vault)
     if not can_discard(vault):
         return tr(
             "Your personal vault can only be opened with its own recovery key (it starts with SVTR2-). "
@@ -87,12 +121,36 @@ def _newer_personal_sentence(code: str, vault: Mapping[str, Any]) -> Optional[st
         "key, you can start over with an empty vault: run `servonaut vault start-over` in a terminal.")
 
 
-def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show) -> str:
-    """The sentence for a ``vault_problem`` code; *show* makes service names safe to display."""
-    newer = _newer_personal_sentence(code, vault)
-    if newer is not None:
-        return newer
+def _newer_keep_sentence(vault: Mapping[str, Any]) -> str:
+    """Keeping a newer personal vault, where the newer format is on."""
+    if not can_discard(vault):
+        return tr(
+            "Your personal vault can only be opened with its own vault recovery key (it starts with SVTR2-). "
+            "Servonaut cannot open this vault with that key after an identity reset yet. A later version may "
+            "be able to. If you want to wait for it, keep the vault.")
+    return tr(
+        "Your personal vault can only be opened with its own vault recovery key (it starts with SVTR2-). "
+        "Servonaut cannot open this vault with that key after an identity reset yet. A later version may "
+        "be able to. If you want to wait for it, keep the vault. If you no longer have the key, you can "
+        "start over with an empty vault: run `servonaut vault start-over` in a terminal.")
+
+
+def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show, *, newer: bool = False) -> str:
+    """The sentence for a ``vault_problem`` code; *show* makes service names safe to display.
+
+    With *newer* the sentences name the vault recovery key and the identity recovery key.
+    """
+    newer_format = _newer_personal_sentence(code, vault, newer)
+    if newer_format is not None:
+        return newer_format
     if code == "keep_vault_recovery_key" and can_discard(vault):
+        if newer:
+            return tr(
+                "Your personal vault can only be opened with its own vault recovery key (it starts with "
+                "SVTR1-). The key still works, but Servonaut cannot yet open a personal vault with it after "
+                "an identity reset. Keep the key and the vault if you want to wait until it can. If you no "
+                "longer have the key, you can start over with an empty vault: choose Start over on the "
+                "Vault screen.")
         return tr(
             "Your personal vault can only be opened with its own recovery key (it starts with SVTR1-). "
             "The key still works, but Servonaut cannot yet open a personal vault with it after an identity "
@@ -108,14 +166,23 @@ def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show) -> str:
         team = show(vault.get("name") or tr("Unnamed vault"))
         return tr('The team vault "{vault}" uses the new vault format. Update Servonaut on this computer to open it.',
                   vault=team)
+    if newer and code in _NEWER_PERSONAL_SENTENCES:
+        return _NEWER_PERSONAL_SENTENCES[code]
     if code in _PERSONAL_SENTENCES:
         return _PERSONAL_SENTENCES[code]
     name = show(vault.get("name") or tr("Unnamed vault"))
     if code == "held_by_member":
-        return _held_sentence(name, vault, show)
+        return _held_sentence(name, vault, show, newer)
     if code == HOLDER_NEEDS_SUPPORT:
-        return _support_sentence(name, vault, show)
+        return _support_sentence(name, vault, show, newer)
     if code == "team_owner_escrow":
+        if newer:
+            return tr(
+                'You cannot open the team vault "{vault}" with your new vault identity. The team\'s owner '
+                "can recover it with the vault recovery key and then approve your new identity. Ask them to "
+                "do that. Nothing is lost.",
+                vault=name,
+            )
         return tr(
             'You cannot open the team vault "{vault}" with your new vault identity. The team\'s owner can '
             "recover it with the vault's recovery key and then approve your new identity. Ask them to do "
@@ -132,10 +199,15 @@ def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show) -> str:
         )
     if code == "team_locked_out":
         return tr('Nobody holds the key of the team vault "{vault}" any more. Its items cannot be read.', vault=name)
+    command = escrow_recover_command(vault)
     said = tr(
+        'The team vault "{vault}" can be opened with its vault recovery key (it starts with SVTR1-): run '
+        "{command} in a terminal.",
+        vault=name, command=command,
+    ) if newer else tr(
         'The team vault "{vault}" can be opened with its recovery key (it starts with SVTR1-): run '
         "{command} in a terminal.",
-        vault=name, command=escrow_recover_command(vault),
+        vault=name, command=command,
     )
     return said.replace("SVTR1-", "SVTR2-") if shows_newer_format(vault) else said
 
@@ -145,7 +217,7 @@ def _holder_labels(vault: Mapping[str, Any], show: Show) -> list[str]:
     return [show(name) for name in holder_names(vault) if name]
 
 
-def _held_sentence(vault_name: str, vault: Mapping[str, Any], show: Show) -> str:
+def _held_sentence(vault_name: str, vault: Mapping[str, Any], show: Show, newer: bool) -> str:
     holders = _holder_labels(vault, show)
     if not holders:
         return tr(
@@ -155,9 +227,15 @@ def _held_sentence(vault_name: str, vault: Mapping[str, Any], show: Show) -> str
             vault=vault_name,
         )
     if len(holders) == 1:
-        needs = tr("{name} needs a device that still works, or their own recovery key.", name=holders[0])
+        needs = (
+            tr("{name} needs a device that still works, or their own identity recovery key.", name=holders[0])
+            if newer else
+            tr("{name} needs a device that still works, or their own recovery key.", name=holders[0]))
     else:
-        needs = tr("Whoever becomes admin needs a device that still works, or their own recovery key.")
+        needs = (
+            tr("Whoever becomes admin needs a device that still works, or their own identity recovery key.")
+            if newer else
+            tr("Whoever becomes admin needs a device that still works, or their own recovery key."))
     if vault.get("my_role") == "owner":
         ways = _owner_sentence(vault_name, holders)
     else:
@@ -198,7 +276,7 @@ def _ask_the_owner_sentence(vault_name: str, holders: list[str]) -> str:
     )
 
 
-def _support_sentence(vault_name: str, vault: Mapping[str, Any], show: Show) -> str:
+def _support_sentence(vault_name: str, vault: Mapping[str, Any], show: Show, newer: bool) -> str:
     """The only key holders were reported: the owner can still take the access from one of them."""
     holders = _holder_labels(vault, show)
     if not holders:
@@ -217,9 +295,15 @@ def _support_sentence(vault_name: str, vault: Mapping[str, Any], show: Show) -> 
     else:
         way = tr("Nobody there may reset it yet: ask the team's owner to make {name} an admin and to take the "
                  "access from them (only the owner can accept it).", name=them)
-    change = tr("Then change the vault key right away (`servonaut vault rotate --vault {vault}`). That needs a "
-                "device of theirs that still works, or their own recovery key. Nothing is lost so far.",
-                vault=show(vault.get("vault_id") or ""))
+    vault_id = show(vault.get("vault_id") or "")
+    change = (
+        tr("Then change the vault key right away (`servonaut vault rotate --vault {vault}`). That needs a "
+           "device of theirs that still works, or their own identity recovery key. Nothing is lost so far.",
+           vault=vault_id)
+        if newer else
+        tr("Then change the vault key right away (`servonaut vault rotate --vault {vault}`). That needs a "
+           "device of theirs that still works, or their own recovery key. Nothing is lost so far.",
+           vault=vault_id))
     first = tr('You cannot open the team vault "{vault}" with your new vault identity.', vault=vault_name)
     return f"{first} {opening} {way} {change}"
 

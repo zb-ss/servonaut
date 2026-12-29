@@ -11,6 +11,7 @@ import pytest
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import recovery_setup
 from servonaut.services.vault.format2_state import RotationOwed
+from servonaut.services.vault.identity_approval import approve_if_accepted
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.recovery_trust import known_before
 
@@ -265,3 +266,53 @@ def test_a_grant_that_opened_in_another_vault_is_no_comparison(tmp_path: Path) -
     other = reading._state.baseline("77777777-7777-4777-8777-777777777777", ALICE.user_id)  # leak-guard:allow
     assert other is not None and not other.known
     assert "identities_compared_here" not in reading._state.load()
+
+
+@pytest.mark.parametrize("way", ["on the approval list", "where a grant waits for it"])
+@pytest.mark.asyncio
+async def test_both_ways_of_approving_make_an_identity_compared(tmp_path: Path, way: str) -> None:
+    team, reading = locked_out(admin_team()), client(tmp_path, Api())
+    carol = keyed(CAROL)
+    team.answer["identities"][CAROL.identity_id] = carol
+    if way == "on the approval list":
+        reading.verify_vault(team.answer)
+        (pending,) = [item for item, _identity in reading._candidates(team.answer).values()]
+        reading.approve_identity(team.answer, pending)
+    else:
+        assert await approve_if_accepted(reading, carol, lambda _changed: True, changed=False)
+
+    pin = f"{CAROL.user_id}:{CAROL.public.fingerprint.hex()}"
+    assert pin in reading._state.load()["identities_compared_here"]
+
+
+def test_an_approval_is_added_to_a_closed_note(tmp_path: Path) -> None:
+    team, reading = locked_out(admin_team()), client(tmp_path, Api())
+    reading.verify_vault(team.answer)
+    reading._state.close_baseline(VAULT, ALICE.user_id, day=date.today().isoformat())
+
+    reading._state.add_to_baseline(VAULT, ALICE.user_id, (BOB.identity_id, BOB.user_id, BOB.public.fingerprint))
+
+    assert list(note_of(reading).known) == [BOB.identity_id]
+    assert closed_on(reading._state) == date.today().isoformat()
+
+
+def test_a_note_is_closed_once(tmp_path: Path) -> None:
+    team, reading = locked_out(admin_team()), client(tmp_path, Api())
+    reading.verify_vault(team.answer)
+
+    reading._state.close_baseline(VAULT, ALICE.user_id, day="2030-01-01")
+    reading._state.close_baseline(VAULT, ALICE.user_id, day="2031-06-01")
+
+    assert closed_on(reading._state) == "2030-01-01"
+
+
+def test_a_closing_day_that_cannot_be_read_keeps_the_note(tmp_path: Path) -> None:
+    team, reading = locked_out(admin_team()), client(tmp_path, Api())
+    reading.verify_vault(team.answer)
+    reading._state.close_baseline(VAULT, ALICE.user_id, day="not a day")
+
+    reading._state.note_baseline(
+        VAULT, ALICE.user_id, why="no_grant", day=date.today().isoformat(),
+        listed=[(BOB.identity_id, BOB.user_id, BOB.public.fingerprint)])
+
+    assert closed_on(reading._state) is None and note_of(reading).known == {}

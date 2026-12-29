@@ -141,6 +141,7 @@ from .team_vault_client import (
     TeamVaultClient,
     VaultChangedMeanwhileError,
     VaultIdentityApprovalNeeded,
+    VaultRecoveryUnfinished,
     VaultRotationBlockedError,
     VaultIdentityMissingError,
     VaultItemNotTrustedError,
@@ -1312,9 +1313,9 @@ class VaultCommandService:
             return
         try:
             vault = await self.vaults.get_vault(vault_id)
-        except VaultIdentityApprovalNeeded:
+        except VaultIdentityApprovalNeeded as exc:
             # Nothing is approved from a hint; say once that this vault waits.
-            background.log_blocked_vault(vault_id)
+            background.log_blocked_vault(vault_id, unfinished=isinstance(exc, VaultRecoveryUnfinished))
             return
         except Exception as exc:
             closed = await self._closed_reason(vault_id) if _may_be_closed_vault(exc) else None
