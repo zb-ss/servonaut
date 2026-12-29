@@ -41,6 +41,8 @@ class NextStepPart:
     SHOWN: tuple[str, ...] = ()
 
     _approval_waits: frozenset[str] = frozenset()
+    #: Devices of this account that wait to be approved, by the last read that listed them.
+    _waiting_devices: frozenset[str] = frozenset()
     #: The action that leads the inspector now, and where its row stands otherwise.
     _led_action: Optional[str] = None
     _row_homes: Optional[dict[str, int]] = None
@@ -78,6 +80,8 @@ class NextStepPart:
             return None
         if note.button not in _LEADING or (note.button == _NEW_KEY and not self._works(_NEW_KEY)):
             return None
+        if note.button == _NEW_KEY and self._device_waits():
+            return None  # somebody waits for that; a key can be made any time
         return note.button
 
     def _next_action_words(self, action: str) -> str:
@@ -85,6 +89,17 @@ class NextStepPart:
             RECOVER: tr("Next: Recover this vault"), _GRANTS: tr("Next: Process grants"),
             _NEW_KEY: tr("Next: New recovery key"), "vault_rotate": tr("Next: Change vault key"),
         }[action]
+
+    def _note_waiting_devices(self, devices: object, *, keep: bool = False) -> None:
+        """Remember who waits, from a list of devices that was read anyway."""
+        waiting = frozenset(
+            str(device.get("device_id") or "") for device in (devices if isinstance(devices, list) else [])
+            if isinstance(device, Mapping) and device.get("status") == "pending"
+        )
+        self._waiting_devices = waiting | self._waiting_devices if keep else waiting
+
+    def _device_waits(self) -> bool:
+        return bool(self._waiting_devices) and self._identity_state == "ready" and self._newer_on()
 
     def _keyless(self, vault: Mapping[str, Any]) -> bool:
         """Whether an owner's team vault of the newer format lists no recovery key at all."""

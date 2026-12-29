@@ -56,6 +56,8 @@ class VaultAtStake:
     recovery_keys_at_risk: bool = False
     # Of the newer format: why a listed recovery key is not counted as a way back.
     recovery_key_doubt: str = ""
+    # We may make a recovery key that this reset leaves in place.
+    may_make_recovery_key: bool = False
 
 
 @dataclass(frozen=True)
@@ -519,4 +521,5 @@ def _at_stake(
         confirm_word=_FALLBACK_WORD if word == CONFIRM_PHRASE else word, team=terminal_safe(slug or ""),
         waiting=waiting, others_reported=others_reported, reported_holders=holders,
         recovery_key_unsure=unsure, recovery_keys_at_risk=at_risk, recovery_key_doubt=doubt,
+        may_make_recovery_key=revoking is None and _is_owner(vault, user_id),
     )

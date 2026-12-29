@@ -2324,3 +2324,18 @@ def test_a_retired_identity_keeps_saying_it_was_compromised(fake_cloud, compromi
     listed = world.cloud._referenced_identities(world.cloud._vaults[vault_id], [])
     assert (listed[old]["status"], listed[old]["trust_status"], listed[old]["grantable"]) == (
         "retired", trust, False)
+
+
+@pytest.mark.parametrize("path", ["/api/v1/vault/personal", "/api/v1/teams/example-team/vaults"])
+def test_creating_with_an_unconfirmed_identity_says_so(fake_cloud, path):
+    world = World(fake_cloud)
+    world.identity().update({"trust_status": "pending_confirmation", "grantable": False})
+    assert code(world.call("POST", path, {})) == (409, "identity_unconfirmed")
+
+
+def test_creating_in_format2_with_an_unconfirmed_identity_says_so(fake_cloud):
+    world = World(fake_cloud)
+    world.publish()
+    body = world.create_body(f"user:{OWNER}")
+    world.identity().update({"trust_status": "pending_confirmation", "grantable": False})
+    assert code(world.call("POST", "/api/v1/vault/personal", body)) == (409, "identity_unconfirmed")

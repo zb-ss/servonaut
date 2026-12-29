@@ -75,13 +75,14 @@ class NewerStatusPart:
     _newer_note: Optional[_Notice] = None
     _newer_own_keys: str = ""
     _newer_exposed: bool = False
+    _newer_alarm: bool = False
     _newer_fingerprint: str = ""
     _newer_said_once: Optional[dict[tuple[str, str], str]] = None
 
     async def _newer_notice(self, service: Any, status: Any, line: str) -> str:
         """The status line of a load, with the notice that matters most in front."""
         own = await self._ask_newer(service, "check_own_keys")
-        alarm = getattr(own, "state", None) is OwnKeysState.ALARM
+        alarm = self._newer_alarm = getattr(own, "state", None) is OwnKeysState.ALARM
         self._newer_exposed = await self._ask_newer(service, "identity_exposed") is True
         notes = self._keep_notes(await self._ask_newer(service, "recovery_key_notes"))
         usable = self._newer_switch().usable()
@@ -98,6 +99,26 @@ class NewerStatusPart:
         if note.label is not None and self._identity_action != "vault_reset":
             self._identity_summary(note.label, self._identity_action)
         return " · ".join(part for part in (note.sentence, rest) if part)
+
+    async def _note_after_change(self, service: Any) -> None:
+        """Read the vaults again after a recovery key changed, so that the next step follows at once."""
+        if not self._newer_on():
+            return
+        vaults = await self._ask_newer(service, "list_vaults")
+        if not isinstance(vaults, list):
+            return
+        self._vaults = await self._with_holder_names(service, [dict(row) for row in vaults])
+        notes = self._keep_notes(await self._ask_newer(service, "recovery_key_notes"))
+        old = self._newer_note
+        note = self._newer_note = self._first_notice(self._newer_alarm, notes, self._newer_switch().usable())
+        if self._standing_status is not None:
+            parts = self._standing_status.split(" · ")
+            if old is not None and old.sentence in parts:
+                parts.remove(old.sentence)
+            self._standing_status = " · ".join([*([note.sentence] if note else []), *parts])
+        label = note.label if note is not None else None
+        if (label or (old is not None and old.label)) and self._identity_action != "vault_reset":
+            self._identity_summary(label or tr("Identity available"), self._identity_action)
 
     async def _ask_newer(self, service: Any, method: str) -> Any:
         """A reading that is extra to the load: a failure is logged and says nothing."""
@@ -336,6 +357,10 @@ class NewerStatusPart:
             return step
         if primary is not None and primary == self._vault_next_action():
             return self._next_action_words(primary)
+        if self._device_waits() and self._vault_next_action() is None:
+            if primary is not None or self._table_mode == "devices":
+                return None
+            return tr("Next: Approve device in Devices")
         return {
             "vault_recovery_keys": tr("Next: Recovery keys"),
             "vault_new_recovery_key": tr("Next: New recovery key"),
@@ -348,6 +373,8 @@ class NewerStatusPart:
         led = self._vault_next_action()
         if led is not None and self._identity_state == "ready":
             return led
+        if self._device_waits():
+            return None
         if note is None or not note.button or self._identity_state != "ready" or not self._works(note.button):
             return None
         # The key buttons are in their own view only: elsewhere the way there is the next step.
@@ -365,6 +392,11 @@ class NewerStatusPart:
         tab = self.query_one("#vault_recovery_keys", ActionButton)
         tab.set_class(marked, "-next-action")
         tab.set_role("primary" if marked else "default")
+        waits = (self._identity_action is None and self._device_waits()
+                 and self._vault_next_action() is None and self._table_mode != "devices")
+        devices = self.query_one("#vault_devices", ActionButton)
+        devices.set_class(waits, "-next-action")
+        devices.set_role("primary" if waits else "default")
 
     def _reset_words(self) -> dict[str, Any]:
         """What the identity reset dialog is told about the newer format."""

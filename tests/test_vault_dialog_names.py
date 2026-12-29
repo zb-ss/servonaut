@@ -42,7 +42,7 @@ async def test_rotate_dialog_names_the_vault_and_keeps_its_other_lines() -> None
     description, title = await _open({"B": HOSTILE}, steps)
     assert description.startswith(f"Vault: {HOSTILE}\n")
     assert description.endswith(
-        "Everybody who can open this vault gets a new vault key; the old one stops working." if SWITCHED_ON
+        "Everybody with access gets a new key. The old one stops working." if SWITCHED_ON
         else "A new vault key version will replace every current grant.")
     assert title == ("Change vault key" if SWITCHED_ON else "Rotate vault key")
 

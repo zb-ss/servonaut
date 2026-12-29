@@ -43,7 +43,8 @@ def _service(vault=None, rows=(ROW,), status=None):
 async def test_the_only_holder_is_told_who_is_waiting():
     waiting = _entry(OTHER, "awaiting_grant", grant=False, name="Sam")
     impact = await reset_impact.assess(_service(_vault(waiting)))
-    assert impact.team_vaults == (VaultAtStake(VAULT_ID, "Ops", "Ops", "web", ("Sam",), False),)
+    assert impact.team_vaults == (
+        VaultAtStake(VAULT_ID, "Ops", "Ops", "web", ("Sam",), False, may_make_recovery_key=True),)
     assert impact.fully_known and impact.has_personal_vault is False
 
 
