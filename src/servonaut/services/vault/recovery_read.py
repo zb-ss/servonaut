@@ -10,11 +10,13 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from . import crypto, recovery_setup
 from .chain import AcceptedRecord, VaultRefused
 from .identity_map import identities_of
 from .newer_vault import own_identity
+from .owner_tags import listed_tags
 from .team_vault_client import (
     TeamVaultClient, VaultIdentityApprovalNeeded, VaultKeyReportedError, current_identity, is_personal_scope,
 )
@@ -66,9 +68,36 @@ def provisional(client: TeamVaultClient, vault_id: str, stop: BaseException) -> 
         raise stop from None
     case = ProvisionalCase(
         client, vault, read_of.chain, me, current_identity(client._identity_store), read_of.only_offered, stop)
-    if read_of.chain.update_needed or len(makers_not_covered(case, ())) > 1:
+    if read_of.chain.update_needed or len(makers_not_covered(case, _may_be_tagged(case, identities))) > 1:
         raise stop
     return case
+
+
+def usable_keys(vault: Mapping[str, Any]) -> list[Any]:
+    """The ids of the recovery keys that can open the current vault key, as the service says."""
+    access = vault.get("access_recovery")
+    named = access.get("escrow_ids") if isinstance(access, Mapping) else None
+    if named:
+        return list(named) if isinstance(named, list) else []  # anything else names no key
+    # Some states name none: a key opens the current version if it was given that one.
+    return [
+        row.get("escrow_id") for row in vault.get("escrow") or ()
+        if isinstance(row, Mapping) and row.get("granted_version") == vault.get("current_version")]
+
+
+def _may_be_tagged(case: recovery_setup.Case, identities: Mapping[str, Any]) -> set[str]:
+    """Identities of one's own that a usable recovery key lists a tag for.
+
+    Only the printed key shows whether a tag holds, so until it is typed such a
+    maker may turn out to be covered.
+    """
+    usable = usable_keys(case.vault)
+    listed = {
+        identity_id for record in case.records()
+        if isinstance(record, Mapping) and record.get("escrow_id") in usable for identity_id in listed_tags(record)}
+    return {
+        identity_id for identity_id in listed
+        if (identities.get(identity_id) or {}).get("user_id") == case.me.user_id}
 
 
 def makers_not_covered(case: recovery_setup.Case, covered: Collection[str]) -> set[str]:

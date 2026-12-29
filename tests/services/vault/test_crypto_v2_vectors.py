@@ -47,6 +47,20 @@ def a(value: str) -> bytes:
     return value.encode("utf-8")
 
 
+OWNER_PATH = TESTS / "fixtures" / "vault" / "vault-recovery-owner-vectors-v2.json"
+#: The file is copied from the service's repository and never changes.
+OWNER_SHA256 = "45c4dfabfb43006bb9477a696e742aa5b94dc8daf2a53a87b754fa4032a09ac9"
+OWNER_CASES = json.loads(OWNER_PATH.read_text(encoding="utf-8"))["cases"]
+
+
+def _owner_fields(case: dict[str, Any]) -> dict[str, Any]:
+    fields = {name: case[name] for name in ("vault_id", "scope", "escrow_id", "user_id", "identity_id")}
+    return {
+        **fields, "fingerprint": raw(case["fingerprint_hex"]),
+        "keys_fingerprint": raw(case["keys_fingerprint_hex"]),
+    }
+
+
 def _generator():
     spec = importlib.util.spec_from_file_location(
         "generate_vault_vectors_v2", TESTS / "tools" / "generate_vault_vectors_v2.py"
@@ -1166,3 +1180,86 @@ def test_the_hand_written_pins_are_otherwise_valid() -> None:
 def test_invalid_pins_are_not_encoded(pins: v2.Pins) -> None:
     with pytest.raises(crypto.VaultCryptoError):
         v2.encode_pins(pins)
+
+
+# --- The owner tag of a recovery key -----------------------------------------
+
+
+def test_the_owner_tag_file_is_the_copied_one() -> None:
+    assert hashlib.sha256(OWNER_PATH.read_bytes()).hexdigest() == OWNER_SHA256
+    assert len(OWNER_CASES) == 4
+
+
+@pytest.mark.parametrize("case", OWNER_CASES, ids=lambda case: case["name"])
+def test_the_owner_key_and_tag_match_the_vectors(case: dict[str, Any]) -> None:
+    secret, fields = raw(case["recovery_key_hex"]), _owner_fields(case)
+    assert v2.recovery_owner_key(secret, case["escrow_id"]).hex() == case["owner_key_hex"]
+    message = v2.recovery_owner_message(**fields)
+    assert message == msg(
+        "svn-tv-escrow-owner-v2", S, a(case["vault_id"]), a(case["scope"]), a(case["escrow_id"]),
+        u64(case["user_id"]), a(case["identity_id"]), fields["fingerprint"], fields["keys_fingerprint"],
+    )
+    assert message.hex() == case["message_hex"]
+    tag = v2.recovery_owner_tag(secret, **fields)
+    assert tag.hex() == case["owner_tag_hex"]
+    assert v2.recovery_owner_tag_verifies(secret, tag, **fields)
+
+
+def test_the_owner_key_is_neither_of_the_two_seeds() -> None:
+    case = OWNER_CASES[0]
+    secret = raw(case["recovery_key_hex"])
+    seeds = v2.recovery_key_seeds(secret, case["escrow_id"])
+    assert v2.recovery_owner_key(secret, case["escrow_id"]) not in seeds
+
+
+@pytest.mark.parametrize(("name", "other"), [
+    ("vault_id", "11111111-1111-4111-8111-111111111111"),
+    ("scope", "user:4243"),
+    ("escrow_id", "22222222-2222-4222-8222-222222222222"),
+    ("user_id", 4243),
+    ("identity_id", "33333333-3333-4333-8333-333333333333"),
+    ("fingerprint", bytes(32)),
+    ("keys_fingerprint", bytes(32)),
+    ("recovery_key", bytes(32)),
+])
+def test_a_tag_fits_no_other_value(name: str, other: Any) -> None:
+    case = OWNER_CASES[0]
+    secret, fields = raw(case["recovery_key_hex"]), _owner_fields(case)
+    tag = raw(case["owner_tag_hex"])
+    if name == "recovery_key":
+        secret = other
+    else:
+        fields[name] = other
+    assert not v2.recovery_owner_tag_verifies(secret, tag, **fields)
+
+
+@pytest.mark.parametrize("length", [0, 31, 33])
+def test_a_short_or_long_tag_never_verifies(length: int) -> None:
+    case = OWNER_CASES[0]
+    tag = (raw(case["owner_tag_hex"]) + b"\0")[:length]
+    assert not v2.recovery_owner_tag_verifies(raw(case["recovery_key_hex"]), tag, **_owner_fields(case))
+
+
+@pytest.mark.parametrize("case", OWNER_CASES, ids=lambda case: case["name"])
+def test_the_fake_services_reading_gives_the_same_tag(case: dict[str, Any]) -> None:
+    from e2e.harness.fake_cloud import vault_wire
+
+    fields = _owner_fields(case)
+    computed = vault_wire.recovery_owner_tag(
+        raw(case["recovery_key_hex"]), fields["vault_id"], fields["scope"], fields["escrow_id"], fields["user_id"],
+        fields["identity_id"], fields["fingerprint"], fields["keys_fingerprint"])
+    assert computed.hex() == case["owner_tag_hex"]
+
+
+def test_generator_check_accepts_the_owner_tag_file_and_names_a_changed_value(tmp_path: Path) -> None:
+    generator = _generator()
+    assert generator.check_owner() == []
+    changed = json.loads(OWNER_PATH.read_text(encoding="utf-8"))
+    changed["cases"][1]["owner_tag_hex"] = "00" * 32
+    path = tmp_path / "owner.json"
+    path.write_text(json.dumps(changed), encoding="utf-8")
+    assert generator.check_owner(path) == ["earlier identity: owner_tag_hex"]
+
+
+def test_second_implementation_agrees_with_the_owner_tag_file() -> None:
+    assert _second_implementation("-owner", str(OWNER_PATH)).endswith("checks passed")

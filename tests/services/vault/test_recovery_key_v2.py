@@ -87,7 +87,7 @@ def test_a_key_is_made_registered_and_used_again() -> None:
     assert found.escrow_id == made.facts.escrow_id and str(found.secret) not in repr(found)
     done = answer_challenge(found, challenge_answer(made), pinned=PINNED)
     assert done.vault_key == KEY and done.version == CHAIN.head.version
-    assert set(done.body) == {"proof", "proof_signature", "grant"}
+    assert set(done.body) == {"proof", "proof_signature", "grant", "owner_tag"}
     assert done.body["proof"] == b64(b"c" * 40)
     message = crypto_v2.escrow_proof_message(
         VAULT_ID, CHAIN.head.version, found.escrow_id, BOB.user_id, BOB.identity_id,

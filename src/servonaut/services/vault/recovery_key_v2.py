@@ -8,6 +8,7 @@ Nothing is sent or stored.
 
 from __future__ import annotations
 
+import base64
 import enum
 import hmac
 import uuid
@@ -26,12 +27,14 @@ from .chain import (
     VaultRefused,
     VerifiedChain,
     VerifiedRecoveryKey,
+    checked,
     require,
     wire_bytes,
 )
 from .format_upgrade import StepRefused, require_no_step_back
 from .formats import TWO, is_label, recovery_keys_digest
 from .identity_keys import OwnRecord, require_new_use
+from .owner_tags import own_tag
 from .removed_keys import Revocation, revocation
 from .rewrap_rule import Signers, require_current_creator
 
@@ -208,11 +211,15 @@ def make_recovery_key(
     grant = TWO.seal_recovery_grant(vault_key, chain.head, made.facts, me)
     # Tried with the text the person will keep, before anybody sees it.
     # Opening checks the result against the version's commitment and raises.
+    secret = typed_key(made.display, vault_format=FORMAT_TWO)
     TWO.open_recovery_grant(
         {**grant, "version": chain.head.version, "granter_identity_id": me.identity_id},
-        chain.head, made.facts, me.public, typed_key(made.display, vault_format=FORMAT_TWO),
+        chain.head, made.facts, me.public, secret,
     )
-    return MadeRecoveryKey(made.display, made.body, grant, made.facts)
+    tag = own_tag(
+        secret, vault_id=chain.vault_id, scope=chain.head.scope, escrow_id=made.facts.escrow_id, me=me)
+    registration = {**made.body, "owner_tag": base64.b64encode(tag).decode("ascii")}
+    return MadeRecoveryKey(made.display, registration, grant, made.facts)
 
 
 # --- Using one --------------------------------------------------------------
@@ -260,6 +267,15 @@ def _belongs(secret: bytes, record: Any) -> bool:
         return TWO.recovery_public_key(secret, record.get("escrow_id")) == public
     except (VaultRefused, AttributeError, TypeError, ValueError):
         return False
+
+
+def tagged_identity(identity: OfferedIdentity) -> TrustedIdentity:
+    """An earlier identity of one's own whose tag the typed key verified.
+
+    Good for the signature of that key's record, and nothing else.
+    """
+    return checked(
+        TrustedIdentity, identity.identity_id, identity.user_id, identity.sig_public_key, identity.enc_public_key)
 
 
 def find_recovery_key(
@@ -468,6 +484,8 @@ def build_recovery(found: FoundRecoveryKey, opened: OpenedGrant) -> Recovery:
         TWO.recovery_proof(opened.challenge, head, found.recovery, found.secret, found.me)
     )
     body["grant"] = TWO.seal_grant(opened.vault_key, head, found.me.with_keys, found.me)
+    tag = own_tag(found.secret, vault_id=head.vault_id, scope=head.scope, escrow_id=found.escrow_id, me=found.me)
+    body["owner_tag"] = base64.b64encode(tag).decode("ascii")
     owed = RotationOwed(
         head.vault_id, head.version, found.escrow_id,
         recovery_keys_digest(found.recovery.public_key, found.recovery.proof_public_key),

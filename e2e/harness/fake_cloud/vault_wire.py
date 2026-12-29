@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hashlib
+import hmac
 import json
 import struct
 import uuid
@@ -221,6 +222,21 @@ def recovery_grant_message(vault_id: str, scope: str, version: int, commitment: 
                            kem_public: bytes, sealed: bytes, granter_identity_id: str) -> bytes:
     return _lp("svn-tv-escrow-grant-v2", SUITE, vault_id, scope, version, commitment, escrow_id,
                _sha256(kem_public), _sha256(sealed), granter_identity_id)
+
+
+def recovery_owner_tag(recovery_key: bytes, vault_id: str, scope: str, escrow_id: str, user_id: int,
+                       identity_id: str, fingerprint: bytes, keys_fp: bytes) -> bytes:
+    """The owner tag as a second reading of its encoding computes it.
+
+    The service holds no recovery key and never does this; journeys compare what
+    the app sent with it.
+    """
+    salt = escrow_id.encode("ascii")
+    pseudo_random = hmac.new(salt, recovery_key, hashlib.sha256).digest()
+    key = hmac.new(pseudo_random, b"svn-tv-escrow-owner-key-v2" + b"\x01", hashlib.sha256).digest()
+    message = _lp("svn-tv-escrow-owner-v2", SUITE, vault_id, scope, escrow_id, user_id, identity_id,
+                  fingerprint, keys_fp)
+    return hmac.new(key, message, hashlib.sha256).digest()
 
 
 def recovery_proof_message(vault_id: str, version: int, escrow_id: str, user_id: int, identity_id: str,

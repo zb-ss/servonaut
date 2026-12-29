@@ -188,10 +188,10 @@ _REPORTED = (
 _NOT_REPORTED = "No report about that identity is known here."
 _ANOTHER_ADMIN = (
     "Another owner or admin can still let you back in. That's the better way: it needs no yes about this.")
-_NO_PROOF_OF_MAKER = (
-    "The service's record of this recovery key is incomplete or wrong: it doesn't show which of your identities "
-    "made the key.")
-_WRONG_PROOF = "The service's record of this recovery key holds a wrong proof for this identity."
+_INCOMPLETE_RECORD = (
+    "The service showed an incomplete record of this recovery key: it doesn't show which of your identities made it.")
+_WRONG_RECORD = (
+    "The service showed a wrong record of this recovery key: its proof for this identity doesn't hold.")
 _CONFIRMED_AS_YOURS = "This recovery key confirms that the identity was yours."
 _COMPARE = (
     "Compare it with a note or a device from before the loss. With nothing to compare it with, your yes rests on "
@@ -232,10 +232,10 @@ def about_giver(
     nothing = giver.nothing_known and not giver.known_before
     lines = [(_GIVER_NOTHING_TO_COMPARE if nothing else _GIVER_KNOWN).format(vault=vault_name), _who_gave(giver)]
     lines.append(_REPORTED if giver.reported else _NOT_REPORTED)
-    if giver.registered_the_key and giver.tag in ("missing", "wrong"):
-        lines.append(_NO_PROOF_OF_MAKER)
-    elif giver.tag == "wrong":
-        lines.append(_WRONG_PROOF)
+    if giver.tag == "wrong":
+        lines.append(_WRONG_RECORD)
+    elif giver.tag == "missing" and giver.registered_the_key:
+        lines.append(_INCOMPLETE_RECORD)
     if giver.reported and giver.tag == "verified":
         lines.append(_CONFIRMED_AS_YOURS)
     lines.append(f"Safety number: {giver.safety_number}")

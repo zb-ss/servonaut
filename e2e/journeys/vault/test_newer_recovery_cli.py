@@ -184,8 +184,29 @@ def test_the_printed_key_brings_a_lost_vault_back_and_changes_its_key(
 _GIVER_QUESTION = "Go on with the recovery?"
 
 
-def _new_identity_on_a_new_computer(journey, fake_cloud, cli, account_home, servonaut_cmd):
-    """A team vault with one item and a printed key; its owner then starts again elsewhere."""
+_MEMBER = 4243
+
+
+def _add_member(journey, fake_cloud, home, servonaut_cmd, vault_id):
+    """A second person joins the team and is given the vault key by the owner."""
+    from e2e.journeys.vault.test_start_over_newer_cli import TEAM_SLUG
+
+    vault = fake_cloud.vault
+    vault.seed_identity(_MEMBER)
+    vault.seed_keys_record(_MEMBER)
+    fake_cloud.account.join_team(TEAM_SLUG, user_id=_MEMBER, role="member", email="member@example.test")
+    code, granted = _at_terminal(journey, home, servonaut_cmd, "vault", "grants", "process", "--vault", vault_id)
+    assert code == 0, granted
+    assert vault._vaults[vault_id]["grants"].get(_MEMBER), granted
+
+
+def _new_identity_on_a_new_computer(
+    journey, fake_cloud, cli, account_home, servonaut_cmd, *, tagged=True, member=False,
+):
+    """A team vault with one item and a printed key; its owner then starts again elsewhere.
+
+    Without *tagged*, the service holds no proof of which identity made the key.
+    """
     from e2e.journeys.vault.test_start_over_newer_cli import TEAM_ID, TEAM_SLUG, _import_key, _reset_identity
 
     _configure_test_custody(journey)
@@ -207,6 +228,11 @@ def _new_identity_on_a_new_computer(journey, fake_cloud, cli, account_home, serv
     assert code == 0, made
     journey.take_escapes()  # getpass opens the pty of the test as /dev/tty
     paper = next(word for word in made.split() if word.startswith("SVTR2-"))
+    if member:
+        _add_member(journey, fake_cloud, before, servonaut_cmd, vault_id)
+    if not tagged:
+        for record in fake_cloud.vault._recovery_records.values():
+            record["_owner_tags"] = []
 
     here = account_home("newer-recovery-here")
     _reset_identity(journey, fake_cloud, here, servonaut_cmd)
@@ -222,15 +248,21 @@ def _sent_to_recovery_keys(fake_cloud):
 def test_an_owner_with_a_new_identity_on_a_new_computer_gets_back_in_with_the_printed_key(
     journey, fake_cloud, cli, account_home, servonaut_cmd,
 ):
-    here, vault_id, paper = _new_identity_on_a_new_computer(journey, fake_cloud, cli, account_home, servonaut_cmd)
+    here, vault_id, paper = _new_identity_on_a_new_computer(
+        journey, fake_cloud, cli, account_home, servonaut_cmd, member=True)
+    version = fake_cloud.vault._vaults[vault_id]["current_version"]
 
     code, recovered = _at_terminal(
         journey, here, servonaut_cmd, "vault", "escrow", "recover", "--vault", vault_id, paper=paper)
 
     assert code == 0, recovered
-    assert _GIVER_QUESTION in recovered, recovered
-    assert "It also accepts the changes of the vault key" in recovered, recovered
-    assert "Recovered, and the vault key was changed." in recovered, recovered
+    said = " ".join(recovered.split())
+    # The printed key vouches for the identity that is gone, so nothing is asked about it.
+    assert _GIVER_QUESTION not in said and "incomplete record" not in said, recovered
+    assert "An earlier vault identity of yours was recognised by this recovery key (" in said, recovered
+    assert "This computer has not confirmed 1 of the members" in said, recovered
+    assert "Recovered, and the vault key was changed." in said, recovered
+    assert fake_cloud.vault._vaults[vault_id]["current_version"] == version + 1
     listed = cli(here, "vault", "list")
     assert listed.returncode == 0 and "Team vault" in listed.stdout, listed.describe()
     items = cli(here, "vault", "items", "--vault", vault_id, "--json")
@@ -241,7 +273,8 @@ def test_an_owner_with_a_new_identity_on_a_new_computer_gets_back_in_with_the_pr
 def test_an_owner_who_says_no_to_who_gave_the_vault_key_changes_nothing(
     journey, fake_cloud, cli, account_home, servonaut_cmd,
 ):
-    here, vault_id, paper = _new_identity_on_a_new_computer(journey, fake_cloud, cli, account_home, servonaut_cmd)
+    here, vault_id, paper = _new_identity_on_a_new_computer(
+        journey, fake_cloud, cli, account_home, servonaut_cmd, tagged=False)
     version = fake_cloud.vault._vaults[vault_id]["current_version"]
     sent = len(_sent_to_recovery_keys(fake_cloud))
 
@@ -250,6 +283,7 @@ def test_an_owner_who_says_no_to_who_gave_the_vault_key_changes_nothing(
         no_to=_GIVER_QUESTION)
 
     assert code != 0 and _GIVER_QUESTION in said, said
+    assert "incomplete record of this recovery key" in " ".join(said.split()), said
     assert "Nothing was recovered and nothing was changed." in " ".join(said.split()), said
     assert _sent_to_recovery_keys(fake_cloud)[sent:] == ["recovery-challenge"]
     assert fake_cloud.vault._vaults[vault_id]["current_version"] == version
@@ -258,7 +292,8 @@ def test_an_owner_who_says_no_to_who_gave_the_vault_key_changes_nothing(
 def test_a_recovery_whose_key_change_failed_is_finished_on_the_other_computer(
     journey, fake_cloud, cli, account_home, servonaut_cmd, monkeypatch,
 ):
-    here, vault_id, paper = _new_identity_on_a_new_computer(journey, fake_cloud, cli, account_home, servonaut_cmd)
+    here, vault_id, paper = _new_identity_on_a_new_computer(
+        journey, fake_cloud, cli, account_home, servonaut_cmd, tagged=False)
     # The owner's other computer: the same sign-in and identity, and it has recovered nothing.
     other = account_home("newer-recovery-other")
     shutil.copytree(here.base, other.base, dirs_exist_ok=True, symlinks=True)

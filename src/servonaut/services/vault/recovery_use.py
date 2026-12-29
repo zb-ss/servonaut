@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import date
 from typing import Any
@@ -24,6 +24,7 @@ from .format2_state import RotationOwed, clearly_refused
 from .formats import FORMAT_TWO, TWO, recovery_keys_digest, wire_bytes
 from .key_change_questions import KeyChangeAnswer, KeyChangeQuestion, about_giver, about_recovery_key, answer_of
 from .newer_grants import own_identity
+from .owner_tags import listed_tags, own_tag, record_of
 from .recovery_key_v2 import (
     FoundRecoveryKey,
     RecoveryKeyQuestion,
@@ -35,7 +36,9 @@ from .recovery_key_v2 import (
     typed_key,
     uncheckable_keys,
 )
-from .recovery_trust import AcceptedRecovery, Binding, Standing, giver_facts, standing
+from .recovery_trust import (
+    AcceptedRecovery, Binding, GiverFacts, Standing, giver_facts, standing, tagged_owners,
+)
 from .removed_keys import excluded_ids, quoted_label, short_id
 from .roster_pins import decode_b64
 from .rotation import _live_rows, _ReadWaits
@@ -77,6 +80,11 @@ _CANNOT_CHECK_THE_GIVER = (
     "This computer can't check who gave this recovery key the current vault key. Finish on the computer where you "
     "recovered, or ask an owner or admin to change the vault key."
 )
+_TAG_NOT_KEPT = (
+    "The service didn't store the proof that links your vault identity to this recovery key. This recovery isn't "
+    "affected. After another loss the app may ask you about this identity."
+)
+_RECOGNISED = "An earlier vault identity of yours was recognised by this recovery key ({number})."
 _LISTED_DIFFERENTLY = "The service listed it differently than it used it a moment ago."
 _STOPPED = "the key change stopped unexpectedly"
 _LEFT_OPEN = (
@@ -213,16 +221,16 @@ async def _find(client: Any, case: recovery_setup.Case, printed: str) -> FoundRe
     access = case.vault.get("access_recovery")
     usable = access.get("escrow_ids") if isinstance(access, Mapping) else None
     if not usable and isinstance(access, Mapping) and access.get("state") == "another_admin":
-        # That state names none: a key opens the current version if it was given that one.
-        usable = [
-            row.get("escrow_id") for row in case.records()
-            if isinstance(row, Mapping) and row.get("granted_version") == case.vault.get("current_version")]
+        usable = recovery_read.usable_keys(case.vault)
+    elif usable and not isinstance(usable, list):
+        usable = []  # it names no key
     else:
         usable = usable or None
+    secret = typed_key(printed, vault_format=FORMAT_TWO)
     found = find_recovery_key(
         printed, chain=case.chain, records=case.records(), me=case.me, is_owner=case.is_owner,
-        own_record=own_record, exposed=exposed, signers=case.signers(), owners=case.owners(),
-        usable_ids=usable)
+        own_record=own_record, exposed=exposed, signers=case.signers(),
+        owners=[*case.owners(), *tagged_owners(client, case, secret)], usable_ids=usable)
     if found.escrow_id in excluded_ids(client, case.vault_id):
         raise RecoveryRefused("recovery_key_removed")
     return found
@@ -283,12 +291,16 @@ async def _send(
     vault_id = case.vault_id
     path = f"/api/v1/vaults/{vault_id}/escrow/{found.escrow_id}"
     records = case.only_offered if isinstance(case, recovery_read.ProvisionalCase) else ()
+    # No answer about the giver covers two makers: stop before the service is asked for anything.
+    if len(recovery_read.makers_not_covered(case, _tagged_makers(client, case, found))) > 1:
+        raise case.stop
     with client.recovering(found.chain if isinstance(case, recovery_read.ProvisionalCase) else None):
         client.refuse_change("POST", f"{path}/recover")
         noted = client._state.recovery_accepted(vault_id, case.me.user_id)
         # A yes is asked for again by a later run, unless only the second factor stopped one today.
-        agreed = noted if noted is not None and noted.second_factor_only \
+        agreed = noted if noted is not None and noted.by == "yes" and noted.second_factor_only \
             and noted.day == date.today().isoformat() else None
+        unsaid = () if noted is None else noted.say
         for last_try in (False, True):
             try:
                 response = await client._signed("POST", f"{path}/recovery-challenge", {})
@@ -298,28 +310,31 @@ async def _send(
                 await _require_granted(client, vault_id)
                 return
             facts, opened = await _judge(client, case, found, response)
-            if recovery_read.makers_not_covered(case, {facts.identity_id}):
-                raise case.stop  # no answer about the giver covers these
-            if first is not None:
-                await first()
-                first = None
             binding = Binding(
                 vault_id, found.escrow_id, facts.identity_id, facts.fingerprint, facts.keys_fingerprint,
                 opened.version, opened.sealed_key_sha256)
+            # Records accepted for this very grant stay accepted by the note written now.
+            accepted = records or (noted.records if noted is not None and noted.binding == binding else ())
+            tagged = _tagged_makers(client, case, found, [record.identity_id for record in accepted])
+            if recovery_read.makers_not_covered(case, {facts.identity_id, *tagged}):
+                raise case.stop  # neither a tag nor an answer about the giver covers these
+            if first is not None:
+                await first()
+                first = None
             verdict = standing(facts)
             if verdict is Standing.REFUSE:
                 raise VaultUserError(OWN_IDENTITY_REPORTED)
             same = agreed is not None and (agreed.binding, agreed.head_hash, agreed.reported) == (
                 binding, found.chain.head.record_hash, facts.reported)
-            # Records accepted for this very grant stay accepted by the note written now.
-            accepted = records or (noted.records if noted is not None and noted.binding == binding else ())
-            asks = verdict is Standing.ASK or bool(accepted)
+            # Records no tag covers are accepted by a yes and by nothing else.
+            untagged = any(record.identity_id not in tagged for record in accepted)
+            asks = verdict is Standing.ASK or untagged
             if asks and not same:
-                await _ask_about_giver(ask, case, facts, made_versions=bool(accepted))
+                await _ask_about_giver(ask, case, facts, made_versions=untagged)
             recovery = build_recovery(found, opened)
             noted = AcceptedRecovery(
-                binding, found.chain.head.record_hash, "yes" if asks else "known", facts.reported,
-                date.today().isoformat(), accepted)
+                binding, found.chain.head.record_hash, _accepted_by(asks, facts, accepted), facts.reported,
+                date.today().isoformat(), accepted, say=_to_say(unsaid, None if asks else facts, tagged))
             client._state.accept_recovery(noted, recovery.owed)
             agreed = noted if asks else None
             try:
@@ -340,6 +355,50 @@ async def _send(
         client._state.remember_known_recovery_key(found.recovery, day=date.today().isoformat())
 
 
+def _tagged_makers(
+    client: Any, case: recovery_setup.Case, found: FoundRecoveryKey, accepted: Iterable[str] = (),
+) -> dict[str, GiverFacts]:
+    """Of the makers no ordinary reading verifies: those a tag covers, unless reported.
+
+    *accepted* are the makers of records an earlier run already accepted.
+    """
+    baseline = client._state.baseline(case.vault_id, case.me.user_id)
+    shown = (
+        giver_facts(client, case, found, maker, baseline)
+        for maker in sorted({*recovery_read.makers_not_covered(case, ()), *accepted}))
+    return {
+        facts.identity_id: facts for facts in shown
+        if facts is not None and facts.tag == "verified" and not facts.reported}
+
+
+def _accepted_by(asks: bool, facts: GiverFacts, records: tuple[Any, ...]) -> str:
+    if asks:
+        return "yes"
+    return "tag" if records or facts.tag == "verified" else "known"
+
+
+def _to_say(
+    unsaid: tuple[str, ...], giver: GiverFacts | None, tagged: Mapping[str, GiverFacts],
+) -> tuple[str, ...]:
+    """With what an earlier run left unsaid, the identities a tag alone let through and nobody knew here.
+
+    *giver* is ``None`` where the person was asked about it.
+    """
+    silent = dict(tagged)
+    if giver is not None and giver.tag == "verified":
+        silent[giver.identity_id] = giver
+    new = (facts.safety_number for _, facts in sorted(silent.items()) if not facts.known_before)
+    return tuple(dict.fromkeys((*unsaid, *new)))
+
+
+def take_recognised(client: Any, vault_id: str) -> list[str]:
+    """What is still to be said of the identities a recovery recognised; said once."""
+    me = own_identity(client)
+    if me is None:
+        return []
+    return [_RECOGNISED.format(number=number) for number in client._state.take_recognised(vault_id, me.user_id)]
+
+
 async def _take_up(
     client: Any, case: recovery_read.ProvisionalCase, found: FoundRecoveryKey, ask: KeyChangeAnswer | None, *,
     first: Callable[[], Awaitable[None]],
@@ -355,9 +414,7 @@ async def _take_up(
         raise case.stop
     newer_grants.open_key(client, case.vault, found.chain, None)  # signed by us, and the key of this version
     head = found.chain.head
-    record = next((
-        row for row in case.records()
-        if isinstance(row, Mapping) and row.get("escrow_id") == found.escrow_id), {})
+    record = record_of(case.records(), found.escrow_id)
     proof = record.get("grant_proof")
     if not isinstance(proof, Mapping) or proof.get("version") != head.version:
         raise VaultUserError(_CANNOT_CHECK_THE_GIVER)
@@ -366,7 +423,8 @@ async def _take_up(
         client._state.baseline(case.vault_id, case.me.user_id))
     if facts is None or not TWO.verify_grant_proof(record, head, found.recovery, facts.identity):
         raise VaultUserError(_CANNOT_CHECK_THE_GIVER)
-    if others := recovery_read.makers_not_covered(case, {facts.identity_id}):
+    tagged = _tagged_makers(client, case, found)
+    if others := recovery_read.makers_not_covered(case, {facts.identity_id, *tagged}):
         # A yes about the giver says nothing about another maker.
         waiting = {pending.identity_id for pending in getattr(case.stop, "identities", ())}
         raise VaultUserError(_APPROVE_THE_MAKER if others <= waiting else _CANNOT_CHECK_THE_GIVER)
@@ -374,15 +432,18 @@ async def _take_up(
     verdict = standing(facts)
     if verdict is Standing.REFUSE:
         raise VaultUserError(OWN_IDENTITY_REPORTED)
-    asks = verdict is Standing.ASK or bool(case.only_offered)
+    untagged = any(record.identity_id not in tagged for record in case.only_offered)
+    asks = verdict is Standing.ASK or untagged
+    earlier = client._state.recovery_accepted(case.vault_id, case.me.user_id)
     if asks:
-        await _ask_about_giver(ask, case, facts, made_versions=bool(case.only_offered))
+        await _ask_about_giver(ask, case, facts, made_versions=untagged)
     binding = Binding(
         case.vault_id, found.escrow_id, facts.identity_id, facts.fingerprint, facts.keys_fingerprint,
         head.version, wire_bytes(proof.get("sealed_key_sha256"), FINGERPRINT_BYTES))
     client._state.accept_recovery(AcceptedRecovery(
-        binding, head.record_hash, "yes" if asks else "known", facts.reported, date.today().isoformat(),
-        case.only_offered), _owed(case, found))
+        binding, head.record_hash, _accepted_by(asks, facts, case.only_offered), facts.reported,
+        date.today().isoformat(), case.only_offered,
+        say=_to_say(() if earlier is None else earlier.say, None if asks else facts, tagged)), _owed(case, found))
 
 
 def _owed(case: recovery_setup.Case, found: FoundRecoveryKey) -> RotationOwed:
@@ -443,15 +504,16 @@ async def _change_key(
     label = found.recovery.label
     result = Recovered(
         vault_id=vault_id, escrow_id=found.escrow_id, label=label, recovered=True, vault_key_changed=False)
-    notes = []
+    notes: list[str] = []
     if found.problem == "owner_compromised":
         notes.append(rotation2.REPORTED_TYPED_KEY)
     elif not found.recovery.owner_verified and found.problem is None:
         notes.append(_UNKNOWN_OWNER.format(label=f'"{quoted_label(label)}"'))
-    other_proof = False
+    other_proof = tag_lost = False
     try:
         case = await _require_an_item_opens(service, vault_id, ask)
         other_proof = _lists_another_proof_key(case, found)
+        tag_lost = not _lists_own_tag(case, found)
 
         def answering(question: KeyChangeQuestion) -> Any:
             key = question.recovery
@@ -485,6 +547,9 @@ async def _change_key(
         result["rotation"] = rotated
         if removed:
             result["recovery_keys_removed"] = sorted(removed)
+    if tag_lost and found.escrow_id not in result.get("recovery_keys_removed", ()):
+        notes.append(_TAG_NOT_KEPT)
+    notes = [*take_recognised(service._vaults, vault_id), *notes]
     if other_proof:
         notes = [f"{note} {_LISTED_DIFFERENTLY}" if "other keys than the ones on your paper" in note else note
                  for note in notes]
@@ -498,6 +563,16 @@ def _removal_sent(client: Any, vault_id: str, escrow_id: str) -> bool:
     me = own_identity(client)
     owed = None if me is None else client._state.removal_rotation_owed(vault_id, me.user_id)
     return owed is not None and escrow_id in owed.escrow_ids
+
+
+def _lists_own_tag(case: recovery_setup.Case, found: FoundRecoveryKey) -> bool:
+    """Whether the typed key, as listed after the recovery, shows the tag of this identity."""
+    record = record_of(case.records(), found.escrow_id)
+    if not record:
+        return True  # not listed: there is no record to say anything about
+    head = found.chain.head
+    tag = own_tag(found.secret, vault_id=head.vault_id, scope=head.scope, escrow_id=found.escrow_id, me=found.me)
+    return listed_tags(record).get(found.me.identity_id) == tag
 
 
 def _lists_another_proof_key(case: recovery_setup.Case, found: FoundRecoveryKey) -> bool:

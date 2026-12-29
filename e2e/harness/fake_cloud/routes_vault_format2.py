@@ -83,6 +83,7 @@ ITEM_NONCE_BYTES = 24
 DEVICE_NONCE_BYTES = 32
 MAX_RECOVERY_KEYS = 3
 MAX_LABEL_CHARS = 100
+OWNER_TAG_BYTES = 32
 RECOVERY_CHALLENGE_TTL_SECONDS = 600
 BUNDLE_COLLECT_TTL_SECONDS = 900  # device_approval_ttl_seconds, as identity/me reports it.
 RECOVERY_QUARANTINE_SECONDS = 72 * 3600
@@ -221,6 +222,8 @@ def recover_body_refusal(vault_format: int, body: dict[str, Any]) -> Optional[we
     grant = body.get("grant") if isinstance(body.get("grant"), dict) else {}
     size = _size_of(grant.get("sealed_private_key"))
     if vault_format == 1:
+        if "owner_tag" in body:
+            return _problem("owner_tag")
         if size == wire.SEALED_GRANT_BYTES:
             return _problem("grant.sealed_private_key")
         return _problem("proof_signature") if "proof_signature" in body else None
@@ -228,6 +231,8 @@ def recover_body_refusal(vault_format: int, body: dict[str, Any]) -> Optional[we
         return _downgrade()
     if _decode(body.get("proof_signature"), wire.ED25519_SIGNATURE_BYTES) is None:
         return _problem("proof_signature")
+    if "owner_tag" in body and _decode(body["owner_tag"], OWNER_TAG_BYTES) is None:
+        return _problem("owner_tag")
     return None
 
 
@@ -1295,7 +1300,7 @@ class VaultFormat2:
         for escrow_id in live:
             record = self._recovery_records.get(escrow_id)
             if record is not None and escrow_id not in rows:
-                record["revoked_at"], record["_grant"] = _now(), None
+                record["revoked_at"], record["_grant"], record["_owner_tags"] = _now(), None, []
         for escrow_id, row in rows.items():
             self._recovery_records[escrow_id]["_grant"] = row
         self._escrows[vault["vault_id"]] = list(rows)
@@ -1665,6 +1670,8 @@ class VaultFormat2:
                                   header: Optional[str], body: dict[str, Any]) -> web.Response:
         if body.get("format") == 2:
             return _problem("format")
+        if "owner_tag" in body:
+            return _problem("owner_tag")
         if user_id != self._owner_user_id(vault):
             return _forbidden()
         identity = self._identity(user_id)
@@ -1720,7 +1727,8 @@ class VaultFormat2:
             return refusal
         kem = _decode(body.get("kem_public_key"), wire.KEM_PUBLIC_BYTES)
         proof_key = _decode(body.get("proof_public_key"), KEY_BYTES)
-        for field, value in (("kem_public_key", kem), ("proof_public_key", proof_key)):
+        tag = _decode(body.get("owner_tag"), OWNER_TAG_BYTES)
+        for field, value in (("kem_public_key", kem), ("proof_public_key", proof_key), ("owner_tag", tag)):
             if value is None:
                 return _problem(field)
         return self._store_recovery_key(
@@ -1728,10 +1736,12 @@ class VaultFormat2:
             lambda escrow_id, label: wire.recovery_key_message(
                 vault["vault_id"], escrow_id, label, kem, proof_key, identity["identity_id"]),
             {"format": 2, "enc_public_key": None, "kem_public_key": body["kem_public_key"],
-             "proof_public_key": body["proof_public_key"]})
+             "proof_public_key": body["proof_public_key"],
+             "_owner_tags": [{"identity_id": identity["identity_id"], "owner_tag": body["owner_tag"]}]})
 
     def _public_recovery_key(self, record: dict[str, Any]) -> dict[str, Any]:
         public = {key: copy.deepcopy(value) for key, value in record.items() if not key.startswith("_")}
+        public["owner_tags"] = copy.deepcopy(record.get("_owner_tags", []))
         if not self._omit_grant_fields:
             public["granted_version"] = (record["_grant"] or {}).get("version")
             public["grant_proof"] = self._grant_proof(record)
@@ -1759,6 +1769,7 @@ class VaultFormat2:
             if record is not None:
                 ids.add(record["owner_identity_id"])
                 ids.add((record["_grant"] or {}).get("granter_identity_id"))
+                ids.update(entry["identity_id"] for entry in record.get("_owner_tags", []))
         return ids - {None}
 
     def _format1_recovery_key_ids(self, vault_id: str) -> list[str]:
@@ -1778,7 +1789,7 @@ class VaultFormat2:
         if record is not None and (record["_grant"] or {}).get("version") == vault["current_version"]:
             self._mark_rotation_due(vault)
         if record is not None:
-            record["revoked_at"], record["_grant"] = _now(), None
+            record["revoked_at"], record["_grant"], record["_owner_tags"] = _now(), None, []
             return web.json_response(self._public_recovery_key(record))
         return web.json_response({"escrow_id": escrow_id, "granted_version": None})
 
@@ -1932,6 +1943,11 @@ class VaultFormat2:
                 return _problem("grant.sealed_private_key")
             return _bad_signature("grant.signature")
         vault["grants"][user_id] = row
+        if "owner_tag" in body:
+            others = [entry for entry in record.get("_owner_tags", [])
+                      if entry["identity_id"] != identity["identity_id"]]
+            record["_owner_tags"] = [
+                *others, {"identity_id": identity["identity_id"], "owner_tag": body["owner_tag"]}]
         self._mark_granted(vault, user_id)
         self.format2_events.append(("vault.grant_received", vault["vault_id"], {"user_id": user_id}))
         return web.json_response(self._vault_payload(vault, user_id))
@@ -2206,7 +2222,7 @@ class VaultFormat2:
         for escrow_id, record in self._recovery_records.items():
             if record["_user_id"] != user_id or record["_registered"] < recent or record["revoked_at"]:
                 continue
-            record["revoked_at"], record["_grant"] = _now(), None
+            record["revoked_at"], record["_grant"], record["_owner_tags"] = _now(), None, []
             for live in self._escrows.values():
                 if escrow_id in live:
                     live.remove(escrow_id)
