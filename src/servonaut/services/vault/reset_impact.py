@@ -90,7 +90,7 @@ class ResetImpact:
 def request_was_refused(exc: BaseException) -> bool:
     """Whether the service said no to a request, rather than gave no answer."""
     status = getattr(exc, "status", None) if isinstance(exc, APIError) else None
-    return status is not None and 400 <= status < 500
+    return status is not None and 400 <= status < 500 and status != 408
 
 
 def spent_recovery_key_note(exc: BaseException) -> str:
@@ -99,6 +99,14 @@ def spent_recovery_key_note(exc: BaseException) -> str:
         return "The reset was refused, so the recovery key shown just now belongs to nothing: destroy your copy."
     return ("It is not known whether the reset request arrived. Do not confirm a reset e-mail from this "
             "attempt: this computer kept nothing of it, and the recovery key shown just now is not yours.")
+
+
+def replaced_recovery_key_note(exc: BaseException) -> str:
+    """Which recovery key to keep after replacing it failed with the new one already written down."""
+    if request_was_refused(exc):
+        return "Your recovery key was not replaced: the old one still works. Destroy your copy of the new one."
+    return ("It is not known whether your new recovery key is in use. Keep the old and the new one, and replace "
+            "the recovery key again: after that only the newest one works.")
 
 
 async def assess(service: Any, reason: Optional[str] = None) -> ResetImpact:

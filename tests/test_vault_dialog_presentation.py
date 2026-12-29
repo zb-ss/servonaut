@@ -388,8 +388,10 @@ async def test_vault_original_focus_and_escape_contract(case: _Case, size: tuple
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
 async def test_vault_frames_use_native_role_geometry_without_outer_scroll(case: _Case) -> None:
+    # The recovery key takes the compact frame on short terminals, to be in view as a whole.
+    size = (100, 45) if case.name == "recovery" else (100, 30)
     app = _VaultHost(False)
-    async with app.run_test(size=(100, 30)) as pilot:
+    async with app.run_test(size=size) as pilot:
         await stable_open(app, "vault")
         results: list[Any] = []
         modal = case.make(app.vault_command_service, False)

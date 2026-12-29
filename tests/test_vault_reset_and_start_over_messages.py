@@ -13,12 +13,14 @@ from servonaut.screens._vault_reset import description_lines
 from servonaut.screens.vault import VaultScreen
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import reset_impact
-from servonaut.services.vault.errors import NO_LOCAL_IDENTITY, StartOverRefused
+from servonaut.services.vault.errors import NO_LOCAL_IDENTITY, StartOverRefused, VaultUserError
 from servonaut.services.vault.identity_store import IdentityStoreError
 
+from tests._async_bounds import wait_until
 from tests.services.vault.test_reset_impact import ME, OTHER, ROW, VAULT_ID, _entry, _vault
 from tests.services.vault.test_start_over_removal import World
 from tests.test_cli_vault_start_over import Service, marker, removed, review, run  # noqa: F401 - marker is a fixture
+from tests.test_vault_screen import _StyledVaultHost, _VaultStatusService
 from tests.test_vault_start_over_screen import VaultStartOverScreen
 
 _NAMED = {"vault_id": VAULT_ID, "name": "Ops", "team_slug": "web", "others_reported": False}
@@ -267,3 +269,98 @@ def test_the_vault_screen_leaves_the_line_out_too() -> None:
     row = {"vault_id": "v-1", "kind": "personal", "my_grant": None, "rotation": {"required": True}}
 
     assert VaultScreen._required_key_change_line(MagicMock(), row, "Personal") is None
+
+
+# -- replacing the recovery key -----------------------------------------------
+
+_NEW_KEY = "SVRK1-AAAA-BBBB-CCCC"
+_NOT_REPLACED = [
+    (APIError(code="invalid_recovery_wrap", message="", status=422), "the old one still works"),
+    (APIError(code="server_error", message="", status=502), "Keep the old and the new one"),
+    (APIError(code="timeout", message="", status=408), "Keep the old and the new one"),
+    (ConnectionError(), "Keep the old and the new one"),
+]
+
+
+class _ReplacesTheKey(_VaultStatusService):
+    def __init__(self, failure: Exception | None = None) -> None:
+        super().__init__(remote_identity=None)
+        self._failure = failure
+
+    async def rotate_recovery_key(self, *, recovery_confirmation: Any) -> dict[str, Any]:
+        answer = recovery_confirmation(_NEW_KEY)
+        if not (await answer if hasattr(answer, "__await__") else answer):
+            raise VaultUserError("recovery key was not confirmed")
+        if self._failure is not None:
+            raise self._failure
+        return {"recovery_key": _NEW_KEY, "recovery_wrap": {"created_at": "2026-05-04T10:00:00+00:00"}}
+
+
+async def _replace_on_screen(service: Any, *, confirmed: bool = True) -> str:
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=(160, 50)):
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "first_user" and not screen._busy_work)
+        before = screen._status_raw
+        await screen._rotate_recovery_key(AsyncMock(return_value=confirmed))
+        said = str(screen.query_one("#vault_status").render())
+        assert _NEW_KEY not in said
+        return "" if screen._status_raw == before else said
+
+
+@pytest.mark.asyncio
+async def test_the_screen_never_repeats_the_new_recovery_key() -> None:
+    # With two kinds of recovery keys the sentence names this one.
+    assert await _replace_on_screen(_ReplacesTheKey()) in (
+        "Your new recovery key is in use. The old recovery key no longer works.",
+        "Your new identity recovery key is in use. The old one no longer works.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("failure", "says"), _NOT_REPLACED)
+async def test_the_screen_says_which_recovery_key_to_keep(failure: Exception, says: str) -> None:
+    assert says in await _replace_on_screen(_ReplacesTheKey(failure))
+
+
+@pytest.mark.asyncio
+async def test_a_key_that_was_not_confirmed_gets_no_such_sentence() -> None:
+    assert await _replace_on_screen(_ReplacesTheKey(), confirmed=False) == ""
+
+
+@pytest.mark.parametrize(("failure", "says"), _NOT_REPLACED)
+def test_the_command_says_which_recovery_key_to_keep(
+    failure: Exception, says: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(vault, "_confirm_recovery_key", lambda _key: True)
+    with pytest.raises(type(failure)):
+        asyncio.run(vault._with_new_recovery_key(
+            _ReplacesTheKey(failure), "rotate_recovery_key", reset_impact.replaced_recovery_key_note))
+    assert says in capsys.readouterr().err
+
+
+def test_the_command_says_nothing_about_a_key_that_was_not_confirmed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(vault, "_confirm_recovery_key", lambda _key: False)
+    with pytest.raises(VaultUserError):
+        asyncio.run(vault._with_new_recovery_key(
+            _ReplacesTheKey(), "rotate_recovery_key", reset_impact.replaced_recovery_key_note))
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("resolution", "says"), [
+    ("rotated", "Exposure resolved. Rotated: the key has been replaced."),
+    ("accepted_risk", "Exposure resolved. Accepted risk: keep using this key."),
+    ("not_deployed", "Exposure resolved. Not deployed: the key is not on any server."),
+])
+async def test_a_resolved_exposure_is_a_sentence_on_the_screen(resolution: str, says: str) -> None:
+    service = _VaultStatusService(remote_identity=None)
+    service.resolve_exposure = AsyncMock(return_value={"exposure_id": "e1", "resolution": resolution})
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=(160, 50)):
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "first_user" and not screen._busy_work)
+        screen._selected_vault_id = VAULT_ID
+        await screen._resolve_exposure({"exposure_id": "e1"}, {"resolution": resolution, "note": ""})
+        assert str(screen.query_one("#vault_status").render()) == says
