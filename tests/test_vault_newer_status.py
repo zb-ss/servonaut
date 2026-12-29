@@ -192,8 +192,8 @@ async def test_a_reset_that_is_due_stays_the_next_step_for_an_exposed_identity()
 @pytest.mark.parametrize(
     ("notes", "offered", "said"),
     [
-        ([_note("owed")], "vault_new_recovery_key", "Next: New recovery key"),
-        ([_note("listed_unwanted", key=_KEY)], "vault_remove_recovery_key", "Next: Remove key"),
+        ([_note("owed")], "vault_new_recovery_key", "Next: Recovery keys"),
+        ([_note("listed_unwanted", key=_KEY)], "vault_remove_recovery_key", "Next: Recovery keys"),
     ],
 )
 async def test_the_next_step_is_named_only_where_its_button_works(notes, offered, said, monkeypatch) -> None:

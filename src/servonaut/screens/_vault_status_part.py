@@ -20,6 +20,7 @@ from servonaut.services.vault.errors import CONTACT_URL, refusal_code
 from servonaut.services.vault.own_keys import OwnKeysState
 from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.start_over import vault_state
+from servonaut.widgets.action_button import ActionButton
 from servonaut.utils.markup import literal
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,10 @@ def _keys_alarm_sentence() -> str:
     return tr(
         "The service holds encryption keys for you that this computer did not make. Nothing new will be "
         "encrypted with them. Your existing vaults still open. Contact support at {url}.", url=CONTACT_URL)
+
+
+#: Actions on an SSH key or item, which the list of recovery keys has none of.
+_ITEM_ACTIONS = ("vault_reveal", "vault_rename_key", "vault_delete_key", "vault_bind_key")
 
 
 class NewerStatusPart:
@@ -111,12 +116,16 @@ class NewerStatusPart:
     def forget_recovery_key_note(self, vault_id: str, key: str) -> None:
         """A kept reminder about a key that was removed here since."""
         (self._newer_said_once or {}).pop((vault_id, key), None)
+        (self._newer_listed_again or {}).pop((vault_id, key), None)
 
     def _first_notice(
         self, alarm: bool, notes: list[tuple[str, str, str]], usable: bool,
     ) -> Optional[_Notice]:
         if alarm:
             return _Notice(tr("Keys need attention"), _keys_alarm_sentence())
+        again = self._listed_again_notice()
+        if again is not None:
+            return again
         unwanted = self._unwanted_key_notice(notes)
         if unwanted is not None:
             return unwanted
@@ -148,6 +157,16 @@ class NewerStatusPart:
             return said
         warning = tr("A reset makes what is in your personal vault unreadable: save it elsewhere before.")
         return f"{said} {warning}"
+
+    def _listed_again_notice(self) -> Optional[_Notice]:
+        """A key removed here that a list showed again, of a vault that is still listed."""
+        for (vault_id, key), (label, may_remove) in (self._newer_listed_again or {}).items():
+            if self._noted_vault_name(vault_id) is None:
+                continue
+            return _Notice(
+                tr("Recovery key needs attention"), self._listed_again_sentence(vault_id, key, label, may_remove),
+                "vault_remove_recovery_key" if may_remove else "")
+        return None
 
     def _unwanted_key_notice(self, notes: list[tuple[str, str, str]]) -> Optional[_Notice]:
         for vault_id, key, code in notes:
@@ -251,6 +270,8 @@ class NewerStatusPart:
         """The key of a held Process grants goes with its button."""
         if action == "grants" and self._newer_on() and self._nobody_can_be_let_in():
             return False
+        if action == "reveal" and self._holds_item_actions():
+            return False
         return super().check_action(action, parameters)
 
     def _apply_newer_state(self, idle: bool, state: str, selected: Optional[Mapping[str, Any]]) -> None:
@@ -265,6 +286,10 @@ class NewerStatusPart:
                     self.query_one(f"#{button_id}", Button).disabled = True
             if self._nobody_can_be_let_in():
                 self.query_one("#vault_grants", Button).disabled = True
+            self._mark_way_to_the_keys()
+            if self._holds_item_actions():
+                for button_id in _ITEM_ACTIONS:
+                    self.query_one(f"#{button_id}", Button).disabled = True
         except NoMatches:
             return  # the screen is closing
 
@@ -274,13 +299,35 @@ class NewerStatusPart:
 
     def _newer_next_step(self, primary: Optional[str]) -> Optional[str]:
         """The "Next:" line of a notice; None keeps the screen's own."""
+        step = self._recovery_next_step()
+        if step is not None:
+            return step
+        return {
+            "vault_recovery_keys": tr("Next: Recovery keys"),
+            "vault_new_recovery_key": tr("Next: New recovery key"),
+            "vault_remove_recovery_key": tr("Next: Remove key"),
+        }.get(self._notice_button())
+
+    def _notice_button(self) -> Optional[str]:
+        """The button in view that the standing notice leads to; None where none helps."""
         note = self._newer_note
         if note is None or not note.button or self._identity_state != "ready" or not self._works(note.button):
             return None
-        return {
-            "vault_new_recovery_key": tr("Next: New recovery key"),
-            "vault_remove_recovery_key": tr("Next: Remove key"),
+        # The key buttons are in their own view only: elsewhere the way there is the next step.
+        if self._table_mode != "recovery_keys":
+            return "vault_recovery_keys"
+        offers = {
+            "vault_new_recovery_key": self._offers_new_recovery_key,
+            "vault_remove_recovery_key": self._offers_remove_recovery_key,
         }.get(note.button)
+        return note.button if offers is None or offers(self._selected_vault()) else None
+
+    def _mark_way_to_the_keys(self) -> None:
+        """Mark the recovery key view while it is the next step."""
+        marked = self._identity_action is None and self._notice_button() == "vault_recovery_keys"
+        tab = self.query_one("#vault_recovery_keys", ActionButton)
+        tab.set_class(marked, "-next-action")
+        tab.set_role("primary" if marked else "default")
 
     def _reset_words(self) -> dict[str, Any]:
         """What the identity reset dialog is told about the newer format."""
