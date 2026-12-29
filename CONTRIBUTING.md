@@ -312,6 +312,9 @@ only after a maintainer approves it. The Release workflow runs in two stages:
    that branch instead: fix a problem on master, then cherry-pick the fix onto
    the release branch. A run with nothing new to release, or with no change on
    the branch since its last candidate, does nothing.
+   Before anything is tagged, the whole unit suite runs in parts on the commit
+   to be cut, with the candidate's version written; if a part fails, no
+   candidate is cut. A dry run runs the suite too.
 2. **Final** (Thursdays, or run by hand with `stage: final`). With no open
    candidate it does nothing, and there is no release that week. Otherwise it
    checks that the latest candidate is the head of the release branch, was
