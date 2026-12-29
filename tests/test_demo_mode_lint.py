@@ -196,6 +196,11 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/vault_start_over.py", "_paint", "update",
                    "Every write passes _scrub (demo redaction); names, labels, server names and fingerprints "
                    "are replaced where the lines are built."),
+    AllowlistEntry("screens/_vault_questions.py", "refresh_after_demo_toggle", "update",
+                   "Redraws the open question after the toggle; the vault's name, the lines, the notice and the "
+                   "prompt all pass the screen's scrub_text again, and fingerprints are hidden."),
+    AllowlistEntry("screens/_vault_key_change_part.py", "_offer_next", "update",
+                   "Writes the fixed label of the next step, without vault or member data."),
     AllowlistEntry("screens/vault.py", "_records_heading", "update",
                    "Heading labels are fixed call-site strings; context contains counts and "
                    "scoped names protected by _display_record_name and scrub_for_display."),

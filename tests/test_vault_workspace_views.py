@@ -85,11 +85,11 @@ class _Service:
              "status": "pending", "identity": {"fingerprint": "SHA256:member"}},
         ]}
 
-    async def process_grants(self, *, vault_id, approval):
+    async def process_grants(self, *, vault_id, approval, key_change=None):
         self.calls.append(f"process_grants:{vault_id}")
         return []
 
-    async def rotate(self, *, vault_id):
+    async def rotate(self, *, vault_id, ask=None, recovery_key=None):
         self.calls.append(f"rotate:{vault_id}")
         return {}
 
