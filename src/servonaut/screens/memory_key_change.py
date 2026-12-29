@@ -29,6 +29,7 @@ from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import literal, scrub
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickBox
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
 Mode = Literal["share", "catch_up"]
@@ -153,7 +154,7 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
                                 for index, change in enumerate(self._changes):
                                     with Vertical(classes="keychange-item"):
                                         yield Static(self._describe(change), classes="keychange-details")
-                                        yield Checkbox(
+                                        yield TickBox(
                                             self._check_label(change),
                                             id=f"keychange-check-{index}",
                                         )

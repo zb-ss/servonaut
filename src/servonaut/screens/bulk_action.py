@@ -22,6 +22,7 @@ from servonaut.widgets.filterable_selection import (
     PICKER_BINDINGS, FilterableSelection, PickerActions, SelectionRow, SortOrder,
     without_digest_prefix,
 )
+from servonaut.widgets.tick_boxes import TickBox
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,7 @@ class BulkActionModal(PickerActions, ModalScreen[list[str] | None]):
         acknowledgement = []
         if self._acknowledgement is not None:
             acknowledgement = [
-                Checkbox(self._acknowledgement[0], id="bulk_action_acknowledge"),
+                TickBox(self._acknowledgement[0], id="bulk_action_acknowledge"),
                 Static(
                     Text(self._acknowledgement_hint or ""),
                     id="bulk_action_acknowledge_hint",

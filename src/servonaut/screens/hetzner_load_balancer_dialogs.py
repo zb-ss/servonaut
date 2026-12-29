@@ -20,6 +20,7 @@ from servonaut.utils.markup import literal, single_line_text
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
 from servonaut.widgets.dialogs.frame import DIALOG_VERTICAL_BREAKPOINTS
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickBox
 
 
 ACTION_LABELS = {
@@ -202,7 +203,7 @@ class HetznerLoadBalancerForm(ModalScreen[dict | None]):
         elif operation == "add_target":
             fields = (Label(tr("Server ID or name")),
                       Input(id="hetzner_load_balancer_server", password=self.app.demo_mode),
-                      Checkbox(tr("Use private IP"), id="hetzner_load_balancer_private"))
+                      TickBox(tr("Use private IP"), id="hetzner_load_balancer_private"))
         elif operation == "remove_target":
             fields = (Label(tr("Direct server target")),
                       Select(self._target_options(), prompt=tr("Select"), id="hetzner_load_balancer_target"))
