@@ -1895,6 +1895,32 @@ def test_deleting_an_item_of_a_format2_vault(fake_cloud):
     assert code(world.call("DELETE", path, body))[1] == "item_deleted"
 
 
+@pytest.mark.parametrize("role", ["author", "wrapper", "deleter"])
+def test_whoever_signed_an_item_stays_named_after_leaving_the_team(fake_cloud, role):
+    world = World(fake_cloud)
+    vault_id = world.upgraded_team()
+    item_id = world.put_item(vault_id)
+    own_id = world.identity()["identity_id"]
+    if role == "deleter":
+        signature = world.sign(wire.item_tombstone_message(vault_id, item_id, 2, own_id))
+        deleted = world.call("DELETE", f"/api/v1/vaults/{vault_id}/items/{item_id}",
+                             {"revision": 2, "deleter_identity_id": own_id, "signature": signature})
+        assert deleted.status_code == 200, deleted.text
+    former = world.cloud.seed_identity(4299)["identity"]["identity_id"]
+
+    def named():
+        vault = world.call("GET", f"/api/v1/vaults/{vault_id}").json()
+        assert former not in [(entry.get("identity") or {}).get("identity_id") for entry in vault["roster"]]
+        return former in vault["identities"]
+
+    assert not named()
+    item = world.cloud._items[vault_id][item_id]
+    signed = item["tombstone"] if role == "deleter" else item
+    assert signed[f"{role}_identity_id"] == own_id  # where the service keeps the signer
+    signed[f"{role}_identity_id"] = former
+    assert named()
+
+
 @pytest.mark.parametrize("upgraded", [True, False])
 def test_the_later_release_clears_the_wrap_at_every_deletion(fake_cloud, upgraded):
     world = World(fake_cloud)

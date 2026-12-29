@@ -56,6 +56,12 @@ _OLDER_WORDS = {
 }
 
 
+def _empty_the_parts(monkeypatch) -> None:
+    """As before any part had built its controls: nothing of theirs is shown."""
+    for part in _PARTS:
+        monkeypatch.setattr(part, "SHOWN", (), raising=False)
+
+
 def _switch(on: bool) -> SimpleNamespace:
     return SimpleNamespace(_switch=Format2Switch(on, usable=lambda: True))
 
@@ -147,6 +153,8 @@ async def test_the_new_keys_do_nothing_while_no_new_control_shows(on, monkeypatc
     pressed: list[str] = []
     for name in _NEW_ACTIONS:
         monkeypatch.setattr(VaultScreen, name, lambda self, _name=name: pressed.append(_name))
+    if on:  # switched off, the built controls must stay away by themselves
+        _empty_the_parts(monkeypatch)
     service = _SwitchedService(on=on)
     app = _StyledVaultHost(service)
     async with app.run_test(size=(160, 50)) as pilot:
@@ -217,7 +225,8 @@ async def test_every_word_stays() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_switched_on_screen_uses_the_newer_words_and_still_changes_the_key() -> None:
+async def test_the_switched_on_screen_uses_the_newer_words_and_still_changes_the_key(monkeypatch) -> None:
+    _empty_the_parts(monkeypatch)
     service = _SwitchedService(on=True)
     app = _StyledVaultHost(service)
     async with app.run_test(size=(160, 50)) as pilot:
@@ -239,6 +248,9 @@ def _fill_the_parts(monkeypatch) -> None:
         (RecoveryKeysPart, _NEW_IDS[:3]), (UpgradePart, _NEW_IDS[3:4]), (RecoverVaultPart, _NEW_IDS[4:]),
     ):
         monkeypatch.setattr(part, "SHOWN", ids)
+    # The recovery key buttons belong to their own view; here they are offered anywhere.
+    for name in ("_offers_new_recovery_key", "_offers_remove_recovery_key"):
+        monkeypatch.setattr(RecoveryKeysPart, name, lambda self, selected: True)
 
 
 @pytest.mark.asyncio

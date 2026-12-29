@@ -103,7 +103,7 @@ from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMi
 from .identity_store import IDENTITY_EXISTS, IdentityStore, IdentityStoreError, home_relative
 from . import recovery_key_admin
 from . import recovery_reminder, recovery_setup
-from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
+from .recovery_keys import ShownRecoveryKey, check_label, grant_recovery_keys, keys_needing_grant
 from .removed_keys import RecoveryKeyAnswer
 from . import key_change_items, newer_items
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name, one_run_of_removals
@@ -131,7 +131,7 @@ from .reported_holder import saved_under
 from .state_lock import StateLockError
 from .newer_items import VaultItemRefused
 from .own_keys import OwnKeys, OwnKeysResult
-from .removed_keys import may_remove
+from .removed_keys import may_remove, short_id
 from .rotation import RotationService, listed_member_name, signer_advice
 from .rotation2 import noted_still_listed
 from ..format2_switch import switch_of
@@ -1217,6 +1217,11 @@ class VaultCommandService:
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise VaultStateError("vault agent key TTL must be a positive integer")
         return value
+
+    @property
+    def name_lookup_seconds(self) -> float:
+        """How long a question may wait for the names it would show."""
+        return float(self.config.vault.name_lookup_seconds)
 
     def approval_poll_delay(self, attempt: int) -> float:
         """Return the configured 2→10-style exponential backoff for device UI."""
@@ -3881,12 +3886,13 @@ class VaultCommandService:
             raise VaultStateError("a non-grantable identity cannot register an escrow")
         raw_key = bytearray(secrets.token_bytes(32))
         recovery_key = crypto.format_recovery_key(bytes(raw_key), prefix="SVTR1")
-        if recovery_confirmation is not None and not await self._confirmed(recovery_confirmation, recovery_key):
+        escrow_id = str(uuid.uuid4())
+        if recovery_confirmation is not None and not await self._confirmed(
+                recovery_confirmation, ShownRecoveryKey(recovery_key, short_id(escrow_id))):
             for index in range(len(raw_key)):
                 raw_key[index] = 0
             raise VaultUserError("escrow recovery key was not confirmed")
         try:
-            escrow_id = str(uuid.uuid4())
             enc_public_key = crypto.x25519_public(bytes(raw_key))
             signature = crypto.sign(
                 identity_signing_seed(identity),

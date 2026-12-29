@@ -359,6 +359,10 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_recovery_keys",
         "vault_remove_recovery_key",
         "vault_upgrade",
+        "vault_key_label",  # Reason: the dialog's only Input; dialog input styling applies
+        "vdf_content",  # Reason: workspace content column; the workspace-content class styles it
+        "vdf_keep",  # Reason: ActionButton in the screen's ActionRow; shared button styling
+        "vdf_replace",  # Reason: Button in the same row; shared button styling
         "vault_recovery_sheet",  # Reason: Static line inside VaultRecoveryConfirmModal; dialog text styling
         "vault_question_later",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
         "vault_question_lines",  # Reason: Static in VaultQuestionModal's body; shared dialog styling
@@ -366,6 +370,9 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_question_remove",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
         "vault_question_typed",  # Reason: SecretInput in VaultQuestionModal; shared dialog input styling
         "vault_question_yes",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
+        "vkc_content",  # Reason: workspace content column of VaultKeepItemsScreen; shared workspace styling
+        "vkc_continue",  # Reason: ActionButton in VaultKeepItemsScreen's action row; shared button styling
+        "vkc_later",  # Reason: ActionButton in VaultKeepItemsScreen's action row; shared button styling
         "vso_account",
         "vso_actions",
         "vso_back",

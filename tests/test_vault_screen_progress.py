@@ -23,6 +23,7 @@ from servonaut.screens.vault import (
 from servonaut.styles import CSS_FILES
 from servonaut.widgets.busy_indicator import BusyIndicator
 from tests._async_bounds import wait_until
+from tests.test_vault_newer_switch_off import _switch
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
@@ -654,6 +655,7 @@ async def test_a_contradicting_entry_is_replaced_only_on_a_yes(answer: bool) -> 
     class Contradicting(_Service):
         asks_about_pins = True
         accepted: Any = None
+        vaults = _switch(False)  # one question per entry; the newer format shows them all at once
 
         async def finish_pending_device(self, *, resolve, **kwargs):
             self.accepted = await resolve((askable, fixed))

@@ -1940,6 +1940,7 @@ class VaultScreen(
         }[view]
         self.query_one("#vault_records_heading", Static).update(heading)
         self.query_one("#vault_records_context", Static).update(context)
+        self.query_one("#vault_records_hint", Static).update(self._records_hint(view))
         empty = self.query_one("#vault_records_empty", Static)
         empty.update({
             "vaults": tr("No vaults available. Use Create vault to review the vaults your account can create."),
@@ -1959,6 +1960,8 @@ class VaultScreen(
             self._view_counts[count_key] = count
         self._remember_view()
         self._sync_inspector()
+        if self._newer_on():  # the recovery key view puts its own group first
+            self._order_groups(self._identity_action)
         # What is offered differs from view to view, also when a view has no row to highlight.
         self._apply_action_state()
         self._apply_roles()
@@ -1989,6 +1992,8 @@ class VaultScreen(
         actions = self.query_one("#vault_actions")
         groups = [self.query_one(f"#{group_id}") for group_id in _GROUP_ORDER]
         lead = next((g for g in groups if next_action and g.query(f"#{next_action}")), None)
+        if lead is None and self._table_mode == "recovery_keys":
+            lead = next(g for g in groups if g.id == "vault_recovery_group")
         if lead is not None:
             groups.remove(lead)
             groups.insert(0, lead)

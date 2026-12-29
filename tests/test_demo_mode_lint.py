@@ -59,6 +59,12 @@ class AllowlistEntry(NamedTuple):
 # ---------------------------------------------------------------------------
 
 _ALLOWLIST: List[AllowlistEntry] = [
+    AllowlistEntry("screens/vault_add_computer.py", "refresh_after_demo_toggle", "update",
+                   "Redraws the computer's name through the scrubber the dialog was given."),
+    AllowlistEntry("screens/vault_add_computer.py", "redraw", "update",
+                   "Redraws values that demo mode replaces with a hidden mark."),
+    AllowlistEntry("screens/vault_recovery_keys.py", "refresh_after_demo_toggle", "update",
+                   "Redraws names the dialog gets from its caller already scrubbed for the current demo mode."),
     AllowlistEntry("widgets/fleet_notes.py", "_draw", "update",
                    "Draws rows the server list already redacted: demo mode gets each note's demo wording."),
     AllowlistEntry("screens/_hetzner_placement_display.py", "refresh_after_demo_toggle", "update",
@@ -199,6 +205,15 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/_vault_questions.py", "refresh_after_demo_toggle", "update",
                    "Redraws the open question after the toggle; the vault's name, the lines, the notice and the "
                    "prompt all pass the screen's scrub_text again, and fingerprints are hidden."),
+    AllowlistEntry("screens/vault_key_change.py", "_looked", "update",
+                   "Writes the fixed hint about reading the whole list, without vault or member data."),
+    AllowlistEntry("screens/vault_key_change.py", "_look", "update",
+                   "Writes the fixed hint about reading the whole list, without vault or member data."),
+    AllowlistEntry("screens/vault_key_change.py", "_sync_continue", "update",
+                   "Writes the fixed hint about reading the whole list, without vault or member data."),
+    AllowlistEntry("screens/vault_key_change.py", "refresh_after_demo_toggle", "update",
+                   "Redraws the open question after the toggle; the vault's name, the account, people, item names "
+                   "and the service's reasons are built again through the demo redaction, fingerprints hidden."),
     AllowlistEntry("screens/_vault_key_change_part.py", "_offer_next", "update",
                    "Writes the fixed label of the next step, without vault or member data."),
     AllowlistEntry("screens/vault.py", "_records_heading", "update",

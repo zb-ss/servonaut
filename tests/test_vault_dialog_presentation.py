@@ -25,6 +25,7 @@ from servonaut.screens.vault import (
 )
 from servonaut.screens.vault_auto_bind import AutoBindFetchConfirmModal, VaultAutoBindReviewModal
 from servonaut.screens import vault_auto_bind
+from servonaut.services import format2_switch
 from servonaut.services.vault.auto_bind import AutoBindRow, FETCHED, KeyMatch
 from servonaut.services.chat_service import ChatSession
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
@@ -754,7 +755,10 @@ async def test_native_vault_callers_resume_after_safe_cancellation(route: str) -
             assert callable(service.approve_device.call_args.kwargs["confirmation"])
             assert service.results == [("sas", False)]
         elif route == "member":
-            service.process_grants.assert_awaited_once_with(vault_id="vault-1", approval=ANY)
+            expected = {"vault_id": "vault-1", "approval": ANY}
+            if format2_switch.FORMAT2_READY:
+                expected["key_change"] = ANY  # a key change inside the run can ask as well
+            service.process_grants.assert_awaited_once_with(**expected)
             assert callable(service.process_grants.call_args.kwargs["approval"])
             assert service.results == [("member", False)]
         elif route == "fetch":
