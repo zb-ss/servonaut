@@ -251,6 +251,8 @@ def _fill_the_parts(monkeypatch) -> None:
     # The recovery key buttons belong to their own view; here they are offered anywhere.
     for name in ("_offers_new_recovery_key", "_offers_remove_recovery_key"):
         monkeypatch.setattr(RecoveryKeysPart, name, lambda self, selected: True)
+    # And the upgrade needs no offer from the service here.
+    monkeypatch.setattr(UpgradePart, "_offers_upgrade", lambda self, selected: True)
 
 
 @pytest.mark.asyncio

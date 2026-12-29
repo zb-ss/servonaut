@@ -367,6 +367,21 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_question_remove",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
         "vault_question_typed",  # Reason: SecretInput in VaultQuestionModal; shared dialog input styling
         "vault_question_yes",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
+        "vault_key_label_hint",  # Reason: Static line inside VaultRecoveryLabelModal; dialog text styling
+        "vup_account",  # Reason: status line of VaultUpgradeScreen; styled by the screen-status class
+        "vup_back",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_busy",  # Reason: BusyIndicator of VaultUpgradeScreen; shared indicator styling
+        "vup_close",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_content",  # Reason: workspace content column of VaultUpgradeScreen; shared workspace styling
+        "vup_continue",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_later",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_members",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_name",  # Reason: the screen's only Input; global input styling
+        "vup_notice",  # Reason: line above the step of VaultUpgradeScreen; styled by the screen-description class
+        "vup_retry",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_step",  # Reason: step line of VaultUpgradeScreen; styled by the screen-description class
+        "vup_title",  # Reason: title of VaultUpgradeScreen; styled by the screen-title class
+        "vup_upgrade",  # Reason: Button in VaultUpgradeScreen's action row; shared button styling
         "vkc_content",  # Reason: workspace content column of VaultKeepItemsScreen; shared workspace styling
         "vkc_continue",  # Reason: ActionButton in VaultKeepItemsScreen's action row; shared button styling
         "vkc_later",  # Reason: ActionButton in VaultKeepItemsScreen's action row; shared button styling

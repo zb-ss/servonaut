@@ -56,9 +56,13 @@ class VaultRecoveryLabelModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
     BINDINGS = [Binding("escape", "press_button('vault_key_label_cancel')", tr("Cancel"), show=False)]
 
-    def __init__(self, vault: Name) -> None:
+    def __init__(
+        self, vault: Name, *, prefill: str = "", cancel: str = "", cancel_hint: str = "",
+    ) -> None:
+        """*prefill* fills the field in; *cancel* and *cancel_hint* say what leaving means here."""
         super().__init__()
         self._vault = vault
+        self._prefill, self._cancel_words, self._cancel_hint = prefill, cancel, cancel_hint
 
     def _heading_text(self) -> Content:
         return literal(tr("New recovery key for “{vault}”", vault=self._vault()))
@@ -72,11 +76,12 @@ class VaultRecoveryLabelModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[
                 Static(tr("Give it a label that says where you will keep it. The label is shown whenever Servonaut "
                           "asks about this key.")),
                 Static(tr("1 to 100 characters. Nothing is made until the next step.")),
-                Input(max_length=MAX_LABEL_LENGTH, id="vault_key_label"),
+                Input(self._prefill, max_length=MAX_LABEL_LENGTH, id="vault_key_label"),
+                *([Static(self._cancel_hint, id="vault_key_label_hint", markup=False)] if self._cancel_hint else []),
             ),
             actions=DialogActions(
-                Button(action_label(tr("Cancel"), "esc"), id="vault_key_label_cancel"),
-                Button(tr("Continue"), id="vault_key_label_continue", disabled=True),
+                Button(action_label(self._cancel_words or tr("Cancel"), "esc"), id="vault_key_label_cancel"),
+                Button(tr("Continue"), id="vault_key_label_continue", disabled=self._checked(self._prefill) is None),
             ),
             id="vault_key_label_modal",
         )
@@ -86,7 +91,11 @@ class VaultRecoveryLabelModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[
 
     def _label(self) -> Optional[str]:
         """The typed label, where the service would take it."""
-        label = self.query_one("#vault_key_label", Input).value.strip()
+        return self._checked(self.query_one("#vault_key_label", Input).value)
+
+    @staticmethod
+    def _checked(typed: str) -> Optional[str]:
+        label = typed.strip()
         try:
             check_label(label)
         except VaultUserError:
@@ -94,7 +103,9 @@ class VaultRecoveryLabelModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[
         return label
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        self.query_one("#vault_key_label_continue", Button).disabled = self._label() is None
+        # A filled-in label is announced as a change, also while the dialog opens or closes.
+        for button in self.query("#vault_key_label_continue").results(Button):
+            button.disabled = self._label() is None
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
@@ -112,13 +123,16 @@ class VaultRecoveryLabelModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[
 class NewRecoveryKeyModal(CloseWhenShownMixin, VaultRecoveryConfirmModal):
     """The new key of a vault, with what to write on its sheet."""
 
-    def __init__(self, printed: str, *, vault: Name, label: Name, key: Name) -> None:
+    def __init__(
+        self, printed: str, *, vault: Name, label: Name, key: Name, cancel: str = "", cancel_hint: str = "",
+    ) -> None:
         self._vault_name, self._label_name, self._key_id = vault, label, key
         super().__init__(
             printed,
             heading=tr("[bold]New vault recovery key: write it down now, it is shown only once.[/bold]"),
             sheet=self._sheet_words(),
-            cancel_hint=tr("Cancel: no key is made. This one is worthless then."),
+            cancel_hint=cancel_hint or tr("Cancel: no key is made. This one is worthless then."),
+            cancel=cancel,
             confirm=tr("I have kept it"),
         )
 

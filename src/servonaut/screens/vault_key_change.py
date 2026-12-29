@@ -18,6 +18,7 @@ from textual.widgets import Button, Checkbox, Footer, Static
 
 from servonaut.i18n import tr, trc, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._read_through import ReadThrough, read_first_hint
 from servonaut.screens._vault_questions import Answering, VaultQuestionModal
 from servonaut.services.vault.display import safety_number
 from servonaut.services.vault.removed_keys import short_id
@@ -44,10 +45,6 @@ _PROBLEMS = {
 _TYPING = "Type its printed key"  # not-ui: matches a service line
 
 
-def _read_first() -> str:
-    return tr("Scroll through the whole list before you continue.")
-
-
 def _key_stays() -> Content:
     return _choice(tr("Yes, keep it: it stays a recovery key of this vault."))
 
@@ -66,75 +63,7 @@ def _choice(sentence: str) -> Content:
     return Content.assemble((words + colon, "bold"), rest)
 
 
-class _ReadThrough:
-    """A yes that opens only once every row of a scrolling list was on screen.
-
-    Jumping to the end leaves the rows in between unread.  The screen names the
-    list, calls ``_watch_list`` on mount and reacts in ``_looked``.
-    """
-
-    _LIST = ""
-    #: Every row of the list, at its present size, was on screen.
-    _read_to_end = False
-    _seen_size = (0, 0)
-    # The arrows move through the list while the focus stays on a button.
-    _SCROLL_BINDINGS = [
-        Binding("up", "scroll_body(-1)", tr("Scroll"), key_display="↑↓"),
-        Binding("down", "scroll_body(1)", tr("Scroll"), show=False),
-        Binding("pageup", "scroll_page(-1)", tr("Page up"), show=False),
-        Binding("pagedown", "scroll_page(1)", tr("Page down"), show=False),
-        Binding("home", "scroll_end(-1)", tr("Top"), show=False),
-        Binding("end", "scroll_end(1)", tr("End"), show=False),
-    ]
-
-    def _watch_list(self) -> None:
-        self._seen_rows: set[int] = set()
-        listed = self.query_one(self._LIST)
-        for measure in ("scroll_y", "virtual_size", "show_vertical_scrollbar"):
-            self.watch(listed, measure, self._queue_look)
-        self._queue_look()
-
-    def on_resize(self) -> None:
-        self._queue_look()
-
-    def _queue_look(self) -> None:
-        if self.is_attached:
-            self.call_after_refresh(self._look)
-
-    def _look(self) -> None:
-        """Note the rows now on screen."""
-        for listed in self.query(self._LIST).results(VerticalScroll):
-            height, size = listed.scrollable_content_region.height, listed.virtual_size
-            if height <= 0 or size.height <= 0:
-                return
-            if (size.width, size.height) != self._seen_size:  # other lines than the ones seen
-                self._seen_size, self._seen_rows = (size.width, size.height), set()
-            top = round(listed.scroll_y)
-            self._seen_rows.update(range(top, min(top + height, size.height)))
-            self._read_to_end = len(self._seen_rows) >= size.height
-            self._looked(listed)
-
-    def _looked(self, listed: VerticalScroll) -> None:
-        raise NotImplementedError
-
-    def _scroll(self, rows: int) -> None:
-        self.query_one(self._LIST, VerticalScroll).scroll_relative(y=rows, animate=False)
-
-    def _page(self) -> int:
-        return max(1, self.query_one(self._LIST).scrollable_content_region.height - 1)
-
-    def action_scroll_body(self, direction: int) -> None:
-        self._scroll(2 * direction)
-
-    def action_scroll_page(self, direction: int) -> None:
-        self._scroll(self._page() * direction)
-
-    def action_scroll_end(self, direction: int) -> None:
-        listed = self.query_one(self._LIST, VerticalScroll)
-        listed.scroll_to(y=listed.max_scroll_y if direction > 0 else 0, animate=False)
-
-
-class VaultKeepItemsScreen(_ReadThrough, ButtonKeysMixin, Answering, WorkspaceScreen):
+class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScreen):
     """Items kept only by a yes, grouped by who wrote them; a yes is for all of them.
 
     "Continue" opens once every person is ticked and every row of the list has
@@ -145,7 +74,7 @@ class VaultKeepItemsScreen(_ReadThrough, ButtonKeysMixin, Answering, WorkspaceSc
     CHAT_MIN_CONTENT_WIDTH = 64
     CONTENT_NARROW_WIDTH = 110
     AUTO_FOCUS = "#vkc_later"
-    _LIST = "#vkc_people"
+    _LISTS = ("#vkc_people",)
 
     DEFAULT_CSS = """
     VaultKeepItemsScreen #vkc_heading { height: auto; }
@@ -165,7 +94,7 @@ class VaultKeepItemsScreen(_ReadThrough, ButtonKeysMixin, Answering, WorkspaceSc
 
     BINDINGS = [
         Binding("escape", "press_button('vkc_later')", tr("Not now"), show=True),
-        *_ReadThrough._SCROLL_BINDINGS,
+        *ReadThrough._SCROLL_BINDINGS,
         Binding("ctrl+s", "press_button('vkc_continue')", tr("Continue"), show=True),
     ]
 
@@ -315,7 +244,7 @@ class VaultKeepItemsScreen(_ReadThrough, ButtonKeysMixin, Answering, WorkspaceSc
             "vkc_fixed": Content.styled(tr(
                 "Not answered: the vault key is not changed, and the vault takes no new items or members."),
                 "$warning"),
-            "vkc_hint": Content.styled("" if self._read_to_end else _read_first(), "$warning"),
+            "vkc_hint": Content.styled("" if self._read_to_end else read_first_hint(), "$warning"),
         }
         if self._reported:
             texts["vkc_warning_text"] = Content("\n").join(self._warning_lines())
@@ -369,10 +298,11 @@ class VaultKeepItemsScreen(_ReadThrough, ButtonKeysMixin, Answering, WorkspaceSc
 
     def on_mount(self) -> None:
         if not self.is_being_dismantled():
-            self._watch_list()
+            self._watch_lists()
 
-    def _looked(self, people: VerticalScroll) -> None:
+    def _looked(self) -> None:
         """Say on the frame that there is more."""
+        people = self.query_one("#vkc_people", VerticalScroll)
         scrollable = people.max_scroll_y > 0
         people.border_subtitle = tr("Scroll for all details") if scrollable else ""
         if scrollable != self._scrollable:
@@ -517,20 +447,20 @@ class VaultRecoveryKeyQuestionModal(VaultQuestionModal):
         return _not_now()
 
 
-class VaultLeftOutModal(_ReadThrough, VaultQuestionModal):
+class VaultLeftOutModal(ReadThrough, VaultQuestionModal):
     """Who gets no new vault key, before the key is changed without them."""
 
-    _LIST = "DialogBody"
+    _LISTS = ("DialogBody",)
     _HOLDS_YES = True
-    BINDINGS = list(_ReadThrough._SCROLL_BINDINGS)
+    BINDINGS = list(ReadThrough._SCROLL_BINDINGS)
 
     def on_mount(self) -> None:
-        self._watch_list()
+        self._watch_lists()
 
     def _hint_text(self) -> str:
-        return "" if self._read_to_end else _read_first()
+        return "" if self._read_to_end else read_first_hint()
 
-    def _looked(self, body: VerticalScroll) -> None:
+    def _looked(self) -> None:
         hint = self.query_one("#vault_question_hint", Static)
         # Once shown it keeps its row, so the buttons do not move under the pointer.
         hint.display = hint.display or not self._read_to_end

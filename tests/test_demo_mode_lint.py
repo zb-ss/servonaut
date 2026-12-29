@@ -201,9 +201,14 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/_vault_questions.py", "refresh_after_demo_toggle", "update",
                    "Redraws the open question after the toggle; the vault's name, the lines, the notice and the "
                    "prompt all pass the screen's scrub_text again, and fingerprints are hidden."),
-    AllowlistEntry("screens/vault_key_change.py", "_looked", "update",
+    AllowlistEntry("screens/_read_through.py", "_look", "update",
+                   "Adds row numbers to a set of seen rows; writes no text."),
+    AllowlistEntry("screens/vault_upgrade.py", "_paint", "update",
+                   "Every name is scrubbed or replaced by a stand-in by the screen's own helpers; "
+                   "a demo toggle repaints."),
+    AllowlistEntry("screens/vault_upgrade.py", "_looked", "update",
                    "Writes the fixed hint about reading the whole list, without vault or member data."),
-    AllowlistEntry("screens/vault_key_change.py", "_look", "update",
+    AllowlistEntry("screens/vault_key_change.py", "_looked", "update",
                    "Writes the fixed hint about reading the whole list, without vault or member data."),
     AllowlistEntry("screens/vault_key_change.py", "_sync_continue", "update",
                    "Writes the fixed hint about reading the whole list, without vault or member data."),
