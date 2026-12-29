@@ -146,6 +146,8 @@ def translated_settings(tmp_path_factory: pytest.TempPathFactory) -> dict:
 def test_settings_pages_are_translated_completely(translated_settings: dict) -> None:
     shown = translated_settings
     assert len(shown["pages"]) > 20
+    # The version appears once the page has read its state: the pages are checked loaded.
+    assert any("2.0.0rc1" in text for text in shown["pages"]["updates"]["statics"])
     pages = {
         **{page: groups for page, groups in shown["pages"].items() if page not in _PAGES_NOT_CONVERTED},
         "navigation": shown["navigation"], "discard": shown["discard"],
