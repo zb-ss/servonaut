@@ -7,7 +7,7 @@ import json
 import pytest
 
 from servonaut.cli import ca
-from servonaut.services.api_client import FeatureDisabledError
+from servonaut.services.api_client import APIError, FeatureDisabledError
 from servonaut.services.vault.errors import SSH_CA_SWITCHED_OFF
 
 
@@ -38,7 +38,7 @@ def test_ca_status_dispatches_through_injected_service(capsys) -> None:
     finally:
         ca.set_ca_service_factory(None)
 
-    assert "enabled: True" in capsys.readouterr().out
+    assert "SSH certificates are on for this team." in capsys.readouterr().out
 
 
 def test_ca_human_output_shows_nested_policy_as_dotted_rows(capsys) -> None:
@@ -115,7 +115,7 @@ def test_ca_revoke_dispatches_and_says_how_to_deliver_the_krl(capsys) -> None:
 
     captured = capsys.readouterr()
     assert calls == [("ops", 28, "lost laptop")]
-    assert "krl_version: 2" in captured.out
+    assert "The revocation list is now version 2." in captured.out
     assert "servonaut ca krl --team ops" in captured.err
 
 
@@ -403,3 +403,139 @@ def test_another_switched_off_feature_still_fails_status(capsys) -> None:
     assert err.startswith("CA request failed (")
     assert "SSH certificates are switched off" not in err
     assert "server text" not in err
+
+
+# -- plain output --------------------------------------------------------------
+
+_FP_USER, _FP_HOST = "SHA256:" + "u" * 43, "SHA256:" + "h" * 43
+_STATUS = {
+    "enabled": True, "user_ca_fingerprint": _FP_USER, "host_ca_fingerprint": _FP_HOST, "krl_version": 3,
+    "policy": {"interactive_ttl_seconds": 28_800, "automation_ttl_seconds": 600, "max_ttl_seconds": 57_600,
+               "require_member_mfa": False, "role_logins": {"member": ["deploy"]}},
+    "logins_by_server": {"srv-1": ["deploy", "root"]},
+}
+_JOB = {"enrollment": {"params": {"server": {"id": "srv-1"}}}, "reported": {"status": "succeeded"}, "resumed": False,
+        "result": {"status": "succeeded", "error_code": None, "steps": [
+            {"name": "precheck", "status": "ok", "detail": ""}, {"name": "reload", "status": "ok", "detail": ""}]}}
+_REVOKE = {"serial": 28, "cert_type": "user", "key_id": "k-1", "revoked_at": "2026-12-04T17:00:05+00:00",
+           "krl_version": 4}
+_AUDIT = {"entries_checked": 2, "head_hash": "abc123", "gaps": [], "break_glass_events": []}
+_TRUST = {"team": "ops", "changed": True, "host_ca_changed": False,
+          "pinned": {"user_ca_fingerprint": "SHA256:old", "host_ca_fingerprint": _FP_HOST},
+          "presented": {"user_ca_fingerprint": _FP_USER, "host_ca_fingerprint": _FP_HOST}}
+_COMMANDS = {
+    "status": ["status", "--team", "ops"],
+    "enroll": ["enroll", "web-1", "--team", "ops"],
+    "refresh": ["refresh", "web-1", "--team", "ops", "--yes"],
+    "revoke": ["revoke", "28", "--team", "ops", "--yes"],
+    "audit": ["audit", "--team", "ops"],
+    "trust": ["trust", "--team", "ops"],
+}
+# What field-by-field output looked like, and what never belongs in front of a person.
+_INTERNAL = ("_", "fingerprint:", "True", "False", "None", "{", "[")
+
+
+def _answering(answer) -> type:
+    class Service:
+        async def ca_server_names(self, *, team):
+            return {"srv-1": "web-1"}
+
+        def __getattr__(self, name):
+            async def operation(**_kwargs):
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+            return operation
+
+    return Service
+
+
+def _say(monkeypatch, capsys, command: str, answer, *extra: str):
+    monkeypatch.setattr(ca.sys.stdin, "isatty", lambda: True, raising=False)
+    ca.set_ca_service_factory(_answering(answer))
+    try:
+        code = ca.handle_ca_command(_parser().parse_args(["ca", *_COMMANDS[command], *extra]))
+    finally:
+        ca.set_ca_service_factory(None)
+    return code, capsys.readouterr()
+
+
+@pytest.mark.parametrize(("command", "answer", "expected"), [
+    ("status", _STATUS, [
+        "SSH certificates are on for this team.", f"User CA: {_FP_USER}", f"Host CA: {_FP_HOST}",
+        "Certificates last 8 h for people, 10 min for automation (at most 16 h).", "Revocation list: version 3",
+        "Where your certificate lets you log in:", "  Server  Logins", "  web-1   deploy, root",
+    ]),
+    ("enroll", _JOB, ["web-1 is enrolled: it accepts this team's SSH certificates.",
+                      "Checks: pre-check ok, sshd reload ok"]),
+    ("refresh", _JOB, ["web-1 is refreshed: its SSH certificate setup is up to date.",
+                       "Checks: pre-check ok, sshd reload ok"]),
+    ("revoke", _REVOKE, ["Certificate #28 was revoked on 2026-12-04 17:00 UTC.",
+                         "The revocation list is now version 4."]),
+    ("audit", _AUDIT, ["Checked 2 entries of the team's certificate log: the chain is intact.",
+                       "No serial number is missing.", "Chain head: abc123"]),
+    ("trust", _TRUST, ["This computer now trusts the team's changed SSH CA.", f"User CA: {_FP_USER}",
+                       f"Host CA: {_FP_HOST}"]),
+])
+def test_plain_output_says_what_happened(monkeypatch, capsys, command, answer, expected) -> None:
+    code, captured = _say(monkeypatch, capsys, command, answer)
+
+    assert code == 0
+    assert captured.out.splitlines() == expected
+    assert not any(word in captured.out for word in _INTERNAL)
+
+
+@pytest.mark.parametrize(("command", "answer", "code", "expected"), [
+    ("status", {"enabled": False, "policy": {}, "logins_by_server": {}}, 0,
+     "SSH certificates are not switched on for this team."),
+    ("status", {**_STATUS, "logins_by_server": {}}, 0,
+     "You can't log in to any server with a certificate from this team yet."),
+    ("enroll", {}, 1, "Enrolling web-1 did not complete: unknown."),
+    ("refresh", {}, 1, "Refreshing web-1 did not complete: unknown."),
+    ("revoke", {"serial": 28}, 0, "Certificate #28 was revoked."),
+    ("audit", {"entries_checked": 0, "head_hash": "0" * 64, "gaps": []}, 0,
+     "The team has not issued any SSH certificates yet, so there is nothing to check."),
+    ("trust", {**_TRUST, "changed": False}, 0,
+     "This computer already trusts the team's current SSH CA. Nothing changed."),
+])
+def test_plain_output_of_an_empty_answer_is_a_sentence(monkeypatch, capsys, command, answer, code, expected) -> None:
+    got, captured = _say(monkeypatch, capsys, command, answer)
+
+    assert got == code
+    assert expected in captured.out.splitlines()
+
+
+@pytest.mark.parametrize("command", list(_COMMANDS))
+def test_a_refused_command_says_so_and_prints_no_answer(monkeypatch, capsys, command) -> None:
+    refusal = APIError(code="forbidden", message="server text", status=403)
+
+    code, captured = _say(monkeypatch, capsys, command, refusal)
+
+    assert code == 1
+    assert captured.out == ""
+    assert captured.err == "CA request failed (HTTP 403, forbidden).\n"
+
+
+def test_missing_steps_and_serials_are_named(monkeypatch, capsys) -> None:
+    failed = {"result": {"status": "rolled_back", "error_code": "sshd_test_failed", "steps": [
+        {"name": "sshd_config_test", "status": "failed", "detail": "line 3\x1b[31m"}]}}
+
+    code, captured = _say(monkeypatch, capsys, "enroll", failed)
+    _, audited = _say(monkeypatch, capsys, "audit", {**_AUDIT, "gaps": [3, 4]})
+
+    assert code == 1
+    assert "Enrolling web-1 did not complete: rolled back (sshd_test_failed)." in captured.out
+    assert "sshd config test: line 3" in captured.out and "\x1b" not in captured.out
+    assert "Missing serial numbers: 3, 4" in audited.out
+
+
+@pytest.mark.parametrize(("command", "answer"), [
+    ("status", _STATUS), ("enroll", _JOB), ("refresh", _JOB), ("revoke", _REVOKE), ("audit", _AUDIT),
+    ("trust", _TRUST),
+])
+def test_json_output_is_the_whole_record(monkeypatch, capsys, command, answer) -> None:
+    code, captured = _say(monkeypatch, capsys, command, answer, "--json")
+
+    assert code == 0
+    assert captured.out == json.dumps(answer, indent=2, sort_keys=True) + "\n"

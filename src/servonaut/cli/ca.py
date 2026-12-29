@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, is_dataclass
 from typing import Any, Optional
 
+from servonaut.cli import ca_words
 from servonaut.cli.prompting import StoppedAtQuestion, read_line, yes_no
 from servonaut.cli.vault import refuse_unsupported_platform
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
@@ -148,6 +149,33 @@ def _print(value: Any, as_json: bool) -> None:
         print(payload)
 
 
+async def _server_names(services: Any, team: str) -> Mapping[str, str]:
+    """Shared server names by id, for the plain output; the ids stand in when they can't be read."""
+    try:
+        names = await _invoke(services, "ca_server_names", team=team)
+    except Exception:  # noqa: BLE001 - names are a courtesy
+        return {}
+    return names if isinstance(names, Mapping) else {}
+
+
+async def _say(args: argparse.Namespace, services: Any, value: Any) -> None:
+    """Print a command's answer: the whole record with ``--json``, else what it means."""
+    command, plain = args.ca_command, _plain(value)
+    if args.json:
+        lines = None
+    elif command == "status":
+        lines = ca_words.status(plain, args.team, await _server_names(services, args.team))
+    elif command in {"enroll", "refresh", "unenroll"}:
+        lines = ca_words.host_job(plain, command, args.server)
+    else:
+        words = {"revoke": ca_words.revoked, "audit": ca_words.audit, "trust": ca_words.trusted}.get(command)
+        lines = words(plain) if words else None
+    if lines is None:
+        _print(value, bool(args.json))
+    else:
+        print("\n".join(lines))
+
+
 def _confirm(args: argparse.Namespace, action: str) -> bool:
     if getattr(args, "yes", False):
         return True
@@ -207,7 +235,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 )
             outcome = _job_outcome(value)
             if outcome != "succeeded":
-                _print(value, bool(args.json))
+                await _say(args, services, value)
                 consequence = (
                     "the host keeps its previous setup" if outcome == "rolled_back" else
                     "the host may be partly changed; check its SSH configuration (sshd -t) before you rely on it"
@@ -250,7 +278,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 return _EXIT_ABORTED
         else:
             raise ValueError(f"Unknown CA command: {args.ca_command}")
-        _print(value, bool(args.json))
+        await _say(args, services, value)
     except ClientUpdateRequiredError as exc:
         print(exc.message, file=sys.stderr)
         return _EXIT_ERROR

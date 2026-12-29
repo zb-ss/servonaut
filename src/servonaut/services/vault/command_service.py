@@ -4345,6 +4345,10 @@ class VaultCommandService:
     async def ca_status(self, *, team: str) -> dict[str, Any]:
         return (await self._ca(team).get_status()).to_dict()
 
+    async def ca_server_names(self, *, team: str) -> dict[str, str]:
+        """Shared server names by id; empty when they can't be read."""
+        return await self._team_server_names(team)
+
     async def ca_enable(self, *, team: str) -> dict[str, Any]:
         return (await self._ca(team).enable()).to_dict()
 
