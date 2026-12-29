@@ -9,6 +9,7 @@ from textual.widgets import Button, DataTable, Static
 
 from servonaut.screens.vault import VaultScreen
 from servonaut.services.vault.display import safety_number
+from servonaut.services.vault.safety_numbers import Numbers, State, covering
 from tests._async_bounds import wait_until
 from tests.test_vault_screen import _StyledVaultHost
 from tests.test_vault_workspace_views import _Service
@@ -216,3 +217,104 @@ async def test_another_accounts_keys_are_said_in_full(size) -> None:
         assert not screen.query_one("#vault_workspace").display
         for button_id in ("vault_setup", "vault_recover", "vault_add_device"):
             assert screen.query_one(f"#{button_id}", Button).disabled
+
+
+# -- with keys of the newer format ------------------------------------------
+
+_TWO = covering(bytes.fromhex(_OWN), bytes([2]) * 32)
+_UNCHECKED = Numbers("", older=_TWO.older, state=State.OWN_UNCHECKED)
+
+
+class _WithKeys(_Waiting):
+    """The same, where the service layer knows the number that covers the newer keys."""
+
+    def __init__(self, numbers: Any = _TWO) -> None:
+        super().__init__()
+        self.numbers = numbers
+
+    async def own_numbers(self, remote=None):
+        assert remote["identity"]["fingerprint"] == _OTHER, "the status already read is passed on"
+        if isinstance(self.numbers, Exception):
+            raise self.numbers
+        return self.numbers
+
+
+def _parts(number: str) -> tuple[str, str]:
+    """The start and the end of a number: it may be wrapped anywhere in between."""
+    return number[:11], number[-11:]
+
+
+def _shown(text: str, number: str) -> bool:
+    return all(part in text for part in _parts(number))
+
+
+async def _own_device(screen: VaultScreen, pilot: Any) -> str:
+    screen.query_one("#vault_devices", Button).press()
+    table = screen.query_one("#vault_table", DataTable)
+    await wait_until(lambda: screen._table_mode == "devices" and table.row_count == 2)
+    return await _facts(screen, pilot)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_both_own_numbers_are_shown_and_demo_mode_hides_both(size) -> None:
+    app = _StyledVaultHost(_WithKeys())
+    async with app.run_test(size=size) as pilot:
+        screen = await _loaded(app)
+        said = await _facts(screen, pilot)
+        assert said.index("Your safety number:") < said.index("Older Servonaut apps show:")
+        assert _shown(said, _TWO.number) and _shown(said, _TWO.older)
+        assert "read them the second number" in said
+        assert screen.query_one("#vault_inspector").has_class("-two-numbers")
+
+        for _view in range(2):
+            await _demo(app, pilot, True)
+            said = await _facts(screen, pilot)
+            assert "Older Servonaut apps show: (hidden)" in said and "Your safety number: (hidden)" in said
+            assert not any(part in said for n in (_TWO.number, _TWO.older) for part in _parts(n))
+            await _demo(app, pilot, False)
+            device = await _own_device(screen, pilot)
+            assert _shown(device, _TWO.number) and _shown(device, _TWO.older)
+            assert "read them the second number" not in device
+
+
+@pytest.mark.asyncio
+async def test_without_two_numbers_nothing_about_a_second_one_is_said() -> None:
+    app = _StyledVaultHost(_WithKeys(covering(bytes.fromhex(_OWN), None)))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app)
+        said = await _facts(screen, pilot)
+        assert _shown(said, _NUMBER) and "second number" not in said and "Older Servonaut" not in said
+        assert not screen.query_one("#vault_inspector").has_class("-two-numbers")
+
+
+@pytest.mark.asyncio
+async def test_a_number_this_computer_cannot_show_is_not_replaced_by_the_older_one() -> None:
+    app = _StyledVaultHost(_WithKeys(_UNCHECKED))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app)
+        said = await _facts(screen, pilot)
+        assert "Your safety number:" not in said and _shown(said, _TWO.older)
+        assert "can't show your current safety number" in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("numbers", [RuntimeError("unreadable"), Numbers("", state=State.OWN_ALARM)],
+                         ids=["not read", "own keys differ"])
+async def test_no_number_rather_than_a_wrong_one(numbers) -> None:
+    app = _StyledVaultHost(_WithKeys(numbers))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app)
+        said = await _facts(screen, pilot)
+        assert "safety number" not in said.lower() and not _shown(said, _NUMBER)
+
+
+@pytest.mark.asyncio
+async def test_numbers_read_for_another_identity_are_not_shown() -> None:
+    app = _StyledVaultHost(_WithKeys())
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app)
+        app.vault_command_service.store.identity.fingerprint = "22" * 32
+        screen._sync_facts()
+        said = await _facts(screen, pilot)
+        assert "safety number" not in said.lower()

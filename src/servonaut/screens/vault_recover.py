@@ -18,6 +18,7 @@ from servonaut.screens._read_through import ReadThrough
 from servonaut.screens._vault_questions import Answering
 from servonaut.screens.vault_add_computer import two_lines
 from servonaut.services.vault.key_change_questions import REPORTED
+from servonaut.services.vault.safety_numbers import NUMBER_LINES
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.dialogs import (
@@ -148,7 +149,9 @@ class VaultRecoveryGiverScreen(ReadThrough, ButtonKeysMixin, Answering, Workspac
         """The service's sentences before and after the line with the number."""
         lines = list(self._question.lines)
         at = next((i for i, line in enumerate(lines) if line.startswith(_SAFETY_NUMBER)), len(lines))
-        return [self._said(line) for line in lines[:at]], [self._said(line) for line in lines[at + 1:]]
+        # The older number is in the block with the first one, so its line is not said again.
+        after = [line for line in lines[at + 1:] if not line.startswith(NUMBER_LINES)]
+        return [self._said(line) for line in lines[:at]], [self._said(line) for line in after]
 
     def _texts(self) -> dict[str, str | Content]:
         before, after = self._paragraphs()

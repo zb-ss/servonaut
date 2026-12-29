@@ -74,12 +74,14 @@ from servonaut.services.vault.app_update import client_switch, needs_app_update
 from servonaut.services.vault.role_limits import refused_by_role
 from servonaut.services.vault.start_over import is_closed_personal, offer, shows_newer_format, vault_state
 from servonaut.services.vault.display import (
-    safety_number,
     IdentityApprovalRequest, approval_title, device_status_label, grant_summary, key_change_refusal,
     key_change_required, markup_literal, may_change_vault_key, member_approval_lines, own_identity_reported,
     registered_question_who, role_label, roster_status_label, vault_allows,
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
     shown_text, strip_terminal_controls, terminal_safe,
+)
+from servonaut.services.vault.safety_numbers import (
+    NUMBER_LINES, UNCHECKED_REASON, Numbers, State, of_hex, without_numbers,
 )
 from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded, VaultRecoveryUnfinished
 from servonaut.services.vault.errors import (
@@ -520,12 +522,12 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
         yield SafeHeader()
         yield DialogNotificationSpace()
         title, lines = self._title_and_lines()
-        body = [Static(Text(scrub_for_demo(self.app, line))) for line in lines]
-        named = [Static(literal(tr("Vault: {name}", name=self._vault_name)))] if self._vault_name else []
+        body = [Static(Text(self._shown(line)), classes="-member-line") for line in lines]
+        named = [Static(literal(self._vault_line()), classes="-member-name")] if self._vault_name else []
         yield DialogFrame(
             heading=Static(f"[bold]{title}[/bold]"),
             body=DialogBody(*named, *body[:-1]),
-            status=Vertical(Static(Text(strip_terminal_controls(self._safety_number)), id="vault_member_sas"), body[-1]),
+            status=Vertical(Static(Text(self._numbers_shown()), id="vault_member_sas"), body[-1]),
             actions=DialogActions(
                 Button(action_label(tr("Skip"), "esc"), id="vault_member_skip"),
                 Button(tr("Approve"), id="vault_member_approve", variant="warning" if self._changed else "primary"),
@@ -533,18 +535,53 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
             size="large", id="vault_member_modal",
         )
 
+    def _shown(self, line: str) -> str:
+        """A line of the dialog; names are replaced in demo mode, and numbers where `_hides_numbers`."""
+        shown = scrub_for_demo(self.app, line)
+        return without_numbers(shown, tr("(hidden)")) if self._hides_numbers() else shown
+
+    def _hides_numbers(self) -> bool:
+        """Demo mode hides the numbers of a question that has two.
+
+        A question with one number keeps it readable: it is what the dialog is for.
+        """
+        older = getattr(getattr(self._safety_number, "numbers", None), "older", "")
+        return bool(older) and bool(getattr(self.app, "demo_mode", False))
+
+    def _vault_line(self) -> str:
+        return tr("Vault: {name}", name=scrub_for_demo(self.app, self._vault_name))
+
+    def _numbers_shown(self) -> str:
+        """The number to compare and, where there are two, the older one under it."""
+        hidden = tr("(hidden)") if self._hides_numbers() else ""
+        number = hidden or strip_terminal_controls(self._safety_number)
+        older = getattr(getattr(self._safety_number, "numbers", None), "older", "")
+        if not older:
+            return number
+        return "\n".join((number, tr("Older Servonaut apps show:"), hidden or older))
+
+    def refresh_after_demo_toggle(self) -> None:
+        _title, lines = self._title_and_lines()
+        for static, line in zip(self.query("#vault_member_modal Static.-member-line").results(Static), lines):
+            static.update(Text(self._shown(line)))
+        for static in self.query(".-member-name").results(Static):
+            static.update(literal(self._vault_line()))
+        self.query_one("#vault_member_sas", Static).update(Text(self._numbers_shown()))
+
     def _title_and_lines(self) -> tuple[str, list[str]]:
         """The heading and the sentences above and below the safety number."""
         entry = self._entry
         if not (isinstance(entry, IdentityApprovalRequest) and entry.registered_again):
-            said = [line for line in self._lines if not line.startswith("Safety number:")]  # not-ui: matches a service line
+            said = [line for line in self._lines if not line.startswith(NUMBER_LINES)]
             return approval_title(entry, self._changed), said
+        about = self._about_the_numbers()
         who = registered_question_who(entry)
         first = who[:1].upper() + who[1:]
         if not entry.seen_for:
             return tr("Approve a vault identity that was registered again?"), [
                 tr("{who}'s vault identity was registered again, with the same keys you approved before.", who=first),
                 tr("Approve it only if {who} confirms that they did this.", who=who),
+                *about,
             ]
         if entry.seen_for_self:
             said = [tr("This computer first saw this ID for {who} with other keys.", who=who)]
@@ -558,7 +595,17 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
                 tr("Safety number of the other keys: {number}", number=entry.seen_number) if entry.seen_for_self
                 else tr("Safety number of {other}: {number}", other=entry.seen_for, number=entry.seen_number))
         return tr("Approve a vault identity under an ID seen before?"), [
-            *said, tr("Compare this safety number with {who} before approving.", who=who)]
+            *said, *about, tr("Compare this safety number with {who} before approving.", who=who)]
+
+    def _about_the_numbers(self) -> list[str]:
+        """What the service says under a number, for the questions written here."""
+        numbers = getattr(self._safety_number, "numbers", None)
+        if getattr(numbers, "older", ""):
+            return [tr("Compare the first number. If their Servonaut is older, it shows the second one.")]
+        if getattr(numbers, "state", None) is State.UNCHECKED:
+            return [tr("This computer can't check this person's newer keys, so this number doesn't cover them."),
+                    said_words(self.app, UNCHECKED_REASON)]
+        return []
 
     def on_mount(self) -> None:
         self.query_one("#vault_member_skip", Button).focus()
@@ -1544,6 +1591,8 @@ class VaultScreen(
         self._link_fingerprint = ""
         # Your identity fingerprint in the forms the status line shows it.
         self._status_fingerprints: set[str] = set()
+        #: (fingerprint, numbers) as `_read_own_numbers` last read them.
+        self._own_numbers: Optional[tuple[str, Optional[Numbers]]] = None
         self._facts_name_your_number = False
         # Where the vault can't work the screen only says so: no dead controls.
         self._unsupported = platform_support.vault_unsupported()
@@ -1812,12 +1861,37 @@ class VaultScreen(
 
     def _own_safety_facts(self) -> list[Content]:
         """"Your safety number", made from the keys on this computer; nothing without them."""
+        fingerprint = self._own_identity_fingerprint()
+        number, older, state = of_hex(fingerprint), "", None
+        if fingerprint and self._own_numbers is not None:
+            read_for, numbers = self._own_numbers
+            if read_for != fingerprint or numbers is None:
+                return []  # nothing rather than a number that may be the wrong one
+            number, older, state = numbers.number, numbers.older, numbers.state
+        facts = [self._private_fact(label, value) for label, value in (
+            (tr("Your safety number"), number), (tr("Older Servonaut apps show"), older)) if value]
+        if state is State.OWN_UNCHECKED:
+            facts.append(literal(tr(
+                "This computer can't show your current safety number. Read it on another computer of yours.")))
+        self._facts_name_your_number = bool(facts)
+        return facts
+
+    def _own_identity_fingerprint(self) -> str:
         identity = getattr(getattr(self._service(), "store", None), "identity", None)
-        number = safety_number(getattr(identity, "fingerprint", None))
-        if not number:
-            return []
-        self._facts_name_your_number = True
-        return [self._private_fact(tr("Your safety number"), number)]
+        return str(getattr(identity, "fingerprint", None) or "")
+
+    async def _read_own_numbers(self, service: Any, status: Any) -> Optional[tuple[str, Optional[Numbers]]]:
+        """Our numbers as `vault status` has them; ``None`` where the identity alone gives the number."""
+        fingerprint = self._own_identity_fingerprint()
+        if not fingerprint or getattr(service, "own_numbers", None) is None:
+            return None
+        try:
+            remote = status.get("remote") if isinstance(status, Mapping) else None
+            numbers = await _invoke(service, "own_numbers", remote=remote)
+        except Exception as exc:
+            logger.debug("Could not work out your safety number: %s", type(exc).__name__)
+            return fingerprint, None
+        return None if numbers is None else (fingerprint, numbers)
 
     def _own_device_id(self) -> str:
         identity = getattr(getattr(self._service(), "store", None), "identity", None)
@@ -2227,7 +2301,10 @@ class VaultScreen(
         self._facts_name_your_number = False
         heading, facts = self._inspector_facts()
         # A narrow screen keeps the facts to one row; your safety number needs more.
-        self.query_one("#vault_inspector").set_class(self._facts_name_your_number, "-own-number")
+        inspector = self.query_one("#vault_inspector")
+        inspector.set_class(self._facts_name_your_number, "-own-number")
+        two = self._own_numbers is not None and bool(getattr(self._own_numbers[1], "older", ""))
+        inspector.set_class(two and self._facts_name_your_number, "-two-numbers")
         if heading != self._facts_heading:
             self._facts_heading = heading
             self.query_one("#vault_inspector_heading", Static).update(heading)
@@ -2360,7 +2437,11 @@ class VaultScreen(
         if not number:
             return []
         # TRANSLATORS: said to a member; "it" is their safety number, "them" that person.
-        return [*number, literal(tr("The person who lets you in asks you to read it to them."))]
+        said = [tr("The person who lets you in asks you to read it to them.")]
+        if self._own_numbers is not None and getattr(self._own_numbers[1], "older", ""):
+            # TRANSLATORS: said to a member about their two safety numbers; "they" lets them in.
+            said.append(tr("If they can't find it, their Servonaut is older: read them the second number."))
+        return [*number, *(literal(line) for line in said)]
 
     def _blocked_facts(self, row: Mapping[str, Any]) -> list[Content]:
         """Why this vault cannot be opened, under its facts."""
@@ -2962,6 +3043,7 @@ class VaultScreen(
             self._resume_after_update_refusal()
             self._wait_for_link(status)
             return
+        self._own_numbers = await self._read_own_numbers(service, status)
         settled = await self._settle_start_over(service)
         try:
             vaults = await _invoke(service, "list_vaults")

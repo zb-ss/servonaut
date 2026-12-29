@@ -196,9 +196,7 @@ def test_the_older_number_goes_with_one_constant(monkeypatch) -> None:
 _HOMES = ("crypto", "crypto_v2", "display")
 # Modules that still make a number themselves; this list only gets shorter.
 #: Who may still make a number itself: how often, and why.
-_STILL_DIRECT = {
-    "screens/vault.py": 1,  # our own number from the fingerprint alone, until the screens take both
-}
+_STILL_DIRECT: dict[str, int] = {}
 
 
 def _numbers_made(tree: ast.AST) -> int:

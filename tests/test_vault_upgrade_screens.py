@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 from textual.widgets import Button, Input, Static
@@ -11,6 +12,7 @@ from servonaut.screens.vault_recovery_keys import NewRecoveryKeyModal, VaultReco
 from servonaut.screens.vault_upgrade import VaultUpgradeScreen
 from servonaut.services.vault import upgrade
 from servonaut.services.vault.format_upgrade import StepRefused
+from servonaut.services.vault.safety_numbers import covering
 from servonaut.services.vault.team_vault_client import (
     VaultKeyChangeUnknown,
     VaultRotationBlockedError,
@@ -237,9 +239,24 @@ async def test_two_people_who_read_the_same_are_told_apart() -> None:
         assert """"Kim' · admin" · Member""" in said
 
 
-async def test_no_safety_number_and_no_key_fingerprint_is_shown() -> None:
+async def test_only_somebody_seen_for_the_first_time_has_their_number_and_no_fingerprint_is_shown() -> None:
     async with _open() as opened:
-        assert "safety number" not in opened.text().casefold()
+        said = " ".join(opened.text().split())
+        number = covering(bytes([4]) * 32, bytes([12]) * 32)
+        assert said.count("Safety number:") == 1 and number.number[:17] in said
+        assert number.older[:17] not in said and (bytes([4]) * 32).hex()[:16] not in said
+
+
+@pytest.mark.asyncio
+async def test_demo_mode_hides_the_number_of_a_first_time_row() -> None:
+    async with _open(demo_redactor=SimpleNamespace(redact_name=lambda name: "somebody",
+                                                   scrub_stream=lambda text: text)) as opened:
+        opened.app.demo_mode = True
+        opened.app.screen.refresh_after_demo_toggle()
+        await opened.pilot.pause()
+        said = " ".join(opened.text().split())
+        assert "Safety number: (hidden)" in said
+        assert covering(bytes([4]) * 32, bytes([12]) * 32).number[:17] not in said
 
 
 async def test_the_yes_needs_the_name_and_the_button() -> None:

@@ -352,6 +352,11 @@ VaultScreen.-content-narrow #vault_inspector.-own-number #vault_inspector_facts 
     max-height: 4;
 }
 
+VaultScreen.-content-narrow #vault_inspector.-own-number.-two-numbers,
+VaultScreen.-content-narrow #vault_inspector.-own-number.-two-numbers #vault_inspector_facts {
+    max-height: 8;
+}
+
 /* Pinned above the scrolling actions, so the selection stays named while they scroll. */
 VaultScreen.-content-narrow #vault_inspector {
     dock: top;
