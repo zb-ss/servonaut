@@ -434,6 +434,8 @@ class _ApprovalCounter:
         self.vault_id = ""
         # Why the service refuses this identity's recovery key grants, once it did.
         self.recovery_refusal: str | None = None
+        #: Why the vault of this run entry could not be read again after its key was changed.
+        self.unread: Exception | None = None
 
     @property
     def unattended(self) -> bool:
@@ -519,6 +521,7 @@ async def _process_vault_grants(
     reported_keys: list[Any] = []
     left_out: list[Any] = []
     rotated_now = False
+    unread: Exception | None = None
     if (
         is_administrator and may_change_vault_key(vault)
         and ((isinstance(rotation, Mapping) and rotation.get("required") is True)
@@ -537,9 +540,20 @@ async def _process_vault_grants(
             key_notes = list((rotated or {}).get("recovery_key_change_notes") or ())
             unnamed = (rotated or {}).get("unnamed_holders_note")
             first = (rotated or {}).get("first_recipients")
-            if taken:
+            newer_rule = key_change_items.switched_on(service.vaults)
+            if taken or newer_rule:
                 # The rest of this run must not use the key that was just replaced.
-                vault = await service.vaults.fetch_vault(str(vault["vault_id"]))
+                try:
+                    vault = await service.vaults.fetch_vault(str(vault["vault_id"]))
+                except Exception as exc:
+                    if not newer_rule:
+                        raise
+                    # The change stands and is still said; only the rest of this vault's part is left.
+                    unread = approvals.unread = exc
+                    grant_flow, held = False, True
+                else:
+                    is_administrator = vault.get("my_role") in {"owner", "admin"}
+                    grant_flow = grant_flow and is_administrator and vault.get("permissions", {}).get("grant") is True
         except VaultRotationBlockedError as exc:
             exc.vault_id = str(vault["vault_id"])
             blocked[exc.vault_id] = exc
@@ -565,6 +579,9 @@ async def _process_vault_grants(
     run.pop("unnamed_holders_note", None)
     run.pop("reported_recovery_keys", None)
     run.pop("first_recipients", None)
+    if unread is not None:
+        run["access_counts"] = {}  # nobody was looked at after the change
+        run["vault_failed"] = {**failed_run(vault, unread)["vault_failed"], "key_changed": True}
     if first is not None:
         run["first_recipients"] = first
     if reported_keys:
@@ -685,7 +702,7 @@ async def _run_vaults(
             continue
         run, failure = await _run_vault(service, row, ask, approvals, blocked)
         runs.append(run)
-        if failure is not None and ends_the_requests(failure):
+        if failure is not None and (ends_the_requests(failure) or stops_every_vault(failure)):
             stopped = failure
     return runs, stopped
 
@@ -698,7 +715,9 @@ async def _run_vault(
     vault = row
     try:
         vault = await service.vaults.fetch_vault(row["vault_id"])
-        return await _process_vault_grants(service, vault, ask, approvals, blocked), None
+        run = await _process_vault_grants(service, vault, ask, approvals, blocked)
+        failure, approvals.unread = approvals.unread, None
+        return run, failure
     except Exception as exc:
         if stops_every_vault(exc) or service.store.identity is None:
             raise

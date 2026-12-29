@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from datetime import date
 from types import SimpleNamespace
@@ -21,18 +22,24 @@ from e2e.journeys.vault.test_newer_recovery_cli import _MEMBER, _at_terminal, se
 from e2e.journeys.vault.test_start_over_newer_cli import TEAM_ID, TEAM_SLUG
 from servonaut.services.api_client import APIError
 from servonaut.services.format2_switch import Format2Switch
-from servonaut.services.vault import crypto
+from servonaut.services.vault import crypto, crypto_v2, newer_grants
 from servonaut.services.vault.command_service import (
     VaultCommandService,
     _ApprovalCounter,
     _process_vault_grants,
     _retry_blocked_rotations,
+    _run_vaults,
 )
+from servonaut.services.vault.display import grant_summary
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.items import VaultItemService
 from servonaut.services.vault.rotation import RotationService
-from servonaut.services.vault.team_vault_client import VaultKeyChangeUnknown, VaultRotationBlockedError
+from servonaut.services.vault.team_vault_client import (
+    VaultKeyChangeUnknown,
+    VaultRotationBlockedError,
+    identity_signing_seed,
+)
 
 pytestmark = [pytest.mark.e2e_pr]
 
@@ -291,6 +298,10 @@ async def test_whoever_an_upgrade_sealed_to_is_not_named_later(fake_cloud):
     assert (await here.service.rotate(vault_id))["first_recipients"] == []
 
 
+async def _changed_nothing(*_args: Any, **_more: Any) -> dict[str, Any]:
+    return {}
+
+
 def grant_run(here: SimpleNamespace, *, auto_grant: bool = True) -> SimpleNamespace:
     return SimpleNamespace(
         vaults=here.vaults, identity_review=IdentityReview(here.vaults), rotation=here.rotation,
@@ -338,7 +349,21 @@ async def test_with_the_newer_format_switched_off_nothing_is_said_or_noted(fake_
     await GrantProcessor(here.vaults).process_auto_grants(await here.vaults.get_vault(vault_id))
     join(world, vault_id, THIRD + 1)
     result = await change(here, vault_id)
+    world.cloud._vaults[vault_id]["rotation"]["required"] = True
+    reads: list[str] = []
+    fetch = here.vaults.fetch_vault
 
+    async def read(of: str) -> Any:
+        reads.append(of)
+        return await fetch(of)
+
+    vault = await here.vaults.get_vault(vault_id)
+    here.vaults.fetch_vault = read
+    service = grant_run(here, auto_grant=False)
+    service.rotation = SimpleNamespace(rotate=_changed_nothing)
+    await _process_vault_grants(service, vault, None, _ApprovalCounter(None), {})
+
+    assert reads == []  # switched off, the run reads no more than before
     assert "first_recipients" not in result
     assert "named_recipients" not in here.vaults._state.load()
 
@@ -399,10 +424,8 @@ async def test_somebody_this_person_let_in_earlier_for_this_vault_is_not_named(f
     assert named(await change(here, vault_id)) == []
 
 
-@pytest.mark.asyncio
-async def test_an_approval_of_this_person_that_the_vault_lists_counts(fake_cloud):
-    world = World(fake_cloud)
-    vault_id, here = await shared(world, 1)
+async def approved_earlier(world: World, here: SimpleNamespace, vault_id: str) -> None:
+    """The third member is approved here, and the change that asked never goes through."""
     join(world, vault_id, status="awaiting_approval")
     send = here.api.request_signed
 
@@ -418,10 +441,245 @@ async def test_an_approval_of_this_person_that_the_vault_lists_counts(fake_cloud
     # With the approval recorded, the service lists them as waiting for the key only.
     world.cloud._vaults[vault_id]["roster"][-1].update(status="awaiting_grant", grant_status="awaiting_grant")
 
+
+@FORMATS
+@pytest.mark.asyncio
+async def test_an_approval_of_this_person_that_the_vault_lists_counts(fake_cloud, vault_format):
+    world = World(fake_cloud)
+    vault_id, here = await shared(world, vault_format)
+    await approved_earlier(world, here, vault_id)
+
     result = await change(here, vault_id)
 
     assert named(result) == [MEMBER]
     assert any(mark.startswith(f"{THIRD}:") for mark in noted(here, vault_id))  # sealed to, and not named
+
+
+@FORMATS
+@pytest.mark.asyncio
+async def test_an_earlier_approval_spares_the_question_after_a_recovery(fake_cloud, vault_format):
+    world = World(fake_cloud)
+    vault_id, here = await shared(world, vault_format)
+    await approved_earlier(world, here, vault_id)
+    confirmed = [world.identity(MEMBER)["fingerprint"]]
+    here.vaults._state.update(lambda data: data.setdefault("ask_before_access", {}).__setitem__(
+        vault_id, {"user_id": OWNER, "confirmed": confirmed}))
+    asked: list[int] = []
+
+    def no(entry: Any, number: str, changed: bool) -> bool:
+        asked.append(entry["user_id"])
+        return False
+
+    result = await change(here, vault_id, approval=no)
+
+    assert asked == []
+    assert any(mark.startswith(f"{THIRD}:") for mark in noted(here, vault_id))  # sealed to without a question
+    assert named(result) == []  # one was let in since the recovery, the other approved here
+
+
+async def approval_of_the_newer_format(fake_cloud) -> tuple[World, str, SimpleNamespace, dict, dict, bytes]:
+    world = World(fake_cloud)
+    vault_id, here = await shared(world, 2)
+    await approved_earlier(world, here, vault_id)
+    vault = await here.vaults.get_vault(vault_id)
+    entry = next(row for row in vault["roster"] if row["user_id"] == THIRD)
+    fingerprint = bytes.fromhex(entry["identity"]["fingerprint"])
+    assert here.vaults.approved_by_me(vault_id, entry, fingerprint, vault=vault) is True
+    return world, vault_id, here, vault, entry, fingerprint
+
+
+@pytest.mark.asyncio
+async def test_an_approval_counts_only_for_what_it_was_given_over(fake_cloud):
+    world, vault_id, here, vault, entry, fingerprint = await approval_of_the_newer_format(fake_cloud)
+
+    def counts(row: dict, of: str = vault_id, print_: bytes = fingerprint) -> bool:
+        return here.vaults.approved_by_me(of, row, print_, vault=vault)
+
+    approval = entry["approval"]
+    member = next(row for row in vault["roster"] if row["user_id"] == MEMBER)
+    member_print = bytes.fromhex(member["identity"]["fingerprint"])
+
+    assert not counts(entry, of="0" * 8 + vault_id[8:])  # another vault
+    assert not counts({**member, "approval": approval}, print_=member_print)  # another member
+    assert not counts({**entry, "approval": {**approval, "approver_identity_id": member["identity_id"]}})
+    assert not counts({**entry, "approval": {**approval, "approval_signature": "not base64"}})
+    assert not counts({**entry, "approval": {**approval, "approval_signature": None}})
+    assert not counts(entry, print_=member_print)  # not the identity that is being sealed to
+    assert here.vaults.approved_by_me(vault_id, entry, fingerprint) is False  # the older message only
+
+
+@pytest.mark.asyncio
+async def test_an_approval_of_the_newer_format_waits_for_the_switch(fake_cloud):
+    world, vault_id, here, vault, entry, fingerprint = await approval_of_the_newer_format(fake_cloud)
+
+    here.vaults._switch = Format2Switch(False)
+
+    assert here.vaults.approved_by_me(vault_id, entry, fingerprint, vault=vault) is False
+
+
+def recovered(here: SimpleNamespace, world: World, vault_id: str) -> None:
+    """The key was taken back since; only the first member was let in again."""
+    confirmed = [world.identity(MEMBER)["fingerprint"]]
+    here.vaults._state.update(lambda data: data.setdefault("ask_before_access", {}).__setitem__(
+        vault_id, {"user_id": OWNER, "confirmed": confirmed}))
+
+
+async def approved_over_both_keys(world: World, here: SimpleNamespace, vault_id: str) -> None:
+    """In a format 1 vault: the third member publishes keys and is approved over both fingerprints."""
+    world.publish(OWNER)
+    world.publish(MEMBER)
+    join(world, vault_id)
+    world.publish(THIRD)
+    vault = await here.vaults.get_vault(vault_id)
+    entry = next(row for row in vault["roster"] if row["user_id"] == THIRD)
+    member = newer_grants.recipient(here.vaults, vault, entry, pin=False)
+    local = here.vaults._identity_store.identity
+    message = crypto_v2.recipient_approval_message(
+        vault_id, THIRD, member.identity_id, member.fingerprint, member.keys_fingerprint, str(local.identity_id))
+    await here.vaults._signed("POST", f"/api/v1/vaults/{vault_id}/recipients/{THIRD}/approve", {
+        "identity_id": member.identity_id, "fingerprint": member.fingerprint.hex(),
+        "keys_fingerprint": member.keys_fingerprint.hex(),
+        "approval_signature": base64.b64encode(crypto.sign(identity_signing_seed(local), message)).decode()})
+
+
+@pytest.mark.asyncio
+async def test_a_grant_run_does_not_ask_again_after_an_approval_of_the_newer_format(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await shared(world, 1)
+    await approved_over_both_keys(world, here, vault_id)
+    recovered(here, world, vault_id)
+    asked: list[int] = []
+
+    run = await GrantProcessor(here.vaults).process_auto_grants(
+        await here.vaults.get_vault(vault_id), approval=lambda entry, *_: asked.append(entry["user_id"]))
+
+    assert asked == [] and THIRD in [row["recipient_user_id"] for row in run["accepted"]]
+
+
+@pytest.mark.asyncio
+async def test_an_upgrade_does_not_wait_for_an_approval_already_given(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    await approved_over_both_keys(world, here, vault_id)
+    recovered(here, world, vault_id)
+    seen: list[Any] = []
+
+    await upgraded(here, vault_id, confirm=lambda overview: seen.append(overview) and False)
+
+    (overview,) = seen
+    assert THIRD not in overview.review.awaiting_approval
+    assert THIRD in [person.user_id for person in overview.review.recipients]
+
+
+@FORMATS
+@pytest.mark.asyncio
+async def test_a_right_lost_with_the_change_stops_the_grants_of_that_run(fake_cloud, vault_format):
+    world = World(fake_cloud)
+    vault_id, here = await shared(world, vault_format)
+    world.cloud._vaults[vault_id]["rotation"]["required"] = True
+    fetch = here.vaults.fetch_vault
+
+    async def narrowed(of: str) -> Any:
+        vault = await fetch(of)
+        return {**vault, "permissions": {**vault["permissions"], "grant": False}}
+
+    here.vaults.fetch_vault = narrowed
+    vault = await fetch(vault_id)
+
+    run = await _process_vault_grants(grant_run(here), vault, None, _ApprovalCounter(None), {})
+
+    assert run["grants_processed"] is False and named(run) == [MEMBER]
+
+
+@pytest.mark.asyncio
+async def test_an_approval_over_other_keys_counts_for_nothing(fake_cloud):
+    world, vault_id, here, vault, entry, fingerprint = await approval_of_the_newer_format(fake_cloud)
+    local = here.vaults._identity_store.identity
+    message = crypto_v2.recipient_approval_message(
+        vault_id, THIRD, entry["identity_id"], fingerprint, b"\x01" * 32, str(local.identity_id))
+    signature = base64.b64encode(crypto.sign(identity_signing_seed(local), message)).decode()
+    other = {**entry, "approval": {**entry["approval"], "approval_signature": signature}}
+    before = here.vaults._state.load()
+
+    assert here.vaults.approved_by_me(vault_id, other, fingerprint, vault=vault) is False
+    assert here.vaults._state.load() == before  # asking pins nothing
+
+
+@pytest.mark.asyncio
+async def test_an_approval_counts_only_while_the_keys_are_the_ones_pinned_here(fake_cloud):
+    world, vault_id, here, vault, entry, fingerprint = await approval_of_the_newer_format(fake_cloud)
+
+    def other_keys(data: dict[str, Any]) -> None:
+        data["keys_pins"] = {name: "00" * 32 for name in data["keys_pins"]}
+
+    here.vaults._state.update_identities(other_keys)
+
+    assert here.vaults.approved_by_me(vault_id, entry, fingerprint, vault=vault) is False
+
+
+@pytest.mark.asyncio
+async def test_an_approval_by_an_earlier_identity_of_mine_counts_for_nothing(fake_cloud):
+    world, vault_id, here, vault, entry, fingerprint = await approval_of_the_newer_format(fake_cloud)
+    local = here.vaults._identity_store.identity
+    other = SimpleNamespace(**{name: getattr(local, name) for name in dir(local) if not name.startswith("__")})
+    other.identity_id = "11111111-1111-4111-8111-111111111111"
+    here.vaults._identity_store = SimpleNamespace(identity=other)
+
+    assert here.vaults.approved_by_me(vault_id, entry, fingerprint, vault=vault) is False
+
+
+@FORMATS
+@pytest.mark.asyncio
+async def test_a_grant_run_that_changes_the_key_goes_on_with_the_new_one(fake_cloud, vault_format):
+    world = World(fake_cloud)
+    vault_id, here = await shared(world, vault_format)
+    join(world, vault_id)
+    world.cloud._vaults[vault_id]["rotation"]["required"] = True
+
+    runs, stopped = await _run_vaults(
+        grant_run(here), [{"vault_id": vault_id}], None, _ApprovalCounter(None), {})
+
+    (run,) = runs
+    assert stopped is None and "vault_failed" not in run
+    assert run["grants_processed"] is True and run["access_counts"] == {"granted": 3}
+    assert sorted(named(run)) == [MEMBER, THIRD]
+
+
+@FORMATS
+@pytest.mark.parametrize("status", [401, 409])
+@pytest.mark.asyncio
+async def test_a_read_that_fails_after_the_key_change_still_says_the_change(fake_cloud, vault_format, status):
+    world = World(fake_cloud)
+    vault_id, here = await shared(world, vault_format)
+    join(world, vault_id)
+    world.cloud._vaults[vault_id]["rotation"]["required"] = True
+    service = grant_run(here)
+    rotate, fetch = here.rotation.rotate, here.vaults.fetch_vault
+    failing: list[str] = []
+
+    async def rotated(*args: Any, **more: Any) -> Any:
+        result = await rotate(*args, **more)
+        failing.append("now")
+        return result
+
+    async def read(of: str) -> Any:
+        if failing:
+            raise APIError(status=status, code="gone", message="That did not work")
+        return await fetch(of)
+
+    service.rotation = SimpleNamespace(rotate=rotated)
+    here.vaults.fetch_vault = read
+
+    runs, stopped = await _run_vaults(
+        service, [{"vault_id": vault_id}, {"vault_id": vault_id}], None, _ApprovalCounter(None), {})
+
+    run = runs[0]
+    assert run["vault_failed"]["key_changed"] is True and run["grants_processed"] is False
+    assert sorted(named(run)) == [MEMBER, THIRD]
+    said = grant_summary(runs[:1])
+    assert "was changed, but the run stopped after that" in said and f"HTTP {status}" in said
+    assert "For the first time from this computer:" in said
+    assert (stopped is not None) is (status == 401)  # a refused session is not asked again
 
 
 @pytest.mark.asyncio

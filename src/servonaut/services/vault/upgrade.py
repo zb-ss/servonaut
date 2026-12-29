@@ -537,7 +537,8 @@ def _people(run: Any, identity: Any) -> tuple[list[Person], dict[int, Mapping[st
                 or client._pins.differs_from_current(listed)
                 or not approval_stands(vault, entry.get("approval"))
                 or (confirmed is not None and client._pins.verify_identity(listed).hex() not in confirmed
-                    and not client.approved_by_me(run.vault_id, entry, client._pins.verify_identity(listed)))
+                    and not client.approved_by_me(
+                    run.vault_id, entry, client._pins.verify_identity(listed), vault=vault))
             )
             if awaiting:
                 people.append(Person(**facts, awaiting_approval=True))

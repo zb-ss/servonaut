@@ -1240,8 +1240,9 @@ class VaultFormat2:
             bytes.fromhex(current), approver["identity_id"])
         if not _verify(_decode(approver["sig_public_key"], KEY_BYTES), message, signature):
             return _bad_signature("approval_signature")
-        vault.setdefault("approvals", {})[target_user] = self._approval_row(
-            target, user_id, "cli", body["approval_signature"], current)
+        row = self._approval_row(target, user_id, "cli", body["approval_signature"], current)
+        row["approver_identity_id"] = approver["identity_id"]  # the roster names it, as for format 1
+        vault.setdefault("approvals", {})[target_user] = row
         return web.json_response({"approved": True, "recipient_user_id": target_user,
                                   "recipient_identity_id": target["identity_id"]})
 

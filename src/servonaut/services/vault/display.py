@@ -530,7 +530,9 @@ def grant_summary(results: Any) -> str:
     failures += _recovery_key_lines(runs)
     if not (granted or skipped or unsupported or unlisted or outdated or held or pending or identity_sentences):
         if failures and len(_failure_sentences(runs)) == len(runs):
-            return " ".join([*failures, *reported])
+            # A vault whose key was changed before it failed still says what the change did.
+            changed = any((run.get("vault_failed") or {}).get("key_changed") is True for run in runs)
+            return " ".join([*failures, *(standing if changed else ()), *reported])
         return " ".join(["No one is waiting for access.", *standing, *failures, *reported])
     sentences = []
     if granted:
@@ -691,6 +693,8 @@ def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
             label = f"the vault {terminal_safe(vault.get('vault_id') or '')}".rstrip()
         reason = terminal_safe(failure.get("reason") or "")
         said = f"{label[0].upper()}{label[1:]} was not processed"
+        if failure.get("key_changed") is True:
+            said = f"The key of {label} was changed, but the run stopped after that"
         command = run.get(RECOVERY_KEY_ONLY)
         if command is not None:  # another run cannot open it
             how = f"; run `{terminal_safe(command)}`" if command else ""

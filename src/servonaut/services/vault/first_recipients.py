@@ -82,7 +82,7 @@ def judge(
         user_id = int(entry["user_id"])
         marks.append(mark(user_id, fingerprint, keys))
         if (marks[-1] in noted or fingerprint.hex() in confirmed or given_already(list(approved), entry)
-                or client.approved_by_me(vault_id, entry, fingerprint)):
+                or client.approved_by_me(vault_id, entry, fingerprint, vault=vault)):
             continue
         seen = client._state.first_seen(user_id)
         recent = new_since(client._state, user_id, () if read is None else read[1], date.today())

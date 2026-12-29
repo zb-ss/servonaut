@@ -172,7 +172,7 @@ class GrantProcessor:
             doubtful = str(recipient.get("identity_id")) != str(identity.identity_id) and (
                 not approval_stands(vault, entry.get("approval"))
                 or (confirmed is not None and fingerprint.hex() not in confirmed
-                    and not self._vaults.approved_by_me(str(vault["vault_id"]), entry, fingerprint))
+                    and not self._vaults.approved_by_me(str(vault["vault_id"]), entry, fingerprint, vault=vault))
             )
             needs_local_check = is_changed or doubtful or (needs_approval and (self._strict or not web_approval))
             keyed = None

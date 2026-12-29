@@ -31,6 +31,7 @@ from .errors import (
 from .local_state import VaultHeadMovedError
 from . import newer_grants
 from .chain import FORMAT_ONE, FORMAT_TWO, VaultRefused, VerifiedChain
+from .formats import TWO
 from .format2_state import clearly_refused
 from .newer_vault import own_identity, read_newer, recovered_elsewhere, refusal, takes_newer_path
 from .roster_keys import RosterKeys
@@ -910,11 +911,16 @@ class TeamVaultClient:
         if user_id is not None:
             self._state.confirm_access(vault_id, user_id, fingerprint.hex())
 
-    def approved_by_me(self, vault_id: str, entry: Mapping[str, Any], fingerprint: bytes) -> bool:
+    def approved_by_me(
+        self, vault_id: str, entry: Mapping[str, Any], fingerprint: bytes,
+        *, vault: Mapping[str, Any] | None = None,
+    ) -> bool:
         """Whether this person approved the identity of *entry* themself, on any of their computers.
 
         Only the recorded signature of this person's current identity over
-        exactly this member and safety number says so.
+        exactly this member and safety number says so.  For an approval of the
+        newer format, which covers the member's keys record too, *vault* is the
+        read that lists them; nothing is pinned by asking.
         """
         identity = getattr(self._identity_store, "identity", None)
         approval = entry.get("approval")
@@ -929,7 +935,15 @@ class TeamVaultClient:
                 vault_id, int(entry["user_id"]), str(entry["identity"]["identity_id"]), fingerprint, own_id,
             )
             own_key = crypto.public_from_seed(identity_signing_seed(identity))
-            return crypto.verify(own_key, message, decode_b64(signature, "approval_signature"))
+            signed = decode_b64(signature, "approval_signature")
+            if crypto.verify(own_key, message, signed):
+                return True
+            if vault is None or not self._switch.ready:
+                return False
+            member = newer_grants.recipient(self, vault, entry, pin=False)
+            if member is None or member.fingerprint != fingerprint:
+                return False
+            return crypto.verify(own_key, TWO.approval_message(vault_id, member, own_id), signed)
         except Exception:  # noqa: BLE001 - anything unreadable is not this person's approval
             return False
 
