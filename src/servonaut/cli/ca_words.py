@@ -62,20 +62,28 @@ def _policy(policy: Mapping[str, Any]) -> list[str]:
     sources = _list(policy.get("source_address_cidrs"))
     if sources:
         lines.append(f"Certificates only work from: {', '.join(map(terminal_safe, sources))}")
+    for field, what in (("permit_port_forwarding", "port"), ("permit_agent_forwarding", "agent")):
+        if policy.get(field) is True:
+            lines.append(f"Certificates allow {what} forwarding.")
     return lines
 
 
 def _logins(logins_by_server: Any, names: Mapping[str, str]) -> list[str]:
     rows = [
-        (terminal_safe(names.get(str(server_id)) or server_id), ", ".join(map(terminal_safe, _list(logins))))
+        (_name(server_id, names), ", ".join(map(terminal_safe, _list(logins))))
         for server_id, logins in _map(logins_by_server).items() if _list(logins)
     ]
     if not rows:
         return ["You can't log in to any server with a certificate from this team yet."]
     width = max(len("Server"), *(len(server) for server, _ in rows))
     table = [("Server", "Logins"), *rows]
-    return ["Where your certificate lets you log in:",
+    # The team's rules name logins before a server is enrolled, and the answer doesn't say which are.
+    return ["Logins your certificate allows, once a server is enrolled:",
             *(f"  {server.ljust(width)}  {logins}" for server, logins in table)]
+
+
+def _name(server_id: Any, names: Mapping[str, str]) -> str:
+    return terminal_safe(names.get(str(server_id)) or server_id)
 
 
 def status(answer: Any, team: str, names: Mapping[str, str]) -> list[str]:
@@ -94,6 +102,87 @@ def status(answer: Any, team: str, names: Mapping[str, str]) -> list[str]:
     if isinstance(answer.get("krl_version"), int):
         lines.append(f"Revocation list: version {answer['krl_version']}")
     return [*lines, *_logins(answer.get("logins_by_server"), names)]
+
+
+def enabled(answer: Any, team: str, names: Mapping[str, str]) -> list[str]:
+    lines = status(answer, team, names)
+    if not _map(answer).get("enabled"):
+        return lines
+    lines[0] = "SSH certificates are now switched on for this team."
+    lines.append(f"Next, enroll a server: servonaut ca enroll <server> --team {terminal_safe(team)}")
+    return lines
+
+
+def policy(answer: Any, team: str, names: Mapping[str, str], *, saved: bool) -> list[str]:
+    """The team's certificate rules, after saving a change or just to read them."""
+    answer = _map(answer)
+    if not answer.get("enabled"):
+        return status(answer, team, names)
+    rules = _map(answer.get("policy"))
+    lines = _policy(rules)
+    roles = [
+        f"  {terminal_safe(role)}: {', '.join(map(terminal_safe, _list(logins))) or 'none'}"
+        for role, logins in _map(rules.get("role_logins")).items()
+    ]
+    if roles:
+        lines.extend(["Logins by team role:", *roles])
+    lines = lines or ["The team has no certificate rules of its own."]
+    if saved:
+        lines.insert(0, "The team's certificate rules are saved.")
+    for server_id in _list(answer.get("hosts_needing_refresh")):
+        server = _name(server_id, names)
+        lines.append(f"{server} has to be refreshed: servonaut ca refresh "
+                     f"{terminal_safe(server_id)} --team {terminal_safe(team)}")
+    return lines
+
+
+def delivered(answer: Any, names: Mapping[str, str]) -> list[str]:
+    """Where the revocation list arrived."""
+    answer = _map(answer)
+    results = [row for row in _list(answer.get("results")) if isinstance(row, Mapping)]
+    if not results:
+        return ["There was no server to deliver the revocation list to."]
+    lines = [f"Revocation list version {terminal_safe(answer.get('krl_version'))}:"]
+    for row in results:
+        outcome = "delivered"
+        if row.get("status") != "delivered":
+            error = row.get("error")
+            reason = "the file could not be written" if error == "write_failed" else terminal_safe(error or "unknown")
+            outcome = f"not delivered: {reason}"
+        lines.append(f"  {_name(row.get('server_id'), names)}: {outcome}")
+    return lines
+
+
+def _logins_found(count: Any) -> str:
+    return f"{terminal_safe(count)} break-glass {'login' if count == 1 else 'logins'}"
+
+
+def scanned(answer: Any, names: Mapping[str, str]) -> list[str]:
+    """What the hosts' logs showed."""
+    answer = _map(answer)
+    servers = [row for row in _list(answer.get("servers")) if isinstance(row, Mapping)]
+    note = terminal_safe(answer.get("note") or "")
+    note = f"{note[0].upper()}{note[1:]}." if note else ""
+    if not servers:
+        return [note or "There is no enrolled server to scan."]
+    hours = answer.get("since_hours")
+    window = f"in the last {terminal_safe(hours)} {'hour' if hours == 1 else 'hours'}"
+    read = [row for row in servers if row.get("status") == "scanned"]
+    found = [row for row in read if row.get("events")]
+    lines = []
+    if read and not found:
+        lines.append(f"No break-glass logins {window} on {', '.join(_name(row.get('server_id'), names) for row in read)}.")
+    for row in found:
+        new = row.get("reported")
+        said = f"{terminal_safe(new)} new, reported to the team owner" if new else "reported before"
+        lines.append(f"{_name(row.get('server_id'), names)}: {_logins_found(row.get('events'))} {window} ({said})")
+    lines.extend(
+        f"{_name(row.get('server_id'), names)}: not scanned: {terminal_safe(row.get('error') or 'unknown')}"
+        for row in servers if row.get("status") != "scanned"
+    )
+    if note:
+        lines.append(note)
+    return lines
 
 
 def _step(step: Mapping[str, Any]) -> str:

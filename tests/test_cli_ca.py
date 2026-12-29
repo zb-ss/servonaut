@@ -41,18 +41,6 @@ def test_ca_status_dispatches_through_injected_service(capsys) -> None:
     assert "SSH certificates are on for this team." in capsys.readouterr().out
 
 
-def test_ca_human_output_shows_nested_policy_as_dotted_rows(capsys) -> None:
-    from servonaut.cli import ca as ca_cli
-
-    ca_cli._print({"enabled": True, "policy": {"role_logins": {"member": ["deploy"], "viewer": []},
-                                                "max_ttl_seconds": 7200}}, False)
-
-    out = capsys.readouterr().out.splitlines()
-    assert "policy.role_logins.member.1: deploy" in out
-    assert "policy.role_logins.viewer: []" in out
-    assert "policy.max_ttl_seconds: 7200" in out
-
-
 @pytest.mark.asyncio
 async def test_ca_policy_update_sends_fields_at_the_top_level() -> None:
     from unittest.mock import AsyncMock, MagicMock
@@ -430,6 +418,10 @@ _COMMANDS = {
     "revoke": ["revoke", "28", "--team", "ops", "--yes"],
     "audit": ["audit", "--team", "ops"],
     "trust": ["trust", "--team", "ops"],
+    "enable": ["enable", "--team", "ops", "--yes"],
+    "policy": ["policy", "--team", "ops"],
+    "krl": ["krl", "--team", "ops"],
+    "break-glass-scan": ["break-glass-scan", "--team", "ops"],
 }
 # What field-by-field output looked like, and what never belongs in front of a person.
 _INTERNAL = ("_", "fingerprint:", "True", "False", "None", "{", "[")
@@ -465,7 +457,7 @@ def _say(monkeypatch, capsys, command: str, answer, *extra: str):
     ("status", _STATUS, [
         "SSH certificates are on for this team.", f"User CA: {_FP_USER}", f"Host CA: {_FP_HOST}",
         "Certificates last 8 h for people, 10 min for automation (at most 16 h).", "Revocation list: version 3",
-        "Where your certificate lets you log in:", "  Server  Logins", "  web-1   deploy, root",
+        "Logins your certificate allows, once a server is enrolled:", "  Server  Logins", "  web-1   deploy, root",
     ]),
     ("enroll", _JOB, ["web-1 is enrolled: it accepts this team's SSH certificates.",
                       "Checks: pre-check ok, sshd reload ok"]),
@@ -535,6 +527,88 @@ def test_missing_steps_and_serials_are_named(monkeypatch, capsys) -> None:
     ("trust", _TRUST),
 ])
 def test_json_output_is_the_whole_record(monkeypatch, capsys, command, answer) -> None:
+    code, captured = _say(monkeypatch, capsys, command, answer, "--json")
+
+    assert code == 0
+    assert captured.out == json.dumps(answer, indent=2, sort_keys=True) + "\n"
+
+
+# -- enable, policy, krl, break-glass-scan -------------------------------------
+
+_FRESH = {**_STATUS, "logins_by_server": {}, "krl_version": 1}
+_KRL = {"krl_version": 2, "reported": {}, "results": [
+    {"server_id": "srv-1", "status": "delivered"},
+    {"server_id": "srv-2", "status": "failed", "error": "write_failed"}]}
+_SCAN = {"since_hours": 24, "reported": 1, "servers": [
+    {"server_id": "srv-1", "status": "scanned", "events": 2, "reported": 1},
+    {"server_id": "srv-2", "status": "failed", "error": "connection timed out"}]}
+
+
+def test_enable_says_it_is_on_and_what_comes_next(monkeypatch, capsys) -> None:
+    code, captured = _say(monkeypatch, capsys, "enable", _FRESH)
+    _, enrolled = _say(monkeypatch, capsys, "enable", _STATUS)
+
+    assert code == 0
+    lines = captured.out.splitlines()
+    assert lines[0] == "SSH certificates are now switched on for this team."
+    assert lines[-1] == "Next, enroll a server: servonaut ca enroll <server> --team ops"
+    assert "Certificates last 8 h for people, 10 min for automation (at most 16 h)." in lines
+    assert "logins_by_server" not in captured.out
+    listed = enrolled.out.splitlines()
+    assert listed[-4:] == [
+        "Logins your certificate allows, once a server is enrolled:", "  Server  Logins", "  web-1   deploy, root",
+        "Next, enroll a server: servonaut ca enroll <server> --team ops",
+    ]
+
+
+def test_policy_says_saved_only_after_a_change(monkeypatch, capsys) -> None:
+    rules = {**_STATUS, "policy": {**_STATUS["policy"], "permit_port_forwarding": True}}
+    expected = [
+        "Certificates last 8 h for people, 10 min for automation (at most 16 h).",
+        "Certificates allow port forwarding.", "Logins by team role:", "  member: deploy",
+    ]
+
+    code, read = _say(monkeypatch, capsys, "policy", rules)
+    _, saved = _say(monkeypatch, capsys, "policy", {**rules, "hosts_needing_refresh": ["srv-1"]},
+                    "--set", '{"permit_port_forwarding": true}')
+
+    assert code == 0
+    assert read.out.splitlines() == expected
+    assert saved.out.splitlines() == [
+        "The team's certificate rules are saved.", *expected,
+        "web-1 has to be refreshed: servonaut ca refresh srv-1 --team ops",
+    ]
+
+
+@pytest.mark.parametrize(("command", "answer", "expected"), [
+    ("krl", _KRL, ["Revocation list version 2:", "  web-1: delivered",
+                   "  srv-2: not delivered: the file could not be written"]),
+    ("break-glass-scan", _SCAN, [
+        "web-1: 2 break-glass logins in the last 24 hours (1 new, reported to the team owner)",
+        "srv-2: not scanned: connection timed out"]),
+    ("break-glass-scan", {"since_hours": 1, "reported": 0, "servers": [
+        {"server_id": "srv-1", "status": "scanned", "events": 0, "reported": 0}]},
+     ["No break-glass logins in the last 1 hour on web-1."]),
+    ("break-glass-scan", {"since_hours": 24, "reported": 0, "servers": [],
+                          "note": "this team's vaults hold no break-glass key"},
+     ["This team's vaults hold no break-glass key."]),
+    ("break-glass-scan", {"since_hours": 24, "reported": 0, "servers": []}, ["There is no enrolled server to scan."]),
+    ("krl", {"krl_version": 2, "results": []}, ["There was no server to deliver the revocation list to."]),
+    ("policy", {"enabled": False}, [
+        "SSH certificates are not switched on for this team.",
+        "An owner or admin can switch them on: servonaut ca enable --team ops"]),
+])
+def test_deliveries_and_scans_are_told_per_server(monkeypatch, capsys, command, answer, expected) -> None:
+    code, captured = _say(monkeypatch, capsys, command, answer)
+
+    assert code == 0
+    assert captured.out.splitlines() == expected
+
+
+@pytest.mark.parametrize(("command", "answer"), [
+    ("enable", _FRESH), ("policy", _STATUS), ("krl", _KRL), ("break-glass-scan", _SCAN),
+])
+def test_json_of_the_other_commands_is_the_whole_record(monkeypatch, capsys, command, answer) -> None:
     code, captured = _say(monkeypatch, capsys, command, answer, "--json")
 
     assert code == 0
