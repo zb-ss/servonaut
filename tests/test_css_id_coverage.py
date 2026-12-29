@@ -360,6 +360,9 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_remove_recovery_key",
         "vault_upgrade",
         "vault_key_label",  # Reason: the dialog's only Input; dialog input styling applies
+        "vdf_content",  # Reason: workspace content column; the workspace-content class styles it
+        "vdf_keep",  # Reason: ActionButton in the screen's ActionRow; shared button styling
+        "vdf_replace",  # Reason: Button in the same row; shared button styling
         "vault_recovery_sheet",  # Reason: Static line inside VaultRecoveryConfirmModal; dialog text styling
         "vault_question_later",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
         "vault_question_lines",  # Reason: Static in VaultQuestionModal's body; shared dialog styling

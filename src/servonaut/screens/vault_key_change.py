@@ -201,7 +201,7 @@ class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScr
             else:
                 kind = trc("vault item type", "other item")
             lines.append(Content(f"  {self._as_name(entry.item_name)} · {kind}"))
-            lines.extend(Content.styled(f"    {self._shown(reason)}", "$foreground-muted") for reason in entry.reasons)
+            lines.extend(Content.styled(f"    {self._said(reason)}", "$foreground-muted") for reason in entry.reasons)
         return Content("\n").join(lines)
 
     def _keep_words(self, entries: list[Any]) -> str:
@@ -425,7 +425,7 @@ class VaultRecoveryKeyQuestionModal(VaultQuestionModal):
             said = said[:typing]
         for line in said[1:]:  # the first names the key, which the screen said already
             known = _PROBLEMS.get(line)
-            lines.append(known() if known else self._shown(line))
+            lines.append(known() if known else self._said(line))
         may_keep, may_remove = self._offered()
         does: list[Content] = []
         if may_keep:

@@ -374,14 +374,15 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
                 return [line(tr(
                     "Making the new recovery key failed ({reason}). Look under Recovery keys to see whether it "
                     "is listed.", reason=self._scrub(vault_failure_reason(exc))), "$warning")]
-            return [line(not_made_sentence(exc, shown, questions, self._scrub), "$warning")]
+            return [line(not_made_sentence(self.app, exc, shown, questions, self._scrub), "$warning")]
         label, made = facts
         answer = made if isinstance(made, dict) else {}
         if answer.get("listed_as_made", True) is True and answer.get("can_open_vault") is True:
             said = tr("Recovery key that opens it now: “{label}” ({key})",
                       label=words.label(label), key=words.key_id(str(answer.get("escrow_id") or "")))
-            return [line(said, "bold"), *(line(note) for note in made_notes(answer, self._scrub))]
-        return [line(made_sentence(words.label(label), answer, vault=self._shown_vault(), scrub=self._scrub), "$warning")]
+            return [line(said, "bold"), *(line(note) for note in made_notes(self.app, answer, self._scrub))]
+        said = made_sentence(self.app, words.label(label), answer, vault=self._shown_vault(), scrub=self._scrub)
+        return [line(said, "$warning")]
 
     def _step_line(self) -> str:
         if self._step == "review":

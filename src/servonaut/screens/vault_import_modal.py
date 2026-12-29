@@ -38,6 +38,7 @@ from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens.bw_passphrase_modal import BwPassphraseModal
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.screens.confirm_action import ConfirmActionScreen
+from servonaut.screens._vault_command_words import failure_words, said_words
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_key_import import (
     DecryptedKey,
@@ -56,7 +57,6 @@ from servonaut.services.vault.errors import (
     VaultDuplicateKey,
     VaultUserError,
     loggable_failure,
-    vault_failure_reason,
 )
 from servonaut.services.vault.display import TEAM_VAULT_KEY_NOTE, markup_literal, terminal_safe
 from servonaut.widgets.action_button import action_label
@@ -366,7 +366,7 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
         try:
             normalized = normalized_cidrs(parts)
         except VaultUserError as exc:
-            self._set_status(str(exc))
+            self._set_status(said_words(self.app, str(exc)))
             return
         networks = trc("between items of a list", ", ").join(normalized)
         self._set_status(tr("Break-glass source networks: {networks}", networks=networks))
@@ -414,7 +414,7 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
             logger.warning("Could not read the vault's existing keys (%s)", loggable_failure(exc))
             self._existing = {}
             self._existing_ok = False
-            self._existing_failure = vault_failure_reason(exc)
+            self._existing_failure = failure_words(self.app, exc)
 
     def _existing_plain(self, fingerprint: str | None) -> str:
         """Plain text of the note for a key the vault holds ('' when it does not)."""
@@ -769,7 +769,7 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
         try:
             return True, normalized_cidrs(parts)
         except (VaultUserError, ValueError) as exc:
-            msg = str(exc) or tr(
+            msg = said_words(self.app, str(exc)) or tr(
                 "Enter valid comma-separated IPv4/IPv6 CIDRs (for example 10.0.0.0/8), "
                 "or uncheck break-glass import."
             )
