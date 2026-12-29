@@ -31,6 +31,7 @@ from textual.widgets.selection_list import Selection
 from textual.timer import Timer
 from textual.worker import Worker
 
+from servonaut.screens._vault_command_words import failure_words, names_of, said_words
 from servonaut.services.vault.crypto_v2 import RECOVERY_KEY_PREFIXES
 from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, literal
@@ -77,7 +78,7 @@ from servonaut.services.vault.display import (
 )
 from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded, VaultRecoveryUnfinished
 from servonaut.services.vault.errors import (
-    APP_KEY_NOT_SHOWN, VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure, vault_failure_reason,
+    APP_KEY_NOT_SHOWN, VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure,
 )
 from servonaut.services.vault.identity_store import home_relative
 from servonaut.services.vault.items import APP_KEY_LABELS
@@ -736,7 +737,7 @@ class VaultSharedServerPicker(Vertical):
             choices = self._choices(await _invoke(self._service, "team_choices"), "slug")
         except Exception as exc:
             select.prompt = tr("Teams unavailable")
-            self._say(tr("Could not load your teams ({reason}).", reason=vault_failure_reason(exc)))
+            self._say(tr("Could not load your teams ({reason}).", reason=failure_words(self.app, exc)))
             return
         if not choices:
             select.prompt = tr("No teams")
@@ -802,7 +803,7 @@ class VaultSharedServerPicker(Vertical):
         except Exception as exc:
             if self.team == team:
                 self._clear_servers(tr("Servers unavailable"))
-                self._say(tr("Could not load this team's servers ({reason}).", reason=vault_failure_reason(exc)))
+                self._say(tr("Could not load this team's servers ({reason}).", reason=failure_words(self.app, exc)))
             return
         if self.team != team:  # the user chose another team meanwhile
             return
@@ -1713,6 +1714,19 @@ class VaultScreen(
     def _service(self) -> Any:
         return getattr(self.app, "vault_command_service", None)
 
+    def vault_names(self) -> list[str]:
+        """The names in view that somebody chose: a command inside one is part of the name."""
+        return names_of(self._vaults, self._items, self._roster, self._devices, self._exposures,
+                        getattr(self, "_recovery_keys", ()))
+
+    def app_sentence(self, sentence: str) -> str:
+        """A service sentence as this screen says it: the button instead of the command."""
+        return said_words(self.app, sentence)
+
+    def failure_reason(self, exc: BaseException) -> str:
+        """Why something failed, in the app's words; the only way a reason gets onto this screen."""
+        return failure_words(self.app, exc)
+
     def scrub_for_display(self, value: object) -> str:
         """Redact rendered server/user metadata while preserving local state."""
         return _hide_device_name(self.app, scrub_for_demo(self.app, value), self._device_name)
@@ -1753,7 +1767,7 @@ class VaultScreen(
             self._status(message)
             self.app.notify(message, severity="warning", markup=False)
             return
-        self.app.notify(lead(vault_failure_reason(exc)), severity="error", markup=False)
+        self.app.notify(lead(self.failure_reason(exc)), severity="error", markup=False)
 
     def _status(self, message: str) -> None:
         self._status_raw = message
@@ -2717,7 +2731,7 @@ class VaultScreen(
             return
         except Exception as exc:
             self._set_identity_state("unverified")
-            self._status(tr("Could not check vault identity state ({reason}).", reason=vault_failure_reason(exc)))
+            self._status(tr("Could not check vault identity state ({reason}).", reason=self.failure_reason(exc)))
             return
         if isinstance(status, Mapping):
             self._identity_status = status
@@ -2796,7 +2810,7 @@ class VaultScreen(
                 ))
                 return
             self._set_identity_state("unverified")
-            self._status(tr("Could not load vault metadata ({reason}).", reason=vault_failure_reason(exc)))
+            self._status(tr("Could not load vault metadata ({reason}).", reason=self.failure_reason(exc)))
             return
         self._resume_after_update_refusal()
         self._set_identity_state("ready")
@@ -2859,7 +2873,7 @@ class VaultScreen(
         """The step's own message; a vault that cannot be opened is explained in the screen's language."""
         blocked = onboarding.blocking_vaults(self._vaults, status, self._format_switch())
         if not blocked or blocked[0][0] != step.code:
-            return step.message
+            return self.app_sentence(step.message)
         newer = self._newer_on()
         return " ".join(blocked_sentence(code, vault, self.scrub_text, newer=newer) for code, vault in blocked)
 
@@ -2889,7 +2903,7 @@ class VaultScreen(
             return True
         if not onboarding.is_awaiting_access(vault, self._format_switch()):
             return False
-        self._status(onboarding.AWAITING_ACCESS.message)
+        self._status(self.app_sentence(onboarding.AWAITING_ACCESS.message))
         return True
 
     def _vault_label(self, vault: Mapping[str, Any]) -> str:
@@ -3007,7 +3021,7 @@ class VaultScreen(
             ):
                 return
             _log_identity_failure("setup", exc)
-            self.app.notify(tr("Vault setup failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Vault setup failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         self._set_identity_state("ready")
         self.app.notify(tr("Vault identity created."), markup=False)
@@ -3027,7 +3041,7 @@ class VaultScreen(
             async with self._busy(tr('Confirming your vault identity…')):
                 result = await _invoke(service, "confirm_identity")
         except Exception as exc:
-            self.app.notify(tr("Could not confirm the vault identity ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not confirm the vault identity ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         confirmation = result.get("confirmation") if isinstance(result, Mapping) else None
         state = confirmation.get("state") if isinstance(confirmation, Mapping) else None
@@ -3054,7 +3068,7 @@ class VaultScreen(
             async with self._busy(tr('Checking which vaults you can create…')):
                 options = await _invoke(service, "creatable_vaults", vaults=self._vaults)
         except Exception as exc:
-            self.app.notify(tr("Could not check which vaults you can create ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not check which vaults you can create ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         if not options:
             personal = next((row for row in self._vaults if row.get("kind") == "personal"), None)
@@ -3076,7 +3090,7 @@ class VaultScreen(
             async with self._busy(tr('Creating the vault…'), holds_screen=True):
                 await _invoke(service, "create_vault", team=choice.get("team"), name=None, grant_policy="auto")
         except Exception as exc:
-            self.app.notify(tr("Could not create the vault ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not create the vault ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         self.app.notify(tr("Vault created."), markup=False)
         await self._load()
@@ -3200,7 +3214,7 @@ class VaultScreen(
             # problem: the caller says what to do instead of listing items.
             raise
         except Exception as exc:
-            return {}, vault_failure_reason(exc)
+            return {}, self.failure_reason(exc)
         names: dict[str, Optional[str]] = {}
         for row in choices or []:
             if isinstance(row, Mapping) and isinstance(row.get("item_id"), str):
@@ -3295,7 +3309,7 @@ class VaultScreen(
             async with self._busy(tr("Renaming the vault key…")):
                 result = await _invoke(service, "rename_ssh_key", vault_id=self._selected_vault_id, item_id=item_id, name=new_name)
         except Exception as exc:
-            self.app.notify(tr("Could not rename the vault key ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not rename the vault key ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         name = result["name"] if isinstance(result, Mapping) else new_name
         self.app.notify(tr("Renamed to {name}.", name=self.scrub_for_display(terminal_safe(name))), markup=False)
@@ -3321,7 +3335,7 @@ class VaultScreen(
         self.run_worker(self._delete_vault_key(item, str(item["item_id"])), group="vault", exclusive=True)
 
     def _notify_key_in_use(self, refusal: VaultKeyInUse) -> None:
-        reason = vault_failure_reason(refusal)
+        reason = self.failure_reason(refusal)
         lines = [f"{reason[0].upper()}{reason[1:]}."]
         lines.extend(self._key_usage_lines(refusal))
         self.app.notify("\n".join(lines), severity="warning", markup=False)
@@ -3461,7 +3475,7 @@ class VaultScreen(
                 usage = await _invoke(service, "ssh_key_usage", **usage_kwargs)
         except Exception as exc:
             logger.warning("Vault key deletion failed: %s", self._key_deletion_log(exc))
-            self.app.notify(tr("Could not check key usage ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not check key usage ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         refusal = VaultKeyInUse.from_usage(usage)
         if refusal.in_use and not refusal.can_unbind:
@@ -3526,7 +3540,7 @@ class VaultScreen(
             offer = exc
         except Exception as exc:
             logger.warning("Vault key deletion failed: %s", self._key_deletion_log(exc))
-            self.app.notify(tr("Could not delete the vault key ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not delete the vault key ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         if offer is not None:
             if await self.app.push_screen_wait(self._unbind_key_confirmation(self._item_for_key(item_id), offer)):
@@ -3586,7 +3600,7 @@ class VaultScreen(
                 raise TypeError("usage overview is not a mapping")  # not-ui: developer error
         except Exception as exc:
             logger.warning("Vault key usage overview failed: %s", loggable_failure(exc))
-            return None, vault_failure_reason(exc)
+            return None, self.failure_reason(exc)
         return dict(overview), ""
 
     def _delete_keys_modal(
@@ -3757,7 +3771,7 @@ class VaultScreen(
                 checked = await _invoke(service, "ssh_keys_usage", vault_id=vault_id, item_ids=item_ids, servers=servers)
             except Exception as exc:
                 return [], {}, [tr(
-                    "Could not review selected keys ({reason}). No keys deleted.", reason=vault_failure_reason(exc),
+                    "Could not review selected keys ({reason}). No keys deleted.", reason=self.failure_reason(exc),
                 )]
             for key in item_ids:
                 label = self._display_record_name(self._key_names.get(key) or key)
@@ -3815,12 +3829,12 @@ class VaultScreen(
             completed = {result.item_id for result in reported}
             failures = [tr(
                 "{name}: deletion not confirmed ({reason}); refresh to check what remains.",
-                name=self._key_display_name(key), reason=vault_failure_reason(exc),
+                name=self._key_display_name(key), reason=self.failure_reason(exc),
             ) for key in item_ids if key not in completed]
             if not failures:
                 self.app.notify(tr(
                     "Could not finish the deletion ({reason}). Refresh to check its state.",
-                    reason=vault_failure_reason(exc),
+                    reason=self.failure_reason(exc),
                 ), severity="warning", markup=False)
             return reported, failures
 
@@ -3836,7 +3850,7 @@ class VaultScreen(
 
     def _key_refusal_text(self, refusal: VaultKeyInUse) -> str:
         return trc("between list items that hold commas", "; ").join(
-            [vault_failure_reason(refusal), *self._key_usage_lines(refusal)]
+            [self.failure_reason(refusal), *self._key_usage_lines(refusal)]
         )
 
     @staticmethod
@@ -3854,7 +3868,7 @@ class VaultScreen(
         label = self._display_record_name(self._key_names.get(item_id) or item_id)
         if isinstance(error, VaultKeyInUse):
             return f"{label}: {self._key_refusal_text(error)}"
-        return f"{label}: {vault_failure_reason(error)}"
+        return f"{label}: {self.failure_reason(error)}"
 
     def action_exposures(self) -> None:
         if not self._allows_identity_action("ready"):
@@ -3919,7 +3933,7 @@ class VaultScreen(
             async with self._busy(tr('Resolving the exposure…')):
                 await _invoke(service, "resolve_exposure", vault_id=self._selected_vault_id, exposure_id=str(exposure.get("exposure_id") or ""), resolution=values["resolution"], note=values.get("note"))
         except Exception as exc:
-            self.app.notify(tr("Exposure resolution failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Exposure resolution failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         how = {value: label for label, value in _EXPOSURE_RESOLUTIONS}[values["resolution"]]
         self._status(tr("Exposure resolved. {how}.", how=how))
@@ -3969,7 +3983,7 @@ class VaultScreen(
             async with self._busy(progress, holds_screen=True):
                 result = await _invoke(service, "rotate_ssh_key", vault_id=self._selected_vault_id, item_id=str(exposure["item_id"]), team=values["team"], servers=servers)
         except Exception as exc:
-            self.app.notify(tr("SSH-key rotation failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("SSH-key rotation failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         outcome = result if isinstance(result, Mapping) else {}
         self._rotation_hosts = [dict(host) for host in outcome.get("hosts") or [] if isinstance(host, Mapping)]
@@ -3978,9 +3992,10 @@ class VaultScreen(
         first = vault_key_rotated_first(outcome)
         first = f"{first} " if first else ""
         if outcome.get("rotated"):
-            self._status(first + _rotation_summary(outcome.get("exposures")))
+            self._status(self.app_sentence(first) + _rotation_summary(outcome.get("exposures")))
             return
-        message = first + ssh_rotation_failure(outcome, retry="rotate again")  # not-ui: part of an English service sentence
+        retry = "rotate again"  # not-ui: part of an English service sentence
+        message = self.app_sentence(first + ssh_rotation_failure(outcome, retry=retry))
         self._status(message)
         self.app.notify(self.scrub_for_display(message), severity="error", markup=False)
 
@@ -4052,12 +4067,12 @@ class VaultScreen(
             await _cancel_pending_device(service)
             if self._newer_on() and self._adding_refused(exc):
                 return
-            reason = vault_failure_reason(exc)
+            reason = self.failure_reason(exc)
             self._status(tr("This computer was not added ({reason}). Choose Add device to try again, or Recover.", reason=reason))
             self.app.notify(tr("Device registration failed ({reason}).", reason=reason), severity="error", markup=False)
             return
         if added.get("confirmed") is False:  # saved, but not yet a vault device
-            self.app.notify(str(added.get("next_step")), severity="warning", markup=False)
+            self.app.notify(self.app_sentence(str(added.get("next_step"))), severity="warning", markup=False)
         else:
             self.app.notify(tr("This computer is now a vault device."), markup=False)
         for entry in added.get("conflicts") or []:
@@ -4146,7 +4161,7 @@ class VaultScreen(
             async with self._busy(tr('Loading devices…')):
                 devices = await _invoke(service, "list_devices")
         except Exception as exc:
-            self.app.notify(tr("Could not load devices ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not load devices ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         rows = list(devices or [])
         self._devices = [dict(row) for row in rows if isinstance(row, Mapping)]
@@ -4207,7 +4222,7 @@ class VaultScreen(
                     self._status(tr("Stopped approving. The device is still waiting: choose Devices to approve it again."))
             raise
         except Exception as exc:
-            self.app.notify(tr("Device approval failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Device approval failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         self._status(tr("Device approved: it can open your vaults now."))
         if self._newer_on() and self._say_left_out(result):
@@ -4241,7 +4256,7 @@ class VaultScreen(
                 await _invoke(service, "recover", recovery_key=recovery_key, device_name=None, platform=None)
         except Exception as exc:
             _log_identity_failure("recovery", exc)
-            self.app.notify(tr("Vault recovery failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Vault recovery failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         self.app.notify(tr("Your vault identity is restored on this computer."), markup=False)
         await self._load()
@@ -4282,7 +4297,7 @@ class VaultScreen(
             async with self._busy(progress, holds_screen=True):
                 await _invoke(service, "rotate_recovery_key", recovery_confirmation=recorded)
         except Exception as exc:
-            reason = vault_failure_reason(exc)
+            reason = self.failure_reason(exc)
             self.app.notify(self._words(
                 tr("Replacing your identity recovery key failed ({reason}).", reason=reason),
                 tr("Recovery-key rotation failed ({reason}).", reason=reason),
@@ -4357,7 +4372,7 @@ class VaultScreen(
                 result = await _invoke(service, "reset_identity", reason=reason, recovery_confirmation=recorded)
         except Exception as exc:
             _log_identity_failure("identity reset", exc)  # not-ui: log field
-            self.app.notify(tr("Identity reset failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Identity reset failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             if any(shown):
                 self._status(spent_recovery_key_message(exc, newer=self._newer_on()))
             return
@@ -4376,7 +4391,7 @@ class VaultScreen(
                     await asyncio.sleep(_approval_poll_delay(service, attempt))
                     attempt += 1
         except Exception as exc:
-            self.app.notify(tr("Identity reset confirmation failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Identity reset confirmation failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
 
     def action_auto_bind(self) -> None:
         """Review and bind personal-vault keys to the servers named like them."""
@@ -4440,7 +4455,7 @@ class VaultScreen(
                         ]
                     except Exception as exc:
                         self.app.notify(
-                            tr("Could not load shared servers ({reason}).", reason=vault_failure_reason(exc)),
+                            tr("Could not load shared servers ({reason}).", reason=self.failure_reason(exc)),
                             severity="error",
                             markup=False,
                         )
@@ -4609,7 +4624,7 @@ class VaultScreen(
         except Exception as exc:
             self._status(tr(
                 "{summary} Vault metadata could not be refreshed ({reason}).",
-                summary=message, reason=vault_failure_reason(exc),
+                summary=message, reason=self.failure_reason(exc),
             ))
         else:
             self._vaults = [dict(row) for row in vaults or []]
@@ -4712,7 +4727,7 @@ class VaultScreen(
             self.app.notify(
                 tr(
                     "Native binding was not created; the Bitwarden reference remains ({reason}).",
-                    reason=vault_failure_reason(exc),
+                    reason=self.failure_reason(exc),
                 ),
                 severity="error",
                 markup=False,
@@ -4756,7 +4771,7 @@ class VaultScreen(
                 )
         except Exception as exc:
             self.app.notify(
-                tr("Legacy reference was retained ({reason}).", reason=vault_failure_reason(exc)),
+                tr("Legacy reference was retained ({reason}).", reason=self.failure_reason(exc)),
                 severity="error",
                 markup=False,
             )
@@ -4832,9 +4847,9 @@ class VaultScreen(
             async with self._busy(tr('Processing access requests…'), holds_screen=True):
                 result = await _invoke(service, "process_grants", vault_id=vault_id, approval=approve, **asking)
         except Exception as exc:
-            self.app.notify(tr("Could not process grants ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not process grants ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
-        self._status(grant_summary(result))
+        self._status(self.app_sentence(grant_summary(result)))
 
     def action_rotate(self) -> None:
         if not self._allows_identity_action("ready"):
@@ -4890,7 +4905,7 @@ class VaultScreen(
                 result = await _invoke(service, "rotate", vault_id=vault_id)
         except Exception as exc:
             # The reason can be long and name a command: it stays on the screen, a notice would cut it.
-            reason = vault_failure_reason(exc)
+            reason = self.failure_reason(exc)
             self._status(self._words(
                 tr("The vault key was not changed ({reason}).", reason=reason),
                 tr("Vault rotation failed ({reason}).", reason=reason),
@@ -4904,4 +4919,4 @@ class VaultScreen(
                 severity="error", markup=False,
             )
             return
-        self._status(rotation_summary(result))
+        self._status(self.app_sentence(rotation_summary(result)))

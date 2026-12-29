@@ -23,12 +23,12 @@ from textual.widgets import Button, Checkbox, Footer, Input, Static
 from servonaut.i18n import tr, trc, trn
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._vault_command_words import failure_words, said_words
 from servonaut.services.vault.display import terminal_safe
 from servonaut.services.vault.errors import (
     EarlierRemovalFinished,
     StartOverRefused,
     loggable_failure,
-    vault_failure_reason,
 )
 from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.start_over import (
@@ -287,7 +287,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._show("unknown")
                 return
             self._fail(self._refusal_text(exc, tr("Could not read what would be removed ({reason}).",
-                                                  reason=vault_failure_reason(exc))))
+                                                  reason=failure_words(self.app, exc))))
             return
         self._review = review
         if then == "continue" and shown is not None and _removes(shown) != _removes(review):
@@ -338,13 +338,13 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._load()
             else:
                 self._fail(self._refusal_text(refused, tr("Starting over didn't happen: {reason}.",
-                                                          reason=str(refused))))
+                                                          reason=said_words(self.app, str(refused)))))
             return
         except Exception as exc:  # noqa: BLE001 - whether it was sent is not known here
             logger.warning("Starting over failed (%s)", loggable_failure(exc))
             self._failure = tr(
                 "Could not tell what happened ({reason}). Look again: it checks first.",
-                reason=vault_failure_reason(exc),
+                reason=failure_words(self.app, exc),
             )
             self._show("unknown")
             return
@@ -359,7 +359,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
                 logger.warning("Could not create the new vault (%s)", loggable_failure(exc))
                 self._result = StartOverResult(
                     vault_id=result.vault_id, outcome=result.outcome, removed=result.removed,
-                    new_vault="failed", new_vault_error=vault_failure_reason(exc),
+                    new_vault="failed", new_vault_error=failure_words(self.app, exc),
                 )
         self._show("not_created" if self._result.new_vault == "failed" else "done")
 
