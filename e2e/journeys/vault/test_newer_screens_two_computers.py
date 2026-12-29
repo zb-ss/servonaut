@@ -146,7 +146,9 @@ async def test_a_computer_is_added_on_the_vault_screen_and_differing_entries_are
             desc="both entries")
         (taken,) = [entry for entry in entries if entry.conflict.name == str(_TAKEN)]
         assert _stored_pins(adding) == _HERE  # nothing is replaced while the person is asked
-        taken.query_one(Checkbox).value = True
+        # An entry draws its box a moment after it is there itself.
+        box = await wait_for_async(lambda: next(iter(taken.query(Checkbox)), None), desc="the entry's box")
+        box.value = True
         differs.query_one("#vdf_main").scroll_end(animate=False)
         replace = differs.query_one("#vdf_replace", Button)
         # The button counts the tick, and opens once the whole list was in view.
