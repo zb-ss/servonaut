@@ -513,6 +513,7 @@ def grant_summary(results: Any) -> str:
         for run in runs for key in ("rotation_blocked", "rotation_not_allowed") if run.get(key)
     ]
     standing += [str(run["unnamed_holders_note"]) for run in runs if run.get("unnamed_holders_note")]
+    standing += [said for run in runs if (said := first_recipients_sentence(run.get("first_recipients")))]
     identity_sentences = _identity_sentences(runs)
     reported = [
         sentence for run in runs
@@ -529,7 +530,9 @@ def grant_summary(results: Any) -> str:
     failures += _recovery_key_lines(runs)
     if not (granted or skipped or unsupported or unlisted or outdated or held or pending or identity_sentences):
         if failures and len(_failure_sentences(runs)) == len(runs):
-            return " ".join([*failures, *reported])
+            # A vault whose key was changed before it failed still says what the change did.
+            changed = any((run.get("vault_failed") or {}).get("key_changed") is True for run in runs)
+            return " ".join([*failures, *(standing if changed else ()), *reported])
         return " ".join(["No one is waiting for access.", *standing, *failures, *reported])
     sentences = []
     if granted:
@@ -690,6 +693,8 @@ def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
             label = f"the vault {terminal_safe(vault.get('vault_id') or '')}".rstrip()
         reason = terminal_safe(failure.get("reason") or "")
         said = f"{label[0].upper()}{label[1:]} was not processed"
+        if failure.get("key_changed") is True:
+            said = f"The key of {label} was changed, but the run stopped after that"
         command = run.get(RECOVERY_KEY_ONLY)
         if command is not None:  # another run cannot open it
             how = f"; run `{terminal_safe(command)}`" if command else ""
@@ -728,6 +733,26 @@ def reported_recovery_keys_sentence(keys: Any, vault: str = "the vault") -> str:
     )
 
 
+#: How many of those who get a key for the first time a sentence names.
+_FIRST_NAMED = 5
+
+
+def first_recipient_label(person: Mapping[str, Any]) -> str:
+    """One of the ``first_recipients`` of a result: name and user id."""
+    name, user_id = terminal_safe(person.get("name") or ""), terminal_safe(person.get("user_id"))
+    return f"{name} (user {user_id})" if name else f"user {user_id}"
+
+
+def first_recipients_sentence(people: Any) -> str:
+    """Who got a vault key from this computer for the first time; empty if nobody did."""
+    rows = [row for row in people or () if isinstance(row, Mapping)]
+    if not rows:
+        return ""
+    names = ", ".join(map(first_recipient_label, rows[:_FIRST_NAMED]))
+    more = len(rows) - _FIRST_NAMED
+    return f"For the first time from this computer: {names}{f' and {more} more' if more > 0 else ''}."
+
+
 def rotation_summary(result: Any) -> str:
     """What a vault key rotation did, in one or two sentences for people.
 
@@ -745,6 +770,8 @@ def rotation_summary(result: Any) -> str:
         waiting = counts.get("pending_recipients")
         if type(waiting) is int and waiting > 0:
             sentences.append(f"{_count(waiting, 'person is', 'people are')} still waiting for it.")
+    if first := first_recipients_sentence(answer.get("first_recipients")):
+        sentences.append(first)
     for key in ("recovery_keys_line", "reported_items_note", "others_wait_note", "unnamed_holders_note"):
         if answer.get(key):
             sentences.append(str(answer[key]))
@@ -848,13 +875,16 @@ def granted_access_lines(results: Any) -> list[str]:
     runs = [run for run in results if isinstance(run, Mapping)] if isinstance(results, list) else []
     lines = []
     for run in runs:
+        first = first_recipients_sentence(run.get("first_recipients"))
         members = [m for m in run.get("granted_members") or [] if isinstance(m, Mapping)]
         if not members:
+            lines += [first] if first else []
             continue
         names = [terminal_safe(member_label(member)) for member in members]
         who = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
         verb = "now has" if len(names) == 1 else "now have"
         lines.append(f"{who} {verb} access to {vault_owner_label(run)}.")
+        lines += [first] if first else []
     return lines
 
 
@@ -870,6 +900,8 @@ def vault_key_rotated_first(outcome: Mapping[str, Any]) -> str:
         return ""
     rows = outcome.get("members_skipped")
     said = [VAULT_KEY_ROTATED_FIRST]
+    if first := first_recipients_sentence(outcome.get("first_recipients")):
+        said.append(first)
     if unsupported := _unsupported(rows):
         said.append(_unsupported_sentence(unsupported))
     if unlisted := _unsupported(rows, UNLISTED_IDENTITY_REASON):

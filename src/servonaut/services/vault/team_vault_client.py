@@ -11,7 +11,7 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from contextlib import contextmanager
 from datetime import date
@@ -31,6 +31,7 @@ from .errors import (
 from .local_state import VaultHeadMovedError
 from . import newer_grants
 from .chain import FORMAT_ONE, FORMAT_TWO, VaultRefused, VerifiedChain
+from .formats import TWO
 from .format2_state import clearly_refused
 from .newer_vault import own_identity, read_newer, recovered_elsewhere, refusal, takes_newer_path
 from .roster_keys import RosterKeys
@@ -459,6 +460,7 @@ class TeamVaultClient:
 
     async def send_key_change(
         self, vault_id: str, version: int, record_hash: bytes, send: Callable[[], Awaitable[Any]],
+        *, named: Collection[str] = (),
     ) -> Any:
         """Send the request that changes a vault key; ``None`` if only a later read showed it went through.
 
@@ -470,7 +472,8 @@ class TeamVaultClient:
             return await send()
         sent = base64.b64encode(record_hash).decode()
         self._state.note_sent_key_change(
-            vault_id, user_id=user_id, version=version, record_hash=sent, sent_at=time.time())
+            vault_id, user_id=user_id, version=version, record_hash=sent, sent_at=time.time(),
+            **({"named": named} if named else {}))
         self._sending.add(vault_id)
         try:
             try:
@@ -482,7 +485,7 @@ class TeamVaultClient:
                 return await self._after_lost_answer(vault_id, user_id, version, sent, exc)
             except Exception as exc:
                 return await self._after_lost_answer(vault_id, user_id, version, sent, exc)
-            self._forget_sent_change(vault_id, user_id)
+            self._forget_sent_change(vault_id, user_id, took=True)
             return answer
         finally:
             self._sending.discard(vault_id)
@@ -500,7 +503,7 @@ class TeamVaultClient:
         made, number = _made_and_newest(vault, sent)
         if not made and number < version:
             raise unknown from lost
-        self._forget_sent_change(vault_id, user_id)
+        self._forget_sent_change(vault_id, user_id, took=made)
         if not made:
             raise VaultKeyChangeSuperseded(
                 "The answer to the change of the vault key was lost, and the key was changed by somebody else "
@@ -520,7 +523,7 @@ class TeamVaultClient:
         # The request of another process may still be on its way: that is not settled yet.
         if not made and number < sent[0] and 0 <= time.time() - sent[2] < LONG_TIMEOUT_SECONDS:
             return
-        self._forget_sent_change(vault_id, user_id)
+        self._forget_sent_change(vault_id, user_id, took=made)
         if made:
             said = "went through"
         elif number >= sent[0]:
@@ -530,10 +533,10 @@ class TeamVaultClient:
         self._note_outcome(vault_id, f"An earlier change of the vault key, whose answer was lost, {said}.")
         logger.warning("Vault %s: %s", vault_id, self._earlier_changes[vault_id])
 
-    def _forget_sent_change(self, vault_id: str, user_id: int) -> None:
+    def _forget_sent_change(self, vault_id: str, user_id: int, *, took: bool = False) -> None:
         """A note that cannot be dropped must not hide what the request answered; a later read drops it."""
         try:
-            self._state.forget_sent_key_change(vault_id, user_id=user_id)
+            self._state.forget_sent_key_change(vault_id, user_id=user_id, took=took)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not drop the note of a sent vault key change (%s)", type(exc).__name__)
 
@@ -908,11 +911,16 @@ class TeamVaultClient:
         if user_id is not None:
             self._state.confirm_access(vault_id, user_id, fingerprint.hex())
 
-    def approved_by_me(self, vault_id: str, entry: Mapping[str, Any], fingerprint: bytes) -> bool:
+    def approved_by_me(
+        self, vault_id: str, entry: Mapping[str, Any], fingerprint: bytes,
+        *, vault: Mapping[str, Any] | None = None,
+    ) -> bool:
         """Whether this person approved the identity of *entry* themself, on any of their computers.
 
         Only the recorded signature of this person's current identity over
-        exactly this member and safety number says so.
+        exactly this member and safety number says so.  For an approval of the
+        newer format, which covers the member's keys record too, *vault* is the
+        read that lists them; nothing is pinned by asking.
         """
         identity = getattr(self._identity_store, "identity", None)
         approval = entry.get("approval")
@@ -927,7 +935,15 @@ class TeamVaultClient:
                 vault_id, int(entry["user_id"]), str(entry["identity"]["identity_id"]), fingerprint, own_id,
             )
             own_key = crypto.public_from_seed(identity_signing_seed(identity))
-            return crypto.verify(own_key, message, decode_b64(signature, "approval_signature"))
+            signed = decode_b64(signature, "approval_signature")
+            if crypto.verify(own_key, message, signed):
+                return True
+            if vault is None or not self._switch.ready:
+                return False
+            member = newer_grants.recipient(self, vault, entry, pin=False)
+            if member is None or member.fingerprint != fingerprint:
+                return False
+            return crypto.verify(own_key, TWO.approval_message(vault_id, member, own_id), signed)
         except Exception:  # noqa: BLE001 - anything unreadable is not this person's approval
             return False
 

@@ -67,6 +67,8 @@ _PIN_NAMES = "pin_names"
 _PIN_DAYS = "pin_days"
 # Name and address of a pinned teammate, apart.
 _PIN_PARTS = "pin_parts"
+# The identities a vault key was sealed to from here, per vault and account.
+_NAMED = "named_recipients"
 # The day of the first verified read of a vault here, and whom it showed.
 _FIRST_READS = "first_vault_reads"
 # The pins that signed something over an identity id: proof that they claim it.
@@ -100,7 +102,7 @@ _NOTE_COUNTS_AGAIN_DAYS = 30
 _PER_VAULT = (
     _HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _REFUSED,
     _CONFIRMED, _AGAIN, _KEPT, _SENT, _FIRST_READS,
-    _UNWANTED, _REPLACED, _THROWN, _BASELINE, _ACCEPTED)
+    _UNWANTED, _REPLACED, _THROWN, _BASELINE, _ACCEPTED, _NAMED)
 
 #: The answers with status 503 that say the service did nothing.
 _SWITCHED_OFF = frozenset({"feature_disabled", "vault_read_only"})
@@ -1199,8 +1201,24 @@ class Format2State(HeldIdentities):
         sent_at = entry.get("sent_at")
         return version, str(entry.get("record_hash")), float(sent_at) if type(sent_at) in (int, float) else 0.0
 
+    def named_recipients(self, vault_id: str, user_id: int) -> frozenset[str]:
+        """Whom this account sealed the key of this vault to from here."""
+        entry = _entry(_record(_table(self.load(), _NAMED), _name(vault_id)), _account(user_id))
+        return frozenset() if entry is None else frozenset(_strings(entry))
+
+    def note_named_recipients(self, vault_id: str, user_id: int, marks: Collection[str]) -> None:
+        _name(vault_id)
+        account = _account(user_id)
+
+        def record(state: dict[str, Any]) -> None:
+            if not _discarded(state, vault_id):
+                _add_named(state, vault_id, account, marks)
+
+        self.update(record)
+
     def note_sent_key_change(
         self, vault_id: str, *, user_id: int, version: int, record_hash: str, sent_at: float,
+        named: Collection[str] = (),
     ) -> None:
         """Write what is about to be sent, before the request; raises if it cannot be kept."""
         _name(vault_id)
@@ -1213,20 +1231,26 @@ class Format2State(HeldIdentities):
             table = _table(state, _SENT)
             notes = _record(table, vault_id)
             notes[account] = {"version": version, "record_hash": record_hash, "sent_at": sent_at}
+            if named:
+                notes[account]["named"] = sorted(named)
             table[vault_id] = notes
             state[_SENT] = table
 
         self.update(record)
 
-    def forget_sent_key_change(self, vault_id: str, *, user_id: int) -> None:
+    def forget_sent_key_change(self, vault_id: str, *, user_id: int, took: bool = False) -> None:
+        """Drop the note; if the change *took* effect, those it was sealed to are noted in the same write."""
         _name(vault_id)
         account = _account(user_id)
 
         def forget(state: dict[str, Any]) -> None:
             table = _table(state, _SENT)
             notes = _record(table, vault_id)
-            if notes.pop(account, None) is None:
+            sent = notes.pop(account, None)
+            if sent is None:
                 return
+            if took and isinstance(sent, dict) and "named" in sent:
+                _add_named(state, vault_id, account, _strings(sent["named"]))
             table[vault_id] = notes
             if not notes:
                 del table[vault_id]
@@ -1616,6 +1640,15 @@ class Format2State(HeldIdentities):
         _name(vault_id)
 
         self.update(lambda state: discard_in(state, vault_id))
+
+
+def _add_named(state: dict[str, Any], vault_id: str, account: str, marks: Collection[str]) -> None:
+    table = _table(state, _NAMED)
+    accounts = _record(table, vault_id)
+    stored = _entry(accounts, account)
+    accounts[account] = sorted({*(() if stored is None else _strings(stored)), *marks})
+    table[vault_id] = accounts
+    state[_NAMED] = table
 
 
 def _note_confirmation(state: dict[str, Any], account: str, device_id: str) -> None:
