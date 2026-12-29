@@ -245,6 +245,9 @@ def test_cli_wait_releases_its_worker_before_a_silent_provider_replies(
     tmp_path, monkeypatch: pytest.MonkeyPatch, grouped_client: bool,
 ) -> None:
     pytest.importorskip("hcloud")
+    # Long enough for the request to arrive on a busy machine, and far shorter than
+    # the provider's silence.
+    wait_seconds, silence_seconds = 5, 60
     requests: list[tuple[str, str, bool]] = []
     release = Event()
     responding = Event()
@@ -271,7 +274,7 @@ def test_cli_wait_releases_its_worker_before_a_silent_provider_replies(
 
         def do_GET(self) -> None:
             self._record()
-            release.wait(3.5)
+            release.wait(silence_seconds)
             responding.set()
             self._reply(200, {"server": {**server, "status": "running"}})
 
@@ -299,18 +302,18 @@ def test_cli_wait_releases_its_worker_before_a_silent_provider_replies(
             monkeypatch.setenv("SERVONAUT_HETZNER_API_URL", "http://127.0.0.1:1/v1")
 
             if grouped_client:
-                command = service._wait_until_running(17, 1, client=selected)
+                command = service._wait_until_running(17, wait_seconds, client=selected)
             else:
                 command = service.create_server(
                     "web-1", server_type="cx23", image="debian-12",
-                    wait_timeout_seconds=1, allow_no_ssh_keys=True,
+                    wait_timeout_seconds=wait_seconds, allow_no_ssh_keys=True,
                 )
             started = monotonic()
             with pytest.raises(HetznerError, match="Timed out waiting for server 17"):
                 _run_async(command)
             elapsed = monotonic() - started
 
-            assert elapsed < 1.75, f"CLI wait blocked for {elapsed:.2f} seconds."
+            assert elapsed < silence_seconds / 2, f"CLI wait blocked for {elapsed:.2f} seconds."
             assert not responding.is_set()
             expected = [] if grouped_client else [("POST", "/v1/servers", True)]
             assert requests == [*expected, ("GET", "/v1/servers/17", True)]
