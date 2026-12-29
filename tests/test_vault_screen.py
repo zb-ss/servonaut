@@ -1667,7 +1667,9 @@ async def test_an_unfinished_recovery_says_how_to_finish_it(size, waiting) -> No
         screen = app.screen
         await wait_until(lambda: screen.query_one("#vault_table", DataTable).row_count == 1)
         screen.action_roster()
-        await wait_until(lambda: "`servonaut vault escrow recover --vault team-v`" in _status_text(screen))
+        finish = ("Choose Recover this vault to finish." if SWITCHED_ON
+                  else "`servonaut vault escrow recover --vault team-v`")
+        await wait_until(lambda: finish in _status_text(screen))
 
         said = _status_text(screen)
         assert said.startswith(_CLOSED_STATUS) is waiting

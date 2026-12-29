@@ -184,9 +184,16 @@ def add_vault_parser(subparsers: Any) -> None:
     setup = commands.add_parser("setup", help="Create or restore a vault identity.")
     setup.add_argument("--device-name", default=None)
     setup.add_argument("--platform", default=None, choices=DEVICE_PLATFORMS)
-    setup.add_argument("--yes", action="store_true", help="Confirm recovery-key display requirements.")
+    # With the newer format a vault has recovery keys of its own, so each key is named by what it opens.
+    newer = release_switch().ready
+    setup.add_argument(
+        "--yes", action="store_true",
+        help="Confirm identity recovery key display requirements." if newer
+        else "Confirm recovery-key display requirements.")
 
-    recover = commands.add_parser("recover", help="Restore a device with the recovery key.")
+    recover = commands.add_parser(
+        "recover", help="Restore a device with the identity recovery key." if newer
+        else "Restore a device with the recovery key.")
     recover.add_argument("--device-name", default=None)
     recover.add_argument("--platform", default=None, choices=DEVICE_PLATFORMS)
     identity = commands.add_parser("identity", help="Manage identity confirmation.")
@@ -199,8 +206,6 @@ def add_vault_parser(subparsers: Any) -> None:
         "--yes", action="store_true",
         help="Confirm the recovery consequences. A team vault only you can open is still typed out by name.",
     )
-    # With the newer format a vault has recovery keys of its own, so this one is named by what it opens.
-    newer = release_switch().ready
     recovery_key = commands.add_parser(
         "recovery-key", help="Manage the identity recovery key." if newer else "Manage the recovery key.")
     recovery_sub = recovery_key.add_subparsers(dest="vault_recovery_command", required=True)
@@ -254,8 +259,9 @@ def add_vault_parser(subparsers: Any) -> None:
     )
     delete.add_argument(
         "--unverified", action="store_true",
-        help="Remove an item of any type that cannot be verified on this computer, such as one that stops a "
-             "key rotation (vault owner or admin). Its content is lost for everybody.",
+        help=("Remove an item of any type that cannot be verified on this computer, such as one that stops "
+              + ("a change of the vault key" if newer else "a key rotation")
+              + " (vault owner or admin). Its content is lost for everybody."),
     )
     delete.add_argument("--yes", action="store_true")
 
@@ -328,7 +334,7 @@ def add_vault_parser(subparsers: Any) -> None:
         "rotate", help="Change the vault key." if newer else "Rotate a vault encryption version.")
     rotate.add_argument("--vault", required=True, help=_VAULT_HELP)
     rotate.add_argument("--yes", action="store_true")
-    if release_switch().ready:
+    if newer:
         _add_upgrade_parser(commands)
     exposures = commands.add_parser("exposures", help="List, remediate, or resolve key exposure warnings.")
     exposures.add_argument("--vault", required=True, help=_VAULT_HELP)
@@ -369,14 +375,17 @@ def add_vault_parser(subparsers: Any) -> None:
     escrow = commands.add_parser(
         "escrow", help="Manage a vault's recovery keys." if newer else "Manage a vault's offline recovery keys.")
     escrow_sub = escrow.add_subparsers(dest="vault_escrow_command", required=True)
-    escrow_setup = escrow_sub.add_parser("setup", help="Create an offline escrow recovery key.")
+    escrow_setup = escrow_sub.add_parser(
+        "setup", help="Create a vault recovery key." if newer else "Create an offline escrow recovery key.")
     escrow_setup.add_argument("--vault", required=True, help=_VAULT_HELP)
     escrow_setup.add_argument("--label", required=not newer)
     if newer:
         escrow_setup.add_argument(
             "--not-wanted", action="store_true",
-            help="Make none: note on this computer that the vault stays without a recovery key.")
-    escrow_recover = escrow_sub.add_parser("recover", help="Recover a locked sole-owner vault with an escrow key.")
+            help="Make none: note on this computer that the vault stays without a vault recovery key.")
+    escrow_recover = escrow_sub.add_parser(
+        "recover", help="Recover a locked sole-owner vault with a vault recovery key." if newer
+        else "Recover a locked sole-owner vault with an escrow key.")
     escrow_recover.add_argument("--vault", required=True, help=_VAULT_HELP)
     escrow_recover.add_argument("--yes", action="store_true")
     escrow_list = escrow_sub.add_parser("list", help="List a vault's recovery keys.")

@@ -26,7 +26,7 @@ from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._vault_blocked import unopenable_sentence
 from servonaut.screens._demo_resolve import connection_instance, display_text, replace_instances, team_rows
-from servonaut.screens._vault_command_words import failure_words, said_words
+from servonaut.screens._vault_command_words import failure_words, newer_on, said_words
 from servonaut.services.shared_servers import is_shared_row
 from servonaut.services.vault import crypto
 from servonaut.services.vault.app_update import needs_app_update
@@ -694,7 +694,8 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     not_offered.append(tr("{vault}: only a team owner or admin can bind its keys", vault=label))
 
             # A vault that cannot be opened is not offered; why is said when nothing else is.
-            unopenable = unopenable_sentence(personal_fault) if personal_fault is not None else None
+            unopenable = (unopenable_sentence(personal_fault, newer=newer_on(self.app))
+                          if personal_fault is not None else None)
             self._has_personal_vault = bool(personal_vault_id) or (personal_fault is not None and unopenable is None)
             self._team_vault_options_raw = team_vault_options_raw
             self._team_vault_map = team_vault_map
