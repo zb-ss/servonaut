@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from servonaut.services.api_client import APIError
 
-from . import key_change_items, newer_grants, newer_items, recovery_key_admin
+from . import first_recipients, key_change_items, newer_grants, newer_items, recovery_key_admin
 from . import left_out as left_out_holders
 from .chain import FORMAT_TWO, OwnIdentity, TrustedIdentity, VaultRefused, VerifiedChain, VerifiedVersion
 from .crypto import VaultCryptoError
@@ -197,10 +197,13 @@ async def rotate_once(
     unnamed = left_out_holders.unnamed_line(count)
     await _confirm_left_out(run, without, found, grants, approved, unnamed, count)
     left_out = left_out_holders.replace_rows(left_out, found)
+    met = first_recipients.judge(
+        client, run.vault, first_recipients.sealed_to(grants, str(identity.identity_id)), newer=True,
+        approved=approved)
     await _send(run, {
         "expected_version": run.chain.head.version, "version": made.record, "grants": grants,
         "escrow_grants": escrow_grants, "item_rewraps": rewraps,
-    }, made.facts.record_hash)
+    }, made.facts.record_hash, met.marks)
     unnoted = None
     try:
         for key in recovery.verified:
@@ -217,7 +220,8 @@ async def rotate_once(
     unnoted = await _settle_after(run, made.facts, [key.escrow_id for key in recovery.seal]) or unnoted
     unnoted = _forget_kept(client, run.vault_id, recovery.seal) or unnoted
     result: dict[str, Any] = {
-        "vault_id": run.vault_id, "version": made.facts.version, "recovery_keys_line": line_for(recovery.seal)}
+        "vault_id": run.vault_id, "version": made.facts.version, "recovery_keys_line": line_for(recovery.seal),
+        "first_recipients": met.first}
     notes = [*run.unnoted, *([unnoted] if unnoted else [])]
     if notes:
         result["state_note"] = " ".join(dict.fromkeys(notes))
@@ -655,7 +659,7 @@ def _rewrap(
     }
 
 
-async def _send(run: _Run, body: dict[str, Any], record_hash: bytes) -> None:
+async def _send(run: _Run, body: dict[str, Any], record_hash: bytes, named: tuple[str, ...]) -> None:
     from .rotation import _coverage_refusal
 
     if (removal := run.client._state.removal_rotation_owed(run.vault_id, run.me.user_id)) is not None:
@@ -667,7 +671,7 @@ async def _send(run: _Run, body: dict[str, Any], record_hash: bytes) -> None:
     try:
         await run.client.send_key_change(
             run.vault_id, body["version"]["version"], record_hash,
-            lambda: run.client._signed("POST", f"/api/v1/vaults/{run.vault_id}/rotate", body))
+            lambda: run.client._signed("POST", f"/api/v1/vaults/{run.vault_id}/rotate", body), named=named)
     except APIError as exc:
         refusal = _coverage_refusal(run.vault, exc)
         if refusal is None:

@@ -19,7 +19,7 @@ from servonaut.services.api_client import APIError
 from . import key_change_items, recovery_key_admin, rotation2, upgrade
 from .chain import VaultRefused, VerifiedChain, VerifiedRecoveryKey
 from .crypto import VaultCryptoError
-from .display import terminal_safe
+from .display import first_recipients_sentence, terminal_safe
 from .errors import CONTACT_URL, VaultUserError, vault_failure_reason
 from .format2_state import clearly_refused
 from .formats import TWO, is_label, recovery_keys_digest
@@ -350,6 +350,16 @@ def kept_sentence(case: Case, escrow_id: str) -> str:
     return _UNTAGGED_KEPT.format(name=name, url=CONTACT_URL)
 
 
+def _first_time(changed: Any) -> str:
+    """Who got the changed key for the first time, to go on with a sentence; else empty."""
+    said = first_recipients_sentence(changed.get("first_recipients") if isinstance(changed, Mapping) else None)
+    return f" {said}" if said else ""
+
+
+def _removed_and_changed(changed: Any) -> str:
+    return f"Removed, and the vault key was changed.{_first_time(changed)}"
+
+
 async def _settle(
     client: Any, vault_id: str, ask: KeyChangeAnswer | None, key_change: KeyChange,
 ) -> tuple[list[str], list[str]]:
@@ -369,8 +379,7 @@ async def _settle(
         for escrow_id in owed.declined:
             unnoted = await recovery_key_admin.send_removal(client, vault_id, escrow_id)
             said += [unnoted] if unnoted else []
-        await key_change()
-        said.append("Removed, and the vault key was changed.")
+        said.append(_removed_and_changed(await key_change()))
         case = await read_case(client, vault_id)
         owed = _owed(case, answers)
     if owed.step is Owed.GRANT:
@@ -382,12 +391,12 @@ async def _settle(
             sentence, sent = await _take_back(client, vault_id, escrow_id, kept_sentence(case, escrow_id))
             if sent:
                 try:
-                    await key_change()
+                    changed = await key_change()
                 except Exception as exc:  # the paper is thrown away: that must still be said
                     reason = vault_failure_reason(exc)
                     due = _CHANGE_DUE.format(vault=terminal_safe(vault_id))
                     raise VaultUserError(f"{sentence}{due} {reason}") from exc
-                sentence += _CHANGE_DONE
+                sentence += _CHANGE_DONE + _first_time(changed)
             said.append(sentence)
         said += [_FINISHED.format(key=short_id(escrow_id)) for escrow_id in sorted(done.proven)]
         answered = {escrow_id for escrow_id, _digest_, signed_by in owed.sealable if signed_by is not None}

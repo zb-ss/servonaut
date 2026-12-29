@@ -13,12 +13,12 @@ import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from servonaut.services.api_client import LONG_TIMEOUT_SECONDS, APIError
 
-from . import crypto_v2, key_change_items, name_marks, newer_grants, review_code, rotation2
+from . import crypto_v2, first_recipients, key_change_items, name_marks, newer_grants, review_code, rotation2
 from .chain import OwnIdentity, VaultRefused, VerifiedRecoveryKey
 from .crypto import VaultCryptoError
 from .display import (
@@ -32,6 +32,7 @@ from .display import (
     terminal_safe,
 )
 from .errors import vault_failure_reason
+from .first_recipients import NEW_FOR, new_since
 from .format2_state import clearly_refused
 from .format_upgrade import (
     Caller,
@@ -71,7 +72,6 @@ _MEMBER_ROLES = frozenset({"member", "admin", "owner"})
 _REPORTED = "compromised"
 #: How long a person counts as new on this computer: a month covers the gap between
 #: looking at a vault and upgrading it, and ends before the mark is on everybody for good.
-_NEW_FOR = timedelta(days=30)
 _NOT_WRITTEN = (
     "this computer could not read or write its vault notes ({reason}). Nothing was sent: free the space or "
     "repair the file, then try again."
@@ -363,7 +363,7 @@ async def _read_once(
         problem, said[0] if said else None, is_personal_scope(vault),
         unquoted(shown_text(vault.get("name") or "")),
         quoted={entry["user_id"]: quoted_person(_full_name(entry), str(entry.get("email") or "")) for entry in rows},
-        known_since=_day(first[0]) if first is not None and _today() - first[0] < _NEW_FOR else "",
+        known_since=_day(first[0]) if first is not None and _today() - first[0] < NEW_FOR else "",
         marks=_marks(client, rows, me.user_id, frozenset() if first is None else first[1]),
         in_full={
             "vault": str(vault.get("name") or ""), "devices": device_full,
@@ -400,11 +400,7 @@ def _day(day: date) -> str:
 def _marks(
     client: Any, rows: list[Mapping[str, Any]], own_id: int, first_shown: frozenset[int],
 ) -> dict[int, tuple[str, ...]]:
-    """New on this computer, or reading like somebody else: said in front of the person.
-
-    Who the first read of this vault showed here was not added since then, as
-    far as this computer can say.
-    """
+    """New on this computer, or reading like somebody else: said in front of the person."""
     listed = [(entry["user_id"], name_marks.forms(_full_name(entry), str(entry.get("email") or "")))
               for entry in rows]
     known = name_marks.known_people(client._state.pin_names(), client._state.pin_parts())
@@ -413,8 +409,8 @@ def _marks(
         if user_id == own_id:
             continue
         said = []
-        first = client._state.first_seen(user_id)
-        if user_id not in first_shown and first is not None and _today() - first < _NEW_FOR:
+        first = new_since(client._state, user_id, first_shown, _today())
+        if first is not None:
             said.append(f"new on this computer since {_day(first)}")
         said.extend(name_marks.alike(user_id, person, [*listed, *known]))
         if said:
@@ -631,6 +627,9 @@ async def _send(service: RotationService, read: _Read, send: UpgradeSend, sent: 
         if recipient.first_sight:
             client._state.pin_keys(
                 recipient.user_id, recipient.identity.fingerprint, recipient.identity.keys_fingerprint)
+    named = tuple(
+        first_recipients.mark(one.user_id, one.identity.fingerprint, one.identity.keys_fingerprint)
+        for one in send.recipients if one.identity.identity_id != run.me.identity_id)
     # Noted before the request: a stop after it must not leave this unknown.
     had = client._state.had_recovery_key(vault_id)
     client._state.record_had_recovery_key(vault_id, bool(send.removed_recovery_keys))
@@ -638,7 +637,7 @@ async def _send(service: RotationService, read: _Read, send: UpgradeSend, sent: 
         await _post(client, run, vault_id, made.facts.record_hash, {
             "expected_version": send.version, "version": made.record, "grants": grants,
             "escrow_grants": [], "item_rewraps": rewraps,
-        }, sent)
+        }, sent, named)
     except VaultUserError as refused:
         cause = refused.__cause__
         if isinstance(cause, APIError) and clearly_refused(cause.status, cause.code):
@@ -675,6 +674,7 @@ def _put_back(client: Any, vault_id: str, had: bool | None, refusal: str, cause:
 
 async def _post(
     client: Any, run: Any, vault_id: str, record_hash: bytes, body: dict[str, Any], sent: list[bool],
+    named: tuple[str, ...],
 ) -> None:
     from .rotation import _changed_meanwhile, _coverage_refusal
 
@@ -683,7 +683,7 @@ async def _post(
         return client._signed("POST", f"/api/v1/vaults/{vault_id}/rotate", body)
 
     try:
-        await client.send_key_change(vault_id, body["version"]["version"], record_hash, request)
+        await client.send_key_change(vault_id, body["version"]["version"], record_hash, request, named=named)
     except APIError as exc:
         if _changed_meanwhile(exc):
             raise _moved(vault_id) from exc

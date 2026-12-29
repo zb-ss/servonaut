@@ -11,7 +11,7 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from contextlib import contextmanager
 from datetime import date
@@ -459,6 +459,7 @@ class TeamVaultClient:
 
     async def send_key_change(
         self, vault_id: str, version: int, record_hash: bytes, send: Callable[[], Awaitable[Any]],
+        *, named: Collection[str] = (),
     ) -> Any:
         """Send the request that changes a vault key; ``None`` if only a later read showed it went through.
 
@@ -470,7 +471,8 @@ class TeamVaultClient:
             return await send()
         sent = base64.b64encode(record_hash).decode()
         self._state.note_sent_key_change(
-            vault_id, user_id=user_id, version=version, record_hash=sent, sent_at=time.time())
+            vault_id, user_id=user_id, version=version, record_hash=sent, sent_at=time.time(),
+            **({"named": named} if named else {}))
         self._sending.add(vault_id)
         try:
             try:
@@ -482,7 +484,7 @@ class TeamVaultClient:
                 return await self._after_lost_answer(vault_id, user_id, version, sent, exc)
             except Exception as exc:
                 return await self._after_lost_answer(vault_id, user_id, version, sent, exc)
-            self._forget_sent_change(vault_id, user_id)
+            self._forget_sent_change(vault_id, user_id, took=True)
             return answer
         finally:
             self._sending.discard(vault_id)
@@ -500,7 +502,7 @@ class TeamVaultClient:
         made, number = _made_and_newest(vault, sent)
         if not made and number < version:
             raise unknown from lost
-        self._forget_sent_change(vault_id, user_id)
+        self._forget_sent_change(vault_id, user_id, took=made)
         if not made:
             raise VaultKeyChangeSuperseded(
                 "The answer to the change of the vault key was lost, and the key was changed by somebody else "
@@ -520,7 +522,7 @@ class TeamVaultClient:
         # The request of another process may still be on its way: that is not settled yet.
         if not made and number < sent[0] and 0 <= time.time() - sent[2] < LONG_TIMEOUT_SECONDS:
             return
-        self._forget_sent_change(vault_id, user_id)
+        self._forget_sent_change(vault_id, user_id, took=made)
         if made:
             said = "went through"
         elif number >= sent[0]:
@@ -530,10 +532,10 @@ class TeamVaultClient:
         self._note_outcome(vault_id, f"An earlier change of the vault key, whose answer was lost, {said}.")
         logger.warning("Vault %s: %s", vault_id, self._earlier_changes[vault_id])
 
-    def _forget_sent_change(self, vault_id: str, user_id: int) -> None:
+    def _forget_sent_change(self, vault_id: str, user_id: int, *, took: bool = False) -> None:
         """A note that cannot be dropped must not hide what the request answered; a later read drops it."""
         try:
-            self._state.forget_sent_key_change(vault_id, user_id=user_id)
+            self._state.forget_sent_key_change(vault_id, user_id=user_id, took=took)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not drop the note of a sent vault key change (%s)", type(exc).__name__)
 

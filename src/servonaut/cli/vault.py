@@ -18,6 +18,7 @@ import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, is_dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
@@ -51,6 +52,7 @@ from servonaut.services.vault.display import (
     key_change_required_line,
     member_approval_lines,
     rotation_summary,
+    first_recipient_label,
     shown_text,
     ssh_rotation_failure,
     terminal_safe,
@@ -1001,6 +1003,34 @@ def _say_recovery_keys(listed: Mapping[str, Any], output: bool) -> None:
         print(line)
 
 
+async def _say_first_recipients(services: Any, args: argparse.Namespace, output: bool) -> None:
+    """Before a key change is confirmed: who gets the key from this computer for the first time.
+
+    Said, not asked.  With ``--yes`` or ``--json`` it goes to standard error, so
+    that the log of a script has it.
+    """
+    if not release_switch().ready:
+        return
+    try:
+        people = await _invoke(services, "first_recipients", vault_id=args.vault)
+    except Exception as exc:  # noqa: BLE001 - the change itself says what is wrong
+        logger.debug("Could not look up who gets the key for the first time (%s)", type(exc).__name__)
+        return
+    if not people:
+        return
+    stream = sys.stderr if output or getattr(args, "yes", False) else sys.stdout
+    print("These people get this vault's key from this computer for the first time:", file=stream)
+    for person in people:
+        line = f"  {first_recipient_label(person)}  safety number {terminal_safe(person.get('safety_number'))}"
+        if person.get("new_since"):
+            day = date.fromisoformat(person["new_since"])
+            line += f"  new on this computer since {day.day} {day:%b}"
+        print(line, file=stream)
+    print(
+        "Compare a safety number with the person if you don't expect them here: "
+        "`servonaut vault verify-member <user id>`.", file=stream)
+
+
 async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: bool) -> int:
     """Remove a vault recovery key and change the vault key, after one question for both."""
     def confirm(label: str, key_id: str, others: bool) -> bool:
@@ -1009,6 +1039,7 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
             args, f'The printed vault recovery key "{label}" (id {key_id}) stops working.{last} '
                   "Remove it and change the vault key now?")
 
+    await _say_first_recipients(services, args, output)
     removed = await _invoke(services, "remove_recovery_key", vault_id=args.vault, key=args.key, confirm=confirm)
     if removed is None:
         return _EXIT_ABORTED
@@ -2334,6 +2365,7 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "upgrade":
             return await _upgrade(services, args, output)
         elif command == "rotate":
+            await _say_first_recipients(services, args, output)
             if not _confirm(args, "Change the key of this vault"):
                 return _EXIT_ABORTED
             asking = _rotation_questions(output)

@@ -226,9 +226,26 @@ class GrantProcessor:
                 if row.get("reason") == "identity_keys_missing" else row
                 for row in result.get("skipped") or []
             ]
+        self._note_named(vault, result, grants, chain is not None)
         result["pending_confirmation"] = pending
         result["skipped"] = [*(result.get("skipped") or []), *unsupported]
         return describe_run(result, vault)
+
+    def _note_named(
+        self, vault: Mapping[str, Any], result: Mapping[str, Any], grants: list[dict[str, Any]], newer: bool,
+    ) -> None:
+        """Note whom the service took a grant for; it took them, whatever happens to the note."""
+        from . import first_recipients  # it reaches back into the grant flow
+
+        if not first_recipients.switched_on(self._vaults):
+            return
+        taken = {row.get("recipient_user_id") for row in result.get("accepted") or () if isinstance(row, Mapping)}
+        try:
+            ids = {str(row["recipient_identity_id"]) for row in grants if row["recipient_user_id"] in taken}
+            met = first_recipients.judge(self._vaults, vault, ids, newer=newer)
+            first_recipients.note(self._vaults, str(vault["vault_id"]), met.marks)
+        except Exception as exc:  # noqa: BLE001 - they are then shown again at the next key change
+            logger.warning("Could not note who got access (%s)", type(exc).__name__)
 
     @staticmethod
     def _declares_entry_user(entry: Mapping[str, Any], recipient: Mapping[str, Any]) -> bool:
