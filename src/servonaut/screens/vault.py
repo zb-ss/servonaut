@@ -4806,7 +4806,7 @@ class VaultScreen(
             ))
 
         try:
-            asking = self._grant_questions() if self._newer_on() else {}
+            asking = self._grant_questions(vault_name) if self._newer_on() else {}
             async with self._busy(tr('Processing access requests…'), holds_screen=True):
                 result = await _invoke(service, "process_grants", vault_id=vault_id, approval=approve, **asking)
         except Exception as exc:

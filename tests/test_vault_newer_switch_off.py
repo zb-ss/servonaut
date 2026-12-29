@@ -229,7 +229,9 @@ async def test_the_switched_on_screen_uses_the_newer_words_and_still_changes_the
         screen.action_rotate()
         await _confirm_typed(app, pilot, "CHANGE")
         await wait_until(lambda: service.given and not screen._busy_work)
-        assert [(name, sorted(kwargs)) for name, kwargs in service.given] == [("rotate", ["vault_id"])]
+        # With the newer format on, the change can ask.
+        assert [(name, sorted(kwargs)) for name, kwargs in service.given] == [
+            ("rotate", ["ask", "recovery_key", "vault_id"])]
 
 
 def _fill_the_parts(monkeypatch) -> None:

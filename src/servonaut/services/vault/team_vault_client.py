@@ -60,6 +60,14 @@ class VaultItemNotTrustedError(VaultStateError):
     """An item carries no signature that is trusted: its signers have an unapproved changed identity."""
 
 
+class VaultKeyChangeUnknown(VaultUserError):
+    """The answer to a change of the vault key was lost: it may or may not have gone through."""
+
+
+class VaultKeyChangeSuperseded(VaultUserError):
+    """The answer to a change of the vault key was lost, and somebody else changed the key meanwhile."""
+
+
 class VaultRotationBlockedError(VaultStateError, VaultUserError):
     """A key rotation was refused because an item's signer is not trusted; the message is safe to show.
 
@@ -475,7 +483,7 @@ class TeamVaultClient:
     async def _after_lost_answer(
         self, vault_id: str, user_id: int, version: int, sent: str, lost: Exception,
     ) -> None:
-        unknown = VaultUserError(
+        unknown = VaultKeyChangeUnknown(
             "The answer to the change of the vault key was lost, and it is not known yet whether it went "
             "through. It is looked up the next time the vault is read.")
         try:
@@ -487,7 +495,7 @@ class TeamVaultClient:
             raise unknown from lost
         self._forget_sent_change(vault_id, user_id)
         if not made:
-            raise VaultUserError(
+            raise VaultKeyChangeSuperseded(
                 "The answer to the change of the vault key was lost, and the key was changed by somebody else "
                 "meanwhile. Look at the vault and repeat the change if it is still wanted.") from lost
         self._note_outcome(vault_id, "The answer to the change of the vault key was lost; it went through.")
