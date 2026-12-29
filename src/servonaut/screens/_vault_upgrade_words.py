@@ -72,7 +72,9 @@ class Words:
         for shown in named.values():
             counted[shown] = counted.get(shown, 0) + 1
         for user_id, shown in named.items():
-            if not shown:
+            if not shown and user_id == self._own_id:
+                named[user_id] = tr("You")
+            elif not shown:
                 named[user_id] = tr("user {id}", id=user_id)
             elif counted[shown] > 1:
                 named[user_id] = f"{shown} {tr('user {id}', id=user_id)}"
@@ -182,7 +184,7 @@ class Words:
 
     def _marks_of(self, entry: Any) -> list[str]:
         marks = []
-        if entry.user_id == self._own_id:
+        if entry.user_id == self._own_id and self.name(entry.user_id) != tr("You"):
             marks.append(tr("you"))
         if entry.first_access:
             marks.append(tr("new: cannot open it today"))
@@ -213,6 +215,8 @@ class Words:
     def _sole_holder(self) -> list[Line]:
         if "sole_holder" not in self.review.warnings:
             return []
+        if sum(role in ("owner", "admin") for role in self.overview.roles.values()) <= 1:  # nobody to wait for
+            return [line(tr("You are the only owner or admin."), "$warning")]
         managers = [
             user_id for user_id in self.review.without_keys
             if self.overview.roles.get(user_id) in ("owner", "admin")]

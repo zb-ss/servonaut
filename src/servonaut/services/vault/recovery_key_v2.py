@@ -229,7 +229,7 @@ def typed_key(text: str, *, vault_format: int) -> bytes:
     """The secret of a typed vault recovery key; a key of another kind says which it is."""
     _require(isinstance(text, str) and vault_format in _PREFIXES, "recovery_key_unreadable")
     # The kind is in the first characters, however the rest was typed.
-    start = text.strip().upper()
+    start = crypto.normalize_recovery_key(text)
     _require(not start.startswith(_IDENTITY_PREFIX), "identity_recovery_key_typed")
     wanted = _PREFIXES[vault_format]
     for other_format, other in _PREFIXES.items():

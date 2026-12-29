@@ -119,7 +119,7 @@ async def test_without_a_notice_the_line_stays_and_the_keys_are_a_fact() -> None
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await _loaded(app, pilot)
         assert _line(screen).startswith("Identity fingerprint: local-fingerprint")
-        assert "Stronger encryption keys: ready on this account" in _facts(screen)
+        assert "Encryption: standard" in _facts(screen) and "Stronger encryption keys" not in _facts(screen)
         assert _FINGERPRINT_PART not in _facts(screen)
         assert _state(screen) == "Identity available"
         assert _next(screen) == ""
@@ -139,8 +139,8 @@ async def test_without_a_notice_the_line_stays_and_the_keys_are_a_fact() -> None
         ({"usable": False, "own": OwnKeysState.SKIPPED, "notes": [_note("owed")]}, "Identity available",
          "This installation can't open vaults that use stronger encryption",
          "not possible on this installation"),
-        ({"notes": [_note("half", key=_KEY), _note("owed")], "own": OwnKeysState.NOT_PUBLISHED},
-         "Identity available", "“Personal” has no recovery key.", "waiting for the service"),
+        ({"notes": [_note("owed", _TEAM)], "own": OwnKeysState.NOT_PUBLISHED},
+         "Identity available", "“Platform team” has no recovery key:", "waiting for the service"),
     ],
 )
 async def test_one_notice_stands_before_the_line(options, state, starts, word) -> None:
@@ -192,7 +192,7 @@ async def test_a_reset_that_is_due_stays_the_next_step_for_an_exposed_identity()
 @pytest.mark.parametrize(
     ("notes", "offered", "said"),
     [
-        ([_note("owed")], "vault_new_recovery_key", "Next: Recovery keys"),
+        ([_note("owed", _TEAM)], "vault_new_recovery_key", "Next: New recovery key"),
         ([_note("listed_unwanted", key=_KEY)], "vault_remove_recovery_key", "Next: Recovery keys"),
     ],
 )

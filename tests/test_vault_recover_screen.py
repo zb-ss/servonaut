@@ -254,8 +254,8 @@ async def test_a_recovery_says_that_the_key_was_changed_and_the_list_is_read_aga
     app = _StyledVaultHost(service)
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await _loaded(app, pilot)
-        said = await _recovered(app, pilot, screen, "Recovered, and the vault key was changed.")
-        assert 'The key of "Platform" was replaced (now version 2).' in said
+        said = await _recovered(app, pilot, screen, "Recovered.")
+        assert "The key of “Platform” was replaced (now version 2)." in said
         assert not _offered(screen)
 
 
@@ -281,7 +281,7 @@ async def test_removed_recovery_keys_lead_to_a_new_one() -> None:
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await _loaded(app, pilot)
         said = await _recovered(app, pilot, screen, "The other recovery key was removed.")
-        assert "Recovered, and the vault key was changed." in said
+        assert "Recovered." in said
         assert screen._table_mode == "recovery_keys"
         assert _next(screen) == "Next: New recovery key"
 

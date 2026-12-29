@@ -7,10 +7,12 @@ from typing import Any, Optional
 from textual.widgets import DataTable
 
 from servonaut.i18n import tr
+from servonaut.screens._vault_command_words import as_sentence
 from servonaut.screens._vault_questions import VaultQuestions
 from servonaut.services.vault.app_update import needs_app_update
 from servonaut.services.vault.display import rotation_summary, terminal_safe
-from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.crypto import RecoveryKeyTextError
+from servonaut.services.vault.errors import ESCROW_KEY_NOT_REGISTERED, NEWER_KEY_OLDER_VAULT, VaultUserError
 from servonaut.services.vault.recovery_use import Recovered
 from servonaut.services.vault.start_over import (
     ANOTHER_ADMIN, ESCROW, HELD_BY_MEMBER, is_closed, team_state,
@@ -20,6 +22,36 @@ from servonaut.services.vault.start_over import (
 _PAPER_HELPS = (ESCROW, ANOTHER_ADMIN, HELD_BY_MEMBER)
 # A reason of the service that already begins by saying the recovery went through.
 _SAYS_RECOVERED = "Recovered"  # not-ui: matches a service line
+
+
+#: Refusals that a key typed again can put right.
+_TYPED_KEY_CODES = frozenset({
+    "identity_recovery_key_typed", "format1_recovery_key_typed", "format2_recovery_key_typed",
+    "recovery_key_unreadable", "recovery_key_wrong", "recovery_key_removed", "recovery_not_current",
+})
+
+
+def _key_refusal(exc: Exception) -> Optional[str]:
+    """What was wrong with the typed key, "" where the service's own reason says it; else None.
+
+    A sentence here means nothing was sent that another try would repeat.
+    """
+    if str(exc) == NEWER_KEY_OLDER_VAULT:
+        return tr("This recovery key is newer than the vault appears to be, which should not happen. Nothing "
+                  "was done with it.")
+    code = getattr(exc, "code", None)
+    if code == "recovery_not_current":
+        return tr("This recovery key can't open this vault since the vault key was changed.")
+    if code in _TYPED_KEY_CODES:
+        return ""
+    # A vault of the older format answers in terms of the value, not of the person.
+    if str(exc) == ESCROW_KEY_NOT_REGISTERED:
+        return tr("This recovery key doesn't belong to this vault, or it was removed.")
+    if not isinstance(exc, RecoveryKeyTextError):
+        return None
+    if exc.wrong_kind:
+        return tr("This is not a recovery key of this vault: its key starts with SVTR1-.")
+    return tr("This is not a complete recovery key; check what you typed.")
 
 
 class RecoverVaultPart:
@@ -68,27 +100,39 @@ class RecoverVaultPart:
                 vault_name=lambda: self.scrub_text(name), lines=[self.app_sentence(line) for line in lines],
                 show=self.scrub_text)):
             return
-        printed = await self.app.push_screen_wait(VaultSecretPromptModal(
-            tr("Recover “{vault}”", vault=self.scrub_text(name)),
-            tr("Type the printed vault recovery key of this vault. It isn't your identity recovery key."),
-        ))
-        if not printed:
-            return
-        try:
-            async with self._busy(tr("Opening the vault with its recovery key…"), holds_screen=True) as work:
-                questions = VaultQuestions(self.app, vault_name=name, show=self.scrub_text, work=work)
-                result = await service.recover_escrow(vault_id=vault_id, escrow_key=printed, ask=questions.ask)
-        except Exception as exc:
-            said = self._not_recovered(exc)
-            await self._reload_on(vault_id)  # what the recovery got to shows in the list
-            self._status(said)
-            return
+        typed, refusal, before = "", "", self._status_raw
+        while True:
+            printed = await self.app.push_screen_wait(VaultSecretPromptModal(
+                tr("Recover “{vault}”", vault=self.scrub_text(name)),
+                tr("Type the printed vault recovery key of this vault. It isn't your identity recovery key."),
+                printed_key=True, value=typed, error=refusal,
+            ))
+            if not printed:
+                if refusal:
+                    self._status(before)
+                return
+            self._status("")  # what an earlier attempt said no longer holds
+            try:
+                async with self._busy(tr("Opening the vault with its recovery key…"), holds_screen=True) as work:
+                    questions = VaultQuestions(self.app, vault_name=name, show=self.scrub_text, work=work)
+                    result = await service.recover_escrow(
+                        vault_id=vault_id, escrow_key=printed, ask=questions.ask)
+            except Exception as exc:
+                wrong = _key_refusal(exc)
+                if wrong is not None:  # asked again, with what was typed still in the field
+                    typed, refusal = printed, wrong or as_sentence(self.scrub_text(self.failure_reason(exc)))
+                    continue
+                said = self._not_recovered(exc)
+                await self._reload_on(vault_id)  # what the recovery got to shows in the list
+                self._status(said)
+                return
+            break
         await self._say_recovery(vault_id, name, result)
 
     def _not_recovered(self, exc: Exception) -> str:
         reason = self.scrub_text(self.failure_reason(exc))
         if isinstance(exc, VaultUserError):  # the service's own whole sentence
-            return reason
+            return as_sentence(reason)
         return tr("The recovery did not finish ({reason}).", reason=reason)
 
     def _recovery_words(self, name: str, result: Any) -> list[str]:
@@ -96,7 +140,7 @@ class RecoverVaultPart:
             return [tr("You have access to “{vault}” again.", vault=self.scrub_text(name))]
         said = [self.scrub_text(self.app_sentence(note)) for note in result.get("notes") or ()]
         if result.get("vault_key_changed") is True:
-            said.append(tr("Recovered, and the vault key was changed."))
+            said.append(tr("Recovered."))
             rotated = result.get("rotation")
             rotated = dict(rotated) if isinstance(rotated, Mapping) else {}
             if rotated.get("earlier_change"):

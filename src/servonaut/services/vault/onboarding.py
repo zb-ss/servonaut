@@ -11,9 +11,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
-from ..format2_switch import Format2Switch
+from ..format2_switch import Format2Switch, release_switch
 from .app_update import NEEDS_UPDATE, needs_app_update, update_needed_message, vault_called
 from .display import shown_text, terminal_safe
+from .errors import AWAITING_ACCESS_MESSAGE
 from .reset_impact import ResetImpact, VaultAtStake
 from .start_over import (
     ESCROW,
@@ -117,8 +118,7 @@ CONFIRM_IDENTITY = NextStep(
 )
 AWAITING_ACCESS = NextStep(
     "awaiting_access",
-    "Waiting for access to your team's vault: an owner's or admin's Servonaut grants it "
-    "while it is open, automatically or after their approval.",
+    AWAITING_ACCESS_MESSAGE,
 )
 CREATE_VAULT = NextStep(
     "create_vault",
@@ -181,6 +181,9 @@ HOLDER_NEEDS_SUPPORT = "holder_needs_support"
 # Which vault to explain first when several cannot be opened.
 # An update comes first: it is the one thing the person can do at once.
 _PROBLEM_ORDER = (NEEDS_UPDATE, *_PERSONAL_STEPS, HOLDER_NEEDS_SUPPORT, *_TEAM_CODES.values())
+# With the newer format a vault that its printed key opens comes before what only waits.
+_PAPER = _TEAM_CODES[ESCROW]
+_ACTIONS_FIRST = (NEEDS_UPDATE, _PAPER, *(code for code in _PROBLEM_ORDER if code not in (NEEDS_UPDATE, _PAPER)))
 # How many key holders are named before the rest are only counted.
 _NAMED_HOLDERS = 2
 
@@ -250,7 +253,9 @@ def vault_step(
         step, *others = [problem_step(*pair) for pair in blocked]
         if others:  # a vault closed for its own reason is said too, with what can be done about it
             other = others[0]
-            step = replace(other, code=step.code, message=f"{step.message} {other.message}")
+            # A step that can be taken now keeps its own command; an update has none.
+            kept = step if step.code == _PAPER else replace(other, code=step.code)
+            step = replace(kept, message=f"{step.message} {other.message}")
         return step
     if any(is_awaiting_access(vault, switch) for vault in vaults):
         return AWAITING_ACCESS
@@ -321,12 +326,15 @@ def blocking_vaults(
 
     One vault, or two when an update and another reason are both to be said.
     """
+    newer = (switch or release_switch()).ready
+    order = _ACTIONS_FIRST if newer else _PROBLEM_ORDER
     found = sorted(
         ((code, vault) for vault in vaults if (code := vault_problem(vault, status, switch)) is not None),
-        key=lambda pair: _PROBLEM_ORDER.index(pair[0]),
+        key=lambda pair: order.index(pair[0]),
     )
     others = [pair for pair in found[1:] if pair[0] != NEEDS_UPDATE]
-    return found[:1] + (others[:1] if found and found[0][0] == NEEDS_UPDATE else [])
+    said_too = found and (found[0][0] == NEEDS_UPDATE or (newer and found[0][0] == _PAPER))
+    return found[:1] + (others[:1] if said_too else [])
 
 
 # Of a newer vault: what is true today, without promising when that changes.

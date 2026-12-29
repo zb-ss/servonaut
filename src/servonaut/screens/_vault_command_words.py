@@ -172,3 +172,9 @@ def said_words(app: Any, sentence: str) -> str:
 def failure_words(app: Any, exc: BaseException) -> str:
     """Why something failed, as a screen of *app* says it."""
     return said_words(app, vault_failure_reason(exc))
+
+
+def as_sentence(text: str) -> str:
+    """A service's reason where it stands alone: with its capital letter and its full stop."""
+    said = text[:1].upper() + text[1:]
+    return said if said.endswith((".", "!", "?", "…", "。")) else f"{said}."

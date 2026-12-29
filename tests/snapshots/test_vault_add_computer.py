@@ -17,7 +17,7 @@ def _show(screen_snapshot, size, then) -> None:
         app.team_service = _Teams()
         await then(app, pilot, screen)
 
-    _picture(screen_snapshot, size, service, "Stronger encryption keys", scene)
+    _picture(screen_snapshot, size, service, "Encryption: ", scene)
 
 
 @pytest.mark.parametrize("size", _SIZES, ids=_IDS)

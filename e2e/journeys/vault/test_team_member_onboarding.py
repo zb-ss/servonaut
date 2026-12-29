@@ -164,7 +164,7 @@ async def test_an_invited_member_gets_the_team_vault_and_server(
     [team_vault] = [row for row in listed if row["vault_id"] == vault_id]
     assert (team_vault["my_role"], team_vault["my_grant"]) == ("member", None)
     closed = cli(member, "vault", "items", "--vault", vault_id, "--json")
-    assert closed.returncode == 1 and "HTTP 403, forbidden" in closed.stderr, closed.describe()
+    assert closed.returncode == 1 and "Waiting for access to your team's vault" in closed.stderr, closed.describe()
 
     # 4. The owner's client grants the member; the item and the server open up.
     processed = _json(cli(owner, "vault", "grants", "process", "--yes", "--json"))

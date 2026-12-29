@@ -67,7 +67,7 @@ def test_member_waiting_for_an_update(screen_snapshot, size) -> None:
         await pilot.pause()
 
     service = _NewerService(members=[("Sam Roe", "awaiting_update")])
-    _picture(screen_snapshot, size, service, "Stronger encryption keys", members)
+    _picture(screen_snapshot, size, service, "Encryption: ", members)
 
 
 @pytest.mark.parametrize("size", _SIZES, ids=_IDS)

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
@@ -69,6 +69,7 @@ if TYPE_CHECKING:
 
 _NOT_UPGRADED = "The vault was not upgraded: "
 _MEMBER_ROLES = frozenset({"member", "admin", "owner"})
+_MANAGER_ROLES = frozenset({"owner", "admin"})
 _REPORTED = "compromised"
 #: How long a person counts as new on this computer: a month covers the gap between
 #: looking at a vault and upgrading it, and ends before the mark is on everybody for good.
@@ -107,6 +108,8 @@ class Overview:
     in_full: Mapping[str, Any] = field(default_factory=dict)
     #: Team role by user id.  Not part of what is agreed to: it is not in ``reviewed()``.
     roles: Mapping[int, str] = field(default_factory=dict)
+    #: The id of the person asking.
+    own: int = 0
 
     @property
     def vault(self) -> str:
@@ -124,7 +127,8 @@ class Overview:
         """Everything a review code is made of."""
         return (
             self.review, dict(self.marks), dict(self.in_full), list(self.unlisted), self.items_problem,
-            self.reported_items_note, describe(self),
+            # Without the roles: a sentence worded after them is not part of what is agreed to either.
+            self.reported_items_note, describe(replace(self, roles={})),
         )
 
     def code(self) -> str:
@@ -370,6 +374,7 @@ async def _read_once(
             "people": [[entry["user_id"], _full_name(entry), str(entry.get("email") or "")] for entry in rows],
         },
         roles={entry["user_id"]: str(entry.get("role") or "") for entry in rows},
+        own=me.user_id,
     )
     return _Read(run, overview, items, old_key, wires)
 
@@ -759,6 +764,18 @@ def grave(overview: Overview) -> list[tuple[str, str]]:
     return accepted
 
 
+def _sole_holder_words(overview: Overview) -> str:
+    """Who is left to open the vault where no other owner or admin will be able to."""
+    alone = sum(role in _MANAGER_ROLES for role in overview.roles.values()) <= 1
+    nobody_else = len(overview.review.recipients) <= 1  # the person asking is one of them
+    if alone:
+        rest = " Nobody else can open this vault after this." if nobody_else else ""
+        return f"you are the only owner or admin.{rest}"
+    who = "person" if nobody_else else "owner or admin"
+    return (f"you would be the only {who} who can open this vault. Better wait until a second owner or admin "
+            "has updated Servonaut.")
+
+
 def describe(overview: Overview) -> list[str]:
     """Everything to be shown before the yes; what weighs most comes last, next to the question."""
     found, name = overview.review, overview.name
@@ -772,7 +789,7 @@ def describe(overview: Overview) -> list[str]:
     listed("Who can open the vault afterwards:", [
         "".join(f"[{mark}] " for mark in (
             *overview.marks.get(entry.user_id, ()), *(["cannot open it today"] if entry.first_access else [])))
-        + name(entry.user_id)
+        + ("You" if entry.user_id == overview.own and not overview.quoted.get(entry.user_id) else name(entry.user_id))
         for entry in found.recipients])
     if overview.known_since:
         lines.append(
@@ -807,9 +824,7 @@ def describe(overview: Overview) -> list[str]:
     listed("LOSE ACCESS: they can open it today and cannot afterwards:",
            [name(user_id) for user_id in found.loses_access])
     if "sole_holder" in found.warnings:
-        lines.append(
-            "WARNING: you would be the only person who can open this vault. Better wait until a second owner "
-            f"or admin has updated Servonaut. {_NO_RECOVERY_KEY}")
+        lines.append(f"WARNING: {_sole_holder_words(overview)} {_NO_RECOVERY_KEY}")
     listed("These vault recovery keys will be removed and will no longer open the vault:",
            [_recovery_key_name(entry) for entry in found.removed_recovery_keys])
     if found.makes_recovery_key:

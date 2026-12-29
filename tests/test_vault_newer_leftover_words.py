@@ -94,7 +94,8 @@ def _team(role: str = "owner") -> dict:
 def test_the_owner_is_sent_to_the_button_that_recovers() -> None:
     said = blocked_sentence("team_escrow", _team(), str, newer=True)
 
-    assert "choose Recover this vault." in said and "`servonaut" not in said
+    # The next-step line beside it names the button.
+    assert said.endswith("can be opened with its printed vault recovery key.") and "`servonaut" not in said
 
 
 def test_without_the_button_the_command_stays() -> None:

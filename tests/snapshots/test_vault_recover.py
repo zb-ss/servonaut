@@ -18,7 +18,7 @@ def _show(screen_snapshot, size, service, then) -> None:
         await then(app, pilot, screen)
         await pilot.pause(0.3)
 
-    _picture(screen_snapshot, size, service, "Stronger encryption keys", scene)
+    _picture(screen_snapshot, size, service, "Encryption: ", scene)
 
 
 async def _on_top(app, kind: type) -> Any:

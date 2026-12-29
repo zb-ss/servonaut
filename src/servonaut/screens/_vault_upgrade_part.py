@@ -46,5 +46,6 @@ class UpgradePart:
 
     async def _reload_after_upgrade(self, then: Optional[str]) -> None:
         await self._load()
+        self.call_after_refresh(self._details_to_top)
         if then == "members" and self._selected_vault() is not None:
             self.action_roster()

@@ -3105,8 +3105,10 @@ _WELL_FORMED_KEY = crypto.format_recovery_key(b"r" * 32)
         (_WELL_FORMED_KEY[:-6], "has a typo"),  # a group short
         ("CEXNB-JZST3-XG7BP", "is not a recovery key"),
         ("", "is not a recovery key"),
+        # Typed another way it is read as meant, and a typo in it is still refused here.
+        (" " + _WELL_FORMED_KEY[:-6].replace("-", " \u2013 ") + " ", "has a typo"),
     ],
-    ids=["one-wrong-character", "group-missing", "no-prefix", "empty"],
+    ids=["one-wrong-character", "group-missing", "no-prefix", "empty", "typed-another-way"],
 )
 async def test_a_mistyped_key_is_refused_before_a_device_is_registered(typed: str, expected: str) -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())

@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import re
 import secrets
 import time
 from dataclasses import replace
@@ -32,7 +33,7 @@ from textual.widgets.selection_list import Selection
 from textual.timer import Timer
 from textual.worker import Worker
 
-from servonaut.screens._vault_command_words import failure_words, names_of, said_words
+from servonaut.screens._vault_command_words import as_sentence, failure_words, names_of, said_words
 from servonaut.services.vault.crypto_v2 import RECOVERY_KEY_PREFIXES
 from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, literal
@@ -64,6 +65,7 @@ from servonaut.screens.vault_start_over import (
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
+from servonaut.screens._vault_next_part import RECOVER, NextStepPart, nothing_left_to_confirm
 from servonaut.screens._vault_blocked import blocked_sentence, state_word, unfinished_sentence
 from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services import format2_switch
@@ -80,8 +82,10 @@ from servonaut.services.vault.display import (
 )
 from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded, VaultRecoveryUnfinished
 from servonaut.services.vault.errors import (
-    APP_KEY_NOT_SHOWN, VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure,
+    APP_KEY_NOT_SHOWN, RECOVERY_KEY_NOT_A_KEY, RECOVERY_KEY_NOT_THIS_IDENTITY, RECOVERY_KEY_TYPO,
+    VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure,
 )
+from servonaut.services.vault.identity_client import RecoveryKeyMismatchError
 from servonaut.services.vault.identity_store import home_relative
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.duplicates import copy_state, created_time, duplicate_copies
@@ -100,6 +104,8 @@ from servonaut.widgets.secret_input import SecretInput
 from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
+
+_STRAIGHT_QUOTES = re.compile('"([^"\n]*)"')
 
 _ITEM_NAME_DISPLAY_MAX = 60
 
@@ -160,6 +166,7 @@ _NEXT_STEP = {
     "vault_new_recovery_key": tr("Next: New recovery key"),
     "vault_remove_recovery_key": tr("Next: Remove key"),
     "vault_rotate": tr("Next: Change vault key"),
+    "vault_recover_vault": tr("Next: Recover this vault"),
 }
 # Views that act on one chosen vault; reopening them needs a vault to be selected.
 _SCOPED_VIEWS = ("vault_items", "vault_roster", "vault_exposures", "vault_recovery_keys")
@@ -172,6 +179,9 @@ _NEWER_OFFERS = {
     "vault_upgrade": "_offers_upgrade",
     "vault_recover_vault": "_offers_recover_vault",
 }
+
+
+_IDENTITY_KEY_REFUSALS = (RECOVERY_KEY_NOT_A_KEY, RECOVERY_KEY_TYPO, RECOVERY_KEY_NOT_THIS_IDENTITY)
 
 
 def _log_identity_failure(action: str, exc: BaseException) -> None:
@@ -252,10 +262,20 @@ class VaultSecretPromptModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     # Escape is the dialog's Cancel: the same button, so the same result.
     BINDINGS = [Binding("escape", "press_button('vault_secret_cancel')", tr("Cancel"), show=False)]
 
-    def __init__(self, title: str, prompt: str) -> None:
+    DEFAULT_CSS = """
+    VaultSecretPromptModal .vault-secret-error { width: 1fr; height: auto; color: $text-error; }
+    """
+
+    def __init__(
+        self, title: str, prompt: str, *, printed_key: bool = False, value: str = "", error: str = "",
+    ) -> None:
+        """*printed_key* keeps an empty field open; *value* and *error* are of a key that was refused."""
         super().__init__()
         self._title = title
         self._prompt = prompt
+        self._printed_key = printed_key
+        self._value = value
+        self._error = error
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -272,7 +292,12 @@ class VaultSecretPromptModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
         )
 
     def on_mount(self) -> None:
-        self.query_one("#vault_secret_input", Input).focus()
+        field = self.query_one("#vault_secret_input", Input)
+        field.value = self._value
+        field.focus()
+        if self._error:  # only then: the dialog looks as ever without it
+            entry = self.query_one(SecretInput)
+            entry.parent.mount(Static(self._error, classes="vault-secret-error", markup=False), after=entry)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         """Enter in the field is Continue."""
@@ -281,7 +306,9 @@ class VaultSecretPromptModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "vault_secret_continue":
-            self.dismiss(self.query_one("#vault_secret_input", Input).value or None)
+            value = self.query_one("#vault_secret_input", Input).value
+            if value or not self._printed_key:
+                self.dismiss(value or None)
         else:
             self.dismiss(None)
 
@@ -1367,7 +1394,7 @@ _NEEDS_THIS_DEVICE = ("remote_identity", "custody_missing", "device_removed")
 
 
 class VaultScreen(
-    KeyChangePart, UpgradePart, NewerStatusPart, RecoveryKeysPart, NewerDevicesPart, RecoverVaultPart,
+    KeyChangePart, UpgradePart, NextStepPart, NewerStatusPart, RecoveryKeysPart, NewerDevicesPart, RecoverVaultPart,
     ButtonKeysMixin, WorkspaceScreen,
 ):
     """Full-screen vault metadata, device state, and exposure entry point."""
@@ -1422,6 +1449,7 @@ class VaultScreen(
         Binding("h", "press_button('vault_new_recovery_key')", tr("New recovery key"), show=False),
         Binding("z", "press_button('vault_remove_recovery_key')", tr("Remove key"), show=False),
         Binding("U", "press_button('vault_upgrade')", tr("Stronger encryption"), show=False),
+        Binding("V", "press_button('vault_recover_vault')", tr("Recover this vault"), show=False),
     ]
 
     _READY_ACTIONS = (
@@ -1457,6 +1485,11 @@ class VaultScreen(
         self._rotation_hosts: list[dict[str, Any]] = []
         # Work in progress, newest last; actions stay disabled while any runs.
         self._busy_work: list[_RunningWork] = []
+        # What the last read said; a new action goes back to it.
+        self._standing_status: Optional[str] = None
+        self._focused_next: Optional[Button] = None
+        # The record whose details are shown, to tell another one from a redraw.
+        self._details_record: Optional[tuple[str, Optional[str], int]] = None
         self._deletion_review_active = False
         # Set while a wait can be stopped from the screen (Add device).
         self._stop_waiting: Optional[Callable[[], None]] = None
@@ -1569,7 +1602,7 @@ class VaultScreen(
                                     with ActionRow(classes="vault_group_buttons"):
                                         yield ActionButton(tr("Process grants"), "g", id="vault_grants")
                                     with ActionRow(classes="vault_group_buttons vault-newer"):
-                                        yield ActionButton(tr("Recover this vault"), id="vault_recover_vault", classes="vault-newer")
+                                        yield ActionButton(tr("Recover this vault"), "V", id="vault_recover_vault", classes="vault-newer")
                                 with Vertical(id="vault_maintenance_group", classes="vault_action_group"):
                                     yield Static(tr("Exposures"), classes="vault_group_heading")
                                     with ActionRow(classes="vault_group_buttons"):
@@ -1701,6 +1734,8 @@ class VaultScreen(
     def _sync_chat_layout(self) -> None:
         was_narrow = self.has_class("-content-narrow")
         super()._sync_chat_layout()
+        if not self._unsupported:
+            self.call_after_refresh(self._fit_vault_title)
         if self.has_class("-content-narrow") != was_narrow:
             self.call_after_refresh(self._reveal_focused_action)
 
@@ -1763,6 +1798,8 @@ class VaultScreen(
         """Tell the user why a vault read failed; a vault waiting for an identity approval says what to do."""
         if self._newer_on() and self._say_newer_refusal(exc):
             return
+        if isinstance(exc, VaultIdentityApprovalNeeded) and self._newer_on():
+            self._waits_for_approval(str(exc.vault_id))
         if isinstance(exc, VaultRecoveryUnfinished):  # before its parent: it has its own step
             message = unfinished_sentence(
                 terminal_safe(exc.vault_id), waiting=bool(exc.identities), newer=self._newer_on())
@@ -1782,6 +1819,9 @@ class VaultScreen(
     def _status(self, message: str) -> None:
         self._status_raw = message
         shown = self.scrub_for_display(message)
+        if self._newer_on():
+            # One kind of quotes, also in the sentences the services wrote.
+            shown = _STRAIGHT_QUOTES.sub("“\\1”", shown)
         if getattr(self.app, "demo_mode", False):
             for fingerprint in self._status_fingerprints:
                 shown = shown.replace(fingerprint, tr("(hidden)"))
@@ -1811,6 +1851,9 @@ class VaultScreen(
         state that can change while work runs, so it keeps its own.)
         """
         work = _RunningWork(self, message, holds_screen=holds_screen)
+        if (holds_screen and not self._busy_work and self._newer_on()
+                and self._standing_status not in (None, self._status_raw)):
+            self._status(self._standing_status)  # what the action before said is over
         if not self._busy_work:
             # Disabled buttons lose focus; give it back once the work is done.
             self._focus_before_busy = self.focused
@@ -1827,16 +1870,29 @@ class VaultScreen(
             self._show_busy()
             if not self._busy_work:
                 self._restore_focus()
+                if holds_screen and self._newer_on():
+                    self.call_after_refresh(self._details_to_top)
+
+    def _details_to_top(self) -> None:
+        """Show the details from their top again, after another record or a finished action."""
+        with contextlib.suppress(NoMatches):  # the screen is closing
+            # The next step's button, just given the focus, is at the top and keeps it.
+            if (self.focused is not None and self.focused is not self._focused_next
+                    and self.query_one("#vault_actions") in self.focused.ancestors):
+                self.query_one("#vault_table", DataTable).focus()
+            self.query_one("#vault_action_scroll").scroll_home(animate=False)
 
     def _restore_focus(self) -> None:
         widget, self._focus_before_busy = self._focus_before_busy, None
         button_id, self._next_action = self._next_action, None
+        self._focused_next = None
         # The table takes focus when the screen opens; focus moved elsewhere (the sidebar) stays.
         if button_id and self.app.screen is self and (self.focused is None or isinstance(self.focused, DataTable)):
             with contextlib.suppress(NoMatches):
                 button = self.query_one(f"#{button_id}", Button)
                 if button.focusable:
                     button.focus(scroll_visible=False)
+                    self._focused_next = button
                     self.call_after_refresh(self._reveal_focused_action)
                     return
         if self.focused is None and widget is not None and widget.is_attached and widget.focusable:
@@ -2013,6 +2069,9 @@ class VaultScreen(
 
     def _order_groups(self, next_action: Optional[str]) -> None:
         """Put the group that holds the suggested next step first, so it is in view on arrival."""
+        led = None if next_action else self._vault_next_action()
+        self._lead_row(led)
+        next_action = next_action or led
         actions = self.query_one("#vault_actions")
         groups = [self.query_one(f"#{group_id}") for group_id in _GROUP_ORDER]
         lead = next((g for g in groups if next_action and g.query(f"#{next_action}")), None)
@@ -2112,6 +2171,8 @@ class VaultScreen(
         self._render_vaults()
         # What is offered depends on the vault under the cursor.
         self._apply_action_state()
+        if self._vaults_stale:
+            self.run_worker(self._load(), group="vault", exclusive=True)
 
     def _sync_inspector(self) -> None:
         """Follow the open view: the switch, the facts and the suggested next step."""
@@ -2157,6 +2218,13 @@ class VaultScreen(
     def _repaint_facts(self) -> None:
         self._facts_timer = None
         with contextlib.suppress(NoMatches):  # the screen is closing
+            if self._newer_on():
+                table = self.query_one("#vault_table", DataTable)
+                record = (self._table_mode, self._selected_vault_id, table.cursor_row)
+                before, self._details_record = self._details_record, record
+                # Chosen in the list: a view that just opened keeps its next step in view.
+                if before is not None and before != record and before[0] == record[0] and self.focused is table:
+                    self.query_one("#vault_action_scroll").scroll_home(animate=False)
             self._sync_facts()
             # Whether the key can be changed differs from vault to vault.
             self._apply_action_state()
@@ -2164,6 +2232,8 @@ class VaultScreen(
     def _apply_roles(self) -> None:
         """Make the suggested next step primary; destructive actions keep their own role."""
         primary = self._primary = self._primary_action()
+        if self._identity_action is None and self._vault_next_action() != self._led_action:
+            self._order_groups(None)
         for button in self.query("#vault_actions ActionButton"):
             if button.id in _FIXED_ROLES:
                 continue
@@ -2176,7 +2246,9 @@ class VaultScreen(
             return
         next_step = self.query_one("#vault_next_step", Static)
         newer = self._newer_next_step(primary) if self._newer_on() else None
-        text = newer or {"vault_approve": tr("Next: Approve device"), "vault_start_over": tr("Next: Start over (N)")}.get(primary or "")
+        text = newer or {
+            "vault_approve": tr("Next: Approve device"), "vault_start_over": tr("Next: Start over (N)"),
+        }.get(primary or "")
         next_step.set_class(text is not None, "-shown")
         if text is not None:
             next_step.update(text)
@@ -2188,6 +2260,9 @@ class VaultScreen(
         device = self._selected_row(self._devices) if self._table_mode == "devices" else None
         if device is not None and device.get("status") == "pending":
             return "vault_approve"
+        waiting = self._vault_next_action()
+        if waiting is not None:
+            return waiting
         vault = self._replaceable_vault()
         # Never the suggested step while the vault still has something that may open it.
         if vault is not None and vault.get("my_grant") is None \
@@ -2234,11 +2309,11 @@ class VaultScreen(
     def _vault_facts(self, row: Mapping[str, Any]) -> list[Content]:
         counts = row.get("counts") if isinstance(row.get("counts"), Mapping) else {}
         return [
-            self._title_fact(row.get("name") or tr("Unnamed vault")),
+            self._vault_title(self.scrub_text(row.get("name") or tr("Unnamed vault")), self._state_of(row))
+            if self._one_line_vault() else self._title_fact(row.get("name") or tr("Unnamed vault")),
             *self._waiting_facts(row),
             self._fact(tr("Kind"), _KIND_WORD.get(row.get("kind"), row.get("kind"))),
-            self._fact(tr("State"), state_word(vault_state(row, self._format_switch(), faults=self._newer_on()),
-                                          newer=self._newer_on())),
+            *([] if self._one_line_vault() else [self._fact(tr("State"), self._state_of(row))]),
             self._fact(tr("Items"), counts.get("items", 0)),
             self._fact(tr("Open exposures"), counts.get("open_exposures", 0)),
             self._fact(tr("Vault ID"), row.get("vault_id")),
@@ -2727,6 +2802,7 @@ class VaultScreen(
             self.call_after_refresh(self._reopen_view)
 
     async def _load_now(self) -> None:
+        self._standing_status = None  # until this read says what stands
         service = self._service()
         if service is None:
             self._identity_summary(tr("Vault unavailable"))
@@ -2865,8 +2941,13 @@ class VaultScreen(
                 settled.insert(1, tr("You have no personal vault now. To make a new, empty one, choose "
                                      "Create vault (c)."))
             line = f"{self._tell_settled(settled)} · {line}"
+        noted = None
         if self._newer_on():
             line = await self._newer_notice(service, status, line)
+            noted = self._newer_note.vault_id if self._newer_note is not None else None
+        self._go_to_lead(noted)
+        self._vaults_stale = False
+        self._standing_status = line
         self._status(line)
         self._table_mode = "vaults"
         self._render_vaults()
@@ -3181,6 +3262,7 @@ class VaultScreen(
         if not self._load_is_current(vault_id):
             return
         self._items = [dict(row) for row in raw_rows or []]
+        self._read_went_through(vault_id)
         self._key_names = names
         self._selected_vault_id = vault_id
         self._table_mode = "items"
@@ -3910,6 +3992,7 @@ class VaultScreen(
             return
         rows = exposures.get("data", exposures) if isinstance(exposures, Mapping) else exposures or []
         self._exposures = [dict(row) for row in rows if isinstance(row, Mapping)]
+        self._read_went_through(vault_id)
         self._selected_vault_id = vault_id
         self._table_mode = "exposures"
         self._render_exposures()
@@ -4252,12 +4335,16 @@ class VaultScreen(
     def action_recover(self) -> None:
         if not self._allows_identity_action(*_NEEDS_THIS_DEVICE):
             return
+        self._ask_identity_key()
+
+    def _ask_identity_key(self, value: str = "", error: str = "") -> None:
         def callback(recovery_key: Optional[str]) -> None:
             if recovery_key:
                 self.run_worker(self._recover(recovery_key), group="vault", exclusive=True)
 
         prompt = self._words(tr("Enter your identity recovery key."), tr("Enter the offline recovery key."))
-        self.app.push_screen(VaultSecretPromptModal(tr("Recover vault identity"), prompt), callback)
+        self.app.push_screen(VaultSecretPromptModal(
+            tr("Recover vault identity"), prompt, printed_key=True, value=value, error=error), callback)
 
     async def _recover(self, recovery_key: str) -> None:
         service = self._service()
@@ -4268,6 +4355,9 @@ class VaultScreen(
                 await _invoke(service, "recover", recovery_key=recovery_key, device_name=None, platform=None)
         except Exception as exc:
             _log_identity_failure("recovery", exc)
+            if isinstance(exc, RecoveryKeyMismatchError) or str(exc) in _IDENTITY_KEY_REFUSALS:
+                self._ask_identity_key(recovery_key, as_sentence(self.failure_reason(exc)))
+                return
             self.app.notify(tr("Vault recovery failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         self.app.notify(tr("Your vault identity is restored on this computer."), markup=False)
@@ -4399,6 +4489,9 @@ class VaultScreen(
                             "Identity reset confirmed for device {device}.",
                             device=str(status.get("device_id") or ""),
                         ))
+                        if self._newer_on():  # what to do now is in the list as it is after the reset
+                            await self._load()
+                            self._status(" ".join((tr("Identity reset confirmed."), self._status_raw)))
                         return
                     await asyncio.sleep(_approval_poll_delay(service, attempt))
                     attempt += 1
@@ -4823,6 +4916,7 @@ class VaultScreen(
             return
         roster = vault.get("roster", []) if isinstance(vault, Mapping) else []
         self._roster = [dict(member) for member in roster if isinstance(member, Mapping)]
+        self._read_went_through(vault_id)
         self._selected_vault_id = vault_id
         self._table_mode = "roster"
         self._render_roster()
@@ -4862,6 +4956,8 @@ class VaultScreen(
             self.app.notify(tr("Could not process grants ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         self._status(self.app_sentence(grant_summary(result)))
+        if nothing_left_to_confirm(result):
+            self._read_went_through(vault_id)
 
     def action_rotate(self) -> None:
         if not self._allows_identity_action("ready"):

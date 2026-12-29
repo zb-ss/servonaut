@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable
 import pytest
 from textual.widgets import Button, DataTable, Input
 
+from servonaut.services.format2_switch import release_switch
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.vault import VaultMemberApprovalModal
 from servonaut.screens.vault_import_modal import VaultImportModal
@@ -254,7 +255,10 @@ async def test_a_key_that_came_back_is_named_whole_on_a_small_terminal(tmp_path)
         status = vault_screen(app).query_one("#vault_status")
 
         shown = "".join(str(status.render()).split())
-        assert "".join("--key 22222222`".split()) in shown
+        # With the newer format on, the command is said as the name of its button.
+        named = (["(id 22222222)", "Remove it with Remove key"] if release_switch().ready
+                 else ["--key 22222222`"])
+        assert all("".join(words.split()) in shown for words in named), shown
         assert "".join("say whether to keep it.".split()) in shown
         assert status.region.height == status.virtual_region.height
         assert vault_screen(app).region.contains_region(status.region)

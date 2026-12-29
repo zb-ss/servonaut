@@ -71,6 +71,7 @@ from servonaut.services.vault.recovery_use import Recovered
 from servonaut.services.vault.reset_impact import replaced_recovery_key_note, spent_recovery_key_note
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
 from servonaut.services.format2_switch import release_switch
+from servonaut.services.vault import recovery_setup
 from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault import upgrade as upgrade_rules
 
@@ -1153,6 +1154,9 @@ def _reset_warning(impact: Any) -> list[str]:
         lines.append("To keep them, let somebody else in first: servonaut vault grants process")
     lines.extend(f'"{vault.name}": after the reset you can open it only with its recovery key. Have that '
                  "printed key at hand." for vault in impact.recovery_only)
+    lines.extend(
+        f'"{vault.name}": after the reset only members can open it. To get back in, make one of them an admin'
+        f'{", or use its vault recovery key" if vault.recovery_key else ""}.' for vault in impact.members_only)
     if impact.unchecked:
         names = ", ".join(f'"{name}"' for name in impact.unchecked)
         lines.append(f"Could not check who else can open: {names}. Do not rely on anyone else having the key.")
@@ -1274,7 +1278,8 @@ async def _accepts_recovery_key_limit(services: Any, vault_id: str) -> bool:
         return True
     if await _invoke(services, "waits_for_update", vault_id=vault_id):
         return True  # refused next, and nothing is said about such a vault before that
-    print(_RECOVERY_KEY_LIMIT, file=sys.stderr)
+    newer = release_switch().ready and not recovery_setup.new_key_helps({"kind": "personal"})
+    print(recovery_setup.PERSONAL_KEY_LIMIT if newer else _RECOVERY_KEY_LIMIT, file=sys.stderr)
     if not sys.stdin.isatty():
         return True
     return read_line("Set up the recovery key anyway? [y/N] ").strip().lower() in {"y", "yes"}

@@ -102,9 +102,15 @@ class VaultItemService:
         refuse = getattr(self._vaults, "refuse_change", None)
         if refuse is not None:
             refuse(method, path)
-        return await self._api.request_signed(
-            method, path, json=dict(payload or {}), device=self._vaults._signer()
-        )
+        try:
+            return await self._api.request_signed(
+                method, path, json=dict(payload or {}), device=self._vaults._signer()
+            )
+        except APIError as exc:
+            said = getattr(self._vaults, "say_who_waits", None)
+            if said is not None:
+                await said(path, exc)
+            raise
 
     async def list_items(
         self,

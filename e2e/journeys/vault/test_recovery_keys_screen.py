@@ -18,6 +18,7 @@ from e2e.journeys.vault.test_removed_computer import _service_of
 from servonaut.screens.vault import VaultRecoveryConfirmModal, VaultScreen
 from servonaut.screens.vault_recovery_keys import RemoveRecoveryKeyScreen, VaultRecoveryLabelModal
 from servonaut.services import format2_switch
+from servonaut.services.vault import recovery_setup
 
 pytestmark = [pytest.mark.e2e_pr]
 
@@ -58,6 +59,8 @@ async def test_a_recovery_key_is_made_and_removed_on_the_vault_screen(
     version = vaults._vaults[vault_id]["versions"][-1]["version"]
 
     monkeypatch.setattr(format2_switch, "FORMAT2_READY", True)
+    # The screen offers no new key for a personal vault yet; this walks its actions as once it does.
+    monkeypatch.setattr(recovery_setup, "new_key_helps", lambda vault: True)
     app = _VaultHost(_service_of(journey, home, monkeypatch))
     async with app.run_test(size=(160, 50)):
         screen: Any = await _on_top(app, VaultScreen)
@@ -97,7 +100,7 @@ async def test_a_recovery_key_is_made_and_removed_on_the_vault_screen(
         ok = confirm.query_one("#btn_confirm", Button)
         await wait_for_async(lambda: (not ok.disabled) or None, desc="the typed word")
         ok.press()
-        await _said(screen, "was removed and the vault key was changed.")
+        await _said(screen, "was removed.")
         await wait_for_async(lambda: table.row_count == 0 or None, desc="the empty list")
 
     assert vaults._vaults[vault_id]["versions"][-1]["version"] == version + 1

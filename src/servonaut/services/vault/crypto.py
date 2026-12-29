@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import struct
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
@@ -39,6 +40,19 @@ class VaultCryptoError(ValueError):
 
 class IntegrityError(VaultCryptoError):
     """Raised when authentication or a signed invariant does not verify."""
+
+
+class RecoveryKeyTextError(VaultCryptoError):
+    """What was typed or pasted is not a recovery key that can be read."""
+
+    def __init__(self, message: str, *, wrong_kind: bool = False) -> None:
+        super().__init__(message)
+        #: It does not start as a key of the asked-for kind does.
+        self.wrong_kind = wrong_kind
+
+
+class RecoveryKeyChecksumError(RecoveryKeyTextError, IntegrityError):
+    """A typed recovery key with a character wrong."""
 
 
 def _require_length(value: bytes | bytearray, length: int, name: str) -> bytes:
@@ -235,19 +249,33 @@ def format_recovery_key(recovery_key: bytes, prefix: str = "SVRK1") -> str:
     return prefix + "-" + "-".join(encoded[index : index + 5] for index in range(0, len(encoded), 5))
 
 
+# Hyphens that editors and phones put in place of the plain one (U+2010 to U+2015, and the minus).
+_HYPHENS = dict.fromkeys((*range(0x2010, 0x2016), 0x2212), "-")
+_FIRST_GROUP = re.compile(r"^(SV(?:RK1|TR1|TR2))[\s-]*")
+
+
+def normalize_recovery_key(value: str) -> str:
+    """A typed or pasted recovery key with its plain hyphen after the first group, in capitals."""
+    text = value.translate(_HYPHENS).strip().upper()
+    return _FIRST_GROUP.sub(r"\1-", text)
+
+
 def parse_recovery_key(value: str, prefix: str = "SVRK1") -> bytes:
     """Parse and checksum a recovery key before any KDF work occurs."""
-    normalized = value.strip().upper()
     expected_prefix = prefix.upper() + "-"
     # Decoding takes quadratic time; a real key, with blanks and hyphens, is far shorter.
-    if len(normalized) > MAX_RECOVERY_KEY_CHARACTERS:
-        raise VaultCryptoError("recovery key has an invalid length")
+    if len(value.strip()) > MAX_RECOVERY_KEY_CHARACTERS:
+        raise RecoveryKeyTextError("recovery key has an invalid length")
+    normalized = normalize_recovery_key(value)
     if not normalized.startswith(expected_prefix):
-        raise VaultCryptoError(f"recovery key must start with {prefix}-")
-    raw = crockford_decode(normalized[len(expected_prefix) :], expected_bytes=34)
+        raise RecoveryKeyTextError(f"recovery key must start with {prefix}-", wrong_kind=True)
+    try:
+        raw = crockford_decode(normalized[len(expected_prefix) :], expected_bytes=34)
+    except VaultCryptoError as exc:
+        raise RecoveryKeyTextError(str(exc)) from exc
     key, supplied_checksum = raw[:KEY_BYTES], raw[KEY_BYTES:]
     if not hmac.compare_digest(recovery_checksum(key), supplied_checksum):
-        raise IntegrityError("recovery key checksum does not match")
+        raise RecoveryKeyChecksumError("recovery key checksum does not match")
     return key
 
 

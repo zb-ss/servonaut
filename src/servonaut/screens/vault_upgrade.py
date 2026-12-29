@@ -481,6 +481,13 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
     def on_input_changed(self, event: Input.Changed) -> None:
         self._gate()
 
+    @on(Input.Submitted, "#vup_name")
+    def _name_submitted(self) -> None:
+        # Enter never upgrades by itself: it moves to the button, where a second Enter does.
+        upgrade_button = self.query_one("#vup_upgrade", Button)
+        if not upgrade_button.disabled:
+            upgrade_button.focus()
+
     def _focus_step(self) -> None:
         if self._step == "name":
             self.query_one("#vup_name", Input).focus()

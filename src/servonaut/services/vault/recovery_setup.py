@@ -91,6 +91,21 @@ NOT_UNASKED = (
     "The vault recovery key {key} kept here does not get the vault key without your answer. "
     "`servonaut vault rotate --vault {vault}` asks about it."
 )
+#: Said of a personal vault's recovery keys where a new one would help nobody yet.
+PERSONAL_KEY_LIMIT = (
+    "A recovery key can't open your personal vault after an identity reset yet. What brings it back on a "
+    "new computer is your identity recovery key."
+)
+
+
+def new_key_helps(vault: Mapping[str, Any]) -> bool:
+    """Whether a new recovery key of *vault* is worth making.
+
+    The one place that says a personal vault cannot be opened with one after a reset.
+    """
+    return vault.get("kind") != "personal"
+
+
 _NEWER_ONLY = "--not-wanted is for a vault of the newer format. Nothing was noted."
 _NOT_THE_OWNER = "Only the owner of a vault says whether it has a recovery key. Nothing was noted."
 _REMOVE_FIRST = (

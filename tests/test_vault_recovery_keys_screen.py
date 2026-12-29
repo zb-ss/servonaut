@@ -12,6 +12,7 @@ from servonaut.screens.vault_recovery_keys import (
     RemoveRecoveryKeyScreen,
     VaultRecoveryLabelModal,
 )
+from servonaut.services.vault import recovery_setup
 from servonaut.services.vault.crypto_v2 import format_vault_recovery_key
 from servonaut.services.vault.errors import CONTACT_URL, VaultUserError
 from servonaut.services.vault.recovery_key_admin import RemovalRefused
@@ -20,7 +21,7 @@ from servonaut.services.vault.team_vault_client import VaultKeyChangeUnknown
 from tests._async_bounds import wait_until
 from tests.test_vault_newer_status import _NewerService, _line, _loaded, _next, _reload
 from tests.test_vault_screen import _StyledVaultHost
-from tests.test_vault_workspace_views import _PERSONAL, _facts
+from tests.test_vault_workspace_views import _PERSONAL, _TEAM, _facts
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
@@ -37,6 +38,15 @@ def _key(escrow_id: str = _FIRST, label: str = "Office safe", **more: Any) -> di
         "id": escrow_id[:8], "escrow_id": escrow_id, "label": label, "added": "2026-03-04T10:00:00Z",
         "opens_current_vault_key": True, "state": "listed", "state_code": "listed", "day": "", **more,
     }
+
+
+_AS_TODAY = recovery_setup.new_key_helps
+
+
+@pytest.fixture(autouse=True)
+def _a_personal_key_is_worth_making(monkeypatch) -> None:
+    """These tests show the view's actions on the personal vault, as once a key of one helps after a reset."""
+    monkeypatch.setattr(recovery_setup, "new_key_helps", lambda vault: True)
 
 
 class _KeyService(_NewerService):
@@ -375,7 +385,7 @@ async def test_the_facts_say_when_a_key_was_made_and_that_it_does_not_open() -> 
         screen = await _open(app, pilot)
         facts = _facts(screen)
         assert "Office safe  does not open the vault yet" in facts, facts
-        assert "Made: 4 Mar 2026" in facts, facts
+        assert "Made: 2026-03-04" in facts, facts
         assert "Process grants finishes it." in facts, facts
 
 
@@ -539,7 +549,11 @@ def _usable(screen, button_id: str) -> bool:
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
 async def test_a_notice_names_a_button_that_is_in_view(size, kind, inside, button_id) -> None:
     keys = [] if kind == "owed" else [_key(state_code="removed_listed" if kind == "listed_again" else "listed")]
-    notes = [] if kind == "listed_again" else [{"vault_id": _PERSONAL, "code": kind, "key": _FIRST}]
+    # Only a team vault is reminded of a missing key, and from the list its button is offered at once.
+    noted = _TEAM if kind == "owed" else _PERSONAL
+    notes = [] if kind == "listed_again" else [{"vault_id": noted, "code": kind, "key": _FIRST}]
+    outside = ("Next: New recovery key", "vault_new_recovery_key") if kind == "owed" else (
+        "Next: Recovery keys", "vault_recovery_keys")
     service = _KeyService(keys, notes=notes)
     app = _StyledVaultHost(service)
     async with app.run_test(size=size) as pilot:
@@ -550,9 +564,9 @@ async def test_a_notice_names_a_button_that_is_in_view(size, kind, inside, butto
             await _done(screen)
             await _reload(screen, service)
         await pilot.pause(0.3)
-        assert _next(screen) == "Next: Recovery keys"
-        assert _marked(screen) == ["vault_recovery_keys"]
-        assert _usable(screen, "vault_recovery_keys")
+        assert _next(screen) == outside[0]
+        assert _marked(screen) == [outside[1]]
+        assert _usable(screen, outside[1])
         screen.action_recovery_keys()
         await wait_until(lambda: screen._table_mode == "recovery_keys" and not screen._busy_work)
         await _named_next(pilot, screen, inside)
@@ -561,7 +575,7 @@ async def test_a_notice_names_a_button_that_is_in_view(size, kind, inside, butto
         screen.action_vaults()
         await _done(screen)
         await pilot.pause(0.3)
-        assert _next(screen) == "Next: Recovery keys" and _marked(screen) == ["vault_recovery_keys"]
+        assert _next(screen) == outside[0] and _marked(screen) == [outside[1]]
 
 
 @pytest.mark.asyncio
@@ -618,7 +632,7 @@ async def test_a_removed_key_is_locked_out_by_a_change_of_the_vault_key() -> Non
         await _done(screen)
         assert service.sent == [("remove", _SECOND), ("rotate", _PERSONAL)]
         assert _line(screen).startswith(
-            "Recovery key “Home” (22222222) was removed and the vault key was changed."), _line(screen)
+            "Recovery key “Home” (22222222) was removed."), _line(screen)
         assert len(_cells(screen)) == 1 and _next(screen) == ""
 
 
@@ -781,3 +795,19 @@ async def test_a_demo_toggle_redraws_the_names_in_each_dialog() -> None:
         assert redrawn(third, "modal_description")[0].startswith("“hidden” (hidden) of “hidden”.")
         await pilot.press("escape")
         await _done(screen)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keys", [[], [_key()]], ids=["none", "one"])
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_a_personal_vault_is_offered_no_new_key(size, keys, monkeypatch) -> None:
+    monkeypatch.setattr(recovery_setup, "new_key_helps", _AS_TODAY)
+    app = _StyledVaultHost(_KeyService(keys))
+    async with app.run_test(size=size) as pilot:
+        screen = await _open(app, pilot)
+
+        assert _line(screen).endswith(
+            "A recovery key can't open your personal vault after an identity reset yet. What brings it back on a "
+            "new computer is your identity recovery key.")
+        assert not screen.query_one("#vault_new_recovery_key", Button).display
+        assert screen.query_one("#vault_remove_recovery_key", Button).display is bool(keys)

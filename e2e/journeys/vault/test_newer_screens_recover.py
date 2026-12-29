@@ -95,7 +95,7 @@ async def test_the_printed_key_and_the_question_about_who_gave_the_vault_key(
             go_on.press()
             await _keep_the_items(app, pilot)
             await wait_for_async(
-                lambda: "Recovered, and the vault key was changed." in _status(screen) or None,
+                lambda: "Recovered." in _status(screen) or None,
                 desc="the recovery", timeout=90)
         else:
             question.query_one("#vrg_later", Button).press()
