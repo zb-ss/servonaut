@@ -935,16 +935,16 @@ msgstr "Prüfen"
 #: screens/remediation_confirm.py screens/scan_confirm.py
 #: screens/secrets_clear_modal.py screens/secrets_setup.py
 #: screens/server_actions.py screens/server_picker.py
-#: screens/settings/aws_accounts.py screens/settings/hetzner_robot.py
-#: screens/settings/panels/bw_ssh.py screens/settings/panels/connections.py
-#: screens/settings/panels/ip_ban.py screens/settings/shell.py
-#: screens/snapshot_manager.py screens/ssh_ref_editor.py
-#: screens/team_management.py screens/team_share_confirm.py
-#: screens/text_editor_modal.py screens/theme_name_prompt.py
-#: screens/tool_confirm_modal.py screens/vault.py screens/vault_auto_bind.py
-#: screens/vault_import_modal.py screens/vault_rename_key_modal.py
-#: screens/vault_start_over.py widgets/chat_panel.py
-#: widgets/transfer_queue_panel.py
+#: screens/settings/aws_accounts.py screens/settings/gcp_accounts.py
+#: screens/settings/hetzner_robot.py screens/settings/panels/bw_ssh.py
+#: screens/settings/panels/connections.py screens/settings/panels/ip_ban.py
+#: screens/settings/shell.py screens/snapshot_manager.py
+#: screens/ssh_ref_editor.py screens/team_management.py
+#: screens/team_share_confirm.py screens/text_editor_modal.py
+#: screens/theme_name_prompt.py screens/tool_confirm_modal.py screens/vault.py
+#: screens/vault_auto_bind.py screens/vault_import_modal.py
+#: screens/vault_rename_key_modal.py screens/vault_start_over.py
+#: widgets/chat_panel.py widgets/transfer_queue_panel.py
 msgid "Cancel"
 msgstr "Abbrechen"
 
@@ -1538,6 +1538,11 @@ msgstr[1] "{name} · {count} Server"
 
 #: screens/_fleet_load.py
 #, python-brace-format
+msgid "{name} · incomplete"
+msgstr "{name} · unvollständig"
+
+#: screens/_fleet_load.py
+#, python-brace-format
 msgid "{name} · stale: {reason}"
 msgstr "{name} · veraltet: {reason}"
 
@@ -1562,6 +1567,11 @@ msgstr "{name} · abgebrochen"
 #, python-brace-format
 msgid "{name} failed"
 msgstr "{name} fehlgeschlagen"
+
+#: screens/_fleet_load.py
+#, python-brace-format
+msgid "{name} incomplete"
+msgstr "{name} unvollständig"
 
 #: screens/_fleet_load.py
 #, python-brace-format
@@ -1590,6 +1600,179 @@ msgid "Loading servers from {count} provider…"
 msgid_plural "Loading servers from {count} providers…"
 msgstr[0] "Server von {count} Anbieter werden geladen…"
 msgstr[1] "Server von {count} Anbietern werden geladen…"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "Open {page} settings"
+msgstr "Einstellungen für {page} öffnen"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · incomplete: {reason}"
+msgstr "{provider} · unvollständig: {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list is incomplete. {reason}"
+msgstr "Die Serverliste von {provider} ist unvollständig. {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · incomplete ({where}): {reason}"
+msgstr "{provider} · unvollständig ({where}): {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list is incomplete ({where}). {reason}"
+msgstr "Die Serverliste von {provider} ist unvollständig ({where}). {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · incomplete: {count} of {total} accounts could not be fully read"
+msgid_plural "{provider} · incomplete: {count} of {total} accounts could not be fully read"
+msgstr[0] "{provider} · unvollständig: {count} von {total} Konten nicht vollständig gelesen"
+msgstr[1] "{provider} · unvollständig: {count} von {total} Konten nicht vollständig gelesen"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · incomplete: {count} problem"
+msgid_plural "{provider} · incomplete: {count} problems"
+msgstr[0] "{provider} · unvollständig: {count} Problem"
+msgstr[1] "{provider} · unvollständig: {count} Probleme"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list is incomplete."
+msgstr "Die Serverliste von {provider} ist unvollständig."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · incomplete (details hidden in demo mode)"
+msgstr "{provider} · unvollständig (Details im Demomodus verborgen)"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · could not be listed (details hidden in demo mode)"
+msgstr "{provider} · nicht aufgelistet (Details im Demomodus verborgen)"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not refreshed (details hidden in demo mode)"
+msgstr "{provider} · nicht aktualisiert (Details im Demomodus verborgen)"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list is incomplete. Details are hidden in demo mode."
+msgstr "Die Serverliste von {provider} ist unvollständig. Details sind im Demomodus verborgen."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list could not be refreshed. Details are hidden in demo mode."
+msgstr "Die Serverliste von {provider} konnte nicht aktualisiert werden. Details sind im Demomodus verborgen."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not available ({where}): {reason}"
+msgstr "{provider} · nicht verfügbar ({where}): {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not available: {reason}"
+msgstr "{provider} · nicht verfügbar: {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not refreshed ({where}): {reason}"
+msgstr "{provider} · nicht aktualisiert ({where}): {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not refreshed: {reason}"
+msgstr "{provider} · nicht aktualisiert: {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · could not be listed ({where}): {reason}"
+msgstr "{provider} · nicht aufgelistet ({where}): {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · could not be listed: {reason}"
+msgstr "{provider} · nicht aufgelistet: {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not refreshed: {count} of {total} accounts could not be fully read"
+msgid_plural "{provider} · not refreshed: {count} of {total} accounts could not be fully read"
+msgstr[0] "{provider} · nicht aktualisiert: {count} von {total} Konten nicht vollständig gelesen"
+msgstr[1] "{provider} · nicht aktualisiert: {count} von {total} Konten nicht vollständig gelesen"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · could not be listed: {count} of {total} accounts failed"
+msgid_plural "{provider} · could not be listed: {count} of {total} accounts failed"
+msgstr[0] "{provider} · nicht aufgelistet: {count} von {total} Konten fehlgeschlagen"
+msgstr[1] "{provider} · nicht aufgelistet: {count} von {total} Konten fehlgeschlagen"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · not refreshed: {count} problem"
+msgid_plural "{provider} · not refreshed: {count} problems"
+msgstr[0] "{provider} · nicht aktualisiert: {count} Problem"
+msgstr[1] "{provider} · nicht aktualisiert: {count} Probleme"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} · could not be listed: {count} problem"
+msgid_plural "{provider} · could not be listed: {count} problems"
+msgstr[0] "{provider} · nicht aufgelistet: {count} Problem"
+msgstr[1] "{provider} · nicht aufgelistet: {count} Probleme"
+
+#: screens/_fleet_notes.py
+msgid "Its servers are shown as they were last seen."
+msgstr "Die zugehörigen Server werden mit dem zuletzt bekannten Stand angezeigt."
+
+#: screens/_fleet_notes.py
+msgid "None of its servers are listed."
+msgstr "Keiner der zugehörigen Server wird aufgelistet."
+
+#: screens/_fleet_notes.py
+msgid "What could not be read is left out of the list."
+msgstr "Was nicht gelesen werden konnte, fehlt in der Liste."
+
+#: screens/_fleet_notes.py
+msgid "The list may be incomplete."
+msgstr "Die Liste ist möglicherweise unvollständig."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "not available: {reason}"
+msgstr "nicht verfügbar: {reason}"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{problem}; its servers are shown as they were last seen"
+msgstr "{problem}; die zugehörigen Server werden mit dem zuletzt bekannten Stand angezeigt"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{problem}; none of its servers are listed"
+msgstr "{problem}; keiner der zugehörigen Server wird aufgelistet"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{problem}; left out of the list"
+msgstr "{problem}; fehlt in der Liste"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{problem}; the list may be incomplete"
+msgstr "{problem}; die Liste ist möglicherweise unvollständig"
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "The {provider} server list could not be refreshed."
+msgstr "Die Serverliste von {provider} konnte nicht aktualisiert werden."
 
 #: screens/_hetzner_dns_dialogs.py
 msgid "Create primary zone"
@@ -2138,7 +2321,8 @@ msgid "Unassigned"
 msgstr "Nicht zugewiesen"
 
 #: screens/_hetzner_floating_ip_dialogs.py
-#: screens/hetzner_load_balancer_dialogs.py screens/settings/panels/hetzner.py
+#: screens/hetzner_load_balancer_dialogs.py screens/settings/panels/gcp.py
+#: screens/settings/panels/hetzner.py
 msgid "Enabled"
 msgstr "Aktiviert"
 
@@ -3048,7 +3232,8 @@ msgstr "Der neue Monatspreis fehlt. Preise aktualisieren und neu prüfen."
 
 #: screens/_hetzner_storage_box_dialogs.py screens/bw_item_picker.py
 #: screens/bw_unlock_modal.py screens/console.py screens/copy_mode.py
-#: screens/files_dialogs.py screens/fleet_memory.py screens/help.py
+#: screens/files_dialogs.py screens/fleet_memory.py
+#: screens/fleet_notes_dialog.py screens/help.py
 #: screens/hetzner_image_dialogs.py screens/log_picker.py
 #: screens/memory_bulk_share.py screens/memory_drift.py
 #: screens/object_storage.py screens/vault.py screens/vault_start_over.py
@@ -3344,6 +3529,14 @@ msgstr "Start an {server} gesendet."
 #, python-brace-format
 msgid "Stop sent to {server}."
 msgstr "Stopp an {server} gesendet."
+
+#: screens/_power_adapter.py
+msgid "If this server has a temporary public IP address, Google Cloud releases it now and assigns a different one at the next start. A reserved address stays."
+msgstr "Wenn dieser Server eine temporäre öffentliche IP-Adresse hat, gibt Google Cloud sie jetzt frei und weist beim nächsten Start eine andere zu. Eine reservierte Adresse bleibt erhalten."
+
+#: screens/_power_adapter.py
+msgid "Google Cloud resets the server like a power cycle. The operating system is not shut down first, so unsaved data in memory is lost."
+msgstr "Google Cloud setzt den Server zurück, als würde man ihn aus- und wieder einschalten. Das Betriebssystem wird vorher nicht heruntergefahren, deshalb gehen nicht gespeicherte Daten im RAM verloren."
 
 #: screens/_provider_actions.py screens/instance_list.py screens/vault.py
 msgid "Selected server"
@@ -4154,17 +4347,18 @@ msgstr "Zurück"
 #: screens/agent_activity.py screens/ai_conversations_screen.py
 #: screens/aws_manager.py screens/backup_restore.py screens/bw_vault_manager.py
 #: screens/ca.py screens/db_coverage_view.py screens/files.py
-#: screens/findings.py screens/fleet_memory.py screens/hetzner_dns.py
-#: screens/hetzner_firewalls.py screens/hetzner_floating_ips.py
-#: screens/hetzner_images.py screens/hetzner_load_balancers.py
-#: screens/hetzner_manager.py screens/hetzner_networks.py
-#: screens/hetzner_placement_groups.py screens/hetzner_robot.py
-#: screens/hetzner_ssh_keys.py screens/hetzner_storage_boxes.py
-#: screens/hetzner_volumes.py screens/instance_list.py screens/ip_ban.py
-#: screens/key_management.py screens/memory_drift.py
-#: screens/memory_sync_setup.py screens/object_storage.py screens/ovh_dns.py
-#: screens/ovh_manager.py screens/ovh_ssh_keys.py screens/ovh_storage.py
-#: screens/secrets.py screens/secrets_list.py screens/server_actions.py
+#: screens/findings.py screens/fleet_memory.py screens/fleet_notes_dialog.py
+#: screens/hetzner_dns.py screens/hetzner_firewalls.py
+#: screens/hetzner_floating_ips.py screens/hetzner_images.py
+#: screens/hetzner_load_balancers.py screens/hetzner_manager.py
+#: screens/hetzner_networks.py screens/hetzner_placement_groups.py
+#: screens/hetzner_robot.py screens/hetzner_ssh_keys.py
+#: screens/hetzner_storage_boxes.py screens/hetzner_volumes.py
+#: screens/instance_list.py screens/ip_ban.py screens/key_management.py
+#: screens/memory_drift.py screens/memory_sync_setup.py
+#: screens/object_storage.py screens/ovh_dns.py screens/ovh_manager.py
+#: screens/ovh_ssh_keys.py screens/ovh_storage.py screens/secrets.py
+#: screens/secrets_list.py screens/server_actions.py
 #: screens/snapshot_manager.py screens/vault.py widgets/chat_panel.py
 msgid "Refresh"
 msgstr "Aktualisieren"
@@ -4713,10 +4907,11 @@ msgstr "[dim]Der Pfad gilt relativ zum aktuellen Verzeichnis. Er muss innerhalb 
 #: screens/custom_servers.py screens/db_scan_roots.py screens/hetzner_setup.py
 #: screens/hetzner_ssh_keys.py screens/log_picker.py screens/ovh_setup.py
 #: screens/ovh_ssh_keys.py screens/secrets_setup.py
-#: screens/settings/aws_accounts.py screens/settings/panels/bw_ssh.py
-#: screens/settings/panels/memory_sync.py screens/settings/shell.py
-#: screens/snapshot_manager.py screens/ssh_ref_editor.py
-#: screens/text_editor_modal.py screens/vault_rename_key_modal.py
+#: screens/settings/aws_accounts.py screens/settings/gcp_accounts.py
+#: screens/settings/panels/bw_ssh.py screens/settings/panels/memory_sync.py
+#: screens/settings/shell.py screens/snapshot_manager.py
+#: screens/ssh_ref_editor.py screens/text_editor_modal.py
+#: screens/vault_rename_key_modal.py
 msgid "Save"
 msgstr "Speichern"
 
@@ -8554,23 +8749,25 @@ msgstr "[bold]Umbenennen des Servers bestätigen[/bold]"
 #: screens/custom_servers.py screens/db_scan_roots.py
 #: screens/hetzner_ssh_keys.py screens/log_picker.py screens/ovh_ssh_keys.py
 #: screens/settings/accounts.py screens/settings/aws_accounts.py
-#: screens/settings/panels/connections.py screens/settings/panels/ip_ban.py
+#: screens/settings/gcp_accounts.py screens/settings/panels/connections.py
+#: screens/settings/panels/ip_ban.py
 msgid "Add"
 msgstr "Hinzufügen"
 
 #: screens/custom_servers.py screens/log_picker.py screens/ovh_dns.py
 #: screens/server_actions.py screens/settings/accounts.py
-#: screens/settings/aws_accounts.py screens/settings/panels/bw_ssh.py
-#: screens/settings/panels/connections.py screens/settings/panels/ip_ban.py
-#: screens/text_editor_modal.py
+#: screens/settings/aws_accounts.py screens/settings/gcp_accounts.py
+#: screens/settings/panels/bw_ssh.py screens/settings/panels/connections.py
+#: screens/settings/panels/ip_ban.py screens/text_editor_modal.py
 msgid "Edit"
 msgstr "Bearbeiten"
 
 #: screens/custom_servers.py screens/db_coverage_view.py
 #: screens/db_scan_roots.py screens/hetzner_firewalls.py screens/log_picker.py
 #: screens/settings/accounts.py screens/settings/aws_accounts.py
-#: screens/settings/panels/connections.py screens/settings/panels/ip_ban.py
-#: screens/settings/panels/scan.py screens/team_management.py
+#: screens/settings/gcp_accounts.py screens/settings/panels/connections.py
+#: screens/settings/panels/ip_ban.py screens/settings/panels/scan.py
+#: screens/team_management.py
 msgid "Remove"
 msgstr "Entfernen"
 
@@ -10269,7 +10466,8 @@ msgid "Finding id"
 msgstr "Befund-ID"
 
 #: screens/findings.py screens/hetzner_robot.py screens/instance_list.py
-#: screens/settings/panels/ip_ban.py widgets/transfer_queue_panel.py
+#: screens/settings/panels/ip_ban.py widgets/fleet_notes.py
+#: widgets/transfer_queue_panel.py
 msgid "Details"
 msgstr "Details"
 
@@ -11038,6 +11236,10 @@ msgstr "Auto-Scan aktiviert: läuft etwa alle {hours} Std."
 #: screens/fleet_memory.py
 msgid "Auto-scan disabled."
 msgstr "Auto-Scan deaktiviert."
+
+#: screens/fleet_notes_dialog.py
+msgid "About this server list"
+msgstr "Hinweise zur Serverliste"
 
 #: screens/help.py
 msgctxt "key name"
@@ -12222,7 +12424,8 @@ msgstr "Bereinigung von Hetzner-Wegwerf-Servern"
 #: screens/hetzner_firewalls.py screens/hetzner_floating_ips.py
 #: screens/hetzner_images.py screens/hetzner_load_balancers.py
 #: screens/hetzner_networks.py screens/hetzner_storage_boxes.py
-#: screens/hetzner_volumes.py screens/secrets.py
+#: screens/hetzner_volumes.py screens/secrets.py screens/server_actions.py
+#: widgets/fleet_values.py
 msgid "Project"
 msgstr "Projekt"
 
@@ -12416,7 +12619,7 @@ msgctxt "short button label"
 msgid "Pending"
 msgstr "Ausst."
 
-#: screens/hetzner_dns.py
+#: screens/hetzner_dns.py screens/settings/gcp_accounts.py
 msgid "Zones"
 msgstr "Zonen"
 
@@ -15115,7 +15318,7 @@ msgid "{url} (auto-derived from region — leave blank unless you have a custom 
 msgstr "{url} (aus der Region abgeleitet – leer lassen, sofern Sie keinen eigenen Endpoint haben)"
 
 #: screens/hetzner_setup.py screens/ovh_setup.py screens/secrets_setup.py
-#: screens/settings/hetzner_robot.py
+#: screens/settings/gcp_accounts.py screens/settings/hetzner_robot.py
 msgid "Test connection"
 msgstr "Verbindung testen"
 
@@ -16281,6 +16484,10 @@ msgstr "Statusfilter wechseln: alle, läuft, gestoppt, sonstige"
 #: screens/instance_list.py
 msgid "Cycle the provider filter: all, then each provider in the list"
 msgstr "Anbieterfilter wechseln: alle, dann jeder Anbieter in der Liste"
+
+#: screens/instance_list.py
+msgid "Read what the line above the server list says, in full"
+msgstr "Den Text der Zeile über der Serverliste vollständig lesen"
 
 #: screens/instance_list.py
 msgid "Open the selected server's actions"
@@ -22384,6 +22591,7 @@ msgid "Upgrade failed: {error}"
 msgstr "Upgrade fehlgeschlagen: {error}"
 
 #: screens/ovh_setup.py screens/settings/accounts.py
+#: screens/settings/gcp_accounts.py
 msgid "Add account"
 msgstr "Konto hinzufügen"
 
@@ -25377,16 +25585,16 @@ msgid_plural "{provider}: {servers} server(s) from {count} accounts."
 msgstr[0] "{provider}: {servers} Server aus {count} Konto."
 msgstr[1] "{provider}: {servers} Server aus {count} Konten."
 
-#: screens/settings/accounts.py
+#: screens/settings/accounts.py screens/settings/gcp_accounts.py
 msgid "Accounts"
 msgstr "Konten"
 
 #: screens/settings/accounts.py screens/settings/aws_accounts.py
-#: screens/snapshot_manager.py
+#: screens/settings/gcp_accounts.py screens/snapshot_manager.py
 msgid "Label"
 msgstr "Label"
 
-#: screens/settings/accounts.py
+#: screens/settings/accounts.py screens/settings/gcp_accounts.py
 msgid "Editing accounts is disabled in demo mode — the form would show the real account names. Press ctrl+shift+d to turn demo mode off."
 msgstr "Das Bearbeiten von Konten ist im Demomodus deaktiviert – das Formular würde die echten Kontonamen anzeigen. Drücken Sie ctrl+shift+d, um den Demomodus auszuschalten."
 
@@ -25408,7 +25616,7 @@ msgctxt "credential state"
 msgid "set"
 msgstr "gesetzt"
 
-#: screens/settings/accounts.py
+#: screens/settings/accounts.py screens/settings/gcp_accounts.py
 msgid "Projects"
 msgstr "Projekte"
 
@@ -25592,6 +25800,301 @@ msgstr "Die Einstellungen für {panel} konnten nicht gespeichert werden: {error}
 #: screens/settings/base.py
 msgid "Saved"
 msgstr "Gespeichert"
+
+#: screens/settings/gcp_accounts.py
+msgid "The Google login named by GOOGLE_APPLICATION_CREDENTIALS cannot be used."
+msgstr "Die in GOOGLE_APPLICATION_CREDENTIALS angegebene Google-Anmeldung kann nicht verwendet werden."
+
+#: screens/settings/gcp_accounts.py
+msgid "This version of Servonaut lacks the Google sign-in library."
+msgstr "In dieser Version von Servonaut fehlt die Bibliothek für die Google-Anmeldung."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "Google sign-in support is not installed. Install it with {command}, then restart Servonaut."
+msgstr "Die Unterstützung für die Google-Anmeldung ist nicht installiert. Installieren Sie sie mit {command} und starten Sie Servonaut dann neu."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "{project}: this login may not list servers."
+msgstr "{project}: Diese Anmeldung darf keine Server auflisten."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "{project}: this login may not list servers. It needs the permission {permission}."
+msgstr "{project}: Diese Anmeldung darf keine Server auflisten. Sie benötigt die Berechtigung {permission}."
+
+#: screens/settings/gcp_accounts.py
+msgid "Google is limiting requests right now. Wait a minute and test again."
+msgstr "Google begrenzt die Anfragen im Moment. Warten Sie eine Minute und testen Sie erneut."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "{project}: Google is limiting requests right now. Wait a minute and test again."
+msgstr "{project}: Google begrenzt die Anfragen im Moment. Warten Sie eine Minute und testen Sie erneut."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "{project}: {message}"
+msgstr "{project}: {message}"
+
+#: screens/settings/gcp_accounts.py
+msgid "Choose the key file of this account on this device."
+msgstr "Wählen Sie die Schlüsseldatei dieses Kontos auf diesem Gerät aus."
+
+#: screens/settings/gcp_accounts.py
+msgid "The key file cannot be read. Check the path and the file's permissions."
+msgstr "Die Schlüsseldatei kann nicht gelesen werden. Prüfen Sie den Pfad und die Berechtigungen der Datei."
+
+#: screens/settings/gcp_accounts.py
+msgid "The key file is not a valid Google key file."
+msgstr "Die Schlüsseldatei ist keine gültige Google-Schlüsseldatei."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "This kind of key file ({kind}) is not accepted here. Use a service account key or a gcloud login file, or sign in with this machine's Google login."
+msgstr "Diese Art von Schlüsseldatei ({kind}) wird hier nicht akzeptiert. Verwenden Sie einen Dienstkontoschlüssel oder eine gcloud-Anmeldedatei, oder melden Sie sich mit der Google-Anmeldung dieses Computers an."
+
+#: screens/settings/gcp_accounts.py
+msgid "This login belongs to another Google Cloud universe, which Servonaut does not support."
+msgstr "Diese Anmeldung gehört zu einem anderen Google-Cloud-Universum, das Servonaut nicht unterstützt."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "No Google login was found on this machine. Run {command} and test again."
+msgstr "Auf diesem Computer wurde keine Google-Anmeldung gefunden. Führen Sie {command} aus und testen Sie erneut."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "The Google login on this machine has expired or was withdrawn. Run {command} and test again."
+msgstr "Die Google-Anmeldung auf diesem Computer ist abgelaufen oder wurde widerrufen. Führen Sie {command} aus und testen Sie erneut."
+
+#: screens/settings/gcp_accounts.py
+msgid "Google refused this key. The key or its service account may be deleted or disabled."
+msgstr "Google hat diesen Schlüssel abgelehnt. Der Schlüssel oder sein Dienstkonto ist möglicherweise gelöscht oder deaktiviert."
+
+#: screens/settings/gcp_accounts.py
+msgid "The clock of this computer is wrong, so Google refused the sign-in. Set the date and time, then test again."
+msgstr "Die Uhr dieses Computers geht falsch, deshalb hat Google die Anmeldung abgelehnt. Stellen Sie Datum und Uhrzeit ein und testen Sie dann erneut."
+
+#: screens/settings/gcp_accounts.py
+msgid "No project ID is set for this account."
+msgstr "Für dieses Konto ist keine Projekt-ID festgelegt."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "{project}: the Compute Engine API is not enabled. Enable it in the Google Cloud console under APIs and services, wait a minute and test again."
+msgstr "{project}: Die Compute Engine API ist nicht aktiviert. Aktivieren Sie sie in der Google Cloud Console unter „APIs & Dienste“, warten Sie eine Minute und testen Sie erneut."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "{project}: billing is not enabled, so Compute Engine cannot be used."
+msgstr "{project}: Die Abrechnung ist nicht aktiviert, deshalb kann Compute Engine nicht verwendet werden."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "{project}: no such project, or this login cannot see it. Check the project ID."
+msgstr "{project}: Dieses Projekt gibt es nicht, oder diese Anmeldung kann es nicht sehen. Prüfen Sie die Projekt-ID."
+
+#: screens/settings/gcp_accounts.py
+msgid "Google Cloud did not answer. Check the network connection and test again."
+msgstr "Google Cloud hat nicht geantwortet. Prüfen Sie die Netzwerkverbindung und testen Sie erneut."
+
+#: screens/settings/gcp_accounts.py
+msgid "A secure connection to Google Cloud could not be set up. Check the proxy and certificate settings of this machine."
+msgstr "Es konnte keine sichere Verbindung zu Google Cloud aufgebaut werden. Prüfen Sie die Proxy- und Zertifikatseinstellungen dieses Computers."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "This login belongs to the project {project}. Add it to the account to list its servers."
+msgstr "Diese Anmeldung gehört zum Projekt {project}. Fügen Sie es dem Konto hinzu, um seine Server aufzulisten."
+
+#: screens/settings/gcp_accounts.py
+msgid "Signed in with this machine's Google login."
+msgstr "Mit der Google-Anmeldung dieses Computers angemeldet."
+
+#: screens/settings/gcp_accounts.py
+msgid "Signed in with a key file."
+msgstr "Mit einer Schlüsseldatei angemeldet."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "Signed in with the key file of {identity}."
+msgstr "Mit der Schlüsseldatei von {identity} angemeldet."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "Project entry {number}"
+msgstr "Projekteintrag {number}"
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "{project}: {count} server."
+msgid_plural "{project}: {count} servers."
+msgstr[0] "{project}: {count} Server."
+msgstr[1] "{project}: {count} Server."
+
+#: screens/settings/gcp_accounts.py
+msgid "Start, stop and reset are allowed."
+msgstr "Starten, Stoppen und Zurücksetzen sind erlaubt."
+
+#: screens/settings/gcp_accounts.py
+msgid "Start, stop and reset are not allowed for this login. Listing and SSH still work."
+msgstr "Starten, Stoppen und Zurücksetzen sind für diese Anmeldung nicht erlaubt. Auflisten und SSH funktionieren trotzdem."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "{count} project is fine. Servers found: {servers}."
+msgid_plural "{count} projects are fine. Servers found: {servers}."
+msgstr[0] "{count} Projekt ist in Ordnung. Gefundene Server: {servers}."
+msgstr[1] "{count} Projekte sind in Ordnung. Gefundene Server: {servers}."
+
+#: screens/settings/gcp_accounts.py
+msgid "Each account signs in with this machine's Google login or with a key file, and lists the projects you name."
+msgstr "Jedes Konto meldet sich mit der Google-Anmeldung dieses Computers oder mit einer Schlüsseldatei an und listet die von Ihnen angegebenen Projekte auf."
+
+#: screens/settings/gcp_accounts.py
+msgid "Sign-in"
+msgstr "Anmeldung"
+
+#: screens/settings/gcp_accounts.py
+msgid "SSH user"
+msgstr "SSH-Benutzer"
+
+#: screens/settings/gcp_accounts.py
+msgid "Press Edit on the first account and add its project IDs to list its servers."
+msgstr "Drücken Sie beim ersten Konto „Bearbeiten“ und fügen Sie seine Projekt-IDs hinzu, um seine Server aufzulisten."
+
+#: screens/settings/gcp_accounts.py
+msgid "Key file"
+msgstr "Schlüsseldatei"
+
+#: screens/settings/gcp_accounts.py
+msgid "This machine's Google login"
+msgstr "Lokale Google-Anmeldung"
+
+#: screens/settings/gcp_accounts.py
+msgid "Service account key file"
+msgstr "Dienstkonto-Schlüsseldatei"
+
+#: screens/settings/gcp_accounts.py
+msgid "Choose how to sign in"
+msgstr "Art der Anmeldung auswählen"
+
+#: screens/settings/gcp_accounts.py
+msgid "Project IDs"
+msgstr "Projekt-IDs"
+
+#: screens/settings/gcp_accounts.py
+msgid "all zones if empty"
+msgstr "alle Zonen, wenn leer"
+
+#: screens/settings/gcp_accounts.py
+msgid "default user if empty"
+msgstr "Standardbenutzer, wenn leer"
+
+#: screens/settings/gcp_accounts.py
+msgid "This machine"
+msgstr "Dieser Computer"
+
+#: screens/settings/gcp_accounts.py
+msgid "none"
+msgstr "keine"
+
+#: screens/settings/gcp_accounts.py screens/settings/panels/voice.py
+msgid "default"
+msgstr "Standard"
+
+#: screens/settings/gcp_accounts.py
+msgid "Adding accounts is disabled in demo mode — the form would show the real account names. Press ctrl+shift+d to turn demo mode off."
+msgstr "Das Hinzufügen von Konten ist im Demomodus deaktiviert – das Formular würde die echten Kontonamen anzeigen. Drücken Sie ctrl+shift+d, um den Demomodus auszuschalten."
+
+#: screens/settings/gcp_accounts.py
+msgid "The first account is the Google Cloud settings themselves and cannot be removed. Switch Google Cloud off to stop listing it."
+msgstr "Das erste Konto entspricht den Google-Cloud-Einstellungen selbst und kann nicht entfernt werden. Schalten Sie Google Cloud aus, damit es nicht mehr aufgelistet wird."
+
+#: screens/settings/gcp_accounts.py
+msgid "Select an account to test"
+msgstr "Wählen Sie ein Konto zum Testen aus"
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "Connection test: {account}"
+msgstr "Verbindungstest: {account}"
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "Testing the connection of {account}…"
+msgstr "Verbindung von {account} wird getestet…"
+
+#: screens/settings/gcp_accounts.py
+msgid "The connection test could not be run."
+msgstr "Der Verbindungstest konnte nicht ausgeführt werden."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "Other users of this machine can read this key file. Restrict it with {command}."
+msgstr "Andere Benutzer dieses Computers können diese Schlüsseldatei lesen. Schränken Sie den Zugriff mit {command} ein."
+
+#: screens/settings/gcp_accounts.py
+msgid "Add a Google Cloud account"
+msgstr "Google-Cloud-Konto hinzufügen"
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "Edit the Google Cloud account {label}"
+msgstr "Google-Cloud-Konto {label} bearbeiten"
+
+#: screens/settings/gcp_accounts.py
+msgid "e.g. staging"
+msgstr "z. B. staging"
+
+#: screens/settings/gcp_accounts.py
+msgid "The file is only read, never copied or changed. A service account key or a gcloud login file is accepted."
+msgstr "Die Datei wird nur gelesen, nie kopiert oder geändert. Akzeptiert wird ein Dienstkontoschlüssel oder eine gcloud-Anmeldedatei."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "Uses the login made with {command}. Servonaut stores nothing of it."
+msgstr "Verwendet die mit {command} erstellte Anmeldung. Servonaut speichert nichts davon."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "The first account. Leave the label empty to show it as {label}."
+msgstr "Das erste Konto. Bleibt das Label leer, wird das Konto als {label} angezeigt."
+
+#: screens/settings/gcp_accounts.py
+msgid "Choose a key file, or sign in with this machine's Google login."
+msgstr "Wählen Sie eine Schlüsseldatei aus, oder melden Sie sich mit der Google-Anmeldung dieses Computers an."
+
+#: screens/settings/gcp_accounts.py
+msgid "Add at least one project ID."
+msgstr "Fügen Sie mindestens eine Projekt-ID hinzu."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "Project entry {number} is not a project ID. Use the ID, such as shop-prod-1234, not the project's name or number."
+msgstr "Projekteintrag {number} ist keine Projekt-ID. Verwenden Sie die ID, zum Beispiel shop-prod-1234, nicht den Namen oder die Nummer des Projekts."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "The project {project} is already listed by the account {account}."
+msgstr "Das Projekt {project} wird bereits vom Konto {account} aufgelistet."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "{zone} is not a zone name, such as europe-west1-b."
+msgstr "{zone} ist kein Zonenname wie zum Beispiel europe-west1-b."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "{user} is not a valid SSH user name."
+msgstr "{user} ist kein gültiger SSH-Benutzername."
+
+#: screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "Saved the Google Cloud account {label}."
+msgstr "Google-Cloud-Konto {label} gespeichert."
 
 #: screens/settings/hetzner_robot.py
 msgid "Use a separate Robot web-service login for each account. Edit the primary account or add another."
@@ -26771,6 +27274,22 @@ msgstr[1] "{count} eigene Server eingerichtet."
 #: screens/settings/panels/custom_servers.py
 msgid "Custom server changes are saved from the Custom servers screen."
 msgstr "Änderungen an eigenen Servern werden in der Ansicht „Eigene Server“ gespeichert."
+
+#: screens/settings/panels/gcp.py
+msgid "Google Cloud"
+msgstr "Google Cloud"
+
+#: screens/settings/panels/gcp.py
+msgid "Lists the Compute Engine servers of the projects you name. Servonaut never creates or deletes anything there. Start, stop and reset run only when you ask for them."
+msgstr "Listet die Compute-Engine-Server der von Ihnen angegebenen Projekte auf. Servonaut erstellt oder löscht dort nie etwas. Starten, Stoppen und Zurücksetzen werden nur ausgeführt, wenn Sie es verlangen."
+
+#: screens/settings/panels/gcp.py
+msgid "Google Cloud is switched on."
+msgstr "Google Cloud ist eingeschaltet."
+
+#: screens/settings/panels/gcp.py
+msgid "Google Cloud is switched off. Its servers leave the server list."
+msgstr "Google Cloud ist ausgeschaltet. Die Server von Google Cloud verschwinden aus der Serverliste."
 
 #: screens/settings/panels/general.py screens/settings/registry.py
 msgid "General"
@@ -28834,10 +29353,6 @@ msgid "Input device (blank = system default)"
 msgstr "Eingabegerät (leer = Systemstandard)"
 
 #: screens/settings/panels/voice.py
-msgid "default"
-msgstr "Standard"
-
-#: screens/settings/panels/voice.py
 msgid "Max seconds per recording"
 msgstr "Max. Sekunden pro Aufnahme"
 
@@ -29289,8 +29804,8 @@ msgstr "hetzner, cloud, server, image, standort, s3, kosten, robot, dedicated"
 
 #: screens/settings/registry.py
 msgctxt "search words"
-msgid "gcp, google, compute, project, zone, credentials, preview"
-msgstr "gcp, google, compute, projekt, zone, zugangsdaten, preview, vorschau"
+msgid "gcp, google, compute, project, zone, credentials, login, service account"
+msgstr "gcp, google, compute, projekt, project, zone, zugangsdaten, credentials, anmeldung, login, dienstkonto, service account"
 
 #: screens/settings/registry.py
 msgctxt "search words"
@@ -34694,6 +35209,13 @@ msgstr "Auswahl aller angezeigten Zeilen aufheben (Ctrl+N)"
 msgid "Sort: {order}"
 msgstr "Sortierung: {order}"
 
+#: widgets/fleet_notes.py
+#, python-brace-format
+msgid "+{count} more"
+msgid_plural "+{count} more"
+msgstr[0] "+{count} weitere"
+msgstr[1] "+{count} weitere"
+
 #: widgets/fleet_skeleton.py
 msgid "Rows appear as each provider answers. Esc stops the providers still loading."
 msgstr "Zeilen erscheinen, sobald ein Anbieter antwortet. Esc bricht die noch ladenden Anbieter ab."
@@ -34716,6 +35238,11 @@ msgstr "Priv."
 msgctxt "short field label"
 msgid "Host"
 msgstr "Host"
+
+#: widgets/fleet_values.py
+msgctxt "short field label"
+msgid "Proj"
+msgstr "Proj."
 
 #: widgets/fleet_values.py
 msgctxt "short field label"
