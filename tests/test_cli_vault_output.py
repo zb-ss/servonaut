@@ -204,7 +204,6 @@ _GUARDED_COMMANDS = [
     ("rename", "item-1", "--vault", _VAULT, "--name", "web"),
     ("delete", "item-1", "--vault", _VAULT),
     ("rotate", "--vault", _VAULT),
-    ("grants", "process", "--vault", _VAULT),
     ("exposures", "--vault", _VAULT),
     ("escrow", "setup", "--vault", _VAULT, "--label", "safe"),
 ]
@@ -248,3 +247,12 @@ def test_only_a_team_role_is_named_as_the_reason(vault, by_role):
 
     assert refused_by_role(refused, "rotate") is by_role
     assert refused_by_role({**vault, "permissions": {"rotate": True}}, "rotate") is False
+
+
+def test_a_member_can_still_approve_a_changed_identity(capsys):
+    called: list[str] = []
+
+    _run(_team_vault("member", called), "grants", "process", "--vault", _VAULT)
+
+    assert called == ["process_grants"]
+    assert "Only an owner or admin" not in capsys.readouterr().err

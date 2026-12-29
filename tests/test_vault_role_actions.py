@@ -14,9 +14,9 @@ _SAID = "Only an owner or admin of the team can do this."
 # What the selected vault has to allow before these buttons can be used.
 _GUARDED = (
     "vault_import", "vault_rename_key", "vault_delete_key", "vault_delete_keys", "vault_rotate",
-    "vault_grants", "vault_exposures", "vault_resolve_exposure", "vault_rotate_exposure",
+    "vault_exposures", "vault_resolve_exposure", "vault_rotate_exposure",
 )
-_KEYS = ("p", "n", "x", "D", "R", "g", "e", "o", "t")
+_KEYS = ("p", "n", "x", "D", "R", "e", "o", "t")
 
 
 def _vault(role: str, *, kind: str = "team", permissions: bool = True) -> dict:
@@ -80,7 +80,7 @@ async def test_a_member_gets_one_line_instead_of_a_form(size) -> None:
             for row in screen.query("#vault_actions .vault_group_buttons")
             if any(button.id in _GUARDED for button in row.query(Button))
         )
-        assert not {"e", "g"} & _footer(screen)
+        assert "e" not in _footer(screen)
         screen.query_one("#vault_table", DataTable).focus()
         for key in _KEYS:
             said.clear()
@@ -128,7 +128,7 @@ async def test_the_actions_follow_the_vault_under_the_cursor(size, monkeypatch) 
             await pilot.pause()
             assert _off(screen) == _hidden(screen) == expected
             assert ("vault_maintenance_group" in _gone(screen)) is bool(expected)
-            assert bool({"e", "g"} & _footer(screen)) is not expected
+            assert ("e" in _footer(screen)) is not bool(expected)
             assert app.focused is table
 
 
@@ -153,14 +153,35 @@ async def test_an_owner_refused_for_another_reason_sees_the_button_greyed_and_wh
 
     async with app.run_test(size=size) as pilot:
         screen = await _open(app, pilot)
-        assert _off(screen) == {"vault_rotate", "vault_grants"}
+        assert _off(screen) == {"vault_rotate"}
         assert _hidden(screen) == set()
         assert "can't be changed" in str(screen.query_one("#vault_inspector_facts", Static).render())
         screen.query_one("#vault_table", DataTable).focus()
-        for key in ("R", "g"):
-            await pilot.press(key)
-            await pilot.pause()
+        await pilot.press("R")
+        await pilot.pause()
         assert said == [] and app.screen is screen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", _SIZES)
+async def test_a_member_keeps_process_grants_to_approve_a_changed_identity(size) -> None:
+    asked: list[bool] = []
+
+    class _Service(_OnboardingService):
+        async def process_grants(self, **_kwargs):
+            asked.append(True)
+            return []
+
+    app = _StyledVaultHost(_Service(vaults=[_vault("member")]))
+
+    async with app.run_test(size=size) as pilot:
+        screen = await _open(app, pilot)
+        button = screen.query_one("#vault_grants", Button)
+        assert button.display and not button.disabled
+        assert "g" in _footer(screen)
+        screen.query_one("#vault_table", DataTable).focus()
+        await pilot.press("g")
+        await wait_until(lambda: asked)
 
 
 @pytest.mark.asyncio

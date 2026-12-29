@@ -1571,13 +1571,16 @@ def _not_an_item_id(args: argparse.Namespace, exc: Exception) -> Optional[str]:
 
 
 def _needed_permission(args: argparse.Namespace) -> Optional[str]:
-    """The vault permission this command needs, when it changes a vault or reads its exposures."""
+    """The vault permission this command needs, when it changes a vault or reads its exposures.
+
+    None for ``grants process``: a member approves a changed identity on this computer with it.
+    """
     command = args.vault_command
     if command == "escrow":
         return "manage" if args.vault_escrow_command == "setup" else None
     return {
         "import": "write_items", "rename": "write_items", "delete": "write_items",
-        "rotate": "rotate", "grants": "grant", "exposures": "view_exposures",
+        "rotate": "rotate", "exposures": "view_exposures",
     }.get(command)
 
 

@@ -126,17 +126,18 @@ _ACTIONS_NEEDING_THE_VAULT_KEY = (
     "vault_delete_key", "vault_delete_keys", "vault_resolve_exposure", "vault_rotate_exposure",
 )
 # The vault permission each of these actions needs; without it the action is off, and not
-# offered at all when the reader's role is why.
+# offered at all when the reader's role is why. "Process grants" is not one of them: a member
+# approves a changed identity on this computer with it.
 _NEEDED_PERMISSION = {
     "vault_import": "write_items", "vault_rename_key": "write_items", "vault_delete_key": "write_items",
-    "vault_delete_keys": "write_items", "vault_rotate": "rotate", "vault_grants": "grant",
+    "vault_delete_keys": "write_items", "vault_rotate": "rotate",
     "vault_exposures": "view_exposures", "vault_resolve_exposure": "view_exposures",
     "vault_rotate_exposure": "view_exposures",
 }
 # Their keys. Each still answers, with who may do this, when the reader's role rules it out.
 _GUARDED_KEYS = {
     "p": "vault_import", "n": "vault_rename_key", "x": "vault_delete_key", "D": "vault_delete_keys",
-    "R": "vault_rotate", "g": "vault_grants", "e": "vault_exposures", "o": "vault_resolve_exposure",
+    "R": "vault_rotate", "e": "vault_exposures", "o": "vault_resolve_exposure",
     "t": "vault_rotate_exposure",
 }
 # Actions whose role marks them as risky; the suggested next step never replaces it.
@@ -4588,8 +4589,6 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._status(tr("Roster loaded. Compare safety numbers before approving a changed identity."))
 
     def action_grants(self) -> None:
-        if "vault_grants" in self._forbidden_actions(self._selected_vault())[0]:
-            return  # off for this vault
         if not self._allows_identity_action("ready"):
             return
         selected = self._selected_vault()
