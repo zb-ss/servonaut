@@ -273,11 +273,10 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     DEFAULT_CLASSES = "dialog-screen"
     # Escape is the Cancel button: it sets was_cancelled the same way.
     BINDINGS = [Binding("escape", "press_button('vault_recovery_cancel')", tr("Cancel"), show=False)]
-    # The key, two re-entry fields and the buttons need more rows than a bare
-    # 24-row terminal leaves under the toast lane and frame padding, so only
-    # the shortest terminals take the shared compact chrome; from 29 rows the
-    # dialog is laid out as before.
-    VERTICAL_BREAKPOINTS = [(0, DIALOG_MINIMAL), (29, DIALOG_ROOMY)]
+    # The key is shown once, so all of it is in view without scrolling. With the
+    # two re-entry fields and the buttons that needs 39 rows; a shorter terminal
+    # takes the shared compact chrome.
+    VERTICAL_BREAKPOINTS = [(0, DIALOG_MINIMAL), (39, DIALOG_ROOMY)]
 
     def __init__(self, recovery_key: str, *, cancel_hint: str = "") -> None:
         super().__init__()
