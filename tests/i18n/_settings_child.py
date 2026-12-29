@@ -32,6 +32,7 @@ SERVICE_TEXTS = [
 EXAMPLES = ["sample-1", "sample-2", "ssh -W %h:%p bastion"]
 ACCOUNTS = ["aws", "ovh", "ovh-eu", "hetzner", "hetzner-robot", "gcp"]
 PROVIDERS = ["servonaut", "openai", "anthropic", "gemini", "ollama"]
+PAGE_LOAD_SECONDS = 60
 # The pages run as a release candidate: unlike "2.0.0", its version has letters in it,
 # which must not count as a word that nobody translated.
 CANDIDATE = "2.0.0rc1"
@@ -75,6 +76,9 @@ async def _collect() -> dict[str, object]:
         pages = {}
         for spec in PANELS:
             screen._switch_to(spec.id)
+            await pilot.pause()
+            # Some pages read their state first and show only a spinner until then.
+            await asyncio.wait_for(app.workers.wait_for_complete(), PAGE_LOAD_SECONDS)
             await pilot.pause()
             pages[spec.id] = page_texts(screen._panels[spec.id])
         navigation = page_texts(screen.query_one("#settings-nav"))
