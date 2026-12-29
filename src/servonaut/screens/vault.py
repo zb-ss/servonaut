@@ -2502,8 +2502,9 @@ class VaultScreen(
     def _sync_presentation_state(self) -> None:
         """Show the existing allowed controls without changing their guards."""
         self.set_class(self._identity_state != "ready", "-identity-pending")
-        self.set_class(self._identity_state == "update_required", "-update-required")
-        self.set_class(bool(self._busy_work), "-vault-busy")
+        self.set_class(self._identity_state == "update_required", "-update-required", update=False)  # no rule uses it
+        # Its only rule needs "-identity-pending" too. Without that, restyling the screen would only take time.
+        self.set_class(bool(self._busy_work), "-vault-busy", update=self._identity_state != "ready")
         self.set_class(
             self._identity_state in {"unverified", "custody_unavailable", "update_required"},
             "-identity-error",
