@@ -14,6 +14,7 @@ from servonaut.services.redaction_service import RedactionService
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.reported_holder import saved_under
 
+from tests.format2_position import SWITCHED_ON
 from tests._async_bounds import wait_until
 from tests.test_vault_screen import _OnboardingService, _StyledVaultHost
 
@@ -50,7 +51,7 @@ async def test_the_status_line_and_inspector_explain_an_unopenable_personal_vaul
         assert "Your personal vault cannot be opened any more" in _text(screen, "#vault_status")
         facts = _text(screen, "#vault_inspector_facts")
         assert "State: cannot be opened" in facts
-        assert "no device and no recovery key holds its key" in facts
+        assert f"no device and no {'vault ' if SWITCHED_ON else ''}recovery key holds its key" in facts
         assert "choose Start over on the Vault screen" in facts
 
 
@@ -376,7 +377,8 @@ async def test_demo_mode_hides_the_vault_name_in_the_due_key_change(size) -> Non
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role, says", [
-    ("owner", "must be changed (Rotate vault key)"), ("member", "Ask an owner or admin"),
+    ("owner", f"must be changed ({'Change' if SWITCHED_ON else 'Rotate'} vault key)"),
+    ("member", "Ask an owner or admin"),
 ])
 async def test_a_key_change_the_service_asks_for_is_said(role, says) -> None:
     row = {**_team(), "my_role": role, "rotation": {"required": True}}

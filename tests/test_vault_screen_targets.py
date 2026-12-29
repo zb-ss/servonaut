@@ -20,6 +20,7 @@ from servonaut.screens.vault_import_modal import VaultImportModal
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.removed_keys import returned_keys
 from servonaut.services.vault.team_vault_client import VaultRotationBlockedError
+from tests.format2_position import SWITCHED_ON
 from tests._async_bounds import wait_until
 from tests._vault_target_harness import (
     VAULT_A, VAULT_B, FakeVaultService, VaultHost, move_cursor, press, ready, settle, short,
@@ -55,7 +56,7 @@ async def _import_target(app: Any, pilot: Any) -> str:
 
 async def _rotate(app: Any, pilot: Any) -> None:
     await press(app, pilot, "vault_rotate")
-    await _confirm_typed(app, pilot, "ROTATE")
+    await _confirm_typed(app, pilot, "CHANGE" if SWITCHED_ON else "ROTATE")
 
 
 async def _grants(app: Any, pilot: Any) -> None:
@@ -214,7 +215,7 @@ async def test_the_reason_of_a_refused_rotation_stays_on_the_screen(size: tuple[
         assert vault_screen(app).region.contains_region(status.region)
         notice = [note.message for note in app._notifications]
         assert not any(command in message for message in notice)
-        assert any("not rotated" in message for message in notice)
+        assert any(("not changed" if SWITCHED_ON else "not rotated") in message for message in notice)
 
 
 async def test_a_finished_rotation_is_said_in_one_sentence() -> None:

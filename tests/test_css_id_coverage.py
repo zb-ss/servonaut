@@ -351,6 +351,15 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         # their look comes from the shared button, header and workspace rules.
         "vault_lost_devices",
         "vault_start_over",
+        # The newer vault format's actions: found by id to show and enable them; their look
+        # comes from the shared button, header and group rules.
+        "vault_new_recovery_key",
+        "vault_recover_vault",
+        "vault_recovery_group",
+        "vault_recovery_keys",
+        "vault_remove_recovery_key",
+        "vault_upgrade",
+        "vault_recovery_sheet",  # Reason: Static line inside VaultRecoveryConfirmModal; dialog text styling
         "vso_account",
         "vso_actions",
         "vso_back",

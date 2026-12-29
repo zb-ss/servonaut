@@ -27,6 +27,7 @@ from servonaut.services.vault.errors import SSH_CA_SWITCHED_OFF
 from servonaut.styles import CSS_FILES
 from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.widgets.action_button import ActionButton
+from tests.format2_position import SWITCHED_ON
 from tests._async_bounds import wait_for_layout, wait_until
 
 def test_vault_screen_exposes_safe_metadata_actions() -> None:
@@ -273,7 +274,8 @@ async def test_narrow_vault_keeps_metadata_visible_and_scrolls_clear_actions() -
         action_scroll = screen.query_one("#vault_action_scroll", VerticalScroll)
         assert action_scroll.region.height <= 10
         assert screen.query_one("#vault_rotate_exposure", ActionButton).words == "Rotate exposed SSH key"
-        assert screen.query_one("#vault_rotate", ActionButton).words == "Rotate vault key"
+        assert screen.query_one("#vault_rotate", ActionButton).words == (
+            "Change vault key" if SWITCHED_ON else "Rotate vault key")
 
         first = screen.query_one("#vault_refresh", Button)
         last = screen.query_one("#vault_rotate", Button)
