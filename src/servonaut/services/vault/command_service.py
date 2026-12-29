@@ -14,6 +14,7 @@ import functools
 import hmac
 import inspect
 import logging
+import math
 import os
 import platform as platform_module
 import re
@@ -1248,9 +1249,14 @@ class VaultCommandService:
         if (
             isinstance(initial, bool) or not isinstance(initial, (int, float)) or initial <= 0
             or isinstance(maximum, bool) or not isinstance(maximum, (int, float)) or maximum < initial
+            or not math.isfinite(maximum)
         ):
             raise VaultStateError("vault approval polling configuration is invalid")
-        return min(float(initial) * (2 ** attempt), float(maximum))
+        # A wait can last for hours: stop doubling at the maximum, a float can't
+        # hold the power of two of a large attempt number.
+        if attempt >= math.ceil(math.log2(maximum) - math.log2(initial)):
+            return float(maximum)
+        return min(math.ldexp(float(initial), attempt), float(maximum))
 
     def set_device_pending_callback(
         self, callback: Callable[[Mapping[str, Any]], Any] | None,
@@ -4880,6 +4886,10 @@ class VaultCommandService:
 
     async def ca_status(self, *, team: str) -> dict[str, Any]:
         return (await self._ca(team).get_status()).to_dict()
+
+    async def ca_server_names(self, *, team: str) -> dict[str, str]:
+        """Shared server names by id; empty when they can't be read."""
+        return await self._team_server_names(team)
 
     async def ca_enable(self, *, team: str) -> dict[str, Any]:
         return (await self._ca(team).enable()).to_dict()

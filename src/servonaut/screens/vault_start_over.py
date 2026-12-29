@@ -44,6 +44,7 @@ from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickBox
 from servonaut.widgets.workspace.controls import WorkspaceControls
 from servonaut.widgets.workspace.screen import WorkspaceScreen
 
@@ -402,7 +403,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
         """One checkbox for each printed key, and one for any other: none is ticked."""
         review = self._review
         asked: list[Optional[tuple[str, str, str]]] = [*review.recovery_keys, None] if review.newer else []
-        self._ticks = [(Checkbox(literal(self._scrub(self._key_question(key)))), key) for key in asked]
+        self._ticks = [(TickBox(literal(self._scrub(self._key_question(key)))), key) for key in asked]
         holder = self.query_one("#vso_keys", Vertical)
         holder.remove_children()
         holder.mount_all([box for box, _key in self._ticks])

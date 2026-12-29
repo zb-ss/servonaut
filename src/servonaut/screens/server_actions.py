@@ -55,6 +55,7 @@ from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.dialogs import (
     DialogActions, DialogBody, DialogFrame, DialogNotificationSpace,
 )
+from servonaut.widgets.tick_boxes import TickBox
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.screens._busy_work import BusyJob, BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -549,8 +550,8 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
                 Button(action_label(tr("Fetch host key"), "ctrl+t"), id="vault_bind_fetch_host_key", classes="-hidden"),
             ))
             if not self._team:
-                rows.append(Checkbox(tr("I checked these fingerprints: pin them"), value=False, id="vault_bind_use_trusted",
-                                     disabled=True, classes="-hidden"))
+                rows.append(TickBox(tr("I checked these fingerprints: pin them"), value=False, id="vault_bind_use_trusted",
+                                    disabled=True, classes="-hidden"))
             rows.append(
                 Input(placeholder=tr("Or paste verified OpenSSH host keys, comma separated"), id="vault_bind_host_keys"),
             )

@@ -33,6 +33,7 @@ from servonaut.widgets.dialogs import (
     DialogNotificationSpace,
 )
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickBox
 from servonaut.widgets.workspace.controls import WorkspaceControls
 from servonaut.widgets.workspace.screen import WorkspaceScreen
 
@@ -242,7 +243,7 @@ class _Entry(Vertical):
             words = tr("Replace both with the handed-over ones (one answer for the pair)")
         else:
             words = tr("Replace with the handed-over value")
-        yield Checkbox(words, id=f"vdf_take_{self._index}", compact=True)
+        yield TickBox(words, id=f"vdf_take_{self._index}", compact=True)
 
     def on_mount(self) -> None:
         self.border_title = literal(self._title())

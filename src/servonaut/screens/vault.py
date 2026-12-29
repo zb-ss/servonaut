@@ -71,12 +71,13 @@ from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services import format2_switch
 from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.app_update import client_switch, needs_app_update
+from servonaut.services.vault.role_limits import refused_by_role
 from servonaut.services.vault.start_over import is_closed_personal, offer, shows_newer_format, vault_state
 from servonaut.services.vault.display import (
     safety_number,
     IdentityApprovalRequest, approval_title, device_status_label, grant_summary, key_change_refusal,
     key_change_required, markup_literal, may_change_vault_key, member_approval_lines, own_identity_reported,
-    registered_question_who, role_label, roster_status_label,
+    registered_question_who, role_label, roster_status_label, vault_allows,
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
     shown_text, strip_terminal_controls, terminal_safe,
 )
@@ -93,6 +94,7 @@ from servonaut.widgets.action_button import ActionButton, ActionRow, action_labe
 from servonaut.widgets.filterable_selection import SortOrder
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickList
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.dialogs import (
     DIALOG_MINIMAL,
@@ -145,6 +147,21 @@ _ACTIONS_NEEDING_THE_VAULT_KEY = (
     "vault_delete_key", "vault_delete_keys", "vault_resolve_exposure", "vault_rotate_exposure",
     "vault_new_recovery_key", "vault_upgrade",
 )
+# The vault permission each of these actions needs; without it the action is off, and not
+# offered at all when the reader's role is why. "Process grants" is not one of them: a member
+# approves a changed identity on this computer with it.
+_NEEDED_PERMISSION = {
+    "vault_import": "write_items", "vault_rename_key": "write_items", "vault_delete_key": "write_items",
+    "vault_delete_keys": "write_items", "vault_rotate": "rotate",
+    "vault_exposures": "view_exposures", "vault_resolve_exposure": "view_exposures",
+    "vault_rotate_exposure": "view_exposures",
+}
+# Their keys. Each still answers, with who may do this, when the reader's role rules it out.
+_GUARDED_KEYS = {
+    "p": "vault_import", "n": "vault_rename_key", "x": "vault_delete_key", "D": "vault_delete_keys",
+    "R": "vault_rotate", "e": "vault_exposures", "o": "vault_resolve_exposure",
+    "t": "vault_rotate_exposure",
+}
 # Actions whose role marks them as risky; the suggested next step never replaces it.
 _FIXED_ROLES = frozenset({
     "vault_rotate", "vault_recovery_rotate", "vault_reset", "vault_delete_key",
@@ -663,7 +680,7 @@ class VaultSharedServerPicker(Vertical):
     def compose(self) -> ComposeResult:
         yield Select([], prompt=tr("Loading teams…"), disabled=True, id=self._team_id)
         if self._multiple:
-            servers = SelectionList[str](id=self._server_id, disabled=True)
+            servers = TickList[str](id=self._server_id, disabled=True)
             servers.display = False
             yield servers
         else:
@@ -1007,7 +1024,7 @@ class VaultImportedReferenceModal(ButtonKeysMixin, ModalScreen[Optional[dict[str
                     "Use a server's Use vault key action to bind an imported key to personal or shared servers. "
                     "No server binding or Bitwarden reference will change until you confirm later steps.")
                 ),
-                SelectionList(*self._options({0}), id="vault_import_bind_list"),
+                TickList(*self._options({0}), id="vault_import_bind_list"),
             ),
             actions=DialogActions(
                 Button(action_label(tr("Keep references"), "esc"), id="vault_import_bind_cancel"),
@@ -1414,6 +1431,7 @@ class VaultScreen(
     VaultScreen #vault_cancel_wait.-shown { display: block; }
     VaultScreen #vault_bind_key { width: 1fr; }
     VaultScreen .vault-newer { display: none; }
+    VaultScreen .-not-allowed { display: none; }
     """
 
     BINDINGS = [
@@ -1450,6 +1468,8 @@ class VaultScreen(
         Binding("z", "press_button('vault_remove_recovery_key')", tr("Remove key"), show=False),
         Binding("U", "press_button('vault_upgrade')", tr("Stronger encryption"), show=False),
         Binding("V", "press_button('vault_recover_vault')", tr("Recover this vault"), show=False),
+        # Tried when the binding above for the same key is off.
+        *(Binding(key, f"role_refusal('{button_id}')", show=False) for key, button_id in _GUARDED_KEYS.items()),
     ]
 
     _READY_ACTIONS = (
@@ -1469,6 +1489,10 @@ class VaultScreen(
     def __init__(self) -> None:
         super().__init__()
         self._setup_running = False
+        # Actions the selected vault does not allow, and those of them the reader's role
+        # rules out, as last applied.
+        self._not_allowed: frozenset[str] = frozenset()
+        self._role_hidden: frozenset[str] = frozenset()
         self._vaults: list[dict[str, Any]] = []
         # The identity status read with the vault list: what may be said about an unopenable vault.
         self._identity_status: Mapping[str, Any] = {}
@@ -1684,9 +1708,14 @@ class VaultScreen(
         self._show_newer_buttons()
 
     def _describe_key(self, key: str, description: str) -> None:
-        """What this screen's key help says for *key*; the class's bindings stay as they are."""
+        """What this screen's key help says for *key*; the class's bindings stay as they are.
+
+        The key's answer for a role that may not use it stays without a description.
+        """
         bindings = self._bindings.key_to_bindings
-        bindings[key] = [replace(binding, description=description) for binding in bindings[key]]
+        bindings[key] = [
+            replace(binding, description=description) if binding.description else binding for binding in bindings[key]
+        ]
 
     def _show_newer_buttons(self) -> None:
         """Show the newer format's controls that work and are offered now; the others take no room."""
@@ -2132,7 +2161,8 @@ class VaultScreen(
             vault = self._selected_vault()
             if vault is not None:
                 self._selected_vault_id = str(vault.get("vault_id") or "") or None
-                if needs_app_update(vault, self._format_switch()) != self._selected_needs_update:
+                if (needs_app_update(vault, self._format_switch()) != self._selected_needs_update
+                        or self._forbidden_actions(vault) != (self._not_allowed, self._role_hidden)):
                     self._apply_action_state()  # its actions go off, or come back, with the row
         self._selection_changed()
 
@@ -2545,12 +2575,12 @@ class VaultScreen(
         """Enable the actions this identity state allows, none while work runs."""
         idle = not self._busy_work
         state = self._identity_state
+        focused = self.focused
         try:
             for button_id in self._READY_ACTIONS:
                 self.query_one(f"#{button_id}", Button).disabled = not (idle and state == "ready")
             selected = self._selected_vault()
-            if selected is not None and not may_change_vault_key(selected):
-                self.query_one("#vault_rotate", Button).disabled = True
+            self._apply_forbidden(*self._forbidden_actions(selected), focused)
             self._selected_needs_update = selected is not None and needs_app_update(selected, self._format_switch())
             if self._selected_needs_update:
                 for button_id in _ACTIONS_NEEDING_THE_VAULT_KEY:
@@ -2587,6 +2617,8 @@ class VaultScreen(
         if self._unsupported and action != "back":
             if any(binding.action.partition("(")[0] == action for binding in VaultScreen.BINDINGS):
                 return False
+        if action == "role_refusal":
+            return self._role_rules_out(str(parameters[0])) and super().check_action(action, parameters)
         if action in self._READY_KEYS and self._identity_state not in ("ready", "update_required"):
             return False
         # Keys leave the footer with their buttons.
@@ -2597,7 +2629,62 @@ class VaultScreen(
             shown = self._find_button(button)
             if shown is None or not shown.display:
                 return False
+        if button in self._not_allowed:
+            return False
         return super().check_action(action, parameters)
+
+    def _forbidden_actions(self, vault: Optional[Mapping[str, Any]]) -> tuple[frozenset[str], frozenset[str]]:
+        """The buttons of the actions *vault* does not allow, and those the reader's role rules out.
+
+        A vault that takes a newer Servonaut to open refuses for that reason only, and
+        an update ends it: its buttons stay, greyed.
+        """
+        switch = self._format_switch()
+        if vault is None or needs_app_update(vault, switch):
+            return frozenset(), frozenset()
+        not_allowed = frozenset(
+            button_id for button_id, permission in _NEEDED_PERMISSION.items()
+            if not vault_allows(vault, permission)
+        )
+        return not_allowed, frozenset(
+            button_id for button_id in not_allowed if refused_by_role(vault, _NEEDED_PERMISSION[button_id], switch)
+        )
+
+    def _apply_forbidden(
+        self, not_allowed: frozenset[str], role_hidden: frozenset[str], focused: Optional[Widget],
+    ) -> None:
+        """Disable what the vault does not allow; take what the role rules out off the screen.
+
+        A row or group with nothing left in it goes too.
+        """
+        changed = role_hidden != self._role_hidden
+        self._not_allowed, self._role_hidden = not_allowed, role_hidden
+        for button_id in not_allowed:
+            self.query_one(f"#{button_id}", Button).disabled = True
+        if focused is not None and focused.id in not_allowed:
+            self.query_one("#vault_table", DataTable).focus()
+        if not changed:
+            return
+        for button_id in _NEEDED_PERMISSION:
+            self.query_one(f"#{button_id}", Button).set_class(button_id in role_hidden, "-not-allowed")
+        for box in self.query("#vault_actions .vault_group_buttons, #vault_actions .vault_action_group"):
+            buttons = list(box.query(Button))
+            box.set_class(
+                any(button.id in role_hidden for button in buttons)
+                and all(button.id in role_hidden or not button.display for button in buttons),
+                "-not-allowed",
+            )
+        for row in self.query(ActionRow):
+            row.fit()
+
+    def _role_rules_out(self, button_id: str) -> bool:
+        """Whether only the reader's role stands between them and this action."""
+        if button_id not in self._role_hidden or self._identity_state != "ready":
+            return False
+        return not self._busy_work
+
+    def action_role_refusal(self, button_id: str) -> None:
+        self.app.notify(tr("Only an owner or admin of the team can do this."), severity="warning", markup=False)
 
     def _sync_presentation_state(self) -> None:
         """Show the existing allowed controls without changing their guards."""
@@ -3965,6 +4052,8 @@ class VaultScreen(
         return f"{label}: {self.failure_reason(error)}"
 
     def action_exposures(self) -> None:
+        if "vault_exposures" in self._forbidden_actions(self._selected_vault())[0]:
+            return  # off for this vault
         if not self._allows_identity_action("ready"):
             return
         selected = self._selected_vault()

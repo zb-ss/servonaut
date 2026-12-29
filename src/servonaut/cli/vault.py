@@ -73,6 +73,7 @@ from servonaut.services.vault.reset_impact import replaced_recovery_key_note, sp
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
 from servonaut.services.format2_switch import release_switch
 from servonaut.services.vault import recovery_setup
+from servonaut.services.vault.role_limits import OWNER_OR_ADMIN_ONLY, refused_by_role
 from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault import upgrade as upgrade_rules
 
@@ -2140,6 +2141,38 @@ def _not_an_item_id(args: argparse.Namespace, exc: Exception) -> Optional[str]:
             f"`servonaut vault items --vault {shlex.quote(terminal_safe(vault))} --names`.")
 
 
+def _needed_permission(args: argparse.Namespace) -> Optional[str]:
+    """The vault permission this command needs, when it changes a vault or reads its exposures.
+
+    None for ``grants process``: a member approves a changed identity on this computer with it.
+    """
+    command = args.vault_command
+    if command == "escrow":
+        return "manage" if args.vault_escrow_command == "setup" else None
+    return {
+        "import": "write_items", "rename": "write_items", "delete": "write_items",
+        "rotate": "rotate", "exposures": "view_exposures",
+    }.get(command)
+
+
+async def _ruled_out_by_role(services: Any, args: argparse.Namespace) -> bool:
+    """Whether the reader's role in the named vault rules the command out, asked before any question."""
+    permission = _needed_permission(args)
+    vault_id = getattr(args, "vault", None)
+    if permission is None or not vault_id:
+        return False
+    try:
+        vaults = await _invoke(services, "list_vaults")
+    except Exception:  # the command itself reports what is wrong
+        logger.debug("Could not read the role in the vault", exc_info=True)
+        return False
+    switch = _switch_of(services)
+    return any(
+        isinstance(row, Mapping) and row.get("vault_id") == vault_id and refused_by_role(row, permission, switch)
+        for row in (vaults if isinstance(vaults, list) else [])
+    )
+
+
 async def _handle(args: argparse.Namespace) -> int:
     command = args.vault_command
     output = bool(getattr(args, "json", False))
@@ -2149,6 +2182,9 @@ async def _handle(args: argparse.Namespace) -> int:
         if getattr(args, "vault", None):
             args._raw_vault = args.vault
             args.vault = await _vault_id(services, args.vault)
+        if await _ruled_out_by_role(services, args):
+            print(OWNER_OR_ADMIN_ONLY, file=sys.stderr)
+            return _EXIT_ERROR
         if command == "status":
             status = await _invoke(services, "status")
             step = await _next_step(services, status)

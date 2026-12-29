@@ -25,6 +25,7 @@ from servonaut.services.vault.removed_keys import short_id
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickBox
 from servonaut.widgets.workspace.controls import WorkspaceControls
 from servonaut.widgets.workspace.screen import WorkspaceScreen
 
@@ -284,7 +285,7 @@ class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScr
                         with Vertical(classes="vkc_person"):
                             yield Static(self._identity(entries), classes="vkc_identity")
                             yield Static(self._items_text(entries), classes="vkc_items")
-                            yield Checkbox(literal(self._keep_words(entries)), id=f"vkc_keep_{number}", compact=True)
+                            yield TickBox(literal(self._keep_words(entries)), id=f"vkc_keep_{number}", compact=True)
                 if not self._reported:  # there the warning says it
                     yield shown("vkc_leave_out")
                 yield shown("vkc_fixed")
