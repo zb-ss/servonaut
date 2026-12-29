@@ -299,14 +299,10 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     DEFAULT_CLASSES = "dialog-screen"
     # Escape is the Cancel button: it sets was_cancelled the same way.
     BINDINGS = [Binding("escape", "press_button('vault_recovery_cancel')", tr("Cancel"), show=False)]
-    # The key, two re-entry fields and the buttons need more rows than a bare
-    # 24-row terminal leaves under the toast lane and frame padding, so only
-    # the shortest terminals take the shared compact chrome; from 29 rows the
-    # dialog is laid out as before.
-    VERTICAL_BREAKPOINTS = [(0, DIALOG_MINIMAL), (29, DIALOG_ROOMY)]
-    # A dialog with a sheet line has a row more to show: it takes the compact chrome and
-    # drops the empty rows round the key up to a taller terminal.
-    SHEET_BREAKPOINTS = [(0, DIALOG_MINIMAL), (33, DIALOG_ROOMY)]
+    # The key is shown once, so all of it is in view without scrolling. With the
+    # two re-entry fields, the buttons and a line about the sheet that needs 42
+    # rows; a shorter terminal takes the shared compact chrome.
+    VERTICAL_BREAKPOINTS = [(0, DIALOG_MINIMAL), (42, DIALOG_ROOMY)]
 
     def __init__(
         self, recovery_key: str, *, cancel_hint: str = "", heading: str = "", sheet: str = "",
@@ -317,8 +313,6 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
         *sheet* is what to write on the paper above the key.
         """
         super().__init__()
-        if sheet:
-            self.VERTICAL_BREAKPOINTS = self.SHEET_BREAKPOINTS
         self._recovery_key = recovery_key
         self._cancel_hint = cancel_hint
         self._heading = heading
@@ -366,15 +360,6 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
             ),
             size="large", id="vault_recovery_confirm_modal",
         )
-
-    def on_resize(self) -> None:
-        if not self._sheet:
-            return
-        # Set on the widget: a stylesheet rule of the dialog would lose to the app's own.
-        compact = self.size.height < self.SHEET_BREAKPOINTS[1][0]
-        for key in self.query("#vault_recovery_key"):
-            key.styles.margin = 0 if compact else None
-            key.styles.padding = 0 if compact else None
 
     @staticmethod
     def _mismatch_notice() -> Static:

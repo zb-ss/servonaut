@@ -20,6 +20,7 @@ from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.vault import VaultRecoveryConfirmModal, VaultScreen
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.widgets.action_button import ActionButton
+from servonaut.widgets.dialogs.frame import DialogBody
 from tests._async_bounds import wait_until
 from tests.test_vault_screen import _StyledVaultHost, _VaultStatusService
 from tests.test_vault_workspace_views import _Service, _ready
@@ -306,12 +307,10 @@ async def test_the_key_dialog_keeps_its_words_when_the_caller_gives_none() -> No
         assert heading == "Record this recovery key offline. It will not be shown again."
         assert cancel.startswith("Cancel") and confirm == "Confirm"
         assert not dialog.query("#vault_recovery_sheet")
-        assert dialog.query_one("#vault_recovery_key").styles.margin.top == 1
-        assert dialog.has_class("-dialog-roomy"), "a dialog without a sheet line keeps its chrome"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("size", _SIZES)
+@pytest.mark.parametrize("size", [*_SIZES, (100, 28), (100, 41), (100, 42)])
 async def test_the_key_dialog_with_a_sheet_line_keeps_everything_in_view(size) -> None:
     app = _StyledVaultHost(_SwitchedService(on=True))
     async with app.run_test(size=size) as pilot:
@@ -330,3 +329,4 @@ async def test_the_key_dialog_with_a_sheet_line_keeps_everything_in_view(size) -
             widget = dialog.query_one(selector)
             assert widget.region.height > 0
             assert dialog.find_widget(widget).visible_region == widget.region, selector
+        assert dialog.query_one(DialogBody).max_scroll_y == 0
