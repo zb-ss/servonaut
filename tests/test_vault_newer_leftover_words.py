@@ -52,7 +52,9 @@ async def test_the_key_help_uses_the_words_of_the_buttons(on, vault_key, own_key
         described = {key: screen._bindings.get_bindings_for_key(key)[0].description for key in ("R", "K")}
 
         assert described == {"R": vault_key, "K": own_key}
-        declared = {binding.key: binding.description for binding in VaultScreen.BINDINGS}
+        answers = [b.description for key in ("R", "K") for b in screen._bindings.get_bindings_for_key(key)[1:]]
+        assert answers == [""]  # what "R" says to a member is no action of its own
+        declared = {binding.key: binding.description for binding in VaultScreen.BINDINGS if binding.description}
         assert (declared["R"], declared["K"]) == ("Rotate vault key", "Rotate recovery key")
 
     # Another screen of the same class starts with the class's words again.
@@ -94,7 +96,8 @@ def _team(role: str = "owner") -> dict:
 def test_the_owner_is_sent_to_the_button_that_recovers() -> None:
     said = blocked_sentence("team_escrow", _team(), str, newer=True)
 
-    assert "choose Recover this vault." in said and "`servonaut" not in said
+    # The next-step line beside it names the button.
+    assert said.endswith("can be opened with its printed vault recovery key.") and "`servonaut" not in said
 
 
 def test_without_the_button_the_command_stays() -> None:

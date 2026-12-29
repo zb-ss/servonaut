@@ -11,6 +11,7 @@ from textual.widgets import DataTable, Static
 from servonaut.i18n import tr, trc, trn
 from servonaut.screens._vault_command_words import failure_words, said_words
 from servonaut.screens._vault_questions import VaultQuestions
+from servonaut.services.vault import recovery_setup
 from servonaut.services.vault.display import rotation_summary
 from servonaut.services.vault.errors import CONTACT_URL, VaultUserError
 from servonaut.services.vault.removed_keys import short_id
@@ -110,12 +111,20 @@ class RecoveryKeysPart:
         return True
 
     def _offers_new_recovery_key(self, selected: Optional[Mapping[str, Any]]) -> bool:
-        """Whether a new recovery key can be made here."""
-        return self._table_mode == "recovery_keys" and selected is not None and self._recovery_may_remove
+        """Whether a new recovery key can be made here: in its view, or where it is the next step."""
+        if selected is None:
+            return False
+        if self._table_mode == "vaults":
+            return self._noted_action(selected) == "vault_new_recovery_key"
+        return (self._table_mode == "recovery_keys" and self._recovery_may_remove
+                and recovery_setup.new_key_helps(selected))
 
     def _offers_remove_recovery_key(self, selected: Optional[Mapping[str, Any]]) -> bool:
         """Whether a recovery key can be removed here."""
-        return self._offers_new_recovery_key(selected) and self._selected_recovery_key() is not None
+        return (
+            self._table_mode == "recovery_keys" and selected is not None and self._recovery_may_remove
+            and self._selected_recovery_key() is not None
+        )
 
     def _selected_recovery_key(self) -> Optional[Mapping[str, Any]]:
         if self._table_mode != "recovery_keys":
@@ -167,6 +176,7 @@ class RecoveryKeysPart:
     def _show_recovery_keys(self, vault_id: str, listed: Any) -> None:
         answer = listed if isinstance(listed, Mapping) else {}
         self._recovery_keys = [dict(row) for row in answer.get("recovery_keys") or () if isinstance(row, Mapping)]
+        self._read_went_through(vault_id)
         self._recovery_may_remove = answer.get("may_remove") is True
         self._selected_vault_id = vault_id
         self._table_mode = "recovery_keys"
@@ -186,18 +196,28 @@ class RecoveryKeysPart:
                 kept[(vault_id, str(row.get("escrow_id") or ""))] = (_label_of(row), self._recovery_may_remove)
         self._newer_listed_again = kept
 
+    def _personal_limit(self) -> str:
+        """What a personal vault's recovery keys cannot do, after what else is said of them."""
+        vault = self._selected_vault()
+        if vault is None or recovery_setup.new_key_helps(vault):
+            return ""
+        return tr("A recovery key can't open your personal vault after an identity reset yet. What brings it back "
+                  "on a new computer is your identity recovery key.")
+
     def _recovery_list_status(self, vault_id: str) -> str:
         for (noted_vault, key), (label, may_remove) in (self._newer_listed_again or {}).items():
             if noted_vault == vault_id:
                 return self._listed_again_sentence(vault_id, key, label, may_remove)
         rows = self._recovery_keys
         if not rows:
-            return tr("This vault has no recovery key.")
+            said = [tr("This vault has no recovery key."), self._personal_limit()]
+            return " ".join(filter(None, said))
         opens = sum(row.get("opens_current_vault_key") is True for row in rows)
-        return trn(
+        loaded = trn(
             "Recovery keys loaded. {count} of {total} opens the vault now.",
             "Recovery keys loaded. {count} of {total} open the vault now.",
             count=opens, total=len(rows))
+        return " ".join(filter(None, [loaded, self._personal_limit()]))
 
     def _listed_again_sentence(self, vault_id: str, key: str, label: str, may_remove: bool) -> str:
         said = tr(
@@ -273,7 +293,9 @@ class RecoveryKeysPart:
             title if state is None else Content.assemble(title, "  ", (state, "$text-warning")),
             self._fact(tr("ID"), f"{key} {printed}"),
             self._fact(tr("Opens the vault now"), self._opens_word(row)),
-            self._fact(tr("Made"), _written_day(row.get("added"))),
+            # With the newer format on the date reads as the table beside it has it.
+            self._fact(tr("Made"), str(row.get("added") or "")[:10] or "-" if self._newer_on()
+                       else _written_day(row.get("added"))),
         ]
         details = self._recovery_key_details(row)
         if not self._recovery_may_remove:
@@ -364,6 +386,7 @@ class RecoveryKeysPart:
 
     async def _after_recovery_change(self, vault_id: str, said: str) -> Optional[list[dict[str, Any]]]:
         """Show the list as it is now, then what happened; None when the list can't be read."""
+        self._vaults_stale = True
         rows = None
         try:
             async with self._busy(tr("Loading the vault's recovery keys…")):
@@ -461,7 +484,7 @@ class RecoveryKeysPart:
                        "({reason}).", reason=self.scrub_text(self.failure_reason(exc)), **named)]
             next_step = tr("Next: Change vault key")
         else:
-            said = [tr("Recovery key “{label}” ({key}) was removed and the vault key was changed.", **named),
+            said = [tr("Recovery key “{label}” ({key}) was removed.", **named),
                     self.scrub_text(self.app_sentence(rotation_summary(result)))]
         if isinstance(removed, Mapping) and removed.get("state_note"):
             said.append(self.scrub_text(self.app_sentence(removed["state_note"])))

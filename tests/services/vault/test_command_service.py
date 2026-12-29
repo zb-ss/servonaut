@@ -339,6 +339,33 @@ def test_approval_poll_delay_uses_validated_exponential_config() -> None:
         service.approval_poll_delay(True)
 
 
+@pytest.mark.parametrize(("attempt", "delay"), [
+    (0, 2.0), (1, 4.0), (2, 8.0),
+    # The third doubling would pass the maximum of 10 seconds.
+    (3, 10.0), (4, 10.0),
+    (1023, 10.0), (1024, 10.0), (10 ** 30, 10.0),
+])
+def test_approval_poll_delay_stays_at_the_maximum_however_long_the_wait(attempt, delay) -> None:
+    config = _config()
+    config.vault.approval_poll_initial_seconds = 2.0
+    config.vault.approval_poll_max_seconds = 10.0
+    service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), config)
+
+    assert service.approval_poll_delay(attempt) == delay
+
+
+@pytest.mark.parametrize(("initial", "maximum"), [(1.0, 8.0), (10.0, 10.0), (5e-324, 1.7e308)])
+def test_approval_poll_delay_holds_for_any_configured_range(initial, maximum) -> None:
+    config = _config()
+    config.vault.approval_poll_initial_seconds = initial
+    config.vault.approval_poll_max_seconds = maximum
+    service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), config)
+
+    assert service.approval_poll_delay(0) == initial
+    assert service.approval_poll_delay(3) == min(initial * 8, maximum)
+    assert service.approval_poll_delay(5000) == maximum
+
+
 @pytest.mark.asyncio
 async def test_device_pending_event_rereads_rest_before_notifying() -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
@@ -3105,8 +3132,10 @@ _WELL_FORMED_KEY = crypto.format_recovery_key(b"r" * 32)
         (_WELL_FORMED_KEY[:-6], "has a typo"),  # a group short
         ("CEXNB-JZST3-XG7BP", "is not a recovery key"),
         ("", "is not a recovery key"),
+        # Typed another way it is read as meant, and a typo in it is still refused here.
+        (" " + _WELL_FORMED_KEY[:-6].replace("-", " \u2013 ") + " ", "has a typo"),
     ],
-    ids=["one-wrong-character", "group-missing", "no-prefix", "empty"],
+    ids=["one-wrong-character", "group-missing", "no-prefix", "empty", "typed-another-way"],
 )
 async def test_a_mistyped_key_is_refused_before_a_device_is_registered(typed: str, expected: str) -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())

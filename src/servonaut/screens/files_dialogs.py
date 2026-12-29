@@ -28,6 +28,7 @@ from servonaut.widgets.dialogs import (
     DialogFrame,
     DialogNotificationSpace,
 )
+from servonaut.widgets.tick_boxes import TickBox
 
 ConflictAnswer = Literal["cancel", "skip_existing", "overwrite_all", "overwrite_if_newer"]
 
@@ -161,7 +162,7 @@ class CopyConflictModal(_Redacting, ModalScreen["tuple[str, bool] | None"]):
         yield DialogFrame(
             heading=Static(literal(self._shown(self._title), "bold"), id="conflict_title"),
             body=DialogBody(*body, id="conflict_body"),
-            status=Vertical(Checkbox(tr("Use this answer for the rest of this session"), id="conflict_remember")),
+            status=Vertical(TickBox(tr("Use this answer for the rest of this session"), id="conflict_remember")),
             actions=DialogActions(*buttons, id="conflict_buttons"),
             id="conflict_container",
             # Standard: as tall as its rows, and the rows scroll when there are many.

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from servonaut.services import format2_switch
+from servonaut.services.vault import recovery_setup
 from tests.services.vault.test_recovery_owner_tag import _TAKEN_BACK, _spoil, sent_and_lost
 from tests.services.vault.test_recovery_setup import Maker
 from tests.test_vault_recovery_keys_screen import _cells, _KeyService, _make, _open
@@ -40,6 +41,8 @@ async def _said_after_making(maker: Maker) -> str:
 @pytest.fixture(autouse=True)
 def newer_format(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(format2_switch, "FORMAT2_READY", True)
+    # The vault here is a personal one, whose new key the screen does not offer yet.
+    monkeypatch.setattr(recovery_setup, "new_key_helps", lambda vault: True)
 
 
 @pytest.mark.asyncio
@@ -60,7 +63,7 @@ async def test_a_kept_key_taken_back_on_the_way_is_said_beside_the_new_one(tmp_p
 
     line = await _said_after_making(maker)
 
-    assert f'The recovery key "safe" ({kept[:8]}) was not kept' in line, line
+    assert f'The recovery key “safe” ({kept[:8]}) was not kept' in line, line
     assert "so the vault key was changed." in line, line
     assert "opens “Personal” now." in line, line
 

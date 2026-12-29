@@ -245,9 +245,7 @@ def blocked_sentence(code: str, vault: Mapping[str, Any], show: Show, *, newer: 
         return tr('Nobody holds the key of the team vault "{vault}" any more. Its items cannot be read.', vault=name)
     command = escrow_recover_command(vault)
     if newer and vault.get("my_role") == "owner":  # the screen offers its owner the button
-        said = tr(
-            'The team vault "{vault}" can be opened with its vault recovery key (it starts with SVTR1-): '
-            "choose Recover this vault.", vault=name)
+        return tr("“{vault}” can be opened with its printed vault recovery key.", vault=name)
     else:
         said = tr(
             'The team vault "{vault}" can be opened with its vault recovery key (it starts with SVTR1-): run '

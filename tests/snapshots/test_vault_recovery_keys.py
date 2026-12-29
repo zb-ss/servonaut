@@ -6,6 +6,7 @@ import secrets
 import pytest
 from textual.widgets import DataTable, Input
 
+from servonaut.services.vault import recovery_setup
 from servonaut.screens.vault_recovery_keys import NewRecoveryKeyModal, RemoveRecoveryKeyScreen, VaultRecoveryLabelModal
 from tests._async_bounds import wait_until
 from tests.snapshots.test_vault_newer_status import _IDS, _SIZES, _picture
@@ -18,6 +19,12 @@ class _FirstGroups:
 
     def sample(self, population, count):
         return list(population)[:count]
+
+
+@pytest.fixture(autouse=True)
+def _a_personal_key_is_worth_making(monkeypatch) -> None:
+    """The pictures show the view's actions on the personal vault, as once a key of one helps after a reset."""
+    monkeypatch.setattr(recovery_setup, "new_key_helps", lambda vault: True)
 
 
 def _keys(**second):
@@ -39,7 +46,7 @@ async def _labelled(app, pilot, screen) -> None:
 
 
 def _show(screen_snapshot, size, service, then) -> None:
-    _picture(screen_snapshot, size, service, "Stronger encryption keys", then)
+    _picture(screen_snapshot, size, service, "Encryption: ", then)
 
 
 @pytest.mark.parametrize("size", _SIZES, ids=_IDS)

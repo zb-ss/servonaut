@@ -745,3 +745,37 @@ async def test_stopping_is_said_while_the_service_is_still_being_told() -> None:
         await wait_until(lambda: service.removals == [True])
         assert "this computer was not added" in _status(screen)
         service.release.set()
+
+
+@pytest.mark.asyncio
+async def test_facts_that_come_late_leave_the_next_step_in_view(monkeypatch) -> None:
+    from servonaut.screens import vault as vault_screen
+
+    service = _Service()
+
+    async def list_devices():
+        return [
+            {"device_id": "d-1", "name": "laptop", "status": "active"},
+            {"device_id": "d-2", "name": "workstation", "status": "pending"},
+        ]
+
+    service.list_devices = list_devices  # type: ignore[attr-defined]
+    # The facts are drawn when this test says so, not when their timer would.
+    monkeypatch.setattr(vault_screen, "_FACTS_DELAY", 3600)
+    app = _StyledHost(service)
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _settled(app, "Identity fingerprint")
+        screen._repaint_facts()  # of the list of vaults
+        await pilot.press("d")
+        approve = screen.query_one("#vault_approve", Button)
+        await wait_until(lambda: screen.focused is approve and _busy(screen) is None)
+        await wait_until(lambda: _in_view(screen, "vault_approve"))
+        await pilot.wait_for_scheduled_animations()
+        shelf = screen.query_one("#vault_action_scroll")
+        at = shelf.scroll_y
+
+        screen._repaint_facts()
+        await pilot.wait_for_scheduled_animations()
+        await pilot.pause()
+
+        assert shelf.scroll_y == at and _in_view(screen, "vault_approve")

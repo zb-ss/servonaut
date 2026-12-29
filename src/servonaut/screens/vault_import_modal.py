@@ -61,6 +61,7 @@ from servonaut.services.vault.errors import (
 from servonaut.services.vault.display import TEAM_VAULT_KEY_NOTE, markup_literal, terminal_safe
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
+from servonaut.widgets.tick_boxes import TickBox
 
 
 logger = logging.getLogger(__name__)
@@ -301,7 +302,7 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
         ]
         if self._allow_break_glass:
             heading_widgets.extend([
-                Checkbox(
+                TickBox(
                     tr("Import as emergency break-glass key (team CA)"),
                     compact=True,
                     id="vault_import_break_glass",
@@ -522,7 +523,8 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
                 value=index,
                 label=label + note,
                 search_text=" ".join(pieces),
-                selected=not note and not key.encrypted and not key.error,
+                # Everybody with access to a team vault can copy what goes into it, so each key is a choice.
+                selected=not (self._team_vault or note or key.encrypted or key.error),
                 disabled=bool(note) or bool(key.error),
                 sort_keys={"name": name.casefold(), "fingerprint": shown_fingerprint},
             ))

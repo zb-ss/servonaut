@@ -14,6 +14,7 @@ import functools
 import hmac
 import inspect
 import logging
+import math
 import os
 import platform as platform_module
 import re
@@ -77,6 +78,7 @@ from .errors import (
     NO_LOCAL_IDENTITY,
     RECOVERY_KEY_NOT_A_KEY,
     RECOVERY_KEY_NOT_THIS_IDENTITY,
+    ESCROW_KEY_NOT_REGISTERED,
     RECOVERY_KEY_TYPO,
     SERVER_MOVED_SINCE_BINDING,
     VAULT_ROTATION_FAILED,
@@ -340,7 +342,7 @@ def _check_recovery_key(value: str) -> None:
     try:
         crypto.parse_recovery_key(value)
     except crypto.VaultCryptoError as exc:
-        if not value.strip().upper().startswith("SVRK1-"):
+        if not crypto.normalize_recovery_key(value).startswith("SVRK1-"):
             raise VaultUserError(RECOVERY_KEY_NOT_A_KEY) from exc
         raise VaultUserError(RECOVERY_KEY_TYPO) from exc
 
@@ -1134,6 +1136,10 @@ class VaultCommandService:
                 return dict(row)
         return None
 
+    def recovery_key_unwanted(self, vault_id: str) -> bool:
+        """Whether the person said on this computer that the vault stays without a recovery key."""
+        return key_change_items.switched_on(self.vaults) and self.state.recovery_key_unwanted(vault_id)
+
     def recovery_waiting(self, vault_id: str) -> bool:
         """Whether a recovery of this vault still waits for its key change; asks the service nothing."""
         return key_change_items.switched_on(self.vaults) and self.vaults.recovery_waiting(vault_id)
@@ -1243,9 +1249,14 @@ class VaultCommandService:
         if (
             isinstance(initial, bool) or not isinstance(initial, (int, float)) or initial <= 0
             or isinstance(maximum, bool) or not isinstance(maximum, (int, float)) or maximum < initial
+            or not math.isfinite(maximum)
         ):
             raise VaultStateError("vault approval polling configuration is invalid")
-        return min(float(initial) * (2 ** attempt), float(maximum))
+        # A wait can last for hours: stop doubling at the maximum, a float can't
+        # hold the power of two of a large attempt number.
+        if attempt >= math.ceil(math.log2(maximum) - math.log2(initial)):
+            return float(maximum)
+        return min(math.ldexp(float(initial), attempt), float(maximum))
 
     def set_device_pending_callback(
         self, callback: Callable[[Mapping[str, Any]], Any] | None,
@@ -4244,7 +4255,7 @@ class VaultCommandService:
         for escrow in vault.get("escrow", []):
             if isinstance(escrow, Mapping) and self._b64(escrow.get("enc_public_key"), "escrow.enc_public_key") == enc_public_key:
                 return escrow
-        raise VaultStateError("the supplied escrow key is not registered for this vault")
+        raise VaultStateError(ESCROW_KEY_NOT_REGISTERED)
 
     def _verify_escrow_grant(
         self, vault: Mapping[str, Any], grant: Mapping[str, Any], escrow_id: str,
@@ -4875,6 +4886,10 @@ class VaultCommandService:
 
     async def ca_status(self, *, team: str) -> dict[str, Any]:
         return (await self._ca(team).get_status()).to_dict()
+
+    async def ca_server_names(self, *, team: str) -> dict[str, str]:
+        """Shared server names by id; empty when they can't be read."""
+        return await self._team_server_names(team)
 
     async def ca_enable(self, *, team: str) -> dict[str, Any]:
         return (await self._ca(team).enable()).to_dict()

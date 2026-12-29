@@ -814,7 +814,7 @@ async def test_teams_member_joins_by_invitation_and_reaches_the_shared_server(qa
     code, text = await asyncio.to_thread(
         _on_terminal, qa_sandbox, ("run", "--", "ca", "enroll", HOST_NAME, "--team", TEAM_SLUG), _host_confirmation,
     )
-    assert code == 0 and "result.status: succeeded" in text, text
+    assert code == 0 and "is enrolled: it accepts" in text, text
 
     # The member's Vault identity; the owner's client grants them the team vault.
     code, text = await asyncio.to_thread(

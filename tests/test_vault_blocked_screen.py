@@ -14,6 +14,7 @@ from servonaut.services.redaction_service import RedactionService
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.reported_holder import saved_under
 
+from servonaut.services.format2_switch import release_switch
 from tests.format2_position import SWITCHED_ON
 from tests._async_bounds import wait_until
 from tests.test_vault_screen import _OnboardingService, _StyledVaultHost
@@ -155,7 +156,8 @@ async def test_a_team_owner_reads_who_holds_the_key_with_names_shown_literally()
         screen = await _loaded(app, pilot)
 
         status = _text(screen, "#vault_status")
-        assert 'team vault "Platform [team]"' in status
+        named = "“Platform [team]”" if release_switch().ready else '"Platform [team]"'
+        assert f"team vault {named}" in status
         assert "Make Dana [bold]Example an admin of the team." in status
         assert "approve your own earlier vault identity" in status
         assert "Dana [bold]Example needs a device that still works" in status
@@ -186,7 +188,9 @@ async def test_a_personal_vault_with_a_grant_can_still_be_closed() -> None:
     async with app.run_test(size=(100, 30)) as pilot:
         screen = await _loaded(app, pilot)
 
-        assert "State: cannot be opened" in _text(screen, "#vault_inspector_facts")
+        # The newer format has name and state on one line of a narrow screen.
+        state = "Personal · cannot be opened" if release_switch().ready else "State: cannot be opened"
+        assert state in _text(screen, "#vault_inspector_facts")
         screen.action_items()
         await pilot.pause()
 

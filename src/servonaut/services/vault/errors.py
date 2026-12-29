@@ -222,6 +222,11 @@ KEY_USAGE_MISSING = "the Servonaut service returned no usage for this key; revie
 
 
 # Why a recovery key was refused, in the user's terms.
+AWAITING_ACCESS_MESSAGE = (
+    "Waiting for access to your team's vault: an owner's or admin's Servonaut grants it "
+    "while it is open, automatically or after their approval."
+)
+ESCROW_KEY_NOT_REGISTERED = "the supplied escrow key is not registered for this vault"
 RECOVERY_KEY_NOT_A_KEY = (
     "that is not a recovery key: a recovery key starts with SVRK1- and has 11 groups of five characters"
 )

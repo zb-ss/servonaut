@@ -63,6 +63,7 @@ from servonaut.utils.text_fit import cut
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.planned_table import PlannedTable, plannable_width
+from servonaut.widgets.tick_boxes import TickList
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.redrawn_table import RedrawnTable
 
@@ -497,7 +498,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                             Container(
                                 Static(tr("[bold]Push current config[/bold]"), classes="section_header"),
                                 Static("", id="push_config_servers_label"),
-                                SelectionList(id="push_config_servers"),
+                                TickList(id="push_config_servers"),
                                 Horizontal(
                                     Button(action_label(tr("Select all"), "ctrl+l"), variant="default", id="btn_push_servers_all"),
                                     Button(action_label(tr("Select none"), "ctrl+n"), variant="default", id="btn_push_servers_none"),

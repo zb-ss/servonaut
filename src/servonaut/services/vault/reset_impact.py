@@ -67,6 +67,16 @@ class RecoveryKeyOnly:
 
 
 @dataclass(frozen=True)
+class MembersOnly:
+    """A team vault that only plain members can open after the reset; nothing of it is lost."""
+
+    vault_id: str
+    name: str
+    # Its printed recovery key opens it for the person asking.
+    recovery_key: bool = False
+
+
+@dataclass(frozen=True)
 class ResetImpact:
     team_vaults: tuple[VaultAtStake, ...] = ()
     # Names of team vaults where it could not be told who else holds the key.
@@ -81,6 +91,7 @@ class ResetImpact:
     personal_vault_newer: bool = False
     # Nothing is lost with these, as long as the printed recovery key is at hand.
     recovery_only: tuple[RecoveryKeyOnly, ...] = ()
+    members_only: tuple[MembersOnly, ...] = ()
 
     @property
     def fully_known(self) -> bool:
@@ -128,6 +139,7 @@ async def assess(service: Any, reason: Optional[str] = None) -> ResetImpact:
     complete = not isinstance(named, list) or len(entries) == len(named)
     # What the service names and what this computer reads: either one is enough to say it.
     at_stake, unjudged, key_only = [], {}, []
+    members_only: list[MembersOnly] = []
     for entry in entries:
         if str(entry.get("vault_id")) in unread:
             continue
@@ -164,6 +176,10 @@ async def assess(service: Any, reason: Optional[str] = None) -> ResetImpact:
                 worked_out = await _worked_out_newer(service, vault_id, user_id, revoking, own_keys)
             else:
                 worked_out = _worked_out(fetched, user_id, revoking)
+            if worked_out is None and switch is not None and switch.ready:
+                left = await _members_only(service, vault_id, fetched, user_id, revoking)
+                if left is not None:
+                    members_only.append(left)
         except Exception as exc:  # noqa: BLE001 - unreadable is its own answer
             logger.info("Could not read who holds a vault key (%s)", loggable_failure(exc))
             unchecked.append(_shown(row.get("name")))
@@ -171,7 +187,40 @@ async def assess(service: Any, reason: Optional[str] = None) -> ResetImpact:
         if worked_out is not None:
             (key_only if isinstance(worked_out, RecoveryKeyOnly) else at_stake).append(worked_out)
     return ResetImpact(
-        tuple(at_stake), tuple(unchecked), complete, personal, newer, reads_newer, tuple(key_only))
+        tuple(at_stake), tuple(unchecked), complete, personal, newer, reads_newer, tuple(key_only),
+        tuple(members_only))
+
+
+async def _members_only(
+    service: Any, vault_id: str, fetched: Mapping[str, Any], user_id: int, revoking: Optional[str],
+) -> Optional[MembersOnly]:
+    """:func:`_left_to_members` for one vault; no line where the vault can't be read once more."""
+    vault, current = fetched, fetched.get("current_version")
+    if _reads_newer(fetched, service):
+        try:
+            case = await recovery_setup.read_case(service.vaults, vault_id)
+        except Exception as exc:  # noqa: BLE001 - the vault is judged already, this only adds to it
+            logger.info("Could not read who holds a vault key (%s)", loggable_failure(exc))
+            return None
+        vault, current = case.vault, case.chain.head.version
+    return _left_to_members(vault, user_id, current, revoking)
+
+
+def _left_to_members(
+    vault: Mapping[str, Any], user_id: int, current: object, revoking: Optional[str],
+) -> Optional[MembersOnly]:
+    """The vault where everybody else who keeps its key is a plain member; None where that isn't so."""
+    try:
+        vault = _current_holders(vault, user_id, current)
+        others = _others_holding(vault, user_id)
+        trusted = [entry for entry in others or () if entry.get("status") != _REPORTED]
+        if not trusted or any(entry.get("role") != "member" for entry in trusted):
+            return None
+        usable = _is_owner(vault, user_id) and _recovery(vault, revoking) == (_WAY_BACK, False)
+    except Exception as exc:  # noqa: BLE001 - this line only adds to what is said
+        logger.info("Could not read who holds a vault key (%s)", loggable_failure(exc))
+        return None
+    return MembersOnly(terminal_safe(vault.get("vault_id")), _shown(vault.get("name")), usable)
 
 
 async def _newer_personal_with_key(service: Any, rows: list[Any]) -> bool:

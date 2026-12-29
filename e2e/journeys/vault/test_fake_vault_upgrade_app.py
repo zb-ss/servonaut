@@ -102,7 +102,7 @@ async def test_the_review_changes_nothing(fake_cloud):
     assert {"sole_holder", "recovery_keys_removed", "holds_secrets_or_emergency_keys"} <= set(
         overview.review.warnings)
     text = "\n".join(upgrade.describe(overview))
-    assert '"safe"' in text and "only person" in text and "cannot be undone" in text
+    assert '"safe"' in text and "you are the only owner or admin." in text and "cannot be undone" in text
     assert not is_newer(world, vault_id)
     assert here.vaults._state.had_recovery_key(vault_id) is None
 

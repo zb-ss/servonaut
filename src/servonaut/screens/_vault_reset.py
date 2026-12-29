@@ -7,6 +7,7 @@ from typing import Any, Callable
 from servonaut.i18n import tr, trn
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.services.vault.reset_impact import (
+    MembersOnly,
     ResetImpact,
     VaultAtStake,
     request_was_refused,
@@ -110,8 +111,18 @@ def _recovery_only_line(vault: VaultAtStake, scrub: Scrub, newer: bool) -> str:
               "key at hand.", vault=_quoted(vault.name, scrub))
 
 
+def _members_only_line(vault: MembersOnly, scrub: Scrub) -> str:
+    name = scrub(vault.name)
+    if vault.recovery_key:
+        return tr("“{vault}”: after the reset only members can open it. To get back in, make one of them an "
+                  "admin, or use its vault recovery key.", vault=name)
+    return tr("“{vault}”: after the reset only members can open it. To get back in, make one of them an admin.",
+              vault=name)
+
+
 def _general_lines(impact: ResetImpact, scrub: Scrub, newer: bool = False) -> list[str]:
     lines = [_recovery_only_line(vault, scrub, newer) for vault in impact.recovery_only]
+    lines += [_members_only_line(vault, scrub) for vault in impact.members_only]
     if impact.unchecked:
         lines.append(tr("Could not check who else can open: {names}. Do not rely on anyone else having the key.",
                         names=_names(impact.unchecked, scrub)))

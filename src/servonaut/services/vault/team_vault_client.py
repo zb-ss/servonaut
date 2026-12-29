@@ -25,6 +25,7 @@ from .identity_map import identities_of
 from .app_update import is_reduced
 from .display import NOT_ELIGIBLE_REASON, own_identity_reported, terminal_safe
 from .errors import (
+    AWAITING_ACCESS_MESSAGE,
     KEYS_UNREADABLE, NEWER_VAULT_ONLY, NO_LOCAL_IDENTITY, OWN_IDENTITY_REPLACED, OWN_IDENTITY_REPORTED, VaultAppUpdateNeeded, VaultUserError,
     vault_format_message,
 )
@@ -48,6 +49,9 @@ if TYPE_CHECKING:
     from .own_keys import OwnKeys
 
 logger = logging.getLogger(__name__)
+
+# A request about something inside one vault; the vault itself is not one of them.
+_BELOW_A_VAULT = re.compile(r"(?P<vault>/api/v1/vaults/[0-9a-fA-F-]{36})/")
 
 # Fingerprints already reported as differing from their pin, so a vault read in a loop logs once.
 _REPORTED_CHANGED: set[str] = set()
@@ -640,9 +644,33 @@ class TeamVaultClient:
 
     async def _signed(self, method: str, path: str, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
         self.refuse_change(method, path)
-        return await self._api.request_signed(
-            method, path, json=dict(payload or {}), device=self._signer()
-        )
+        try:
+            return await self._api.request_signed(
+                method, path, json=dict(payload or {}), device=self._signer()
+            )
+        except APIError as exc:
+            await self.say_who_waits(path, exc)
+            raise
+
+    async def say_who_waits(self, path: str, exc: APIError) -> None:
+        """Raise the sentence for a member who has no vault key yet, where that is why *path* was refused.
+
+        The vault is read only after such a refusal, so a request that goes through costs nothing more.
+        """
+        below = _BELOW_A_VAULT.match(path)
+        if below is None or exc.status != 403 or exc.code != "forbidden":
+            return
+        try:
+            vault = await self._api.request_signed(
+                "GET", below["vault"], json={}, device=self._signer())
+            # Only a member: a viewer never gets a key, and owners and admins are not kept waiting.
+            waits = (vault.get("kind") == "team" and vault.get("my_grant") is None
+                     and vault.get("my_role") == "member")
+        except Exception as unread:  # noqa: BLE001 - the refusal itself is said then
+            logger.debug("Could not read a vault after a refusal (%s)", type(unread).__name__)
+            return
+        if waits:
+            raise VaultUserError(AWAITING_ACCESS_MESSAGE) from exc
 
     async def list_vaults(self) -> list[dict[str, Any]]:
         cursor: str | None = None

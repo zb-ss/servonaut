@@ -2,7 +2,7 @@
 
 The CA service methods return structured results meant for programs: key
 material, ids and nested records. The screen shows these summaries instead,
-and the same ``key: value`` rows the CLI prints for the less common reports.
+and ``key: value`` rows for the less common reports.
 """
 from __future__ import annotations
 
@@ -278,7 +278,7 @@ def _audit_summary(checked: Any, gaps: int) -> str:
 
 
 def report_text(title: str, result: Any) -> str:
-    """*title*, then *result* as the ``key: value`` rows the CLI prints."""
+    """*title*, then *result* as ``key: value`` rows."""
     if not isinstance(result, Mapping):
         return f"{title}\n{terminal_safe(result)}"
     rows = [f"{key}: {terminal_safe(value)}" for key, value in flatten_rows(result)]

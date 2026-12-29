@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from servonaut.services.format2_switch import release_switch
 from servonaut.services.vault.ca_certificates import when_label
 from servonaut.services.vault.display import EXPOSURE_RESOLUTIONS, device_status_label, terminal_safe
 from servonaut.services.vault.items import APP_KEY_LABELS, APP_KEY_TYPES
@@ -108,8 +109,10 @@ def status(
                          f"{device_status_label(device.get('status'))}, last used {_when(device.get('last_seen_at'))}")
     wrap = _map(remote.get("recovery_wrap"))
     if identity and wrap:
-        lines.append(f"Recovery key: made {_when(wrap.get('created_at'), 'at an unknown time')}."
-                     if wrap.get("present") else "Recovery key: none is stored.")
+        # A vault has recovery keys of its own where the newer format is on: say which this one is.
+        label = "Identity recovery key" if release_switch().ready else "Recovery key"
+        lines.append(f"{label}: made {_when(wrap.get('created_at'), 'at an unknown time')}."
+                     if wrap.get("present") else f"{label}: none is stored.")
     return lines
 
 

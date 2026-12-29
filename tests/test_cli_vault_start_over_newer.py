@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from servonaut.services.format2_switch import release_switch
 from servonaut.cli import vault
 from servonaut.screens._vault_blocked import blocked_sentence
 from servonaut.screens._vault_reset import _general_lines
@@ -113,7 +114,9 @@ async def test_the_limit_is_said_before_a_recovery_key_of_a_newer_vault_is_made(
 
     assert await vault._accepts_recovery_key_limit(service, "v-1") is True
 
-    assert "cannot yet open a personal vault with it after an identity reset" in capsys.readouterr().err
+    limit = ("can't open your personal vault after an identity reset yet" if release_switch().ready
+             else "cannot yet open a personal vault with it after an identity reset")
+    assert limit in capsys.readouterr().err
 
 
 _AFTER_RESET = {

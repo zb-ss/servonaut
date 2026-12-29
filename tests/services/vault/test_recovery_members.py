@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from servonaut.services import format2_switch
-from servonaut.services.vault import crypto, recovery_use
+from servonaut.services.vault import crypto, recovery_use, safety_numbers
 from servonaut.services.vault.chain import VaultRefused
 
 from test_formats import ALICE, BOB
@@ -77,7 +77,8 @@ async def test_a_member_is_asked_about_with_the_safety_number(tmp_path: Path, kn
         owner.rotation, VAULT, owner.paper, ask=says_yes([]), key_change=key_change)
 
     assert done["vault_key_changed"] is True, done
-    assert shown == [(BOB.user_id, crypto.safety_number(BOB.fingerprint))]
+    number = safety_numbers.covering(BOB.fingerprint, BOB.with_keys.keys_fingerprint).number
+    assert shown == [(BOB.user_id, number)] and number != crypto.safety_number(BOB.fingerprint)
     assert given_the_new_key(owner) == sorted([ALICE.user_id, *([BOB.user_id] if answer else [])])
 
 

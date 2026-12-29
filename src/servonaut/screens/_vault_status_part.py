@@ -19,7 +19,7 @@ from servonaut.services.vault.display import roster_status
 from servonaut.services.vault.errors import CONTACT_URL, refusal_code
 from servonaut.services.vault.own_keys import OwnKeysState
 from servonaut.services.vault.removed_keys import short_id
-from servonaut.services.vault.start_over import vault_state
+from servonaut.services.vault.start_over import shows_newer_format, vault_state
 from servonaut.widgets.action_button import ActionButton
 from servonaut.utils.markup import literal
 
@@ -53,6 +53,8 @@ class _Notice:
     sentence: str
     #: The button of the next step; empty when no button helps.
     button: str = ""
+    #: The vault the sentence is about, where it names one.
+    vault_id: Optional[str] = None
 
 
 def _keys_alarm_sentence() -> str:
@@ -87,6 +89,8 @@ class NewerStatusPart:
         self._newer_note = self._first_notice(alarm, notes, usable)
         self._newer_fingerprint = ""
         if self._newer_note is None:
+            if any(self._recovers_next(vault) for vault in self._vaults):
+                return self._without_fingerprint(status, line)  # the step comes first on the line
             return line
         rest = self._without_fingerprint(status, line)
         note = self._newer_note
@@ -149,10 +153,25 @@ class NewerStatusPart:
             return _Notice(tr("Reset needed for stronger encryption"), self._exposed_sentence())
         if not usable:
             return _Notice(tr("Identity available"), installation_sentence())
-        for vault_id, _key, code in notes:
-            name = self._noted_vault_name(vault_id)
-            if code == "owed" and name is not None:
-                return _Notice(None, tr("“{vault}” has no recovery key.", vault=name), "vault_new_recovery_key")
+        return self._recovery_key_owed(notes)
+
+    def _recovery_key_owed(self, notes: list[tuple[str, str, str]]) -> Optional[_Notice]:
+        """What a team vault still owes about its recovery keys; a missing key comes last."""
+        rows = {str(vault.get("vault_id") or ""): vault for vault in self._vaults}
+        for vault_id, key, code in notes:
+            vault = rows.get(vault_id)
+            if vault is None or vault.get("kind") != "team":
+                continue
+            said = self._owed_notice(code, vault, self._noted_vault_name(vault_id), self.scrub_text(short_id(key)))
+            if said is not None:
+                return _Notice(None, *said, vault_id)
+        if not self._nothing_more_urgent():
+            return None
+        unwanted = getattr(self._service(), "recovery_key_unwanted", None)
+        for vault_id, vault in rows.items():
+            if self._keyless(vault) and not (callable(unwanted) and unwanted(vault_id) is True):
+                name = self._noted_vault_name(vault_id)
+                return _Notice(None, self._no_key_sentence(name), "vault_new_recovery_key", vault_id)
         return None
 
     def _exposed_sentence(self) -> str:
@@ -209,7 +228,7 @@ class NewerStatusPart:
         if not usable:
             return trc("own keys", "not possible on this installation")
         if state is OwnKeysState.PUBLISHED:
-            return trc("own keys", "ready on this account")
+            return ""  # only what is missing is said
         # An exposed identity is never published: waiting would not help.
         if state in (OwnKeysState.NOT_PUBLISHED, OwnKeysState.UNAVAILABLE) and not self._newer_exposed:
             return trc("own keys", "waiting for the service")
@@ -218,9 +237,18 @@ class NewerStatusPart:
     def _asked_wrongly(self, vault: Optional[Mapping[str, Any]]) -> bool:
         return vault is not None and asks_wrongly(vault, self._newer_switch())
 
+    def _encryption_word(self, row: Mapping[str, Any]) -> str:
+        if shows_newer_format(row):
+            return trc("vault encryption", "stronger")
+        if self._offers_upgrade(row):
+            return tr("standard. Stronger encryption is available (U).")
+        return trc("vault encryption", "standard")
+
     def _newer_vault_facts(self, row: Mapping[str, Any]) -> list[Content]:
         """Facts of the selected vault that only the newer format has."""
-        facts = []
+        facts = [self._fact(tr("Encryption"), self._encryption_word(row))]
+        if self._keyless(row):
+            facts.append(self._fact(tr("Recovery key"), trc("recovery key", "none")))
         if self._newer_own_keys:
             facts.append(self._fact(tr("Stronger encryption keys"), self._newer_own_keys))
         if self._newer_fingerprint:
@@ -306,6 +334,8 @@ class NewerStatusPart:
         step = self._recovery_next_step()
         if step is not None:
             return step
+        if primary is not None and primary == self._vault_next_action():
+            return self._next_action_words(primary)
         return {
             "vault_recovery_keys": tr("Next: Recovery keys"),
             "vault_new_recovery_key": tr("Next: New recovery key"),
@@ -315,6 +345,9 @@ class NewerStatusPart:
     def _notice_button(self) -> Optional[str]:
         """The button in view that the standing notice leads to; None where none helps."""
         note = self._newer_note
+        led = self._vault_next_action()
+        if led is not None and self._identity_state == "ready":
+            return led
         if note is None or not note.button or self._identity_state != "ready" or not self._works(note.button):
             return None
         # The key buttons are in their own view only: elsewhere the way there is the next step.
