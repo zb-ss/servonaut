@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from servonaut.services.vault.display import safety_number
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import key_change_items
 from servonaut.services.vault.background import log_blocked_rotation
@@ -121,7 +122,13 @@ def test_the_name_of_an_item_stands_last_and_alone() -> None:
     lines = about_items((_item("db"),), reported=True).lines
 
     assert lines[-1] == '    "db"'
-    assert lines[1].startswith("  A secret item written by person 5, identity ") and "db" not in lines[1]
+    number = safety_number(BOB.fingerprint.hex())
+    assert len(number.split()) == 12
+    assert lines[1] == (
+        f"  A secret item written by person 5, safety number {number}, "
+        "seen on this computer before:")
+    # People compare safety numbers; the raw fingerprint is nothing to read out.
+    assert BOB.fingerprint.hex() not in "\n".join(lines)
 
 
 @pytest.mark.parametrize("name, shown", [

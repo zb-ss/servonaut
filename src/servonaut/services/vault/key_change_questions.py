@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .display import terminal_safe
+from .display import safety_number, terminal_safe
 from .recovery_key_v2 import RecoveryKeyQuestion
 from .recovery_trust import GiverFacts
 from .removed_keys import ReturnedKey, quoted_label, short_id
@@ -92,7 +92,7 @@ def about_items(
         # The name comes last, alone: no text of an item stands in front of what the app says.
         lines.append(
             f"  A {terminal_safe(question.item_type)} item written by {entry.author_name}, "
-            f"identity {question.author_fingerprint.hex()}, {seen}:")
+            f"safety number {safety_number(question.author_fingerprint.hex())}, {seen}:")
         if question.identity_here_differs:
             lines.append("    This computer knows that person under another identity: the name is not confirmed.")
         if question.author_compromised is None and not reported:

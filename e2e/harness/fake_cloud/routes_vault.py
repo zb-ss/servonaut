@@ -1047,6 +1047,7 @@ class VaultCloud(VaultFormat2, VaultRecovery):
         wanted |= {version.get("creator_identity_id") for version in vault["versions"]}
         wanted |= {grant.get("granter_identity_id") for grant in vault["grants"].values()}
         wanted |= {record.get("approver_identity_id") for record in vault.get("approval_records", {}).values()}
+        # Everybody who signed an item is named too, also somebody who has left the team.
         for item in self._items.get(vault["vault_id"], {}).values():
             wanted |= {item.get("author_identity_id"), item.get("wrapper_identity_id"),
                        (item.get("tombstone") or {}).get("deleter_identity_id")}
