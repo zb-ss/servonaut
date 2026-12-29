@@ -46,6 +46,7 @@ from servonaut.screens._vault_reset import (
     confirm_reset, let_in_message, replaced_recovery_key_message, spent_recovery_key_message,
 )
 from servonaut.screens.confirm_action import ConfirmActionScreen
+from servonaut.screens.vault_first_recipients import NamingConfirmScreen
 from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
 from servonaut.screens._batch_status import failure_details
@@ -3939,8 +3940,8 @@ class VaultScreen(
                 if accepted:
                     self.run_worker(self._rotate_exposure(exposure, values), group="vault", exclusive=True)
 
-            self.app.push_screen(
-                ConfirmActionScreen(
+            self._push_naming_first(
+                NamingConfirmScreen(
                     tr("Rotate exposed SSH key"),
                     tr("A replacement key will be installed and proven on each selected host before the old key is removed."),
                     [self._words(tr("A vault key that is due to be changed is changed first."),
@@ -3951,7 +3952,7 @@ class VaultScreen(
                     tr("Rotate key"),
                     severity="warning",
                 ),
-                confirmed,
+                confirmed, self._selected_vault_id or "", only_when_due=True,
             )
         self.app.push_screen(VaultExposureActionModal(rotation=True, service=self._service()), callback)
 
@@ -4854,8 +4855,8 @@ class VaultScreen(
             if confirmed:
                 self.run_worker(self._rotate(vault_id), group="vault", exclusive=True)
 
-        self.app.push_screen(
-            ConfirmActionScreen(
+        self._push_naming_first(
+            NamingConfirmScreen(
                 self._words(tr("Change vault key"), tr("Rotate vault key")),
                 Content.assemble(
                     literal(tr("Vault: {name}", name=self._vault_label(selected))), "\n",
@@ -4875,7 +4876,7 @@ class VaultScreen(
                 self._words(tr("Change vault key"), tr("Rotate")),
                 severity="warning",
             ),
-            callback,
+            callback, vault_id,
         )
 
     async def _rotate(self, vault_id: str) -> None:

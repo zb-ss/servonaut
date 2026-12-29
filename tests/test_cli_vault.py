@@ -21,6 +21,7 @@ from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.key_change_questions import about_recovery_key
 from servonaut.services.vault.recovery_key_v2 import RecoveryKeyQuestion
+from servonaut.services.vault.team_vault_client import VaultRecoveryUnknown
 from servonaut.services.api_client import APIError
 from servonaut.services.vault.pins_blob import Conflict
 
@@ -3163,3 +3164,30 @@ def test_an_empty_answer_to_a_secret_question_is_said_in_a_sentence(monkeypatch,
         vault.set_vault_service_factory(None)
 
     assert capsys.readouterr().err.splitlines()[-1] == "Nothing was typed, so nothing was changed."
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_a_lost_answer_to_a_recovery_arrives_whole_and_is_an_error(flags, capsys, monkeypatch) -> None:
+    said = ("No answer came to the recovery, so it is not known whether it went through. "
+            "Run it again with the same recovery key: it goes on from there.")
+
+    class Service:
+        async def escrow_recovery_refusal(self, **_kwargs):
+            return None
+
+        async def recovery_notice(self, **_kwargs):
+            return []
+
+        async def recover_escrow(self, **_kwargs):
+            raise VaultRecoveryUnknown(said)
+
+    monkeypatch.setattr(vault, "_read_secret", lambda _prompt: "printed")
+    vault.set_vault_service_factory(Service)
+    try:
+        args = _parser().parse_args(["vault", "escrow", "recover", "--vault", VAULT_ID, "--yes", *flags])
+        assert vault.handle_vault_command(args) != 0
+    finally:
+        vault.set_vault_service_factory(None)
+
+    shown = capsys.readouterr()
+    assert said in shown.err.splitlines() and shown.out == ""

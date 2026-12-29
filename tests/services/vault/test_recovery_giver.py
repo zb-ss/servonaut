@@ -12,7 +12,7 @@ from servonaut.services.vault import chain, crypto
 from servonaut.services.vault.formats import TWO
 from servonaut.services.vault.recovery_key_v2 import RecoveryRefused, typed_key
 from servonaut.services.vault.recovery_trust import GiverFacts, Standing, standing
-from servonaut.services.vault.team_vault_client import VaultUserError
+from servonaut.services.vault.team_vault_client import VaultRecoveryUnknown, VaultUserError
 
 from test_formats import ALICE, BOB, random_identity
 from test_newer_grants import CAROL, SCOPE, VAULT, entry, keyed
@@ -344,7 +344,7 @@ async def test_a_second_run_asks_again(tmp_path: Path) -> None:
     granted_by(owner, BOB)
     owner.service.fail[("POST", "recover")] = (ConnectionError("gone"), False)
     asked: list[Any] = []
-    with pytest.raises(ConnectionError):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes(asked))
 
     await owner.recover(ask=says_yes(asked))

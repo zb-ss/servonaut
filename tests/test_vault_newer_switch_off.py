@@ -251,6 +251,7 @@ def _fill_the_parts(monkeypatch) -> None:
     # The recovery key buttons belong to their own view; here they are offered anywhere.
     for name in ("_offers_new_recovery_key", "_offers_remove_recovery_key"):
         monkeypatch.setattr(RecoveryKeysPart, name, lambda self, selected: True)
+    monkeypatch.setattr(RecoverVaultPart, "_offers_recover_vault", lambda self, selected: True)
 
 
 @pytest.mark.asyncio

@@ -1127,6 +1127,10 @@ class VaultCommandService:
                 return dict(row)
         return None
 
+    def recovery_waiting(self, vault_id: str) -> bool:
+        """Whether a recovery of this vault still waits for its key change; asks the service nothing."""
+        return key_change_items.switched_on(self.vaults) and self.vaults.recovery_waiting(vault_id)
+
     async def recovery_notice(self, vault_id: str) -> list[str]:
         """What to say before a recovery key of the newer format is typed; raises where it cannot help."""
         try:

@@ -15,7 +15,7 @@ from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.formats import TWO
 from servonaut.services.vault.grant_processor import GrantProcessor
-from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
+from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded, VaultRecoveryUnknown
 
 from test_formats import ALICE, BOB
 from test_newer_grants import CAROL, SCOPE, VAULT, keyed
@@ -301,7 +301,7 @@ async def test_a_lost_answer_of_recover_is_finished_with_the_note(tmp_path: Path
     owner = await lost(tmp_path)
     changed_by(owner, BOB)
     owner.service.fail[("POST", "recover")] = (ConnectionError("gone"), True)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes([]))
     asked: list[Any] = []
 
@@ -329,7 +329,7 @@ async def test_a_recover_that_never_arrived_is_asked_about_again_and_keeps_the_r
     owner = await lost(tmp_path)
     changed_by(owner, BOB)
     owner.service.fail[("POST", "recover")] = (ConnectionError("gone"), False)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes([]))
     asked: list[Any] = []
 

@@ -360,6 +360,11 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_remove_recovery_key",
         "vault_upgrade",
         "vault_key_label",  # Reason: the dialog's only Input; dialog input styling applies
+        "first_recipients",  # Reason: text rows inside the dialog body; its styles apply
+        "first_recipients_hint",  # Reason: one line in the dialog's status area
+        "vrg_content",  # Reason: workspace content column; the workspace-content class styles it
+        "vrg_go_on",  # Reason: Button in the screen's ActionRow; shared button styling
+        "vrg_later",  # Reason: ActionButton in the same row; shared button styling
         "vdf_content",  # Reason: workspace content column; the workspace-content class styles it
         "vdf_keep",  # Reason: ActionButton in the screen's ActionRow; shared button styling
         "vdf_replace",  # Reason: Button in the same row; shared button styling

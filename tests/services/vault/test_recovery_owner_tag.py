@@ -19,7 +19,8 @@ from servonaut.services.vault.formats import ONE, TWO
 from servonaut.services.vault.recovery_key_v2 import typed_key
 from servonaut.services.vault.rewrap_rule import Signers
 from servonaut.services.vault.team_vault_client import (
-    VaultIdentityApprovalNeeded, VaultKeyReportedError, VaultRotationBlockedError, VaultUserError,
+    VaultIdentityApprovalNeeded, VaultKeyReportedError, VaultRecoveryUnknown,
+    VaultRotationBlockedError, VaultUserError,
 )
 
 from test_formats import ALICE, BOB
@@ -722,7 +723,7 @@ async def silent_by_tag(tmp_path: Path, versions: bool) -> Loser:
 async def test_a_lost_answer_does_not_lose_what_was_recognised(tmp_path: Path, versions: bool) -> None:
     owner = await silent_by_tag(tmp_path, versions)
     answer_lost_once(owner)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes([]))
 
     done, _asked = await recovered(owner)
@@ -735,7 +736,7 @@ async def test_a_lost_answer_does_not_lose_what_was_recognised(tmp_path: Path, v
 async def test_a_run_that_only_changes_the_key_says_what_was_recognised_once(tmp_path: Path) -> None:
     owner = await silent_by_tag(tmp_path, False)
     answer_lost_once(owner)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes([]))
 
     done = await owner.rotation.rotate(VAULT, ask=says_yes([]))
@@ -750,7 +751,7 @@ async def test_a_run_that_only_changes_the_key_says_what_was_recognised_once(tmp
 async def test_a_second_try_takes_the_tags_again(tmp_path: Path, error: Exception) -> None:
     owner = await silent_by_tag(tmp_path, True)
     owner.service.fail[("POST", "recover")] = (error, False)
-    with pytest.raises(type(error)):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes([]))
 
     done, asked = await recovered(owner)
@@ -817,7 +818,7 @@ async def test_the_apps_own_key_change_does_not_use_up_what_was_recognised(
 ) -> None:
     owner = await silent_by_tag(tmp_path, False)
     answer_lost_once(owner)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes([]))
 
     done = await owner.rotation.rotate(VAULT, unattended=unattended)
@@ -831,7 +832,7 @@ async def test_the_apps_own_key_change_does_not_use_up_what_was_recognised(
 async def test_the_next_grant_run_somebody_started_says_it(tmp_path: Path) -> None:
     owner = await silent_by_tag(tmp_path, False)
     answer_lost_once(owner)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes([]))
     await owner.rotation.rotate(VAULT, unattended=True)
 
@@ -848,7 +849,7 @@ async def test_the_next_grant_run_somebody_started_says_it(tmp_path: Path) -> No
 async def test_what_an_earlier_try_recognised_is_said_although_the_tag_is_gone_by_then(tmp_path: Path) -> None:
     owner = await silent_by_tag(tmp_path, False)
     owner.service.fail[("POST", "recover")] = (ConnectionError("gone"), False)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes([]))
     record(owner)["owner_tags"] = []
 
@@ -874,7 +875,7 @@ async def test_usable_keys_that_are_no_list_name_no_key(tmp_path: Path, named: A
 async def test_a_note_dropped_while_it_is_taken_is_not_written_back(tmp_path: Path) -> None:
     owner = await silent_by_tag(tmp_path, False)
     answer_lost_once(owner)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes([]))
     original = owner.state.update
 

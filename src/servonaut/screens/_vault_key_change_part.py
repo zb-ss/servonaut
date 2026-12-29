@@ -1,6 +1,8 @@
 """The Vault screen's key change of the newer format, with its questions."""
 from __future__ import annotations
 
+import logging
+
 from collections.abc import Mapping
 from typing import Any
 
@@ -22,6 +24,8 @@ _NOT_CHANGED = "The vault key was not changed"  # not-ui: matches a service sent
 _UNDECIDED = "Nothing was decided about it."  # not-ui: matches a service sentence
 _ALREADY_REMOVED = " already removed"  # not-ui: matches a service sentence
 
+logger = logging.getLogger(__name__)
+
 
 class KeyChangePart:
     """Changes a vault key and asks what only the person can decide."""
@@ -36,6 +40,34 @@ class KeyChangePart:
         """The name of the vault with this id, not yet prepared for display."""
         row = next((row for row in self._vaults if str(row.get("vault_id")) == vault_id), {})
         return terminal_safe(row.get("name") or tr("Unnamed vault"))
+
+    def _push_naming_first(
+        self, dialog: Any, callback: Any, vault_id: str, *, only_when_due: bool = False,
+    ) -> None:
+        """Show a key change's confirmation, naming who gets the key for the first time.
+
+        With *only_when_due*, the change happens only if the vault asks for it.
+        """
+        vault = next((row for row in self._vaults if str(row.get("vault_id")) == vault_id), {})
+        due = not only_when_due or (vault.get("rotation") or {}).get("required") is True
+        look_up = getattr(self._service(), "first_recipients", None)
+        if not (self._newer_on() and due and look_up is not None):
+            self.app.push_screen(dialog, callback)
+            return
+        self.run_worker(self._name_then_push(dialog, callback, vault_id), group="vault", exclusive=True)
+
+    async def _name_then_push(self, dialog: Any, callback: Any, vault_id: str) -> None:
+        dialog.name_first(await self._first_recipients(vault_id))
+        self.app.push_screen(dialog, callback)
+
+    async def _first_recipients(self, vault_id: str) -> list[Any]:
+        """Who the change would give the key to first; nobody where that can't be read."""
+        try:
+            async with self._busy(tr("Checking the vault…"), holds_screen=True):
+                return list(await self._service().first_recipients(vault_id=vault_id))
+        except Exception as exc:  # noqa: BLE001 - the change itself says what is wrong
+            logger.debug("Could not look up who gets the key first: %s", type(exc).__name__)
+            return []
 
     async def _change_key(self, vault_id: str) -> bool:
         """Change the vault key and answer its questions; False leaves the change to the screen."""

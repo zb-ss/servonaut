@@ -65,6 +65,10 @@ class VaultKeyChangeUnknown(VaultUserError):
     """The answer to a change of the vault key was lost: it may or may not have gone through."""
 
 
+class VaultRecoveryUnknown(VaultUserError):
+    """The answer to a recovery was lost: it may or may not have gone through."""
+
+
 class VaultKeyChangeSuperseded(VaultUserError):
     """The answer to a change of the vault key was lost, and somebody else changed the key meanwhile."""
 
@@ -377,6 +381,8 @@ class TeamVaultClient:
         self._state = state
         # Of a read that stopped at who made a version: the answer, and the chain a recovery asks under.
         self._stopped: dict[str, Mapping[str, Any]] = {}
+        #: Vaults whose latest read showed a recovery of ours from elsewhere with the key not changed.
+        self._unfinished: set[str] = set()
         # By vault, the identities a read saw that was not accepted; none of them is stored.
         self._held_back: dict[str, list] = {}
         #: Per vault, the identities the latest read of the newer format believed as makers.
@@ -566,6 +572,15 @@ class TeamVaultClient:
     def stopped_makers(self, vault_id: str) -> frozenset[str] | None:
         """The makers that read believed; ``None``: it did not get to the versions."""
         return self._makers_read.get(vault_id)
+
+    def recovery_waiting(self, vault_id: str) -> bool:
+        """Whether a recovery still waits for its key change, by this computer's note or the last read."""
+        if vault_id in self._unfinished:
+            return True
+        me = own_identity(self)
+        note = None if me is None else self._state.rotation_owed(vault_id, me.user_id)
+        chain = self._newer.get(vault_id)
+        return note is not None and (chain is None or note.version == chain.head.version)
 
     def stopped_read(self, vault_id: str) -> Mapping[str, Any] | None:
         """The answer whose last reading stopped at who made one of its versions."""
@@ -1129,15 +1144,20 @@ class TeamVaultClient:
             self._newer[vault_id] = None
             self._stopped.pop(vault_id, None)
             self._makers_read.pop(vault_id, None)
+            self._unfinished.discard(vault_id)
+            elsewhere = not personal and recovered_elsewhere(vault, local_id)
             try:
                 chain = self._newer[vault_id] = read_newer(
                     self, vault, vault_id=vault_id, identities=identities, pinned_before=pinned_before,
                     trusted=signing_keys)
             except (VaultIdentityApprovalNeeded, VaultKeyReportedError, crypto.UnknownSignerError) as stop:
                 self._stopped[vault_id] = vault
-                if not personal and recovered_elsewhere(vault, local_id):
+                if elsewhere:
+                    self._unfinished.add(vault_id)
                     raise VaultRecoveryUnfinished(vault_id, stop) from stop
                 raise
+            if elsewhere:  # it opens here, and its key still has to be changed
+                self._unfinished.add(vault_id)
             self._state.store_held_identities()
             if not chain.update_needed:
                 note_listed(self._state, vault, vault_format=2)

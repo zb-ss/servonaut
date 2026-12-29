@@ -16,7 +16,9 @@ from servonaut.services.vault.display import grant_summary
 from servonaut.services.vault.formats import TWO
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview
-from servonaut.services.vault.team_vault_client import VaultRotationBlockedError, VaultUserError
+from servonaut.services.vault.team_vault_client import (
+    VaultRecoveryUnknown, VaultRotationBlockedError, VaultUserError,
+)
 
 from test_formats import ALICE, BOB
 from test_newer_grants import VAULT, keyed
@@ -194,12 +196,51 @@ async def test_a_lost_answer_of_the_recovery_counts_when_it_went_through(tmp_pat
     owner = Loser(tmp_path)
     await owner.lose()
     owner.service.fail[("POST", "recover")] = (ConnectionError("gone"), True)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(VaultRecoveryUnknown):
         await owner.recover(ask=says_yes([]))
 
     done = await owner.recover(ask=says_yes([]))
 
     assert done["vault_key_changed"] is True and owner.service.answer["current_version"] == 2
+
+
+_LOST = [ConnectionError("gone"), APIError(status=500, code="server_error", message="oops"),
+         APIError(status=408, code="request_timeout", message="slow")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("went_through", [True, False])
+@pytest.mark.parametrize("failure", _LOST, ids=["no answer", "500", "408"])
+async def test_after_a_lost_answer_the_same_command_finishes(
+    tmp_path: Path, failure: Exception, went_through: bool,
+) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    owner.service.fail[("POST", "recover")] = (failure, went_through)
+
+    with pytest.raises(VaultRecoveryUnknown) as caught:
+        await owner.recover(ask=says_yes([]))
+
+    assert caught.value.__cause__ is failure and "Run it again" in str(caught.value)
+    assert owner.client._state.recovery_accepted(VAULT, ALICE.user_id) is not None
+
+    done = await owner.recover(ask=says_yes([]))
+
+    assert done["vault_key_changed"] is True and owner.service.answer["current_version"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_refused_recovery_is_said_as_the_service_said_it(tmp_path: Path) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    refusal = APIError(status=403, code="forbidden", message="no")
+    owner.service.fail[("POST", "recover")] = (refusal, False)
+
+    with pytest.raises(APIError) as caught:
+        await owner.recover(ask=says_yes([]))
+
+    assert caught.value is refusal
+    assert owner.client._state.recovery_accepted(VAULT, ALICE.user_id) is None
 
 
 @pytest.mark.asyncio
