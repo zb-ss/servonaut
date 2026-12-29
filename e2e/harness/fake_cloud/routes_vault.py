@@ -1048,7 +1048,8 @@ class VaultCloud(VaultFormat2, VaultRecovery):
         wanted |= {grant.get("granter_identity_id") for grant in vault["grants"].values()}
         wanted |= {record.get("approver_identity_id") for record in vault.get("approval_records", {}).values()}
         for item in self._items.get(vault["vault_id"], {}).values():
-            wanted |= {item.get(f"{role}_identity_id") for role in ("author", "wrapper", "deleter")}
+            wanted |= {item.get("author_identity_id"), item.get("wrapper_identity_id"),
+                       (item.get("tombstone") or {}).get("deleter_identity_id")}
         wanted |= self._recovery_identity_ids(vault["vault_id"])
         # A retired identity is named wherever a version, grant, recovery key or item still refers to it.
         named = [row for row in self._retired_identities if row["identity_id"] in wanted]
