@@ -1218,6 +1218,11 @@ class VaultCommandService:
             raise VaultStateError("vault agent key TTL must be a positive integer")
         return value
 
+    @property
+    def name_lookup_seconds(self) -> float:
+        """How long a question may wait for the names it would show."""
+        return float(self.config.vault.name_lookup_seconds)
+
     def approval_poll_delay(self, attempt: int) -> float:
         """Return the configured 2→10-style exponential backoff for device UI."""
         if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 0:

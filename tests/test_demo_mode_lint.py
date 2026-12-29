@@ -59,6 +59,10 @@ class AllowlistEntry(NamedTuple):
 # ---------------------------------------------------------------------------
 
 _ALLOWLIST: List[AllowlistEntry] = [
+    AllowlistEntry("screens/vault_add_computer.py", "refresh_after_demo_toggle", "update",
+                   "Redraws the computer's name through the scrubber the dialog was given."),
+    AllowlistEntry("screens/vault_add_computer.py", "redraw", "update",
+                   "Redraws values that demo mode replaces with a hidden mark."),
     AllowlistEntry("screens/vault_recovery_keys.py", "refresh_after_demo_toggle", "update",
                    "Redraws names the dialog gets from its caller already scrubbed for the current demo mode."),
     AllowlistEntry("widgets/fleet_notes.py", "_draw", "update",
