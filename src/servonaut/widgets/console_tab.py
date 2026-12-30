@@ -40,6 +40,7 @@ from servonaut.utils.ansi_sgr import (
 )
 from servonaut.utils.markup import inert_text, single_line_text
 from servonaut.utils.output_filter import MatchCursor, OutputFilter, is_shell_noise, strip_ansi
+from servonaut.widgets.tick_boxes import TickBox
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +133,7 @@ class ConsoleTab(Vertical):
         with Horizontal(classes="console-filter-bar"):
             yield Label(trc("field label", "Filter"), classes="console-filter-label")
             yield Input(placeholder=tr("text to find"), classes="console-filter-input")
-            yield Checkbox(tr("only matching lines"), classes="console-filter-only")
+            yield TickBox(tr("only matching lines"), classes="console-filter-only")
             yield Label("", classes="console-filter-count")
         yield RichLog(
             highlight=False,

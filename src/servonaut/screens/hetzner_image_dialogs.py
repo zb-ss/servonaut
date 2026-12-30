@@ -28,6 +28,7 @@ from servonaut.utils.markup import literal
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
 from servonaut.widgets.dialogs.frame import DIALOG_VERTICAL_BREAKPOINTS
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickBox
 
 if TYPE_CHECKING:
     from textual.content import Content
@@ -300,9 +301,9 @@ class HetznerImageMetadataModal(_ImageDialog):
         yield DialogFrame(
             heading=Static(tr("Edit image metadata")),
             body=DialogBody(
-                Checkbox(tr("Change description"), id="hetzner_image_change_description"),
+                TickBox(tr("Change description"), id="hetzner_image_change_description"),
                 Input(original, id="hetzner_image_description"),
-                Checkbox(tr("Replace all user labels"), id="hetzner_image_change_labels"),
+                TickBox(tr("Replace all user labels"), id="hetzner_image_change_labels"),
                 Label(tr("One key=value per line. Leave blank to clear user labels.")),
                 TextArea("\n".join(f"{key}={value}" for key, value in labels.items()),
                          id="hetzner_image_labels"),

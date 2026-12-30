@@ -35,6 +35,7 @@ from servonaut.widgets.dialogs import (
     DialogNotificationSpace,
 )
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.tick_boxes import TickBox
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.redrawn_table import RedrawnTable
 
@@ -82,7 +83,7 @@ class ConfirmDbRemoveModal(ModalScreen[Optional[bool]]):
             heading=Static(tr("[bold]Remove DB credential[/bold]"), id="db_remove_modal_title"),
             body=DialogBody(Static(body, id="db_remove_modal_body")),
             # The second, independent choice stays beside the actions.
-            status=Checkbox(
+            status=TickBox(
                 tr("Also delete the secret from the vault"),
                 value=self._has_secret,
                 id="db_remove_delete_secret",

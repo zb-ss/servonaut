@@ -194,7 +194,7 @@ async def test_an_invited_member_gets_the_team_vault_and_server(
     assert _json(cli(owner, "ca", "enable", "--team", TEAM_SLUG, "--yes", "--json"))["enabled"] is True
     enrolled = _confirmed(journey, owner, servonaut_cmd, "ca", "enroll", HOST_NAME, "--team", TEAM_SLUG,
                           answer=LOOPBACK)
-    assert enrolled.returncode == 0 and "result.status: succeeded" in enrolled.text, enrolled.text
+    assert enrolled.returncode == 0 and "is enrolled: it accepts" in enrolled.text, enrolled.text
 
     logins_before = len(server_1.certificate_logins())
     reached = cli(member, "ssh", "-v", HOST_NAME, stdin="hostname\n")
