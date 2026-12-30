@@ -57,6 +57,7 @@ from servonaut.utils.package_version import PackageVersion
 from servonaut.widgets._layout_refit import LayoutRefitMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.link_button import LinkButton
+from servonaut.widgets.tick_boxes import TickRadioButton
 
 logger = logging.getLogger(__name__)
 
@@ -619,12 +620,12 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         with Vertical(id="updates_channel_section", classes="settings-form-section"):
             yield Static(tr("Release channel"), id="updates_channel_title", classes="settings-group-title", markup=False)
             yield RadioSet(
-                RadioButton(
+                TickRadioButton(
                     tr("Stable — recommended"),
                     id="updates_channel_stable",
                     value=True,
                 ),
-                RadioButton(
+                TickRadioButton(
                     tr("Release candidates — early access to the next version; may have rough edges"),
                     id="updates_channel_rc",
                 ),

@@ -1,0 +1,22 @@
+"""What a team role rules out in a vault, told apart from every other refusal."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from .app_update import needs_app_update
+from .display import vault_allows
+
+# Said instead of offering what the service will refuse to somebody who is neither.
+OWNER_OR_ADMIN_ONLY = "Only an owner or admin of the team can do this."
+
+
+def refused_by_role(vault: Mapping[str, Any], permission: str) -> bool:
+    """Whether *permission* is missing because the reader is neither owner nor admin of the team.
+
+    Never for a personal vault, nor for one that a newer Servonaut opens: that one
+    allows nothing here, whatever the role, until this Servonaut is updated.
+    """
+    if vault_allows(vault, permission) or vault.get("kind") == "personal" or needs_app_update(vault):
+        return False
+    return vault.get("my_role") not in {"owner", "admin"}

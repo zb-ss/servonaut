@@ -9,6 +9,7 @@ import pytest
 
 from servonaut.cli import vault
 from servonaut.services.api_client import APIError, NotFoundError
+from servonaut.services.vault.role_limits import refused_by_role
 
 _VAULT = "11111111-1111-1111-1111-111111111111"
 _RECORD = {"nonce": "made-up-nonce", "ciphertext": "made-up-ciphertext",
@@ -171,3 +172,87 @@ def test_no_answer_from_the_service_is_said_in_words(capsys):
     assert _run(Service, "items", "--vault", _VAULT) == 1
 
     assert capsys.readouterr().err == "Vault operation failed (the Servonaut service did not answer).\n"
+
+
+def _team_vault(role: str, called: list[str]) -> type:
+    """A service whose only vault is a team vault the reader has *role* in; it notes what is asked of it."""
+    allowed = role != "member"
+
+    class Service:
+        close = MagicMock()
+        key_change_due_ids = None
+
+        async def list_vaults(self):
+            return [{"vault_id": _VAULT, "my_role": role, "permissions": {
+                "read_items": True, "write_items": allowed, "grant": allowed, "rotate": allowed,
+                "manage": allowed, "view_exposures": allowed,
+            }}]
+
+        def __getattr__(self, name):
+            async def operation(*_args, **_kwargs):
+                called.append(name)
+                raise APIError(code="invalid", message="server text", status=403)
+
+            return operation
+
+    return Service
+
+
+_GUARDED_COMMANDS = [
+    ("import", "ssh", "--path", "no-such-file", "--vault", _VAULT),
+    ("import", "bitwarden", "--item", "item-1", "--vault", _VAULT),
+    ("rename", "item-1", "--vault", _VAULT, "--name", "web"),
+    ("delete", "item-1", "--vault", _VAULT),
+    ("rotate", "--vault", _VAULT),
+    ("exposures", "--vault", _VAULT),
+    ("escrow", "setup", "--vault", _VAULT, "--label", "safe"),
+]
+
+
+@pytest.mark.parametrize("argv", _GUARDED_COMMANDS, ids=lambda argv: " ".join(argv[:2]))
+def test_a_plain_member_is_told_before_anything_is_asked(capsys, monkeypatch, argv):
+    def asked(*_args, **_kwargs):
+        raise AssertionError("asked a question")
+
+    monkeypatch.setattr("builtins.input", asked)
+    monkeypatch.setattr("getpass.getpass", asked)
+    called: list[str] = []
+
+    assert _run(_team_vault("member", called), *argv) == 1
+
+    assert capsys.readouterr() == ("", "Only an owner or admin of the team can do this.\n")
+    assert called == []
+
+
+@pytest.mark.parametrize("role", ["owner", "admin"])
+def test_an_owner_or_admin_reaches_the_service(capsys, role):
+    called: list[str] = []
+
+    _run(_team_vault(role, called), "exposures", "--vault", _VAULT)
+
+    assert called == ["list_exposures"]
+    assert "Only an owner or admin" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("vault, by_role", [
+    ({"kind": "team", "my_role": "member"}, True),
+    ({"kind": "team", "my_role": "admin"}, False),
+    ({"kind": "personal"}, False),
+    ({"kind": "personal", "my_role": "owner"}, False),
+    ({"kind": "team", "my_role": "member", "format": 99}, False),
+    ({"kind": "team", "my_role": "member", "my_grant": {"update_required": True}}, False),
+], ids=["member", "admin", "personal", "personal-owner", "newer-format", "update-asked-for"])
+def test_only_a_team_role_is_named_as_the_reason(vault, by_role):
+    refused = {**vault, "permissions": {"rotate": False}}
+
+    assert refused_by_role(refused, "rotate") is by_role
+    assert refused_by_role({**vault, "permissions": {"rotate": True}}, "rotate") is False
+
+
+def test_a_member_can_still_approve_a_changed_identity(capsys):
+    called: list[str] = []
+
+    _run(_team_vault("member", called), "grants", "process", "--vault", _VAULT)
+
+    assert called == ["process_grants"]
+    assert "Only an owner or admin" not in capsys.readouterr().err
