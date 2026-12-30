@@ -37,6 +37,10 @@ from servonaut.screens._vault_command_words import as_sentence, failure_words, n
 from servonaut.services.vault.crypto_v2 import RECOVERY_KEY_PREFIXES
 from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, literal
+from servonaut.utils.vault_demo import (
+    learn, learn_create_choices, learn_devices, learn_ids, learn_people, learn_server_choices,
+    learn_team_choices, learn_vaults, stand_in, vault_text,
+)
 from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._vault_devices_part import NewerDevicesPart
@@ -52,6 +56,7 @@ from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.vault_first_recipients import NamingConfirmScreen
 from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
+from servonaut.screens._numbers_hidden import approval_button, numbers_hidden, numbers_note, refuse_hidden_numbers, sync_approval
 from servonaut.screens._batch_status import failure_details
 from servonaut.screens._vault_bind import apply_vault_binding, format_vault_bind_error
 from servonaut.services.vault.device_flow2 import conflict_words
@@ -91,6 +96,7 @@ from servonaut.services.vault.errors import (
 from servonaut.services.vault.identity_client import RecoveryKeyMismatchError
 from servonaut.services.vault.identity_store import home_relative
 from servonaut.services.vault.items import APP_KEY_LABELS
+from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.duplicates import copy_state, created_time, duplicate_copies
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.filterable_selection import SortOrder
@@ -225,11 +231,7 @@ def scrub_for_demo(app: Any, value: object) -> str:
     from the service or a teammate cannot send escape sequences to the
     terminal; line breaks and tabs stay.
     """
-    text = strip_terminal_controls(value)
-    redactor = getattr(app, "redaction_service", None)
-    if getattr(app, "demo_mode", False) and redactor is not None:
-        return str(redactor.scrub_stream(text))
-    return text
+    return vault_text(app, strip_terminal_controls(value))
 
 
 def _approval_poll_delay(service: Any, attempt: int) -> float:
@@ -480,20 +482,34 @@ class VaultSasConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
         super().__init__()
         self._sas = sas
 
+    def _sas_shown(self) -> str:
+        if numbers_hidden(self.app):
+            return tr("(hidden)")
+        return markup_literal(strip_terminal_controls(self._sas))
+
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(tr("[bold]Compare this safety number on both devices[/bold]")),
-            body=DialogBody(Static(markup_literal(strip_terminal_controls(self._sas)), id="vault_sas")),
+            body=DialogBody(Static(self._sas_shown(), id="vault_sas"), numbers_note()),
             actions=DialogActions(
                 Button(action_label(tr("Mismatch"), "n"), id="vault_sas_no"),
-                Button(tr("Matches"), id="vault_sas_yes"),
+                approval_button(self.app, Button(tr("Matches"), id="vault_sas_yes")),
             ),
             id="vault_sas_modal",
         )
 
+    def on_mount(self) -> None:
+        sync_approval(self, "#vault_sas_yes", "#vault_sas_no", hidden=numbers_hidden(self.app))
+
+    def refresh_after_demo_toggle(self) -> None:
+        self.query_one("#vault_sas", Static).update(self._sas_shown())
+        sync_approval(self, "#vault_sas_yes", "#vault_sas_no", hidden=numbers_hidden(self.app))
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "vault_sas_yes" and refuse_hidden_numbers(self.app):
+            return
         self.dismiss(event.button.id == "vault_sas_yes")
 
 
@@ -519,7 +535,13 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
         self._safety_number = safety_number
         self._changed = changed
 
+    def _learn_names(self) -> None:
+        learn_people(self.app, [self._entry])
+        learn(self.app, "person", getattr(self._entry, "seen_for", None))
+        learn(self.app, "vault", self._vault_name)
+
     def compose(self) -> ComposeResult:
+        self._learn_names()
         yield SafeHeader()
         yield DialogNotificationSpace()
         title, lines = self._title_and_lines()
@@ -528,10 +550,11 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
         yield DialogFrame(
             heading=Static(f"[bold]{title}[/bold]"),
             body=DialogBody(*named, *body[:-1]),
-            status=Vertical(Static(Text(self._numbers_shown()), id="vault_member_sas"), body[-1]),
+            status=Vertical(Static(Text(self._numbers_shown()), id="vault_member_sas"), numbers_note(), body[-1]),
             actions=DialogActions(
                 Button(action_label(tr("Skip"), "esc"), id="vault_member_skip"),
-                Button(tr("Approve"), id="vault_member_approve", variant="warning" if self._changed else "primary"),
+                approval_button(self.app, Button(
+                    tr("Approve"), id="vault_member_approve", variant="warning" if self._changed else "primary")),
             ),
             size="large", id="vault_member_modal",
         )
@@ -539,22 +562,14 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
     def _shown(self, line: str) -> str:
         """A line of the dialog; names are replaced in demo mode, and numbers where `_hides_numbers`."""
         shown = scrub_for_demo(self.app, line)
-        return without_numbers(shown, tr("(hidden)")) if self._hides_numbers() else shown
-
-    def _hides_numbers(self) -> bool:
-        """Demo mode hides the numbers of a question that has two.
-
-        A question with one number keeps it readable: it is what the dialog is for.
-        """
-        older = getattr(getattr(self._safety_number, "numbers", None), "older", "")
-        return bool(older) and bool(getattr(self.app, "demo_mode", False))
+        return without_numbers(shown, tr("(hidden)")) if numbers_hidden(self.app) else shown
 
     def _vault_line(self) -> str:
         return tr("Vault: {name}", name=scrub_for_demo(self.app, self._vault_name))
 
     def _numbers_shown(self) -> str:
         """The number to compare and, where there are two, the older one under it."""
-        hidden = tr("(hidden)") if self._hides_numbers() else ""
+        hidden = tr("(hidden)") if numbers_hidden(self.app) else ""
         number = hidden or strip_terminal_controls(self._safety_number)
         older = getattr(getattr(self._safety_number, "numbers", None), "older", "")
         if not older:
@@ -568,6 +583,10 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
         for static in self.query(".-member-name").results(Static):
             static.update(literal(self._vault_line()))
         self.query_one("#vault_member_sas", Static).update(Text(self._numbers_shown()))
+        self._sync_approval()
+
+    def _sync_approval(self) -> None:
+        sync_approval(self, "#vault_member_approve", "#vault_member_skip", hidden=numbers_hidden(self.app))
 
     def _title_and_lines(self) -> tuple[str, list[str]]:
         """The heading and the sentences above and below the safety number."""
@@ -610,11 +629,14 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
 
     def on_mount(self) -> None:
         self.query_one("#vault_member_skip", Button).focus()
+        self._sync_approval()
 
     def action_skip(self) -> None:
         self.dismiss(False)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "vault_member_approve" and refuse_hidden_numbers(self.app):
+            return
         self.dismiss(event.button.id == "vault_member_approve")
 
 
@@ -632,15 +654,22 @@ class VaultPendingDeviceModal(ButtonKeysMixin, ModalScreen[bool]):
         super().__init__()
         self._device = device
 
-    def compose(self) -> ComposeResult:
+    def _device_line(self) -> str:
+        learn_devices(self.app, [self._device])
         name = shown_text(self._device.get("device_name") or self._device.get("name") or "", tr("New device"))
         platform = str(self._device.get("platform") or tr("unknown platform"))
+        return markup_literal(vault_text(self.app, f"{terminal_safe(name)} · {terminal_safe(platform)}"))
+
+    def refresh_after_demo_toggle(self) -> None:
+        self.query_one("#vault_pending_device_name", Static).update(self._device_line())
+
+    def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(tr("[bold]A device is waiting for vault approval[/bold]")),
             body=DialogBody(
-                Static(markup_literal(f"{terminal_safe(name)} · {terminal_safe(platform)}")),
+                Static(self._device_line(), id="vault_pending_device_name"),
                 Static(tr("Review the device and compare its safety number before approving.")),
             ),
             actions=DialogActions(
@@ -789,6 +818,7 @@ class VaultSharedServerPicker(Vertical):
         select.set_options(self._labelled(choices))
         if any(value == kept for _label, value in choices):
             select.value = kept
+        select.mutate_reactive(Select.value)  # an unchanged value keeps its old words otherwise
 
     def _say(self, message: Optional[str]) -> None:
         self._message = message
@@ -828,7 +858,9 @@ class VaultSharedServerPicker(Vertical):
             self._say(tr("Vault services are unavailable in this session."))
             return
         try:
-            choices = self._choices(await _invoke(self._service, "team_choices"), "slug")
+            rows = await _invoke(self._service, "team_choices")
+            learn_team_choices(self.app, rows)
+            choices = self._choices(rows, "slug")
         except Exception as exc:
             select.prompt = tr("Teams unavailable")
             self._say(tr("Could not load your teams ({reason}).", reason=failure_words(self.app, exc)))
@@ -893,7 +925,9 @@ class VaultSharedServerPicker(Vertical):
 
     async def _load_servers_now(self, team: str) -> None:
         try:
-            choices = self._choices(await _invoke(self._service, "shared_server_choices", team=team), "server_id")
+            rows = await _invoke(self._service, "shared_server_choices", team=team)
+            learn_server_choices(self.app, rows)
+            choices = self._choices(rows, "server_id")
         except Exception as exc:
             if self.team == team:
                 self._clear_servers(tr("Servers unavailable"))
@@ -1037,6 +1071,7 @@ class VaultImportedReferenceModal(ButtonKeysMixin, ModalScreen[Optional[dict[str
         self._references = references
 
     def _label(self, reference: Mapping[str, str], index: int) -> str:
+        learn(self.app, "key", reference.get("name"))
         name = reference.get("name") or tr("Imported Bitwarden SSH key {number}", number=index + 1)
         name = scrub_for_demo(self.app, terminal_safe(name))
         if len(name) > _ITEM_NAME_DISPLAY_MAX:
@@ -1198,6 +1233,20 @@ class VaultCreateModal(ButtonKeysMixin, ModalScreen[Optional[Mapping[str, Any]]]
         super().__init__()
         self._options = list(options)
 
+    def _shown_options(self) -> list[tuple[str, int]]:
+        learn_create_choices(self.app, self._options)
+        return [
+            (markup_literal(vault_text(self.app, terminal_safe(option.get("label") or ""))), index)
+            for index, option in enumerate(self._options)
+        ]
+
+    def refresh_after_demo_toggle(self) -> None:
+        target = self.query_one("#vault_create_target", Select)
+        chosen = target.value
+        target.set_options(self._shown_options())
+        target.value = chosen
+        target.mutate_reactive(Select.value)  # an unchanged value keeps its old words otherwise
+
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield DialogNotificationSpace()
@@ -1209,8 +1258,7 @@ class VaultCreateModal(ButtonKeysMixin, ModalScreen[Optional[Mapping[str, Any]]]
                 id="vault_create_text",
             )),
             status=Select(
-                [(markup_literal(terminal_safe(option.get("label") or "")), index) for index, option in enumerate(self._options)],
-                value=0, allow_blank=False, id="vault_create_target",
+                self._shown_options(), value=0, allow_blank=False, id="vault_create_target",
             ),
             actions=DialogActions(
                 Button(action_label(tr("Cancel"), "esc"), id="vault_create_cancel"),
@@ -1254,10 +1302,28 @@ class VaultServerTargetModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, Any
     VaultServerTargetModal #vault_bind_target_confirm { width: auto; min-width: 12; }
     """
 
-    def __init__(self, options: list[tuple[str, dict[str, Any]]], *, team_mode: bool = False) -> None:
+    def __init__(
+        self, options: list[tuple[str, dict[str, Any]]], *, team_mode: bool = False,
+        label: Optional[Callable[[Mapping[str, Any]], str]] = None,
+    ) -> None:
+        """*label* names a row again when demo mode is switched."""
         super().__init__()
         self._options = list(options)
         self._team_mode = team_mode
+        self._label = label
+
+    def _shown_options(self) -> list[tuple[str, int]]:
+        return [
+            (markup_literal(terminal_safe(self._label(row) if self._label else label)), index)
+            for index, (label, row) in enumerate(self._options)
+        ]
+
+    def refresh_after_demo_toggle(self) -> None:
+        target = self.query_one("#vault_bind_target_select", Select)
+        chosen = target.value
+        target.set_options(self._shown_options())
+        target.value = chosen
+        target.mutate_reactive(Select.value)  # an unchanged value keeps its old words otherwise
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -1273,10 +1339,7 @@ class VaultServerTargetModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, Any
                 )
             ),
             status=Select(
-                [
-                    (markup_literal(terminal_safe(label)), index)
-                    for index, (label, _row) in enumerate(self._options)
-                ],
+                self._shown_options(),
                 value=0,
                 allow_blank=False,
                 id="vault_bind_target_select",
@@ -1378,11 +1441,11 @@ class VaultAddDeviceModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
         return tr("No other device with your vault unlocked? Use Recover with your recovery key instead.")
 
     def _shown_name(self) -> str:
+        learn(self.app, "device", self._device_name)
         return _hide_device_name(self.app, scrub_for_demo(self.app, self._device_name), self._device_name)
 
     def refresh_after_demo_toggle(self) -> None:
-        name = _hide_device_name(self.app, scrub_for_demo(self.app, self._device_name), self._device_name)
-        self.query_one("#vault_add_device_steps", Static).update(self._steps(name))
+        self.query_one("#vault_add_device_steps", Static).update(self._steps(self._shown_name()))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         choices = {"vault_add_device_start": "start", "vault_add_device_recover": "recover"}
@@ -1407,8 +1470,14 @@ class _RunningWork:
 
 
 def _hide_device_name(app: Any, text: str, device_name: Optional[str]) -> str:
-    """In demo mode, name this computer generically: its host name is personal."""
+    """The add-this-computer dialog's name for it in demo mode: a host name is personal.
+
+    Only for that dialog's own name: elsewhere another device may be named alike.
+    """
     if device_name and getattr(app, "demo_mode", False):
+        redactor = getattr(app, "redaction_service", None)
+        shown = redactor.scrub_stream(device_name) if redactor is not None else device_name
+        text = text.replace(shown, tr("this computer"))
         return text.replace(device_name, tr("this computer"))
     return text
 
@@ -1567,6 +1636,7 @@ class VaultScreen(
         self._stop_waiting: Optional[Callable[[], None]] = None
         self._add_device_worker: Optional[Worker[None]] = None
         self._stopped_adding = False
+        self._adding_this_computer = False
         self._approve_worker: Optional[Worker[None]] = None
         # This computer's name once a device is shown or added (hidden in demo mode).
         self._device_name: Optional[str] = None
@@ -1590,8 +1660,6 @@ class VaultScreen(
         self._link_timer: Optional[Timer] = None
         self._link_checking = False
         self._link_fingerprint = ""
-        # Your identity fingerprint in the forms the status line shows it.
-        self._status_fingerprints: set[str] = set()
         #: (fingerprint, numbers) as `_read_own_numbers` last read them.
         self._own_numbers: Optional[tuple[str, Optional[Numbers]]] = None
         self._facts_name_your_number = False
@@ -1852,10 +1920,10 @@ class VaultScreen(
 
     def scrub_for_display(self, value: object) -> str:
         """Redact rendered server/user metadata while preserving local state."""
-        return _hide_device_name(self.app, scrub_for_demo(self.app, value), self._device_name)
+        return scrub_for_demo(self.app, value)
 
     def _private_fact(self, label: str, value: object) -> Content:
-        """A fact that identifies you or a computer: not shown in demo mode."""
+        """A safety number: not shown in demo mode."""
         if value and getattr(self.app, "demo_mode", False):
             value = tr("(hidden)")
         return self._fact(label, value)
@@ -1920,15 +1988,34 @@ class VaultScreen(
             return
         self.app.notify(lead(self.failure_reason(exc)), severity="error", markup=False)
 
+    def _learn_records(self) -> None:
+        """Tell demo mode the names and IDs this screen has read."""
+        learn_vaults(self.app, self._vaults)
+        learn_devices(self.app, self._devices)
+        learn(self.app, "device", self._device_name)
+        learn_ids(self.app, *(row.get("item_id") for row in self._items))
+        learn(self.app, "key", *self._key_names.values())
+        learn_people(self.app, self._roster)
+        for row in self._recovery_keys:
+            escrow_id = str(row.get("escrow_id") or "")
+            learn(self.app, "key", row.get("label"))
+            learn_ids(self.app, escrow_id, short_id(escrow_id))
+        for row in self._exposures:
+            learn_ids(self.app, row.get("item_id"), row.get("exposure_id"))
+            subject = row.get("subject")  # a name the service gives, or a fingerprint
+            if isinstance(subject, str) and not subject.startswith("SHA256:"):
+                learn(self.app, "key", subject)
+        learn(self.app, "server", *(
+            host.get("server") for host in self._rotation_hosts))
+
     def _status(self, message: str) -> None:
+        self._learn_records()
         self._status_raw = message
-        shown = self.scrub_for_display(message)
+        own_hidden = getattr(self, "_own_name_hidden", None)
+        shown = self.scrub_for_display(own_hidden(message) if own_hidden else message)
         if self._newer_on():
             # One kind of quotes, also in the sentences the services wrote.
             shown = _STRAIGHT_QUOTES.sub("“\\1”", shown)
-        if getattr(self.app, "demo_mode", False):
-            for fingerprint in self._status_fingerprints:
-                shown = shown.replace(fingerprint, tr("(hidden)"))
         self.query_one("#vault_status", Static).update(markup_literal(shown))
 
     def refresh_after_demo_toggle(self) -> None:
@@ -2010,7 +2097,7 @@ class VaultScreen(
         except NoMatches:
             return  # the screen is closing
         if self._busy_work:
-            indicator.start(self.scrub_for_display(self._busy_work[-1].message))
+            indicator.start(self.scrub_for_display(self._own_name_hidden(self._busy_work[-1].message)))
         else:
             indicator.stop()
         stop.set_class(self._stop_waiting is not None, "-shown")
@@ -2058,14 +2145,10 @@ class VaultScreen(
 
     def _key_display_name(self, item_id: str) -> str:
         name = self._key_names.get(item_id)
-        return tr("(name unknown)") if name is None else self._display_record_name(name)
+        return tr("(name unknown)") if name is None else self._display_record_name(name, "key")
 
-    def _display_record_name(self, name: object) -> str:
-        label = terminal_safe(name)
-        redactor = getattr(self.app, "redaction_service", None)
-        if getattr(self.app, "demo_mode", False) and redactor is not None:
-            label = redactor.redact_name(label)
-        return self.scrub_for_display(label)
+    def _display_record_name(self, name: object, kind: str = "server") -> str:
+        return strip_terminal_controls(stand_in(self.app, kind, name))
 
     def _render_items(self) -> None:
         self._records_heading("items", len(self._items), scoped=True)
@@ -2105,12 +2188,17 @@ class VaultScreen(
     def _device_row_name(self, row: Mapping[str, Any]) -> object:
         """A listed device's name, marked where it is this computer.
 
-        Demo mode shows this computer's name as "this computer" already.
+        Demo mode calls this computer "this computer": only its own row and details.
         """
         name = row.get("name")
-        own = row.get("device_id") and row.get("device_id") == self._own_device_id()
-        if not own or getattr(self.app, "demo_mode", False):
+        own_id = self._own_device_id()
+        own = row.get("device_id") and row.get("device_id") == own_id
+        if not own_id and getattr(self.app, "demo_mode", False):
+            own = bool(self._device_name) and name == self._device_name  # no id to tell it apart by
+        if not own:
             return name
+        if getattr(self.app, "demo_mode", False):
+            return tr("this computer")
         name = name or tr("Unnamed")
         return tr("{name} (this computer)", name=name)
 
@@ -2124,11 +2212,12 @@ class VaultScreen(
 
     def _records_heading(self, view: str, count: int, *, scoped: bool = False) -> None:
         """Frame the current native table without changing its rows or selection."""
+        self._learn_records()
         context = trn("{count} record", "{count} records", count=count)
         if scoped:
             vault = next((row for row in self._vaults if row.get("vault_id") == self._selected_vault_id), None)
             if vault is not None:
-                context += f" · {self._display_record_name(vault.get('name') or tr('Unnamed vault'))}"
+                context += f" · {self._display_record_name(vault.get('name') or tr('Unnamed vault'), 'vault')}"
         heading = {
             "vaults": tr("Vaults"), "items": tr("Items"), "exposures": tr("Exposures"),
             "rotation": tr("Key rotation"), "devices": tr("Devices"), "roster": tr("Members"),
@@ -2533,7 +2622,7 @@ class VaultScreen(
             *(self._own_safety_facts()
               if row.get("device_id") and row.get("device_id") == self._own_device_id() else []),
             self._fact(tr("Platform"), row.get("platform")),
-            self._private_fact(tr("Device ID"), row.get("device_id")),
+            self._fact(tr("Device ID"), row.get("device_id")),
         ]
 
     def _member_facts(self, row: Mapping[str, Any]) -> list[Content]:
@@ -2541,7 +2630,7 @@ class VaultScreen(
         return [
             self._title_fact(row.get("display_name") or row.get("user_id"), row.get("status"), roster_status_label(row)),
             self._fact(tr("Role"), role_label(row.get("role"))),
-            self._private_fact(tr("Fingerprint"), identity.get("fingerprint")),
+            self._fact(tr("Fingerprint"), identity.get("fingerprint")),
             *(self._newer_member_facts(row) if self._newer_on() else []),
         ]
 
@@ -2883,7 +2972,7 @@ class VaultScreen(
         if len(fingerprint) > 20:
             fingerprint = f"{fingerprint[:8]}…{fingerprint[-8:]}"
         if fingerprint:
-            self._status_fingerprints.add(fingerprint)
+            learn_ids(self.app, fingerprint)
         self._status("\n".join((
             tr("Check your e-mail."),
             sent,
@@ -3089,13 +3178,14 @@ class VaultScreen(
         self._resume_after_update_refusal()
         self._set_identity_state("ready")
         self._vaults = await self._with_holder_names(service, [dict(row) for row in vaults or []])
+        learn_vaults(self.app, self._vaults)
         for view in _SCOPED_VIEWS:
             self._view_counts.pop(view, None)
         fingerprint = getattr(status, "fingerprint", None)
         if fingerprint is None and isinstance(status, Mapping):
             fingerprint = status.get("fingerprint") or status.get("local_identity")
         if fingerprint:
-            self._status_fingerprints.add(str(fingerprint))
+            learn_ids(self.app, str(fingerprint))
         line = (
             tr("Identity fingerprint: {fingerprint}", fingerprint=fingerprint)
             if fingerprint else tr("Identity fingerprint: not enrolled")
@@ -3649,7 +3739,7 @@ class VaultScreen(
         details = {} if isinstance(usage, VaultKeyInUse) else usage
         name = details.get("name") or self._key_names.get(str(item["item_id"])) or tr("(name unknown)")
         fingerprint = details.get("fingerprint") or item.get("public_fingerprint") or ""
-        name = markup_literal(self._display_record_name(name))
+        name = markup_literal(self._display_record_name(name, "key"))
         fingerprint = markup_literal(self.scrub_for_display(terminal_safe(fingerprint)))
 
         def names(values: Sequence[str]) -> str:
@@ -3691,7 +3781,7 @@ class VaultScreen(
     def _delete_key_confirmation(self, item: Mapping[str, Any], usage: Mapping[str, Any]) -> ConfirmActionScreen:
         name = usage.get("name") or self._key_names.get(str(item["item_id"])) or tr("(name unknown)")
         fingerprint = usage.get("fingerprint") or item.get("public_fingerprint") or ""
-        name = markup_literal(self._display_record_name(name))
+        name = markup_literal(self._display_record_name(name, "key"))
         fingerprint = markup_literal(self.scrub_for_display(terminal_safe(fingerprint)))
         is_break_glass = item.get("type") == "break_glass"
         if is_break_glass:
@@ -4146,7 +4236,7 @@ class VaultScreen(
         return loggable_failure(error) if error is not None else "unknown"
 
     def _key_deletion_failure(self, item_id: str, error: Exception) -> str:
-        label = self._display_record_name(self._key_names.get(item_id) or item_id)
+        label = self._display_record_name(self._key_names.get(item_id) or item_id, "key")
         if isinstance(error, VaultKeyInUse):
             return f"{label}: {self._key_refusal_text(error)}"
         return f"{label}: {self.failure_reason(error)}"
@@ -4318,6 +4408,20 @@ class VaultScreen(
             worker.cancel()
 
     async def _add_device(self, name: str) -> None:
+        # While it runs, the sentences that quote *name* are about this computer.
+        self._adding_this_computer = True
+        try:
+            await self._add_this_device(name)
+        finally:
+            self._adding_this_computer = False
+
+    def _own_name_hidden(self, message: str) -> str:
+        """A sentence of adding this computer, which demo mode calls "this computer"."""
+        if not getattr(self, "_adding_this_computer", False):
+            return message
+        return _hide_device_name(self.app, message, self._device_name)
+
+    async def _add_this_device(self, name: str) -> None:
         service = self._service()
         if service is None:
             return
@@ -4654,11 +4758,11 @@ class VaultScreen(
         """The devices the identity status lists; None when it lists none readably."""
         remote = self._identity_status.get("remote")
         devices = remote.get("devices") if isinstance(remote, Mapping) else None
-        redactor = getattr(self.app, "redaction_service", None)
-        if not (isinstance(devices, list) and getattr(self.app, "demo_mode", False) and redactor is not None):
+        if not (isinstance(devices, list) and getattr(self.app, "demo_mode", False)):
             return devices
+        learn_devices(self.app, devices)
         return [
-            {**device, "name": redactor.redact_name(str(device.get("name") or ""))}
+            {**device, "name": stand_in(self.app, "device", device.get("name") or "")}
             if isinstance(device, Mapping) else device
             for device in devices
         ]
@@ -4752,7 +4856,7 @@ class VaultScreen(
         self.run_worker(self._bind_key_flow(dict(selected)), group="vault", exclusive=True)
 
     def _target_server_label(self, row: Mapping[str, Any]) -> str:
-        name = self.scrub_for_display(row.get("name") or row.get("id") or trc("unnamed server", "server"))
+        name = stand_in(self.app, "server", row.get("name") or row.get("id") or trc("unnamed server", "server"))
         host = self.scrub_for_display(
             row.get("public_ip") or row.get("private_ip") or row.get("hostname") or row.get("host") or ""
         )
@@ -4803,7 +4907,8 @@ class VaultScreen(
                 return
 
         options = [(self._target_server_label(row), row) for row in targets]
-        chosen = await self.app.push_screen_wait(VaultServerTargetModal(options, team_mode=is_team))
+        chosen = await self.app.push_screen_wait(VaultServerTargetModal(
+            options, team_mode=is_team, label=self._target_server_label))
         if chosen is None:
             return
         own: Optional[dict[str, Any]] = None
@@ -4884,7 +4989,9 @@ class VaultScreen(
             )
         )
         self.run_worker(
-            self._open_import(service, vault_id, self._vault_label(selected), can_break_glass, imported),
+            self._open_import(
+                service, vault_id, terminal_safe(selected.get("name") or tr("Unnamed vault")), can_break_glass,
+                imported),
             group="vault", exclusive=True,
         )
 
@@ -5161,7 +5268,8 @@ class VaultScreen(
                 and self._refuse_without_access(selected):
             return
         self.run_worker(
-            self._process_grants(str(selected.get("vault_id") or ""), self._vault_label(selected)),
+            self._process_grants(
+                str(selected.get("vault_id") or ""), terminal_safe(selected.get("name") or tr("Unnamed vault"))),
             group="vault", exclusive=True,
         )
 
@@ -5182,6 +5290,10 @@ class VaultScreen(
         except Exception as exc:
             self.app.notify(tr("Could not process grants ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
+        for run in result if isinstance(result, list) else []:
+            if isinstance(run, Mapping):
+                for key in ("accepted", "skipped", "pending_confirmation"):
+                    learn_people(self.app, run.get(key))
         self._status(self.app_sentence(grant_summary(result)))
         if nothing_left_to_confirm(result):
             self._read_went_through(vault_id)

@@ -17,6 +17,7 @@ from servonaut.services.vault.errors import CONTACT_URL, VaultUserError
 from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.team_vault_client import VaultKeyChangeSuperseded, VaultKeyChangeUnknown
 from servonaut.utils.markup import cell, literal
+from servonaut.utils.vault_demo import learn, learn_ids
 
 _REMOVED_LISTED = "removed_listed"
 
@@ -363,6 +364,8 @@ class RecoveryKeysPart:
             async with self._busy(tr("Checking the vault…"), holds_screen=True) as work:
                 async def confirm(printed: str) -> bool:
                     key_id = getattr(printed, "short_id", "")
+                    learn(self.app, "key", label)
+                    learn_ids(self.app, key_id)
                     dialog = dialogs.NewRecoveryKeyModal(
                         printed, vault=vault, label=lambda: self.scrub_text(label),
                         key=lambda: self.scrub_text(key_id))
@@ -381,6 +384,8 @@ class RecoveryKeysPart:
                 self.app, exc, shown, questions, self.scrub_text,
                 check=tr("Look in the list whether it is there.")))
             return
+        new_id = str(made.get("escrow_id") or "") if isinstance(made, Mapping) else ""
+        learn_ids(self.app, new_id, short_id(new_id))
         await self._after_recovery_change(vault_id, made_sentence(
             self.app, label, made, vault=self.scrub_text(self._vault_name(vault_id)), scrub=self.scrub_text))
 

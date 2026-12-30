@@ -107,14 +107,15 @@ async def test_a_dialog_opened_in_demo_mode_shows_no_number() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("number", [ShownNumber(ONE), ONE.number], ids=["no newer keys", "switch off"])
-async def test_demo_mode_leaves_a_single_number_readable(number) -> None:
+async def test_demo_mode_hides_a_single_number_and_takes_the_yes_away(number) -> None:
     app = _Host()
     async with app.run_test(size=(160, 50)) as pilot:
         app.demo_mode = True
         modal = await _open(app, pilot, "seen before", number)
 
-        assert str(modal.query_one("#vault_member_sas", Static).render()) == ONE.number
-        assert _visible(_said(modal), _SEEN)
+        assert str(modal.query_one("#vault_member_sas", Static).render()) == "(hidden)"
+        assert not _visible(_said(modal), ONE.number) and not _visible(_said(modal), _SEEN)
+        assert not modal.query_one("#vault_member_approve", Button).display
 
 
 @pytest.mark.asyncio

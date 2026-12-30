@@ -21,6 +21,9 @@ from textual.widgets import Button, Checkbox, Footer, Static
 from servonaut.i18n import tr, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
+from servonaut.screens._numbers_hidden import (
+    approval_button, numbers_hidden, numbers_note, refuse_hidden_numbers, sync_approval,
+)
 from servonaut.screens._read_through import ReadThrough, read_first_hint
 from servonaut.services.vault.display import strip_terminal_controls, terminal_safe
 from servonaut.services.vault.safety_numbers import covering
@@ -89,27 +92,43 @@ class VaultAddComputerConfirmModal(CloseWhenShownMixin, ButtonKeysMixin, ModalSc
             name=self._scrub(self._name), platform=self._scrub(self._platform),
         ))
 
+    def _number_shown(self) -> Content:
+        if numbers_hidden(self.app):
+            return literal(tr("(hidden)"))
+        return literal(two_lines(strip_terminal_controls(self._number)))
+
+    def _sync_match(self) -> None:
+        sync_approval(self, "#vault_add_match", "#vault_add_differ", hidden=numbers_hidden(self.app))
+
+    def on_mount(self) -> None:
+        self._sync_match()
+
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(tr("[bold]Does the new computer show the same safety number?[/bold]")),
             body=DialogBody(
-                Static(literal(two_lines(strip_terminal_controls(self._number))), id="vault_add_number"),
+                Static(self._number_shown(), id="vault_add_number"),
                 Static(self._calls_itself(), id="vault_add_name"),
+                numbers_note(),
             ),
             status=Static(tr("They differ: the request is refused, nothing is handed over.")),
             actions=DialogActions(
                 Button(action_label(tr("They differ"), "n"), id="vault_add_differ"),
-                Button(tr("They match: add it"), id="vault_add_match"),
+                approval_button(self.app, Button(tr("They match: add it"), id="vault_add_match")),
             ),
             id="vault_add_modal",
         )
 
     def refresh_after_demo_toggle(self) -> None:
         self.query_one("#vault_add_name", Static).update(self._calls_itself())
+        self.query_one("#vault_add_number", Static).update(self._number_shown())
+        self._sync_match()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "vault_add_match" and refuse_hidden_numbers(self.app):
+            return
         self.dismiss(event.button.id == "vault_add_match")
 
 
@@ -364,6 +383,7 @@ class VaultDifferencesScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, 
                         (tr("Tick only what you can explain."), "bold"), " ",
                         tr("If you don't know why the two computers differ, keep what is here."),
                     ), id="vdf_advice")
+                yield numbers_note()
                 with ActionRow(id="vdf_actions"):
                     yield ActionButton(tr("Keep what is here"), "esc", id="vdf_keep")
                     yield Button("", id="vdf_replace", variant="warning")
@@ -378,6 +398,10 @@ class VaultDifferencesScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, 
 
     def _looked(self) -> None:
         self._sync_replace()
+
+    def _has_numbers(self) -> bool:
+        """Whether a replacement would have to be judged by a safety number."""
+        return any(conflict.askable and conflict.kind in ("identity", "keys") for conflict in self._conflicts)
 
     def _ticked(self) -> list[Any]:
         return [
@@ -399,8 +423,13 @@ class VaultDifferencesScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, 
         else:
             box.border_subtitle = tr("Scroll for all details") if more else ""
         label = trn("Replace the {count} ticked entry", "Replace the {count} ticked entries", count=ticked)
-        button.display = bool(ticked)
+        hidden = numbers_hidden(self.app) and self._has_numbers()
+        button.display = bool(ticked) and not hidden
         button.disabled = not self._read_to_end
+        for note in self.query(".numbers-hidden-note"):
+            note.display = hidden
+        if hidden and self.focused is button:
+            self.query_one("#vdf_keep", Button).focus()
         if str(button.label) != label:
             button.label = label
             button.refresh(layout=True)
@@ -416,9 +445,12 @@ class VaultDifferencesScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, 
     def refresh_after_demo_toggle(self) -> None:
         for entry in self.query(_Entry):
             entry.redraw()
+        self._sync_replace()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "vdf_keep":
             self.dismiss([])
         elif event.button.id == "vdf_replace" and self._read_to_end:
+            if self._has_numbers() and refuse_hidden_numbers(self.app):
+                return
             self.dismiss(self._ticked())

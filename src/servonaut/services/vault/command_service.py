@@ -1980,7 +1980,8 @@ class VaultCommandService:
             slug = team.get("slug") if isinstance(team, Mapping) else None
             if not isinstance(slug, str) or slug in teams_with_vault or team.get("role") not in {"owner", "admin"}:
                 continue
-            options.append({"team": slug, "label": f"Team vault for {team.get('name') or slug}"})
+            team_name = str(team.get("name") or slug)
+            options.append({"team": slug, "label": f"Team vault for {team_name}", "team_name": team_name})
         return options
 
     async def get_vault(self, *, vault_id: str) -> dict[str, Any]:
@@ -2044,6 +2045,8 @@ class VaultCommandService:
     ) -> list[dict[str, str]]:
         """Vaults this user can read, as ``{"vault_id", "label"}`` for a picker.
 
+        Each also has the ``name`` and ``team_name`` its label is made of.
+
         With *team*, only that team's vault. Without it (a server of the
         user's own), the personal vault first, then team vaults unless
         ``own_server_key_refusal`` excludes them.
@@ -2087,6 +2090,7 @@ class VaultCommandService:
             label = f"{terminal_safe(vault.get('name') or 'Vault')} ({terminal_safe(where)})"
             choices.append((0 if personal else 1, {
                 "vault_id": vault_id, "label": label, "kind": "personal" if personal else "team",
+                "name": str(vault.get("name") or ""), "team_name": "" if personal else str(team_label),
             }))
         if not choices and (newer or closed) is not None:
             raise newer or closed
@@ -2248,17 +2252,18 @@ class VaultCommandService:
         return terminal_safe(name) if isinstance(name, str) and name else None
 
     async def team_choices(self) -> list[dict[str, str]]:
-        """Teams this user belongs to, as ``{"slug", "label"}`` for a picker."""
+        """Teams this user belongs to, as ``{"slug", "label", "name"}`` for a picker."""
         choices = []
         for team in await self.teams.list_teams():
             slug = team.get("slug") if isinstance(team, Mapping) else None
             if isinstance(slug, str) and slug:
                 name = terminal_safe(team.get("name") or slug)
-                choices.append({"slug": slug, "label": name if name == slug else f"{name} ({slug})"})
+                label = name if name == slug else f"{name} ({slug})"
+                choices.append({"slug": slug, "label": label, "name": name})
         return sorted(choices, key=lambda choice: choice["label"].lower())
 
     async def shared_server_choices(self, *, team: str) -> list[dict[str, str]]:
-        """A team's shared servers, as ``{"server_id", "label"}`` for a picker."""
+        """A team's shared servers, as ``{"server_id", "label", "name"}`` for a picker."""
         choices = []
         for server in await self.teams.list_shared_servers(team):
             raw_id = server.get("id") if isinstance(server, Mapping) else None
@@ -2267,7 +2272,8 @@ class VaultCommandService:
             server_id = str(raw_id)
             host = server.get("hostname") or server.get("host")
             name = terminal_safe(server.get("name") or server_id)
-            choices.append({"server_id": server_id, "label": f"{name} ({terminal_safe(host)})" if host else name})
+            label = f"{name} ({terminal_safe(host)})" if host else name
+            choices.append({"server_id": server_id, "label": label, "name": name})
         return sorted(choices, key=lambda choice: choice["label"].lower())
 
     async def show_item(self, *, vault_id: str, item_id: str, reveal: bool) -> dict[str, Any]:

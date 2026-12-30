@@ -44,6 +44,7 @@ def _widget_files() -> list[pathlib.Path]:
 # ---------------------------------------------------------------------------
 ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
     [
+        "vault_add_match",  # a dialog button built through a helper; inherits the button rules
         # The lasting notes above the server list are styled by their own
         # class (FleetNotes.DEFAULT_CSS); the id is a stable name for them.
         "fleet_notes",

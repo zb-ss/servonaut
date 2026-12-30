@@ -1294,7 +1294,7 @@ async def test_grants_ask_about_a_vault_identity(size, retired, title, wording, 
 
 
 @pytest.mark.asyncio
-async def test_escape_skips_a_vault_identity_and_demo_mode_keeps_its_number() -> None:
+async def test_escape_skips_a_vault_identity_and_demo_mode_hides_its_number() -> None:
     from servonaut.screens.vault import VaultMemberApprovalModal
     from servonaut.services.redaction_service import RedactionService
 
@@ -1312,7 +1312,8 @@ async def test_escape_skips_a_vault_identity_and_demo_mode_keeps_its_number() ->
         await wait_until(lambda: bool(modal.query("#vault_member_skip")))
         text = " ".join(str(widget.render()) for widget in modal.query(Static))
         assert "member@example.com" not in text
-        assert _IDENTITY_SAS in text
+        assert _IDENTITY_SAS not in text
+        assert not modal.query_one("#vault_member_approve", Button).display
         await pilot.press("escape")
         await wait_until(lambda: service.decisions == [False])
 
@@ -1439,7 +1440,8 @@ async def test_demo_mode_hides_the_waiting_members_name_and_address() -> None:
         await wait_until(lambda: bool(modal.query("#vault_member_skip")))
         text = " ".join(str(widget.render()) for widget in modal.query(Static))
         assert "member@example.com" not in text
-        assert "12345 67890 13579" in text  # the number to compare is never hidden
+        assert "12345 67890 13579" not in text  # nobody is approved from a number that can't be seen
+        assert not modal.query_one("#vault_member_approve", Button).display
         await pilot.press("escape")
         await wait_until(lambda: service.decisions == [False])
 

@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import escape_markup as escape
+from servonaut.utils.vault_demo import learn, learn_key_choices, learn_vaults, vault_text
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -155,6 +156,11 @@ class VaultAutoBindReviewModal(ButtonKeysMixin, ModalScreen[bool]):
         self._team = team
         self._team_name = team_name
         self._all_verified = bool(self._review_rows) and all(row.verified for row in self._review_rows)
+
+    def refresh_after_demo_toggle(self) -> None:
+        self.refresh(recompose=True)
+        self.call_after_refresh(
+            lambda: self.query_one("#vault_auto_bind_review_cancel", Button).focus())
 
     def compose(self) -> ComposeResult:
         heading = [Static(tr("Review host keys before binding"), id="auto_bind_review_title")]
@@ -388,7 +394,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         text = strip_terminal_controls(value)
         if not getattr(self.app, "demo_mode", False):
             return text
-        return display_text(self.app, text)
+        return vault_text(self.app, display_text(self.app, text))
 
     def _build_picker_options(self) -> list[tuple[Text, str]]:
         options: list[tuple[Text, str]] = []
@@ -616,6 +622,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         with self._busy.running(tr("Finding your personal vault…"), hold=_ACTIONS) as job:
             try:
                 vaults = await service.list_vaults()
+                learn_vaults(self.app, vaults)
             except Exception as exc:
                 self._status(tr("Could not load your vaults ({reason}).", reason=failure_words(self.app, exc)))
                 return
@@ -652,6 +659,10 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     except Exception:
                         logger.debug("Could not inspect teams during auto-bind vault discovery", exc_info=True)
 
+            for row in shared:
+                learn(self.app, "team", row.get("team_name"), row.get("team_slug"))
+            for row in teams_by_slug.values():
+                learn(self.app, "team", row.get("name"), row.get("slug"))
             team_vault_map: dict[str, tuple[str, str, str, str]] = {}
             team_vault_options_raw: list[tuple[str, str, str]] = []
             # Why each team vault is not offered, for when nothing is.
@@ -765,6 +776,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._busy.say(job, tr("Reading the names of your vault's SSH keys… this can take a few seconds"))
             try:
                 keys = await service.ssh_key_choices(vault_id=self._vault_id, name_limit=None)
+                learn_key_choices(self.app, keys)
             except Exception as exc:
                 self._status(tr("Could not read your vault's SSH keys ({reason}).", reason=failure_words(self.app, exc)))
                 return
@@ -996,7 +1008,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                 service,
                 self._vault_id,
                 session_service=getattr(self.app, "bw_session_service", None),
-                vault_name=self.scrub_for_display(self._team_name or self._team or tr("Personal vault")),
+                vault_name=self._team_name or self._team or tr("Personal vault"),
                 team_vault=bool(self._team),
             )
         )

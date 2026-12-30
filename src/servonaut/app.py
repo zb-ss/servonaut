@@ -27,6 +27,7 @@ from servonaut.i18n import tr, trc, trn
 from servonaut.runtime import DistributionKind, RuntimeLayout, detect_runtime
 from servonaut.providers.descriptors import registered
 from servonaut.services.plan_labels import PRICING_URL
+from servonaut.services.vault.safety_numbers import numbers_masked
 from servonaut.services.apt_runtime import (
     APT_RESTART_EXIT_CODE, AptBuildIdentity, AptChange, AptRuntimeMonitor, AptUpgradeState,
     apt_runtime_poll_seconds,
@@ -53,6 +54,7 @@ from servonaut.utils.label_width_guard import install as install_label_width_gua
 from servonaut.utils.markup import is_web_url
 from servonaut.utils.markup_backstop import install as install_markup_backstop
 from servonaut.utils.terminal_output import install as install_terminal_output_filter
+from servonaut.utils.vault_demo import learned_names
 
 logger = logging.getLogger(__name__)
 
@@ -472,7 +474,11 @@ class ServonautApp(NoticeStartApp):
         if not text or not self.demo_mode or self.redaction_service is None:
             return text
         known = self._demo_known_identifiers()
-        return self.redaction_service.scrub_stream(known.replace_known(text))
+        text = numbers_masked(known.replace_known(text), tr("(hidden)"))
+        swap_ids = getattr(self.redaction_service, "redact_known_ids", None)
+        if swap_ids is not None:  # the vault's identifiers, not every hex string
+            text = swap_ids(text)
+        return self.redaction_service.scrub_stream(text)
 
     def _demo_known_identifiers(self):
         """Replacer for the fleet's real names, hosts and ids (demo mode).
@@ -538,6 +544,7 @@ class ServonautApp(NoticeStartApp):
         if self.demo_mode:
             from servonaut.services.redaction_service import RedactionService
             self.redaction_service = RedactionService()
+            learned_names(self)
             self._register_demo_account_labels()
         # Keeps the real records aside and redacts what is listed in demo mode.
         self.replace_instances(None, fleet)
@@ -3595,6 +3602,7 @@ class ServonautApp(NoticeStartApp):
 
             if self.redaction_service is None:
                 self.redaction_service = RedactionService()
+            learned_names(self)  # the names the vault screens have read
             self._register_demo_account_labels()
             # The list is real while demo mode is off: it is the copy to map
             # stand-ins back to, whatever changed it since the last snapshot.

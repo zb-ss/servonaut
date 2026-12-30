@@ -31,6 +31,7 @@ from textual.widgets import Button, Checkbox, Input, Static
 
 from servonaut.i18n import tr, trc
 from servonaut.utils.markup import literal, message_content
+from servonaut.utils.vault_demo import learn, vault_text
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -250,13 +251,18 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
     def _display(self, value: str) -> str:
         value = terminal_safe(value)
         if getattr(self.app, "demo_mode", False):
-            return str(self._redactor().scrub_stream(value))
+            return self._hidden(value)
         return value
+
+    def _hidden(self, value: str) -> str:
+        if getattr(self.app, "redaction_service", None) is not None:
+            return vault_text(self.app, value)
+        return str(self._redactor().scrub_stream(value))
 
     def _set_status(self, value: str) -> None:
         self._status_raw = value
         if getattr(self.app, "demo_mode", False):
-            value = str(self._redactor().scrub_stream(value))
+            value = self._hidden(value)
         self.query_one("#vault_import_status", Static).update(markup_literal(terminal_safe(value)))
 
     def refresh_after_demo_toggle(self) -> None:
@@ -267,6 +273,8 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
         elif self._source == "bitwarden" and not self._loading:
             self._show_bitwarden_options(keep_selection=True)
         self._sync_demo_cidr_mask()
+        for heading in self.query("#vault_import_title").results(Static):
+            heading.update(self._title_content())
         self._set_status(self._status_raw)
         self._busy.redraw()
 
@@ -275,7 +283,8 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
         title = Content.styled(tr("Import SSH key into encrypted vault"), "bold")
         if not self._vault_name:
             return title
-        return Content.assemble(title, "\n", literal(tr("Vault: {name}", name=self._vault_name)))
+        learn(self.app, "vault", self._vault_name)
+        return Content.assemble(title, "\n", literal(tr("Vault: {name}", name=self._display(self._vault_name))))
 
     def _team_note_widgets(self) -> list[Static]:
         if not self._team_vault:

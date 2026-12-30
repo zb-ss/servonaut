@@ -8,12 +8,14 @@ from textual.content import Content
 from textual.widgets import Button, Input, Static
 
 from servonaut.i18n import tr, trn
+from servonaut.screens._numbers_hidden import numbers_hidden_sentence, refuse_hidden_numbers
 from servonaut.screens._read_through import ReadThrough, read_first_hint
 from servonaut.screens._vault_recovery_keys_part import _written_day
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.vault_add_computer import two_lines
 from servonaut.services.vault.display import NAME_LENGTH, shown_text
 from servonaut.utils.markup import literal
+from servonaut.utils.vault_demo import learn, stand_in
 from servonaut.widgets.dialogs import DialogBody, DialogFrame, DialogNotificationSpace
 
 # More than these are only counted.
@@ -56,10 +58,10 @@ class NamingConfirmScreen(ReadThrough, ConfirmActionScreen):
         return bool(getattr(self.app, "demo_mode", False))
 
     def _person(self, person: Mapping[str, Any]) -> str:
+        learn(self.app, "person", person.get("name"))
         name = shown_text(person.get("name") or "", limit=NAME_LENGTH)
-        redactor = getattr(self.app, "redaction_service", None)
-        if name and redactor is not None and self._hidden():
-            name = str(redactor.redact_name(name))
+        if name:
+            name = stand_in(self.app, "person", name)
         user = shown_text(person.get("user_id"))
         said = tr("{name} (user {user})", name=name, user=user) if name else tr("user {user}", user=user)
         since = person.get("new_since")
@@ -89,16 +91,40 @@ class NamingConfirmScreen(ReadThrough, ConfirmActionScreen):
         await self.query_one("#modal_container").mount(
             Static("", id="first_recipients_hint"), before="#severity_message")
         self._watch_lists()
+        self._sync_confirm()
+
+    def _numbers_unread(self) -> bool:
+        """Somebody is named, and their number can't be compared now."""
+        return bool(self._people) and self._hidden()
+
+    def _hint(self) -> str | Content:
+        if self._numbers_unread():
+            return Content.styled(numbers_hidden_sentence(), "$warning")
+        return "" if self._read_to_end else Content.styled(read_first_hint(), "$warning")
 
     def _looked(self) -> None:
-        self.query_one("#first_recipients_hint", Static).update(
-            "" if self._read_to_end else Content.styled(read_first_hint(), "$warning"))
+        self.query_one("#first_recipients_hint", Static).update(self._hint())
         self._sync_confirm()
 
     def _sync_confirm(self) -> None:
         typed = self.query_one("#confirm_input", Input).value == self._confirm_text
         read = not self._people or self._read_to_end
-        self.query_one("#btn_confirm", Button).disabled = not (typed and read)
+        confirm = self.query_one("#btn_confirm", Button)
+        confirm.disabled = not (typed and read)
+        confirm.display = not self._numbers_unread()
+        if self._numbers_unread() and self.focused is confirm:
+            self.query_one("#btn_cancel", Button).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "confirm_input" and self._numbers_unread():
+            event.prevent_default()  # there is no yes to move to
+            event.stop()
+            refuse_hidden_numbers(self.app)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "btn_confirm" and self._numbers_unread():
+            event.prevent_default()
+            refuse_hidden_numbers(self.app)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         event.prevent_default()  # the plain rule would open the button on the typed word alone
@@ -109,3 +135,5 @@ class NamingConfirmScreen(ReadThrough, ConfirmActionScreen):
         super().refresh_after_demo_toggle()
         for listed in self.query("#first_recipients").results(Static):
             listed.update(literal(self._listed()))
+        if self._people:
+            self._looked()
