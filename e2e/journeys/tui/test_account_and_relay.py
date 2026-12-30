@@ -311,7 +311,7 @@ async def test_ssh_verify_results_show_in_the_fleet(tui, seed, fake_cloud):
     _seed(seed, fake_cloud)
     async with tui() as t:
         def ssh_column():
-            return _fleet_column(t, "ssh")
+            return _fleet_column(t, "ssh_check")
 
         # A verified server reads "✓" and how long ago it was verified (the
         # cell is short: "✓ 5s ago"); a failed one says why.
