@@ -411,7 +411,8 @@ class Api:
 
     def _wait_for_turn(self) -> float:
         """Wait as ``requests_per_second`` asks; gives the seconds waited."""
-        wait = self._not_before - time.monotonic()
+        # Rounding may add a hair to the longest wait when no time has passed.
+        wait = min(self._not_before - time.monotonic(), _WAIT_MAX_SECONDS)
         if wait > 0:  # the provider said when to come back: don't ask before
             # Only a time the provider named is told: the user reads it.
             raise ProviderError(
