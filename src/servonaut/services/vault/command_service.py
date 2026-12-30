@@ -1121,6 +1121,10 @@ class VaultCommandService:
         note = None if held is None else self.state.start_over_note(held.user_id)
         return note is not None and not seen_gone_in_this_run(note)
 
+    async def start_over_owes_finishing(self) -> bool:
+        """Whether an earlier removal has still to be finished on this computer; changes nothing."""
+        return await StartOverFlow(self).owes_finishing()
+
     async def finish_pending_start_over(self) -> StartOverResult | None:
         """Finish on this computer a removal whose answer never arrived; None when there is nothing to do."""
         return await StartOverFlow(self).finish_pending()

@@ -185,10 +185,14 @@ class _Command:
     # -- the run ------------------------------------------------------------
 
     async def run(self) -> int:
-        # A dry run too: finishing only reads, and after the removal there is no
-        # vault left to review.
+        if self._args.dry_run and await self._owes_finishing():
+            self.say("An earlier removal of your personal vault has still to be finished on this computer: "
+                     "run `servonaut vault start-over`.\nThis was a dry run. Nothing was changed.")
+            self.emit({"outcome": "unfinished_removal"})
+            return _EXIT_OK
         self._watch_memory_key()
-        finished = await self._service.finish_pending_start_over()
+        # A dry run only reaches this with nothing to finish.
+        finished = None if self._args.dry_run else await self._service.finish_pending_start_over()
         if finished is not None:
             await self.finish(finished)
             return _EXIT_OK
@@ -197,6 +201,10 @@ class _Command:
         if self._args.dry_run:
             return self._dry_run(review)
         return await self._remove(review)
+
+    async def _owes_finishing(self) -> bool:
+        ask = getattr(self._service, "start_over_owes_finishing", None)
+        return ask is not None and await ask() is True
 
     def _watch_memory_key(self) -> None:
         """Let Memory Sync on this computer offer its set-up again after the removal."""

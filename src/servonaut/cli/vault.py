@@ -1021,6 +1021,19 @@ def _say_owed_key_changes(services: Any, vaults: Any) -> None:
             f"`servonaut vault rotate --vault {terminal_safe(vault_id)}`.", file=sys.stderr)
 
 
+def _say_unfinished_removal(services: Any) -> None:
+    """Name a removal of the personal vault that got no answer; asks the service nothing."""
+    noted = getattr(services, "start_over_unsettled", None)
+    try:
+        if not callable(noted) or noted() is not True:
+            return
+    except Exception as exc:  # a note must not replace the command's own outcome
+        logger.debug("Could not read the note about a vault removal: %s", type(exc).__name__)
+        return
+    print("An earlier removal of your personal vault got no answer and is not finished on this computer: "
+          "run `servonaut vault start-over` to finish it.", file=sys.stderr)
+
+
 def _say_refused_removals(services: Any, vaults: Any) -> None:
     """Say which recovery keys the person wanted removed and could not."""
     names = {
@@ -2221,6 +2234,7 @@ async def _handle(args: argparse.Namespace) -> int:
         if command == "status":
             status = await _invoke(services, "status")
             step = await _next_step(services, status)
+            _say_unfinished_removal(services)
             if output:
                 _print_json({**status, "next_step": step} if isinstance(status, Mapping) else status)
             else:
@@ -2380,6 +2394,7 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 _print_created_vault(created)
         elif command == "list":
+            _say_unfinished_removal(services)
             vaults = await _invoke(services, "list_vaults")
             if output:
                 _print_json(_vault_records(vaults, _switch_of(services)))
