@@ -523,3 +523,11 @@ def _at_stake(
         recovery_key_unsure=unsure, recovery_keys_at_risk=at_risk, recovery_key_doubt=doubt,
         may_make_recovery_key=revoking is None and _is_owner(vault, user_id),
     )
+
+
+def identity_holders(devices: object) -> Optional[list[Mapping[str, Any]]]:
+    """The devices that still hold the identity, the ones used last first; ``None`` when unreadable."""
+    if not isinstance(devices, list):
+        return None
+    holding = [device for device in devices if isinstance(device, Mapping) and device.get("status") == "active"]
+    return sorted(holding, key=lambda device: str(device.get("last_seen_at") or ""), reverse=True)

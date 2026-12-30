@@ -35,6 +35,7 @@ from servonaut.services.retry_after import retry_after_seconds
 from servonaut.services.team_service import TeamService
 from servonaut.utils.validation import ValidationError
 
+from .newer_vault import recovered_elsewhere
 from .chain import OwnIdentity, VaultRefused
 from .identity_keys import OwnRecord, check_own_record
 from .display import NumberNoted
@@ -820,6 +821,9 @@ def _missing_identity_reason(store: Any) -> str:
     return reason() if callable(reason) else NO_LOCAL_IDENTITY
 
 
+_ALREADY_OPEN = "You can already open this vault; no recovery is needed."
+
+
 class VaultCommandService:
     """Concrete facade used by ``servonaut vault`` and ``servonaut ca``."""
 
@@ -1152,17 +1156,29 @@ class VaultCommandService:
     async def recovery_notice(self, vault_id: str) -> list[str]:
         """What to say before a recovery key of the newer format is typed; raises where it cannot help."""
         try:
-            await self.vaults.get_vault(vault_id)
+            vault = await self.vaults.get_vault(vault_id)
         except recovery_read.STOPS:
             if self.vaults.stopped_read(vault_id) is None:
                 raise  # not a read a recovery can ask about
         else:
+            if isinstance(vault, Mapping) and self._opens_already(vault_id, vault):
+                raise VaultUserError(_ALREADY_OPEN)
             if not _verified_newer(self.vaults, vault_id):
                 return []
         return await recovery_use.notice(self.vaults, vault_id)
 
+    def _opens_already(self, vault_id: str, vault: Mapping[str, Any]) -> bool:
+        """Whether there is nothing to recover: the current key is ours and no recovery is unfinished."""
+        me = getattr(getattr(self.store, "identity", None), "identity_id", None)
+        if recovered_elsewhere(vault, me):  # recovered on another computer, the key change still owed
+            return False
+        grant = vault.get("my_grant")
+        return (isinstance(grant, Mapping) and grant.get("version") is not None
+                and grant.get("version") == vault.get("current_version")
+                and not self.recovery_waiting(vault_id))
+
     async def escrow_recovery_refusal(self, vault_id: str) -> str | None:
-        """Why the vault recovery key cannot open this personal vault yet; None when it can be tried.
+        """Why a vault recovery key is not asked for; None when it can be tried.
 
         A personal vault signed by another identity than the one on this computer
         cannot be verified here. The vault is only read, never trusted: the
@@ -1171,6 +1187,8 @@ class VaultCommandService:
         vault = await self.vaults.fetch_vault(vault_id)
         if needs_app_update(vault, client_switch(self.vaults)):
             raise _update_needed(vault)  # nothing here says what such a vault holds
+        if self._opens_already(vault_id, vault):
+            return _ALREADY_OPEN
         if vault.get("kind") != "personal" or not self.items.is_own_personal_vault(vault):
             return None
         versions = vault.get("versions")
@@ -4107,6 +4125,11 @@ class VaultCommandService:
                     },
                 },
             )
+        except APIError as exc:
+            # Let in since the check above, or the list did not say so: the same words.
+            if exc.code != "already_granted":
+                raise
+            raise VaultUserError(_ALREADY_OPEN) from exc
         finally:
             for index in range(len(raw_key)):
                 raw_key[index] = 0

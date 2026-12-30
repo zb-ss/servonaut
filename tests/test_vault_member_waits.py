@@ -330,7 +330,9 @@ async def test_a_read_that_fails_after_the_run_says_nothing_more(failing) -> Non
 
         assert _GRANTED in _line(screen) and "unreachable" not in _line(screen)
         assert len(app._notifications) == told and not screen._busy_work
-        assert screen._table_mode == "roster" and screen.query_one("#vault_table", DataTable).row_count == 3
+        # The list that could not be read again stays as it was.
+        rows = screen.query_one("#vault_table", DataTable).row_count
+        assert screen._table_mode == "roster" and rows == (2 if failing == "get_vault" else 3)
 
 
 async def test_a_run_that_let_nobody_in_reads_nothing() -> None:

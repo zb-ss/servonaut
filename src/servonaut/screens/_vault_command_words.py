@@ -18,7 +18,7 @@ from typing import Any, NamedTuple, Optional
 from servonaut.i18n import tr
 from servonaut.services import format2_switch
 from servonaut.services.vault.app_update import client_switch
-from servonaut.services.vault.display import NAME_LENGTH, shown_text, terminal_safe, unquoted
+from servonaut.services.vault.display import NAME_LENGTH, SENTENCE_ENDS, shown_text, terminal_safe, unquoted
 from servonaut.services.vault.errors import vault_failure_reason, without_retry_advice
 
 
@@ -182,4 +182,4 @@ def cause_words(app: Any, exc: BaseException) -> str:
 def as_sentence(text: str) -> str:
     """A service's reason where it stands alone: with its capital letter and its full stop."""
     said = text[:1].upper() + text[1:]
-    return said if said.endswith((".", "!", "?", "…", "。")) else f"{said}."
+    return said if said.endswith(SENTENCE_ENDS) else f"{said}."

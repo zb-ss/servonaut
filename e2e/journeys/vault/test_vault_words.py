@@ -33,7 +33,7 @@ pytestmark = [pytest.mark.e2e_pr]
 
 _KEY = re.compile(r"SV(?:RK|TR)\d-(?:[A-Z0-9]+-)+[A-Z0-9]+")
 _GROUP = re.compile(r"Re-enter recovery group (\d+): ")
-_PROMPTS = re.compile(r"\[y/N\] |Re-enter recovery group \d+: |recovery key: ")
+_PROMPTS = re.compile(r"\[y/N\] |Re-enter recovery group \d+: |recovery key \(starts with [A-Z0-9-]+\): ")
 
 
 # A key fingerprint is meant to be read; anything else this long is encoded data.

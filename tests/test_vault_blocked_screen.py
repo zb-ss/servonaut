@@ -122,6 +122,28 @@ async def test_losing_every_device_asks_with_the_devices_first_and_gives_that_re
 
 
 @pytest.mark.asyncio
+async def test_the_buttons_of_a_lost_identity_leave_the_screen_together_while_work_runs() -> None:
+    class _Away(_OnboardingService):
+        async def status(self):
+            return {"remote": {"identity": {"identity_id": "i", "trust_status": "confirmed"}, "devices": []},
+                    "local_identity": None, "fingerprint": None}
+
+    app = _StyledVaultHost(_Away())
+    async with app.run_test(size=(100, 30)) as pilot:
+        await wait_until(lambda: getattr(app.screen, "_identity_state", "") == "remote_identity"
+                         and not app.screen._busy_work)
+        screen = app.screen
+        buttons = [screen.query_one(f"#vault_{name}", Button) for name in ("recover", "add_device", "lost_devices")]
+        await wait_until(lambda: all(button.display for button in buttons))
+
+        async with screen._busy("Working…"):
+            await wait_until(lambda: not buttons[0].display)
+            assert [button.display for button in buttons] == [False, False, False]
+
+        await wait_until(lambda: all(button.display and not button.disabled for button in buttons))
+
+
+@pytest.mark.asyncio
 async def test_listing_items_explains_instead_of_reading_the_vault() -> None:
     service = _OnboardingService(vaults=[_personal("escrow")])
     app = _StyledVaultHost(service)

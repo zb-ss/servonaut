@@ -345,6 +345,7 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
             who, other = words.who(), words.what_else()
             if not other:
                 who += [gap(), words.nothing_else()]
+            other += [*([gap()] if other else []), words.no_recovery_key()]
             return tr("Who can open the vault"), who, [], tr("What else changes"), other, words.urgent()
         if step == "name":
             words = self._words()

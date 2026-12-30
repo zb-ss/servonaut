@@ -10,6 +10,7 @@ from servonaut.services.vault.reset_impact import (
     MembersOnly,
     ResetImpact,
     VaultAtStake,
+    identity_holders,
     request_was_refused,
 )
 from servonaut.utils.markup import literal
@@ -163,13 +164,11 @@ def device_lines(devices: object, scrub: Scrub, newer: bool = False) -> list[str
         tr("If you still have your recovery key (it starts with SVRK1-), cancel and use Recover: nothing "
            "is lost.")
     ]
-    if not isinstance(devices, list):
+    holding = identity_holders(devices)
+    if holding is None:
         return [*lines, tr("Could not read which devices still hold your vault identity.")]
-    holding = [device for device in devices if isinstance(device, Mapping) and device.get("status") == "active"]
     if not holding:
         return [*lines, tr("No device holds your vault identity any more.")]
-    # The ones used last are the ones a person is most likely to still have.
-    holding.sort(key=lambda device: str(device.get("last_seen_at") or ""), reverse=True)
     names = ", ".join(scrub(device.get("name") or tr("Unnamed")) for device in holding[:_NAMED_DEVICES])
     more = len(holding) - _NAMED_DEVICES
     if more > 0:

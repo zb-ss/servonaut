@@ -21,6 +21,8 @@ _OWED = (
     '--vault {id} --label "Recovery key"`, or keep the vault without one with `servonaut vault escrow setup '
     "--vault {id} --not-wanted`."
 )
+#: The words that mark the reminder of a key change that is still owed.
+NOT_CHANGED_WORDS = "was not changed yet after its recovery"
 _NOT_CHANGED = (
     "The key of {vault} was not changed yet after its recovery. Change it with `servonaut vault rotate --vault {id}`."
 )

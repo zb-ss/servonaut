@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.format2_switch import release_switch
 from servonaut.services.vault.safety_numbers import json_fields
 from servonaut.services.vault import background, crypto
@@ -668,7 +669,7 @@ async def test_verify_member_names_a_teammate_who_is_in_two_vaults_but_not_two_d
     fetched = [other_scenario.vault, second]
     service.vaults.fetch_vault = AsyncMock(side_effect=lambda _id: fetched.pop(0))
     service.vaults.list_vaults = AsyncMock(return_value=[{"vault_id": "a"}, {"vault_id": "b"}])
-    with pytest.raises(ValueError, match="ambiguous"):
+    with pytest.raises(VaultUserError, match="more than one member matches"):
         await service.verify_member(member="3")
 
 

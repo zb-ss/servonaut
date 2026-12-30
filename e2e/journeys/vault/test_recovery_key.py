@@ -96,9 +96,9 @@ async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
     def recover(*, asks: bool = True) -> tuple[int, str]:
         code, text = _on_pty(
             journey, new_home, servonaut_cmd,
-            lambda shown, given: None if given else (recovery_key if "Escrow recovery key:" in shown else ""),
+            lambda shown, given: None if given else (recovery_key if "Vault recovery key (starts with SVTR):" in shown else ""),
             "vault", "escrow", "recover", "--vault", vault_id, "--yes")
-        assert ("Escrow recovery key:" in text) is asks, text
+        assert ("Vault recovery key (starts with SVTR):" in text) is asks, text
         if asks:
             _assert_only_getpass_tty_access(journey)
         else:

@@ -94,7 +94,7 @@ async def test_the_screen_says_it_and_offers_no_approval_for_the_reset(on, secon
         assert "Waiting for the reset" in " ".join(str(cell) for cell in table.get_row_at(1))
         assert (_WHY in _line(screen)) is not second  # the only one waiting: say why right away
         table.move_cursor(row=1)
-        await wait_until(lambda: not approve.display)
+        await wait_until(lambda: not approve.display and approve.has_class("-nothing-to-approve"))
         assert _next(screen) != "Next: Approve device"
 
         table.focus()
@@ -108,7 +108,7 @@ async def test_the_screen_says_it_and_offers_no_approval_for_the_reset(on, secon
             assert not approve.disabled and _next(screen) == "Next: Approve device"
 
         table.move_cursor(row=1)
-        await wait_until(lambda: not approve.display)
+        await wait_until(lambda: not approve.display and approve.has_class("-nothing-to-approve"))
         screen.action_refresh()
         await wait_until(lambda: screen._table_mode == "vaults" and not screen._busy_work and approve.display)
 

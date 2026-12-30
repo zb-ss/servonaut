@@ -221,6 +221,9 @@ class Words:
     def nothing_else(self) -> Line:
         return line(tr("Checked, nothing to report: your other computers, recovery keys, named secrets."))
 
+    def no_recovery_key(self) -> Line:
+        return line(tr("After the upgrade no vault recovery key opens this vault."), "$warning")
+
     def _sole_holder(self) -> list[Line]:
         if "sole_holder" not in self.review.warnings:
             return []
@@ -361,7 +364,7 @@ class Words:
         names = []
         for entry in self.review.recipients:
             name = self.name(entry.user_id)
-            if entry.user_id == self._own_id:
+            if entry.user_id == self._own_id and name != tr("You"):  # "You (you)" says it twice
                 name = f"{name} ({tr('you')})"
             names.append(name)
         return line(trn(
