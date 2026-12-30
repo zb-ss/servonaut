@@ -3555,6 +3555,25 @@ class VaultCommandService:
         return safety_numbers.own(
             switch, self.state, fingerprint, listed_record=wire.get("keys_v2"), alarm=alarm)
 
+    async def keys_still_to_publish(self) -> bool:
+        """Whether this app will publish newer keys it has not published yet.
+
+        The safety number people compare changes then, so none is shown before.
+        """
+        switch, local = client_switch(self.vaults), self.store.identity
+        if not switch.usable() or local is None:
+            return False
+        if self.state.published_keys(bytes.fromhex(local.fingerprint)) is not None:
+            return False
+        try:
+            remote = await self.identity.status()
+        except Exception as exc:  # the number is shown from what is stored
+            logger.debug("Could not ask whether keys are published: %s", type(exc).__name__)
+            return False
+        settings = remote.get("settings") if isinstance(remote, Mapping) else None
+        newer = settings.get("format2") if isinstance(settings, Mapping) else None
+        return isinstance(newer, Mapping) and newer.get("publish_keys_enabled") is True
+
     async def verify_member(self, *, member: str) -> dict[str, Any]:
         """Return one verified roster identity's safety number.
 
@@ -3583,10 +3602,10 @@ class VaultCommandService:
             matches += self._matches_in_vault(vault, vault_id, member)
         if not matches:
             also = "; some vaults couldn't be read" if unread else ""
-            raise ValueError(f"no verified vault member matches that selector{also}")
+            raise VaultUserError(f"nobody of that name or number is in a vault this computer can read{also}")
         merged = self._merge_member_matches(matches)
         if len(merged) != 1:
-            raise ValueError("member selector is ambiguous; use the numeric user id")
+            raise VaultUserError("more than one member matches; use the numeric user id")
         note = merged[0].pop(_NUMBER_NOTE, None)
         return merged[0] if note is None else NumberNoted(note, **merged[0])
 

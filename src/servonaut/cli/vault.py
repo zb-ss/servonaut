@@ -32,6 +32,7 @@ from servonaut.cli.prompting import (
     yes_no,
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
+from servonaut.services.vault.own_keys import OwnKeysState
 from servonaut.services.vault.safety_numbers import Numbers
 from servonaut.services.vault.removed_keys import ReturnedKey, short_id
 from servonaut.services.vault.ca_certificates import when_label
@@ -553,6 +554,30 @@ async def _own_shown(services: Any, status: Any = None) -> Numbers | str | None:
     remote = status.get("remote") if isinstance(status, Mapping) else None
     numbers = await _invoke(services, "own_numbers", remote=remote)
     return fingerprint if numbers is None else numbers
+
+
+async def _keys_still_to_publish(services: Any) -> bool:
+    """Whether the safety number is about to change, so that none is shown yet."""
+    if not release_switch().ready or getattr(services, "keys_still_to_publish", None) is None:
+        return False
+    return await _invoke(services, "keys_still_to_publish") is True
+
+
+async def _own_shown_after_check(services: Any, status: Any) -> Numbers | str | None:
+    """:func:`_own_shown` once due keys are published, so that the number is the current one."""
+    if release_switch().ready and getattr(getattr(services, "store", None), "identity", None) is not None:
+        from servonaut.services.vault.background import check_own_keys
+
+        checked = await check_own_keys(services, after_command=True)
+        if getattr(checked, "state", None) is OwnKeysState.PUBLISHED and not _lists_keys(status):
+            status = None  # read before the keys went up: ask again
+    return await _own_shown(services, status)
+
+
+def _lists_keys(status: Any) -> bool:
+    remote = status.get("remote") if isinstance(status, Mapping) else None
+    identity = remote.get("identity") if isinstance(remote, Mapping) else None
+    return isinstance(identity, Mapping) and bool(identity.get("keys_v2"))
 
 
 async def _print_step_after(services: Any, *, told_to_confirm: bool = False) -> None:
@@ -1283,16 +1308,24 @@ async def _print_reset_done(
     _print_json(confirmed if step is None else {**confirmed, "next_step": step})
 
 
-async def _accepts_recovery_key_limit(services: Any, vault_id: str) -> bool:
-    """Say what a personal vault's recovery key cannot do yet, before it is made."""
+async def _recovery_key_limit(services: Any, vault_id: str) -> Optional[str]:
+    """What a personal vault's recovery key cannot do yet; ``None`` where there is nothing to say."""
     # A vault that cannot be opened here is refused before anything about its recovery key is asked.
     await _invoke(services, "refuse_closed_vault", vault_id=vault_id)
     if await _invoke(services, "others_can_read", vault_id=vault_id):
-        return True
+        return None
     if await _invoke(services, "waits_for_update", vault_id=vault_id):
-        return True  # refused next, and nothing is said about such a vault before that
+        return None  # refused next, and nothing is said about such a vault before that
     newer = release_switch().ready and not recovery_setup.new_key_helps({"kind": "personal"})
-    print(recovery_setup.PERSONAL_KEY_LIMIT if newer else _RECOVERY_KEY_LIMIT, file=sys.stderr)
+    return recovery_setup.PERSONAL_KEY_LIMIT if newer else _RECOVERY_KEY_LIMIT
+
+
+async def _accepts_recovery_key_limit(services: Any, vault_id: str) -> bool:
+    """Say what a personal vault's recovery key cannot do yet, before it is made."""
+    limit = await _recovery_key_limit(services, vault_id)
+    if limit is None:
+        return True
+    print(limit, file=sys.stderr)
     if not sys.stdin.isatty():
         return True
     return read_line("Set up the recovery key anyway? [y/N] ").strip().lower() in {"y", "yes"}
@@ -2200,7 +2233,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_key_changes_required(listed_vaults, _own_user_id(services), _switch_of(services))
                 _say_owed_key_changes(services, _plain(listed_vaults))
                 _say_refused_removals(services, _plain(listed_vaults))
-                shown = await _own_shown(services, status)
+                shown = await _own_shown_after_check(services, status)
                 details = vault_words.status(
                     status, _own_device_id(services), _own_fingerprint(services),
                     numbers=None if isinstance(shown, str) else shown,
@@ -2220,7 +2253,8 @@ async def _handle(args: argparse.Namespace) -> int:
             if output:
                 _print_json(result)
             else:
-                _say(vault_words.set_up(result, await _own_shown(services)))
+                _say(vault_words.set_up(
+                    result, await _own_shown(services), number_later=await _keys_still_to_publish(services)))
                 told = _print_confirmation(result, after_setup=True)
                 await _print_step_after(services, told_to_confirm=told)
         elif command == "recover":
@@ -2545,6 +2579,9 @@ async def _handle(args: argparse.Namespace) -> int:
                     print("This vault stays without a recovery key.")
             elif args.vault_escrow_command == "setup":
                 if not args.label:
+                    limit = await _recovery_key_limit(services, args.vault)
+                    if limit is not None:  # said first: a label would not change it
+                        print(limit, file=sys.stderr)
                     print("Error: --label is required.", file=sys.stderr)
                     return _EXIT_USAGE
                 if not await _accepts_recovery_key_limit(services, args.vault):
