@@ -55,6 +55,8 @@ class _Notice:
     button: str = ""
     #: The vault the sentence is about, where it names one.
     vault_id: Optional[str] = None
+    #: Whether it asks for a key change that is due, which comes before letting anybody in.
+    due: bool = False
 
 
 def _keys_alarm_sentence() -> str:
@@ -177,21 +179,35 @@ class NewerStatusPart:
     ) -> Optional[_Notice]:
         if alarm:
             return _Notice(tr("Keys need attention"), _keys_alarm_sentence())
-        again = self._listed_again_notice()
-        if again is not None:
-            return again
-        unwanted = self._unwanted_key_notice(notes)
-        if unwanted is not None:
-            return unwanted
-        faulty = next((vault for vault in self._vaults if self._asked_wrongly(vault)), None)
-        if faulty is not None:
-            # Said before the facts, which have no room for it on a small terminal.
-            return _Notice(None, service_fault_sentence(faulty, self.scrub_text))
-        if self._newer_exposed:
-            return _Notice(tr("Reset needed for stronger encryption"), self._exposed_sentence())
-        if not usable:
-            return _Notice(tr("Identity available"), installation_sentence())
-        return self._recovery_key_owed(notes)
+        about_a_key = self._listed_again_notice() or self._unwanted_key_notice(notes)
+        if about_a_key is None:
+            faulty = next((vault for vault in self._vaults if self._asked_wrongly(vault)), None)
+            if faulty is not None:
+                # Said before the facts, which have no room for it on a small terminal.
+                return _Notice(None, service_fault_sentence(faulty, self.scrub_text))
+            if self._newer_exposed:
+                return _Notice(tr("Reset needed for stronger encryption"), self._exposed_sentence())
+            if not usable:
+                return _Notice(tr("Identity available"), installation_sentence())
+            about_a_key = self._recovery_key_owed(notes)
+        if about_a_key is not None and about_a_key.due:
+            return about_a_key
+        # Somebody who waits comes before a recovery key.
+        return self._waiting_notice() or about_a_key
+
+    def _waiting_notice(self) -> Optional[_Notice]:
+        """The first vault somebody waits for, unless its key has to be changed before."""
+        for vault in self._vaults:
+            count = self._new_waits(vault)
+            if not count or self._key_change_line(vault):
+                continue
+            vault_id = str(vault.get("vault_id") or "")
+            sentence = trn(
+                "“{vault}”: {count} person waits for access. Open Members to see what is missing.",
+                "“{vault}”: {count} people wait for access. Open Members to see what is missing.",
+                count=count, vault=self._noted_vault_name(vault_id))
+            return _Notice(None, sentence, vault_id=vault_id)
+        return None
 
     def _recovery_key_owed(self, notes: list[tuple[str, str, str]]) -> Optional[_Notice]:
         """What a team vault still owes about its recovery keys; a missing key comes last."""
@@ -202,7 +218,7 @@ class NewerStatusPart:
                 continue
             said = self._owed_notice(code, vault, self._noted_vault_name(vault_id), self.scrub_text(short_id(key)))
             if said is not None:
-                return _Notice(None, *said, vault_id)
+                return _Notice(None, *said, vault_id, due=code == "not_changed")
         if not self._nothing_more_urgent():
             return None
         unwanted = getattr(self._service(), "recovery_key_unwanted", None)

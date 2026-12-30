@@ -10,14 +10,17 @@ from textual.css.query import NoMatches
 
 from servonaut.i18n import tr, trc
 from servonaut.screens._vault_blocked import state_word
-from servonaut.services.vault.display import own_identity_reported
+from servonaut.services.vault.app_update import asks_wrongly, needs_app_update
+from servonaut.services.vault.display import own_identity_reported, vault_allows
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.removed_keys import live_keys
+from servonaut.services.vault.role_limits import is_owner_or_admin
 from servonaut.services.vault.start_over import ESCROW, is_closed, shows_newer_format, team_state, vault_state
 
 RECOVER = "vault_recover_vault"
 _GRANTS = "vault_grants"
 _NEW_KEY = "vault_new_recovery_key"
+_MEMBERS = "vault_roster"
 #: Actions of the list of vaults that can be the next step of the vault under the cursor.
 _LEADING = (RECOVER, _GRANTS, _NEW_KEY, "vault_rotate")
 
@@ -71,7 +74,65 @@ class NextStepPart:
             return None
         if str(vault.get("vault_id") or "") in self._approval_waits:
             return _GRANTS
+        if self._leads_to_members(vault):
+            return _MEMBERS
         return self._noted_action(vault)
+
+    def _people_waiting(self, vault: Mapping[str, Any]) -> int:
+        """How many wait for access to a team vault, told to who can let them in; else 0.
+
+        The number is the one the list of vaults came with; nothing is read for it.
+        """
+        switch = self._format_switch()
+        if not (
+            vault.get("kind") == "team" and is_owner_or_admin(vault) and vault_allows(vault, "grant")
+            and not needs_app_update(vault, switch) and not asks_wrongly(vault, switch)
+            and not is_closed(vault, switch)
+        ):
+            return 0
+        counts = vault.get("counts")
+        waiting = counts.get("pending_recipients") if isinstance(counts, Mapping) else None
+        return waiting if type(waiting) is int and waiting > 0 else 0
+
+    def _leads_to_members(self, vault: Mapping[str, Any]) -> bool:
+        """Whether looking at who waits is the next thing to do with *vault*."""
+        vault_id = str(vault.get("vault_id") or "")
+        note = self._newer_note
+        return bool(
+            self._new_waits(vault) and not self._device_waits()
+            and not self._key_change_line(vault)
+            and not (note is not None and note.due and note.vault_id == vault_id)
+        )
+
+    def _waits_seen(self) -> dict[str, int]:
+        """By vault: how many waited when they were last looked at, kept for the session."""
+        seen = getattr(self.app, "vault_waits_seen", None)
+        if not isinstance(seen, dict):
+            seen = self.app.vault_waits_seen = {}
+        return seen
+
+    def _new_waits(self, vault: Mapping[str, Any]) -> int:
+        """How many wait that nobody has looked at yet: what is worth a sentence and a next step."""
+        count = self._people_waiting(vault)
+        return 0 if self._waits_seen().get(str(vault.get("vault_id") or "")) == count else count
+
+    def _waits_looked_at(self, vault_id: str) -> None:
+        """Who waits was seen and nobody can be let in now: the same number is not news again."""
+        for vault in self._vaults:
+            count = self._people_waiting(vault) if str(vault.get("vault_id") or "") == vault_id else 0
+            if count:
+                self._waits_seen()[vault_id] = count
+                if self._newer_on():
+                    self._renew_note()
+                self._redraw_next_step()
+
+    def _forget_changed_waits(self) -> None:
+        """Called with a new list of vaults: another number is news again."""
+        seen = self._waits_seen()
+        for vault in self._vaults:
+            vault_id = str(vault.get("vault_id") or "")
+            if vault_id in seen and seen[vault_id] != self._people_waiting(vault):
+                del seen[vault_id]
 
     def _noted_action(self, vault: Mapping[str, Any]) -> Optional[str]:
         """The action the status line's sentence about *vault* asks for."""
@@ -88,6 +149,7 @@ class NextStepPart:
         return {
             RECOVER: tr("Next: Recover this vault"), _GRANTS: tr("Next: Process grants"),
             _NEW_KEY: tr("Next: New recovery key"), "vault_rotate": tr("Next: Change vault key"),
+            _MEMBERS: tr("Next: Members (m)"),
         }[action]
 
     def _note_waiting_devices(self, devices: object, *, keep: bool = False) -> None:
@@ -139,7 +201,7 @@ class NextStepPart:
                 group.move_child(row, before=target)
             elif target > at:
                 group.move_child(row, after=target)
-        if action is not None:
+        if action in _LEADING:  # a view's tab is marked for the open view only
             self.query_one(f"#{action}").add_class("-next-action")
 
     def _waits_for_approval(self, vault_id: str) -> None:

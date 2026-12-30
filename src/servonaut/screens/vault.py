@@ -33,7 +33,7 @@ from textual.widgets.selection_list import Selection
 from textual.timer import Timer
 from textual.worker import Worker
 
-from servonaut.screens._vault_command_words import as_sentence, failure_words, names_of, said_words
+from servonaut.screens._vault_command_words import as_sentence, cause_words, failure_words, names_of, said_words
 from servonaut.services.vault.crypto_v2 import RECOVERY_KEY_PREFIXES
 from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, literal
@@ -1638,6 +1638,9 @@ class VaultScreen(
         self._add_device_worker: Optional[Worker[None]] = None
         self._stopped_adding = False
         self._adding_this_computer = False
+        #: The number this computer last showed while it waited to be approved. Kept after the
+        #: wait: a sentence with it may still stand on the screen.
+        self._waiting_number = ""
         self._approve_worker: Optional[Worker[None]] = None
         # This computer's name once a device is shown or added (hidden in demo mode).
         self._device_name: Optional[str] = None
@@ -1921,6 +1924,10 @@ class VaultScreen(
 
     def scrub_for_display(self, value: object) -> str:
         """Redact rendered server/user metadata while preserving local state."""
+        number = getattr(self, "_waiting_number", "")
+        if number and getattr(self.app, "demo_mode", False):
+            # Six digits look like any figure: only the very number of this wait is taken out.
+            value = str(value).replace(number, tr("(hidden)"))
         return scrub_for_demo(self.app, value)
 
     def _private_fact(self, label: str, value: object) -> Content:
@@ -2523,7 +2530,8 @@ class VaultScreen(
             if self._one_line_vault() else self._title_fact(row.get("name") or tr("Unnamed vault")),
             *self._waiting_facts(row),
             self._fact(tr("Kind"), _KIND_WORD.get(row.get("kind"), row.get("kind"))),
-            *([] if self._one_line_vault() else [self._fact(tr("State"), self._state_of(row))]),
+            *([] if self._one_line_vault() else [
+                self._fact(tr("State"), self._state_of(row)), *self._access_wait_facts(row)]),
             self._fact(tr("Items"), counts.get("items", 0)),
             self._fact(tr("Open exposures"), counts.get("open_exposures", 0)),
             self._fact(tr("Vault ID"), row.get("vault_id")),
@@ -2533,6 +2541,12 @@ class VaultScreen(
             *self._blocked_facts(row),
             *(self._newer_vault_facts(row) if self._newer_on() else []),
         ]
+
+    def _access_wait_facts(self, row: Mapping[str, Any]) -> list[Content]:
+        count = self._people_waiting(row)
+        if not count:
+            return []
+        return [self._fact(tr("Waiting for access"), trn("{count} person", "{count} people", count=count))]
 
     def _waiting_facts(self, row: Mapping[str, Any]) -> list[Content]:
         """What a member waiting for a team vault is asked for by the person who lets them in."""
@@ -3180,6 +3194,7 @@ class VaultScreen(
         self._set_identity_state("ready")
         self._vaults = await self._with_holder_names(service, [dict(row) for row in vaults or []])
         learn_vaults(self.app, self._vaults)
+        self._forget_changed_waits()
         for view in _SCOPED_VIEWS:
             self._view_counts.pop(view, None)
         fingerprint = getattr(status, "fingerprint", None)
@@ -3548,12 +3563,23 @@ class VaultScreen(
         if reported is not None:
             self._status(reported)
         elif name_failure is not None:
+            if self._role_withholds(vault_id, "write_items"):
+                self._status(tr(
+                    "Item metadata loaded, but SSH key names could not be read ({reason}).", reason=name_failure))
+                return
             self._status(tr(
                 "Item metadata loaded, but SSH key names could not be read ({reason}). Rename and delete remain available.",
                 reason=name_failure,
             ))
+        elif self._role_withholds(vault_id, "write_items"):
+            self._status(tr("Items loaded. Press v to reveal."))
         else:
             self._status(tr("Items loaded. Use Rename key, Delete key or Delete multiple on SSH keys; press v to reveal."))
+
+    def _role_withholds(self, vault_id: str, permission: str) -> bool:
+        """Whether the reader's role rules *permission* out here: a sentence then doesn't offer it."""
+        vault = next((row for row in self._vaults if row.get("vault_id") == vault_id), None)
+        return vault is not None and refused_by_role(vault, permission, self._format_switch())
 
     def _reported_items_line(self, service: Any, vault_id: str) -> Optional[str]:
         """While the key change is due: which of these items the reported member saved."""
@@ -4461,7 +4487,9 @@ class VaultScreen(
             if self._newer_on() and self._adding_refused(exc):
                 return
             reason = self.failure_reason(exc)
-            self._status(tr("This computer was not added ({reason}). Choose Add device to try again, or Recover.", reason=reason))
+            # The status line gives the advice, so the reason in its brackets doesn't.
+            cause = cause_words(self.app, exc)
+            self._status(tr("This computer was not added ({reason}). Choose Add device to try again, or Recover.", reason=cause))
             self.app.notify(tr("Device registration failed ({reason}).", reason=reason), severity="error", markup=False)
             return
         if added.get("confirmed") is False:  # saved, but not yet a vault device
@@ -4532,10 +4560,11 @@ class VaultScreen(
                 work.say(waiting)
             unreachable = state == "unreachable"
             if state in ("revealed", "unreachable") and approval.get("safety_number"):
+                self._waiting_number = str(approval.get("safety_number"))
                 self._status(tr(
                     "Safety number: {number}. Check that the other device shows "
                     "exactly this number, then approve it there.",
-                    number=approval.get("safety_number"),
+                    number=self._waiting_number,
                 ))
                 waiting = tr("Waiting for the other device to approve…")
                 work.say(waiting)
@@ -5277,8 +5306,12 @@ class VaultScreen(
         self._selected_vault_id = vault_id
         self._table_mode = "roster"
         self._render_roster()
-        said = tr("Roster loaded. Compare safety numbers before approving a changed identity.")
+        said = (
+            tr("Roster loaded.") if self._role_withholds(vault_id, "grant")
+            else tr("Roster loaded. Compare safety numbers before approving a changed identity."))
         self._status(self._roster_status(said) if self._newer_on() else said)
+        if self._nobody_can_be_let_in():
+            self._waits_looked_at(vault_id)
 
     def action_grants(self) -> None:
         if not self._allows_identity_action("ready"):
@@ -5318,8 +5351,43 @@ class VaultScreen(
                 for key in ("accepted", "skipped", "pending_confirmation"):
                     learn_people(self.app, run.get(key))
         self._status(self.app_sentence(grant_summary(result)))
+        if any(isinstance(run, Mapping) and run.get("accepted") for run in (result if isinstance(result, list) else [])):
+            await self._read_after_grants(service, vault_id)
         if nothing_left_to_confirm(result):
             self._read_went_through(vault_id)
+            self._waits_looked_at(vault_id)
+
+    async def _read_after_grants(self, service: Any, vault_id: str) -> None:
+        """Read again what letting somebody in changed; what the run said stays on the screen.
+
+        A read that fails leaves what was shown, and says nothing of its own.
+        """
+        async with self._busy(tr("Refreshing the vault…")):
+            await self._note_after_change(service)
+            if self._table_mode == "roster" and self._selected_vault_id == vault_id:
+                await self._read_roster_again(service, vault_id)
+        if self._table_mode == "vaults":
+            self._render_vaults()
+        self._sync_facts()
+        self._apply_action_state()
+        self._apply_roles()
+
+    async def _read_roster_again(self, service: Any, vault_id: str) -> None:
+        """The open member list as it is now, with the cursor on the same person."""
+        try:
+            vault = await _invoke(service, "get_vault", vault_id=vault_id)
+        except Exception as exc:  # noqa: BLE001 - the list on screen stays
+            logger.debug("Could not read the members again: %s", type(exc).__name__)
+            return
+        if self._table_mode != "roster" or self._selected_vault_id != vault_id:
+            return
+        person = (self._selected_row(self._roster) or {}).get("user_id")
+        roster = vault.get("roster", []) if isinstance(vault, Mapping) else []
+        self._roster = [dict(member) for member in roster if isinstance(member, Mapping)]
+        self._render_roster()
+        for row, member in enumerate(self._roster):
+            if person is not None and member.get("user_id") == person:
+                self.query_one("#vault_table", DataTable).move_cursor(row=row)
 
     def action_rotate(self) -> None:
         if not self._allows_identity_action("ready"):

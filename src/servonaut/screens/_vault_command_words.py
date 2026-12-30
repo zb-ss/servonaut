@@ -19,7 +19,7 @@ from servonaut.i18n import tr
 from servonaut.services import format2_switch
 from servonaut.services.vault.app_update import client_switch
 from servonaut.services.vault.display import NAME_LENGTH, shown_text, terminal_safe, unquoted
-from servonaut.services.vault.errors import vault_failure_reason
+from servonaut.services.vault.errors import vault_failure_reason, without_retry_advice
 
 
 class _Button(NamedTuple):
@@ -172,6 +172,11 @@ def said_words(app: Any, sentence: str) -> str:
 def failure_words(app: Any, exc: BaseException) -> str:
     """Why something failed, as a screen of *app* says it."""
     return said_words(app, vault_failure_reason(exc))
+
+
+def cause_words(app: Any, exc: BaseException) -> str:
+    """Why a computer was not added, for a sentence that says itself how to try again."""
+    return said_words(app, without_retry_advice(vault_failure_reason(exc)))
 
 
 def as_sentence(text: str) -> str:
