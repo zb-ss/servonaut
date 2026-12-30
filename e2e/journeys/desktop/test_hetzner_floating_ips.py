@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from textual.widgets import Button, Select, Static
+from textual.widgets import Button, Static
 
-from e2e.harness.controls import option_labels, table_text
-from e2e.harness.desktop import click_widget, nav, open_session, scroll_into_view
+from e2e.harness.controls import table_text
+from e2e.harness.desktop import choose_option, click_widget, nav, open_session, scroll_into_view
 from e2e.harness.hetzner_floating_ips import (
     PRIMARY,
     STAGING,
@@ -20,31 +20,21 @@ from servonaut.widgets.dialogs import DialogBody
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio]
 
 
-async def _click(page, desktop, selector: str) -> None:
-    tui = desktop.tui
-    target = await tui.wait_for_widget(selector)
+async def _scroll_to(page, desktop, selector: str) -> None:
+    target = await desktop.tui.wait_for_widget(selector)
     body = next((item for item in target.ancestors if isinstance(item, DialogBody)), None)
     if body is not None:
         await scroll_into_view(page, desktop, target, body)
-    await click_widget(page, desktop, target)
+
+
+async def _click(page, desktop, selector: str) -> None:
+    await _scroll_to(page, desktop, selector)
+    await click_widget(page, desktop, desktop.tui.on_screen(selector))
 
 
 async def _choose(page, desktop, selector: str, label: str) -> None:
-    tui = desktop.tui
-    select = tui.on_screen(selector, Select)
-    options = option_labels(select)
-    wanted = next(index for index, value in enumerate(options) if value.startswith(label))
-    await _click(page, desktop, selector)
-    await tui.wait_until(lambda: select.expanded, desc=f"{selector} opened")
-    menu = select.query_one("SelectOverlay")
-    while menu.highlighted != wanted:
-        current = menu.highlighted if menu.highlighted is not None else -1
-        step = 1 if current < wanted else -1
-        await page.press("ArrowDown" if step == 1 else "ArrowUp")
-        # Wait for the exact row: nothing highlighted yet (None) also differs from -1.
-        await tui.wait_until(lambda: menu.highlighted == current + step, desc="next option highlighted")
-    await page.press("Enter")
-    await tui.wait_until(lambda: not select.expanded, desc="selected option confirmed")
+    await _scroll_to(page, desktop, selector)
+    await choose_option(page, desktop, selector, label=label)
 
 
 async def _review(page, desktop, word: str) -> None:

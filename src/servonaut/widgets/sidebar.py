@@ -31,6 +31,7 @@ from textual.widget import Widget
 from textual.widgets import Button
 
 from servonaut.i18n import tr
+from servonaut.services.vault import platform_support
 from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.sidebar_section import SidebarSection
 
@@ -154,6 +155,8 @@ def is_nav_route_visible(app, target_id: str) -> bool:
             (
                 getattr(app, "vault_available", False)
                 or getattr(app, "vault_update_required", False)
+                # Listed for accounts with a vault, so its screen can say why not here.
+                or platform_support.vault_unsupported()
             )
             and _has_vault_entitlement(auth, getattr(app, "vault_command_service", None))
         )

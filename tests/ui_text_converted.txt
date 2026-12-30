@@ -12,6 +12,7 @@ screens/_cloudtrail_columns.py
 screens/_demo_resolve.py
 screens/_fleet_filter.py
 screens/_fleet_load.py
+screens/_fleet_notes.py
 screens/_hetzner_columns.py
 screens/_hetzner_dns_dialogs.py
 screens/_hetzner_firewall_dialogs.py
@@ -28,6 +29,7 @@ screens/_remediation_params.py
 screens/_ssh_key_sources.py
 screens/_team_share.py
 screens/_vault_bind.py
+screens/_vault_blocked.py
 screens/agent_activity.py
 screens/ai_analysis.py
 screens/ai_conversations_screen.py
@@ -84,6 +86,7 @@ screens/hetzner_ssh_keys.py
 screens/hetzner_storage_boxes.py
 screens/hetzner_volume_dialogs.py
 screens/hetzner_volumes.py
+screens/fleet_notes_dialog.py
 screens/instance_list.py
 screens/ip_ban.py
 screens/key_management.py
@@ -129,6 +132,7 @@ screens/settings/accounts.py
 screens/settings/aws_accounts.py
 screens/settings/base.py
 screens/settings/forms.py
+screens/settings/gcp_accounts.py
 screens/settings/hetzner_robot.py
 screens/settings/panels/ai_chat.py
 screens/settings/panels/ai_provider.py
@@ -140,6 +144,7 @@ screens/settings/panels/cloudtrail.py
 screens/settings/panels/cloudwatch.py
 screens/settings/panels/connections.py
 screens/settings/panels/custom_servers.py
+screens/settings/panels/gcp.py
 screens/settings/panels/general.py
 screens/settings/panels/hetzner.py
 screens/settings/panels/history_paths.py
@@ -186,6 +191,7 @@ widgets/console_tab.py
 widgets/dialogs/frame.py
 widgets/file_pane.py
 widgets/filterable_selection.py
+widgets/fleet_notes.py
 widgets/fleet_skeleton.py
 widgets/fleet_values.py
 widgets/instance_table.py

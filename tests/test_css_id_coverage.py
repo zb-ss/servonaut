@@ -44,6 +44,9 @@ def _widget_files() -> list[pathlib.Path]:
 # ---------------------------------------------------------------------------
 ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
     [
+        # The lasting notes above the server list are styled by their own
+        # class (FleetNotes.DEFAULT_CSS); the id is a stable name for them.
+        "fleet_notes",
         # files_dialogs.py ConflictDialog: the four action buttons sit in the
         # dialog's button row and take the shared Button/dialog defaults; the
         # ids exist only for the dialog's handlers and for tests.
@@ -302,6 +305,8 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "fleet_db_workspace",
         # db_vault.tcss: DbFleetScanScreen .db-review-tools
         "fleet_db_review",
+        # db_fleet_scan.py: one plain line below the table, Static's own look
+        "fleet_db_reason",
         # provider_account_resources.tcss: .provider-account-workspace .provider-account-selection
         "ip_selected_context",
         # memory_key_change.tcss: MemberKeyChangeScreen #keychange-btn-row Button
@@ -342,6 +347,30 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_grants",
         "vault_import",
         "vault_recover",
+        # Vault screen actions and the start over screen: found by id to show, enable or fill;
+        # their look comes from the shared button, header and workspace rules.
+        "vault_lost_devices",
+        "vault_start_over",
+        "vso_account",
+        "vso_actions",
+        "vso_back",
+        "vso_busy",
+        "vso_cancel",
+        "vso_close",
+        "vso_content",
+        "vso_continue",
+        "vso_create",
+        "vso_import",
+        "vso_keep",
+        "vso_memory",
+        "vso_more",
+        "vso_name",
+        "vso_remove",
+        "vso_retry",
+        "vso_side_text",
+        "vso_step",
+        "vso_text",
+        "vso_without",
         "vault_recovery_rotate",
         "vault_rename_key",
         "vault_reset",
@@ -923,6 +952,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         # ---- Use Vault Key dialog ----
         "vault_bind_message",      # Reason: styled in VaultBindingModal.DEFAULT_CSS
         "vault_bind_scope",        # Reason: styled in VaultBindingModal.DEFAULT_CSS
+        "vault_unsupported",       # Reason: one plain Static line below the styled title
         "vault_bind_trusted",      # Reason: styled in VaultBindingModal.DEFAULT_CSS
         "vault_bind_use_trusted",  # Reason: styled in VaultBindingModal.DEFAULT_CSS
         "vault_import_break_glass",  # Reason: Checkbox; styled in VaultImportModal.DEFAULT_CSS
@@ -1529,10 +1559,14 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         'discard-confirm',
         'discard-message',
         'gcp',
-        'gcp_credentials_path',
         'gcp_enabled',
-        'gcp_project_ids',
-        'gcp_zones',
+        # Google Cloud account buttons: .accounts-action / .gcp-account-form-action
+        'btn_gcp_account_add',
+        'btn_gcp_account_cancel',
+        'btn_gcp_account_edit',
+        'btn_gcp_account_remove',
+        'btn_gcp_account_save',
+        'btn_gcp_account_test',
         'general',
         'general_cache_ttl',
         'general_default_key',

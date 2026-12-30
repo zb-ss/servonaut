@@ -10,13 +10,17 @@ import logging
 import secrets
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
 
 from . import crypto
-from .errors import NO_LOCAL_IDENTITY, VaultUserError
+from .app_update import needs_app_update
+from .errors import NO_LOCAL_IDENTITY, VaultAppUpdateNeeded, VaultUserError, vault_format_message
+from .local_state import VaultHeadMovedError
+from .reported_holder import ReportedGrant, reported_grant, reported_identity_ids, signed_key_refusal
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
+from .start_over import DiscardPreview, RemovalCounts, parse_preview, parse_removed
 
 
 logger = logging.getLogger(__name__)
@@ -40,6 +44,18 @@ class VaultRotationBlockedError(VaultStateError, VaultUserError):
     """
 
     vault_id: str | None = None
+    # The item that was fetched and refused, when one was.
+    item_id: str | None = None
+
+
+class VaultChangedMeanwhileError(VaultStateError, VaultUserError):
+    """The vault changed while its key was being rotated, so the rotation did not run."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "the vault changed at the same moment, for example because another computer rotated its key. "
+            "Look at the vault again, and rotate if it is still needed"
+        )
 
 
 @dataclass(frozen=True)
@@ -51,6 +67,10 @@ class PendingIdentity:
     fingerprint: str
     retired: bool
     blocks_vault: bool
+    # The pin that was current when this identity was listed: what approving it replaces.
+    replaces: str | None = field(default=None, compare=False)
+    # Reported as lost or compromised: only its grant to this person can be approved.
+    reported: bool = False
 
     @property
     def safety_number(self) -> str:
@@ -86,6 +106,48 @@ class VaultIdentityApprovalNeeded(VaultStateError, VaultUserError):
             super().__init__(_APPROVAL_NEEDED_EARLIER)
 
 
+class VaultReportedHolderApprovalNeeded(VaultIdentityApprovalNeeded):
+    """The only way into a team vault is a grant from a reported identity, not yet approved."""
+
+    def __init__(self, vault_id: str, identities: Any) -> None:
+        super().__init__(vault_id, identities)
+        self.args = (
+            "the access you were given comes from a member whose vault identity was reported as lost or "
+            "compromised; compare their safety number and approve it with Process grants on the Vault "
+            "screen or `servonaut vault grants process`",
+        )
+
+
+class VaultHolderReportedError(VaultStateError, VaultUserError):
+    """A reported identity's grant that cannot be accepted; the text says why."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(
+            "the access you were given comes from a vault identity that was reported as lost or "
+            f"compromised, so it is not accepted: {why}"
+        )
+
+
+class VaultKeyReportedError(VaultStateError, VaultUserError):
+    """A version of the key was made with a reported identity; the text says what is left to do."""
+
+
+class VaultKeyChangeDue(VaultStateError, VaultUserError):
+    """Nothing is written with a key that was taken from a reported identity."""
+
+    def __init__(self, vault_id: str) -> None:
+        super().__init__(key_change_note(vault_id))
+
+
+def key_change_note(vault_id: str) -> str:
+    """What is said about a vault until its key was changed."""
+    return (
+        "Access to this vault came from a member whose vault identity was reported. Change the vault key "
+        f"now: `servonaut vault rotate --vault {vault_id}`. Until then nothing is written to it and nobody "
+        "is given access."
+    )
+
+
 class VaultItemSignerNotApproved(VaultItemNotTrustedError, VaultUserError):
     """An item was saved with a vault identity this computer has not approved; the text is safe to show."""
 
@@ -115,6 +177,28 @@ def _positive_int(value: Any, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise VaultStateError(f"{field} must be a positive integer")
     return value
+
+
+class VaultChainAheadError(VaultStateError):
+    """The signed chain is longer than the answer's ``current_version``."""
+
+
+def is_personal_scope(vault: Mapping[str, Any]) -> bool:
+    """Whether the vault belongs to one user, by its signed scope."""
+    return str(vault.get("scope", "")).startswith("user:")
+
+
+def require_readable(vault: Mapping[str, Any]) -> None:
+    """A vault the service hands on reduced, to an app that cannot read it, opens nothing: update."""
+    if needs_app_update(vault):
+        raise VaultAppUpdateNeeded(vault_format_message("vault_format_2"))
+
+
+def require_current_grant(vault: Mapping[str, Any]) -> None:
+    """Call after ``open_my_grant``, before the key it gave is used to seal anything."""
+    grant = vault.get("my_grant")
+    if not isinstance(grant, Mapping) or grant.get("version") != vault.get("current_version"):
+        raise VaultStateError("your access is for an earlier vault key; try again")
 
 
 def _value(identity: Any, name: str) -> Any:
@@ -196,18 +280,39 @@ class TeamVaultClient:
             raise VaultStateError("vault response names another vault")
         return vault
 
+    async def discard_preview(self, vault_id: str) -> DiscardPreview:
+        """What removing the personal vault would take; nothing changes."""
+        _uuid(vault_id, "vault_id")
+        return parse_preview(await self._signed("GET", f"/api/v1/vaults/{vault_id}/discard"), vault_id)
+
+    async def discard_vault(
+        self, vault_id: str, *, version: int, recovery_key_lost: bool, signature: bytes,
+    ) -> RemovalCounts:
+        """Remove the personal vault; *signature* covers :func:`crypto.discard_message`."""
+        _uuid(vault_id, "vault_id")
+        answer = await self._signed("POST", f"/api/v1/vaults/{vault_id}/discard", {
+            "version": version, "recovery_key_lost": recovery_key_lost,
+            "signature": base64.b64encode(signature).decode("ascii"),
+        })
+        return parse_removed(answer, vault_id)
+
     async def get_vault(
         self, vault_id: str, *, confirm_changed_identities: bool = False
     ) -> dict[str, Any]:
         vault = await self.fetch_vault(vault_id)
-        self.verify_vault(vault, confirm_changed_identities=confirm_changed_identities)
+        try:
+            self.verify_vault(vault, confirm_changed_identities=confirm_changed_identities)
+        except VaultChainAheadError:
+            # A read that overlaps a rotation looks like this; the next one is settled.
+            vault = await self.fetch_vault(vault_id)
+            self.verify_vault(vault, confirm_changed_identities=confirm_changed_identities)
         return vault
 
     def _active_identity_ids(self, vault: Mapping[str, Any]) -> set[str]:
         """Identity ids of the current roster plus the unlocked local identity."""
         active = {
             str(entry.get("identity", {}).get("identity_id"))
-            for entry in vault.get("roster", [])
+            for entry in ([] if is_personal_scope(vault) else vault.get("roster", []))
             if isinstance(entry, Mapping) and isinstance(entry.get("identity"), Mapping)
         }
         local_identity = getattr(self._identity_store, "identity", None)
@@ -218,7 +323,8 @@ class TeamVaultClient:
     def _candidates(self, vault: Mapping[str, Any]) -> dict[str, tuple[PendingIdentity, Mapping[str, Any]]]:
         """Identities that may be offered for approval.  Pure: writes no pin, records nothing."""
         identities = vault.get("identities", {})
-        if not isinstance(identities, Mapping):
+        # A personal vault never offers an identity for approval.
+        if is_personal_scope(vault) or not isinstance(identities, Mapping):
             return {}
         active = self._active_identity_ids(vault)
         local_identity = getattr(self._identity_store, "identity", None)
@@ -253,6 +359,7 @@ class TeamVaultClient:
                     fingerprint=fingerprint.hex(),
                     retired=retired,
                     blocks_vault=str(key) in creators or str(key) == granter,
+                    replaces=None if retired else self._pins.current(identity),
                 ),
                 identity,
             )
@@ -298,6 +405,9 @@ class TeamVaultClient:
         Only the identity the response itself lists as waiting is pinned, and only
         when its fingerprint is the one that was shown.
         """
+        if pending.reported:
+            self._approve_reported_grant(vault, pending)
+            return
         found = self._candidates(vault).get(str(pending.identity_id))
         if found is None or found[0].fingerprint != pending.fingerprint:
             raise VaultStateError("identity is not waiting for approval")
@@ -305,7 +415,105 @@ class TeamVaultClient:
         if current.retired:
             self._pins.approve_retired(identity)
         else:
-            self._pins.observe(identity, confirm_changed=True)
+            self._pins.observe(identity, confirm_changed=True, shown=pending.replaces)
+
+    def _judge_reported_grant(self, vault: Mapping[str, Any], user_id: int) -> ReportedGrant | None:
+        note = self.reported_grant_note(str(vault.get("vault_id")))
+        return reported_grant(vault, user_id=user_id, note=note, fingerprint_of=self._pins.verify_identity)
+
+    def _approve_reported_grant(self, vault: Mapping[str, Any], pending: PendingIdentity) -> None:
+        """Write the note that accepts this grant, judged again on *vault* as it is now."""
+        self.verify_vault(vault)
+        user_id = int(_value(current_identity(self._identity_store), "user_id"))
+        verdict = self._judge_reported_grant(vault, user_id)
+        if verdict is None or verdict.refusal is not None or verdict.fingerprint != pending.fingerprint:
+            raise VaultChangedMeanwhileError()
+        self._state.set_reported_grant_note(str(vault["vault_id"]), {
+            "user_id": user_id, "reported_user_id": verdict.user_id, "identity_id": verdict.identity_id,
+            "fingerprint": verdict.fingerprint, "version": verdict.version,
+        })
+
+    def _signed_in_user(self) -> int | None:
+        identity = getattr(self._identity_store, "identity", None)
+        return None if identity is None else int(_value(identity, "user_id"))
+
+    def _is_for_this_account(self, stored: Mapping[str, Any]) -> bool:
+        """What was stored for another account does not count; what cannot be read counts for everyone."""
+        user_id = self._signed_in_user()
+        return user_id is None or stored.get("user_id", user_id) == user_id
+
+    def reported_grant_note(self, vault_id: str) -> Mapping[str, Any] | None:
+        note = self._state.reported_grant_note(vault_id)
+        return note if note is not None and self._is_for_this_account(note) else None
+
+    def key_change_due(self, vault_id: str) -> bool:
+        """Whether this vault's key still has to be changed; see ``reported_holder``."""
+        return self.reported_grant_note(vault_id) is not None
+
+    def key_change_due_ids(self) -> list[str]:
+        return [vault_id for vault_id in self._state.reported_grant_vault_ids() if self.key_change_due(vault_id)]
+
+    def require_no_key_change_due(self, vault_id: str) -> None:
+        """Call after the vault was verified, before anything is written with its key."""
+        if self.key_change_due(vault_id):
+            raise VaultKeyChangeDue(vault_id)
+
+    def confirmed_access(self, vault_id: str) -> set[str] | None:
+        """Who was let in since this vault's key was taken back; None when nobody has to be asked."""
+        mark = self._state.ask_before_access(vault_id)
+        if mark is None or not self._is_for_this_account(mark):
+            return None
+        return set(mark["confirmed"])
+
+    def confirm_access(self, vault_id: str, fingerprint: bytes) -> None:
+        user_id = self._signed_in_user()
+        if user_id is not None:
+            self._state.confirm_access(vault_id, user_id, fingerprint.hex())
+
+    def approved_by_me(self, vault_id: str, entry: Mapping[str, Any], fingerprint: bytes) -> bool:
+        """Whether this person approved the identity of *entry* themself, on any of their computers.
+
+        Only the recorded signature of this person's current identity over
+        exactly this member and safety number says so.
+        """
+        identity = getattr(self._identity_store, "identity", None)
+        approval = entry.get("approval")
+        if identity is None or not isinstance(approval, Mapping):
+            return False
+        own_id = str(_value(identity, "identity_id"))
+        signature = approval.get("approval_signature")
+        if approval.get("approver_identity_id") != own_id or not isinstance(signature, str):
+            return False
+        try:
+            message = crypto.recipient_approval_message(
+                vault_id, int(entry["user_id"]), str(entry["identity"]["identity_id"]), fingerprint, own_id,
+            )
+            own_key = crypto.public_from_seed(identity_signing_seed(identity))
+            return crypto.verify(own_key, message, decode_b64(signature, "approval_signature"))
+        except Exception:  # noqa: BLE001 - anything unreadable is not this person's approval
+            return False
+
+    def _settle_key_change(self, vault: Mapping[str, Any], records: list[dict[str, Any]]) -> None:
+        """Drop the note once a newer key version signed with this person's identity was verified."""
+        vault_id = str(vault.get("vault_id"))
+        note = self.reported_grant_note(vault_id)
+        identity = getattr(self._identity_store, "identity", None)
+        if note is None or identity is None:
+            return
+        own_id = str(_value(identity, "identity_id"))
+        if note.get("damaged"):
+            # Its version is unknown. The exception ends where this person signed
+            # both the current key and their own grant of it.
+            grant = vault.get("my_grant")
+            settled = bool(records) and records[-1]["creator_identity_id"] == own_id \
+                and isinstance(grant, Mapping) and str(grant.get("granter_identity_id")) == own_id
+        else:
+            settled = any(
+                record["version"] > note["version"] and record["creator_identity_id"] == own_id
+                for record in records
+            )
+        if settled:
+            self._state.settle_reported_grant(vault_id, int(_value(identity, "user_id")), note)
 
     def access_blockers(self, vault: Mapping[str, Any]) -> list[PendingIdentity]:
         """Identities that keep this vault closed on this computer; real integrity faults propagate."""
@@ -342,15 +550,30 @@ class TeamVaultClient:
         identities = vault.get("identities", {})
         if not vault_id or not scope or not isinstance(versions, list) or not isinstance(identities, Mapping):
             raise VaultStateError("vault is missing its verifiable state")
+        personal = is_personal_scope(vault)
+        # A team answer may leave the label out; a personal one may not.
+        if personal != (vault.get("kind") == "personal"):
+            raise VaultStateError("vault kind does not match its signed scope")
         active_identity_ids = self._active_identity_ids(vault)
         local_identity = getattr(self._identity_store, "identity", None)
+        local_id = str(_value(local_identity, "identity_id")) if local_identity is not None else None
+        # Checked before the loop below, so that no pin is written for a refused vault.
+        self._check_local_entry(identities, local_identity, local_id)
+        if personal:
+            identities = {}  # The unlocked identity is its only signer: nothing listed is used or pinned.
         signing_keys: dict[str, bytes] = {}
+        reported = set() if personal else reported_identity_ids(vault)
+        # Nor is one whose grant was accepted as reported, while its key change is due.
+        noted = (self.reported_grant_note(vault_id) or {}).get("fingerprint")
         for identity_id, identity in identities.items():
             if not isinstance(identity, Mapping):
                 raise VaultStateError("vault identity has an invalid shape")
             self._pins.verify_identity(identity)
             is_active = str(identity_id) in active_identity_ids
-            if is_active and identity.get("grantable") is True:
+            # A reported identity is never pinned at first sight, whatever else the answer says.
+            doubted = str(identity_id) in reported or identity.get("fingerprint") == noted
+            if is_active and identity.get("grantable") is True \
+                    and (not doubted or self._pins.is_pinned(identity)):
                 try:
                     # The unlocked local identity is its own trust anchor: after
                     # a reset on this machine the custody material, not an old
@@ -387,16 +610,11 @@ class TeamVaultClient:
                 # for everyone else.
                 continue
             signing_keys[str(identity_id)] = decode_b64(identity["sig_public_key"], "sig_public_key")
-        if vault.get("kind") == "personal" and local_identity is not None:
-            # Personal responses deliberately omit their roster and identity
-            # map.  The unlocked local identity is the only safe trust anchor
-            # available for its current signed chain; a reset whose historical
-            # signing key is unavailable fails closed rather than trusting a
-            # key supplied by the server.
-            signing_keys.setdefault(
-                str(_value(local_identity, "identity_id")),
-                crypto.public_from_seed(identity_signing_seed(local_identity)),
-            )
+        if local_identity is not None and (personal or local_id in identities):
+            # The unlocked identity's key comes from this computer. For a
+            # personal vault it is the only trust anchor; a reset whose
+            # historical signing key is unavailable fails closed.
+            signing_keys[local_id] = crypto.public_from_seed(identity_signing_seed(local_identity))
         records: list[dict[str, Any]] = []
         for wire in versions:
             if not isinstance(wire, Mapping):
@@ -413,18 +631,60 @@ class TeamVaultClient:
                     "signature": decode_b64(wire["signature"], "version.signature"),
                 }
             )
-        previous = self._state.load().get("vault_heads", {}).get(vault_id)
-        highest = None
-        if isinstance(previous, Mapping):
-            highest = (_positive_int(previous["version"], "stored vault version"), bytes.fromhex(str(previous["record_hash"])))
-        missing = {record["creator_identity_id"] for record in records} - signing_keys.keys()
-        if missing:
-            self._raise_approval_needed(vault, vault_id, records, signing_keys, highest, missing)
-        head = crypto.verify_version_chain(records, signing_keys, highest)
-        if _positive_int(vault.get("current_version"), "vault.current_version") != head[0]:
-            raise VaultStateError("vault current version does not match its signed chain")
-        self._state.record_vault_head(vault_id, head[0], head[1].hex())
+        # Twice: another process may record a head while this one checks.
+        for last_try in (False, True):
+            previous = self._state.load().get("vault_heads", {}).get(vault_id)
+            highest = checked_against = None
+            if isinstance(previous, Mapping):
+                checked_against = (previous.get("version"), previous.get("record_hash"))
+                highest = (_positive_int(previous["version"], "stored vault version"), bytes.fromhex(str(previous["record_hash"])))
+            missing = {record["creator_identity_id"] for record in records} - signing_keys.keys()
+            if missing:
+                self._raise_approval_needed(vault, vault_id, records, signing_keys, highest, missing)
+                why = signed_key_refusal(vault, missing)
+                if why is not None:
+                    crypto.require_linked_chain(records, signing_keys, highest)  # a broken chain says so first
+                    raise VaultKeyReportedError(why)
+                self._raise_unknown_signer(vault, records, signing_keys, highest)
+            head = crypto.verify_version_chain(records, signing_keys, highest)
+            current_version = _positive_int(vault.get("current_version"), "vault.current_version")
+            if current_version != head[0]:
+                fault = VaultChainAheadError if head[0] > current_version else VaultStateError
+                raise fault("vault current version does not match its signed chain")
+            try:
+                self._state.record_vault_head(vault_id, head[0], head[1].hex(), checked_against)
+            except VaultHeadMovedError:
+                if last_try:
+                    raise
+                continue
+            break
+        self._settle_key_change(vault, records)
         return head
+
+    @staticmethod
+    def _raise_unknown_signer(
+        vault: Mapping[str, Any], records: list[dict[str, Any]], signing_keys: Mapping[str, bytes],
+        highest: tuple[int, bytes] | None,
+    ) -> None:
+        """Say apart "who signed the current version is not known" from a chain that is wrong."""
+        if not records or records[-1]["creator_identity_id"] in signing_keys:
+            return
+        count = crypto.require_linked_chain(records, signing_keys, highest)
+        if _positive_int(vault.get("current_version"), "vault.current_version") != count:
+            raise VaultStateError("vault current version does not match its signed chain")
+        raise crypto.UnknownSignerError("vault version creator is not pinned")
+
+    def _check_local_entry(
+        self, identities: Mapping[str, Any], local_identity: Any, local_id: str | None
+    ) -> None:
+        """Refuse a listed identity that carries the local identity's id but is not that identity."""
+        for identity_id, identity in identities.items():
+            if local_id is None or not isinstance(identity, Mapping):
+                continue
+            if local_id not in (str(identity_id), str(identity.get("identity_id"))):
+                continue
+            if str(identity_id) != local_id or not self._matches_local_identity(identity, local_identity):
+                raise VaultStateError("vault lists another key or user for the local identity")
 
     def _raise_approval_needed(
         self,
@@ -477,6 +737,9 @@ class TeamVaultClient:
 
     def open_my_grant(self, vault: Mapping[str, Any], identity: Any | None = None) -> bytes:
         """Verify and decrypt this client's grant for the current vault version."""
+        # The key of a vault of a newer format is never opened here, whatever else the answer says.
+        if vault.get("format") not in (None, 1):
+            require_readable(vault)
         identity = current_identity(self._identity_store) if identity is None else identity
         # Bind the grant to the same complete, verified vault state used by
         # item reads.  In particular, personal-vault responses omit identity
@@ -502,7 +765,8 @@ class TeamVaultClient:
         granter_id = str(grant["granter_identity_id"])
         granter = identities.get(granter_id)
         needs_approval = False
-        if vault.get("kind") == "personal":
+        verdict = None
+        if is_personal_scope(vault):
             local_identity = current_identity(self._identity_store)
             if granter_id != str(_value(local_identity, "identity_id")):
                 raise VaultStateError("personal vault grant signer is not the local identity")
@@ -510,7 +774,18 @@ class TeamVaultClient:
         else:
             if not isinstance(granter, Mapping):
                 raise VaultStateError("grant signer identity is missing")
-            if not self._pins.is_pinned(granter):
+            verdict = self._judge_reported_grant(vault, int(_value(identity, "user_id")))
+            note = self.reported_grant_note(str(vault.get("vault_id")))
+            if verdict is None and note is not None \
+                    and note.get("fingerprint") == self._pins.verify_identity(granter).hex():
+                # Its grant was accepted as a reported one; the answer no longer says so.
+                raise VaultChangedMeanwhileError()
+            if verdict is not None and verdict.refusal is None:
+                # A pin from before is not enough: only the approval noted for this grant is.
+                needs_approval = not verdict.approved
+            elif not self._pins.is_pinned(granter):
+                if verdict is not None:
+                    raise VaultHolderReportedError(verdict.refusal)
                 if granter_id not in self._candidates(vault):
                     raise VaultStateError("grant signer identity is not pinned")
                 # The signature is still checked below with the granter's own
@@ -530,6 +805,11 @@ class TeamVaultClient:
             decode_b64(grant["signature"], "grant.signature"),
         ):
             raise VaultStateError("vault grant signature is invalid")
+        if needs_approval and verdict is not None and verdict.refusal is None:
+            raise VaultReportedHolderApprovalNeeded(str(vault["vault_id"]), [PendingIdentity(
+                user_id=verdict.user_id, identity_id=granter_id, fingerprint=verdict.fingerprint,
+                retired=False, blocks_vault=True, reported=True,
+            )])
         if needs_approval:
             raise VaultIdentityApprovalNeeded(str(vault["vault_id"]), self._blocking(vault, {granter_id}))
         return crypto.open_grant(

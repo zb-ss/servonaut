@@ -22,7 +22,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Mapping, Optional
 
 HARNESS_DIR = Path(__file__).resolve().parent
@@ -41,8 +41,10 @@ ENV_OWNER_PID = "SERVONAUT_E2E_OWNER_PID"
 ENV_OWNER_ROOT = "SERVONAUT_E2E_OWNER_ROOT"
 # Published wheels for the upgrade journeys (see e2e/tools/fetch_previous_release.py).
 ENV_RELEASE_CACHE = "SERVONAUT_E2E_RELEASE_CACHE"
-# Internal: lets xdist workers create their roots next to the controller's.
-_ENV_BASE_TMP = "SERVONAUT_E2E_BASE_TMP"
+# Internal: lets xdist workers create their roots next to the controller's,
+# and a test put the roots of a run it starts itself in a folder of its own.
+# Unlike ENV_ROOT_BASE, which a person sets, its length is not checked.
+ENV_BASE_TMP = "SERVONAUT_E2E_BASE_TMP"
 # Internal: where the xdist controller put the wheels it built for the
 # workers (see e2e/harness/installs.py).
 ENV_PREBUILT_WHEELS = "SERVONAUT_E2E_PREBUILT_WHEELS"
@@ -50,7 +52,9 @@ ENV_PREBUILT_WHEELS = "SERVONAUT_E2E_PREBUILT_WHEELS"
 GUARD_MODULE = "_servonaut_e2e_netguard"
 # What the suite and the QA sandbox need beyond the application's own
 # dependencies (the e2e and provider extras), and how to get it.
-REQUIRED_MODULES = ("moto", "aiohttp", "mcp", "textual_serve", "playwright", "hcloud", "ovh")
+REQUIRED_MODULES = (
+    "moto", "aiohttp", "mcp", "textual_serve", "playwright", "hcloud", "ovh", "google.auth",
+)
 INSTALL_HINT = "pip install -e '.[test,e2e,hetzner,ovh,gcp,azure]'"
 
 # Port 9 (discard) on loopback: nothing listens, so any request that was not
@@ -180,11 +184,16 @@ def load_guard() -> ModuleType:
     return child_guard.guard_module()
 
 
+def _is_installed(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:  # a dotted name whose parent package is absent
+        return False
+
+
 def missing_modules(extra: tuple[str, ...] = ()) -> list[str]:
     """The modules of the ``e2e`` and provider extras that are not installed."""
-    return [
-        name for name in (*REQUIRED_MODULES, *extra) if importlib.util.find_spec(name) is None
-    ]
+    return [name for name in (*REQUIRED_MODULES, *extra) if not _is_installed(name)]
 
 
 def _real_home_dirs(original_env: Mapping[str, str]) -> tuple[str, ...]:
@@ -269,6 +278,14 @@ def _tool_env(shim_dir: Path) -> dict[str, str]:
     }
 
 
+def _dead_gcp_env(home: Path) -> dict[str, str]:
+    """``endpoints.gcp_env`` with nothing behind it (the fakes replace it)."""
+    from e2e.harness import endpoints
+
+    nowhere = SimpleNamespace(gcp_api_url=DEAD_HTTP_URL, gcp_token_url=DEAD_HTTP_URL)
+    return endpoints.gcp_env(nowhere, home)
+
+
 def _service_env(home: Path, ca_cert: Path) -> dict[str, str]:
     """Cloud SDKs and Servonaut endpoints: fake credentials, refused endpoints.
 
@@ -294,6 +311,9 @@ def _service_env(home: Path, ca_cert: Path) -> dict[str, str]:
         "SERVONAUT_RELEASE_MANIFEST_URL": f"{DEAD_HTTPS_URL}/manifest.json",
         # Only the suite's own CA is trusted.
         "SSL_CERT_FILE": str(ca_cert),
+        # Google Cloud: refused token and Compute endpoints, no metadata
+        # server probe, and the gcloud login of this home only.
+        **_dead_gcp_env(home),
     }
     if sys.platform == "darwin":
         # macOS trust evaluation ignores SSL_CERT_FILE, so pip (truststore)
@@ -438,7 +458,7 @@ def _apply_environment(ctx: E2EContext, original_env: Mapping[str, str], base: s
         if name in original_env:
             env[name] = original_env[name]
     env[ENV_PLAYWRIGHT_BROWSERS] = _playwright_browsers_path(original_env)
-    env[_ENV_BASE_TMP] = base
+    env[ENV_BASE_TMP] = base
     os.environ.clear()
     os.environ.update(env)
     tempfile.tempdir = None  # re-read TMPDIR
@@ -448,6 +468,27 @@ def _apply_environment(ctx: E2EContext, original_env: Mapping[str, str], base: s
         time.tzset()
     # Bytecode caches would be written next to the sources, outside the root.
     sys.dont_write_bytecode = True
+
+
+# A socket path holds 107 bytes on Linux and 103 on macOS. Children of a
+# journey get <root>/t as their temp directory, and a private SSH agent needs
+# 55 bytes below that; with less it goes to /tmp, which the guard refuses.
+_SOCKET_PATH_MAX = 107 if sys.platform.startswith("linux") else 103
+_BELOW_ROOT = len("/t") + 55
+
+
+def root_length_problem(base: str) -> Optional[str]:
+    """Why test roots made in *base* are too long for sockets, or None."""
+    name = f"{ROOT_PREFIX}gw00-xxxxxxxx"
+    length = len(os.fsencode(os.path.join(os.path.realpath(base), name)))
+    excess = length + _BELOW_ROOT - _SOCKET_PATH_MAX
+    if excess <= 0:
+        return None
+    limit = len(os.fsencode(os.path.realpath(base))) - excess
+    return (
+        f"{ENV_ROOT_BASE}={base} is too long for the Unix sockets of the journeys: "
+        f"use a folder of at most {limit} bytes, or leave the variable unset"
+    )
 
 
 def bootstrap(root: Optional[Path] = None) -> E2EContext:
@@ -469,10 +510,13 @@ def bootstrap(root: Optional[Path] = None) -> E2EContext:
     # Validate the settings before anything is created on disk.
     protected = _real_home_dirs(original_env)
     artifacts_dir = _artifacts_dir(original_env, protected)
+    chosen = original_env.get(ENV_ROOT_BASE)
+    if root is None and chosen and (problem := root_length_problem(chosen)):
+        raise RuntimeError(problem)
     if root is None:
         base = (
             original_env.get(ENV_ROOT_BASE)
-            or original_env.get(_ENV_BASE_TMP)
+            or original_env.get(ENV_BASE_TMP)
             or tempfile.gettempdir()
         )
         Path(base).mkdir(parents=True, exist_ok=True)

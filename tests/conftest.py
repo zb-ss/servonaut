@@ -23,6 +23,22 @@ from servonaut.config.schema import (  # noqa: E402
 )
 from servonaut.services import ssh_host_keys
 from servonaut.services import team_policy, team_policy_keys  # noqa: E402
+from servonaut.updates import apt  # noqa: E402
+from servonaut.utils import file_lock, scp_client  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _nothing_remembered_by_path():
+    """Start every test without what modules remembered about a path.
+
+    The folder of a passed test is deleted and a later test can get the same
+    name, so a path seen before may be a new file.
+    """
+    file_lock._WARNED.clear()
+    ssh_host_keys._REFUSED_FILES_LOGGED.clear()
+    for executable in [name for name in scp_client._answers if os.path.isabs(name)]:
+        del scp_client._answers[executable]
+    apt.reset_apt_status_cache_for_tests()
 
 
 @pytest.fixture(params=["empty", "html", "websocket", "other-code"])
@@ -219,6 +235,26 @@ def _no_team_agent_rules(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(team_policy_keys, "TEAM_POLICY_KEYS", team_policy_keys.TEAM_POLICY_KEYS)
     state_path = tmp_path / "team_policy_state" / team_policy.STATE_FILENAME
     monkeypatch.setattr(team_policy, "default_state_path", lambda: state_path)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_google_login(_outbox_directory, monkeypatch: pytest.MonkeyPatch):
+    """Keep a developer's Google login, and the metadata server, out of unit tests.
+
+    Without this the sign-in library would find the gcloud login of the machine
+    the suite runs on, or look for a metadata server on the network.
+    """
+    for name in (
+        "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT",
+        "SERVONAUT_GCP_API_URL", "SERVONAUT_GCP_TOKEN_URL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_GCE_CHECK", "true")
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(_outbox_directory / "no-gcloud"))
+    # The library reads NO_GCE_CHECK once, when this module is first imported.
+    metadata = sys.modules.get("google.auth.compute_engine._metadata")
+    if metadata is not None:
+        monkeypatch.setattr(metadata, "_NO_GCE_CHECK", True)
 
 
 _NO_CLASS_APP = object()

@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, List, Optional
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from textual.widgets import Input, Static
@@ -26,6 +26,7 @@ from servonaut.providers.descriptors import (
 )
 from servonaut.providers.rows import record_to_row
 from servonaut.screens.instance_list import FleetChip, InstanceListScreen
+from servonaut.widgets.fleet_notes import FleetNotes
 from servonaut.services.accounts import AccountRegistry
 from servonaut.utils.platform_utils import CopyOutcome
 from servonaut.widgets import fleet_values
@@ -152,6 +153,11 @@ def _status(app) -> str:
     return str(status.render()) if status.display else ""
 
 
+def _notes(app) -> str:
+    notes = app.screen.query_one(FleetNotes)
+    return str(notes.render()) if notes.display else ""
+
+
 def _prime_caches(app_config_dir: Path) -> None:
     """List both accounts once, so their caches are on disk."""
     import asyncio
@@ -207,8 +213,36 @@ async def test_the_p_key_reaches_a_registered_provider(
 async def test_nothing_registered_shows_the_built_in_chips_only(tmp_path) -> None:
     app = _app(tmp_path)
     async with _running(app):
-        values = [c.value for c in app.screen.query(FleetChip) if c.group == "provider"]
-        assert values == ["aws", "ovh", "hetzner", "hetzner-robot", "custom", "shared"]
+        chips = [c for c in app.screen.query(FleetChip) if c.group == "provider"]
+        built_in = ["aws", "ovh", "hetzner", "hetzner-robot", "custom", "shared"]
+        assert [c.value for c in chips][:len(built_in)] == built_in
+        # A registered provider with no account and no server is not shown.
+        assert not any(c.display for c in chips if c.value not in built_in)
+
+
+@pytest.mark.asyncio
+async def test_a_provider_set_up_after_the_list_opened_gets_its_button(tmp_path) -> None:
+    accounts: list = []
+    register_provider(
+        ProviderDescriptor(FAMILY, TITLE, CAPABILITIES), accounts=lambda _config: accounts,
+    )
+    try:
+        app = _app(tmp_path)
+        async with _running(app) as pilot:
+            chip = app.screen.query_one(f"#chip_provider_{FAMILY}", FleetChip)
+            # Without an account: no width, no tab stop.
+            assert not chip.display and not chip.region.width
+            assert chip not in app.screen.focus_chain
+
+            app.screen._replace_fleet(FAMILY, [record_to_row(FAMILY, record("1", "web-1"))])
+            app.screen._update_table()
+            app.screen._update_status_bar()
+            await pilot.pause()
+
+            assert chip.display and chip.region.width
+            assert chip.label.plain == f"{TITLE} 1"
+    finally:
+        unregister_provider(FAMILY)
 
 
 @pytest.mark.asyncio
@@ -239,12 +273,16 @@ async def test_a_provider_with_no_usable_account_says_why(tmp_path) -> None:
     )
     try:
         app = _app(tmp_path)
-        async with _running(app):
-            assert any(
+        async with _running(app) as pilot:
+            assert f"{TITLE} · not available: " in _notes(app)
+            assert "no settings file" in app.lasting_notes.all()[0].full
+            assert app.toasts == []
+            app.screen.action_refresh()
+            await _until(pilot, lambda: any(
                 toast.startswith(f"{TITLE} account prod is not available:")
                 and "no settings file" in toast
                 for toast in app.toasts
-            )
+            ))
     finally:
         unregister_provider(FAMILY)
 
@@ -283,7 +321,8 @@ async def test_a_failed_listing_keeps_the_cached_rows_and_says_why(
             f"{TITLE} refresh failed: prod: The key was refused.; "
             "lab: The key was refused. Showing cached instances."
         ) in app.toasts
-        assert f"{TITLE} · stale: prod: The key was refused." in _status(app)
+        assert f"{TITLE} · not refreshed: 2 of 2 accounts could not be fully read" in _notes(app)
+        assert _status(app) == ""  # one line per problem
 
 
 @pytest.mark.asyncio
@@ -293,10 +332,16 @@ async def test_a_failed_first_listing_is_reported(
     for backend in registered_fake.backends.values():
         backend.fail_with = ProviderError(ErrorCode.AUTH_FAILED, "The key was refused.")
     app = _app(tmp_path)
-    async with _running(app):
+    async with _running(app) as pilot:
         assert _listed(app) == []
-        assert f"{TITLE} refresh error: The key was refused." in app.toasts
-        assert f"{TITLE} · failed: The key was refused." in _status(app)
+        assert f"{TITLE} · could not be listed: 2 of 2 accounts failed" in _notes(app)
+        assert _status(app) == ""
+        # Nobody asked for the first listing: the line says it, no notice does.
+        assert not any("refresh" in toast for toast in app.toasts)
+        app.screen.action_refresh()
+        await _until(
+            pilot, lambda: f"{TITLE} refresh error: The key was refused." in app.toasts,
+        )
 
 
 @pytest.mark.asyncio
@@ -308,10 +353,11 @@ async def test_an_incomplete_listing_is_shown_and_never_cached(
     app = _app(tmp_path)
     async with _running(app, size):
         assert _names(app) == BOTH
-        assert (
-            f"{TITLE} refresh incomplete. lab: Not every {TITLE} server could be listed."
-        ) in app.toasts
-        assert f"{TITLE} · stale: lab: Not every" in _status(app)
+        assert f"{TITLE} · incomplete (lab): Not every" in _notes(app)
+        # Said once, on the line that stays: no notice, no load report.
+        assert not any("incomplete" in toast for toast in app.toasts)
+        assert _status(app) == ""
+        assert "failed" not in str(app.screen.query_one("#fleet_updated").render())
         assert (tmp_path / f"{FAMILY}_cache.prod.json").exists()
         assert not (tmp_path / f"{FAMILY}_cache.lab.json").exists()
 
@@ -326,10 +372,10 @@ async def test_a_repeated_id_across_accounts_is_reported(tmp_path) -> None:
         app = _app(tmp_path)
         async with _running(app):
             assert _names(app) == [("web-1", "prod"), ("web-2", "lab")]
-            assert any(
-                toast.startswith(f"{TITLE} refresh incomplete.") and "same id" in toast
-                for toast in app.toasts
-            )
+            reason = app.lasting_notes.all()[0].full
+            assert reason.startswith(f"The {TITLE} server list is incomplete (lab).")
+            assert "same id" in reason
+            assert not any("incomplete" in toast for toast in app.toasts)
 
 
 @pytest.mark.asyncio
@@ -375,6 +421,27 @@ async def test_removing_the_accounts_takes_their_rows_off(
         app.rebuild_accounts()
         await pilot.pause()
         assert app.instances == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [False, True], ids=["incomplete", "complete"])
+async def test_rows_of_an_incomplete_listing_come_back_after_a_rebuild(
+    tmp_path, registered_fake, complete: bool,  # noqa: F811
+) -> None:
+    # Saving any provider's settings rebuilds every account from its cache, and
+    # an incomplete listing is never cached.
+    registered_fake.backends["lab"].complete = complete
+    app = _app(tmp_path)
+    async with _running(app) as pilot:
+        assert sorted(_names(app)) == sorted(BOTH)
+        listed = AsyncMock(side_effect=registered_fake.backends["lab"].list_servers)
+        registered_fake.backends["lab"].list_servers = listed
+        app.rebuild_accounts()
+        if complete:
+            await pilot.pause(0.2)
+            assert not listed.await_count
+        await _until(pilot, lambda: len(app.instances) == 2 and _idle(app))
+        assert sorted(_names(app)) == sorted(BOTH)
 
 
 @pytest.mark.asyncio
@@ -575,7 +642,7 @@ def test_only_a_registered_providers_row_lists_a_hostname(registered_fake) -> No
 
 
 @pytest.mark.asyncio
-async def test_an_unusable_account_is_reported_once_until_asked_again(tmp_path) -> None:
+async def test_an_unusable_account_is_a_notice_only_when_asked(tmp_path) -> None:
     register_provider(
         ProviderDescriptor(FAMILY, TITLE, CAPABILITIES),
         accounts=lambda _config: [ProviderAccount("prod", _broken_backend)],
@@ -590,16 +657,16 @@ async def test_an_unusable_account_is_reported_once_until_asked_again(tmp_path) 
             )
 
         async with _running(app) as pilot:
-            assert warnings() == 1
             for _ in range(2):
                 previous = app.screen
                 app.switch_screen(InstanceListScreen())
                 await _until(pilot, lambda: app.screen is not previous and _idle(app))
                 await pilot.pause()
-            assert warnings() == 1
+            assert warnings() == 0
+            assert "not available" in _notes(app)
 
             app.screen.action_refresh()
             await _until(pilot, lambda: _idle(app))
-            assert warnings() == 2
+            assert warnings() == 1
     finally:
         unregister_provider(FAMILY)

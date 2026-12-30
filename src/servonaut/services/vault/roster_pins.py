@@ -7,10 +7,14 @@ before a client can start encrypting a vault key to the replacement identity.
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from . import crypto
+
+
+# For a change of pin that no person was shown, such as this computer's own identity.
+_ANY = object()
 
 
 class IdentityPinChangedError(crypto.IntegrityError):
@@ -30,18 +34,32 @@ def decode_b64(value: Any, field: str) -> bytes:
 class RosterPins:
     """Validate remote identities and maintain their local trust anchors.
 
-    ``load`` and ``save`` operate on a plain ``{str(user_id): fingerprint}``
-    mapping.  This makes the class usable with the protected local state store
-    as well as an in-memory test fixture, without teaching crypto about files.
+    ``load``, ``save`` and ``update`` operate on a plain
+    ``{str(user_id): fingerprint}`` mapping.  This makes the class usable with
+    the protected local state store as well as an in-memory test fixture,
+    without teaching crypto about files.
+
+    A store that other processes write passes ``update``, which runs a change
+    on the stored pins while nothing else can write them.  Without it the
+    changed mapping is handed to ``save``.
     """
 
     def __init__(
         self,
         load: Callable[[], Mapping[str, str]],
-        save: Callable[[dict[str, str]], None],
+        save: Callable[[dict[str, str]], None] | None = None,
+        *,
+        update: Callable[[Callable[[dict[str, str]], None]], None] | None = None,
     ) -> None:
+        if (save is None) == (update is None):
+            raise TypeError("pass either save or update")
         self._load = load
         self._save = save
+        self._update = update or self._update_by_saving
+
+    def snapshot(self) -> dict[str, str]:
+        """The stored pins, to tell whether they changed."""
+        return dict(self._load())
 
     def verify_identity(self, identity: Mapping[str, Any]) -> bytes:
         """Verify an identity's self signature and return its raw fingerprint."""
@@ -73,29 +91,59 @@ class RosterPins:
         identity: Mapping[str, Any],
         *,
         confirm_changed: bool = False,
+        shown: object = _ANY,
     ) -> bytes:
-        """Verify and pin an identity, requiring consent for a changed pin."""
+        """Verify and pin an identity, requiring consent for a changed pin.
+
+        *shown* is the current pin the person saw being replaced, ``None`` when
+        there was none: the consent does not cover any other one.
+        """
         fingerprint = self.verify_identity(identity)
         user_id = str(self._user_id(identity))
         encoded = fingerprint.hex()
-        pins = dict(self._load())
-        previous = pins.get(user_id)
-        if previous is not None and previous != encoded and not confirm_changed:
-            raise IdentityPinChangedError(
-                "identity fingerprint changed; compare the safety number and confirm it"
-            )
-        if previous != encoded:
+
+        def pin(pins: dict[str, str]) -> None:
+            previous = pins.get(user_id)
+            consented = confirm_changed and (shown is _ANY or previous == shown)
+            if previous is not None and previous != encoded and not consented:
+                raise IdentityPinChangedError(
+                    "identity fingerprint changed; compare the safety number and confirm it"
+                )
             pins[user_id] = encoded
             # Keep every explicitly trusted historic identity.  A version chain
             # may legitimately be signed by a retired identity after its user
             # has reset; replacing the current pin must not make that history
             # unverifiable.
             pins[f"{user_id}:{encoded}"] = encoded
-            self._save(pins)
-        elif pins.get(f"{user_id}:{encoded}") != encoded:
-            pins[f"{user_id}:{encoded}"] = encoded
-            self._save(pins)
+
+        self._update(pin)
         return fingerprint
+
+    def current(self, identity: Mapping[str, Any]) -> str | None:
+        """The fingerprint currently pinned for the identity's user."""
+        return self._load().get(str(self._user_id(identity)))
+
+    async def observe_if_accepted(
+        self, identity: Mapping[str, Any], ask: Callable[[bool], Awaitable[bool]], *, changed: bool,
+    ) -> bool:
+        """Pin *identity* if the person accepts it; return whether they did.
+
+        When another writer changed the pin while they decided, they are asked
+        once more, now about a change.
+        """
+        for last_try in (False, True):
+            shown = self.current(identity)
+            if not await ask(changed):
+                break
+            try:
+                self.observe(identity, confirm_changed=changed, shown=shown)
+            except IdentityPinChangedError:
+                if last_try:
+                    raise
+                changed = True
+                continue
+            return True
+        return False
 
     def approve_retired(self, identity: Mapping[str, Any]) -> bytes:
         """Explicitly approve an earlier identity of a user, by its history key only.
@@ -107,12 +155,20 @@ class RosterPins:
         fingerprint = self.verify_identity(identity)
         user_id = str(self._user_id(identity))
         encoded = fingerprint.hex()
-        pins = dict(self._load())
-        key = f"{user_id}:{encoded}"
-        if pins.get(key) != encoded:
-            pins[key] = encoded
-            self._save(pins)
+
+        def approve(pins: dict[str, str]) -> None:
+            pins[f"{user_id}:{encoded}"] = encoded
+
+        self._update(approve)
         return fingerprint
+
+    def _update_by_saving(self, change: Callable[[dict[str, str]], None]) -> None:
+        current = dict(self._load())
+        pins = dict(current)
+        change(pins)
+        if pins != current:
+            assert self._save is not None
+            self._save(pins)
 
     def is_pinned(self, identity: Mapping[str, Any]) -> bool:
         """Return whether a verified identity matches its local pin."""

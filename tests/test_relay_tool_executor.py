@@ -254,7 +254,8 @@ def _config_manager(auto_approve: str):
 
 def _call(guard: str) -> ToolCall:
     return ToolCall(
-        tool_call_id="tc-1", tool="run_command", args={},
+        tool_call_id="tc-1", tool="run_command",
+        args={"instance_id": "web-1", "command": "uptime"},
         guard_level=guard, conversation_id="conv-1",
     )
 

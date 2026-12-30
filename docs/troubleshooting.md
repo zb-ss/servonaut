@@ -25,6 +25,13 @@ page before saving it. Keep the previous key until the replacement is working.
 OVH Object Storage uses a separate S3 access key and secret, configured in
 Settings. Replacing the OVH API consumer key does not replace those S3 credentials.
 
+## Google Cloud Servers Are Missing
+
+Open **Settings → Google Cloud**, select the account and press **Test
+connection**. It names what is wrong for each project: the sign-in, a disabled
+API, a missing permission or a wrong project ID. See
+[When something goes wrong](google-cloud.md#when-something-goes-wrong).
+
 ## Object Storage Shows No Buckets
 
 OVH and Hetzner list buckets per region: each regional endpoint only answers
@@ -234,6 +241,27 @@ PowerShell window: run `Remove-Item Env:SERVONAUT_PRE` or open a new window.
 
 See [Release candidates](release-candidates.md) for how candidates and their
 updates work.
+
+## I Lost Every Device and My Recovery Key
+
+Nobody can open your personal vault then, including Servonaut. You can start
+over with an empty one.
+
+1. Sign in with `servonaut login`.
+2. Reset your vault identity:
+   `servonaut vault reset-identity --reason lost_all_devices`. Read what it
+   says you would lose, especially team vaults only you can open.
+3. Follow `servonaut vault status`: confirm the new identity, then run
+   `servonaut vault start-over`. Add `--dry-run` first to see what it removes.
+4. Import your SSH keys again, and remove the old public keys from
+   `authorized_keys` on your servers.
+
+In the app, the Vault screen offers **I lost every device** for step 2 and, in
+its vault list, **Start over** (`N`) for step 3.
+
+If you still have a recovery key that starts with `SVRK1-`, do not reset: run
+`servonaut vault recover`. See
+[Starting over](cli-reference.md#starting-over-with-an-empty-personal-vault).
 
 ## MCP Client Cannot Connect
 

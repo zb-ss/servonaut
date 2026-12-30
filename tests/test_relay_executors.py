@@ -10,8 +10,10 @@ import pytest
 
 from servonaut.config.schema import AIProviderConfig, AppConfig, MCPConfig
 from servonaut.models.relay_messages import CommandRequest, CommandResponse, CommandType
+from servonaut.services.accounts.registry import AccountRegistry
 from servonaut.services.relay_executors import RelayExecutors, _TRANSFERS_DIR
 from tests._team_policy_fixtures import trust_signed_team_rules
+from tests.contract_fakes import registered_fake  # noqa: F401
 
 
 # ---------------------------------------------------------------------------
@@ -224,7 +226,7 @@ class TestNativeVaultRelay:
             response = run(executor.execute(make_request(payload={"command": "id"})))
 
         assert response.status == "error"
-        assert "connection lost" in response.error_message
+        assert "unexpected RuntimeError" in response.error_message
         assert lease.closed == 1
 
     def test_runtime_discovers_shared_target_for_a_signed_lease(self):
@@ -496,7 +498,7 @@ class TestRunCommand:
                    new=AsyncMock(side_effect=OSError("connection refused"))):
             resp = run(ex.execute(request))
         assert resp.status == "error"
-        assert "connection refused" in resp.error_message
+        assert "unexpected OSError" in resp.error_message
 
     def test_stderr_appended_to_output(self):
         ex = make_executors()
@@ -842,7 +844,7 @@ class TestExecuteDispatch:
         request = make_request(payload={"command": "ls"})
         resp = run(ex.execute(request))
         assert resp.status == "error"
-        assert "boom" in resp.error_message
+        assert "unexpected RuntimeError" in resp.error_message
 
 
 class _PinnedLease(_VaultLease):
@@ -1802,3 +1804,20 @@ class TestRelayBastionVaultHop:
 
         proxy_args = executors._ssh_service.build_ssh_command.call_args.kwargs["proxy_args"]
         assert proxy_args == ["-o", "ProxyCommand=own-hop"]
+
+    def test_a_server_of_a_registered_provider_can_be_the_bastion(self, registered_fake):  # noqa: F811
+        from unittest.mock import patch
+
+        executors = self._executors_with_bastion(None)
+        executors._accounts = AccountRegistry(AppConfig())
+        asyncio.run(executors._accounts.fleet(registered_fake.family).fetch_instances_cached())
+        lease = AsyncMock(return_value=None)
+        with patch("servonaut.services.ssh_credentials.bastion_lease", lease), \
+                patch("servonaut.services.relay_executors.run_ssh_subprocess",
+                      AsyncMock(return_value=(b"ok", b""))):
+            asyncio.run(executors.execute(
+                make_request(target="lab/web-1", payload={"command": "uptime"})
+            ))
+
+        rows = lease.await_args.args[1]
+        assert "examplecloud-202" in [row["id"] for row in rows]

@@ -366,7 +366,8 @@ _MACHINE_DEPENDENT_PANELS = {"bw_ssh", "voice", "updates"}
 _NARROW_PANELS = [
     spec.id
     for spec in PANELS
-    if spec.id not in {"general", "hetzner"} | _MACHINE_DEPENDENT_PANELS
+    # Google Cloud has its own file: what it shows depends on an optional library.
+    if spec.id not in {"general", "hetzner", "gcp"} | _MACHINE_DEPENDENT_PANELS
 ]
 
 
@@ -652,7 +653,7 @@ def _mark_local(screen: Any, *names: str) -> None:
     pane = screen._pane("local")
     pane.marked = {e["path"] for e in pane.entries if e["name"] in names}
     pane.post_message(FilePane.Changed(pane))
-    pane.start_listing(pane.path, keep_cursor=True)
+    pane.start_listing(pane.path)
 
 
 def _capture_files(

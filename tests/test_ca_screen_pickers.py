@@ -734,7 +734,7 @@ async def test_a_refused_switch_on_says_what_to_do() -> None:
         assert note == (
             (
                 "Switching on SSH certificates failed "
-                "(this needs a recent MFA sign-in; run `servonaut login` and try again)."
+                "(this needs a recent MFA sign-in; run `servonaut login --force` and try again)."
             ),
             {"severity": "error", "markup": False},
         )

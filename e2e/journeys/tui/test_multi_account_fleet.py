@@ -134,13 +134,14 @@ async def test_a_refused_project_keeps_the_other_projects_servers(tui, seed, mot
     primary = {f"{HETZNER}/{host.name}" for host in (*fleet.HETZNER_FLEET, fleet.HZ_WEB_1)}
 
     async with tui() as t:
-        message = await t.wait_for_toast(
-            rf"^Hetzner refresh incomplete\. {STAGING}: ", severity="warning"
-        )
+        # Said on the line above the list; nobody asked, so no notice.
+        await t.wait_for_text(f"Hetzner · incomplete ({STAGING}):")
+        message = " ".join(note.full for note in t.app.lasting_notes.all())
         await t.wait_until(lambda: primary <= set(_rows(t)), desc="the primary project's servers")
         await t.settle()
         assert not [name for name in _rows(t) if name.startswith(f"{STAGING}/")]
         assert fleet.APP_1.name in _rows(t)
+        assert not [text for _, text in t.toasts() if "Hetzner refresh" in text]
 
     assert "unable to authenticate" in message or "unauthorized" in message.lower(), message
     refused = providers.requests("hetzner", method="GET", path="/servers", account=STAGING)

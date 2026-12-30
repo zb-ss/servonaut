@@ -246,6 +246,7 @@ def test_voice_runtime_drift_check_runs_when_its_inputs_change() -> None:
         "scripts/desktop_shell/model.py",
         "scripts/desktop_shell/native_headers.py",
         "scripts/standalone_cli/pinned_asset.py",
+        "src/servonaut/utils/pinned_asset.py",
     ):
         assert f"- '{path}'" in paths, path
 

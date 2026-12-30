@@ -129,8 +129,8 @@ class TestResolveConversationStart:
         assert "unavailable" in message
         assert "Settings" in message
 
-    def test_missing_speech_model_is_named(self):
-        assert "speech model" in self._ready(stt_model_ok=False)
+    def test_missing_dictation_model_is_named(self):
+        assert "dictation model" in self._ready(stt_model_ok=False)
 
     def test_missing_vad_model_is_named(self):
         assert "voice-detection model" in self._ready(vad_model_ok=False)

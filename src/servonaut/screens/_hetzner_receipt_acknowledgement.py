@@ -47,5 +47,5 @@ class HetznerReceiptAcknowledgement(ConfirmActionScreen):
         app.action_toggle_demo()
 
     def refresh_after_demo_toggle(self) -> None:
-        if self.is_current and getattr(self.app, "demo_mode", False):
-            self.dismiss(False)
+        if getattr(self.app, "demo_mode", False):
+            self.dismiss_when_shown(False)

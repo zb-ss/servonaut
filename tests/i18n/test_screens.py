@@ -123,8 +123,8 @@ def test_the_manual_keeps_its_shape_in_every_language(tmp_path: Path) -> None:
 _TRANSLATED = re.compile("⟦[^⟦⟧]*⟧")
 # An example in an empty field: a path, an address, a host or an id, never a plain word.
 _EXAMPLE = re.compile(r"\S*[/~.:=_\d-]\S*|EUR|en|auto|Servonaut")
-# The Google Cloud and Azure pages are a preview and not converted yet.
-_PAGES_NOT_CONVERTED = {"gcp", "azure"}
+# The Azure page is a preview and not converted yet.
+_PAGES_NOT_CONVERTED = {"azure"}
 
 
 def _untranslated(text: str, values: list[str]) -> str:
@@ -146,6 +146,8 @@ def translated_settings(tmp_path_factory: pytest.TempPathFactory) -> dict:
 def test_settings_pages_are_translated_completely(translated_settings: dict) -> None:
     shown = translated_settings
     assert len(shown["pages"]) > 20
+    # The version appears once the page has read its state: the pages are checked loaded.
+    assert any("2.0.0rc1" in text for text in shown["pages"]["updates"]["statics"])
     pages = {
         **{page: groups for page, groups in shown["pages"].items() if page not in _PAGES_NOT_CONVERTED},
         "navigation": shown["navigation"], "discard": shown["discard"],

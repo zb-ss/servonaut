@@ -16,6 +16,7 @@ import asyncio
 import io
 import json
 import re
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +37,8 @@ T = TypeVar("T")
 DEFAULT_SIZE = (160, 50)
 SMALL_SIZE = (80, 24)
 DEFAULT_TIMEOUT = 20.0
+# How many of the last keys a timeout names.
+KEYS_KEPT = 12
 
 
 class JourneyTimeout(AssertionError):
@@ -90,6 +93,34 @@ class TuiDriver:
         self._notifications = notifications
         self._opened_screens = opened_screens if opened_screens is not None else []
         self.artifact_dir = artifact_dir
+        self._keys: deque[str] = deque(maxlen=KEYS_KEPT)
+        self._record_keys()
+
+    def _record_keys(self) -> None:
+        """Note every key the pilot presses, also those a journey sends itself.
+
+        The desktop driver's pilot presses none: input comes from the browser.
+        """
+        press = getattr(self.pilot, "press", None)
+        if press is None:
+            return
+
+        async def recorded(*keys: str) -> None:
+            focused = self.app.focused
+            # What goes into a password field stays out of the messages.
+            hidden = isinstance(focused, Input) and focused.password
+            self._keys.extend("*" if hidden and len(key) == 1 else key for key in keys)
+            await press(*keys)
+
+        self.pilot.press = recorded
+
+    def input_state(self) -> str:
+        """The focused widget and the last keys pressed, for a failure message."""
+        focused = self.app.focused
+        where = "nothing"
+        if focused is not None:
+            where = type(focused).__name__ + (f"#{focused.id}" if focused.id else "")
+        return f"focus={where} last_keys={list(self._keys)}"
 
     # ------------------------------------------------------------------
     # Observation
@@ -258,7 +289,8 @@ class TuiDriver:
             if loop.time() >= deadline:
                 raise JourneyTimeout(
                     f"timed out after {timeout:.0f}s waiting for {desc}; "
-                    f"stack={self.stack_names()} toasts={self.toasts()[-5:]}"
+                    f"stack={self.stack_names()} {self.input_state()} "
+                    f"toasts={self.toasts()[-5:]}"
                 )
             await self.pilot.pause(0.02)
 

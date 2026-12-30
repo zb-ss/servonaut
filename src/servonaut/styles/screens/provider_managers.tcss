@@ -84,11 +84,21 @@ HetznerDisposableCleanupScreen #hetzner_cleanup_detail_panel {
     height: 2fr;
 }
 
-/* Provider inventory stays beside the selected resource's working controls. */
-HetznerImagesScreen #hetzner_images_workspace,
-HetznerVolumesScreen #hetzner_volumes_workspace,
-HetznerFirewallsScreen #hetzner_firewalls_workspace {
-    padding: 0 1 1 1;
+/* On a short terminal the rows belong to the list. */
+.-short .provider-inspect-rows {
+    padding: 0 1;
+}
+
+.-short .provider-inspect-rows > .screen-title {
+    display: none;
+}
+
+.-short .provider-inspect-rows > AccountPicker {
+    margin: 0;
+}
+
+.-content-narrow.-short .provider-inspect-rows .provider-inspect-list {
+    height: 2fr;
 }
 
 .provider-inspect-body {

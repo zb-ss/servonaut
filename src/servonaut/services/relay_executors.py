@@ -33,6 +33,7 @@ from servonaut.services.team_rules import (
     credential_rules_row,
     guard_for_target,
 )
+from servonaut.services.tool_failures import KnownToolError, tool_failure
 from servonaut.utils.instance_resolver import AmbiguousInstanceError
 from servonaut.utils.ssh_option_policy import SSHOptionRefused
 from servonaut.utils.ssh_utils import run_ssh_subprocess, ssh_diagnostics, ssh_returncode
@@ -189,11 +190,10 @@ class RelayExecutors:
         except Exception as e:
             if update := find_client_update_required(e):
                 return self._update_required_response(request, update)
-            logger.error("Executor error for request %s: %s", request.id, e)
             return CommandResponse(
                 request_id=request.id,
                 status="error",
-                error_message=str(e),
+                error_message=tool_failure(e, request.type.value).text,
             )
 
     def _update_required_response(
@@ -462,7 +462,7 @@ class RelayExecutors:
     def _inventories(self) -> Dict:
         """Each provider's inventory: every account when accounts are known."""
         if self._accounts is not None:
-            names = ('aws', 'ovh', 'hetzner', *(d.id for d in registered()))
+            names = ('aws', 'ovh', 'hetzner', HETZNER_ROBOT, *(d.id for d in registered()))
             return {p: self._accounts.fleet(p) for p in names}
         return {'aws': self._aws_service}
 
@@ -498,8 +498,9 @@ class RelayExecutors:
                 except Exception as exc:
                     if update := find_client_update_required(exc):
                         return None, self._update_required_response(request, update)
+                    failure = tool_failure(exc, request.type.value)
                     return None, CommandResponse(
-                        request_id=request.id, status="error", error_message=str(exc),
+                        request_id=request.id, status="error", error_message=failure.text,
                     )
                 if isinstance(instance, Mapping):
                     from servonaut.services.shared_servers import as_shared_row
@@ -600,16 +601,20 @@ class RelayExecutors:
         runtime = self._vault_runtime
         if runtime is None:
             if requires_lease:
-                raise RuntimeError("native vault SSH binding has no active vault runtime")
+                from servonaut.services.vault.platform_support import vault_missing_reason
+
+                raise KnownToolError(vault_missing_reason(
+                    "native vault SSH binding has no active vault runtime"
+                ))
             return None
         resolver = getattr(runtime, "resolve_ssh", None)
         if resolver is None:
             if requires_lease:
-                raise RuntimeError("native vault SSH binding cannot resolve an SSH lease")
+                raise KnownToolError("native vault SSH binding cannot resolve an SSH lease")
             return None
         lease = await resolver(dict(instance))
         if lease is None and requires_lease:
-            raise RuntimeError("native vault SSH binding did not return an SSH lease")
+            raise KnownToolError("native vault SSH binding did not return an SSH lease")
         return lease
 
     async def _lease_and_target(self, instance: Mapping[str, Any]) -> tuple[Any | None, Dict[str, Any]]:
@@ -650,9 +655,8 @@ class RelayExecutors:
         if profile is None or self._vault_runtime is None or not getattr(profile, 'bastion_host', None):
             return proxy_args, None
         rows = [*self._directory.custom_rows()]
-        for provider in ('aws', 'ovh', 'hetzner'):
+        for provider in self._inventories():
             rows.extend(self._directory.cached_provider_rows(provider))
-        rows.extend(self._robot_rows())
         rows.extend(await self._shared_rows())
         try:
             hop = await bastion_lease(
@@ -660,17 +664,10 @@ class RelayExecutors:
                 connection_service=self._connection_service,
             )
         except VaultCredentialError as exc:
-            raise RuntimeError(str(exc)) from exc
+            raise KnownToolError(str(exc)) from exc
         if hop is None:
             return proxy_args, None
         return self._connection_service.get_proxy_args(profile, hop=hop), hop
-
-    def _robot_rows(self) -> list:
-        """The cached Hetzner Robot servers, which can be a bastion too."""
-        fleet = self._accounts.fleet(HETZNER_ROBOT) if self._accounts is not None else None
-        if fleet is None:
-            return []
-        return list(fleet.get_cached_instances())
 
     @staticmethod
     def _lease_options(lease: Any | None) -> list[str]:
@@ -685,12 +682,12 @@ class RelayExecutors:
             or not isinstance(identity_file, str) or not identity_file
             or not isinstance(known_hosts, str) or not known_hosts
         ):
-            raise RuntimeError("native vault SSH lease is missing strict connection metadata")
+            raise KnownToolError("native vault SSH lease is missing strict connection metadata")
         options = [f"IdentityAgent={agent}", "IdentitiesOnly=yes", *pinned_host_key_option_values(known_hosts)]
         certificate = getattr(lease, "certificate_path", None)
         if certificate is not None:
             if not isinstance(certificate, str) or not certificate:
-                raise RuntimeError("native vault SSH lease has an invalid certificate path")
+                raise KnownToolError("native vault SSH lease has an invalid certificate path")
             options.append(f"CertificateFile={certificate}")
         return options
 
@@ -707,7 +704,7 @@ class RelayExecutors:
             return fallback
         login = getattr(lease, "login_user", None)
         if not isinstance(login, str) or not login:
-            raise RuntimeError("native vault SSH lease has no login user")
+            raise KnownToolError("native vault SSH lease has no login user")
         return login
 
     @staticmethod
@@ -716,7 +713,7 @@ class RelayExecutors:
             return
         close = getattr(lease, "close", None)
         if not callable(close):
-            raise RuntimeError("native vault SSH lease cannot be cleaned up")
+            raise KnownToolError("native vault SSH lease cannot be cleaned up")
         close()
 
     def _host_key_policy(self) -> HostKeyPolicy:
@@ -1012,7 +1009,7 @@ class RelayExecutors:
             return CommandResponse(
                 request_id=request.id,
                 status="error",
-                error_message=str(e),
+                error_message=tool_failure(e, request.type.value).text,
             )
         finally:
             self._close_lease(hop)

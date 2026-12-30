@@ -155,3 +155,31 @@ def test_a_registered_providers_server_is_described_by_its_title(
 ) -> None:
     row = {"id": "examplecloud-101", "name": "web-1", "provider": "examplecloud", "account": "lab"}
     assert describe_candidate(row, [row]) == "lab/web-1 (examplecloud-101, ExampleCloud)"
+
+
+def test_servers_sharing_a_name_are_told_apart_by_project_and_zone() -> None:
+    def server(number: int, project: str) -> dict:
+        return {
+            "id": f"gcp-{number}", "native_id": str(number), "name": "web-1", "provider": "gcp",
+            "account": "gcp", "region": "europe-west1-b", "tags": {"gcp-project": project},
+        }
+
+    rows = [server(1, "example-shop"), server(2, "example-lab")]
+    with pytest.raises(AmbiguousInstanceError) as caught:
+        resolve_unique("web-1", rows)
+    assert "gcp-1 (Google Cloud, example-shop, europe-west1-b)" in str(caught.value)
+    assert "gcp-2 (Google Cloud, example-lab, europe-west1-b)" in str(caught.value)
+    # A name that picks one server needs no place.
+    assert describe_candidate(rows[0], rows[:1]) == "gcp/web-1 (gcp-1, Google Cloud)"
+
+
+def test_a_server_without_tags_or_zone_is_still_described() -> None:
+    row = {"id": "gcp-1", "native_id": "1", "name": "web-1", "provider": "gcp", "account": "gcp"}
+    assert describe_candidate(row, [row, {**row, "id": "gcp-2"}]) == "gcp-1 (Google Cloud)"
+
+
+def test_the_google_cloud_project_tag_is_the_one_its_servers_carry() -> None:
+    from servonaut.providers.builtin import GCP_DESCRIPTOR
+    from servonaut.services.gcp.mapping import PROJECT_TAG
+
+    assert GCP_DESCRIPTOR.project_tag == PROJECT_TAG

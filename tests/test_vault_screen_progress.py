@@ -8,6 +8,7 @@ import pytest
 from textual.app import App
 from textual.widgets import Button, Static
 
+from servonaut.services.api_client import APIError
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.vault import (
     VaultAddDeviceModal,
@@ -496,3 +497,41 @@ async def test_a_failed_wait_says_this_computer_was_not_added() -> None:
         await wait_until(lambda: "This computer was not added" in _status(screen) and _busy(screen) is None)
         assert "Safety number" not in _status(screen)
         assert service.cancelled == 1
+
+
+@pytest.mark.asyncio
+async def test_a_wait_that_cannot_reach_the_service_says_so_and_goes_on() -> None:
+    service = _Service(local=None)
+    service.poll_states = [{"state": "unreachable", "retry_after": None, "safety_number": "24680"}]
+    app = _Host(service)
+    async with app.run_test(size=(160, 50)):
+        screen = await _settled(app, "Your vault identity is not on this computer")
+        _press(screen, "vault_add_device")
+        await wait_until(lambda: isinstance(app.screen, VaultAddDeviceModal) and bool(app.screen.query("#vault_add_device_start")))
+        _press(app.screen, "vault_add_device_start")
+        indicator = screen.query_one("#vault_busy", BusyIndicator)
+        await wait_until(lambda: _busy(screen) is not None and "can't be reached" in str(indicator.render()))
+        assert "24680" in _status(screen) and service.cancelled == 0
+
+        service.poll_states = [{"state": "pending"}]
+        service.release.set()
+        await wait_until(lambda: "can't be reached" not in str(indicator.render()))
+        assert service.cancelled == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code,offered", [("device_not_active", True), ("server_error", False)])
+async def test_only_a_removed_device_is_offered_to_be_added_again(code, offered) -> None:
+    service = _Service()
+
+    async def list_vaults():
+        raise APIError(code=code, message="refused", status=403, details={"status": "revoked"})
+
+    service.list_vaults = list_vaults  # type: ignore[method-assign]
+    app = _Host(service)
+    async with app.run_test(size=(100, 30)):
+        expected = "no longer one of your vault devices" if offered else "Could not load vault metadata"
+        screen = await _settled(app, expected)
+        for button_id in ("vault_add_device", "vault_recover"):
+            assert screen.query_one(f"#{button_id}", Button).disabled is not offered
+        assert screen.query_one("#vault_refresh", Button).disabled is False

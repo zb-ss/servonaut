@@ -77,11 +77,21 @@ def build_account_registry(config_manager: Any) -> AccountRegistry:
 def account_labels(registry: Optional[AccountRegistry]) -> Dict[str, List[str]]:
     """Usable account labels per provider, primary first.
 
-    Labels only: never account ids, profile names or credentials.
+    Labels only: never account ids, profile names or credentials. A registered
+    provider is named only once it has an account.
     """
     if registry is None:
         return {}
-    return {provider: [ref.label for ref in registry.accounts(provider)] for provider in (AWS, HETZNER, OVH)}
+    labels = {
+        provider: [ref.label for ref in registry.accounts(provider)]
+        for provider in _reported_families()
+    }
+    built_in = (AWS, HETZNER, OVH)
+    return {provider: names for provider, names in labels.items() if names or provider in built_in}
+
+
+def _reported_families() -> Tuple[str, ...]:
+    return (AWS, HETZNER, OVH, *(descriptor.id for descriptor in registered()))
 
 
 def usable_providers(registry: Optional[AccountRegistry]) -> List[str]:
@@ -94,7 +104,7 @@ def usable_providers(registry: Optional[AccountRegistry]) -> List[str]:
     if registry is None:
         return []
     return sorted(
-        provider for provider in (AWS, HETZNER, OVH)
+        provider for provider in _reported_families()
         if registry.accounts(provider) or _has_object_storage(registry, provider)
     )
 
@@ -483,11 +493,12 @@ class InstanceDirectory:
             logger.warning("Reading the %s cache failed: %s", provider, exc)
             return []
 
-    async def _rows_or_cache(self, provider: str) -> List[dict]:
+    async def rows_or_cache(self, provider: str) -> List[dict]:
         """:meth:`provider_rows`, or the cached rows when the provider fails.
 
         A lookup must not fail because one provider cannot be reached: the
-        server asked for may well be another provider's.
+        server asked for may well be another provider's. The inventory's
+        ``last_fetch_error`` says what went wrong.
         """
         try:
             return await self.provider_rows(provider)
@@ -496,7 +507,17 @@ class InstanceDirectory:
                 "Refreshing the %s inventory failed: %s",
                 title_for(provider), exc,
             )
+            self._record_failure(provider, exc)
             return self.cached_provider_rows(provider)
+
+    def _record_failure(self, provider: str, exc: Exception) -> None:
+        """Keep the reason on an inventory that raised without recording one.
+
+        Without it the provider would read as having no servers.
+        """
+        inventory = self._inventories().get(provider)
+        if inventory is not None and not getattr(inventory, "last_fetch_error", None):
+            inventory.last_fetch_error = str(exc) or type(exc).__name__
 
     async def checked_provider_rows(self, provider: str) -> List[dict]:
         """*provider*'s servers for telling whether a name is unique.
@@ -559,16 +580,14 @@ class InstanceDirectory:
     async def all_instances(self) -> List[dict]:
         """Every provider's servers in :func:`lookup_order`, refreshed when stale.
 
-        A registered provider that cannot be listed counts with its cached
-        servers: its failure must not hide every other provider's. The
-        inventory's ``last_fetch_error`` still says what went wrong. A
-        built-in provider with nothing to fall back on raises.
+        A provider that cannot be listed counts with its cached servers: its
+        failure must not hide every other provider's. The inventory's
+        ``last_fetch_error`` still says what went wrong, so a caller for
+        which a missing server matters must read it.
         """
-        added = {descriptor.id for descriptor in registered()}
         rows: List[dict] = []
         for provider in lookup_order():
-            read = self._rows_or_cache if provider in added else self.provider_rows
-            rows.extend(await read(provider))
+            rows.extend(await self.rows_or_cache(provider))
         return rows
 
     async def find(self, reference: str) -> Optional[dict]:
@@ -605,7 +624,7 @@ class InstanceDirectory:
             check_qualifier(registry, needle)
             # Custom servers are local and free to check: one literally named
             # "prod/web-1" must be reported next to account prod's web-1.
-            return resolve_unique(needle, await self._rows_or_cache(qualified) + custom)
+            return resolve_unique(needle, await self.rows_or_cache(qualified) + custom)
 
         rows: List[dict] = []
         matched = False
@@ -615,7 +634,7 @@ class InstanceDirectory:
             elif matched:
                 batch = await self.checked_provider_rows(provider)
             else:
-                batch = await self._rows_or_cache(provider)
+                batch = await self.rows_or_cache(provider)
             rows.extend(batch)
             matched = matched or bool(match_instances(needle, batch))
         return resolve_unique(needle, rows)

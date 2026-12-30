@@ -68,6 +68,7 @@ class _Host(ServonautApp):
             refs[_EXTRA] = AccountRef(HETZNER, _EXTRA, False)
         services = {_PRIMARY: self.primary, _EXTRA: self.extra}
         self.accounts = Mock(spec=AccountRegistry)
+        self.accounts.configured_accounts.return_value = []
         self.accounts.accounts.side_effect = lambda provider: list(refs.values()) if provider == HETZNER else []
         self.accounts.account.side_effect = lambda provider, label: refs[label]
         self.accounts.service.side_effect = lambda provider, label: services[label]

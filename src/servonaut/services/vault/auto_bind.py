@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from servonaut.providers.descriptors import descriptor_for
 from servonaut.services.shared_servers import is_same_server, is_shared_row
 from servonaut.services.ssh_host_keys import ensure_known_hosts_file, read_host_keys_from_file, trusted_host_keys
 
@@ -324,7 +325,12 @@ def is_personal_server(instance: Mapping[str, Any]) -> bool:
     """Whether *instance* is one of the user's own servers (not a team's)."""
     if instance.get("is_shared") is True:
         return False
-    return instance.get("is_custom") is True or instance_provider(instance).lower() in {"aws", "ovh", "hetzner"}
+    if instance.get("is_custom") is True:
+        return True
+    if instance_provider(instance).lower() in {"aws", "ovh", "hetzner"}:
+        return True
+    descriptor = descriptor_for(instance)
+    return descriptor is not None and not descriptor.legacy
 
 
 async def plan_auto_bind(

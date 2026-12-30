@@ -469,7 +469,8 @@ text comes from the theme:
 ## Text on screen
 
 Text the interface shows goes through `servonaut.i18n`, which is built on the
-standard `gettext`. Only English ships today. CLI, MCP and relay output stays
+standard `gettext`. The interface is in English; a German translation is in the
+making and not offered yet. CLI, MCP and relay output stays
 English and is not translated, because scripts, agents and logs read it. For
 the same reason, do not call these functions in code under `services/`, `mcp/`,
 `cli/` or in providers: agents and programs read that text too.
@@ -526,6 +527,14 @@ language; anything without accents and `⟦ ⟧` around it was missed:
 ```bash
 SERVONAUT_LANGUAGE=x-test servonaut
 ```
+
+### Translations
+
+Each language has one file, `translations/<language>.po`, which any gettext
+editor opens, and a compiled catalogue in `src/servonaut/locale/`, which the app
+reads. You do not need to touch them when you add or change a text: a text
+without a translation is shown in English. To work on a translation, see
+[translations/README.md](translations/README.md).
 
 ## Screenshot tests
 
@@ -613,7 +622,7 @@ clicks in the TUI, commands on the command line, tool calls over stdio. They
 run as their own pytest process, separate from the unit tests in `tests/`:
 
 ```bash
-pip install -e ".[test,e2e,hetzner,ovh]"
+pip install -e ".[test,e2e,hetzner,ovh,gcp]"
 python -m playwright install chromium           # once, for the desktop journeys
 python -m pytest e2e                            # one process
 python -m pytest e2e -n auto --dist loadgroup   # in parallel, as CI runs it
@@ -821,7 +830,7 @@ signed in to the local API.
   `textual-pilot-mcp install --client <client> --spec <absolute path>`. The
   server's Python needs Servonaut's dependencies with the Hetzner and OVH
   client libraries; for a pipx install run
-  `pipx inject textual-pilot-mcp -e "<checkout>[hetzner,ovh]" --force` (again
+  `pipx inject textual-pilot-mcp -e "<checkout>[hetzner,ovh,gcp]" --force` (again
   after a dependency changes). Snapshots go to
   `${XDG_STATE_HOME:-~/.local/state}/servonaut-qa/captures/`. Start the server
   from the checkout root, and without an empty entry in `PYTHONPATH` (an

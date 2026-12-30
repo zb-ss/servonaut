@@ -34,13 +34,17 @@ from textual.widgets import Button, DataTable, Footer, Label, Select, Static, Te
 
 from servonaut.screens._browser import open_browser_url
 from servonaut.screens._compact_actions import sync_compact_buttons
+from servonaut.screens._vault_blocked import unopenable_sentence
 from servonaut.screens._demo_resolve import connection_instance, display_text
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_session_service import BwAuthState, BwSessionService
 from servonaut.services.plan_labels import PRICING_URL
 from servonaut.services.ssh_ref_keying import RefKey, read_ref, ref_target
+from servonaut.services.vault import platform_support
+from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
     DialogActions,
@@ -326,6 +330,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
                         classes="screen-description",
                     )
                 yield Static("", id="bw_vault_mgr_status")
+                yield BusyIndicator()
                 with ActionRow(id="bw_vault_mgr_gate_actions"):
                     yield ActionButton(tr("Open login"), role="primary", id="btn_bw_vault_login")
                     yield ActionButton(tr("Open pricing"), role="primary", id="btn_bw_vault_upgrade")
@@ -382,8 +387,15 @@ class BwVaultManagerScreen(WorkspaceScreen):
         except Exception:  # noqa: BLE001
             pass
 
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        # Nowhere to migrate to where the vault can't work.
+        if action == "migrate_to_vault" and platform_support.vault_unsupported():
+            return False
+        return super().check_action(action, parameters)
+
     def on_mount(self) -> None:
         self._set_gate_actions()
+        self.query_one("#btn_bw_vault_migrate").display = not platform_support.vault_unsupported()
         follow_theme(self, "#bw_vault_mgr_table", self._render_table)
         sync_compact_buttons(self)
         table = self.query_one("#bw_vault_mgr_table", DataTable)
@@ -829,6 +841,9 @@ class BwVaultManagerScreen(WorkspaceScreen):
             await self._do_edit_ref(chosen)
 
     def action_migrate_to_vault(self) -> None:
+        if platform_support.vault_unsupported():
+            self.app.notify(vault_unsupported_text(), severity="warning", markup=False)
+            return
         guard = getattr(self.app, "entitlement_guard", None)
         if guard is None:
             self.app.notify(
@@ -871,15 +886,21 @@ class BwVaultManagerScreen(WorkspaceScreen):
                 )
                 self.app.push_screen(VaultScreen())
                 return
+            # Each personal vault is read and verified before it is offered.
+            busy = self.query_one(BusyIndicator)
+            busy.start(tr("Loading your vaults…"))
             try:
                 choices = await vault_svc.vault_choices()
             except Exception as exc:  # noqa: BLE001
                 self.app.notify(
-                    tr("Could not read Servonaut vaults: {error}", error=self._demo_safe(str(exc))),
+                    unopenable_sentence(exc)
+                    or tr("Could not read Servonaut vaults: {error}", error=self._demo_safe(str(exc))),
                     severity="error",
                     markup=False,
                 )
                 return
+            finally:
+                busy.stop()
             if not choices:
                 self.app.notify(
                     tr("Unlock your Servonaut Vault (or request write access) before migrating keys."),

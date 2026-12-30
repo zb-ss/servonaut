@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, TYPE_CHECKING
 
+from servonaut.config.accounts import GCP
+from servonaut.config.gcp_accounts import SIGN_IN_KEY_FILE
 from servonaut.config.hetzner_identity import PROJECT_ID_FIELD, RETIRED_PROJECTS_FIELD
 
 from .interfaces import ConfigSyncServiceInterface
@@ -63,6 +65,14 @@ SENSITIVE_FIELDS = {
     "hetzner.accounts[].object_storage.secret_key",
 }
 
+# Paths to files on this device. Another device's path means nothing here, so
+# they are removed before upload and from every downloaded snapshot (older
+# releases uploaded them), and the local value is kept.
+DEVICE_PATH_FIELDS = {
+    "gcp.credentials_path",
+    "gcp.accounts[].credentials_path",
+}
+
 # Key that identifies an entry of a list-scoped secret path across devices.
 _LIST_ENTRY_IDENTITY = "label"
 
@@ -97,6 +107,7 @@ PRESERVE_ON_EMPTY_FIELDS = {
     "aws.accounts",
     "hetzner.accounts",
     "ovh.accounts",
+    "gcp.accounts",
 }
 
 
@@ -137,6 +148,60 @@ def _remove_fields(data: dict, paths: set[str]) -> None:
             parent.pop(field, None)
 
 
+def _remove_device_paths(data: dict) -> None:
+    """Remove the :data:`DEVICE_PATH_FIELDS` from *data*.
+
+    An entry saved without a sign-in choice means "key file" when it has a
+    path. That choice is written down before the path goes, so that no device
+    takes the entry for one that uses the machine's own login.
+    """
+    for field_path in DEVICE_PATH_FIELDS:
+        *parts, field = field_path.split(".")
+        for parent in _parents(data, parts):
+            if parent.pop(field, None) and not parent.get("sign_in"):
+                parent["sign_in"] = SIGN_IN_KEY_FILE
+
+
+def _label_key(entry: Any) -> Optional[str]:
+    """The name an account's key file is matched by, or None for a broken one."""
+    if not isinstance(entry, dict):
+        return None
+    label = entry.get(_LIST_ENTRY_IDENTITY) or ""
+    if not isinstance(label, str):
+        return None
+    return label.strip().lower() or GCP
+
+
+def _gcp_entries(data: dict) -> List[dict]:
+    """The first Google Cloud account (the provider block) and the extra ones."""
+    block = data.get(GCP)
+    if not isinstance(block, dict):
+        return []
+    extras = block.get("accounts")
+    extras = extras if isinstance(extras, list) else []
+    return [block, *(entry for entry in extras if isinstance(entry, dict))]
+
+
+def _restore_key_file_paths(current: dict, remote_data: dict) -> None:
+    """Give every downloaded Google Cloud account this device's key file.
+
+    By label only: two devices may hold the same accounts in another order,
+    and the provider block is just the one listed first.
+    """
+    paths: Dict[str, Any] = {}
+    for entry in _gcp_entries(current):
+        key, path = _label_key(entry), entry.get("credentials_path")
+        if key is not None and path:
+            paths.setdefault(key, path)
+    # A snapshot without the block still describes the unnamed first account.
+    if GCP in paths and not isinstance(remote_data.get(GCP), dict):
+        remote_data[GCP] = {}
+    for entry in _gcp_entries(remote_data):
+        key = _label_key(entry)
+        if key in paths:
+            entry["credentials_path"] = paths[key]
+
+
 def _materialise(data: dict, parts: List[str]) -> dict:
     """The dict at *parts* inside *data*, creating empty dicts on the way."""
     cursor = data
@@ -174,6 +239,20 @@ class ConfigKeyError(config_crypto.DecryptionError):
         self.code = code
 
 
+# How far back to look for a vault snapshot: the most the service lists at once.
+_MODE_SNAPSHOTS = 100
+
+
+async def _key_refs(items: "AppKeyItems") -> list:
+    """The vault's config sync key items; a personal vault that cannot be opened is a key problem."""
+    from servonaut.services.vault.app_keys import PersonalVaultUnopenable
+
+    try:
+        return await items.list(CONFIG_KEY_ITEM)
+    except PersonalVaultUnopenable as exc:  # a vault that needs an update carries its own code
+        raise ConfigKeyError(f"config_{exc.code}") from exc
+
+
 _UNKNOWN_KEY_TEXT = (
     "This snapshot was sealed with a vault key that is not in your vault. "
     "Unlock your vault or add this device to it, then try again."
@@ -207,26 +286,27 @@ class ConfigSyncService(ConfigSyncServiceInterface):
     async def key_mode(self) -> str:
         """``"vault"`` or ``"passphrase"``: where the snapshot key is kept.
 
-        Vault when a ``config_sync_key`` item exists, or when the vault is
-        ready and the account has no passphrase snapshot and no local probe
-        (a new user); passphrase otherwise.
+        Vault when a ``config_sync_key`` item exists or any snapshot of the
+        account is sealed with a vault key, also while the vault is locked or
+        missing here: a passphrase upload would not be readable by the other
+        computers. Without either, an open vault is used by a new account (no
+        passphrase snapshot and no local probe); passphrase otherwise.
         """
         items = self._key_items()
-        if items is None:
-            return "passphrase"
-        if await items.list(CONFIG_KEY_ITEM):
+        if items is not None and await _key_refs(items):
             return "vault"
-        if self.has_probe():
-            return "passphrase"
-        snapshots = await self.list_snapshots()
-        if any(snap.get("key_custody") != "vault" for snap in snapshots):
+        snapshots = await self.list_snapshots(limit=_MODE_SNAPSHOTS)
+        custodies = {snap.get("key_custody") for snap in snapshots}
+        if "vault" in custodies:
+            return "vault"
+        if items is None or self.has_probe() or custodies:
             return "passphrase"
         return "vault"
 
     async def _vault_keys(self, items: "AppKeyItems") -> List[Dict[str, Any]]:
         """Payloads of the live config sync key items, newest first."""
         payloads = []
-        for ref in await items.list(CONFIG_KEY_ITEM):
+        for ref in await _key_refs(items):
             payload = await items.read(CONFIG_KEY_ITEM, ref.public_fingerprint)
             if payload is not None:
                 payloads.append(payload)
@@ -259,7 +339,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
     async def _decrypt_vault(self, result: dict) -> dict:
         items = self._key_items()
         if items is None:
-            raise ConfigKeyError("config_key_not_ready")
+            raise ConfigKeyError("config_key_custody_vault")
         wanted = result.get("key_id")
         for payload in await self._vault_keys(items):
             if payload.get("public_fingerprint") != wanted:
@@ -333,7 +413,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
     async def _push_vault(self, label: Optional[str]) -> dict:
         items = self._key_items()
         if items is None:
-            raise ConfigKeyError("config_key_not_ready")
+            raise ConfigKeyError("config_key_custody_vault")
         key_payload = await self._ensure_vault_key(items)
         effective_label, data_json, data_hash = self._snapshot_payload(label)
         key = bytearray(base64.b64decode(key_payload["key"]))
@@ -440,7 +520,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
             raise ConfigKeyError("config_key_not_ready")
         await recovery_gate()
         say("key")
-        had_key = bool(await items.list(CONFIG_KEY_ITEM))
+        had_key = bool(await _key_refs(items))
         key_payload = await self._ensure_vault_key(items)
         key_id = key_payload["public_fingerprint"]
 
@@ -510,6 +590,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
         config = self._config_manager.get()
         current = asdict(config)
         _remove_fields(remote_data, _LOCAL_PROJECT_ID_PATHS)
+        _remove_device_paths(remote_data)
 
         # Always-local fields
         for field_name in LOCAL_ONLY_FIELDS:
@@ -552,6 +633,9 @@ class ConfigSyncService(ConfigSyncServiceInterface):
             leaf = parts[-1]
             if not cursor.get(leaf):
                 cursor[leaf] = local_val
+
+        # Before the lists below: one that is kept as a whole has its own paths.
+        _restore_key_file_paths(current, remote_data)
 
         # Preserve user-data lists that are empty in remote. A preserved list
         # is the local copy, so it keeps its local secrets as well.
@@ -692,6 +776,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
             data.pop(field_name, None)
 
         _remove_fields(data, SENSITIVE_FIELDS | _LOCAL_PROJECT_ID_PATHS)
+        _remove_device_paths(data)
 
         return data
 
