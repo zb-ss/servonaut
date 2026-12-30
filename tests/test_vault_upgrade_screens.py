@@ -208,7 +208,9 @@ async def test_a_review_with_nothing_else_says_that_it_was_checked() -> None:
         said = opened.text()
         assert "Stronger encryption for your personal vault" in said
         assert "Checked, nothing to report: your other computers, recovery keys, named secrets." in said
-        assert not opened.screen.query_one("#vup_side").display
+        # The other box holds the one thing that is always true of an upgrade.
+        assert opened.screen.query_one("#vup_side").display
+        assert "After the upgrade no vault recovery key opens this vault." in said
         assert "people can" not in said and "person can" not in said
 
 

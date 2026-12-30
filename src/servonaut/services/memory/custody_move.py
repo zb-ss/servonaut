@@ -437,7 +437,7 @@ class MemoryCustodyMover:
 
 
 async def prove_recovery_key(vault: Any, provider: Callable[[], str]) -> None:
-    """Ask for the vault recovery key and check it against the vault identity.
+    """Ask for the identity recovery key and check it against the vault identity.
 
     The one gate every key move passes before it writes anything (Memory Sync
     and config sync, on every surface). The provider is a blocking callable and

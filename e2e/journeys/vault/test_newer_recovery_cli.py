@@ -53,7 +53,7 @@ def _at_terminal(journey, home, servonaut_cmd, *args, yes: bool = True, paper: s
     def waiting(text: str) -> bool:
         return (text.count("[y/N]") > asked or text.count("Re-enter recovery group") > groups
                 or text.count("[Recovery key]:") > len(printed)
-                or text.count("Escrow recovery key:") > len(typed))
+                or text.count("Vault recovery key (starts with SVTR):") > len(typed))
 
     try:
         while _read_until(master, screen, waiting, time.monotonic() + 40, "the next question"):
@@ -63,7 +63,7 @@ def _at_terminal(journey, home, servonaut_cmd, *args, yes: bool = True, paper: s
                 words = next(word for word in reversed(text.split()) if word.startswith("SVTR") and "-" in word).split("-")
                 os.write(master, (words[number - 1] + "\n").encode("ascii"))
                 groups += 1
-            elif text.count("Escrow recovery key:") > len(typed):
+            elif text.count("Vault recovery key (starts with SVTR):") > len(typed):
                 os.write(master, (paper + "\n").encode("ascii"))
                 typed.append("typed")
             elif text.count("[Recovery key]:") > len(printed):

@@ -10,10 +10,10 @@ from typing import Any
 
 import pytest
 
+from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault import chain, crypto
 from servonaut.services.vault.command_service import VaultCommandService
-from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.roster_pins import RosterPins

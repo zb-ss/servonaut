@@ -759,7 +759,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
             self._moving_key = False
 
     async def _prove_recovery(self) -> None:
-        """Ask for the vault recovery key and check it before the move writes anything."""
+        """Ask for the identity recovery key and check it before the move writes anything."""
         from servonaut.screens.vault import VaultSecretPromptModal
 
         future = asyncio.get_running_loop().create_future()
@@ -767,7 +767,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
             VaultSecretPromptModal(
                 tr("Confirm your recovery key"),
                 tr(
-                    "This move removes your old passphrase snapshots. Type your vault "
+                    "This move removes your old passphrase snapshots. Type your identity "
                     "recovery key to show you still have it. It is checked against your "
                     "vault and is not stored."
                 ),

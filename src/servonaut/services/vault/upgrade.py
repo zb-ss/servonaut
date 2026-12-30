@@ -712,6 +712,7 @@ def _done(read: _Read, version: int) -> dict[str, Any]:
         "vault": overview.vault,
         "version": version,
         "recipients": [overview.name(entry.user_id) for entry in found.recipients],
+        "own_user_id": overview.own,
         "recipient_details": overview.recipients(),
         "lost_access_user_ids": list(found.loses_access),
         "lost_access": [overview.name(user_id) for user_id in found.loses_access],
@@ -843,10 +844,16 @@ def describe(overview: Overview) -> list[str]:
     return lines
 
 
+def _with_you(result: Mapping[str, Any]) -> list[str]:
+    """Who can open it, the reader as "you": somebody with a name keeps it."""
+    own = _numbered(result.get("own_user_id") or 0, "")
+    return ["you" if name == own else name for name in result["recipients"]]
+
+
 def describe_done(result: Mapping[str, Any]) -> list[str]:
     """What an upgrade changed."""
     lines = [f"Upgraded {result['vault']} to the newer format (key version {result['version']}).",
-             f"Can open it: {_some(result['recipients'])}."]
+             f"Can open it: {_some(_with_you(result))}."]
     for key, title in (
         ("lost_access", "Lost access"),
         ("update_needed", "Have to update Servonaut"),

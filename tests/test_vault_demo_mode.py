@@ -526,12 +526,12 @@ async def test_no_items_are_kept_on_the_word_of_a_hidden_number(size, numbered) 
             about_items(entries, reported=False), vault_name=lambda: "Platform", show=str)
         app.push_screen(dialog, answered.append)
         await wait_until(lambda: app.screen is dialog and app.focused is not None)
-        await pilot.pause()
+        await wait_for_layout(dialog)
         button = dialog.query_one("#vkc_continue", Button)
         later = dialog.query_one("#vkc_later", Button)
         hint = dialog.query_one("#vkc_hint", Static)
         sentence = "so these items can't be kept now"
-        assert app.focused is later and button.display is not numbered
+        await wait_until(lambda: app.focused is later and button.display is not numbered)
         assert (sentence in str(hint.render())) is numbered
         if not numbered:
             return
@@ -548,13 +548,12 @@ async def test_no_items_are_kept_on_the_word_of_a_hidden_number(size, numbered) 
         assert app.screen is dialog and not answered
         assert any(sentence in said for said in app.said)
         _switch(app, False)
-        await pilot.pause()
-        assert button.display and sentence not in str(hint.render())  # the notice stays up a while
+        # The notice stays up a while.
+        await wait_until(lambda: button.display and sentence not in str(hint.render()))
         assert all(box.value for box in dialog.query(Checkbox))
         button.focus()
         _switch(app, True)
-        await pilot.pause()
-        assert not button.display and app.focused is later
+        await wait_until(lambda: not button.display and app.focused is later)
         assert sentence in str(hint.render()) and all(box.value for box in dialog.query(Checkbox))
 
 

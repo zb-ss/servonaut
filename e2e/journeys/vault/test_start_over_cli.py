@@ -146,7 +146,7 @@ def test_a_lost_answer_is_finished_by_the_next_run_and_seen_elsewhere(
         env=env, cwd=other.base, size=(200, 50))
     screen = _PlainText()
     try:
-        _read_until(master, screen, lambda t: "recovery key:" in t, time.monotonic() + 30, "the key prompt")
+        _read_until(master, screen, lambda t: "recovery key (starts with" in t, time.monotonic() + 30, "the key prompt")
         os.write(master, f"{recovery_key}\n".encode())
         _read_until(master, screen, lambda _t: False, time.monotonic() + 30, "recovery to end")
         assert process.wait(timeout=30) == 0, screen.text

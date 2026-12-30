@@ -700,11 +700,11 @@ holds ciphertext. The key that encrypts snapshots is kept one of two ways:
 
 **Move key to vault.** When your vault is unlocked and some snapshots still use
 a passphrase, the **Config snapshots** screen shows **Move key to vault**. It
-asks for your vault recovery key first and checks it. It then uploads your
+asks for your identity recovery key first and checks it. It then uploads your
 current config under the vault key and, only after that snapshot exists,
 deletes your old passphrase snapshots from the service. If the upload cannot
 be confirmed, nothing is deleted. Afterwards the sync passphrase no longer
-opens anything, and your vault recovery key is the only recovery path. The
+opens anything, and your identity recovery key is the only recovery path. The
 same move is part of `servonaut memory move-key-to-vault` (use `--skip-memory`
 to move only this key); see [Moving an existing account to the
 vault](memory.md#moving-an-existing-account-to-the-vault).

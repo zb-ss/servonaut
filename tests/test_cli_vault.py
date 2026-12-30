@@ -1083,7 +1083,7 @@ def test_import_normalises_a_pem_key_and_reports_an_unreadable_file(tmp_path, ca
     assert service.imported[0]["private_key"].startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----")
 
     assert _run_import(service, "--path", str(tmp_path / "missing")) == 1
-    assert "could not import missing: Could not read file." in capsys.readouterr().err
+    assert "could not import missing: Could not read file)." in capsys.readouterr().err
 
 
 def test_a_vault_name_is_resolved_once_before_the_command_runs(capsys) -> None:

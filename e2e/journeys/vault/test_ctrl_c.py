@@ -72,9 +72,9 @@ async def test_ctrl_c_at_each_kind_of_vault_question(journey, fake_cloud, cli, s
 
     assert NOTHING in stop("[y/N]", "vault", "rotate", "--vault", vault_id)
     assert cast.version() == version
-    assert NOTHING in stop("Vault recovery key:", "vault", "recover")
+    assert NOTHING in stop("Identity recovery key (starts with SVRK1-):", "vault", "recover")
     # Ctrl-D ends the input at a hidden question: the command stops as it does for Ctrl-C.
-    ended = _ctrl_c_at(journey, owner, servonaut_cmd, "Vault recovery key:", "vault", "recover", key=b"\x04")
+    ended = _ctrl_c_at(journey, owner, servonaut_cmd, "Identity recovery key (starts with SVRK1-):", "vault", "recover", key=b"\x04")
     assert NOTHING in ended and "terminal is needed" not in ended
     fake_cloud.add_user(4299, email="new@example.com", name="New")
     fresh = cast.sign_in("f", 4299)
@@ -107,9 +107,9 @@ async def test_ctrl_c_at_the_secrets_of_the_key_move(tui, seed, fake_cloud, jour
     home = journey.ctx.sandbox
     move = ("memory", "move-key-to-vault", "--yes")
 
-    assert "Cancelled." in _ctrl_c_at(journey, home, servonaut_cmd, "Vault recovery key:", *move, status=5)
+    assert "Cancelled." in _ctrl_c_at(journey, home, servonaut_cmd, "Identity recovery key (starts with SVRK1-):", *move, status=5)
     assert "Cancelled." in _ctrl_c_at(
         journey, home, servonaut_cmd, "Memory Sync passphrase:", *move, status=5,
-        answers=(("Vault recovery key:", account.recovery_key),),
+        answers=(("Identity recovery key (starts with SVRK1-):", account.recovery_key),),
     )
     _assert_untouched(fake_cloud, seed, account)

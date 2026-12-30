@@ -330,7 +330,7 @@ If your personal vault cannot be opened with your vault identity any more (for e
 
 ### Setting up Memory Sync with a vault
 
-Open **Memory Sync** and press **Set up Memory Sync**. Servonaut creates the key in your vault, reads it back to check it, and then registers it with the service. No passphrase dialog appears. Before you start, keep in mind that your vault recovery key becomes the only way back to your synced memory if you lose access to your vault, so keep it safe.
+Open **Memory Sync** and press **Set up Memory Sync**. Servonaut creates the key in your vault, reads it back to check it, and then registers it with the service. No passphrase dialog appears. Before you start, keep in mind that your identity recovery key becomes the only way back to your synced memory if you lose access to your vault, so keep it safe.
 
 If your account already has a vault but this computer is not part of it, the screen says **Add this device to your vault first** and offers **Open vault**. Accounts without a vault keep using a passphrase, as before.
 
@@ -349,7 +349,7 @@ servonaut memory move-key-to-vault [--skip-config] [--skip-memory] [--yes]
 | `--skip-memory` | Move only the config sync key. |
 | `--yes` | Do not ask for confirmation. Without it a terminal is needed to answer. |
 | `--passphrase-stdin` | Read the Memory Sync passphrase from one line of standard input instead of a hidden prompt. |
-| `--recovery-key-stdin` | Read the vault recovery key from one line of standard input. With both stdin flags, the first line is the recovery key and the second is the passphrase. |
+| `--recovery-key-stdin` | Read the identity recovery key from one line of standard input. With both stdin flags, the first line is the recovery key and the second is the passphrase. |
 | `--json` | Print the result as JSON. |
 
 By default the command moves both keys. It lists what it will do and asks you to confirm, because the move cannot be undone. Passphrases and recovery keys are never taken as arguments and never printed.
@@ -357,8 +357,8 @@ By default the command moves both keys. It lists what it will do and asks you to
 What to expect:
 
 - **Your vault identity must be confirmed.** A new vault identity is confirmed through the link Servonaut e-mails you. Until then the move stops before it changes anything and says so. If the link expired, run `servonaut vault identity confirm` (or choose **Confirm identity** on the Vault screen) to get a new one.
-- **The recovery key comes first.** Servonaut asks you to type your vault recovery key and checks it against your vault before it changes anything, so you know your only way back works. If you have no personal vault yet, the move creates one.
-- **The passphrase stops working.** After the move, the Memory Sync passphrase no longer opens anything. Your vault recovery key is the only recovery path; if you lose access to your vault, memory already synced cannot be recovered with a passphrase.
+- **The recovery key comes first.** Servonaut asks you to type your identity recovery key and checks it against your vault before it changes anything, so you know your only way back works. If you have no personal vault yet, the move creates one.
+- **The passphrase stops working.** After the move, the Memory Sync passphrase no longer opens anything. Your identity recovery key is the only recovery path; if you lose access to your vault, memory already synced cannot be recovered with a passphrase.
 - **The passphrase is asked for once, to open your current key.** In the app, only when Memory Sync is locked. `servonaut memory move-key-to-vault` always asks, because the command has no unlocked session; the move puts that same key in the vault.
 - **Old config snapshots are replaced.** The config part uploads this computer's current config under the vault key, and only then deletes your passphrase snapshots from the service. Other computers need access to your vault to restore it. If your account has no config snapshots, or your plan has no config sync, this part is skipped.
 - **You can run it again.** If the move stops part-way (offline, rate limited, interrupted), run the same command or press the button again to continue; no data is lost and no second key is created. If the memory part finished and the config part failed, the output says so and a second run finishes config sync.

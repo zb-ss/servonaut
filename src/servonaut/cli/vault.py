@@ -45,6 +45,7 @@ from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.app_update import NEEDS_UPDATE, asks_wrongly, client_switch, needs_app_update
 from servonaut.services.vault.start_over import is_closed_personal, vault_state
 from servonaut.services.vault.display import (
+    failed_line,
     KeyWithheld,
     EXPOSURE_RESOLUTIONS,
     RECOVERY_KEY_ONLY,
@@ -71,7 +72,8 @@ from servonaut.services.vault.errors import (
 )
 from servonaut.services.vault.recovery_line import NONE_OPENS
 from servonaut.services.vault.recovery_use import Recovered
-from servonaut.services.vault.reset_impact import replaced_recovery_key_note, spent_recovery_key_note
+from servonaut.services.vault.recovery_reminder import NOT_CHANGED_WORDS
+from servonaut.services.vault.reset_impact import identity_holders, replaced_recovery_key_note, spent_recovery_key_note
 from servonaut.services.vault.identity_client import DEVICE_PLATFORMS
 from servonaut.services.format2_switch import release_switch
 from servonaut.services.vault import recovery_setup
@@ -512,7 +514,8 @@ async def _print_report_advice(services: Any, report: Any) -> None:
     if report.get("identity_reset_recommended") is True:
         step = onboarding.before_reset(onboarding.RESET_IDENTITY, await _invoke(services, "reset_impact"))
         if step is onboarding.RESET_IDENTITY:
-            print("Reset your vault identity next: `servonaut vault reset-identity`.", file=sys.stderr)
+            print("Reset your vault identity next: `servonaut vault reset-identity --reason compromised`.",
+                  file=sys.stderr)
         else:
             print(f"{step.message} Next: `{step.command}`.", file=sys.stderr)
 
@@ -877,7 +880,7 @@ async def _recover(services: Any, args: argparse.Namespace, output: bool) -> int
         print(line, file=sys.stderr)
     if not _confirm(args, "Recover this vault with its recovery key"):
         return _EXIT_ABORTED
-    escrow_key = _read_secret("Escrow recovery key: ")
+    escrow_key = _read_secret("Vault recovery key (starts with SVTR): ")
     asking = {"ask": _setup_questions()["ask"]} if newer else {}
     done = await _invoke(services, "recover_escrow", vault_id=args.vault, escrow_key=escrow_key, **asking)
     if not isinstance(done, Recovered):  # an older answer is printed as it came
@@ -954,8 +957,11 @@ async def _say_recovery_reminders(services: Any, args: argparse.Namespace) -> No
         if not (sys.stdin.isatty() and sys.stderr.isatty()) or not callable(remind):
             return
         said = await remind()
+        named = getattr(args, "key_changes_named", ())
         for line in said if isinstance(said, list) else []:
-            print(line, file=sys.stderr)
+            # The list said it already, for the same vault.
+            if not any(NOT_CHANGED_WORDS in line and f"--vault {vault_id}`" in line for vault_id in named):
+                print(line, file=sys.stderr)
     except Exception as exc:  # noqa: BLE001 - a note must not replace the command's own outcome
         logger.debug("Could not read what is owed about recovery keys (%s)", type(exc).__name__)
 
@@ -1051,16 +1057,19 @@ def _noted(services: Any, name: str) -> Any:
         return ()
 
 
-def _say_owed_key_changes(services: Any, vaults: Any) -> None:
-    """Say that a change of a vault key is owed; nothing is started."""
+def _say_owed_key_changes(services: Any, vaults: Any) -> list[str]:
+    """Say that a change of a vault key is owed; nothing is started.  Returns the vaults named."""
     names = {
         str(row.get("vault_id")): row.get("name")
         for row in (vaults if isinstance(vaults, list) else []) if isinstance(row, Mapping)}
+    named: list[str] = []
     for vault_id in _noted(services, "owed_key_changes"):
         called = f'"{terminal_safe(names[vault_id])}"' if names.get(vault_id) else "a vault"
         print(
             f"The key of {called} still has to be changed after a recovery key was removed: "
             f"`servonaut vault rotate --vault {terminal_safe(vault_id)}`.", file=sys.stderr)
+        named.append(terminal_safe(vault_id))
+    return named
 
 
 def _say_unfinished_removal(services: Any) -> None:
@@ -1267,9 +1276,33 @@ def _reset_warning(impact: Any) -> list[str]:
     return lines
 
 
-def _confirm_reset(args: argparse.Namespace, impact: Any) -> bool:
+async def _lost_devices_advice(services: Any) -> list[str]:
+    """What to try before "I lost every device": the recovery key, and the devices that still work."""
+    lines = ["If you still have your identity recovery key (it starts with SVRK1-), stop here and run "
+             "`servonaut vault recover`: nothing is lost."]
+    holding = None
+    try:
+        status = await _invoke(services, "status")
+        remote = status.get("remote") if isinstance(status, Mapping) else None
+        holding = identity_holders(remote.get("devices") if isinstance(remote, Mapping) else None)
+    except Exception as exc:  # not knowing is said, and the reset can still be asked for
+        logger.debug("Could not read the devices: %s", type(exc).__name__)
+    if holding is None:
+        return [*lines, "Could not read which devices still hold your vault identity."]
+    if not holding:
+        return [*lines, "No device holds your vault identity any more."]
+    names = ", ".join(terminal_safe(device.get("name") or "unnamed") for device in holding[:3])
+    if len(holding) > 3:
+        names += f" and {len(holding) - 3} more"
+    held = "device still holds" if len(holding) == 1 else "devices still hold"
+    return [*lines, f"{len(holding)} {held} your vault identity: {names}.",
+            "If one of them still works, stop here and run `servonaut vault devices add` on this computer: "
+            "nothing is lost. The reset signs them out."]
+
+
+def _confirm_reset(args: argparse.Namespace, impact: Any, advice: Sequence[str] = ()) -> bool:
     """A loss for a whole team is typed out, vault by vault; ``--yes`` never skips that."""
-    for line in _reset_warning(impact):
+    for line in [*_reset_warning(impact), *advice]:
         print(line, file=sys.stderr)
     # A team vault that could not be checked counts like one that would be lost.
     blind = bool(impact.unchecked) or not impact.complete
@@ -2308,7 +2341,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_next_step(step)
                 listed_vaults = await _listed_vaults(services)
                 _print_key_changes_required(listed_vaults, _own_user_id(services), _switch_of(services))
-                _say_owed_key_changes(services, _plain(listed_vaults))
+                args.key_changes_named = _say_owed_key_changes(services, _plain(listed_vaults))
                 _say_refused_removals(services, _plain(listed_vaults))
                 shown = await _own_shown_after_check(services, status)
                 details = vault_words.status(
@@ -2336,7 +2369,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 await _print_step_after(services, told_to_confirm=told)
         elif command == "recover":
             await _refuse_other_account_keys(services)
-            recovery_key = _read_secret("Vault recovery key: ")
+            recovery_key = _read_secret("Identity recovery key (starts with SVRK1-): ")
             result = await _invoke(services, "recover", recovery_key=recovery_key, device_name=args.device_name, platform=args.platform)
             if output:
                 _print_json(result)
@@ -2353,7 +2386,8 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "reset-identity":
             await _refuse_other_account_keys(services)
             impact = await _invoke(services, "reset_impact", reason=args.reason)
-            if not _confirm_reset(args, impact):
+            advice = await _lost_devices_advice(services) if args.reason == "lost_all_devices" else []
+            if not _confirm_reset(args, impact, advice):
                 return _EXIT_ABORTED
             reset = await _request_reset(services, args.reason)
             if not output:
@@ -2469,7 +2503,7 @@ async def _handle(args: argparse.Namespace) -> int:
                 _print_json(_vault_records(vaults, _switch_of(services)))
             else:
                 _print_vaults(vaults, _own_user_id(services), _switch_of(services))
-                _say_owed_key_changes(services, _plain(vaults))
+                args.key_changes_named = _say_owed_key_changes(services, _plain(vaults))
                 _say_refused_removals(services, _plain(vaults))
         elif command == "items":
             listed = await _items_with_names(services, args)
@@ -2693,7 +2727,7 @@ async def _handle(args: argparse.Namespace) -> int:
         # Reached only by a command that went through: the failures return or raise above.
         await _say_recovery_reminders(services, args)
     except HostKeysNeeded as exc:
-        print(f"Vault operation failed ({vault_failure_reason(exc)}).", file=sys.stderr)
+        print(failed_line("Vault operation failed", vault_failure_reason(exc)), file=sys.stderr)
         print(
             "Connect once with `servonaut ssh` and check the fingerprint, then pass --pin-host-key; "
             "or pass verified keys with --host-key."
@@ -2704,7 +2738,7 @@ async def _handle(args: argparse.Namespace) -> int:
         return _EXIT_ERROR
     except VaultKeyInUse as exc:
         _print_key_usage(exc)
-        print(f"Vault operation failed ({vault_failure_reason(exc)}).", file=sys.stderr)
+        print(failed_line("Vault operation failed", vault_failure_reason(exc)), file=sys.stderr)
         if exc.in_use and exc.can_unbind and not getattr(args, "unbind", False):
             print("Pass --unbind to remove these assignments and delete the key.", file=sys.stderr)
         return _EXIT_ERROR
@@ -2716,7 +2750,7 @@ async def _handle(args: argparse.Namespace) -> int:
         return _EXIT_ERROR
     except VaultAppUpdateNeeded as exc:
         reason = str(exc)  # a sentence of its own stands alone
-        print(reason if reason.endswith(".") else f"Vault operation failed ({reason}).", file=sys.stderr)
+        print(failed_line("Vault operation failed", reason), file=sys.stderr)
         return _EXIT_ERROR
     except DeviceReportError as exc:
         if output:
@@ -2736,10 +2770,11 @@ async def _handle(args: argparse.Namespace) -> int:
         message = await _not_found_message(services, args) if exc.status == 404 else None
         if exc.status == 403 and exc.code == "forbidden":
             message = await _waiting_message(services, args)
-        print(message or f"Vault request failed ({vault_failure_reason(exc)}).", file=sys.stderr)
+        print(message or failed_line("Vault request failed", vault_failure_reason(exc)), file=sys.stderr)
         return _EXIT_ERROR
     except Exception as exc:  # avoid server/local exception text leaking secret material
-        print(_not_an_item_id(args, exc) or f"Vault operation failed ({vault_failure_reason(exc)}).", file=sys.stderr)
+        print(_not_an_item_id(args, exc)
+              or failed_line("Vault operation failed", vault_failure_reason(exc)), file=sys.stderr)
         return _EXIT_ERROR
     finally:
         _say_key_changes_due(services, getattr(args, "vault", None))

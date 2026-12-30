@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -35,6 +36,8 @@ TEAM_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7"  # leak-guard:allow, the fake s
 _ASK = "Type y or n:"
 _PHRASE_PROMPT = "to continue, or press Enter to stop:"
 _PHRASE = "START OVER"
+#: A shown identity recovery key; the advice before a reset names only how one starts.
+_SHOWN_KEY = re.compile(r"SVRK1(?:-[0-9A-Z]{5}){11}")
 
 
 @pytest.fixture
@@ -53,8 +56,8 @@ def _reset_identity(journey, fake_cloud, home, servonaut_cmd):
         assert _read_until(master, screen, seen, time.monotonic() + 40, what), screen.text
 
     try:
-        wait(lambda text: "SVRK1-" in text, "the new recovery key")
-        groups = next(word for word in screen.text.split() if word.startswith("SVRK1-")).split("-")
+        wait(lambda text: _SHOWN_KEY.search(text) is not None, "the new recovery key")
+        groups = _SHOWN_KEY.search(screen.text).group().split("-")
         for asked in range(2):
             wait(lambda text, seen=asked: text.count("Re-enter recovery group") > seen, "a group prompt")
             number = int(screen.text.split("Re-enter recovery group ")[asked + 1].split(":")[0])

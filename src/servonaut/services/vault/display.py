@@ -1085,3 +1085,14 @@ def key_change_required_line(vault: Mapping[str, Any], user_id: object = None) -
         return key_change_not_allowed(vault, reported=own_identity_reported(vault, user_id))
     vault_id = terminal_safe(vault.get("vault_id") or "")
     return f'The key of "{name}" must be changed: run `servonaut vault rotate --vault {vault_id} --yes`.'
+
+
+#: What a whole sentence ends with.
+SENTENCE_ENDS = (".", "!", "?", "\u2026", "\u3002")
+
+
+def failed_line(label: str, reason: str) -> str:
+    """A failure as one line: a whole sentence stands alone, a fragment goes in brackets after *label*."""
+    if reason[:1].isupper() and reason.endswith(SENTENCE_ENDS):
+        return reason
+    return f"{label} ({reason.removesuffix('.')})."

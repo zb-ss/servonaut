@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.format2_switch import release_switch
 from servonaut.services.vault.safety_numbers import json_fields
 from servonaut.services.vault import background, crypto
@@ -14,7 +15,6 @@ from servonaut.services.vault.command_service import (
     VaultCommandService, _ApprovalCounter, _process_vault_grants,
 )
 from servonaut.services.vault.display import IdentityApprovalRequest, grant_summary
-from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview, RunAnswers
 from servonaut.services.vault.team_vault_client import (

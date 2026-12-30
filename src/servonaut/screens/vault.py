@@ -1570,7 +1570,10 @@ class VaultScreen(
     VaultScreen #vault_bind_key { width: 1fr; }
     VaultScreen .vault-newer { display: none; }
     VaultScreen .-not-allowed { display: none; }
+    VaultScreen .-nothing-to-approve, VaultScreen .-no-lost-device { display: none; }
     """
+
+    _own_reset_waits = False  # this computer asked for a reset and waits for its e-mail
 
     BINDINGS = [
         Binding("escape", "back", tr("Back"), show=True),
@@ -2300,6 +2303,14 @@ class VaultScreen(
         self._order_groups(action)
         self._apply_roles()
 
+    def _name_step_again(self) -> None:
+        try:
+            label = str(self.query_one("#vault_identity_state", Static).render())
+        except NoMatches:
+            return  # the screen is closing
+        self._identity_summary(label, self._identity_action)
+        self._apply_action_state()
+
     def _order_groups(self, next_action: Optional[str]) -> None:
         """Put the group that holds the suggested next step first, so it is in view on arrival."""
         led = None if next_action else self._vault_next_action()
@@ -2481,6 +2492,11 @@ class VaultScreen(
 
     def _show_device_step(self, primary: Optional[str]) -> None:
         """Name the pending device's Approve as the next step when no identity step is due."""
+        if self._own_reset_waits:  # only the e-mail can take this further
+            waiting = self.query_one("#vault_next_step", Static)
+            waiting.set_class(True, "-shown")
+            waiting.update(tr("Next: Confirm the reset in the e-mail"))
+            return
         if self._identity_action is not None:
             return
         next_step = self.query_one("#vault_next_step", Static)
@@ -2811,14 +2827,14 @@ class VaultScreen(
             self.query_one("#vault_recover", Button).disabled = not needs_device
             self.query_one("#vault_add_device", Button).disabled = not needs_device
             lost = self.query_one("#vault_lost_devices", Button)
-            lost.display = state in _NEEDS_THIS_DEVICE
+            # Classes, not ``display``: a value set here would win over the rules of a pending identity.
+            lost.set_class(state not in _NEEDS_THIS_DEVICE, "-no-lost-device")
             lost.disabled = not needs_device
             start_over = self.query_one("#vault_start_over", Button)
             start_over.display = self._replaceable_vault() is not None
             start_over.disabled = not (idle and state == "ready" and start_over.display)
             # The e-mail finishes a reset: there is nothing to approve on its device.
-            approve = self.query_one("#vault_approve", Button)
-            approve.display = not self._reset_device_selected()
+            self.query_one("#vault_approve", Button).set_class(self._reset_device_selected(), "-nothing-to-approve")
             waiting = idle and state == "confirming"
             self.query_one("#vault_check_link", Button).disabled = not waiting
             self.query_one("#vault_confirm_identity", Button).disabled = not waiting
@@ -4815,7 +4831,7 @@ class VaultScreen(
             if recovery_key:
                 self.run_worker(self._recover(recovery_key), group="vault", exclusive=True)
 
-        prompt = self._words(tr("Enter your identity recovery key."), tr("Enter the offline recovery key."))
+        prompt = tr("Enter your identity recovery key.")
         self.app.push_screen(VaultSecretPromptModal(
             tr("Recover vault identity"), prompt, printed_key=True, value=value, error=error), callback)
 
@@ -4953,11 +4969,13 @@ class VaultScreen(
             return
         self._status(tr("Identity reset requested. Confirm it through the e-mail, then this screen will verify and save the replacement identity."))
         attempt = 0
+        self._own_reset_waits = True
         try:
             async with self._busy(tr("Waiting for you to confirm the reset from the e-mail…")):
                 while True:
                     status = await _invoke(service, "poll_reset_identity")
                     if isinstance(status, Mapping) and status.get("state") == "confirmed":
+                        self._own_reset_waits = False
                         self._status(tr(
                             "Identity reset confirmed for device {device}.",
                             device=str(status.get("device_id") or ""),
@@ -4970,6 +4988,10 @@ class VaultScreen(
                     attempt += 1
         except Exception as exc:
             self.app.notify(tr("Identity reset confirmation failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
+        finally:
+            if self._own_reset_waits:  # not confirmed: the screen's own next step again
+                self._own_reset_waits = False
+                self._name_step_again()
 
     def action_auto_bind(self) -> None:
         """Review and bind personal-vault keys to the servers named like them."""
