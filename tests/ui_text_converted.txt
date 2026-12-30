@@ -10,6 +10,7 @@ screens/_ca_text.py
 screens/_cloud_columns.py
 screens/_cloudtrail_columns.py
 screens/_demo_resolve.py
+screens/_fleet_actions.py
 screens/_fleet_filter.py
 screens/_fleet_load.py
 screens/_fleet_notes.py
@@ -202,6 +203,7 @@ widgets/console_tab.py
 widgets/dialogs/frame.py
 widgets/file_pane.py
 widgets/filterable_selection.py
+widgets/fleet_fields.py
 widgets/fleet_notes.py
 widgets/fleet_skeleton.py
 widgets/fleet_values.py
