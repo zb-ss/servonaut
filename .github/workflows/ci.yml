@@ -379,9 +379,9 @@ jobs:
     name: end-to-end desktop journeys / Python 3.12
     runs-on: ubuntu-latest
     # The desktop frontend in headless Chromium, against the in-process host
-    # and the real desktop child. The journeys take about a minute; the limit
-    # only stops a hung run.
-    timeout-minutes: 10
+    # and the real desktop child. The limit of the journeys only stops a hung
+    # run; a slow package download before them has its own time.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -403,6 +403,7 @@ jobs:
         run: python -m playwright install --with-deps --only-shell chromium
 
       - name: Run desktop journeys
+        timeout-minutes: 10
         run: >-
           python -m pytest e2e --tb=short -q
           -m "needs_browser and e2e_pr and not e2e_quarantine"
