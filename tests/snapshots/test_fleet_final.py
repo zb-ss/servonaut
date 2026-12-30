@@ -118,9 +118,9 @@ def test_the_ssh_column_steps_aside_instead_of_making_the_table_scroll() -> None
             await pilot.pause()
             keys = [str(c.key.value) for c in table.columns.values()]
             scrolls = table.virtual_size.width > table.scrollable_content_region.width
-            if "ssh" in keys and scrolls:
+            if "ssh_check" in keys and scrolls:
                 # Dropping the column must not have helped: without it, it still scrolls.
-                ssh = next(c for c in table.columns.values() if str(c.key.value) == "ssh")
+                ssh = next(c for c in table.columns.values() if str(c.key.value) == "ssh_check")
                 without = table.virtual_size.width - ssh.get_render_width(table)
                 assert without > table.scrollable_content_region.width, width
             elif not scrolls and "region" in keys:
@@ -139,7 +139,7 @@ def test_the_ssh_column_is_shown_when_there_is_room() -> None:
         await pilot.pause()
         await pilot.pause()
         keys = [str(c.key.value) for c in screen.query_one(InstanceTable).columns.values()]
-        assert "ssh" in keys
+        assert "ssh_check" in keys
 
     _run(scenario)
 

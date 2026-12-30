@@ -16,7 +16,7 @@ from servonaut.services.bug_report_service import BugReportReceipt
 from servonaut.services.findings_service import FINDING_SEVERITIES, FINDING_STATUSES
 from servonaut.services.plan_labels import FEATURE_LABELS
 from servonaut.services.shared_servers import shared_row
-from servonaut.widgets import fleet_values, instance_table
+from servonaut.widgets import fleet_fields, instance_table
 from tests._async_bounds import wait_until
 from tests.test_basic_dialogs import BasicDialogHost
 from tests.test_log_dialogs_presentation import INSTANCE, _service
@@ -133,7 +133,7 @@ def test_a_team_server_is_labelled_and_found_in_the_language_of_the_app(monkeypa
 
     monkeypatch.setattr(_fleet_filter, "tr", lambda text, **values: f"<{text.format(**values)}>")
     monkeypatch.setattr(_fleet_filter, "trc", lambda _context, text: f"<{text}>")
-    values = fleet_values.instance_values(row)
+    values = fleet_fields.instance_values(row)
     assert (values["provider"], values["state"]) == ("<Team Ops>", "<shared>")
     assert "<team ops>" in instance_table._search_fields(row)
     # A label of its own says something the team name does not, so it stays.
