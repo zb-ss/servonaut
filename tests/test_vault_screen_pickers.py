@@ -602,7 +602,7 @@ class _ScreenService(_PickerService):
         return [{"vault_id": "vault-1", "kind": "team", "name": "Ops", "my_grant": {"version": 1}, "counts": {}}]
 
     async def list_exposures(self, *, vault_id):
-        return {"data": [{"exposure_id": "e-1", "item_id": "item-1", "subject": "member", "reason": "member_removed"}]}
+        return {"data": [{"exposure_id": "e-1", "item_id": "item-1", "subject": {"user_id": 77, "display_name": "Sam Roe"}, "reason": "member_removed"}]}
 
     async def rotate_ssh_key(self, **kwargs):
         self.rotations.append(kwargs)

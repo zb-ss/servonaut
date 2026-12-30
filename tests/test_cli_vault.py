@@ -2665,11 +2665,9 @@ def test_auto_bind_says_why_the_personal_vault_cannot_be_used(monkeypatch, capsy
 
 
 _ROTATED = {
-    "vault": {
-        "vault_id": VAULT_ID, "kind": "team", "name": "Deploy \x1b[31mkeys", "current_version": 3,
-        "counts": {"pending_recipients": 1}, "my_grant": {"sealed_private_key": "sealed-value"},
-    },
-    "accepted": [{"recipient_user_id": 1}, {"recipient_user_id": 2}],
+    "vault": {"vault_id": VAULT_ID, "kind": "team", "name": "Deploy \x1b[31mkeys"},
+    "current_version": 3, "grants_created": 2,
+    "skipped_recipients": [{"user_id": 3, "status": "awaiting_approval"}],
 }
 
 
@@ -2683,14 +2681,28 @@ def test_a_finished_rotation_is_said_in_words_and_only_json_prints_the_record(ca
     )
 
     assert _run_with(service, ["vault", "--json", "rotate", "--vault", VAULT_ID, "--yes"]) == 0
-    assert json.loads(capsys.readouterr().out)["vault"]["current_version"] == 3
+    assert json.loads(capsys.readouterr().out)["current_version"] == 3
+
+
+_TEAM_ROTATED = {"vault": {"kind": "team", "name": "Team"}, "current_version": 2, "grants_created": 1}
 
 
 @pytest.mark.parametrize(("answer", "said"), [
-    ({"vault": {"kind": "personal", "name": "Personal", "current_version": 2}, "accepted": [{}]},
+    ({"vault": {"kind": "personal", "name": "Personal"}, "current_version": 2, "grants_created": 1,
+      "skipped_recipients": []},
      'The key of "Personal" was replaced (now version 2).'),
-    ({"vault": {"kind": "team", "name": "Team", "current_version": 2}, "accepted": [{}]},
+    ({**_TEAM_ROTATED, "skipped_recipients": []},
      'The key of "Team" was replaced (now version 2). 1 person has access.'),
+    ({**_TEAM_ROTATED, "skipped_recipients": [{"user_id": 7, "status": "awaiting_identity"}]},
+     'The key of "Team" was replaced (now version 2). 1 person has access. '
+     "1 person is still waiting for it."),
+    # Somebody this client has its own finding about is spoken of once.
+    ({**_TEAM_ROTATED, "skipped_recipients": [{"user_id": 7, "status": "a_new_state"}],
+      "skipped": [{"user_id": 7, "reason": "unsupported_member_status"}]},
+     'The key of "Team" was replaced (now version 2). 1 person has access. 1 member was skipped: '
+     "this version of Servonaut cannot handle their member state yet; update Servonaut."),
+    ({"vault": {"kind": "team", "name": "Team"}},
+     'The key of "Team" was replaced.'),
     ("ok", "The key of the vault was replaced."),
 ])
 def test_the_sentence_about_a_rotation_says_only_what_the_answer_holds(answer, said) -> None:

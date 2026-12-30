@@ -60,7 +60,7 @@ class _Asking(_SwitchedService):
                 raise VaultRotationBlockedError("The vault key was not changed. Run it in a terminal.")
         if self.refusal is not None:
             raise self.refusal
-        return {"vault": {"kind": "team", "name": "Deploy keys", "current_version": 3}, "accepted": []}
+        return {"current_version": 3, "grants_created": 1, "vault": {"kind": "team", "name": "Deploy keys"}}
 
 
 def _text(screen, selector: str) -> str:

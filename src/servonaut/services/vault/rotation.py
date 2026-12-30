@@ -601,6 +601,8 @@ class RotationService:
         if unnamed:
             result["unnamed_holders_note"] = unnamed
         _add_left_out(result, vault, left_out, newer_rule=newer_rule)
+        # Which vault this was, from the vault read before the change.
+        result["vault"] = {key: vault.get(key) for key in ("vault_id", "name", "kind")}
         return result
 
     def _reported_ids(self, vault: Mapping[str, Any]) -> set[str]:

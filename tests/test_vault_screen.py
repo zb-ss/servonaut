@@ -744,8 +744,8 @@ async def test_exposure_table_notes_a_key_replaced_in_the_vault() -> None:
     class Service(_VaultStatusService):
         async def list_exposures(self, *, vault_id):
             return {"data": [
-                {"exposure_id": "e-1", "item_id": "i", "subject": "member", "reason": "member_removed", "key_replaced": True},
-                {"exposure_id": "e-2", "item_id": "j", "subject": "member", "reason": "member_removed", "key_replaced": False},
+                {"exposure_id": "e-1", "item_id": "i", "subject": {"user_id": 77, "display_name": "Sam Roe"}, "reason": "member_removed", "key_replaced": True},
+                {"exposure_id": "e-2", "item_id": "j", "subject": {"user_id": 77, "display_name": "Sam Roe"}, "reason": "member_removed", "key_replaced": False},
             ]}
 
     service = Service(remote_identity={"identity_id": "remote"}, local_identity="local-fingerprint")

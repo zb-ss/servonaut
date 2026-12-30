@@ -33,7 +33,8 @@ def _items(value: str) -> dict:
 
 
 def _exposures(value: str) -> dict:
-    return {"_exposures": [{"subject": value, "reason": value, "item_id": value, "exposure_id": value}]}
+    return {"_exposures": [{"subject": {"user_id": 77, "display_name": value}, "reason": value,
+                            "item_id": value, "exposure_id": value}]}
 
 
 def _rotation(value: str) -> dict:

@@ -2224,16 +2224,17 @@ class VaultFormat2:
             if not self._live_grant(vault, user_id):
                 continue
             marked += 1
-            vault["rotation"] = {"required": True, "required_since": _now(), "reasons": ["device_compromised"],
-                                 "last_rotated_at": vault["rotation"].get("last_rotated_at")}
+            now = _now()
+            vault["rotation"] = {
+                "required": True, "required_since": now,
+                "reasons": [{"reason": "device_compromised", "subject_user_id": user_id, "at": now}],
+                "last_rotated_at": vault["rotation"].get("last_rotated_at")}
             for item_id, item in self._items.get(vault_id, {}).items():
                 if item.get("deleted_at"):
                     continue
                 exposed += 1
-                self._exposures.setdefault(vault_id, []).append({
-                    "exposure_id": str(uuid.uuid4()), "item_id": item_id,
-                    "public_fingerprint": item.get("public_fingerprint"), "subject": "member",
-                    "reason": "device_compromised", "status": "open", "created_at": _now()})
+                self._open_exposure(vault_id, item_id, item.get("public_fingerprint"), reason="device_compromised",
+                                    subject={"user_id": user_id, "display_name": f"User {user_id}"})
         recent = time.time() - RECOVERY_QUARANTINE_SECONDS
         for escrow_id, record in self._recovery_records.items():
             if record["_user_id"] != user_id or record["_registered"] < recent or record["revoked_at"]:

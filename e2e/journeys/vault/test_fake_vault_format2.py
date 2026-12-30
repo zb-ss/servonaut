@@ -1322,7 +1322,11 @@ def test_revoking_a_lost_device_marks_the_identity(fake_cloud):
     assert answer["identity_reset_recommended"] is True
     assert (answer["vaults_marked_for_rotation"], answer["exposures_opened"]) == (1, 1)
     assert world.identity()["trust_status"] == "compromised" and world.identity()["grantable"] is False
-    assert world.cloud._vaults[vault_id]["rotation"]["reasons"] == ["device_compromised"]
+    [reason] = world.cloud._vaults[vault_id]["rotation"]["reasons"]
+    assert (reason["reason"], reason["subject_user_id"]) == ("device_compromised", OWNER)
+    [exposure] = world.call("GET", f"/api/v1/vaults/{vault_id}/exposures").json()["data"]
+    assert exposure["reason"] == "device_compromised" and exposure["resolved_at"] is None
+    assert exposure["subject"]["user_id"] == OWNER
     assert world.cloud._escrows[vault_id] == []
 
 

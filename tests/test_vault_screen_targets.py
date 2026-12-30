@@ -226,7 +226,7 @@ async def test_the_reason_of_a_refused_rotation_stays_on_the_screen(size: tuple[
 async def test_a_finished_rotation_is_said_in_one_sentence() -> None:
     class Rotating(FakeVaultService):
         async def rotate(self, *, vault_id: str, **kw: Any) -> dict:
-            return {"vault": {"kind": "team", "name": "Deploy keys", "current_version": 3}, "accepted": [{}, {}]}
+            return {"vault": {"kind": "team", "name": "Deploy keys"}, "current_version": 3, "grants_created": 2}
 
     app = VaultHost(Rotating())
     async with app.run_test(size=(100, 30)) as pilot:

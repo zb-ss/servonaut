@@ -104,7 +104,7 @@ class _RecoverService(_NewerService):
 
     async def rotate(self, *, vault_id, ask, recovery_key):
         self.sent.append(("rotate", vault_id))
-        return {"vault": {"name": "Platform", "current_version": 2, "kind": "team"}}
+        return {"current_version": 2, "vault": {"name": "Platform", "kind": "team"}}
 
     async def list_recovery_keys(self, *, vault_id):
         return {"vault_id": vault_id, "recovery_keys": list(self.keys), "may_remove": True}
@@ -113,7 +113,7 @@ class _RecoverService(_NewerService):
 def _changed(vault_id: str, **more: Any) -> Recovered:
     return Recovered(
         vault_id=vault_id, recovered=True, vault_key_changed=True,
-        rotation={"vault": {"name": "Platform", "current_version": 2, "kind": "team"}, "accepted": [1]}, **more)
+        rotation={"current_version": 2, "grants_created": 1, "vault": {"name": "Platform", "kind": "team"}}, **more)
 
 
 def _unchanged(vault_id: str) -> Recovered:

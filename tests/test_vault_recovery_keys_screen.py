@@ -102,7 +102,7 @@ class _KeyService(_NewerService):
         self.sent.append(("rotate", vault_id))
         if self.rotate_fails:
             raise self.rotate_fails
-        return {"vault": {"name": "Personal", "current_version": 2, "kind": "personal"}}
+        return {"current_version": 2, "vault": {"name": "Personal", "kind": "personal"}}
 
 
 async def _open(app, pilot):

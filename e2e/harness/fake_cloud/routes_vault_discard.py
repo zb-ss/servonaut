@@ -433,7 +433,7 @@ class VaultRecovery:
         return {
             "items": [item for item in items if not item.get("deleted_at")],
             "binding_keys": [key for key, binding in self._bindings.items() if binding.get("vault_id") == vault_id],
-            "open_exposures": sum(row.get("status", "open") == "open" for row in self._exposures.get(vault_id, [])),
+            "open_exposures": sum(row["resolved_at"] is None for row in self._exposures.get(vault_id, [])),
             "memory_keys": fingerprints("memory_key"),
             "config_keys": fingerprints("config_sync_key"),
         }
