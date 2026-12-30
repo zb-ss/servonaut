@@ -13,6 +13,11 @@ from .display import vault_allows
 OWNER_OR_ADMIN_ONLY = "Only an owner or admin of the team can do this."
 
 
+def is_owner_or_admin(vault: Mapping[str, Any]) -> bool:
+    """Whether the reader is an owner or admin of *vault*'s team."""
+    return vault.get("my_role") in {"owner", "admin"}
+
+
 def refused_by_role(
     vault: Mapping[str, Any], permission: str, switch: Optional[Format2Switch] = None,
 ) -> bool:
@@ -24,4 +29,4 @@ def refused_by_role(
     """
     if vault_allows(vault, permission) or vault.get("kind") == "personal" or needs_app_update(vault, switch):
         return False
-    return vault.get("my_role") not in {"owner", "admin"}
+    return not is_owner_or_admin(vault)

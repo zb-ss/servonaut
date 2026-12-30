@@ -963,15 +963,19 @@ class VaultCloud(VaultFormat2, VaultRecovery):
             if created or not self._role(vault, user_id):
                 continue
             row = self._vault_payload(vault, user_id)
-            # Only the single team vault carries the people; list rows do not.
-            row.pop("roster", None)
-            row.pop("identities", None)
-            if self._newer:
-                row["my_grant_version"] = (row.get("my_grant") or {}).get("version")
             if created is not None and row.get("my_grant") is None:
                 row["my_role"] = "viewer"
             (rows if created is None else last).append(row)
-        return self.f2_list(rows) + last
+        return [self._list_row(row) for row in self.f2_list(rows) + last]
+
+    @staticmethod
+    def _list_row(vault: dict[str, Any]) -> dict[str, Any]:
+        """A vault as the list sends it: no history, no people, nothing about an upgrade."""
+        row = {name: value for name, value in vault.items() if name not in {"versions", "roster", "identities"}}
+        row["my_grant_version"] = (row.get("my_grant") or {}).get("version")
+        if "format_upgrade" in row:
+            row["format_upgrade"] = None  # only the read of one vault fills it
+        return row
 
     def _role(self, vault: dict[str, Any], user_id: int) -> Optional[str]:
         if vault["kind"] == "personal":

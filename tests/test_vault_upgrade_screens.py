@@ -678,22 +678,33 @@ async def test_the_button_opens_the_upgrade_and_members_comes_back() -> None:
         await wait_until(lambda: app.screen is screen and screen._table_mode == "roster")
 
 
-@pytest.mark.parametrize(("hint", "permissions"), [
-    (None, {"rotate": True}),
-    ({"enabled": False}, {"rotate": True}),
-    ({"enabled": "yes"}, {"rotate": True}),
-    ({"enabled": True}, {"rotate": False}),
-    ({"enabled": True}, None),
+@pytest.mark.parametrize(("upgrades", "permissions", "role"), [
+    (None, {"rotate": True}, "owner"),
+    (False, {"rotate": True}, "owner"),
+    ("yes", {"rotate": True}, "owner"),
+    (True, {"rotate": False}, "owner"),
+    (True, None, "owner"),
+    (True, {"rotate": True}, "member"),
 ])
-async def test_without_the_services_offer_there_is_no_button_and_no_key(hint, permissions) -> None:
+async def test_without_the_services_offer_there_is_no_button_and_no_key(upgrades, permissions, role) -> None:
     service = UpgradeService()
-    service.hint, service.permissions = hint, permissions
+    service.upgrades, service.permissions, service.role = upgrades, permissions, role
     async with _vault_screen(service) as (app, screen, pilot):
         assert not _button(screen).display
         await pilot.press("U")
         screen.action_upgrade()
         await pilot.pause()
         assert app.screen is screen
+
+
+@pytest.mark.parametrize("role", ["owner", "admin"])
+async def test_the_list_need_not_say_anything_about_upgrades(role) -> None:
+    service = UpgradeService()
+    service.role = role
+    async with _vault_screen(service) as (app, screen, pilot):
+        assert screen._selected_vault()["format_upgrade"] is None
+        await wait_until(lambda: _button(screen).display)
+        assert service.calls.count("get_vault") == 0  # nothing is asked per vault
 
 
 async def test_a_vault_that_is_upgraded_already_has_no_button() -> None:
