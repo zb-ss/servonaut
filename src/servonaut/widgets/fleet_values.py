@@ -14,81 +14,18 @@ from textual.events import Click, MouseDown, MouseUp
 from textual.widget import Widget
 from textual.widgets import Static
 
-from servonaut.i18n import tr, trc
-from servonaut.providers.descriptors import project_of, title_for
-from servonaut.providers.rows import ssh_hints
-from servonaut.utils.instance_resolver import display_name, is_contract_row
+from servonaut.i18n import tr
 from servonaut.utils.markup import literal
 from servonaut.utils.platform_utils import CopyOutcome, copy_text
 from servonaut.widgets._layout_refit import LayoutRefitMixin
+from servonaut.widgets.fleet_fields import FLEET_FIELDS, instance_values
 from servonaut.widgets.instance_table import InstanceTable
 
 # How long a copied value shows its confirmation in place of itself (seconds).
 COPIED_SECONDS = 1.5
 
-# Every value a row can carry, the ones people copy most first, with the label
-# the list shows and the shorter one the one-line form shows. A server without
-# a value for a field simply has no row for it.
-VALUE_FIELDS: tuple[tuple[str, str, str], ...] = (
-    ("name", tr("Name"), tr("Name")),
-    ("public_ip", tr("Public IP"), trc("short field label", "IP")),
-    ("private_ip", tr("Private IP"), trc("short field label", "Priv")),
-    ("hostname", tr("Hostname"), trc("short field label", "Host")),
-    ("project", tr("Project"), trc("short field label", "Proj")),
-    ("region", tr("Region"), tr("Region")),
-    ("type", tr("Type"), tr("Type")),
-    ("id", tr("ID"), tr("ID")),
-    ("key_name", trc("table column: SSH key", "Key"), trc("table column: SSH key", "Key")),
-    ("state", tr("State"), tr("State")),
-    ("provider", tr("Provider"), trc("short field label", "Prov")),
-    ("team_name", tr("Team"), tr("Team")),
-    ("login_user", tr("Team login"), trc("short field label", "Login")),
-    ("username", tr("Username"), trc("short field label", "User")),
-    ("port", tr("Port"), tr("Port")),
-    ("group", tr("Group"), tr("Group")),
-    ("account", tr("Account"), trc("short field label", "Acct")),
-    ("account_id", tr("Account ID"), trc("short field label", "Acct ID")),
-)
-_ACCOUNT_FIELDS = frozenset({"account", "account_id"})
 # The list's label column as the stylesheet sets it; longer labels widen it.
 _LABEL_WIDTH = 11
-
-
-def instance_values(instance: Optional[dict]) -> dict[str, str]:
-    """The labelled values to show for ``instance``, keyed by field."""
-    if not instance:
-        return {}
-    qualified = bool(instance.get("account_qualified") and instance.get("account"))
-    # The screens package imports the server table, so the import waits.
-    from servonaut.screens._fleet_filter import provider_label, state_label
-
-    values: dict[str, str] = {}
-    shared = instance.get("is_shared") is True
-    for key, _label, _short in VALUE_FIELDS:
-        if key in _ACCOUNT_FIELDS and not qualified:
-            continue
-        if key == "name":
-            value = display_name(instance)
-        elif key == "team_name":
-            value = (
-                (instance.get("team_name") or instance.get("team_slug")) if shared else None
-            )
-        elif key == "provider" and shared:
-            value = provider_label(instance)
-        elif key == "state":
-            value = state_label(instance)
-        elif key == "provider" and is_contract_row(instance):
-            value = title_for(instance)
-        elif key == "project":
-            value = project_of(instance)
-        elif key == "hostname":
-            # Only a registered provider's row: other rows keep their own list.
-            value = ssh_hints(instance).hostname
-        else:
-            value = instance.get(key)
-        if value not in (None, ""):
-            values[key] = str(value)
-    return values
 
 
 _CONFIRMATIONS = {
@@ -225,9 +162,10 @@ class _ValueWalker:
     can_focus = False
 
     def compose(self) -> ComposeResult:
-        longest = max(cell_len(label) for _key, label, _short in VALUE_FIELDS)
-        for key, label, short in VALUE_FIELDS:
-            row = ValueRow(key, short if self.compact else label, compact=self.compact)
+        longest = max(cell_len(spec.label) for spec in FLEET_FIELDS)
+        for spec in FLEET_FIELDS:
+            label = (spec.short_label or spec.label) if self.compact else spec.label
+            row = ValueRow(spec.id, label, compact=self.compact)
             if not self.compact and longest >= _LABEL_WIDTH:
                 row._label_widget.styles.width = longest + 1
             row.display = False

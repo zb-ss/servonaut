@@ -10,7 +10,7 @@ from servonaut.services.connection_service import ConnectionService
 from servonaut.services.redaction_service import RedactionService
 from servonaut.services.report_scrubber import InventoryScrubber
 from servonaut.utils.match_utils import matches_conditions
-from servonaut.widgets.fleet_values import instance_values
+from servonaut.widgets.fleet_fields import instance_values
 from servonaut.widgets.instance_table import _name_cell, _search_fields
 
 QUALIFIED = {"id": "42", "name": "web-1", "is_hetzner": True, "provider": "hetzner",
