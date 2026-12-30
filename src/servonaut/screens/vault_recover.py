@@ -14,6 +14,9 @@ from textual.widgets import Button, Footer, Static
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
+from servonaut.screens._numbers_hidden import (
+    numbers_hidden, numbers_hidden_sentence, refuse_hidden_numbers, sync_approval,
+)
 from servonaut.screens._read_through import ReadThrough
 from servonaut.screens._vault_questions import Answering
 from servonaut.screens.vault_add_computer import two_lines
@@ -108,7 +111,7 @@ class VaultRecoveryGiverScreen(ReadThrough, ButtonKeysMixin, Answering, Workspac
     VaultRecoveryGiverScreen #vrg_text > #vrg_number {
         width: auto; border: round $border; padding: 0 2;
     }
-    VaultRecoveryGiverScreen #vrg_hint { height: 1; }
+    VaultRecoveryGiverScreen #vrg_hint { height: auto; min-height: 1; }
     VaultRecoveryGiverScreen #vrg_actions { height: auto; }
     """
 
@@ -132,6 +135,14 @@ class VaultRecoveryGiverScreen(ReadThrough, ButtonKeysMixin, Answering, Workspac
 
     def _read_first_hint(self) -> str:
         return tr("Read to the end before you continue.")
+
+    def _hint(self) -> str:
+        if numbers_hidden(self.app):
+            return numbers_hidden_sentence()
+        return "" if self._read_to_end else self._read_first_hint()
+
+    def _sync_go_on(self) -> None:
+        sync_approval(self, "#vrg_go_on", "#vrg_later", hidden=numbers_hidden(self.app))
 
     def _number(self) -> str:
         giver = self._question.giver
@@ -170,7 +181,7 @@ class VaultRecoveryGiverScreen(ReadThrough, ButtonKeysMixin, Answering, Workspac
             "vrg_number": self._number(),
             "vrg_after": "\n\n".join(after),
             "vrg_prompt": Content.styled(self._said(self._question.prompt), "bold"),
-            "vrg_hint": Content.styled("" if self._read_to_end else self._read_first_hint(), "$warning"),
+            "vrg_hint": Content.styled(self._hint(), "$warning"),
         }
 
     def compose(self) -> ComposeResult:
@@ -197,6 +208,7 @@ class VaultRecoveryGiverScreen(ReadThrough, ButtonKeysMixin, Answering, Workspac
 
     def on_mount(self) -> None:
         self._watch_lists()
+        self._sync_go_on()
 
     def _looked(self) -> None:
         self.query_one("#vrg_go_on", Button).disabled = not self._read_to_end
@@ -214,9 +226,11 @@ class VaultRecoveryGiverScreen(ReadThrough, ButtonKeysMixin, Answering, Workspac
             self._give(None)
         elif event.button.id == "vrg_go_on":
             event.stop()
-            self._give("yes")
+            if not refuse_hidden_numbers(self.app):
+                self._give("yes")
 
     def refresh_after_demo_toggle(self) -> None:
         for name, text in self._texts().items():
             self.query_one(f"#{name}", Static).update(text if isinstance(text, Content) else literal(text))
+        self._sync_go_on()
         self._queue_look()

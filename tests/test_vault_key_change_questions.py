@@ -8,6 +8,7 @@ import pytest
 from textual.screen import Screen
 from textual.widgets import Button, Input, Static
 
+from servonaut.services.redaction_service import RedactionService
 from servonaut.screens._vault_questions import VaultQuestionModal, VaultQuestions
 from servonaut.services.vault.key_change_questions import KeyChangeQuestion
 from servonaut.services.vault.chain import VaultRefused
@@ -351,6 +352,7 @@ async def test_demo_mode_shows_no_fingerprint() -> None:
     service = _Asking(question)
     app = _StyledVaultHost(service)
     async with app.run_test(size=(160, 50)) as pilot:
+        app.redaction_service = RedactionService()
         app.demo_mode = True
         screen, _ = await _change(app, service)
         dialog = await _asked(app)

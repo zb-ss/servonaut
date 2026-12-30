@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from collections.abc import Callable
 from typing import Any, Optional
 
@@ -18,8 +17,10 @@ from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._vault_command_words import said_words
 from servonaut.services.vault.display import terminal_safe
+from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.safety_numbers import without_numbers
 from servonaut.utils.markup import literal
+from servonaut.utils.vault_demo import learn, learn_ids, stand_in, vault_id_stand_in, vault_text
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
@@ -31,8 +32,6 @@ from servonaut.widgets.dialogs import (
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.secret_input import SecretInput
 
-# A run of hex this long is a fingerprint or an id; demo mode shows none of it.
-_HEX = re.compile(r"\b[0-9a-fA-F]{8,}\b|\b[0-9a-fA-F]{4}(?:[ -][0-9a-fA-F]{4}){3,}\b")
 # The service's lines about typing a key: the screen says both in its own words.
 _TYPE_IT = "Type its printed key to keep it."  # not-ui: matches a service line
 _NOT_THAT_KEY = "That is not the printed key of this recovery key."  # not-ui: matches a service line
@@ -46,17 +45,18 @@ class Answering(CloseWhenShownMixin):
     _on_closed: Optional[Callable[[Any], None]] = None
     _show: Callable[[object], str]
 
-    def _hidden_in_demo(self, value: str) -> str:
-        """A fingerprint or key id as it may be shown."""
-        return tr("(hidden)") if getattr(self.app, "demo_mode", False) else value
+    def _hidden_in_demo(self, number: str) -> str:
+        """A safety number as it may be shown."""
+        return tr("(hidden)") if getattr(self.app, "demo_mode", False) else number
 
-    def _as_name(self, value: object) -> str:
+    def _key_id(self, escrow_id: str) -> str:
+        """The short id of a recovery key as it may be shown."""
+        learn_ids(self.app, escrow_id, short_id(escrow_id))
+        return vault_id_stand_in(self.app, short_id(escrow_id))
+
+    def _as_name(self, value: object, kind: str = "key") -> str:
         """A name or label from the vault as it may be shown: inert, a stand-in in demo mode."""
-        name = terminal_safe(value)
-        redactor = getattr(self.app, "redaction_service", None)
-        if name and redactor is not None and getattr(self.app, "demo_mode", False):
-            return str(redactor.redact_name(name))
-        return name
+        return stand_in(self.app, kind, value)
 
     def _said(self, sentence: str) -> str:
         """A line of the service's question as shown: a command in it names its button."""
@@ -67,8 +67,7 @@ class Answering(CloseWhenShownMixin):
         shown = self._show(text)
         if not getattr(self.app, "demo_mode", False):
             return shown
-        hidden = tr("(hidden)")
-        return _HEX.sub(hidden, without_numbers(shown, hidden))
+        return vault_text(self.app, without_numbers(shown, tr("(hidden)")), loose=True)
 
     def _asked_again_notice(self) -> str:
         return tr("The vault changed while you were answering. Look again: this may differ from what you saw.")
@@ -278,6 +277,7 @@ class VaultQuestions:
         key_change: bool = True,
     ) -> None:
         self._app = app
+        learn(app, "vault", vault_name)
         self._vault_name = vault_name
         self._show = show
         self._work = work
@@ -373,6 +373,8 @@ class VaultQuestions:
 
     async def ask(self, question: Any) -> bool | str | None:
         """Answer a question of a key change; "not now" unless the person says otherwise."""
+        giver = getattr(question, "giver", None)  # named in the question's own sentences
+        learn(self._app, "person", getattr(giver, "name", None), getattr(giver, "noted_name", None))
         answer = await self._answer(question)
         removes = bool(getattr(question, "removes_on_no", False))
         typed = bool(getattr(question, "type_to_keep", False))

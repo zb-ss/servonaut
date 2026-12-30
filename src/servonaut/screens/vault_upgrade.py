@@ -18,6 +18,7 @@ from servonaut.i18n import tr
 from servonaut.screens._busy_work import BusyJob, BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
+from servonaut.screens._numbers_hidden import numbers_hidden_sentence, refuse_hidden_numbers
 from servonaut.screens._read_through import ReadThrough, read_first_hint
 from servonaut.screens._vault_command_words import failure_words, said_words
 from servonaut.screens._vault_questions import VaultQuestions
@@ -41,6 +42,7 @@ from servonaut.services.vault.team_vault_client import (
     VaultRotationBlockedError,
 )
 from servonaut.utils.markup import literal
+from servonaut.utils.vault_demo import learn, learn_ids, stand_in
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
@@ -167,11 +169,7 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
 
     def _hide_name(self, value: object) -> str:
         """A person's, device's or key's name as it may be shown."""
-        name = terminal_safe(value)
-        redactor = getattr(self.app, "redaction_service", None)
-        if name and redactor is not None and self._demo():
-            return str(redactor.redact_name(name))
-        return name
+        return stand_in(self.app, "person", value)
 
     def _said(self, sentence: str) -> str:
         """A service sentence as this screen says it: the button instead of the command."""
@@ -188,6 +186,22 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
 
     def _shown_vault(self) -> str:
         return self._scrub(self._vault_title)
+
+    def _learn_names(self) -> None:
+        learn(self.app, "vault", str(self._vault_title))
+        learn_ids(self.app, self._vault_id)
+        if self._overview is None:
+            return
+        in_full = self._overview.in_full if isinstance(self._overview.in_full, Mapping) else {}
+        learn(self.app, "person", *(row[1] for row in in_full.get("people") or ()))
+        learn(self.app, "device", *map(str, self._overview.devices.values()))
+        for key in self._overview.review.removed_recovery_keys:
+            learn(self.app, "key", key.label)
+
+    def _numbers_unread(self) -> bool:
+        """A yes would rest on a safety number that demo mode hides."""
+        return (self._demo() and self._overview is not None
+                and any(person.first_sight for person in self._overview.review.recipients))
 
     def _words(self) -> Words:
         identity = getattr(getattr(self._service(), "store", None), "identity", None)
@@ -256,6 +270,7 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
         self._queue_look()
 
     def _paint(self) -> None:
+        self._learn_names()
         step = self._step
         title = (tr("Stronger encryption for your personal vault") if self._personal
                  else tr("Stronger encryption for “{vault}”", vault=self._shown_vault()))
@@ -273,11 +288,15 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
         self.query_one("#vup_retry", ActionButton).set_text(
             tr("Try again") if step == "unread" else tr("Read again"))
         self.query_one("#vup_boxes").display = step != "loading"
+        if self._numbers_unread():
+            for button in self.query("#vup_continue, #vup_upgrade"):
+                button.display = False
         field = self.query_one("#vup_name", Input)
         field.display = step == "name"
         field.placeholder = tr("Upgrade vault works once the name matches")
         self._paint_boxes()
         self.query_one("#vup_hint", Static).display = False  # until the new step was looked at
+        self._say_numbers_hidden()
         fixed = self.query_one("#vup_fixed", Static)
         fixed.display = step == "review"
         if step == "review":
@@ -285,6 +304,15 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
         self._gate()
         for row in self.query(ActionRow):
             row.request_fit()
+
+    def _say_numbers_hidden(self) -> bool:
+        """Say why there is no yes, where one is missing because demo mode hides the numbers."""
+        if self._step not in ("review", "name") or not self._numbers_unread():
+            return False
+        hint = self.query_one("#vup_hint", Static)
+        hint.update(Content.styled(numbers_hidden_sentence(), "$warning"))
+        hint.display = True
+        return True
 
     def _paint_boxes(self) -> None:
         title, main, more, side_title, side, urgent = self._boxes_content()
@@ -460,7 +488,9 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
         self._gate()
         hint = self.query_one("#vup_hint", Static)
         # Only where there is something to scroll; then kept, so that nothing jumps at the last line.
-        if self._step in ("review", "name") and scrollable and not self._read_to_end:
+        if self._say_numbers_hidden():
+            pass
+        elif self._step in ("review", "name") and scrollable and not self._read_to_end:
             hint.update(Content.styled(read_first_hint(), "$warning"))
             hint.display = True
         if scrollable != self._scrollable:
@@ -485,7 +515,9 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
     def _name_submitted(self) -> None:
         # Enter never upgrades by itself: it moves to the button, where a second Enter does.
         upgrade_button = self.query_one("#vup_upgrade", Button)
-        if not upgrade_button.disabled:
+        if self._numbers_unread():
+            refuse_hidden_numbers(self.app)
+        elif not upgrade_button.disabled:
             upgrade_button.focus()
 
     def _focus_step(self) -> None:
@@ -497,9 +529,17 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
             return
         self.set_focus(None)
 
+    def action_press_button(self, button_id: str) -> None:
+        if button_id == "vup_continue" and self._numbers_unread():
+            refuse_hidden_numbers(self.app)  # the key answers where the button is away
+            return
+        super().action_press_button(button_id)
+
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if action == "press_button" and parameters and parameters[0] not in _BUTTONS[self._step]:
             return False
+        if action == "press_button" and parameters == ("vup_continue",) and self._numbers_unread():
+            return True
         if action.startswith("scroll_") and not self._scrollable:
             return False
         return super().check_action(action, parameters)
@@ -700,6 +740,9 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
     @on(Button.Pressed, "#vup_continue")
     def _continue(self) -> None:
         self._look()
+        if self._numbers_unread():
+            refuse_hidden_numbers(self.app)
+            return
         if self._step != "review" or not self._read_to_end:
             return
         self._notice = ""
@@ -712,5 +755,8 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
     @on(Button.Pressed, "#vup_upgrade")
     def _yes(self) -> None:
         self._look()
+        if self._numbers_unread():
+            refuse_hidden_numbers(self.app)
+            return
         if self._step == "name" and self._waits() and self._read_to_end and self._typed_matches():
             self._answer.set_result(True)

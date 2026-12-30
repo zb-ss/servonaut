@@ -180,6 +180,11 @@ NUMBER_LINES = (f"{OWN_LABEL}:", f"{OLDER_LABEL}:", f"{LABEL}:")
 _A_NUMBER = re.compile(r"\b[0-9]{5}(?:\s[0-9]{5}){11}\b")
 
 
+def numbers_masked(text: str, hidden: str) -> str:
+    """*text* with each safety number replaced; the sentence around it stays."""
+    return _A_NUMBER.sub(hidden, text)
+
+
 def without_numbers(line: str, hidden: str) -> str:
     """*line* with no safety number in it, for a screen that is being recorded."""
     for prefix in NUMBER_LINES:

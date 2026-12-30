@@ -19,6 +19,7 @@ from servonaut.screens.vault import VaultRecoveryConfirmModal
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.recovery_keys import MAX_LABEL_LENGTH, check_label
 from servonaut.utils.markup import literal
+from servonaut.utils.vault_demo import keep_typed, sync_prefill
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
@@ -87,6 +88,7 @@ class VaultRecoveryLabelModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[
         )
 
     def on_mount(self) -> None:
+        sync_prefill(self.app, self.query_one("#vault_key_label", Input), self._prefill)
         self.query_one("#vault_key_label", Input).focus()
 
     def _label(self) -> Optional[str]:
@@ -110,14 +112,19 @@ class VaultRecoveryLabelModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScreen[
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
         if self._label() is not None:
+            keep_typed(self.app, self._label())
             self.dismiss(self._label())
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        self.dismiss(self._label() if event.button.id == "vault_key_label_continue" else None)
+        label = self._label() if event.button.id == "vault_key_label_continue" else None
+        if label is not None:
+            keep_typed(self.app, label)
+        self.dismiss(label)
 
     def refresh_after_demo_toggle(self) -> None:
         self.query_one("#vault_key_label_heading", Static).update(self._heading_text())
+        sync_prefill(self.app, self.query_one("#vault_key_label", Input), self._prefill)
 
 
 class NewRecoveryKeyModal(CloseWhenShownMixin, VaultRecoveryConfirmModal):

@@ -22,7 +22,7 @@ class _Button:
 def test_enter_in_the_name_field_moves_to_the_button_and_upgrades_nothing(disabled) -> None:
     button = _Button(disabled)
 
-    VaultUpgradeScreen._name_submitted(SimpleNamespace(query_one=lambda *args: button))
+    VaultUpgradeScreen._name_submitted(SimpleNamespace(query_one=lambda *args: button, _numbers_unread=lambda: False))
 
     assert button.focused is not disabled
 
@@ -32,7 +32,7 @@ def test_enter_in_the_name_field_moves_to_the_button_and_upgrades_nothing(disabl
 def test_the_headline_uses_one_kind_of_quotes(newer, shown) -> None:
     said = []
     screen = SimpleNamespace(
-        scrub_for_display=str, _newer_on=lambda: newer, app=SimpleNamespace(demo_mode=False),
+        scrub_for_display=str, _newer_on=lambda: newer, _learn_records=lambda: None, app=SimpleNamespace(demo_mode=False),
         query_one=lambda *args: SimpleNamespace(update=lambda content: said.append(str(content))))
 
     vault_screen.VaultScreen._status(screen, 'The key of "Ops" was replaced.')

@@ -18,10 +18,10 @@ from textual.widgets import Button, Checkbox, Footer, Static
 
 from servonaut.i18n import tr, trc, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._numbers_hidden import approval_button, numbers_hidden
 from servonaut.screens._read_through import ReadThrough, read_first_hint
 from servonaut.screens._vault_questions import Answering, VaultQuestionModal
 from servonaut.services.vault.key_change_questions import author_safety_number
-from servonaut.services.vault.removed_keys import short_id
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
@@ -64,6 +64,10 @@ def _choice(sentence: str) -> Content:
     return Content.assemble((words + colon, "bold"), rest)
 
 
+def _keeping_hidden_sentence() -> str:
+    return tr("Demo mode hides the safety numbers, so these items can't be kept now. Switch it off to compare them.")
+
+
 class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScreen):
     """Items kept only by a yes, grouped by who wrote them; a yes is for all of them.
 
@@ -89,7 +93,7 @@ class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScr
     VaultKeepItemsScreen .vkc_person { height: auto; margin-bottom: 1; }
     VaultKeepItemsScreen .vkc_person > Static { height: auto; }
     VaultKeepItemsScreen #vkc_leave_out, VaultKeepItemsScreen #vkc_fixed { height: auto; }
-    VaultKeepItemsScreen #vkc_hint { height: 1; }
+    VaultKeepItemsScreen #vkc_hint { height: auto; min-height: 1; }
     VaultKeepItemsScreen #vkc_actions { height: auto; }
     """
 
@@ -120,6 +124,15 @@ class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScr
         self._scrollable = False
 
     # -- what is shown ---------------------------------------------------------
+
+    def _numbers_unread(self) -> bool:
+        """Demo mode hides a number that a yes here would vouch for."""
+        return numbers_hidden(self.app) and any(author_safety_number(entries[0]) for entries in self._people)
+
+    def _hint(self) -> str:
+        if self._numbers_unread():
+            return _keeping_hidden_sentence()
+        return "" if self._read_to_end else read_first_hint()
 
     def _title(self) -> str:
         return tr("Change the vault key of “{vault}”", vault=self._vault_name())
@@ -153,7 +166,7 @@ class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScr
         return f"{tr('Step {step} of {steps}', step=self._step[0], steps=self._step[1])} · {what}"
 
     def _person_name(self, entries: list[Any]) -> str:
-        return self._as_name(entries[0].author_name)
+        return self._as_name(entries[0].author_name, "person")
 
     def _person_line(self, entries: list[Any]) -> str:
         count, standing = len(entries), entries[0].standing
@@ -249,7 +262,7 @@ class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScr
             "vkc_fixed": Content.styled(tr(
                 "Not answered: the vault key is not changed, and the vault takes no new items or members."),
                 "$warning"),
-            "vkc_hint": Content.styled("" if self._read_to_end else read_first_hint(), "$warning"),
+            "vkc_hint": Content.styled(self._hint(), "$warning"),
         }
         if self._reported:
             texts["vkc_warning_text"] = Content("\n").join(self._warning_lines())
@@ -296,9 +309,9 @@ class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScr
                 yield shown("vkc_hint")
                 with ActionRow(id="vkc_actions"):
                     yield ActionButton(tr("Not now"), "esc", id="vkc_later")
-                    yield ActionButton(
+                    yield approval_button(self.app, ActionButton(
                         tr("Continue") if self._question.more_follow else tr("Change the vault key"),
-                        "ctrl+s", id="vkc_continue", disabled=True)
+                        "ctrl+s", id="vkc_continue", disabled=True))
         yield Footer()
 
     def on_mount(self) -> None:
@@ -317,7 +330,11 @@ class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScr
 
     def _sync_continue(self) -> None:
         ticked = all(box.value for box in self.query(Checkbox))
-        self.query_one("#vkc_continue", Button).disabled = not (ticked and self._read_to_end)
+        button = self.query_one("#vkc_continue", Button)
+        button.disabled = not (ticked and self._read_to_end)
+        button.display = not self._numbers_unread()
+        if not button.display and self.is_attached and self.focused is button:
+            self.query_one("#vkc_later", Button).focus()
         self.query_one("#vkc_hint", Static).update(self._texts()["vkc_hint"])
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
@@ -326,7 +343,18 @@ class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScr
 
     # -- answering ---------------------------------------------------------------
 
+    def _refuse_hidden_numbers(self) -> None:
+        self.app.notify(_keeping_hidden_sentence(), severity="warning", markup=False)
+
+    def action_press_button(self, button_id: str) -> None:
+        if button_id == "vkc_continue" and self._numbers_unread():
+            self._refuse_hidden_numbers()  # the key answers where the button is away
+            return
+        super().action_press_button(button_id)
+
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button" and parameters == ("vkc_continue",) and self._numbers_unread():
+            return True
         if action.startswith("scroll_") and not self._scrollable:
             return False
         return super().check_action(action, parameters)
@@ -341,6 +369,9 @@ class VaultKeepItemsScreen(ReadThrough, ButtonKeysMixin, Answering, WorkspaceScr
             self._give(None)
         elif event.button.id == "vkc_continue":
             event.stop()
+            if self._numbers_unread():  # a press that was already on its way
+                self._refuse_hidden_numbers()
+                return
             self._give("yes")
 
     def refresh_after_demo_toggle(self) -> None:
@@ -374,7 +405,7 @@ class VaultReturnedKeyModal(VaultQuestionModal):
 
     def _lines(self) -> Content:
         returned = self._question.returned
-        values = {"key": self._hidden_in_demo(short_id(returned.escrow_id)), "vault": self._vault_name(),
+        values = {"key": self._key_id(returned.escrow_id), "vault": self._vault_name(),
                   "label": self._as_name(returned.label)}
         warning = Content.styled(tr(
             "Give it the new vault key only if you know where the printed key is and nobody else had it."), "$warning")
@@ -418,7 +449,7 @@ class VaultRecoveryKeyQuestionModal(VaultQuestionModal):
 
     def _lines(self) -> Content:
         recovery = self._question.recovery
-        key = self._hidden_in_demo(short_id(recovery.escrow_id))
+        key = self._key_id(recovery.escrow_id)
         label = recovery.label if recovery.label is not None else recovery.known_label
         lines = [tr("Vault recovery key “{label}” ({key}).", label=self._as_name(label), key=key) if label
                  else tr("Vault recovery key without a checked label ({key}).", key=key)]
@@ -493,7 +524,7 @@ class VaultLeftOutModal(ReadThrough, VaultQuestionModal):
             if person.reason == "no_keys":  # a whole sentence already
                 groups[2][1].append(self._shown(person.name))
                 continue
-            name = self._as_name(person.name)
+            name = self._as_name(person.name, "person")
             if person.reason == "waits_for_approval":
                 row = tr("{name}: waits for your approval (Process grants asks about them)", name=name)
             elif person.reason == "other_identity_listed":

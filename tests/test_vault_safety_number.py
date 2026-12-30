@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from textual.widgets import Button, DataTable, Static
 
+from servonaut.services.redaction_service import RedactionService
 from servonaut.screens.vault import VaultScreen
 from servonaut.services.vault.display import safety_number
 from servonaut.services.vault.safety_numbers import Numbers, State, covering
@@ -117,6 +118,7 @@ async def test_without_keys_on_this_computer_there_is_no_number() -> None:
 @pytest.mark.asyncio
 async def test_demo_mode_hides_the_identifiers_in_the_details_panel() -> None:
     app = _StyledVaultHost(_Waiting())
+    app.redaction_service = RedactionService()
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await _loaded(app)
         await _demo(app, pilot, True)
@@ -127,14 +129,14 @@ async def test_demo_mode_hides_the_identifiers_in_the_details_panel() -> None:
         screen.action_devices()
         await wait_until(lambda: screen._table_mode == "devices")
         facts = await _facts(screen, pilot)
-        assert "Device ID: (hidden)" in facts and _DEVICE not in facts and _NUMBER not in facts
+        assert "Device ID: " in facts and _DEVICE not in facts and _NUMBER not in facts
 
         screen._roster = [{"display_name": "Sam", "role": "member", "status": "active",
                            "identity": {"fingerprint": _OTHER}}]
         screen._table_mode = "roster"
         screen._render_roster()
         facts = await _facts(screen, pilot)
-        assert "Fingerprint: (hidden)" in facts and _OTHER not in facts
+        assert "Fingerprint: " in facts and _OTHER not in facts
 
         await _demo(app, pilot, False)
         assert _OTHER in await _facts(screen, pilot)
@@ -143,17 +145,18 @@ async def test_demo_mode_hides_the_identifiers_in_the_details_panel() -> None:
 @pytest.mark.asyncio
 async def test_demo_mode_hides_your_fingerprint_in_the_status_line() -> None:
     app = _StyledVaultHost(_Waiting())
+    app.redaction_service = RedactionService()
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await _loaded(app)
         assert _OWN in _text(screen, "#vault_status")
 
         await _demo(app, pilot, True)
         await wait_until(lambda: _OWN not in _text(screen, "#vault_status"))
-        assert "Identity fingerprint: (hidden)" in _text(screen, "#vault_status")
+        assert "Identity fingerprint: " in _text(screen, "#vault_status")
 
         screen._wait_for_link({"fingerprint": _OWN})
         status = _text(screen, "#vault_status")
-        assert "Identity fingerprint (hidden)" in status and _OWN[:8] not in status
+        assert "Identity fingerprint" in status and _OWN[:8] not in status
 
         await _demo(app, pilot, False)
         await wait_until(lambda: _OWN[:8] in _text(screen, "#vault_status"))

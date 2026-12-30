@@ -232,7 +232,6 @@ async def test_demo_mode_hides_the_labels_and_ids_of_the_keys() -> None:
         shown = " ".join(_labels(screen))
 
         assert "office safe" not in shown and "1a2b3c4d" not in shown and "5e6f7a8b" not in shown
-        assert "(hidden)" in shown
 
         app.demo_mode = False
         screen.refresh_after_demo_toggle()

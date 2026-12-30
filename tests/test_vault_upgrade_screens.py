@@ -633,7 +633,9 @@ async def test_demo_mode_hides_names_and_key_ids_also_after_a_toggle() -> None:
 
 
 async def test_in_demo_mode_the_shown_name_is_accepted_and_a_toggle_empties_the_field() -> None:
-    async with _open(demo_redactor=_Redactor()) as opened:
+    # Nobody to be shown a number for: demo mode takes the yes away where there is one.
+    reviews = [overview(recipients=(1, 2, 3))]
+    async with _open(UpgradeService(reviews=reviews), demo_redactor=_Redactor()) as opened:
         await opened.to_name()
         await opened.type_name()
         opened.app.demo_mode = True

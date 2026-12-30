@@ -42,6 +42,7 @@ from servonaut.services.connection_service import hinted_login
 from servonaut.services.ssh_ref_keying import read_ref, ref_target
 from servonaut.utils.instance_resolver import is_aws_row, is_contract_row
 from servonaut.utils.ssh_utils import run_ssh
+from servonaut.utils.vault_demo import learn_key_choices, learn_vault_choices, learn_vaults, vault_text
 from servonaut.services.live_stats_service import LiveStatsError
 from servonaut.utils.live_stats_panel import format_live_stats
 from servonaut.utils.ssh_names import SSHRefusal
@@ -624,10 +625,9 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
     def scrub_for_display(self, value: object) -> str:
         """Demo-safe text: vault, key, host and login names are hidden in demo mode."""
         text = str(value)
-        redactor = getattr(self.app, "redaction_service", None)
-        if getattr(self.app, "demo_mode", False) and redactor is not None:
+        if getattr(self.app, "demo_mode", False):
             # ssh's own messages quote the login ("login@host: Permission denied").
-            return str(redactor.scrub_stream(hide_login(self.app, text, self._login)))
+            return vault_text(self.app, hide_login(self.app, text, self._login))
         return text
 
     def refresh_after_demo_toggle(self) -> None:
@@ -783,9 +783,11 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         try:
             with self._busy.running(tr("Loading your vaults…"), hold=_BIND_BUTTON):
                 choices = await self._service.vault_choices(team=self._team)
+                learn_vault_choices(self.app, choices)
                 if self._can_create_vaults():
                     try:
                         vaults = await self._service.list_vaults()
+                        learn_vaults(self.app, vaults)
                         creatable = await self._service.creatable_vaults(vaults)
                         if self._team:
                             creatable = [
@@ -882,6 +884,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
                 hold=(*_BIND_BUTTON, "#vault_bind_import_key"),
             ):
                 choices = await self._service.ssh_key_choices(vault_id=vault_id)
+                learn_key_choices(self.app, choices)
         except Exception as exc:
             if seq != self._keys_load_seq:
                 return
@@ -980,7 +983,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
                 self._service,
                 vault_id,
                 session_service=getattr(self.app, "bw_session_service", None),
-                vault_name=self.scrub_for_display(vault_name),
+                vault_name=vault_name,
                 team_vault=chosen.get("kind") == "team",
             )
         )

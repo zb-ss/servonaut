@@ -41,6 +41,7 @@ from servonaut.services.vault.start_over import (
 )
 from servonaut.utils import demo_display
 from servonaut.utils.markup import literal
+from servonaut.utils.vault_demo import learn_ids, stand_in, vault_id_stand_in, vault_text
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
@@ -414,9 +415,11 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
                 return tr("I have no other printed recovery key for this vault (starts with SVTR2-)")
             return tr("I no longer have a printed recovery key for this vault (starts with SVTR2-)")
         escrow_id, _public, label = key
-        shown = tr("(hidden)") if self._redactor() is not None else terminal_safe(short_id(escrow_id))
+        learn_ids(self.app, escrow_id, short_id(escrow_id))
+        shown = vault_id_stand_in(self.app, terminal_safe(short_id(escrow_id)))
         if label:
-            return tr("I no longer have the printed key of “{label}” ({id})", label=self._shown_name(label), id=shown)
+            label = stand_in(self.app, "key", label)
+            return tr("I no longer have the printed key of “{label}” ({id})", label=label, id=shown)
         return tr("I no longer have the printed key with the ID {id}", id=shown)
 
     @on(Button.Pressed, "#vso_remove")
@@ -542,25 +545,19 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _scrub(self, text: str) -> str:
         """Redacted in demo mode; every name in *text* is already terminal-safe."""
-        redactor = getattr(self.app, "redaction_service", None)
-        if getattr(self.app, "demo_mode", False) and redactor is not None:
-            return str(redactor.scrub_stream(text))
-        return text
-
-    def _redactor(self) -> Any:
-        """The demo mode redactor while demo mode is on, else None."""
-        return getattr(self.app, "redaction_service", None) if getattr(self.app, "demo_mode", False) else None
+        return vault_text(self.app, text)
 
     def _shown_name(self, value: object) -> str:
         """A name or label as it may be shown: terminal-safe, a stand-in in demo mode."""
         name = terminal_safe(value)
-        redactor = self._redactor()
-        return redactor.redact_name(name) if redactor is not None and name else name
+        if not name:
+            return name
+        return stand_in(self.app, "vault", value)
 
     def _server_name(self, value: object) -> str:
         """``name [group]``, with the name hidden in demo mode and the group kept."""
         name, bracket, rest = terminal_safe(value).partition(" [")
-        return self._shown_name(name) + bracket + rest
+        return stand_in(self.app, "server", name) + bracket + rest
 
     def _confirm_word(self) -> str:
         """The word as the screen shows it."""
@@ -647,9 +644,7 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
             count = sum(left.pop(item_type, 0) for item_type in types)
             if not count:
                 continue
-            prints = "  ".join(
-                tr("(hidden)") if self._redactor() is not None else terminal_safe(one)
-                for one in review.ssh_key_fingerprints)
+            prints = "  ".join(terminal_safe(one) for one in review.ssh_key_fingerprints)
             lines.append(f"  {label}: {count}" + (f"  {prints}" if types == ("ssh_key",) and prints else ""))
         if sum(left.values()):
             lines.append(f"  {tr('Other items')}: {sum(left.values())}")
@@ -783,7 +778,8 @@ class VaultStartOverScreen(ButtonKeysMixin, WorkspaceScreen):
                 "version of Servonaut cannot open it yet. Keep the vault if you want to wait for one that can."),
                 ""]
         if review.recovery_key_labels:
-            labels = ", ".join(self._shown_name(label) or tr("(no label)") for label in review.recovery_key_labels)
+            labels = ", ".join(
+                stand_in(self.app, "key", label) or tr("(no label)") for label in review.recovery_key_labels)
             lines.append(tr("Recovery keys of this vault: {labels}", labels=labels))
         return lines
 

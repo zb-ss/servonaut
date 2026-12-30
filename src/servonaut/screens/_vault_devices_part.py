@@ -12,6 +12,7 @@ from servonaut.i18n import tr, trn
 from servonaut.services.api_client import VaultFormatRequiredError
 from servonaut.services.vault.display import NAME_LENGTH, quoted_person, shown_text
 from servonaut.services.vault.errors import refusal_code
+from servonaut.utils.vault_demo import learn, stand_in
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,7 @@ class NewerDevicesPart:
         for row in rows or []:
             if isinstance(row, Mapping) and row.get("vault_id") in wanted and row.get("name"):
                 names[str(row["vault_id"])] = str(row["name"])
+                learn(self.app, "vault", row["name"])
 
     async def _read_members(self, wanted: set[str], members: dict[str, tuple[str, str]]) -> None:
         """Look through the teams until every asked account has a name."""
@@ -134,16 +136,15 @@ class NewerDevicesPart:
 
     def _shown_person(self, name: str, email: str) -> str:
         """A member's name and address as they may be shown now."""
-        redactor = getattr(self.app, "redaction_service", None)
-        if getattr(self.app, "demo_mode", False) and redactor is not None:
-            name, email = redactor.redact_name(name) if name else "", ""
+        learn(self.app, "person", name)
+        if getattr(self.app, "demo_mode", False):
+            name, email = stand_in(self.app, "person", name) if name else "", ""
         return quoted_person(name, email)
 
     def _shown_device_name(self, value: str) -> str:
         """A name somebody typed for a computer, inert, cut and hidden in demo mode."""
-        redactor = getattr(self.app, "redaction_service", None)
-        if getattr(self.app, "demo_mode", False) and redactor is not None:
-            value = redactor.redact_name(value)
+        if value != "-":
+            value = stand_in(self.app, "device", value)
         return shown_text(value, "-", limit=NAME_LENGTH)
 
     def _approval_dialog(self, sas: str, device: Mapping[str, Any]) -> Optional[ModalScreen[bool]]:
