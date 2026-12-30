@@ -34,12 +34,12 @@ class TestColumns:
     def test_ssh_column_comes_after_the_default_seven(self):
         """The optional SSH verify column follows Region; the private values moved away."""
         keys = [column.key for column in COLUMNS]
-        assert keys[-1] == "ssh" and keys[-2] == "region"
+        assert keys[-1] == "ssh_check" and keys[-2] == "region"
         assert not {"private_ip", "id", "key", "memory"} & set(keys)
 
     def test_ssh_column_is_optional(self):
         """The SSH column is left out while no server has a verify result."""
-        ssh = next(column for column in COLUMNS if column.key == "ssh")
+        ssh = next(column for column in COLUMNS if column.key == "ssh_check")
         assert ssh.optional
 
 

@@ -43,6 +43,9 @@ from servonaut.widgets.dialogs import (
     DialogFrame,
     DialogNotificationSpace,
 )
+from servonaut.screens._fleet_actions import (
+    FOOTER_ORDER, INSPECTOR_ACTIONS, action_of_button, fleet_action, fleet_bindings,
+)
 from servonaut.screens._fleet_filter import (
     group_title, provider_label, state_label,
     ALL, STATES, STATE_LABELS, STATE_OTHER, STATE_RUNNING, STATE_STOPPED,
@@ -59,10 +62,11 @@ from servonaut.screens._fleet_notes import (
 from servonaut.screens.fleet_notes_dialog import REFRESH, FleetNotesModal
 from servonaut.screens._footer_fit import fit_footer
 from servonaut.widgets._layout_refit import LayoutRefitMixin
-from servonaut.widgets.action_button import ActionButton, ActionRole, action_label
+from servonaut.widgets.action_button import ActionButton, action_label
+from servonaut.widgets.fleet_fields import instance_values
 from servonaut.widgets.fleet_notes import FleetNotes, NoteRow
 from servonaut.widgets.fleet_skeleton import FleetSkeleton
-from servonaut.widgets.fleet_values import FleetValueLine, FleetValues, ValueRow, instance_values
+from servonaut.widgets.fleet_values import FleetValueLine, FleetValues, ValueRow
 from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.instance_table import MARK_NEW, InstanceTable, mark_was
 from servonaut.widgets.status_bar import StatusBar
@@ -392,71 +396,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     def app(self) -> "ServonautApp":
         return super().app # type: ignore
 
-    BINDINGS = [
-        # Keys for the empty-fleet card and the "All" chip; they stay out of the
-        # footer, which is already full.
-        Binding("x", "press_button('chip_state_all')", tr("Show all"), show=False,
-                tooltip=tr("Clear the state and provider filters")),
-        Binding("C", "press_button('btn_empty_add_custom')", tr("Add custom server"), show=False),
-        Binding("G", "press_button('btn_empty_cloud_settings')", tr("Cloud settings"), show=False),
-        Binding("T", "press_button('btn_empty_teams')", tr("Teams"), show=False),
-        # A tooltip shows on hovering the footer entry and is the key's
-        # description on the help screen.
-        Binding("r", "refresh", tr("Refresh"), show=True,
-                tooltip=tr("Fetch the fleet again from every provider")),
-        Binding("/", "focus_search", tr("Search"), show=True,
-                tooltip=tr("Search instances and keyword scan results")),
-        Binding("f", "filter_state", tr("State"), show=True,
-                tooltip=tr("Cycle the state filter: all, running, stopped, other")),
-        Binding("p", "filter_provider", tr("Provider"), show=True,
-                tooltip=tr("Cycle the provider filter: all, then each provider in the list")),
-        # The key is shown on the line itself, only while there is something to say.
-        Binding("i", "notes_details", tr("Details"), show=False,
-                tooltip=tr("Read what the line above the server list says, in full")),
-        Binding("enter", "select_instance", tr("Actions"), show=True,
-                tooltip=tr("Open the selected server's actions")),
-        # Explicit footer-visible alternative — DataTable consumes Enter for
-        # row-selected, which hides the Enter binding from the footer. ``o``
-        # (for "Open") shows up in the footer so users can discover the
-        # actions menu without needing to guess that Enter works.
-        Binding("o", "select_instance", tr("Actions"), show=True,
-                tooltip=tr("Open the selected server's actions")),
-        Binding("s", "ssh_connect", "SSH", show=True,  # not-ui: protocol name
-                tooltip=tr("SSH into the selected server in a new terminal window")),
-        Binding("b", "open_files", tr("Files"), show=True,
-                tooltip=tr("Open Files: this computer and the selected server side by side")),
-        Binding("c", "open_console", tr("Console"), show=True,
-                tooltip=tr("Run commands on the selected server")),
-        Binding("t", "open_files", tr("Files"), show=False),
-        Binding("l", "follow_log", tr("Logs"), show=True,
-                tooltip=tr("Follow a log file of the selected server in Console")),
-        Binding("a", "ai_analysis", tr("AI"), show=True,
-                tooltip=tr("Analyse the selected server's logs with AI")),
-        Binding("m", "open_memory", tr("Memory"), show=True,
-                tooltip=tr("Open the selected server's memory (cached facts)")),
-        Binding("D", "fleet_db_scan", tr("DB vault"), show=True,
-                tooltip=tr("Scan the fleet for database credentials")),
-        Binding("k", "manage_ssh_ref", tr("SSH ref"), show=True,
-                tooltip=tr("Set the Bitwarden SSH key reference of the selected server")),
-        Binding("u", "use_vault_key", tr("Vault key"), show=True,
-                tooltip=tr("Bind a Vault SSH key to the selected server")),
-        Binding("n", "add_server", tr("Add server"), show=True,
-                tooltip=tr("Add a custom server or launch a cloud instance")),
-        Binding("v", "verify_ssh", tr("Verify"), show=True,
-                tooltip=tr("Check that the selected server's SSH key works")),
-        Binding("y", "copy_row", tr("Copy row"), show=True,
-                tooltip=tr("Copy the selected server's details")),
-        Binding("Y", "copy_value", tr("Copy value"), show=True,
-                tooltip=tr("Pick one value of the selected server to copy")),
-        # The memory banner's keys work from the fleet table; they are capitals
-        # because y and n above are Copy row and Add server.
-        Binding("B", "press_button('memory_prompt_accept')", tr("Build memory"), show=False),
-        Binding("N", "press_button('memory_prompt_dismiss')", tr("Not now"), show=False),
-        # Only while providers are answering (see check_action); otherwise the
-        # key goes on to the focused widget as before.
-        Binding("escape", "cancel_slow_providers", tr("Cancel slow"), show=False,
-                tooltip=tr("Stop waiting for the providers that have not answered")),
-    ]
+    BINDINGS = fleet_bindings()
 
     # The screen opens on the fleet table, so the arrow keys and every
     # shortcut above work straight away; "/" moves to the search box.
@@ -468,28 +408,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     # Tall enough that outlined chips (three rows) do not starve the table.
     VERTICAL_BREAKPOINTS = [(0, "-short"), (44, "-tall")]
 
-    # The footer lists as many shortcuts as fit on one line, in this order
-    # of usefulness; the rest stay bound, and the help screen lists them all.
-    FOOTER_PRIORITY = (
-        "refresh",
-        "focus_search",
-        "filter_state",
-        "filter_provider",
-        "ssh_connect",
-        "select_instance",
-        "open_console",
-        "open_files",
-        "follow_log",
-        "open_memory",
-        "ai_analysis",
-        "copy_row",
-        "verify_ssh",
-        "manage_ssh_ref",
-        "fleet_db_scan",
-        "add_server",
-        "use_vault_key",
-        "copy_value",
-    )
+    FOOTER_PRIORITY = tuple(fleet_action(name).run for name in FOOTER_ORDER)
 
     # Debounce delay for search input (seconds)
     _SEARCH_DEBOUNCE = 0.15
@@ -531,9 +450,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         )
 
     # Actions the inspector's buttons already show with their keys.
-    _INSPECTOR_ACTIONS = frozenset({
-        "open_files", "open_console", "follow_log", "open_memory", "ai_analysis",
-    })
+    _INSPECTOR_ACTIONS = frozenset(fleet_action(name).run for name in INSPECTOR_ACTIONS)
 
     def _without_inspector_keys(self, bindings: dict) -> dict:
         """*bindings* without the footer entries the visible inspector repeats."""
@@ -701,14 +618,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                         placeholder=tr("Search servers, IPs and keywords…"),
                         id="search_input",
                     )
-                    add_srv = ActionButton(
-                        tr("+ Add server"),
-                        key="n",
-                        id="fleet_add_server",
-                        tooltip=tr("Add a custom server or launch a cloud instance"),
+                    yield self._action_button(
+                        "add_server", tooltip=fleet_action("add_server").tooltip,
                     )
-                    add_srv.can_focus = False
-                    yield add_srv
                 # Memory discoverability banner — only visible when no
                 # instance has memory yet, so it stops nagging once the user
                 # has engaged with the feature. One line, action first: on a
@@ -742,12 +654,8 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                                 id="empty_fleet_text",
                             )
                             with Horizontal(id="empty_fleet_actions"):
-                                yield Button(
-                                    action_label(tr("Add custom server"), "C"),
-                                    variant="primary", id="btn_empty_add_custom",
-                                )
-                                yield Button(action_label(tr("Cloud settings"), "G"), id="btn_empty_cloud_settings")
-                                yield Button(action_label(tr("Teams"), "T"), id="btn_empty_teams")
+                                for name in ("add_custom_server", "open_cloud_settings", "open_teams"):
+                                    yield self._card_button(name)
                         yield FleetSkeleton(id="fleet_skeleton")
                         yield FleetSummaryLine("", id="fleet_summary", markup=False)
                     with Vertical(id="fleet_inspector", classes="fleet-inspector"):
@@ -756,16 +664,11 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                             id="fleet_inspector_header",
                             classes="fleet-inspector-header",
                         )
-                        yield self._inspector_button(
-                            tr("SSH connect"), "s", "fleet_btn_ssh", role="primary",
-                        )
+                        yield self._action_button("connect_ssh")
                         with Container(id="fleet_inspector_grid", classes="fleet-inspector-grid"):
-                            yield self._inspector_button(tr("Files"), "b", "fleet_btn_files")
-                            yield self._inspector_button(tr("Console"), "c", "fleet_btn_console")
-                            yield self._inspector_button(tr("Follow log"), "l", "fleet_btn_logs")
-                            yield self._inspector_button(tr("Memory"), "m", "fleet_btn_memory")
-                            yield self._inspector_button(tr("AI"), "a", "fleet_btn_ai")
-                        yield self._inspector_button(tr("All actions"), "enter", "fleet_btn_actions")
+                            for name in INSPECTOR_ACTIONS:
+                                yield self._action_button(name)
+                        yield self._action_button("open_server")
                         with Horizontal(id="fleet_values_heading"):
                             yield Static(tr("Details"), id="fleet_values_title", markup=False)
                             yield self._copy_row_button("fleet_copy_row")
@@ -798,31 +701,40 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                         yield FleetChip("provider", provider, group_title(provider))
             with Horizontal(id="fleet_fresh"):
                 yield Static("", id="fleet_updated", markup=False)
-                refresh = LinkButton(
-                    tr("Refresh"), key="r", id="fleet_refresh",
-                    tooltip=tr("Fetch the fleet again from every provider"),
-                )
-                refresh.can_focus = False
-                yield refresh
+                yield self._link_button("refresh_servers", "fleet_refresh")
 
     @staticmethod
-    def _copy_row_button(button_id: str) -> Button:
-        """The "Copy row" link beside the values (it keeps the Tab order)."""
+    def _link_button(name: str, button_id: str, **options: Any) -> LinkButton:
+        """An action as a text link with its key; it keeps the Tab order."""
+        action = fleet_action(name)
         button = LinkButton(
-            tr("Copy row"), key="y", id=button_id, classes="fleet-copy-row",
-            disabled=True, tooltip=tr("Copy the selected server's details"),
+            action.label, key=action.key, id=button_id, tooltip=action.tooltip, **options,
+        )
+        button.can_focus = False
+        return button
+
+    @classmethod
+    def _copy_row_button(cls, button_id: str) -> LinkButton:
+        """The "Copy row" link beside the values."""
+        return cls._link_button("copy_summary", button_id, classes="fleet-copy-row", disabled=True)
+
+    @staticmethod
+    def _action_button(name: str, **options: Any) -> ActionButton:
+        """An action's button with its key as a quiet hint; it keeps the Tab order."""
+        action = fleet_action(name)
+        button = ActionButton(
+            action.label, action.key, role=action.role, id=action.buttons[0], **options,
         )
         button.can_focus = False
         return button
 
     @staticmethod
-    def _inspector_button(
-        text: str, key: str, button_id: str, role: ActionRole = "default",
-    ) -> ActionButton:
-        """A quick-action button with its key as a quiet hint; it keeps the Tab order."""
-        button = ActionButton(text, key, role=role, id=button_id)
-        button.can_focus = False
-        return button
+    def _card_button(name: str) -> Button:
+        """An action's button on the empty-fleet card."""
+        action = fleet_action(name)
+        return Button(
+            action_label(action.label, action.key), variant=action.role, id=action.buttons[0],
+        )
 
     @classmethod
     def _shortcut_characters(cls) -> frozenset[str]:
@@ -3188,62 +3100,41 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         open_console(self.app, instance, pick_log=True)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        btn_id = event.button.id
         if isinstance(event.button, FleetChip):
             event.stop()
             self._press_chip(event.button)
-        elif btn_id == "fleet_refresh":
-            event.stop()
-            self.action_refresh()
-        elif btn_id == "fleet_add_server":
-            event.stop()
-            self.action_add_server()
-        elif btn_id == "btn_empty_add_custom":
-            event.stop()
-            from servonaut.screens.custom_servers import CustomServersScreen
+            return
+        action = action_of_button(event.button.id)
+        if action is None or not action.method:
+            return
+        event.stop()
+        # Called directly: a click works while a text field holds the keys back.
+        getattr(self, f"action_{action.method}")()
 
-            self.app.push_screen(
-                CustomServersScreen(open_add_form=True),
-                callback=lambda _res: self._sync_from_app_instances(),
-            )
-        elif btn_id == "btn_empty_cloud_settings":
-            event.stop()
-            open_settings = getattr(self.app, "open_settings_screen", None)
-            if callable(open_settings):
-                open_settings("aws")
-            else:
-                from servonaut.screens.settings import SettingsScreen
+    def action_add_custom_server(self) -> None:
+        """Open the custom servers with an empty form."""
+        from servonaut.screens.custom_servers import CustomServersScreen
 
-                self.app.push_screen(SettingsScreen(initial_panel="aws"))
-        elif btn_id == "btn_empty_teams":
-            event.stop()
-            from servonaut.screens.team_management import TeamManagementScreen
+        self.app.push_screen(
+            CustomServersScreen(open_add_form=True),
+            callback=lambda _res: self._sync_from_app_instances(),
+        )
 
-            self.app.switch_screen(TeamManagementScreen())
-        elif btn_id in ("fleet_copy_row", "fleet_copy_row_line"):
-            event.stop()
-            self.action_copy_row()
-        elif btn_id == "fleet_btn_ssh":
-            event.stop()
-            self.action_ssh_connect()
-        elif btn_id == "fleet_btn_files":
-            event.stop()
-            self.action_open_files()
-        elif btn_id == "fleet_btn_console":
-            event.stop()
-            self.action_open_console()
-        elif btn_id == "fleet_btn_logs":
-            event.stop()
-            self.action_follow_log()
-        elif btn_id == "fleet_btn_memory":
-            event.stop()
-            self.action_open_memory()
-        elif btn_id == "fleet_btn_ai":
-            event.stop()
-            self.action_ai_analysis()
-        elif btn_id == "fleet_btn_actions":
-            event.stop()
-            self.action_select_instance()
+    def action_cloud_settings(self) -> None:
+        """Open Settings on the cloud accounts."""
+        open_settings = getattr(self.app, "open_settings_screen", None)
+        if callable(open_settings):
+            open_settings("aws")
+            return
+        from servonaut.screens.settings import SettingsScreen
+
+        self.app.push_screen(SettingsScreen(initial_panel="aws"))
+
+    def action_open_teams(self) -> None:
+        """Go to the teams, whose servers are listed here too."""
+        from servonaut.screens.team_management import TeamManagementScreen
+
+        self.app.switch_screen(TeamManagementScreen())
 
     def action_copy_value(self) -> None:
         """Move onto the selected server's values to copy one of them."""
