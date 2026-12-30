@@ -350,7 +350,7 @@ def test_a_rotated_key_stays_in_use_while_any_wrap_points_at_it_until_the_histor
     # The latest envelope per module is always kept, so a prune alone clears it here.
     assert fake_cloud.memory.prune_history(0) == {"envelopes_removed": 1, "grant_wraps_removed": 0}
     status, deleted = _delete(fake_cloud, account, item1)
-    assert status == 200 and deleted["deleted_at"]
+    assert status == 200 and deleted["deleted"]
 
 
 def test_a_wrap_shared_by_a_teammate_keeps_the_key_in_use(fake_cloud, account):
