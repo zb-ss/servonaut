@@ -84,7 +84,7 @@ def test_a_binding_the_service_calls_not_valid_is_not_announced_as_in_use():
 
 def test_every_resolution_offered_is_one_the_command_takes():
     listed = "\n".join(vault_words.exposures(
-        {"data": [{"exposure_id": "e1", "status": "open", "item_id": "i1", "public_fingerprint": "SHA256:old"}]},
+        {"data": [{"exposure_id": "e1", "resolved_at": None, "item_id": "i1", "public_fingerprint": "SHA256:old"}]},
         "v1",
     ))
 
@@ -97,6 +97,45 @@ def test_every_resolution_offered_is_one_the_command_takes():
         assert args.resolution == resolution
         assert words in "\n".join(vault_words.exposure_resolved({"resolution": resolution}))
     assert vault_words.exposures({"data": []}, "v1") == ["No open exposures in this vault."]
+
+
+def _listed(**row):
+    base = {"exposure_id": "e1", "item_id": "i1", "reason": "member_removed", "resolved_at": None,
+            "resolution": None, "opened_at": "2026-05-04T09:30:00+00:00",
+            "subject": {"user_id": 77, "display_name": "Sam Roe"}}
+    return vault_words.exposures({"data": [{**base, **row}]}, "v1")
+
+
+def test_an_open_exposure_says_who_why_and_since_when():
+    header, line, *hints = _listed()
+
+    assert header.split()[:2] == ["Exposure", "ID"]
+    for words in ("open", "a member was removed", "Sam Roe", "2026-05-04 09:30 UTC"):
+        assert words in line
+    assert "{" not in line
+    assert hints and "--resolve" in "\n".join(hints)
+
+
+@pytest.mark.parametrize(("subject", "who"), [
+    ({"user_id": 77, "display_name": ""}, "user 77"),
+    ({"user_id": 77, "display_name": None}, "user 77"),
+    ({"user_id": 77}, "user 77"),
+    ("Deploy key for web-1", "Deploy key for web-1"),
+    (None, "-"),
+    ({}, "-"),
+])
+def test_who_an_exposure_is_about(subject, who):
+    assert f"  {who}  " in _listed(subject=subject)[1]
+
+
+def test_a_closed_exposure_says_how_and_offers_nothing():
+    lines = _listed(resolved_at="2026-05-05T10:00:00+00:00", resolution="accepted_risk")
+
+    assert len(lines) == 2 and EXPOSURE_RESOLUTIONS["accepted_risk"] in lines[1]
+
+
+def test_a_reason_without_words_is_shown_as_it_reads():
+    assert "something new" in _listed(reason="something_new")[1]
 
 
 def test_the_rotation_service_takes_exactly_these_resolutions():

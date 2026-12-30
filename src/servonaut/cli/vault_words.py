@@ -13,11 +13,15 @@ from collections.abc import Mapping
 from typing import Any
 
 from servonaut.services.vault.ca_certificates import when_label
-from servonaut.services.vault.display import EXPOSURE_RESOLUTIONS, device_status_label, safety_number, terminal_safe
+from servonaut.services.vault.display import (
+    EXPOSURE_RESOLUTIONS, device_status_label, exposure_is_open, exposure_subject, safety_number, terminal_safe,
+)
 from servonaut.services.vault.items import APP_KEY_LABELS, APP_KEY_TYPES
 
 _EXPOSURE_REASONS = {
     "member_removed": "a member was removed",
+    "member_left": "a member left the team",
+    "member_demoted": "a member became a viewer",
     "identity_compromised": "an identity was reported compromised",
     "device_compromised": "a device was reported compromised",
 }
@@ -229,14 +233,12 @@ def item(answer: Any) -> list[str]:
     """``vault show`` without ``--reveal``."""
     answer = _map(answer)
     lines = [_item_line(answer)]
-    if answer.get("deleted_at"):
-        lines.append(f"It was deleted on {when_label(answer['deleted_at'])}.")
     servers = [_text(row.get("name") or row.get("server_id")) for row in _rows(answer.get("bound_server_ids"))]
     if servers:
         lines.append(f"Assigned to: {', '.join(servers)}.")
     if answer.get("type") in APP_KEY_TYPES:
         lines.append("Servonaut uses this key itself; it is never shown.")
-    elif not answer.get("deleted_at"):
+    else:
         lines.append("Its content stays encrypted here; --reveal shows it.")
     return lines
 
@@ -345,20 +347,26 @@ def _reason(value: Any) -> str:
     return _EXPOSURE_REASONS.get(str(value)) or _text(value, "-").replace("_", " ")
 
 
+def _exposure_state(row: Mapping[str, Any]) -> str:
+    if exposure_is_open(row):
+        return "open"
+    return EXPOSURE_RESOLUTIONS.get(str(row.get("resolution"))) or _text(row.get("resolution"), "closed")
+
+
 def exposures(listed: Any, vault_id: str) -> list[str]:
     rows = _rows(_map(listed).get("data"))
     if not rows:
         return ["No open exposures in this vault."]
     table = [("Exposure ID", "State", "Why", "Who or what", "Since", "Item ID", "Exposed key")]
     for row in rows:
-        state = _text(row.get("status"), "unknown").replace("_", " ")
+        who = exposure_subject(row, lambda user_id: f"user {user_id}")
         table.append((
-            _text(row.get("exposure_id")), state, _reason(row.get("reason")), _text(row.get("subject"), "-"),
-            _when(row.get("created_at"), "-"), _text(row.get("item_id")), _text(row.get("public_fingerprint"), "-"),
+            _text(row.get("exposure_id")), _exposure_state(row), _reason(row.get("reason")), _text(who, "-"),
+            _when(row.get("opened_at"), "-"), _text(row.get("item_id")), _text(row.get("public_fingerprint"), "-"),
         ))
     widths = [max(len(row[column]) for row in table) for column in range(len(table[0]))]
     lines = ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in table]
-    if any(row.get("status") == "open" for row in rows):
+    if any(exposure_is_open(row) for row in rows):
         base = f"servonaut vault exposures --vault {terminal_safe(vault_id)}"
         lines.append(f"Replace an exposed SSH key with `{base} --rotate-ssh <item ID> --team <team> "
                      "--server <server ID>`,")
