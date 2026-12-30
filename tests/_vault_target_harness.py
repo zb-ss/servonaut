@@ -119,8 +119,10 @@ class FakeVaultService:
         self._rec("list_exposures", vault_id=vault_id)
         await self._wait_for_gate()
         return {"data": [
-            {"exposure_id": "e-1", "item_id": f"{vault_id[:2]}-k1", "subject": self.exposure_subject, "reason": self.exposure_subject},
-            {"exposure_id": "e-2", "item_id": f"{vault_id[:2]}-k2", "subject": "Spare key", "reason": "shared"},
+            {"exposure_id": "e-1", "item_id": f"{vault_id[:2]}-k1", "reason": self.exposure_subject,
+             "subject": {"user_id": 77, "display_name": self.exposure_subject}},
+            {"exposure_id": "e-2", "item_id": f"{vault_id[:2]}-k2", "reason": "member_left",
+             "subject": {"user_id": 78, "display_name": "Sam Roe"}},
         ]}
 
     async def rotate(self, *, vault_id: str, **kw: Any) -> str:

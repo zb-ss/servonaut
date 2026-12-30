@@ -5,8 +5,10 @@ from __future__ import annotations
 import locale
 import logging
 import os
+import re
 import sys
 from pathlib import Path
+from typing import Iterable, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +59,12 @@ def resolve_secret(value: str, *, warn_unreadable: bool = True) -> str:
 
     # file:/path syntax
     if value.startswith('file:'):
-        file_path = Path(value[5:]).expanduser()
+        try:
+            file_path = Path(value[5:]).expanduser()
+        except RuntimeError:  # "~name" of a user this computer doesn't have
+            if warn_unreadable:
+                logger.warning("Secret file not found or unreadable: %s", value[5:])
+            return ''
         try:
             return _read_secret_file(file_path).strip()
         except (OSError, UnicodeError):
@@ -67,6 +74,59 @@ def resolve_secret(value: str, *, warn_unreadable: bool = True) -> str:
 
     # Plain text
     return value
+
+
+# A variable name shown back to the person. A password that happens to start with "$" is read as a
+# reference too, so only something written like a variable name is repeated.
+_SHOWN_VARIABLE = re.compile(r"[A-Z_][A-Z0-9_]{0,127}|[a-z][a-z0-9]*(_[a-z0-9]+)+")
+
+
+def unresolved_reason(value: str) -> str:
+    """Why the reference *value* yields nothing, or "" (also for plain text and no value).
+
+    Names the file or variable, never what it holds. The text is for the person
+    at this computer: it may contain a path.
+    """
+    if not isinstance(value, str) or not is_secret_ref(value):
+        return ""
+    if value.startswith('$'):
+        name = value[1:]
+        content = os.environ.get(name)
+        if content:
+            return ""
+        shown = f"${name}" if _SHOWN_VARIABLE.fullmatch(name) else "it names"
+        return f"the variable {shown} is {'not set' if content is None else 'empty'}"
+    path = value[5:]
+    try:
+        expanded = Path(path).expanduser()
+    except RuntimeError:  # "~name" of a user this computer doesn't have
+        return f"the file {path} can't be found"
+    try:
+        content = _read_secret_file(expanded)
+    except FileNotFoundError:
+        return f"the file {path} is missing"
+    except (OSError, UnicodeError):
+        return f"the file {path} can't be read as text"
+    return "" if content.strip() else f"the file {path} is empty"
+
+
+class UnreadReferenceError(Exception):
+    """A configured reference yields nothing. Found on this computer: nobody was asked."""
+
+
+def reference_problem(what: str, settings: Iterable[Tuple[str, str]]) -> str:
+    """A sentence for the references in *settings* that yield nothing, or "".
+
+    Args:
+        what: What could not be read, as in "Hetzner Cloud API token".
+        settings: ``(setting name, configured value)`` pairs.
+    """
+    reasons = [
+        f"{reason} ({setting})"
+        for setting, value in settings
+        if (reason := unresolved_reason(value))
+    ]
+    return f"The {what} could not be read: {'; '.join(reasons)}." if reasons else ""
 
 
 def is_secret_ref(value: str) -> bool:

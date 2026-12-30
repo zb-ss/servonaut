@@ -83,7 +83,7 @@ def test_a_first_set_up_never_writes_over_an_identity(tmp_path) -> None:
     first = _set_up(path)
     written = path.read_bytes()
 
-    with pytest.raises(IdentityStoreError, match="already exists"):
+    with pytest.raises(IdentityStoreError, match="already has vault keys"):
         late.save_new(local)
     late.wipe()  # what a failed set-up does next
 

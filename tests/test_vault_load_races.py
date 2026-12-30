@@ -100,7 +100,7 @@ async def test_exposure_actions_after_the_race_never_target_the_other_vault_keyb
         service.calls.clear()
         await press(app, pilot, "vault_resolve_exposure")
         if type(app.screen).__name__ == "VaultExposureActionModal":
-            app.screen.dismiss({"resolution": "accepted", "note": ""})
+            app.screen.dismiss({"resolution": "accepted_risk", "note": ""})
             await settle(app, pilot)
         await press(app, pilot, "vault_rotate_exposure")
         if type(app.screen).__name__ == "VaultExposureActionModal":
@@ -118,7 +118,7 @@ async def test_exposure_actions_still_reach_the_vault_whose_exposures_are_shown(
     async with _held("vault_exposures", nothing) as (app, pilot, screen, service):
         service.calls.clear()
         await press(app, pilot, "vault_resolve_exposure")
-        app.screen.dismiss({"resolution": "accepted", "note": ""})
+        app.screen.dismiss({"resolution": "accepted_risk", "note": ""})
         await settle(app, pilot)
         await press(app, pilot, "vault_rotate_exposure")
         app.screen.dismiss({"team": "ops", "servers": "web-1"})

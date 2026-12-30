@@ -453,7 +453,8 @@ class TestUnavailablePrimary:
             registry.account("hetzner")
         message = str(refused.value)
         assert message.startswith("No Hetzner account is available (hetzner: ")
-        assert "; staging: No API token resolved for this Hetzner project" in message
+        assert "; staging: The Hetzner Cloud API token could not be read: " in message
+        assert "$SERVONAUT_TEST_UNSET_STAGING_TOKEN is not set (its api_token setting)" in message
 
     def test_the_primarys_reason_is_not_doubly_punctuated(self, monkeypatch):
         registry = self._registry(monkeypatch)

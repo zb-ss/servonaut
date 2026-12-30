@@ -34,6 +34,11 @@ _SERVERS = {
 
 _NO_SERVERS = "No shared servers in this team: share one from Team management."
 
+_SERVICE_FAULT = (
+    "the Servonaut service had a problem and nothing is wrong with your setup; try again later"
+    "; HTTP 503, server_error"
+)
+
 
 class _PickerService:
     """Answers the picker calls the way the vault command service does."""
@@ -265,13 +270,13 @@ async def test_import_binding_preselects_a_single_team_and_server() -> None:
         (
             _PickerService(team_error=APIError(code="server_error", message="server text", status=503)),
             None,
-            "Could not load your teams (HTTP 503, server_error).",
+            f"Could not load your teams ({_SERVICE_FAULT}).",
         ),
         (_PickerService(servers={"ops": []}), "ops", _NO_SERVERS),
         (
             _PickerService(server_errors={"ops": APIError(code="server_error", message="server text", status=503)}),
             "ops",
-            "Could not load this team's servers (HTTP 503, server_error).",
+            f"Could not load this team's servers ({_SERVICE_FAULT}).",
         ),
     ],
     ids=["no-teams", "teams-fail", "no-servers", "servers-fail"],
@@ -597,7 +602,7 @@ class _ScreenService(_PickerService):
         return [{"vault_id": "vault-1", "kind": "team", "name": "Ops", "my_grant": {"version": 1}, "counts": {}}]
 
     async def list_exposures(self, *, vault_id):
-        return {"data": [{"exposure_id": "e-1", "item_id": "item-1", "subject": "member", "reason": "member_removed"}]}
+        return {"data": [{"exposure_id": "e-1", "item_id": "item-1", "subject": {"user_id": 77, "display_name": "Sam Roe"}, "reason": "member_removed"}]}
 
     async def rotate_ssh_key(self, **kwargs):
         self.rotations.append(kwargs)

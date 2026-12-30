@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import getpass
 import json
 import logging
 import os
@@ -24,7 +23,7 @@ import unicodedata
 from collections.abc import Sequence
 from typing import Any
 
-from servonaut.cli.prompting import ctrl_c_interrupts
+from servonaut.cli.prompting import ctrl_c_interrupts, read_hidden
 
 logger = logging.getLogger(__name__)
 
@@ -336,8 +335,7 @@ async def _run_manual(args: argparse.Namespace) -> int:
     }
     password = ""
     while not password:
-        with ctrl_c_interrupts():
-            password = getpass.getpass("Password (not shown): ")
+        password = read_hidden("Password (not shown): ")
     label = args.label.strip() or _ask_text("Label", default="", default_hint="none")
 
     token = tools.open_db_staging_batch().stage(DBCandidate(password=password, **preview))

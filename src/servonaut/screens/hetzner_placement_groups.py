@@ -17,6 +17,7 @@ from textual.widgets import Button, Footer, Input, Label, Select, Static
 from servonaut.i18n import tr, trn
 from servonaut.screens._hetzner_placement_display import PlacementConfirmation, placement_display
 from servonaut.screens._provider_accounts import (
+    hetzner_token_problem,
     UnknownAccountError, account_service, registry_for, show_account_labels, shown_label,
 )
 from servonaut.utils.markup import inert_text, literal, message_content
@@ -443,7 +444,9 @@ class HetznerPlacementGroupsScreen(WorkspaceScreen):
         self._render_servers()
         project = self._project()
         if project is None:
-            self._set_loading(tr("Hetzner Cloud is not configured. Set up a project in Settings."))
+            self._set_loading(
+                hetzner_token_problem(self.app) or tr("Hetzner Cloud is not configured. Set up a project in Settings."),
+            )
             return
         self._set_loading(tr("Loading placement groups…"), loading=True)
         self.run_worker(self._load_groups(project, self._generation, preferred), group="placement_read", exclusive=True)

@@ -14,6 +14,7 @@ altogether, keeping only how many entries each had.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from servonaut.services.redaction_service import RedactionService
@@ -508,7 +509,25 @@ class _IdentifierCollector:
             for tag_value in tags.values():
                 self.add_name(tag_value)
 
+    def add_secret_files(self, node: Any) -> None:
+        """Every ``file:`` reference in the config: its path can name the user or a server."""
+        if isinstance(node, dict):
+            node = list(node.values())
+        if isinstance(node, list):
+            for value in node:
+                self.add_secret_files(value)
+        elif isinstance(node, str) and node.startswith("file:"):
+            path = node[5:]
+            written = [node, path]
+            try:
+                written.append(str(Path(path).expanduser()))
+            except RuntimeError:  # "~name" of a user this computer doesn't have
+                pass
+            for text in written:
+                self.add(text, self._redaction.redact_file_path)
+
     def add_config(self, config: Dict[str, Any]) -> None:
+        self.add_secret_files(config)
         for server in _items(config, "custom_servers"):
             self.add_instance(server)
         for instance_id, key_path in _mapping(config, "instance_keys").items():

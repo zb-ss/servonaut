@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -189,14 +189,14 @@ def test_lookup_events_uses_config_lookback_hours(service):
     mock_client = MagicMock()
     mock_client.lookup_events.return_value = mock_response
 
-    before = datetime.utcnow()
+    before = datetime.now(timezone.utc)
 
     with patch("boto3.client", return_value=mock_client):
         asyncio.run(
             service.lookup_events(region="us-east-1")
         )
 
-    after = datetime.utcnow()
+    after = datetime.now(timezone.utc)
     call_kwargs = mock_client.lookup_events.call_args[1]
     start_time = call_kwargs["StartTime"]
 

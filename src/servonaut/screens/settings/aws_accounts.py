@@ -205,7 +205,7 @@ class AwsAccountsSection(AccountsSection):
         )
 
     def on_mount(self) -> None:
-        super().on_mount()
+        # Textual runs the base class's handler too, after this one.
         self.query_one("#aws_account_form").display = False
 
     # ------------------------------------------------------------------

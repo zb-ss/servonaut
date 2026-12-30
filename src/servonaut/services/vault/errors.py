@@ -14,7 +14,9 @@ from typing import Any
 
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError, VaultFormatRequiredError
 from servonaut.services.client_identity import format_update_required_message, get_client_identity
+from servonaut.services.retry_after import retry_after_seconds, wait_text
 from servonaut.services.version_policy import compare_versions
+from servonaut.utils.validation import ValidationError
 
 from .crypto import IntegrityError, UnknownSignerError
 from .display import strip_terminal_controls, terminal_safe
@@ -50,6 +52,8 @@ class StartOverRefused(VaultUserError):
         self, code: str, reason: str = "", *, from_service: bool = False,
         earlier_request_unanswered: bool = False, opens_here: bool = True,
     ) -> None:
+        if code == "rate_limited":
+            reason = reason or wait_text(None)
         text = (_START_OVER_REFUSALS.get(code) or _START_OVER_REFUSALS["refused"]).format(reason=reason)
         if earlier_request_unanswered:
             # Nothing about this attempt says what became of the earlier one.
@@ -227,6 +231,26 @@ RECOVERY_KEY_NOT_THIS_IDENTITY = (
     "identity, or it was replaced by Rotate recovery key or Reset identity"
 )
 
+# Said instead of NO_LOCAL_IDENTITY while this computer has a key file that was not opened.
+KEYS_UNREADABLE = (
+    "the vault keys on this computer could not be opened: run `servonaut vault status`, "
+    "which says what to do next"
+)
+
+
+def keys_of_another_account(key_file: str) -> str:
+    """Said by every way that would replace the key file of another account; nothing names whose it is."""
+    return (
+        "the vault keys on this computer belong to another Servonaut account, so they were not replaced. "
+        f"Sign in as that account, or move {key_file} somewhere safe to use this account here; "
+        "to switch back, swap the two files"
+    )
+
+
+class VaultDeviceRejected(VaultUserError):
+    """A waiting device's request was rejected, and the service took the rejection."""
+
+
 # Shown wherever an operation needs this device's vault identity and there is none.
 NO_LOCAL_IDENTITY = (
     "this device has no vault identity yet; run `servonaut vault setup` on your first device, "
@@ -371,7 +395,7 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     "mfa_required": "this needs a recent second factor; run `servonaut login --force`, then repeat",
     "vault_read_only": "the Servonaut service is not accepting vault changes right now; try again later",
     "feature_disabled": "this is switched off on the Servonaut service right now; try again later",
-    "rate_limited": "too many requests; wait a minute and try again",
+    "rate_limited": "too many requests; {reason}",
     "not_personal": "only your own personal vault can be removed",
     "no_local_identity": (
         "this computer has no vault identity yet. If no other computer has it either and your recovery key is "
@@ -457,6 +481,56 @@ def is_feature_disabled(exc: BaseException, feature: str) -> bool:
     return details.get("feature") == feature
 
 
+_SUPPORT = f"if this stays so, contact support at {CONTACT_URL}"
+
+# A fixed sentence for every other failure class of this package, by class name (the classes live in
+# modules that import this one). A subclass without its own entry takes its parent's.
+_CLASS_REASONS = {
+    "VaultStateError": f"the vault's data is not what this computer expected; try again, and {_SUPPORT}",
+    "VaultChainAheadError": "the vault changed while it was being read; try again",
+    "VaultItemNotTrustedError": (
+        f"an item in this vault could not be verified, so it was not used; {_SUPPORT}"
+    ),
+    "BindingDestinationChangedError": SERVER_MOVED_SINCE_BINDING,
+    "IdentityPinChangedError": (
+        "a member's vault identity changed since it was approved on this computer; "
+        "compare their new safety number with them and approve it before you go on"
+    ),
+    "IdentityProtocolError": (
+        "a step for your vault identity could not be verified; run `servonaut vault status`, "
+        "which shows where this computer stands, then try again"
+    ),
+    "RecoveryKeyMismatchError": RECOVERY_KEY_NOT_THIS_IDENTITY,
+    "LocalStateError": (
+        "this computer's vault records could not be used, or the service showed something older than "
+        f"they hold; try again, and {_SUPPORT}"
+    ),
+    "VaultHeadMovedError": "the vault changed while it was being read; try again",
+    "CertificateValidationError": (
+        f"the SSH certificate data did not pass this computer's checks, so it was not used; {_SUPPORT}"
+    ),
+    "IssuanceAuditError": (
+        f"the certificate issuance log could not be verified on this computer; run the audit again, and {_SUPPORT}"
+    ),
+    "KnownHostsError": (
+        "the team's known_hosts file could not be written; check the server names and ports, and that "
+        "only you can write to the .servonaut folder in your home directory"
+    ),
+    "ReadOnlyVaultProviderError": (
+        "a vault's secrets cannot be changed this way; use the Vault screen or `servonaut vault`"
+    ),
+    "VaultCryptoError": f"vault data or a key could not be read; try again, and {_SUPPORT}",
+    "UnreadableAnswer": "the service's answer about the vault could not be read; try again, or update Servonaut",
+}
+
+
+def _class_reason(exc: BaseException) -> str | None:
+    for cls in type(exc).__mro__:
+        if cls.__module__.startswith(f"{__package__}.") and cls.__name__ in _CLASS_REASONS:
+            return _CLASS_REASONS[cls.__name__]
+    return None
+
+
 _FORMAT_REASONS = {
     "vault_format_2":
         "this vault uses the new vault format, which this version of Servonaut cannot open; update Servonaut",
@@ -531,8 +605,30 @@ def is_unverified_data(exc: BaseException) -> bool:
 def loggable_failure(exc: BaseException) -> str:
     """The exception class and, for an API refusal, its status and code: never a message that may hold names."""
     if isinstance(exc, APIError):
-        return f"{type(exc).__name__}: {vault_failure_reason(exc)}"
+        # A used-up limit or a service fault is long on screen: the log needs its status and code only.
+        reason = _status_text(exc) if _is_service_fault(exc) else vault_failure_reason(exc)
+        return f"{type(exc).__name__}: {reason}"
     return type(exc).__name__
+
+
+def _is_service_fault(exc: APIError) -> bool:
+    """Whether *exc* is a 429 or 5xx that no more specific sentence explains."""
+    return (
+        (exc.status == 429 or (exc.status or 0) >= 500)
+        and exc.code not in _ACTIONABLE_CODES
+        and exc.code not in ("feature_disabled", "device_not_active")
+    )
+
+
+def _status_text(exc: APIError) -> str:
+    """The HTTP status, the service's code and the refused field: nothing else the service sent."""
+    code = exc.code if isinstance(exc.code, str) and _SAFE_CODE.fullmatch(exc.code) else None
+    status = f"HTTP {exc.status}" if exc.status else "request error"
+    reason = f"{status}, {code}" if code else status
+    field = exc.details.get("field") if isinstance(exc.details, dict) else None
+    if isinstance(field, str) and _SAFE_FIELD.fullmatch(field):
+        reason += f", field {field}"
+    return reason
 
 
 def _failure_reason(exc: BaseException) -> str:
@@ -570,15 +666,19 @@ def _failure_reason(exc: BaseException) -> str:
         feature = _PLAN_FEATURES.get(str(details.get("feature")))
         return f"your plan does not include {feature}" if feature else "your plan does not include this feature"
     if isinstance(exc, APIError):
-        code = exc.code if isinstance(exc.code, str) and _SAFE_CODE.fullmatch(exc.code) else None
-        status = f"HTTP {exc.status}" if exc.status else "request error"
-        reason = f"{status}, {code}" if code else status
-        field = exc.details.get("field") if isinstance(exc.details, dict) else None
-        if isinstance(field, str) and _SAFE_FIELD.fullmatch(field):
-            reason += f", field {field}"
-        return reason
+        if not _is_service_fault(exc):
+            return _status_text(exc)
+        if exc.status == 429:
+            said = f"too many requests; {wait_text(retry_after_seconds(exc))}"
+        else:
+            said = "the Servonaut service had a problem and nothing is wrong with your setup; try again later"
+        # No brackets: callers put the whole reason in brackets themselves.
+        return f"{said}; {_status_text(exc)}"
     if is_transport_failure(exc):
         return NO_ANSWER
     if is_unverified_data(exc):
         return NOT_VERIFIED
-    return type(exc).__name__
+    if isinstance(exc, ValidationError):
+        # Written on this computer; it quotes what was typed.
+        return str(exc).rstrip(".")
+    return _class_reason(exc) or type(exc).__name__

@@ -399,16 +399,24 @@ class VaultCloud(VaultRecovery):
     @staticmethod
     def _mark_rotation_due(vault: dict[str, Any]) -> None:
         last = vault["rotation"].get("last_rotated_at")
-        vault["rotation"] = {"required": True, "required_since": _now(), "reasons": ["member_removed"],
-                             "last_rotated_at": last}
+        now = _now()
+        vault["rotation"] = {"required": True, "required_since": now, "last_rotated_at": last,
+                             "reasons": [{"reason": "member_removed", "subject_user_id": MEMBER_USER_ID, "at": now}]}
 
-    def open_exposure(self, vault_id: str, item_id: str, *, public_fingerprint: str, subject: str = "member") -> str:
+    def open_exposure(self, vault_id: str, item_id: str, *, public_fingerprint: str,
+                      subject_name: str = "Former Member") -> str:
         """Control: record that a removed member had fetched this item's key."""
         with self._lock:
             exposure_id = str(uuid.uuid4())
+            now = _now()
+            item = self._items.get(vault_id, {}).get(item_id, {})
             self._exposures.setdefault(vault_id, []).append({
-                "exposure_id": exposure_id, "item_id": item_id, "public_fingerprint": public_fingerprint,
-                "subject": subject, "reason": "member_removed", "status": "open", "created_at": _now(),
+                "exposure_id": exposure_id, "item_id": item_id, "item_type": item.get("type", "ssh_key"),
+                "public_fingerprint": public_fingerprint, "reason": "member_removed",
+                "subject": {"user_id": MEMBER_USER_ID, "display_name": subject_name},
+                "subject_fetched": True, "subject_last_fetched_at": now, "bound_servers": [],
+                "opened_at": now, "resolved_at": None, "resolved_by_user_id": None,
+                "resolution": None, "resolution_note": None,
             })
             return exposure_id
 
@@ -942,11 +950,11 @@ class VaultCloud(VaultRecovery):
             if created or not self._role(vault, user_id):
                 continue
             row = self._vault_payload(vault, user_id)
-            # Only the single team vault carries the people; list rows do not.
+            # Only the single vault carries the people and the key history; list rows do not.
             row.pop("roster", None)
             row.pop("identities", None)
-            if self._newer:
-                row["my_grant_version"] = (row.get("my_grant") or {}).get("version")
+            row.pop("versions", None)
+            row["my_grant_version"] = (row.get("my_grant") or {}).get("version")
             if created is not None and row.get("my_grant") is None:
                 row["my_role"] = "viewer"
             (rows if created is None else last).append(row)
@@ -1039,8 +1047,7 @@ class VaultCloud(VaultRecovery):
         roster = self._roster(vault)
         live_item_count = sum(not item.get("deleted_at") for item in self._items.get(vault["vault_id"], {}).values())
         open_exposure_count = sum(
-            exposure.get("status", "open") == "open"
-            for exposure in self._exposures.get(vault["vault_id"], [])
+            exposure["resolved_at"] is None for exposure in self._exposures.get(vault["vault_id"], [])
         )
         answer = {key: copy.deepcopy(vault[key]) for key in ("vault_id", "kind", "scope", "team", "owner_user_id", "name", "grant_policy", "current_version", "rotation", "created_at", "updated_at")}
         answer.update({"versions": copy.deepcopy(vault["versions"]), "my_grant": copy.deepcopy(vault["grants"].get(user_id)), "my_role": role,
@@ -1053,21 +1060,23 @@ class VaultCloud(VaultRecovery):
         placeholders = [
             {"escrow_id": escrow_id, "label": "Office safe", "enc_public_key": base64.b64encode(bytes(32)).decode(),
              "owner_identity_id": vault["versions"][0]["creator_identity_id"],
-             "signature": base64.b64encode(bytes(64)).decode(), "created_at": vault["created_at"], "revoked_at": None}
+             "signature": base64.b64encode(bytes(64)).decode(), "created_at": vault["created_at"], "revoked_at": None,
+             "granted_version": None}
             for escrow_id in self._escrows.get(vault["vault_id"], [])
         ]
         if self._capabilities is not None:
             answer["capabilities"] = list(self._capabilities)
         escrow = [
-            {key: row[key] for key in ("escrow_id", "label", "enc_public_key", "owner_identity_id", "signature", "created_at", "revoked_at")}
+            {**{key: row[key] for key in ("escrow_id", "label", "enc_public_key", "owner_identity_id", "signature",
+                                          "created_at", "revoked_at")},
+             "granted_version": (row["grant"] or {}).get("version")}
             for row in vault.get("escrow", {}).values()
         ]
         answer["escrow"] = placeholders + escrow
         if vault["kind"] == "team":
             answer["roster"] = [
-                {**copy.deepcopy(entry), "grant": copy.deepcopy(vault["grants"].get(entry["user_id"])),
-                 **({"approval": copy.deepcopy(record)}
-                    if (record := vault.get("approval_records", {}).get(entry["user_id"])) else {})}
+                _roster_row(entry, vault["grants"].get(entry["user_id"]),
+                            vault.get("approval_records", {}).get(entry["user_id"]))
                 for entry in roster
             ]
             answer["identities"] = self._referenced_identities(vault, roster)
@@ -1439,7 +1448,17 @@ class VaultCloud(VaultRecovery):
                     "updated_at": _now(),
                 })
             vault["rotation"] = {"required": False, "required_since": None, "reasons": [], "last_rotated_at": _now()}
-            return 200, {"vault": self._vault_payload(vault, user_id), "accepted": grant_result["accepted"]}
+            granted = {grant["recipient_user_id"] for grant in grant_result["accepted"]}
+            return 200, {
+                "current_version": old_version + 1, "retired_version": old_version,
+                "items_rewrapped": len(rewraps), "grants_created": len(granted),
+                "skipped_recipients": [
+                    {"user_id": entry["user_id"], "status": entry.get("status")}
+                    for entry in vault.get("roster", [])
+                    if entry.get("status") != "removed" and entry["user_id"] not in granted
+                ],
+                "rotation": {key: vault["rotation"][key] for key in ("required", "required_since", "reasons")},
+            }
 
     def _item_rewraps(
         self, vault_id: str, records: object, version: int, identity: dict[str, Any],
@@ -1473,17 +1492,23 @@ class VaultCloud(VaultRecovery):
         return rewraps
 
     def item_payload(self, item: dict[str, Any]) -> dict[str, Any]:
-        """Item metadata includes team bindings, never personal bindings."""
+        """Item metadata includes team bindings, never personal bindings.
+
+        A deleted item says so in ``deleted`` and ``tombstone``, as the service does.
+        """
         with self._lock:
             payload = copy.deepcopy(item)
-            team = self._vaults[item["vault_id"]].get("team") or {}
+            deleted_at = payload.pop("deleted_at", None)
+            payload["deleted"] = deleted_at is not None
+            payload["tombstone"] = payload.pop("tombstone", None) if deleted_at is not None else None
+            team = self._vaults.get(item.get("vault_id"), {}).get("team") or {}
             servers = self._shared_servers(str(team.get("slug") or ""))
             payload["bound_server_ids"] = [
                 {"server_id": str(server["id"]), "name": server.get("name")}
                 for server in servers
                 if (binding := self._bindings.get(("team", str(server["id"]))))
-                and binding.get("vault_id") == item["vault_id"]
-                and binding.get("vault_item_id") == item["item_id"]
+                and binding.get("vault_id") == item.get("vault_id")
+                and binding.get("vault_item_id") == item.get("item_id")
             ]
             return payload
 
@@ -1514,7 +1539,13 @@ class VaultCloud(VaultRecovery):
                     self._other_member_bindings.pop((vault_id, item_id), None)
             item["deleted_at"] = _now()
             item["revision"] += 1
-            return 200, {"item_id": item_id, "revision": item["revision"], "deleted_at": item["deleted_at"]}
+            item["tombstone"] = {
+                "deleted_at": item["deleted_at"], "revision": item["revision"],
+                "deleter_identity_id": body.get("deleter_identity_id"), "signature": body.get("signature"),
+            }
+            answer = self.item_payload(item)
+            answer.pop("ciphertext", None)
+            return 200, answer
 
     # ------------------------------------------------------------------
     # SSH certificate authority. Routes and the Python-only
@@ -2114,6 +2145,20 @@ class VaultCloud(VaultRecovery):
             return 200, self._enrollment_summary(job)
 
 
+def _roster_row(entry: dict[str, Any], grant: Optional[dict[str, Any]],
+                approval: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """A roster entry as the service sends it; the stand-in's own notes stay inside."""
+    return {
+        "user_id": entry["user_id"], "display_name": entry.get("display_name") or entry.get("name"),
+        "email": entry.get("email"), "role": entry.get("role"),
+        "identity": copy.deepcopy(entry.get("identity")), "status": entry.get("status"),
+        "grant": {key: grant.get(key) for key in ("version", "granter_identity_id", "created_at")} if grant else None,
+        "approval": copy.deepcopy(approval) or None,
+        "previous_identity_fingerprint": entry.get("previous_identity_fingerprint"),
+        "waiting_since": entry.get("waiting_since"),
+    }
+
+
 def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) -> None:
     """Register strict Vault routes. Fixed paths come before parameter paths."""
 
@@ -2453,7 +2498,8 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
         wanted = request.query.get("status", "open")
         rows = []
         for exposure in vault._exposures.get(vault_id, []):
-            if wanted != "all" and exposure.get("status", "open") != wanted:
+            state = "open" if exposure["resolved_at"] is None else "resolved"
+            if wanted != "all" and state != wanted:
                 continue
             row = copy.deepcopy(exposure)
             # The service names the key the vault holds now; replacing it
@@ -2462,7 +2508,9 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
             row["current_public_fingerprint"] = current
             row["key_replaced"] = current is not None and current != exposure.get("public_fingerprint")
             rows.append(row)
-        return web.json_response({"data": rows, "meta": {"next_cursor": None}})
+        open_count = sum(row["resolved_at"] is None for row in vault._exposures.get(vault_id, []))
+        return web.json_response({"data": rows, "meta": {"next_cursor": None, "has_more": False,
+                                                         "open_count": open_count}})
 
     async def exposure_resolve(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
@@ -2474,10 +2522,10 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
             return _problem("resolution")
         for exposure in vault._exposures.get(vault_id, []):
             if exposure.get("exposure_id") == exposure_id:
-                if exposure.get("status", "open") != "open":
+                if exposure["resolved_at"] is not None:
                     return _error("already_resolved", "This exposure is already resolved", 409)
-                exposure.update({"status": "resolved", "resolution": body["resolution"],
-                                 "note": body.get("note", ""), "resolved_at": _now()})
+                exposure.update({"resolution": body["resolution"], "resolution_note": body.get("note", ""),
+                                 "resolved_at": _now(), "resolved_by_user_id": device.user_id})
                 return web.json_response(copy.deepcopy(exposure))
         return _not_found()
 

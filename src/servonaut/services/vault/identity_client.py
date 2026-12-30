@@ -10,6 +10,7 @@ from typing import Any, Mapping
 from servonaut.services.api_client import APIError, APIClient
 from servonaut.services.memory.crypto import secure_zero
 
+from .errors import NO_LOCAL_IDENTITY, VaultUserError
 from .crypto import (
     IntegrityError,
     device_commitment,
@@ -35,7 +36,7 @@ class IdentityProtocolError(RuntimeError):
     """The server response violated a client-side identity invariant."""
 
 
-class NoLocalIdentityError(IdentityProtocolError):
+class NoLocalIdentityError(IdentityProtocolError, VaultUserError):
     """This computer holds no unlocked vault identity, so it cannot sign the request."""
 
 
@@ -526,7 +527,8 @@ class IdentityClient:
     def _required_identity(self) -> LocalIdentity:
         identity = self._store.identity
         if identity is None:
-            raise NoLocalIdentityError("A local Team Vault identity is required")
+            reason = getattr(self._store, "missing_identity_reason", None)
+            raise NoLocalIdentityError(reason() if callable(reason) else NO_LOCAL_IDENTITY)
         return identity
 
     def _required_pending(self) -> PendingDevice:

@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from servonaut.cli import vault, vault_start_over
+from servonaut.cli import prompting, vault, vault_start_over
 from servonaut.services.memory import key_custody
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.command_service import VaultCommandService
@@ -195,14 +195,13 @@ def test_ctrl_c_stops(monkeypatch, capsys):
 def test_ctrl_c_right_after_the_question_shows_stops(monkeypatch, capsys):
     """The keypress counts from the moment the prompt is visible, not a moment later."""
     service = Service()
-    tell = vault_start_over._tell
 
-    def tell_then_press(text, *, end="\n"):
-        tell(text, end=end)
+    def print_then_press(text, **options):
+        print(text, **options)
         if "Enter to stop" in text:
             os.kill(os.getpid(), signal.SIGINT)
 
-    monkeypatch.setattr(vault_start_over, "_tell", tell_then_press)
+    monkeypatch.setattr(prompting, "print", print_then_press, raising=False)
     before = signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
         status, _out, err = run(service, monkeypatch, capsys, typed="Personal\n")
@@ -443,6 +442,7 @@ def test_status_names_the_command_only_when_it_can_act(row, command):
 def _escrow_service(*, shared: bool, refusal=None):
     return SimpleNamespace(
         others_can_read=AsyncMock(return_value=shared), waits_for_update=AsyncMock(return_value=False),
+        refuse_closed_vault=AsyncMock(return_value=None),
         setup_escrow=AsyncMock(return_value={"escrow_id": "e"}),
         escrow_recovery_refusal=AsyncMock(return_value=refusal),
         recover_escrow=AsyncMock(return_value={"success": True}),
@@ -472,8 +472,20 @@ def test_setting_up_a_recovery_key_says_its_limit_first(
     service = _escrow_service(shared=shared)
     status, err = escrow(
         service, monkeypatch, capsys, "setup", "--label", "paper", typed=typed, terminal=terminal)
-    assert ("cannot yet open a personal vault with this key" in err) is said
+    assert ("cannot yet open a personal vault with it" in err) is said
     assert service.setup_escrow.await_count == int(made) and status == (0 if made else 5)
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["read", "not read"])
+def test_a_closed_vault_is_refused_before_the_limit_is_asked_about(monkeypatch, capsys, shared):
+    service = _escrow_service(shared=shared)
+    service.refuse_closed_vault.side_effect = VaultUserError("closed, in words")
+
+    status, err = escrow(service, monkeypatch, capsys, "setup", "--label", "paper", typed="y\n")
+
+    assert status == 1 and "closed, in words" in err and "[y/N]" not in err
+    assert "cannot yet open a personal vault" not in err
+    service.setup_escrow.assert_not_awaited()
 
 
 def test_a_recovery_that_cannot_work_never_asks_for_the_key(monkeypatch, capsys):

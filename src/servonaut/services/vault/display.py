@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
+
+from . import crypto
 
 # Bidirectional-text controls that can make a shown name read differently.
 _BIDI_CONTROLS = frozenset("‎‏‪‫‬‭‮⁦⁧⁨⁩")
@@ -105,6 +107,48 @@ _MEMBER_STATUS_LABELS = {
     "granted": "Has access",
     "not_eligible": "No vault access (viewer)",
 }
+
+# A grant run's note on a vault that only its recovery key opens: kept for the wording, not part of --json.
+RECOVERY_KEY_ONLY = "recovery_key_only"
+
+# How an exposure can be closed, as `--resolution` takes it, with the words for each.
+EXPOSURE_RESOLUTIONS = {
+    "rotated": "the key was replaced",
+    "accepted_risk": "accepted risk",
+    "not_deployed": "the key is not on any server",
+}
+
+def exposure_is_open(row: Mapping[str, Any]) -> bool:
+    """Whether nobody has closed this exposure yet."""
+    return not row.get("resolved_at")
+
+
+def exposure_subject(row: Mapping[str, Any], unnamed: Callable[[str], str]) -> str:
+    """Who or what an exposure is about, or "" where the answer does not say.
+
+    The subject is a member (``user_id`` and ``display_name``); a member
+    without a name is worded by *unnamed*. A subject in plain text is kept.
+    """
+    subject = row.get("subject")
+    if isinstance(subject, str):
+        return subject
+    if not isinstance(subject, Mapping):
+        return ""
+    name = subject.get("display_name")
+    if isinstance(name, str) and name.strip():
+        return name
+    user_id = subject.get("user_id")
+    return unnamed(str(user_id)) if user_id not in (None, "") else ""
+
+
+def safety_number(fingerprint: Any) -> str:
+    """The safety number of *fingerprint* (hex), or "" where it is not one."""
+    try:
+        raw = bytes.fromhex(fingerprint)
+        return crypto.safety_number(raw) if len(raw) == 32 else ""
+    except (TypeError, ValueError):
+        return ""
+
 
 _DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "active": "Active", "revoked": "Revoked"}
 
@@ -457,7 +501,13 @@ def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
             label = f"the vault {terminal_safe(vault.get('vault_id') or '')}".rstrip()
         reason = terminal_safe(failure.get("reason") or "")
         said = f"{label[0].upper()}{label[1:]} was not processed"
-        again = "" if failure.get("retry_helps") is False else " Run this again to retry it."
+        command = run.get(RECOVERY_KEY_ONLY)
+        if command is not None:  # another run cannot open it
+            how = f"; run `{terminal_safe(command)}`" if command else ""
+            sentences.append(f"{said}: it opens with its recovery key only{how}.")
+            continue
+        silent = failure.get("retry_helps") is False or failure.get("says_when") is True
+        again = "" if silent else " Run this again to retry it."
         sentences.append(f"{said}{f': {reason}' if reason else ''}.{again}")
     return sentences
 
@@ -491,19 +541,26 @@ def reported_recovery_keys_sentence(keys: Any, vault: str = "the vault") -> str:
 def rotation_summary(result: Any) -> str:
     """What a vault key rotation did, in one or two sentences for people.
 
-    *result* is the service's answer: the vault with its new version, and the
-    members the new key was sealed for (``accepted``).
+    *result* is the service's answer (``current_version``, ``grants_created``,
+    ``skipped_recipients``) with what this client added: the ``vault`` it
+    changed and its own findings.
     """
     answer = result if isinstance(result, Mapping) else {}
     vault = answer.get("vault") if isinstance(answer.get("vault"), Mapping) else {}
     name = f'"{terminal_safe(vault["name"])}"' if vault.get("name") else "the vault"
-    version = vault.get("current_version")
+    version = answer.get("current_version")
     sentences = [f"The key of {name} was replaced{f' (now version {version})' if type(version) is int else ''}."]
     if vault.get("kind") == "team":
-        counts = vault.get("counts") if isinstance(vault.get("counts"), Mapping) else {}
-        sentences.append(f"{_count(len(answer.get('accepted') or []), 'person has', 'people have')} access.")
-        waiting = counts.get("pending_recipients")
-        if type(waiting) is int and waiting > 0:
+        granted = answer.get("grants_created")
+        if type(granted) is int:
+            sentences.append(f"{_count(granted, 'person has', 'people have')} access.")
+        # Those this client has its own finding about are spoken of below.
+        named = {row.get("user_id") for row in answer.get("skipped") or () if isinstance(row, Mapping)}
+        waiting = sum(
+            1 for row in answer.get("skipped_recipients") or ()
+            if isinstance(row, Mapping) and row.get("user_id") not in named
+        )
+        if waiting:
             sentences.append(f"{_count(waiting, 'person is', 'people are')} still waiting for it.")
     for key in ("reported_items_note", "others_wait_note"):
         if answer.get(key):
@@ -728,7 +785,7 @@ def key_change_not_allowed(vault: Mapping[str, Any], *, reported: bool) -> str:
     return f"{lead}: an owner or admin whose vault identity was not reported can."
 
 
-def key_change_required_line(vault: Mapping[str, Any], user_id: object = None) -> Optional[str]:
+def key_change_required_line(vault: Mapping[str, Any], user_id: object = None) -> str | None:
     """What to do about it, by what this user may do; None when nothing is due."""
     if not key_change_required(vault):
         return None
