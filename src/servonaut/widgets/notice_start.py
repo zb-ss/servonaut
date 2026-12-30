@@ -16,6 +16,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.css.scalar import Unit
 from textual.notifications import SeverityLevel
+from textual.screen import Screen
 from textual.timer import Timer
 from textual.widgets._toast import Toast, ToastRack
 
@@ -25,6 +26,8 @@ _POLL_SECONDS = 0.2
 # padding on each side. Used until a toast is there to be measured.
 _TOAST_WIDTH = 60
 _TOAST_FRAME = 3
+# The rows of the smallest lane (``-lane-compact`` in workspace.tcss).
+SMALLEST_LANE_ROWS = 2
 
 
 class _Sent(NamedTuple):
@@ -125,12 +128,13 @@ class NoticeStartApp(App):
     def _has_no_room(self, notice: _Sent) -> bool:
         """Whether showing *notice* would hide the first row of a warning or error."""
         try:
-            rack = self.screen.get_child_by_type(ToastRack)
+            screen = self.screen
+            rack = screen.get_child_by_type(ToastRack)
         except (NoMatches, ScreenStackError):
             return False
-        limit = rack.styles.max_height
-        if limit is None or limit.unit is not Unit.CELLS:
-            return False  # no fixed lane: as tall as the screen
+        lane = self._lane_rows(screen, rack)
+        if lane is None:
+            return False
         showing = [
             _Sent(shown.message, shown.title, shown.severity, shown.markup)
             for shown in self._notifications
@@ -146,7 +150,22 @@ class NoticeStartApp(App):
         width = toasts.first().content_size.width if toasts else 0
         width = width or max(1, min(_TOAST_WIDTH, self.size.width // 2) - _TOAST_FRAME)
         kept = sum(_rows(shown, width) for shown in showing[first:])
-        return kept + _rows(notice, width) > int(limit.value)
+        return kept + _rows(notice, width) > lane
+
+    @staticmethod
+    def _lane_rows(screen: Screen, rack: ToastRack) -> Optional[int]:
+        """The rows notices have on *screen*; None where they may fill it.
+
+        What shows on the empty screen an app starts with is taken over by the
+        first real one, and a screen that is still opening has not sized its
+        lane yet: until then only what fits the smallest lane is shown.
+        """
+        if type(screen) is Screen or not screen.is_mounted:
+            return SMALLEST_LANE_ROWS
+        limit = rack.styles.max_height
+        if limit is None or limit.unit is not Unit.CELLS:
+            return None
+        return int(limit.value)
 
     def _refresh_notifications(self) -> None:
         super()._refresh_notifications()
