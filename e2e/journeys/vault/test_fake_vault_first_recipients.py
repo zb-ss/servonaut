@@ -503,7 +503,7 @@ async def test_an_approval_counts_only_for_what_it_was_given_over(fake_cloud):
 
     assert not counts(entry, of="0" * 8 + vault_id[8:])  # another vault
     assert not counts({**member, "approval": approval}, print_=member_print)  # another member
-    assert not counts({**entry, "approval": {**approval, "approver_identity_id": member["identity_id"]}})
+    assert not counts({**entry, "approval": {**approval, "approver_identity_id": member["identity"]["identity_id"]}})
     assert not counts({**entry, "approval": {**approval, "approval_signature": "not base64"}})
     assert not counts({**entry, "approval": {**approval, "approval_signature": None}})
     assert not counts(entry, print_=member_print)  # not the identity that is being sealed to
@@ -598,7 +598,7 @@ async def test_an_approval_over_other_keys_counts_for_nothing(fake_cloud):
     world, vault_id, here, vault, entry, fingerprint = await approval_of_the_newer_format(fake_cloud)
     local = here.vaults._identity_store.identity
     message = crypto_v2.recipient_approval_message(
-        vault_id, THIRD, entry["identity_id"], fingerprint, b"\x01" * 32, str(local.identity_id))
+        vault_id, THIRD, entry["identity"]["identity_id"], fingerprint, b"\x01" * 32, str(local.identity_id))
     signature = base64.b64encode(crypto.sign(identity_signing_seed(local), message)).decode()
     other = {**entry, "approval": {**entry["approval"], "approval_signature": signature}}
     before = here.vaults._state.load()
