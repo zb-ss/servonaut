@@ -195,7 +195,7 @@ def test_fake_delete_accepts_the_next_revision_and_refuses_a_second_delete(fake_
     cloud = fake_cloud.vault
     cloud._items["vault"] = {"key": {"item_id": "key", "revision": 4, "deleted_at": None}}
     status, body = cloud.delete_item("vault", "key", {"revision": 5}, 1)
-    assert status == 200 and body["revision"] == 5 and body["deleted_at"]
+    assert status == 200 and body["revision"] == 5 and body["deleted"] and body["tombstone"]["deleted_at"]
     status, body = cloud.delete_item("vault", "key", {"revision": 6}, 1)
     assert status == 409 and body["error"]["code"] == "item_deleted"
 
@@ -394,13 +394,13 @@ async def test_vault_count_excludes_deleted_items_but_history_keeps_them(fake_cl
     assert (await service.list_vaults())[0]["counts"]["items"] == 2
 
     tombstone = await service.items.delete_item(vault_id, deleted_id, 1)
-    assert tombstone["deleted_at"] and tombstone["revision"] == 2
+    assert tombstone["deleted"] and tombstone["tombstone"]["deleted_at"] and tombstone["revision"] == 2
     live = await service.list_items(vault_id=vault_id)
     assert [item["item_id"] for item in live["data"]] == [live_id]
     assert (await service.list_vaults())[0]["counts"]["items"] == 1
     history = await service.list_items(vault_id=vault_id, include_deleted=True)
     assert {item["item_id"] for item in history["data"]} == {deleted_id, live_id}
-    assert next(item for item in history["data"] if item["item_id"] == deleted_id)["deleted_at"]
+    assert next(item for item in history["data"] if item["item_id"] == deleted_id)["deleted"]
 
 
 @pytest.mark.asyncio
@@ -415,11 +415,11 @@ async def test_vault_count_excludes_resolved_exposures_but_history_keeps_them(fa
     assert (await service.list_vaults())[0]["counts"]["open_exposures"] == 1
 
     resolved = await service.resolve_exposure(vault_id=vault_id, exposure_id=exposure_id, resolution="accepted_risk")
-    assert resolved["status"] == "resolved"
+    assert resolved["resolved_at"] and resolved["resolution"] == "accepted_risk"
     assert (await service.list_exposures(vault_id=vault_id))["data"] == []
     assert (await service.list_vaults())[0]["counts"]["open_exposures"] == 0
     history = await service.rotation.list_exposures(vault_id, status="all")
-    assert [(row["exposure_id"], row["status"]) for row in history["data"]] == [(exposure_id, "resolved")]
+    assert [(row["exposure_id"], row["resolution"]) for row in history["data"]] == [(exposure_id, "accepted_risk")]
 
 
 # --- own servers on team-vault keys --------------------------------------
@@ -721,7 +721,7 @@ async def test_fake_reset_discard_and_new_vault_with_the_real_client(fake_cloud,
     identity = service.store.identity
     answer = await service.identity._api.request_signed(
         "POST", DISCARD.format(old_vault["vault_id"]), device=identity.device,
-        json=_discard_body(locked, identity.identity_id, identity.signing_seed),
+        json=_discard_body(old_vault, identity.identity_id, identity.signing_seed),
     )
 
     assert answer["removed"] == {"items": 0, "credential_bindings": 0, "open_exposures": 0,
