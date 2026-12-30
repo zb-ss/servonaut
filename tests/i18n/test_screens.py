@@ -73,7 +73,7 @@ def test_every_text_on_the_screens_is_translated(tmp_path: Path) -> None:
 
 
 # A key hint on a button and the mark of a checkbox or radio button.
-_MARKS = re.compile("▐.+?▌")
+_MARKS = re.compile(r"▐.+?▌|\[[X ]\]|\([● ]\)")
 
 
 def _own_words(shown: dict) -> list[tuple[str, str]]:
