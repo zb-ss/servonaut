@@ -374,6 +374,14 @@ def test_no_wait_is_remembered_longer_than_an_hour(server, api, reply):
         assert 3590 < fails(lambda: api.get("/x")).retry_after_seconds <= 3600
 
 
+def test_the_longest_wait_stays_an_hour_when_no_time_has_passed(api, monkeypatch):
+    now = 672.6868563178937
+    assert (now + 3600.0) - now > 3600  # rounded up
+    api._not_before, api._wait_said = now + 3600.0, True
+    monkeypatch.setattr("servonaut_connector._api.time.monotonic", lambda: now)
+    assert fails(api._wait_for_turn).retry_after_seconds == 3600
+
+
 def test_the_limit_header_says_nothing_about_an_outage(server, connector):
     api = connector.api(BASE, retry_after="X-Reset", retry_after_is="timestamp")
     later = str(int(time.time()) + 3000)
