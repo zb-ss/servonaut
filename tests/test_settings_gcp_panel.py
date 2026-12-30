@@ -531,8 +531,13 @@ async def test_the_form_opens_in_view(tmp_path: Path, size: tuple, key: str) -> 
     app = Shell(_manager(tmp_path, _two_accounts()))
     async with app.run_test(size=size) as pilot:
         panel = await _shell_panel(app, pilot)
-        _table(panel).focus()
+        table, form = _table(panel), panel.query_one("#gcp_account_form")
+        table.focus()
+        # Two waits before the last ones: a failure names the step that stopped,
+        # a key that went elsewhere or a form that opened out of sight.
+        await wait_until(lambda: app.focused is table and table.has_focus)
         await pilot.press(key)
+        await wait_until(lambda: form.display)
         await wait_until(lambda: _is_drawn(app, panel.query_one("#gcp_account_form_title")))
         await wait_until(lambda: _is_drawn(app, panel.query_one("#gcp_account_label")))
 
