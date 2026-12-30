@@ -23,6 +23,7 @@ SERVICE = "services/vault/command_service.py"
 # Everything that leads to a removal, by the name code would use.
 ENTRY_POINTS = frozenset({
     "start_over", "start_over_review", "finish_pending_start_over", "create_vault_after_start_over", "add_new_vault", "StartOverFlow",
+    "start_over_owes_finishing",
     "StartOverConfirmation", "discard_message", "vault_start_over", "forget_removed_vault",
     "discard_vault", "discard_preview",
 })

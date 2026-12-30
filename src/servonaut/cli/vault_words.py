@@ -18,6 +18,8 @@ from servonaut.services.vault.display import (
     EXPOSURE_RESOLUTIONS, device_status_label, exposure_is_open, exposure_subject, terminal_safe,
 )
 from servonaut.services.vault.items import APP_KEY_LABELS, APP_KEY_TYPES
+from servonaut.services.vault.onboarding import identity_replaced
+from servonaut.services.vault.pending_reset import with_reset_device
 from servonaut.services.vault.safety_numbers import Numbers, of_hex, older_line
 from servonaut.services.vault.safety_numbers import lines as safety_lines
 
@@ -77,8 +79,7 @@ def _device(device: Mapping[str, Any]) -> str:
 
 def _replaced(answer: Any, own_fingerprint: str | None) -> bool:
     """Whether the account has another vault identity now than the one this computer holds."""
-    named = _map(_map(_map(answer).get("remote")).get("identity")).get("fingerprint")
-    return own_fingerprint not in (None, "", KEYS_LOCKED) and bool(named) and named != own_fingerprint
+    return own_fingerprint != KEYS_LOCKED and identity_replaced(answer, own_fingerprint)
 
 
 def status_warning(answer: Any, own_fingerprint: str | None) -> list[str]:
@@ -103,8 +104,10 @@ def status(
     pending = _map(remote.get("pending_reset"))
     if pending:
         lines.append("A reset of your vault identity is waiting for the link in the e-mail "
-                     f"(valid until {_when(pending.get('expires_at'), 'unknown')}).")
-    active = [device for device in _rows(remote.get("devices")) if device.get("status") != "revoked"]
+                     f"(valid until {_when(pending.get('expires_at'), 'unknown')}). "
+                     "If you did not ask for this, cancel it with the link in the e-mail.")
+    listed = with_reset_device(_rows(remote.get("devices")), remote)
+    active = [device for device in listed if device.get("status") != "revoked"]
     if active:
         lines.append("Devices:")
         for device in active:

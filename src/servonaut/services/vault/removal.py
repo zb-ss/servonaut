@@ -553,6 +553,23 @@ class StartOverFlow:
         # The two reads disagree: neither is believed.
         return None if listed else True
 
+    async def owes_finishing(self) -> bool:
+        """Whether :meth:`finish_pending` would finish a removal here; changes nothing."""
+        service = self._service
+        if not service.start_over_unsettled():
+            return False
+        user_id = await service._user_id()
+        held = service.store.identity
+        if held is None or held.user_id != user_id:
+            return False
+        note = service.state.start_over_note(user_id)
+        if note is None:
+            return False
+        gone = await self._is_gone(note["vault_id"])
+        if gone is None:
+            raise StartOverRefused("outcome_unknown")
+        return gone and "seen_gone" not in note
+
     async def finish_pending(self) -> Optional[StartOverResult]:
         """Settle a removal whose answer never arrived, for the signed-in account only."""
         service = self._service

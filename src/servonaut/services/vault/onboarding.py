@@ -188,6 +188,14 @@ _ACTIONS_FIRST = (NEEDS_UPDATE, _PAPER, *(code for code in _PROBLEM_ORDER if cod
 _NAMED_HOLDERS = 2
 
 
+def identity_replaced(status: object, own_fingerprint: Optional[str]) -> bool:
+    """Whether the account has another vault identity now than the one this computer holds."""
+    remote = status.get("remote") if isinstance(status, Mapping) else None
+    identity = remote.get("identity") if isinstance(remote, Mapping) else None
+    named = identity.get("fingerprint") if isinstance(identity, Mapping) else None
+    return bool(own_fingerprint) and bool(named) and named != own_fingerprint
+
+
 def identity_step(status: Mapping[str, Any]) -> Optional[NextStep]:
     """The identity step still to do, or ``None`` once the identity is usable."""
     remote = status.get("remote") if isinstance(status, Mapping) else None
