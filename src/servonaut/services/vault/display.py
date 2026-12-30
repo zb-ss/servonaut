@@ -169,7 +169,7 @@ def safety_number(fingerprint: Any) -> str:
     return safety_numbers.of_hex(fingerprint)
 
 
-_DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "active": "Active", "revoked": "Revoked"}
+_DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "awaiting_reset": "Waiting for the reset", "active": "Active", "revoked": "Revoked"}
 
 
 def _readable(value: object) -> str:

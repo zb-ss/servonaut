@@ -96,7 +96,9 @@ from servonaut.services.vault.errors import (
 )
 from servonaut.services.vault.identity_client import RecoveryKeyMismatchError
 from servonaut.services.vault.identity_store import home_relative
+from servonaut.services.vault.pending_reset import AWAITING_RESET, pending_reset, with_reset_device
 from servonaut.services.vault.items import APP_KEY_LABELS
+from servonaut.services.vault.ca_certificates import when_label
 from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.duplicates import copy_state, created_time, duplicate_copies
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
@@ -2348,6 +2350,8 @@ class VaultScreen(
                 if (needs_app_update(vault, self._format_switch()) != self._selected_needs_update
                         or self._forbidden_actions(vault) != (self._not_allowed, self._role_hidden)):
                     self._apply_action_state()  # its actions go off, or come back, with the row
+        elif self._table_mode == "devices":
+            self._apply_action_state()
         self._selection_changed()
 
     def _remember_view(self) -> None:
@@ -2793,6 +2797,9 @@ class VaultScreen(
             start_over = self.query_one("#vault_start_over", Button)
             start_over.display = self._replaceable_vault() is not None
             start_over.disabled = not (idle and state == "ready" and start_over.display)
+            # The e-mail finishes a reset: there is nothing to approve on its device.
+            approve = self.query_one("#vault_approve", Button)
+            approve.display = not self._reset_device_selected()
             waiting = idle and state == "confirming"
             self.query_one("#vault_check_link", Button).disabled = not waiting
             self.query_one("#vault_confirm_identity", Button).disabled = not waiting
@@ -2829,6 +2836,8 @@ class VaultScreen(
                 return False
         if button in self._not_allowed:
             return False
+        if action == "press_button" and button == "vault_approve" and self._reset_device_selected():
+            return True  # no button to press, and the key still answers
         return super().check_action(action, parameters)
 
     def _forbidden_actions(self, vault: Optional[Mapping[str, Any]]) -> tuple[frozenset[str], frozenset[str]]:
@@ -3063,6 +3072,57 @@ class VaultScreen(
             return
         self._render_link_wait()
 
+    def _replaced_sentence(self, status: Any) -> str:
+        """What an old computer is told once the account has another identity."""
+        if not onboarding.identity_replaced(status, self._own_identity_fingerprint()):
+            return ""
+        return tr(
+            "Your account now has another vault identity than the one this computer holds. That is expected "
+            "after a reset; if you did not reset your vault identity yourself, contact support.")
+
+    def _reset_sentence(self, status: Any) -> str:
+        """What a computer that still works says while somebody's reset waits for its e-mail."""
+        remote = status.get("remote") if isinstance(status, Mapping) else None
+        reset = pending_reset(remote)
+        if reset is None:
+            return ""
+        return tr(
+            "A reset of your vault identity was requested on {when}. The link in the e-mail finishes it. "
+            "If you did not ask for this, cancel it with the link in the e-mail.",
+            when=when_label(reset.get("requested_at")))
+
+    def _unfinished_removal_sentence(self, service: Any) -> str:
+        """A removal of the personal vault that the load could not finish; Refresh asks again."""
+        noted = getattr(service, "start_over_unsettled", None)
+        try:
+            if not callable(noted) or noted() is not True:
+                return ""
+        except Exception as exc:  # noqa: BLE001 - the screen works without the note
+            logger.debug("Could not read the note about a vault removal: %s", type(exc).__name__)
+            return ""
+        return tr(
+            "An earlier removal of your personal vault got no answer, so it may not be finished. "
+            "Refresh (r) to ask again.")
+
+    @staticmethod
+    def _reset_device_sentence() -> str:
+        return tr(
+            "This device belongs to the waiting reset of your vault identity, so there is nothing to approve: "
+            "the link in the e-mail finishes the reset, or cancels it.")
+
+    def action_press_button(self, button_id: str) -> None:
+        """The Approve key on the reset's own device says why there is no button."""
+        if button_id == "vault_approve" and self.app.screen is self and self._reset_device_selected():
+            self.action_approve()
+            return
+        super().action_press_button(button_id)
+
+    def _reset_device_selected(self) -> bool:
+        if self._table_mode != "devices":
+            return False
+        row = self._selected_row(self._devices)
+        return row is not None and row.get("status") == AWAITING_RESET
+
     async def _drain_pending_device_events(self) -> None:
         service = self._service()
         if service is None:
@@ -3111,7 +3171,8 @@ class VaultScreen(
         if isinstance(status, Mapping):
             self._identity_status = status
             remote = status.get("remote")
-            self._note_waiting_devices(remote.get("devices") if isinstance(remote, Mapping) else None)
+            devices = remote.get("devices") if isinstance(remote, Mapping) else None
+            self._note_waiting_devices(with_reset_device(devices, remote))
         if readiness not in {"unverified", "ready"}:
             self._resume_after_update_refusal()
         if readiness == "first_user":
@@ -3178,14 +3239,15 @@ class VaultScreen(
                 # The keys here stay until new ones are stored: Recover and Add device replace them.
                 self._set_identity_state("device_removed")
                 self._next_action = "vault_add_device"
-                self._status(self._words(
+                removed = self._words(
                     tr("This computer is no longer one of your vault devices. Choose Recover and enter your "
                        "identity recovery key, or Add device to have a device where your vault is unlocked "
                        "approve it again."),
                     tr("This computer is no longer one of your vault devices. Choose Recover and enter your "
                        "recovery key, or Add device to have a device where your vault is unlocked approve it "
                        "again."),
-                ))
+                )
+                self._status(f"{self._replaced_sentence(status)} {removed}".lstrip())
                 return
             self._set_identity_state("unverified")
             self._status(tr("Could not load vault metadata ({reason}).", reason=self.failure_reason(exc)))
@@ -3234,9 +3296,13 @@ class VaultScreen(
                                      "Create vault (c)."))
             line = f"{self._tell_settled(settled)} · {line}"
         noted = None
+        reset = self._reset_sentence(status)
         if self._newer_on():
             line = await self._newer_notice(service, status, line)
             noted = self._newer_note.vault_id if self._newer_note is not None else None
+        for notice in (reset, self._unfinished_removal_sentence(service)):
+            if notice:
+                line = f"{notice} · {line}"
         self._go_to_lead(noted)
         self._vaults_stale = False
         self._standing_status = line
@@ -4601,7 +4667,11 @@ class VaultScreen(
         self._table_mode = "devices"
         self._note_waiting_devices(self._devices)
         self._render_devices()
-        self._status(tr("Device list loaded. To approve a pending device, select it and choose Approve device, then compare its safety number."))
+        waiting = {device.get("status") for device in self._devices} & {"pending", AWAITING_RESET}
+        if waiting == {AWAITING_RESET}:
+            self._status(self._reset_device_sentence())
+        else:
+            self._status(tr("Device list loaded. To approve a pending device, select it and choose Approve device, then compare its safety number."))
         pending = next((row for row, device in enumerate(self._devices) if device.get("status") == "pending"), None)
         if pending is not None:
             # Select the waiting device and bring Approve device into view.
@@ -4623,6 +4693,9 @@ class VaultScreen(
             return
 
         device = dict(self._devices[row])
+        if device.get("status") == AWAITING_RESET:
+            self.app.notify(self._reset_device_sentence(), severity="warning", markup=False)
+            return
 
         async def confirm(sas: str) -> bool:
             dialog = None

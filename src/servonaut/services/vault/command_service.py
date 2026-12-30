@@ -44,6 +44,7 @@ from .identity_map import identities_of
 from .app_keys import AppKeyItems, PersonalVaultNeedsUpdate, PersonalVaultUnopenable
 from .app_update import client_switch, needs_app_update, update_needed_message, vault_called
 from .device_approval import DeviceRefused
+from .pending_reset import with_reset_device
 from .device_approver import NOT_CONFIRMED_CODE, Approver
 from .device_flow2 import NewComputer
 from .auto_bind import is_personal_server
@@ -1364,7 +1365,7 @@ class VaultCommandService:
             device_id = data.get("device_id")
             if not isinstance(device_id, str):
                 return
-            devices = await self.identity.list_devices()
+            devices = await self.list_devices()  # the reset's own device is nobody's to approve
             device = next(
                 (row for row in devices if row.get("device_id") == device_id and row.get("status") == "pending"),
                 None,
@@ -1493,7 +1494,15 @@ class VaultCommandService:
         return await self.identity.confirm_identity()
 
     async def list_devices(self) -> list[dict[str, Any]]:
-        return await self.identity.list_devices()
+        devices = await self.identity.list_devices()
+        if not any(isinstance(row, Mapping) and row.get("status") == "pending" for row in devices):
+            return devices
+        try:  # the device list names no reset; only a waiting device can belong to one
+            status = await self.identity.status()
+        except Exception as exc:  # noqa: BLE001 - the list is shown as the service gave it
+            logger.debug("Could not ask whether a reset is waiting: %s", type(exc).__name__)
+            return devices
+        return with_reset_device(devices, status)
 
     async def revoke_device(self, *, device_id: str, reason: str) -> dict[str, Any]:
         """Report a device; a failure says whether it is still trusted (:class:`DeviceReportError`).

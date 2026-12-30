@@ -19,6 +19,7 @@ Field names and signed bytes are each written in one function here
 from __future__ import annotations
 
 import copy
+import dataclasses
 import uuid
 from collections import Counter
 from typing import Any, Callable, Optional
@@ -229,7 +230,8 @@ class VaultRecovery:
             if failure is not None:
                 return failure
             expires = self._link_sent("pending_confirmation")["expires_at"]
-            self._pending_resets[user_id] = {"reason": reason, "expires_at": expires, "enrollment": parsed}
+            self._pending_resets[user_id] = {
+                "reason": reason, "expires_at": expires, "enrollment": parsed, "requested_at": parsed[1].created_at}
             return 202, {"state": "pending_reset", "expires_at": expires}
 
     def pending_reset(self, user_id: int) -> Optional[dict[str, Any]]:
@@ -237,9 +239,19 @@ class VaultRecovery:
         pending = self._pending_resets.get(user_id)
         if pending is None:
             return None
-        identity = pending["enrollment"][0]
-        return {"identity_id": identity["identity_id"], "fingerprint": identity["fingerprint"],
-                "reason": pending["reason"], "expires_at": pending["expires_at"]}
+        identity = {**pending["enrollment"][0], "status": "pending_reset", "trust_status": "pending_confirmation",
+                    "grantable": False}
+        return {"identity": self._public_identity(identity), "requested_at": pending["requested_at"],
+                "expires_at": pending["expires_at"], "reason": pending["reason"]}
+
+    def reset_devices(self, user_id: int, current_device: Optional[str] = None) -> list[dict[str, Any]]:
+        """The waiting reset's own device, which the service lists as pending."""
+        pending = self._pending_resets.get(user_id)
+        if pending is None:
+            return []
+        device = dataclasses.replace(
+            pending["enrollment"][1], status="pending", activated_at=None, activation_method=None)
+        return [self._public_device(device, current_device)]
 
     def confirm_reset(self, user_id: int) -> str:
         """Control: the user opened the e-mailed link. Returns the retired identity's id."""

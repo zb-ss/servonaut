@@ -33,6 +33,7 @@ from servonaut.cli.prompting import (
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.own_keys import OwnKeysState
+from servonaut.services.vault.pending_reset import AWAITING_RESET, as_listed
 from servonaut.services.vault.safety_numbers import Numbers
 from servonaut.services.vault.removed_keys import ReturnedKey, short_id
 from servonaut.services.vault.ca_certificates import when_label
@@ -578,6 +579,47 @@ def _lists_keys(status: Any) -> bool:
     remote = status.get("remote") if isinstance(status, Mapping) else None
     identity = remote.get("identity") if isinstance(remote, Mapping) else None
     return isinstance(identity, Mapping) and bool(identity.get("keys_v2"))
+
+
+_RESET_DEVICE = ("This device belongs to the waiting reset of your vault identity, so there is nothing "
+                 "to approve: the link in the e-mail finishes the reset, or cancels it.")
+
+
+async def _belongs_to_a_reset(services: Any, device_id: str) -> bool:
+    if getattr(services, "list_devices", None) is None:
+        return False
+    try:
+        listed = await _invoke(services, "list_devices")
+    except Exception as exc:  # the approval says for itself what is wrong
+        logger.debug("Could not look the device up: %s", type(exc).__name__)
+        return False
+    return any(isinstance(row, Mapping) and row.get("device_id") == device_id
+               and row.get("status") == AWAITING_RESET for row in listed or [])
+
+
+_REPORTING_REASONS = ("lost", "compromised")
+_REPORT_DOES = ("Reporting a device as {reason} also reports your vault identity: it then needs a reset. "
+                "Until then you can't change a vault key, and the items this device could read count as exposed.")
+
+
+async def _device_to_revoke(services: Any, device_id: str) -> tuple[str, bool]:
+    """The device as a person knows it, and whether reporting it reports the identity.
+
+    A device that still waits for its approval held nothing, so the service
+    reports no identity for it; where the list does not say, assume it does.
+    """
+    listed: Any = []
+    if getattr(services, "list_devices", None) is not None:
+        try:
+            listed = await _invoke(services, "list_devices")
+        except Exception as exc:  # the report must work also where the list can't be read
+            logger.debug("Could not look the device up: %s", type(exc).__name__)
+    for row in listed or []:
+        if isinstance(row, Mapping) and row.get("device_id") == device_id:
+            named = (f'"{terminal_safe(row["name"])}" ({short_id(device_id)})'
+                     if row.get("name") else terminal_safe(device_id))
+            return named, row.get("status") not in ("pending", AWAITING_RESET)
+    return terminal_safe(device_id), True
 
 
 async def _print_step_after(services: Any, *, told_to_confirm: bool = False) -> None:
@@ -1610,6 +1652,27 @@ async def _not_found_message(services: Any, args: argparse.Namespace) -> Optiona
     return "You have no vault with this ID. Run `servonaut vault list` to see your vaults."
 
 
+_WAITS_FOR_ACCESS = ("You are waiting for access to this vault. An owner or admin of the team can let you in, with "
+                     "Process grants on their Vault screen or `servonaut vault grants process`.")
+
+
+async def _waiting_message(services: Any, args: argparse.Namespace) -> Optional[str]:
+    """Why reading was refused, when the list of vaults says that the reader still waits."""
+    vault_id = getattr(args, "vault", None)
+    if args.vault_command not in ("items", "show") or not vault_id:
+        return None
+    try:
+        vaults = await _invoke(services, "list_vaults")
+    except Exception:  # the first refusal is what gets reported
+        logger.debug("Could not read the state of the vault", exc_info=True)
+        return None
+    waits = any(
+        isinstance(row, Mapping) and row.get("vault_id") == vault_id
+        and vault_state(row, _switch_of(services), faults=True) == "waiting"
+        for row in (vaults if isinstance(vaults, list) else []))
+    return _WAITS_FOR_ACCESS if waits else None
+
+
 async def _is_plain_member(services: Any, vault_id: str) -> bool:
     try:
         vaults = await _invoke(services, "list_vaults")
@@ -2306,7 +2369,7 @@ async def _handle(args: argparse.Namespace) -> int:
             if args.vault_devices_command == "list":
                 found = await _invoke(services, "list_devices")
                 if output:
-                    _print_json(found)
+                    _print_json(as_listed(found))
                 else:
                     _say(vault_words.devices(found, _own_device_id(services)))
             elif args.vault_devices_command == "add":
@@ -2354,6 +2417,9 @@ async def _handle(args: argparse.Namespace) -> int:
                     await asyncio.sleep(max(_approval_poll_delay(services, attempt), retry_after or 0))
                     attempt += 1
             elif args.vault_devices_command == "approve":
+                if await _belongs_to_a_reset(services, args.device_id):
+                    print(_RESET_DEVICE, file=sys.stderr)
+                    return _EXIT_ERROR
                 stops: list[bool] = []
 
                 def compare(sas: str) -> bool:
@@ -2379,7 +2445,10 @@ async def _handle(args: argparse.Namespace) -> int:
                         print(f"{left_out} earlier trusted {what} not handed over.", file=sys.stderr)
                     _say(vault_words.device_approved(result))
             else:
-                if not _confirm(args, f"Revoke device {args.device_id} as {args.reason}"):
+                named, was_let_in = await _device_to_revoke(services, args.device_id)
+                if was_let_in and args.reason in _REPORTING_REASONS:  # before the yes: it does more than remove one device
+                    print(_REPORT_DOES.format(reason=args.reason), file=sys.stderr)
+                if not _confirm(args, f"Revoke device {named} as {args.reason}"):
                     return _EXIT_ABORTED
                 report = await _invoke(services, "revoke_device", device_id=args.device_id, reason=args.reason)
                 if output:
@@ -2665,6 +2734,8 @@ async def _handle(args: argparse.Namespace) -> int:
         return _EXIT_ERROR
     except APIError as exc:
         message = await _not_found_message(services, args) if exc.status == 404 else None
+        if exc.status == 403 and exc.code == "forbidden":
+            message = await _waiting_message(services, args)
         print(message or f"Vault request failed ({vault_failure_reason(exc)}).", file=sys.stderr)
         return _EXIT_ERROR
     except Exception as exc:  # avoid server/local exception text leaking secret material

@@ -812,6 +812,7 @@ class VaultCloud(VaultFormat2, VaultRecovery):
             user_id = self._user_id()
             identity = self._identity(user_id)
             devices = [self._public_device(d, current_device) for d in self._devices.values() if d.user_id == user_id]
+            devices += self.reset_devices(user_id, current_device)
             wrap = self._recovery_wraps.get(user_id)
             return self.f2_identity_status({
                 "identity": self._public_identity(identity) if identity else None,
@@ -2139,7 +2140,7 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
 
     async def devices_list(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
-        return web.json_response({"devices": vault.devices(device.user_id)})
+        return web.json_response({"devices": vault.devices(device.user_id) + vault.reset_devices(device.user_id)})
 
     async def approval_read(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
