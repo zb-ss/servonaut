@@ -1,0 +1,27 @@
+contract = 1
+id = "community/examplecloud"
+family = "examplecloud"
+title = "Example Cloud"
+version = "0.1.0"
+summary = "Lists servers and starts, stops and reboots them."
+license = "MIT"
+source = "https://example.test/servonaut-examplecloud"
+capabilities = ["list", "state", "power.start", "power.stop", "power.reboot"]
+hosts = ["api.examplecloud.test"]
+
+[runtime]
+python = ">=3.11"
+module = "servonaut_examplecloud"
+
+[[settings]]
+key = "token"
+label = "API token"
+kind = "secret"
+env = "EXAMPLECLOUD_TOKEN"
+required = true
+
+[[settings]]
+key = "regions"
+label = "Regions"
+kind = "list"
+env = "EXAMPLECLOUD_REGIONS"
