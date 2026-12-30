@@ -228,6 +228,7 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
     def _start_initial_source(self) -> None:
         if (
             not self.is_mounted
+            or self not in self.app.screen_stack  # closed again before it began
             or self._loading
             or self._confirming
             or self._importing
