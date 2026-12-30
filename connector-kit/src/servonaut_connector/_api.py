@@ -252,6 +252,7 @@ class Api:
         headers: Mapping[str, str] | None = None,
     ) -> tuple[Any, str, httpx.URL]:
         url = self._url(path, params)
+        self._ready()
         deadline = time.monotonic() + self._seconds_for(timeout)
         waited = False
         redirects = 0
@@ -285,6 +286,7 @@ class Api:
         """One request, never a second one, whatever the answer is."""
         content, kind = _content(body, form)
         url = self._url(path, params)
+        self._ready()
         deadline = time.monotonic() + self._seconds_for(timeout)
         deadline += self._wait_for_turn()
         answer = None
@@ -455,7 +457,7 @@ class Api:
             # Some APIs answer 411 without it. It only says "no body"; the
             # other changes carry it already.
             headers.setdefault("Content-Length", "0")
-        client = self._http(test is not None and test != "")
+        client = self._http(bool(test))
         request = client.build_request(
             method, target, content=content, headers=headers,
             timeout=self._timeout if seconds is None else seconds,
@@ -475,6 +477,14 @@ class Api:
             self._auth._apply(self._connector, request)
         finally:  # a sign-in made here is not the change the user asked for
             self._connector._taken = taken
+
+    def _ready(self) -> None:
+        """Build the client before the time of a request starts.
+
+        Loading the certificates can take a few tenths of a second, which are
+        not time the API had to answer.
+        """
+        self._http(bool(os.environ.get(TEST_API)))
 
     def _http(self, test: bool) -> httpx.Client:
         with self._client_lock:
