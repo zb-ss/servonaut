@@ -52,7 +52,7 @@ SERVICE_WORDS = [
     *display.member_approval_lines(MEMBER, "12345 67890", True),
     display.approval_title(MEMBER, True),
     "Personal", "Platform team", "Waiting team", "build box", "old box", "linux", "Pending",
-    "Owner of 11", "Pending of 11", "Deploy key", "Spare key", "shared", "Key 1", "Key 2", "Key 3",
+    "Owner of 11", "Pending of 11", "Sam Roe", "Deploy key", "Spare key", "shared", "Key 1", "Key 2", "Key 3",
     "ssh_key", "SHA256:fp", "SHA256:o", "SHA256:m", "11-k", "d-1", "d-2", "d-3", "e-1", "e-2", VAULT_A,
 ]
 
