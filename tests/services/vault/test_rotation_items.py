@@ -1764,3 +1764,18 @@ async def test_a_reported_current_identity_is_refused_with_what_can_be_done(gran
         service.rotation._escrow_owner_key(service.vault, service.vault["escrow"][0], service.client._identity_store.identity)
 
     assert said in str(refused.value) and "reported as lost or stolen" in str(refused.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["team", "personal"])
+async def test_a_rotation_says_which_vault_it_changed_from_what_this_client_read(kind) -> None:
+    service = _Service([_item(OWNER)], kind=kind)
+    answered = service._rotate
+    # Whatever the service calls a vault in its answer is not what is shown.
+    service._rotate = lambda body: {**answered(body), "vault": {"name": "Something else"}}
+
+    result = await service.rotation.rotate(VAULT_ID)
+
+    assert result["vault"] == {key: service.vault.get(key) for key in ("vault_id", "name", "kind")}
+    assert result["vault"]["vault_id"] == VAULT_ID and result["vault"]["kind"] == kind
+    assert result["current_version"] == 2

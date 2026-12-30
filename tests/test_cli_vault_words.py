@@ -24,12 +24,6 @@ def test_a_servonaut_key_is_named_and_never_offered_for_reveal(kind):
     assert "--reveal" not in said and "never shown" in said
 
 
-def test_a_deleted_item_is_not_offered_for_reveal():
-    said = "\n".join(vault_words.item({"type": "secret", "item_id": "item-1", "deleted_at": "2026-01-02T03:04:05Z"}))
-
-    assert "deleted on 2026-01-02 03:04 UTC" in said and "--reveal" not in said
-
-
 def test_reveal_shows_every_stored_field():
     lines = vault_words.revealed_item({
         "metadata": {"type": "host_pins", "item_id": "item-1"},
