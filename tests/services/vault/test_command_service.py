@@ -713,8 +713,8 @@ async def test_ssh_rotation_proves_all_hosts_before_removing_old_key() -> None:
     resolved: list[tuple[str, str, str]] = []
 
     async def list_exposures(*, vault_id: str) -> dict[str, object]:
-        return {"data": [{"exposure_id": "e-1", "item_id": item_id, "status": "open"},
-                         {"exposure_id": "e-2", "item_id": "another-item", "status": "open"}]}
+        return {"data": [{"exposure_id": "e-1", "item_id": item_id, "resolved_at": None},
+                         {"exposure_id": "e-2", "item_id": "another-item", "resolved_at": None}]}
 
     async def resolve_exposure(vault, exposure_id, *, resolution, note):
         resolved.append((exposure_id, resolution, note))
@@ -2156,7 +2156,7 @@ async def test_krl_updated_event_delivers_only_to_enrolled_hosts_that_drifted() 
 ])
 async def test_rotated_exposure_resolution_reports_each_outcome(failure, expected) -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
-    service.list_exposures = AsyncMock(return_value={"data": [{"exposure_id": "e-1", "item_id": "item", "status": "open"}]})  # type: ignore[method-assign]
+    service.list_exposures = AsyncMock(return_value={"data": [{"exposure_id": "e-1", "item_id": "item", "resolved_at": None}]})  # type: ignore[method-assign]
     service.rotation = SimpleNamespace(resolve_exposure=AsyncMock(side_effect=failure))  # type: ignore[assignment]
 
     outcome = await service._resolve_rotated_exposures("vault", "item", [{"id": "server-1", "name": "web-1"}])

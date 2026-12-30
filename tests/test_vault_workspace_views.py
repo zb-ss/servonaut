@@ -96,8 +96,9 @@ class _Service:
     async def list_exposures(self, *, vault_id, **_kwargs):
         self.calls.append(f"list_exposures:{vault_id}")
         return {"data": [
-            {"exposure_id": "e-1", "item_id": "k1", "subject": "Deploy key for web-1",
-             "reason": "shared in chat", "key_replaced": False},
+            {"exposure_id": "e-1", "item_id": "k1", "subject": {"user_id": 77, "display_name": "Sam Roe"},
+             "reason": "member_removed", "key_replaced": False, "opened_at": "2026-05-04T09:30:00+00:00",
+             "resolved_at": None},
         ]}
 
 
@@ -510,7 +511,8 @@ async def test_terminal_escape_sequences_in_names_never_reach_the_terminal() -> 
                                 "identity": {"fingerprint": hostile}}]}
 
         async def list_exposures(self, **_kwargs):
-            return {"data": [{"exposure_id": "e", "item_id": "k1", "subject": hostile, "reason": hostile}]}
+            return {"data": [{"exposure_id": "e", "item_id": "k1", "reason": hostile,
+                              "subject": {"user_id": 77, "display_name": hostile}}]}
 
     app = _StyledVaultHost(Hostile())
     async with app.run_test(size=(160, 50)) as pilot:
@@ -528,6 +530,61 @@ async def test_terminal_escape_sequences_in_names_never_reach_the_terminal() -> 
             )
             assert "\x1b]" not in output and "example.invalid\x1b" not in output, mode
             assert "\x1b]8" not in _facts(screen) and "\x07" not in _facts(screen), mode
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("subject", "reason", "who", "why"),
+    [
+        ({"user_id": 77, "display_name": "Sam Roe"}, "member_removed", "Sam Roe", "A member was removed"),
+        ({"user_id": 77, "display_name": ""}, "identity_compromised", "User 77",
+         "An identity was reported compromised"),
+        ("Deploy key for web-1", "something_new", "Deploy key for web-1", "something new"),
+        (None, "member_left", "-", "A member left the team"),
+    ],
+    ids=["member", "unnamed", "text", "nobody"],
+)
+async def test_an_exposure_says_who_and_why_in_words(subject, reason, who, why) -> None:
+    class One(_Service):
+        async def list_exposures(self, **_kwargs):
+            return {"data": [{"exposure_id": "e-1", "item_id": "k1", "subject": subject, "reason": reason,
+                              "opened_at": "2026-05-04T09:30:00+00:00", "resolved_at": None}]}
+
+    app = _StyledVaultHost(One())
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _ready(app)
+        await _view(screen, screen.action_exposures, "exposures")
+        cells = [str(cell) for cell in screen.query_one("#vault_table", DataTable).get_row_at(0)]
+        assert cells[:2] == [who, why]
+        await wait_until(lambda: f"Reason: {why}" in _facts(screen))
+        facts = _facts(screen)
+        assert facts.splitlines()[0] == ("Exposure" if subject is None else who)
+        assert "Since: 2026-05-04 09:30 UTC" in facts and "{" not in facts
+
+
+@pytest.mark.asyncio
+async def test_demo_mode_hides_the_name_inside_an_exposure_subject() -> None:
+    class Addressed(_Service):
+        async def list_exposures(self, **_kwargs):
+            return {"data": [{"exposure_id": "e-1", "item_id": "k1", "reason": "member_removed",
+                              "subject": {"user_id": 77, "display_name": "sam@example.com"}, "resolved_at": None}]}
+
+    class Redactor:
+        def scrub_stream(self, text):
+            return text.replace("sam@example.com", "someone")
+
+        def redact_name(self, _name):
+            return "a vault"
+
+    app = _StyledVaultHost(Addressed())
+    app.demo_mode = True
+    app.redaction_service = Redactor()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _ready(app)
+        await _view(screen, screen.action_exposures, "exposures")
+        assert str(screen.query_one("#vault_table", DataTable).get_row_at(0)[0]) == "someone"
+        await wait_until(lambda: "Selected exposure" not in _facts(screen) and "someone" in _facts(screen))
+        assert "sam@example.com" not in _facts(screen)
 
 
 @pytest.mark.asyncio
