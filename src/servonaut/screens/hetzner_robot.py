@@ -111,8 +111,7 @@ class HetznerRobotScreen(WorkspaceScreen):
                 yield Static("", id="robot_status", markup=False)
         yield Footer()
 
-    async def on_mount(self) -> None:
-        await super().on_mount()
+    def on_mount(self) -> None:
         options = self._account_options()
         if options and not self.is_being_dismantled():
             self.query_one("#robot_account", Select).value = options[0][1]

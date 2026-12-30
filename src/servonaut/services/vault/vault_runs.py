@@ -9,6 +9,7 @@ from servonaut.services.api_client import APIError, DeviceSignatureExpiredError,
 from servonaut.services.retry_after import is_rate_limited
 from servonaut.utils.endpoints import EndpointOverrideError
 
+from .display import RECOVERY_KEY_ONLY
 from .errors import (
     NO_ANSWER, VaultUserError, is_transport_failure, is_unverified_data, loggable_failure, vault_failure_reason,
 )
@@ -16,6 +17,8 @@ from .grant_processor import describe_run
 from .identity_client import IdentityProtocolError
 from .identity_store import IdentityStoreError
 from .local_state import LocalStateError
+from .onboarding import escrow_recover_command
+from .start_over import ESCROW, team_state, vault_state
 from .state_lock import StateLockError
 from .team_vault_client import VaultIdentityMissingError
 
@@ -66,4 +69,10 @@ def failed_run(vault: Mapping[str, Any], exc: Exception) -> dict[str, Any]:
     else:
         reason = NO_ANSWER if _got_no_answer(exc) else ""
     run["vault_failed"] = {"kind": loggable_failure(exc), "reason": reason, "retry_helps": not not_verified}
+    if isinstance(exc, APIError) and (exc.status == 429 or exc.status >= 500):
+        # The reason already says when to try again.
+        run["vault_failed"]["says_when"] = True
+    if vault_state(vault) == "recovery_key":
+        # The command that opens it for this person, or "" where only somebody else has one.
+        run[RECOVERY_KEY_ONLY] = escrow_recover_command(vault) if team_state(vault) == ESCROW else ""
     return run

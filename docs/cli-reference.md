@@ -679,11 +679,14 @@ the same step:
 
 Servonaut also keeps your Memory Sync key and your config sync key in your personal vault, as items named "Servonaut Memory Sync key" and "Servonaut config sync key". `servonaut vault items` lists them by those names and never shows their contents; they cannot be deleted while they are in use. Your recovery key (it starts with `SVRK1-`) is the only way back into the vault if you lose all your devices. Without both, the vault and these keys cannot be opened again; see [Starting over](#starting-over-with-an-empty-personal-vault). To move an account that still uses a passphrase, run `servonaut memory move-key-to-vault`; see [Moving an existing account to the vault](memory.md#moving-an-existing-account-to-the-vault).
 
+A computer keeps one vault key file, `~/.servonaut/vault/vault_keys.json`. When it belongs to another Servonaut account, `vault setup`, `vault recover`, `vault devices add` and `vault reset-identity` don't replace it and say so. Sign in as that account, or move the file somewhere safe to use yours here. Keep both files: to switch back, swap them.
+
 Use `servonaut vault devices approve <device-id>` only while comparing the
 six-digit safety code on both devices. A mismatch rejects that registration;
 start again with the new device rather than retrying it. `devices revoke` asks
 for a reason because reporting a device as lost or compromised can require
-vault-key rotation and expose affected SSH keys for review.
+vault-key rotation and expose affected SSH keys for review. The command says
+how many vaults and items that is, and how many of your approvals were withdrawn.
 
 ### The two recovery keys
 
@@ -863,7 +866,8 @@ fingerprint for you to check before it is pinned.
 waiting for it. On a terminal it asks about each member who needs your
 approval first (a changed vault identity, for example), showing their name,
 role and safety number; answer `y` only after they confirm the same safety
-number. Without a terminal, or with `--yes`, such members stay pending.
+number. Without a terminal, or with `--yes`, such members stay pending. A member
+reads their own number with `servonaut vault status` or on the Vault screen.
 
 Any member can run `grants process` to approve a changed or earlier vault
 identity that keeps a team vault closed on this computer; it shows the

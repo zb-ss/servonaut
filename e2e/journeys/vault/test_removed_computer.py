@@ -47,7 +47,7 @@ async def test_a_removed_computer_is_added_again_from_the_vault_screen(
         env={**journey.child_env(second), "PYTHONUNBUFFERED": "1"}, cwd=second.base,
         armed_log=journey.armed_log, log=journey.children,
     ) as added:
-        first_id = added.expect(r"device_id: ([0-9a-f-]{36})").group(1)
+        first_id = added.expect(r"devices approve ([0-9a-f-]{36})").group(1)
         approved = _approve_device_with_sas(journey, cast.owner, servonaut_cmd, first_id)
         assert approved.returncode == 0, approved.text
     assert added.result is not None and added.result.returncode == 0, added.result.describe()

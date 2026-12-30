@@ -1528,12 +1528,15 @@ def main() -> None:
     and the like) that no handler reported becomes a one-line error naming
     the variable, with exit code 1. The URL is never printed.
     """
+    from servonaut.cli.prompting import NOTHING_CHANGED, StoppedAtQuestion, stopped
     from servonaut.utils.endpoints import EndpointOverrideError
 
     _configure_stdio()
     streams = (sys.stdout, sys.stderr)
     try:
         _main()
+    except StoppedAtQuestion as exc:
+        sys.exit(stopped(str(exc) or NOTHING_CHANGED))
     except KeyboardInterrupt:
         print("\nCancelled.", file=sys.stderr)
         sys.exit(130)

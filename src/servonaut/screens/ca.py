@@ -25,6 +25,7 @@ from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.services.vault.ca_enrollment import BREAK_GLASS_AUTHORIZED_KEYS, MANAGED_PATHS_SUMMARY
 from servonaut.services.vault.display import terminal_safe
 from servonaut.services.vault.errors import (
+    KEYS_UNREADABLE,
     NO_LOCAL_IDENTITY,
     SSH_CA_SWITCHED_OFF,
     is_feature_disabled,
@@ -1132,7 +1133,7 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
                 return
             reason = vault_failure_reason(exc)
             self._needs_vault_setup = (
-                reason == NO_LOCAL_IDENTITY
+                reason in (NO_LOCAL_IDENTITY, KEYS_UNREADABLE)
                 or getattr(exc, "code", "") == "no_identity"
                 or "no vault identity" in reason.lower()
             )

@@ -77,6 +77,10 @@ class VoiceModelIntegrityError(VoiceModelError):
     """Raised when downloaded model weights fail cryptographic or size verification."""
 
 
+class VoiceModelChangedError(VoiceModelIntegrityError):
+    """The server's file isn't the pinned one; usually its publisher replaced it."""
+
+
 class VoiceModelExtractionError(VoiceModelError):
     """Raised when an archive extraction violates safety invariants (e.g. path traversal)."""
 
@@ -362,7 +366,7 @@ def _reject_wrong_length(asset: VoiceModelAsset, response: Any, start: int) -> N
     if advertised is None or not str(advertised).isdigit():
         return
     if start + int(advertised) != asset.expected_size:
-        raise VoiceModelIntegrityError(
+        raise VoiceModelChangedError(
             f"Server offers '{asset.filename}' as {advertised} bytes from offset "
             f"{start}; expected {asset.expected_size} in total"
         )
@@ -385,7 +389,9 @@ def _resume_offset(asset: VoiceModelAsset, response: Any, requested: int) -> int
         or int(match.group(1)) != requested
         or match.group(3) not in ("*", str(asset.expected_size))
     ):
-        raise VoiceModelIntegrityError(
+        other_total = match is not None and match.group(3) not in ("*", str(asset.expected_size))
+        refusal = VoiceModelChangedError if other_total else VoiceModelIntegrityError
+        raise refusal(
             f"Server sent an unexpected range of '{asset.filename}' "
             f"({_header(response, 'Content-Range')!r} for offset {requested})"
         )
@@ -611,7 +617,7 @@ class VoiceModelDownloader:
                     _check_cancelled(cancel, asset)
                     received += len(chunk)
                     if received > asset.expected_size:
-                        raise VoiceModelIntegrityError(
+                        raise VoiceModelChangedError(
                             f"Download of '{asset.filename}' exceeded its expected "
                             f"{asset.expected_size} bytes; aborted"
                         )
@@ -627,13 +633,13 @@ def _verify_downloaded(asset: VoiceModelAsset, destination: Path) -> None:
     """Check the whole file — including resumed parts — against its pins."""
     size = destination.stat().st_size
     if size != asset.expected_size:
-        raise VoiceModelIntegrityError(
+        raise VoiceModelChangedError(
             f"Downloaded '{asset.filename}' size mismatch: expected "
             f"{asset.expected_size} bytes, got {size}"
         )
     digest = compute_file_sha256(destination)
     if digest != asset.expected_sha256:
-        raise VoiceModelIntegrityError(
+        raise VoiceModelChangedError(
             f"Cryptographic hash mismatch for '{asset.filename}': "
             f"expected {asset.expected_sha256}, got {digest}"
         )

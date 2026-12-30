@@ -846,7 +846,7 @@ def test_tools_of_a_provider_without_usable_accounts_are_hidden(monkeypatch):
 
 
 PRIMARY_TOKEN_MISSING = "No Hetzner Cloud API token configured. Set config.hetzner.api_token"
-EXTRA_TOKEN_MISSING = "No API token resolved for this Hetzner project. Check its api_token"
+EXTRA_TOKEN_MISSING = "The Hetzner Cloud API token could not be read: the variable $UNSET_STAGING_TOKEN is not set"
 
 
 @pytest.mark.parametrize("extra, starts, reasons", [
@@ -866,7 +866,7 @@ def test_hetzner_projects_that_cannot_connect_say_why_once(monkeypatch, tmp_path
     )
     config = AppConfig()
     config.hetzner = HetznerConfig(
-        enabled=True, api_token="$UNSET_HETZNER_TOKEN",
+        enabled=True, api_token="",
         accounts=[HetznerAccount(label="staging", api_token="$UNSET_STAGING_TOKEN")]
         if extra else [],
     )

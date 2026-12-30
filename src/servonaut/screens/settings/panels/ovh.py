@@ -25,6 +25,7 @@ from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Static, Switch
 
 from servonaut.i18n import tr
+from servonaut.screens._provider_accounts import settings_status
 from servonaut.screens.settings.accounts import (
     OvhAccountsSection,
     rebuild_accounts,
@@ -265,7 +266,7 @@ class OvhPanel(SettingsPanel):
         if not ovh.enabled:
             label.update(tr("Status: Not configured"))
         elif ovh.application_key or ovh.client_id:
-            label.update(tr("Status: Configured (enabled)"))
+            label.update(settings_status(self.app, "ovh", tr("Status: Configured (enabled)")))
         else:
             label.update(tr("Status: Enabled but no credentials set"))
 

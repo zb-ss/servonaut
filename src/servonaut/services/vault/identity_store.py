@@ -26,11 +26,11 @@ from .crypto import (
     wrap_aad,
     x25519_public,
 )
-from .errors import NO_LOCAL_IDENTITY, VaultUserError
+from .errors import KEYS_UNREADABLE, NO_LOCAL_IDENTITY, VaultUserError, keys_of_another_account
 from .platform_support import require_vault_platform
 from .state_lock import remove_stale_temporaries, state_lock
 
-IDENTITY_EXISTS = "a local vault identity already exists; unlock or recover it first"
+IDENTITY_EXISTS = "this computer already has vault keys: run `servonaut vault status`, which says what to do next"
 IDENTITY_REPLACED = (
     "this computer's vault identity was changed by another Servonaut process; nothing was stored, "
     "restart Servonaut and try again"
@@ -40,7 +40,21 @@ KEYS_DROPPED = (
     "unlock it and try again"
 )
 
+_NO_KEYRING = (
+    "no trusted OS keyring is available; turn on Settings > Vault > "
+    "Allow encrypted file key storage (`vault.allow_file_key_store` in config.json), "
+    "or provide SERVONAUT_VAULT_DEVICE_KEY"
+)
+
 logger = logging.getLogger(__name__)
+
+
+def home_relative(path: Path) -> str:
+    """*path* as shown to the user: below ``~`` when it is in the home directory."""
+    try:
+        return f"~/{path.relative_to(Path.home())}"
+    except ValueError:
+        return str(path)
 
 
 class _DroppedKey(bytearray):
@@ -212,10 +226,35 @@ class IdentityStore:
         """Whether durable custody is present without unlocking or modifying it."""
         return self._path.exists()
 
+    def stored_user_id(self) -> int | None:
+        """The account the key file belongs to, read without unlocking; ``None`` when not known."""
+        try:
+            found = _read_private_json(self._path).get("user_id")
+        except (IdentityStoreError, OSError, ValueError):
+            return None
+        return found if type(found) is int and found > 0 else None
+
+    def missing_identity_reason(self) -> str:
+        """What to say when no identity is unlocked: a key file that was not opened is not "none"."""
+        return KEYS_UNREADABLE if self.has_persisted_identity() else NO_LOCAL_IDENTITY
+
+    def check_can_keep_key(self, user_id: int) -> None:
+        """Refuse now where :meth:`save` could not protect the key of a new device.
+
+        Asked before a device is registered at the service, which would
+        otherwise be left with a device this computer never held.
+        """
+        if self._environment_key or os.environ.get("SERVONAUT_VAULT_DEVICE_KEY") or self._allow_file_key_store:
+            return
+        probe = str(uuid.uuid4())
+        if not _set_keyring_value(user_id, probe, "probe"):
+            raise IdentityStoreError(_NO_KEYRING)
+        _delete_keyring_value(user_id, probe)
+
     def signer(self) -> DeviceSigner:
         identity = self.identity
         if identity is None:
-            raise IdentityStoreError(NO_LOCAL_IDENTITY)
+            raise IdentityStoreError(self.missing_identity_reason())
         return identity.device
 
     def get_device_ssh_private_key(self) -> bytes | None:
@@ -237,7 +276,7 @@ class IdentityStore:
             raise IdentityStoreError("Device SSH private key must be non-empty bytes")
         identity = self._identity
         if identity is None:
-            raise IdentityStoreError(NO_LOCAL_IDENTITY)
+            raise IdentityStoreError(self.missing_identity_reason())
         with state_lock(self._path):
             # Keys that never were on disk have nothing to be checked against.
             if (self._from_file or self._path.exists()) and not self._stored_is(identity):
@@ -295,21 +334,30 @@ class IdentityStore:
     def save(self, identity: LocalIdentity | None = None) -> None:
         """Encrypt and atomically persist identity and device secrets.
 
-        Replaces whatever is stored: for a reset, a recovery or a device that
-        was added again. A first set-up uses :meth:`save_new`.
+        Replaces what is stored: for a reset, a recovery or a device that was
+        added again. A first set-up uses :meth:`save_new`. The keys of another
+        account are never replaced; a file that names no account is.
         """
         identity = identity or self._identity
         if identity is None:
             raise IdentityStoreError("Cannot save an empty Team Vault identity")
         with state_lock(self._path):
+            self._refuse_other_account(identity.user_id)
             self._write(identity)
 
     def save_new(self, identity: LocalIdentity) -> None:
         """Persist the identity of a first set-up, never over a stored one."""
         with state_lock(self._path):
+            self._refuse_other_account(identity.user_id)
             if self._path.exists():
                 raise IdentityStoreError(IDENTITY_EXISTS)
             self._write(identity)
+
+    def _refuse_other_account(self, user_id: int) -> None:
+        """Refuse when the key file names an account other than *user_id*; hold the state lock."""
+        owner = self.stored_user_id()
+        if owner is not None and owner != user_id:
+            raise IdentityStoreError(keys_of_another_account(home_relative(self._path)))
 
     def _write(self, identity: LocalIdentity) -> None:
         """:meth:`save` for a caller that holds the state lock."""
@@ -476,11 +524,7 @@ class IdentityStore:
             return key, "keyring"
         if self._allow_file_key_store:
             return self._load_or_create_file_kek(key, create=True), "file"
-        raise IdentityStoreError(
-            "no trusted OS keyring is available; turn on Settings > Vault > "
-            "Allow encrypted file key storage (`vault.allow_file_key_store` in config.json), "
-            "or provide SERVONAUT_VAULT_DEVICE_KEY"
-        )
+        raise IdentityStoreError(_NO_KEYRING)
 
     def _load_or_create_file_kek(self, generated: bytes, *, create: bool) -> bytes:
         key_path = self._path.with_name("device-kek")

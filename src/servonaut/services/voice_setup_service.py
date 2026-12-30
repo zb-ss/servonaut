@@ -61,6 +61,7 @@ from servonaut.services.voice_models import (
     MODEL_DOWNLOAD_ERRORS,
     SILERO_VAD_SPEC,
     VoiceModelCancelledError,
+    VoiceModelChangedError,
     VoiceModelDownloader,
     VoiceModelExtractionError,
     VoiceModelIntegrityError,
@@ -1159,7 +1160,11 @@ class VoiceSetupService(VoiceSetupServiceInterface):
             raise
         except MODEL_DOWNLOAD_ERRORS as error:
             message = _download_failure_message(label, error)
-            logger.error("Voice model download failed for %s: %s", spec.model_id, message)
+            # The log keeps what was offered and what was expected.
+            logger.error(
+                "Voice model download failed for %s: %s (%s)",
+                spec.model_id, message, scrub_credentials(str(error)),
+            )
             return False, message
         finally:
             self._cached = None
@@ -1202,6 +1207,12 @@ def _download_failure_message(label: str, error: BaseException) -> str:
     reason = scrub_credentials(str(error))
     if isinstance(error, VoiceModelCancelledError):
         return "The download was cancelled."
+    if isinstance(error, VoiceModelChangedError):
+        return (
+            f"The {label} wasn't installed: the file on the server isn't the one this "
+            "Servonaut version expects. Most likely its publisher has replaced it, and "
+            "you need a newer Servonaut version to install it."
+        )
     if isinstance(error, VoiceModelIntegrityError):
         return f"The {label} failed verification and was not installed: {reason}"
     if isinstance(error, VoiceModelExtractionError):

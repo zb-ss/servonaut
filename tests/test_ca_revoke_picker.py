@@ -270,7 +270,7 @@ async def test_a_loading_indicator_shows_until_the_list_arrives() -> None:
 @pytest.mark.parametrize(
     ("loader", "reason"),
     [
-        (_Listing(error=APIError(code="", message="no", status=503)), "HTTP 503"),
+        (_Listing(error=APIError(code="", message="no", status=503)), "the Servonaut service had a problem"),
         (None, "not available in this session"),
     ],
 )

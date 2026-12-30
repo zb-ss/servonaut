@@ -20,6 +20,7 @@ exception.  Callers read what a failure means from :class:`MoveStopped`.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import base64
 import binascii
 import json
@@ -113,6 +114,15 @@ _MSG_UNREACHABLE = "The Servonaut service could not be reached. Try again later.
 _MSG_REFUSED = "The Servonaut service refused the request. Nothing was moved."
 _MSG_KEY_UNREADABLE = "The Memory Sync key record at the service could not be read."
 _MSG_PASSPHRASE_UNAVAILABLE = "The key at the service is not under a passphrase."
+
+
+async def _ask_secret(provider: Callable[[], Any]) -> Any:
+    """Ask for a secret. A coroutine provider asks on the event loop's thread, where Ctrl-C reaches the
+    question; a blocking one runs off the loop.
+    """
+    if inspect.iscoroutinefunction(provider):
+        return await provider()
+    return await asyncio.to_thread(provider)
 
 
 class MoveStopped(Exception):
@@ -303,7 +313,7 @@ class MemoryCustodyMover:
         if unlocked is not None and crypto.fingerprint(unlocked.public_key) == record.fingerprint:
             return unlocked
         wrapped = _wrapped_from_record(record)
-        passphrase = await asyncio.to_thread(passphrase_provider)
+        passphrase = await _ask_secret(passphrase_provider)
         try:
             # Argon2id is slow by design and must not stall the event loop.
             private_key = await asyncio.to_thread(crypto.unwrap_private_key, wrapped, passphrase)
@@ -431,9 +441,9 @@ async def prove_recovery_key(vault: Any, provider: Callable[[], str]) -> None:
 
     The one gate every key move passes before it writes anything (Memory Sync
     and config sync, on every surface). The provider is a blocking callable and
-    runs off the event loop. Raises :class:`MoveStopped`.
+    runs off the event loop unless it is a coroutine function. Raises :class:`MoveStopped`.
     """
-    recovery_key = await asyncio.to_thread(provider)
+    recovery_key = await _ask_secret(provider)
     try:
         matches = await vault.verify_recovery_key(recovery_key)
     except StateLockError as exc:

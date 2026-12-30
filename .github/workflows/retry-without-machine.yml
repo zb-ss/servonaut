@@ -1,0 +1,148 @@
+name: Retry without a machine
+
+# GitHub cancels a job that no hosted runner takes for about 20 minutes, and
+# the jobs after it are skipped. This workflow starts the failed jobs of such a
+# run again, after a wait.
+#
+# It acts only when every job that failed or was cancelled never got a machine.
+# One real failure, or one job cancelled by a person or by concurrency, leaves
+# the run alone. It also leaves alone runs for a fork's code, runs whose branch
+# or tag has moved on, and runs a newer one of the same workflow has replaced.
+#
+# Decision: both macOS packages of a release wait for each other. Nothing is
+# signed or published for one processor alone, so a release either carries both
+# disk images or neither. At the attempt limit, a run for a tag fails here to
+# say so; any other run only gets a notice.
+#
+# The wait is a sleep on a Linux runner: an environment's wait timer is a
+# repository setting that a workflow cannot rely on, and scheduled runs can be
+# late or dropped.
+#
+# A workflow_run job has this repository's rights even after a run of foreign
+# code. It checks out the default branch only, takes no artifact of the run,
+# and reads everything about the run from the API by its number.
+
+on:
+  workflow_run:
+    # Every workflow with a job on a hosted Mac, by its name.
+    workflows:
+      - CI
+      - Desktop preview macOS
+      - Desktop probe
+      - Desktop Shell qualification
+      - Standalone CLI qualification
+      - Voice runtime drift check
+    types: [completed]
+
+env:
+  # Attempts in total, the first one included.
+  RELEASE_ATTEMPT_LIMIT: "6"
+  OTHER_ATTEMPT_LIMIT: "3"
+  WAIT_SECONDS: "600"
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    name: retry
+    if: >-
+      github.repository == 'zb-ss/servonaut' &&
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.conclusion != 'skipped' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Start the failed jobs again if none of them got a machine
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          work="$(mktemp -d "${RUNNER_TEMP}/retry.XXXXXX")"
+          api() { gh api "repos/${GITHUB_REPOSITORY}/$1" "${@:2}"; }
+
+          # The commit a branch or tag of this name points to now, or nothing.
+          tip() {
+            api "git/matching-refs/$1/${ref_path}" > "${work}/refs.json"
+            if jq -e --arg ref "refs/$1/${ref}" 'any(.[]; .ref == $ref)' "${work}/refs.json" > /dev/null; then
+              api "commits/refs/$1/${ref_path}" > "${work}/commit.json"
+              jq -r .sha "${work}/commit.json"
+            fi
+          }
+
+          # Ask the API about the run and let the script judge the answers.
+          judge() {
+            api "actions/runs/${RUN_ID}" > "${work}/run.json"
+            ref="$(jq -r '.head_branch // ""' "${work}/run.json")"
+            ref_path="$(jq -r '.head_branch // "" | @uri | gsub("%2F"; "/")' "${work}/run.json")"
+            sha="$(jq -r '.head_sha' "${work}/run.json")"
+            workflow="$(jq -r '.workflow_id' "${work}/run.json")"
+            api "actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" --paginate > "${work}/pages.json"
+            jq -s '[.[].jobs[]]' "${work}/pages.json" > "${work}/jobs.json"
+            : > "${work}/notes.json"
+            for job in $(jq -r '.[]
+                | select(.conclusion == "failure" or .conclusion == "cancelled")
+                | select((.runner_name // "") == "" and (.steps | length) == 0)
+                | .id' "${work}/jobs.json"); do
+              api "check-runs/${job}/annotations?per_page=100" > "${work}/note.json"
+              jq --arg job "${job}" '{($job): .}' "${work}/note.json" >> "${work}/notes.json"
+            done
+            branch_tip="$(tip heads)"
+            tag_tip="$(tip tags)"
+            api "actions/workflows/${workflow}/runs?head_sha=${sha}&per_page=100" > "${work}/runs.json"
+            jq -n \
+              --arg repository "${GITHUB_REPOSITORY}" \
+              --arg branch "${branch_tip}" \
+              --arg tag "${tag_tip}" \
+              --slurpfile run "${work}/run.json" \
+              --slurpfile jobs "${work}/jobs.json" \
+              --slurpfile notes "${work}/notes.json" \
+              --slurpfile runs "${work}/runs.json" \
+              '{repository: $repository, run: $run[0], jobs: $jobs[0],
+                annotations: ($notes | add // {}), runs: $runs[0].workflow_runs,
+                tips: {branch: (if $branch == "" then null else $branch end),
+                       tag: (if $tag == "" then null else $tag end)}}' \
+              > "${work}/facts.json"
+            python3 -I .github/scripts/retry-without-machine.py \
+              --attempt "${RUN_ATTEMPT}" \
+              --release-limit "${RELEASE_ATTEMPT_LIMIT}" \
+              --other-limit "${OTHER_ATTEMPT_LIMIT}" \
+              < "${work}/facts.json" > "${work}/verdict.json"
+            verdict="$(jq -r .verdict "${work}/verdict.json")"
+            level="$(jq -r .level "${work}/verdict.json")"
+            message="$(jq -r .message "${work}/verdict.json")"
+          }
+
+          judge
+          if [ "${verdict}" = "retry" ]; then
+            echo "${message}"
+            echo "Waiting ${WAIT_SECONDS} seconds first."
+            sleep "${WAIT_SECONDS}"
+            # A push, a newer run or a person may have come first.
+            judge
+          fi
+
+          echo "::${level}::${message}"
+          echo "${message}" >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${verdict}" = "retry" ]; then
+            if ! api "actions/runs/${RUN_ID}/rerun-failed-jobs" --method POST > /dev/null; then
+              echo "::error::The failed jobs of run ${RUN_ID} could not be started again; start them by hand."
+              exit 1
+            fi
+          elif [ "${level}" = "error" ]; then
+            exit 1
+          fi

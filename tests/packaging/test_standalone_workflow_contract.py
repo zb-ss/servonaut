@@ -22,6 +22,7 @@ from scripts.standalone_cli.evidence_sanitize import (
     load_bounded_json,
     write_public_json,
 )
+from scripts.standalone_cli.warning_summary import summarize_unreviewed
 from scripts.standalone_cli.wheel_tools import (
     WheelToolError,
     WheelToolRequest,
@@ -2342,3 +2343,53 @@ def test_baseline_python_step_reads_each_targets_exact_version(tmp_path: Path) -
     refused = _run_workflow_block(block, {"TARGET": "no-such-target", "GITHUB_OUTPUT": str(tmp_path / "none.out")})
     assert refused.returncode == 1
     assert "expected exactly one Python 3.12.x size baseline for no-such-target" in refused.stderr
+
+
+@pytest.mark.parametrize(("status", "is_said"), [("failed", True), ("passed", False)])
+def test_a_run_stopped_by_warnings_names_them_in_the_log(tmp_path: Path, status: str, is_said: bool) -> None:
+    runner_temp = tmp_path / "runner-temp"
+    setup_root = runner_temp / "servonaut-qualification-macos-x64-123"
+    source = setup_root / "work" / "public-evidence"
+    source.mkdir(parents=True)
+    names = [
+        "architecture.json", "dependency-provenance.json", "licenses.json", "manifest.json",
+        "sbom-payload.cdx.json", "sbom-python-closure.cdx.json", "sizes.json",
+        "warning-candidates.json", "qualification-status.json",
+    ]
+    for name in names:
+        (source / name).write_text("{}\n", encoding="utf-8")
+    row = {"code": "missing-module", "module": "example", "importers": [{"module": "servonaut.example"}]}
+    (source / "warnings.json").write_text(
+        json.dumps({"unknown": [row], "stale": [{**row, "module": "gone"}]}), encoding="utf-8"
+    )
+    environment = {
+        "GITHUB_WORKSPACE": str(ROOT),
+        "QUALIFICATION_SETUP_ROOT": str(setup_root),
+        "QUALIFIED_PYTHON": sys.executable,
+        "RUNNER_TEMP": str(runner_temp),
+        "TARGET": "macos-x64",
+        "GITHUB_RUN_ID": "123",
+    }
+    sanitizer = _workflow_run_block("Sanitize public qualification status").replace(
+        "${{ steps.qualify.outputs.status }}", status
+    )
+
+    ran = _run_workflow_block(sanitizer, environment)
+
+    assert ran.returncode == 0
+    lines = [
+        "unknown: missing-module example (imported by servonaut.example)",
+        "stale: missing-module gone (imported by servonaut.example)",
+        "warning_allowlist --target macos-x64",
+    ]
+    assert all((line in ran.stdout) is is_said for line in lines)
+
+
+def test_the_warning_list_in_the_log_is_bounded() -> None:
+    row = {"code": "missing-module", "module": "example\n::error::no", "importers": []}
+
+    lines = summarize_unreviewed({"unknown": [row] * 100, "stale": []}, "linux-x64")
+
+    assert len(lines) == 40
+    assert lines[-1] == "and 63 more in warnings.json"
+    assert not any("\n" in line or line.startswith("::") for line in lines)

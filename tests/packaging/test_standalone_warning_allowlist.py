@@ -438,3 +438,28 @@ def test_prune_stale_and_its_report_are_required_together(
 
     assert error.value.code == 2
     assert allowlist.read_bytes() == original
+
+
+def test_a_named_module_keeps_its_review_with_new_importers(tmp_path: Path, capsys) -> None:
+    approval = _approval("fcntl", [{"module": "servonaut.old", "qualifiers": ["delayed"]}])
+    moved = _warning("fcntl", _OLD_FACTS, [{"module": "servonaut.new", "qualifiers": ["top-level"]}])
+    allowlist = _write_allowlist(tmp_path, [approval])
+    candidates = _write_candidates(tmp_path, [moved])
+
+    assert _refresh(allowlist, candidates) == 1
+    assert _refresh(allowlist, candidates, "--importers-changed", "fcntl") == 0
+
+    [entry] = json.loads(allowlist.read_text(encoding="utf-8"))["targets"][_TARGET]
+    assert entry["importers"] == moved["importers"]
+    assert entry["fingerprint"] == moved["fingerprint"]
+    assert all(entry[field] == approval[field] for field in ("classification", "reason", "expires_on"))
+    assert "1 renewed with changed importers" in capsys.readouterr().out
+
+
+def test_naming_a_module_without_a_change_is_refused(tmp_path: Path) -> None:
+    allowlist = _write_allowlist(tmp_path, [_approval("fcntl")])
+    candidates = _write_candidates(tmp_path, [])
+    before = allowlist.read_bytes()
+
+    assert _refresh(allowlist, candidates, "--importers-changed", "fcntl") == 1
+    assert allowlist.read_bytes() == before
