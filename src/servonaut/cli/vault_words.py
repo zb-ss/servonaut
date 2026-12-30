@@ -92,7 +92,7 @@ def status_warning(answer: Any, own_fingerprint: str | None) -> list[str]:
 
 def status(
     answer: Any, own_device_id: str | None = None, own_fingerprint: str | None = None, *, number: bool = True,
-    numbers: Numbers | None = None,
+    numbers: Numbers | None = None, reset_named: bool = False,
 ) -> list[str]:
     """The details of ``vault status``, printed after the state and the next step."""
     answer = _map(answer)
@@ -102,7 +102,7 @@ def status(
     shown = number and (identity or own_fingerprint) and not _replaced(answer, own_fingerprint)
     lines = _own_safety_line(own_fingerprint if numbers is None else numbers) if shown else []
     pending = _map(remote.get("pending_reset"))
-    if pending:
+    if pending and not reset_named:  # the next step has said it
         lines.append("A reset of your vault identity is waiting for the link in the e-mail "
                      f"(valid until {_when(pending.get('expires_at'), 'unknown')}). "
                      "If you did not ask for this, cancel it with the link in the e-mail.")

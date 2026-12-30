@@ -226,6 +226,10 @@ class VaultRecovery:
             reason = body.get("reason")
             if reason not in {"lost_all_devices", "compromised", "rotate"}:
                 return _refusal(422, "validation_failed", "Invalid value", field="reason")
+            waiting = self._pending_resets.get(user_id)
+            if waiting is not None:  # an open reset is never superseded
+                return _refusal(409, "reset_pending", "A reset of your vault identity is waiting",
+                                requested_at=waiting["requested_at"], expires_at=waiting["expires_at"])
             parsed, failure = self._parsed_enrollment(user_id, body)
             if failure is not None:
                 return failure

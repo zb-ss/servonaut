@@ -110,8 +110,8 @@ def spent_recovery_key_note(exc: BaseException) -> str:
     """What to do with the recovery key shown for a reset request that failed."""
     if request_was_refused(exc):
         return "The reset was refused, so the recovery key shown just now belongs to nothing: destroy your copy."
-    return ("It is not known whether the reset request arrived. Do not confirm a reset e-mail from this "
-            "attempt: this computer kept nothing of it, and the recovery key shown just now is not yours.")
+    return ("It is not known whether the reset request arrived. Keep the recovery key shown just now: if a reset "
+            "e-mail comes and you confirm it, run `servonaut vault recover` and enter that key.")
 
 
 def replaced_recovery_key_note(exc: BaseException) -> str:

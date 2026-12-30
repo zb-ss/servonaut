@@ -45,7 +45,7 @@ from .identity_map import identities_of
 from .app_keys import AppKeyItems, PersonalVaultNeedsUpdate, PersonalVaultUnopenable
 from .app_update import client_switch, needs_app_update, update_needed_message, vault_called
 from .device_approval import DeviceRefused
-from .pending_reset import with_reset_device
+from .pending_reset import pending_reset, with_reset_device
 from .device_approver import NOT_CONFIRMED_CODE, Approver
 from .device_flow2 import NewComputer
 from .auto_bind import is_personal_server
@@ -107,7 +107,10 @@ from .errors import (
 )
 from .grant_processor import GrantProcessor, describe_run
 from .identity_review import IdentityReview, RunAnswers
-from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform, platform_value
+from .identity_client import (
+    IdentityClient, IdentityProtocolError, NoLocalIdentityError, RecoveryKeyMismatchError, ResetDeviceGoneError,
+    device_platform, platform_value,
+)
 from .identity_store import IDENTITY_EXISTS, IdentityStore, IdentityStoreError, home_relative
 from . import recovery_key_admin
 from . import recovery_reminder, recovery_setup
@@ -117,7 +120,7 @@ from . import key_change_items, newer_items
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name, one_run_of_removals
 from .key_change_questions import KeyChangeAnswer
 from .local_state import LocalStateError, VaultLocalState
-from . import background, onboarding
+from . import background, onboarding, reset_device, reset_wait
 from . import recovery_read, recovery_use
 from .removal import StartOverFlow, recovery_key_labels, seen_gone_in_this_run
 from .start_over import (
@@ -183,6 +186,8 @@ _CAP_OWN_SERVER_TEAM_KEYS = "own_server_team_keys"
 _CAP_DELETE_REFUSES_BOUND = "delete_refuses_bound"
 _USAGE_BATCH = 500
 
+RESET_ALREADY_WAITS = (
+    "a reset of your vault identity is already waiting here: confirm or cancel it with the link in the e-mail")
 BREAK_GLASS_NOT_RECORDED = (
     "the logins were reported, but this computer could not record that; a later scan may report them again"
 )
@@ -337,6 +342,10 @@ class PendingIdentityReset:
 
     replacement: Any
     expires_at: str
+    #: Confirmations in a row that could not be used.
+    unusable: int = 0
+    #: Polls in a row past the deadline that read nothing.
+    unread: int = 0
 
 
 def _check_recovery_key(value: str) -> None:
@@ -900,6 +909,9 @@ class VaultCommandService:
         # Bumped by every own-server binding made here (see binding_generation).
         self._binding_generation = 0
         self._pending_identity_reset: PendingIdentityReset | None = None
+        self._reset_requesting = self._recovering = False
+        #: Whether this service revoked the unused device of a reset, for the command to say.
+        self.retired_unused_device = False
         self._unlock_listeners: list[Callable[[], Any]] = []
         self._removal_listeners: list[Callable[[int], Any]] = []
         # The identity object last announced to the listeners: a new object means a new unlock.
@@ -1002,6 +1014,9 @@ class VaultCommandService:
     async def status(self) -> dict[str, Any]:
         remote = await self.identity.status()
         local = self.store.identity
+        here = getattr(self, "identity_already_here", None)
+        if local is None and here is not None and await here(remote):
+            local = self.store.identity
         fingerprint = local.fingerprint if local else None
         return {
             "fingerprint": fingerprint, "remote": remote, "local_identity": fingerprint,
@@ -1576,10 +1591,28 @@ class VaultCommandService:
         self, *, recovery_key: str, device_name: str | None, platform: str | None,
     ) -> dict[str, Any]:
         """Restore an identity bundle into a freshly registered local device."""
+        self._recovering = True
+        try:
+            recovered = await self._recover(recovery_key=recovery_key, device_name=device_name, platform=platform)
+        finally:
+            self._recovering = False
+        pending, held = self._pending_identity_reset, self.store.identity
+        if pending is not None and held is not None and held.identity_id == pending.replacement.identity_id:
+            self._drop_waiting_reset()  # recovered into the reset's own identity: nothing left to wait for
+        await self.retire_unused_device()
+        return recovered
+
+    async def _recover(
+        self, *, recovery_key: str, device_name: str | None, platform: str | None,
+    ) -> dict[str, Any]:
         self._apply_key_store_setting()
         await self.refuse_other_account_keys()
         # A mistyped key is refused here, before a device is registered for it.
         _check_recovery_key(recovery_key)
+        if await self.identity_already_here():
+            held = self.store.identity
+            return {"already_here": True, "device": {"device_id": held.device.device_id},
+                    "fingerprint": held.fingerprint}
         if self.new_computer is not None and await self.new_computer.can_recover():
             try:
                 return await self.new_computer.recover(
@@ -1743,7 +1776,9 @@ class VaultCommandService:
     ) -> dict[str, Any]:
         """Verify and persist the approved bundle returned by polling."""
         if self.new_computer is not None and self.new_computer.active:
-            return await self.new_computer.finish(approval=approval, resolve=resolve)
+            added = await self.new_computer.finish(approval=approval, resolve=resolve)
+            await self.retire_unused_device()
+            return added
         try:
             local = self.identity.finish_pending_approval(approval=dict(approval), identity=dict(identity))
         except Exception as exc:
@@ -1755,6 +1790,7 @@ class VaultCommandService:
                 ) from exc
             raise
         self._remember_local_custody()
+        await self.retire_unused_device()
         return {"device_id": local.device.device_id, "fingerprint": local.fingerprint}
 
     async def cancel_pending_device(self, *, remove_saved: bool = False) -> None:
@@ -1809,10 +1845,75 @@ class VaultCommandService:
         result = await self.identity.replace_recovery_wrap(recovery_key=recovery_key)
         return {"recovery_key": recovery_key, "recovery_wrap": result}
 
+    @property
+    def identity_reset_waiting(self) -> bool:
+        """Whether this process holds the keys of a reset that waits for its e-mail."""
+        return self._pending_identity_reset is not None
+
+    async def retire_unused_device(self) -> None:
+        """Retire the device of a reset whose keys were never saved here; quiet, never raises."""
+        local = self.store.identity
+        try:
+            if local is None or self.state.reset_device_note(local.user_id) is None:
+                return
+        except Exception as exc:  # noqa: BLE001 - the computer works without this
+            logger.debug("Could not read the note of an identity reset: %s", loggable_failure(exc))
+            return
+        account = await self._account_of_keys()
+        if account is not None and await reset_device.retire(self.state, self.identity, local, account):
+            self.retired_unused_device = True
+
+    async def identity_already_here(self, remote: Any = None) -> bool:
+        """Use the keys on this computer if they are the account's identity on an active device.
+
+        Another window or command may have saved them.  False where that cannot
+        be told; never raises.
+        """
+        try:
+            if not self.store.has_persisted_identity():
+                return False
+            remote = await self.identity.status() if remote is None else remote
+            identity_id, device_id = self.store.stored_ids()
+            named, devices = remote.get("identity"), remote.get("devices")
+            if not isinstance(named, Mapping) or named.get("identity_id") != identity_id or not any(
+                    isinstance(row, Mapping) and row.get("device_id") == device_id and row.get("status") == "active"
+                    for row in devices or ()):
+                return False
+            if not self.unlock_existing_identity():
+                return False
+            return named.get("fingerprint") in (None, self.store.identity.fingerprint)
+        except Exception as exc:  # noqa: BLE001 - a normal recovery says what is wrong
+            logger.debug("Could not tell whether the identity is here: %s", loggable_failure(exc))
+            return False
+
+    def reset_asked_here(self, remote: Any) -> bool:
+        """Whether the waiting reset that a status names is the one noted on this computer."""
+        try:
+            reset = pending_reset(remote)
+            identity = reset.get("identity") if reset is not None else None
+            if not isinstance(identity, Mapping) or self.auth.user_id is None:
+                return False
+            notes = self.state.reset_device_notes(int(self.auth.user_id))
+            return any(note["identity_id"] == identity.get("identity_id") for note in notes)
+        except Exception as exc:  # noqa: BLE001 - then it is named as anybody's
+            logger.debug("Could not read the note of an identity reset: %s", loggable_failure(exc))
+            return False
+
     async def reset_identity(
         self, *, reason: str, recovery_confirmation: Callable[[str], bool | Awaitable[bool]] | None = None,
     ) -> dict[str, Any]:
         """Create a replacement only after its recovery key has been recorded."""
+        if self._pending_identity_reset is not None or self._reset_requesting:
+            raise VaultUserError(RESET_ALREADY_WAITS)
+        self._reset_requesting = True
+        try:
+            return await self._request_reset(reason, recovery_confirmation)
+        finally:
+            self._reset_requesting = False
+
+    async def _request_reset(
+        self, reason: str, recovery_confirmation: Callable[[str], bool | Awaitable[bool]] | None,
+    ) -> dict[str, Any]:
         await self.refuse_other_account_keys()
         user_id = await self._user_id()
         replacement = self.store.generate_identity(identity_id=str(uuid.uuid4()), user_id=user_id)
@@ -1820,17 +1921,25 @@ class VaultCommandService:
             recovery_key = crypto.format_recovery_key(secrets.token_bytes(32))
             if recovery_confirmation is not None and not await self._confirmed(recovery_confirmation, recovery_key):
                 raise VaultUserError("recovery key was not confirmed")
-            result = await self.identity.request_reset(
-                replacement=replacement,
-                recovery_key=recovery_key,
-                reason=reason,
-                device_name=self.default_device_name(),
-                platform=device_platform(),
-                client="cli",
-            )
+            # Noted before the request: its answer may be lost, or the app closed meanwhile.
+            earlier = self._note_reset_device(user_id, replacement)
+            try:
+                result = await self.identity.request_reset(
+                    replacement=replacement,
+                    recovery_key=recovery_key,
+                    reason=reason,
+                    device_name=self.default_device_name(),
+                    platform=device_platform(),
+                    client="cli",
+                )
+            except APIError as exc:
+                if 400 <= exc.status < 500 and exc.status != 408:  # refused: nothing was made
+                    self._restore_reset_note(user_id, earlier)
+                raise
             expires_at = result.get("expires_at") if isinstance(result, Mapping) else None
             self._reset_deadline(expires_at)
             self._pending_identity_reset = PendingIdentityReset(replacement, expires_at)
+            self._note_reset_device(user_id, replacement, answered=True)
             return {
                 "reset": result, "replacement_fingerprint": replacement.fingerprint,
                 "recovery_key": recovery_key, "expires_at": expires_at,
@@ -1839,29 +1948,127 @@ class VaultCommandService:
             self.identity.discard_reset_replacement(replacement)
             raise
 
+    def _note_reset_device(self, user_id: int, replacement: Any, *, answered: bool = False) -> Any:
+        """Note the replacement's ids; returns the notes that stood before."""
+        earlier = None
+        try:
+            earlier = self.state.reset_device_notes(user_id)
+            self.state.set_reset_device_note(
+                user_id, replacement.identity_id, replacement.device.device_id, unanswered=not answered)
+        except Exception as exc:  # noqa: BLE001 - a note never stops a reset
+            logger.warning("Could not note the device of an identity reset: %s", loggable_failure(exc))
+        return earlier
+
+    def _restore_reset_note(self, user_id: int, earlier: Any) -> None:
+        try:
+            if earlier is not None:  # as they were; None where they could not be read
+                self.state.set_reset_device_notes(user_id, earlier)
+        except Exception as exc:  # noqa: BLE001 - a later load drops it
+            logger.debug("Could not restore the note of an identity reset: %s", loggable_failure(exc))
+
+    def _clear_reset_note(self, user_id: int, identity_id: str) -> None:
+        """Drop the note of the reset that made *identity_id*, and no newer one."""
+        try:
+            self.state.clear_reset_device_note(user_id, identity_id)
+        except Exception as exc:  # noqa: BLE001 - a later load drops it
+            logger.debug("Could not drop the note of an identity reset: %s", loggable_failure(exc))
+
     async def poll_reset_identity(self) -> dict[str, Any]:
-        """Reread reset state and install replacement custody only on confirmation."""
+        """Reread reset state and install replacement custody only on confirmation.
+
+        A failure that says nothing about the reset is raised and the keys are
+        kept, to be asked again.
+        """
         pending = self._pending_identity_reset
         if pending is None:
             raise VaultStateError("no local identity reset is awaiting confirmation")
+        replacement = pending.replacement
         try:
-            self._reset_deadline(pending.expires_at)
             status = await self.identity.status()
-            remote_pending = status.get("pending_reset") if isinstance(status, Mapping) else None
-            if isinstance(remote_pending, Mapping):
-                expires_at = remote_pending.get("expires_at", pending.expires_at)
-                self._reset_deadline(expires_at)
-                return {"state": "pending_reset", "expires_at": expires_at}
-            local = self.identity.finish_confirmed_reset(replacement=pending.replacement, status=status)
-            self._pending_identity_reset = None
+            answer = self._reset_answer(pending, status)
         except Exception:
-            # A failed/expired/cancelled reset must never replace the current custody.
-            self.identity.discard_reset_replacement(pending.replacement)
-            self._pending_identity_reset = None
-            raise
-        # After the try: the replacement is saved now and must never be discarded.
+            if not self._reset_expired(pending.expires_at):
+                raise
+            # A computer that slept may not have its network yet, and the e-mail may be confirmed.
+            pending.unread += 1
+            if pending.unread < reset_wait.UNREAD_AFTER:
+                raise
+            answer = reset_wait.EXPIRED_UNREAD
+        else:
+            pending.unread = 0
+        if self._pending_identity_reset is not pending:  # signed out or recovered meanwhile
+            return {"state": reset_wait.DROPPED}
+        if answer == "pending_reset":
+            pending.unusable = 0
+        if answer == "confirmed" and not self._recovering:  # a recovery under way saves its own keys
+            return await self._finish_reset(pending, status)
+        if answer in (reset_wait.OVER, reset_wait.EXPIRED_UNREAD):
+            self._drop_waiting_reset()
+            if answer == reset_wait.OVER:
+                self._clear_reset_note(replacement.user_id, replacement.identity_id)
+            return {"state": answer}
+        return {"state": "pending_reset", "expires_at": pending.expires_at}
+
+    def _reset_answer(self, pending: PendingIdentityReset, status: Any) -> str:
+        """What a status that was read says about the waiting reset; raises where it says nothing."""
+        if not isinstance(status, Mapping):
+            raise VaultStateError("the identity status is not readable")
+        own = getattr(pending.replacement, "identity_id", None)
+        remote = status.get("pending_reset")
+        if isinstance(remote, Mapping):
+            named = remote.get("identity")
+            if isinstance(named, Mapping) and named.get("identity_id") not in (None, own):
+                return reset_wait.OVER  # another reset waits now
+            # The service decides: while it lists the reset, it waits, whatever this computer's clock says.
+            pending.expires_at = remote.get("expires_at", pending.expires_at)
+            return "pending_reset"
+        identity = status.get("identity")
+        if not isinstance(identity, Mapping):
+            raise VaultStateError("the identity status names no identity")
+        if identity.get("identity_id") in (None, own):
+            return "confirmed"  # verified against the replacement before it is saved
+        return reset_wait.OVER
+
+    async def _finish_reset(self, pending: PendingIdentityReset, status: Mapping[str, Any]) -> dict[str, Any]:
+        replacement = pending.replacement
+        try:
+            local = self.identity.finish_confirmed_reset(replacement=replacement, status=status)
+        except ResetDeviceGoneError:
+            self._drop_waiting_reset()
+            self._clear_reset_note(replacement.user_id, replacement.identity_id)
+            return {"state": reset_wait.DEVICE_GONE}
+        except Exception as exc:
+            pending.unusable += 1
+            if pending.unusable < reset_wait.UNUSABLE_AFTER:
+                raise
+            self._drop_waiting_reset()  # the note stays: Recover retires the reset's device
+            if isinstance(exc, IdentityProtocolError):
+                return {"state": reset_wait.NOT_VERIFIED}
+            if isinstance(exc, OSError):  # the system's reason, not the class of the failure
+                exc = VaultUserError(exc.strerror or type(exc).__name__)
+            return {"state": reset_wait.NOT_SAVED, "error": exc}
+        if local is None:  # another process, or a recovery, saved this identity first
+            self._drop_waiting_reset()
+            try:
+                self.store.load()
+            except Exception as exc:  # noqa: BLE001 - the next load says what is wrong
+                logger.debug("Could not read the saved identity: %s", loggable_failure(exc))
+            await self.retire_unused_device()
+            return {"state": "saved_already"}
+        # Saved now: the replacement must never be discarded from here on.
+        self._pending_identity_reset = None
         self._remember_local_custody()
+        self._clear_reset_note(local.user_id, local.identity_id)
         return {"state": "confirmed", "fingerprint": local.fingerprint, "device_id": local.device.device_id}
+
+    def abandon_identity_reset(self) -> None:
+        """Forget the keys of a waiting reset (sign-out); the note stays with its account."""
+        self._drop_waiting_reset()
+
+    def _drop_waiting_reset(self) -> None:
+        pending, self._pending_identity_reset = self._pending_identity_reset, None
+        if pending is not None:
+            self.identity.discard_reset_replacement(pending.replacement)
 
     async def create_vault(self, *, team: str | None, name: str | None, grant_policy: str) -> dict[str, Any]:
         if team is None:
@@ -1972,16 +2179,26 @@ class VaultCommandService:
         if status is None:
             status = await self.status()
         step = onboarding.identity_step(status)
+        if step is not None and step.code == "confirm_reset":
+            remote = status.get("remote")
+            asked_here = getattr(self, "reset_asked_here", None)
+            if asked_here is not None and asked_here(remote):
+                step = onboarding.reset_asked_here(pending_reset(remote))
         owner = _key_file_owner(self)
         account = await self._account_of_keys() if owner is not None else None
         if type(account) is int and owner != account:
             return onboarding.keys_other_account(home_relative(self.store.path)).to_dict()
         if step is onboarding.RESET_IDENTITY:
             step = onboarding.before_reset(step, await self.reset_impact())
-        if step in (onboarding.ADD_DEVICE, onboarding.RECOVER_DEVICE) and self.store.has_persisted_identity():
+        without_keys = (onboarding.ADD_DEVICE, onboarding.RECOVER_DEVICE, onboarding.RECOVER_ONLY)
+        no_keys = step in without_keys or (step is not None and step.code == "confirm_reset")
+        if no_keys and self.store.has_persisted_identity():
             # The keys are here. Only this account's own keys get the way out of a lost key.
             step = onboarding.KEYS_LOCKED if owner is not None and owner == account else onboarding.KEYS_UNKNOWN
         if step is None:
+            retire = getattr(self, "retire_unused_device", None)  # tried again with each look at the vault
+            if retire is not None:
+                await retire()
             try:
                 vaults = await self.list_vaults()
             except APIError as exc:
@@ -4183,6 +4400,15 @@ class VaultCommandService:
             raise VaultStateError("pending device approval has expired")
         return deadline
 
+    @classmethod
+    def _reset_expired(cls, value: Any) -> bool:
+        """Whether the deadline *value* has passed; false where it cannot be read."""
+        try:
+            parsed = datetime_module.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed <= datetime_module.datetime.now(datetime_module.timezone.utc)
+        except (ValueError, TypeError):
+            return False
+
     @staticmethod
     def _reset_deadline(value: Any) -> datetime_module.datetime:
         if not isinstance(value, str) or not value:
@@ -4931,10 +5157,7 @@ class VaultCommandService:
             lease.close()
         self._leases.clear()
         self.identity.discard_pending_device()
-        pending_reset = self._pending_identity_reset
-        self._pending_identity_reset = None
-        if pending_reset is not None:
-            self.identity.discard_reset_replacement(pending_reset.replacement)
+        self._drop_waiting_reset()
         # ``IdentityStore.wipe`` removes durable custody. Normal runtime
         # shutdown only clears decrypted process memory.
         self.store.lock()

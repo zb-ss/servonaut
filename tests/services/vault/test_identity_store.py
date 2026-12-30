@@ -315,6 +315,7 @@ def test_confirmed_reset_replaces_custody_only_for_matching_verified_identity(tm
             "self_signature": base64.b64encode(signature).decode(),
         },
         "pending_reset": None,
+        "devices": [{"device_id": replacement.device.device_id, "status": "active"}],
     }
     client = IdentityClient(None, store, timeout=1)  # type: ignore[arg-type]
 

@@ -5,8 +5,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from textual.widgets import Static
-from textual.widgets._toast import Toast
 
 from servonaut.cli import vault
 from servonaut.screens._vault_upgrade_words import Words
@@ -16,11 +14,8 @@ from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.display import failed_line
 from servonaut.services.vault import recovery_reminder
 from servonaut.services.vault.errors import VaultUserError
-from tests._async_bounds import wait_until
 from tests._vault_upgrade_views import ESCROW, overview
 from tests.test_cli_vault import VAULT_ID, _parser
-from tests.test_vault_newer_status import _NewerService, _line, _loaded
-from tests.test_vault_screen import _StyledVaultHost
 
 
 def _run(service, *command: str) -> int:
@@ -164,64 +159,6 @@ async def test_somebody_who_can_open_is_not_asked_for_the_key(answer, waiting, r
     if refused:
         with pytest.raises(VaultUserError, match="already open this vault"):
             await VaultCommandService.recovery_notice(_facade(answer), VAULT_ID)
-
-
-class _Resetting(_NewerService):
-    def __init__(self, **options) -> None:
-        super().__init__(**options)
-        self.confirmed = False
-
-    async def reset_impact(self, reason=None):
-        return vault_impact()
-
-    async def reset_identity(self, *, reason, recovery_confirmation):
-        return {"state": "pending_reset"}
-
-    async def poll_reset_identity(self):
-        if not self.confirmed:
-            return {"state": "pending_reset"}
-        raise APIError(code="expired", message="expired", status=410)
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("navigation_open")
-@pytest.mark.parametrize("on", [True, False], ids=["newer", "older"])
-async def test_while_its_own_reset_waits_the_next_step_is_the_email(on, monkeypatch) -> None:
-    monkeypatch.setattr("servonaut.screens.vault._approval_poll_delay", lambda *_given: 0.02)
-    service = _Resetting(on=on)
-    app = _StyledVaultHost(service)
-    async with app.run_test(size=(100, 30)) as pilot:
-        screen = await _loaded(app, pilot)
-        line = screen.query_one("#vault_next_step", Static)
-        before = str(line.render()) if line.has_class("-shown") else ""
-
-        screen.run_worker(screen._reset_identity(AsyncMock(return_value=True), "lost_all_devices"))
-        wanted = "Next: Confirm the reset in the e-mail"
-        await wait_until(lambda: line.has_class("-shown") and str(line.render()) == wanted)
-
-        service.confirmed = True  # the request runs out: the screen's own step comes back
-        await wait_until(lambda: not screen._own_reset_waits and not screen._busy_work)
-        assert (str(line.render()) if line.has_class("-shown") else "") == before
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("navigation_open")
-@pytest.mark.parametrize("on", [True, False], ids=["newer", "older"])
-async def test_leaving_while_the_own_reset_waits_says_how_to_go_on(on, monkeypatch) -> None:
-    monkeypatch.setattr("servonaut.screens.vault._approval_poll_delay", lambda *_given: 0.02)
-    app = _StyledVaultHost(_Resetting(on=on))
-    async with app.run_test(size=(100, 30), notifications=True) as pilot:
-        screen = await _loaded(app, pilot)
-        screen.run_worker(screen._reset_identity(AsyncMock(return_value=True), "lost_all_devices"))
-        await wait_until(lambda: screen._own_reset_waits and "keep this screen open" in _line(screen))
-
-        screen.action_back()
-
-        await wait_until(lambda: app.screen is not screen)
-        # Seen where the person lands, not only sent, and whole: a short terminal has two rows for it.
-        await wait_until(lambda: any("with the new recovery key." in str(toast.render())
-                                     for toast in app.screen.query(Toast)))
-        await wait_until(lambda: 0 < app.screen.query(Toast).last().content_size.height <= 2)
 
 
 def test_the_upgrade_line_about_recovery_keys() -> None:

@@ -337,14 +337,12 @@ async def test_after_a_confirmed_reset_the_line_says_what_is_next(on) -> None:
         screen.run_worker(screen._reset_identity(lambda key: None, "compromised"), group="vault")
         await wait_until(lambda: "Identity reset confirmed" in _line(screen) and not screen._busy_work)
 
+        assert service.loads > loads
+        assert _line(screen).startswith("Identity reset confirmed. ")
+        assert "device-7" not in _line(screen)
         if on:
-            assert service.loads > loads
             assert _line(screen).startswith(
                 "Identity reset confirmed. “Platform team” can be opened with its printed vault recovery key.")
-            assert "device-7" not in _line(screen)
-        else:
-            assert _line(screen) == "Identity reset confirmed for device device-7."
-            assert service.loads == loads
 
 
 @pytest.mark.asyncio

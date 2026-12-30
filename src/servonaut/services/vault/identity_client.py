@@ -42,6 +42,10 @@ class NoLocalIdentityError(IdentityProtocolError, VaultUserError):
     """This computer holds no unlocked vault identity, so it cannot sign the request."""
 
 
+class ResetDeviceGoneError(IdentityProtocolError):
+    """A reset was confirmed, but the device made with it is no longer active."""
+
+
 class RecoveryKeyMismatchError(IdentityProtocolError):
     """A well-formed recovery key that does not open this identity's recovery bundle."""
 
@@ -180,14 +184,13 @@ class IdentityClient:
             timeout=self._timeout, json=body,
         )
 
-    def save_confirmed_reset(self, replacement: LocalIdentity) -> None:
-        """Persist a replacement only after status proves it is active/confirmed."""
-        self._store.save(replacement)
-
     def finish_confirmed_reset(
         self, *, replacement: LocalIdentity, status: Mapping[str, Any],
-    ) -> LocalIdentity:
-        """Persist a reset replacement only after a verified REST reread."""
+    ) -> LocalIdentity | None:
+        """Persist a reset replacement only after a verified REST reread.
+
+        ``None``: this identity is stored here already with another device.
+        """
         remote = status.get("identity")
         if status.get("pending_reset") is not None or not isinstance(remote, dict):
             raise IdentityProtocolError("Identity reset is not confirmed")
@@ -200,8 +203,15 @@ class IdentityClient:
             or enc_public != replacement.encryption_public_key
         ):
             raise IdentityProtocolError("Confirmed reset identity does not match the replacement")
-        self.save_confirmed_reset(replacement)
-        return replacement
+        devices = status.get("devices")
+        if not isinstance(devices, list):
+            raise IdentityProtocolError("Identity status lists no devices")
+        done = self._store.save_confirmed_reset(replacement, device_active=any(
+            isinstance(row, Mapping) and row.get("device_id") == replacement.device.device_id
+            and row.get("status") == "active" for row in devices))
+        if done == "device_gone":
+            raise ResetDeviceGoneError("The device of the confirmed reset is no longer active")
+        return replacement if done == "saved" else None
 
     @staticmethod
     def discard_reset_replacement(replacement: LocalIdentity) -> None:

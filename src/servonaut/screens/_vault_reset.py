@@ -236,14 +236,13 @@ def spent_recovery_key_message(exc: BaseException, *, newer: bool = False) -> st
         if request_was_refused(exc):
             return tr("The reset was refused, so the identity recovery key shown just now belongs to nothing: "
                       "destroy your copy.")
-        return tr("It is not known whether the reset request arrived. Do not confirm a reset e-mail from this "
-                  "attempt: this computer kept nothing of it, and the identity recovery key shown just now is "
-                  "not yours.")
+        return tr("It is not known whether the reset request arrived. Keep the identity recovery key shown just "
+                  "now: if a reset e-mail comes and you confirm it, choose Recover and enter that key.")
     if request_was_refused(exc):
         return tr("The reset was refused, so the recovery key shown just now belongs to nothing: destroy your "
                   "copy.")
-    return tr("It is not known whether the reset request arrived. Do not confirm a reset e-mail from this "
-              "attempt: this computer kept nothing of it, and the recovery key shown just now is not yours.")
+    return tr("It is not known whether the reset request arrived. Keep the recovery key shown just now: if a "
+              "reset e-mail comes and you confirm it, choose Recover and enter that key.")
 
 
 def replaced_recovery_key_message(exc: BaseException, *, newer: bool = False) -> str:

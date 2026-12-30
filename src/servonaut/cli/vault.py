@@ -33,6 +33,7 @@ from servonaut.cli.prompting import (
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.own_keys import OwnKeysState
+from servonaut.services.vault import reset_wait
 from servonaut.services.vault.pending_reset import AWAITING_RESET, as_listed
 from servonaut.services.vault.safety_numbers import Numbers
 from servonaut.services.vault.removed_keys import ReturnedKey, short_id
@@ -623,6 +624,11 @@ async def _device_to_revoke(services: Any, device_id: str) -> tuple[str, bool]:
                      if row.get("name") else terminal_safe(device_id))
             return named, row.get("status") not in ("pending", AWAITING_RESET)
     return terminal_safe(device_id), True
+
+
+def _say_retired_device(services: Any) -> None:
+    if getattr(services, "retired_unused_device", False) is True:
+        print("Retired the unused device left by your reset.")
 
 
 async def _print_step_after(services: Any, *, told_to_confirm: bool = False) -> None:
@@ -1359,21 +1365,44 @@ _RESET_CLOSED = (
 )
 
 
+_RESET_OVER = {
+    reset_wait.OVER: "the reset is over: it was cancelled, expired or replaced",
+    reset_wait.EXPIRED_UNREAD: (
+        "the time to confirm the reset has passed; run `servonaut vault status` to see where it stands"),
+    reset_wait.NOT_VERIFIED: (
+        "The reset was confirmed, but its new identity could not be verified on this computer. Run `servonaut "
+        "vault recover` and enter your new recovery key."),
+    reset_wait.DEVICE_GONE: (
+        "the reset's device is no longer active; run `servonaut vault recover` and enter your new recovery key"),
+}
+
+
+def _say_reset_trouble(troubled: bool) -> None:
+    print("Cannot check the reset right now. Still trying." if troubled else "Checking the reset again.",
+          file=sys.stderr, flush=True)
+
+
 async def _finish_reset(services: Any, output: bool, recovery_only: tuple[Any, ...] = ()) -> None:
     """Wait for the e-mail to be confirmed; the new keys exist only in this process until then."""
     # On stderr, so that --json output stays clean.
     print(f"{_RESET_WAITING}\n{_RESET_CLOSED}", file=sys.stderr, flush=True)
-    attempt = 0
     try:
-        while True:
-            status = await _invoke(services, "poll_reset_identity")
-            if isinstance(status, Mapping) and status.get("state") == "confirmed":
-                break
-            await asyncio.sleep(_approval_poll_delay(services, attempt))
-            attempt += 1
+        status = await reset_wait.wait_for_reset(
+            lambda: _invoke(services, "poll_reset_identity"),
+            delay=lambda attempt: _approval_poll_delay(services, attempt),
+            waiting=lambda: getattr(services, "identity_reset_waiting", True) is not False,
+            trouble=_say_reset_trouble,
+        )
     except (asyncio.CancelledError, KeyboardInterrupt):
         print(f"\n{_RESET_CLOSED}", file=sys.stderr, flush=True)
         raise
+    if status.get("state") == reset_wait.NOT_SAVED:
+        raise VaultUserError(
+            "The reset was confirmed, but the new identity could not be saved on this computer: "
+            f"{vault_failure_reason(status['error']).rstrip('.')}. "
+            "Run `servonaut vault recover` and enter your new recovery key.")
+    if status.get("state") not in ("confirmed", "saved_already"):
+        raise VaultUserError(_RESET_OVER.get(str(status.get("state")), _RESET_OVER[reset_wait.OVER]))
     await _print_reset_done(services, status, output, recovery_only)
 
 
@@ -2349,9 +2378,11 @@ async def _handle(args: argparse.Namespace) -> int:
                     numbers=None if isinstance(shown, str) else shown,
                     # The step has said whose keys these are.
                     number=not step or step.get("code") != "keys_other_account",
+                    reset_named=bool(step) and step.get("code") == "confirm_reset",
                 )
                 if details:
                     _say(["", *details])
+                _say_retired_device(services)
         elif command == "setup":
             result = await _invoke(
                 services,
@@ -2374,8 +2405,12 @@ async def _handle(args: argparse.Namespace) -> int:
             if output:
                 _print_json(result)
             else:
-                _say(vault_words.recovered(result, await _own_shown(services)))
+                if isinstance(result, Mapping) and result.get("already_here"):
+                    print("Your vault identity is already on this computer.")
+                else:
+                    _say(vault_words.recovered(result, await _own_shown(services)))
                 await _print_step_after(services)
+                _say_retired_device(services)
         elif command == "identity":
             result = await _invoke(services, "confirm_identity")
             if output:

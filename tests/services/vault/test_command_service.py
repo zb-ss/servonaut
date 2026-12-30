@@ -460,7 +460,7 @@ async def test_reset_poll_preserves_old_custody_until_confirmed(tmp_path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_reset_poll_failure_discards_replacement_and_preserves_old_custody(tmp_path) -> None:
+async def test_a_failed_reset_poll_keeps_the_replacement_and_preserves_old_custody(tmp_path) -> None:
     path = tmp_path / "vault" / "vault_keys.json"
     key = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
     store = IdentityStore(path, environment_key=key)
@@ -481,8 +481,8 @@ async def test_reset_poll_failure_discards_replacement_and_preserves_old_custody
     with pytest.raises(RuntimeError, match="reset read failed"):
         await service.poll_reset_identity()
 
-    identity.discard_reset_replacement.assert_called_once_with(replacement)
-    assert service._pending_identity_reset is None
+    identity.discard_reset_replacement.assert_not_called()
+    assert service.identity_reset_waiting
     assert store.load().fingerprint == old.fingerprint
 
 
@@ -3213,7 +3213,7 @@ async def test_a_failing_marker_write_never_undoes_a_confirmed_reset() -> None:
     identity.status = AsyncMock(return_value={"identity": {"identity_id": "new"}})
     identity.finish_confirmed_reset.return_value = local
     service.identity = identity
-    replacement = object()
+    replacement = SimpleNamespace(identity_id="new", user_id=1)
     from servonaut.services.vault.command_service import PendingIdentityReset
     service._pending_identity_reset = PendingIdentityReset(replacement, "2999-01-01T00:00:00+00:00")
     service._remember_local_custody = MagicMock(side_effect=UnicodeDecodeError("utf-8", b"", 0, 1, "bad"))  # type: ignore[method-assign]

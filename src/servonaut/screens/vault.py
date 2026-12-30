@@ -49,6 +49,7 @@ from servonaut.screens._vault_recover_part import RecoverVaultPart
 from servonaut.screens._vault_recovery_keys_part import RecoveryKeysPart
 from servonaut.screens._vault_status_part import NewerStatusPart
 from servonaut.screens._vault_upgrade_part import UpgradePart
+from servonaut.screens import _vault_reset_wait as reset_wait
 from servonaut.screens._vault_reset import (
     confirm_reset, let_in_message, replaced_recovery_key_message, spent_recovery_key_message,
 )
@@ -72,7 +73,7 @@ from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 from servonaut.screens._vault_next_part import RECOVER, NextStepPart, nothing_left_to_confirm
 from servonaut.screens._vault_blocked import blocked_sentence, state_word, unfinished_sentence
-from servonaut.services.vault.reset_impact import ResetImpact, identity_holders
+from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services import format2_switch
 from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.ca_certificates import when_label
@@ -1571,9 +1572,12 @@ class VaultScreen(
     VaultScreen .vault-newer { display: none; }
     VaultScreen .-not-allowed { display: none; }
     VaultScreen .-nothing-to-approve, VaultScreen .-no-lost-device { display: none; }
+    VaultScreen .-reset-waits, VaultScreen .-nobody-approves { display: none; }
     """
 
-    _own_reset_waits = False  # this computer asked for a reset and waits for its e-mail
+    _reset_waits_elsewhere = False  # a reset another computer asked for, where this one has no identity
+    _reset_asked_here = False  # that reset is the one noted here: it is only confirmed, not judged
+    _nobody_approves = False  # no device could approve this one, so only the recovery key brings the identity here
 
     BINDINGS = [
         Binding("escape", "back", tr("Back"), show=True),
@@ -2129,6 +2133,10 @@ class VaultScreen(
             return  # the screen is closing
         if self._busy_work:
             indicator.start(self.scrub_for_display(self._own_name_hidden(self._busy_work[-1].message)))
+        elif self._own_reset_waits:  # shown, and holds nothing
+            indicator.start(tr("Cannot check the reset right now. Servonaut keeps trying.")
+                            if reset_wait.troubled(self.app)
+                            else tr("Waiting for you to confirm the reset from the e-mail…"))
         else:
             indicator.stop()
         stop.set_class(self._stop_waiting is not None, "-shown")
@@ -2289,8 +2297,15 @@ class VaultScreen(
             next_step = self.query_one("#vault_next_step", Static)
         except NoMatches:
             return  # the screen is closing
+        by_email = self._email_step()
+        if by_email:
+            action = None
+            if self._identity_state != "ready":  # nothing is to be added here: the e-mail comes first
+                self.query_one("#vault_identity_state", Static).update(tr("Reset waiting"))
         self._identity_action = action
-        next_step.set_class(action is not None, "-shown")
+        next_step.set_class(action is not None or by_email is not None, "-shown")
+        if by_email:
+            next_step.update(by_email)
         for button in self.query("#vault_actions Button"):
             is_next = button.id == action
             button.set_class(is_next, "-next-action")
@@ -2492,10 +2507,11 @@ class VaultScreen(
 
     def _show_device_step(self, primary: Optional[str]) -> None:
         """Name the pending device's Approve as the next step when no identity step is due."""
-        if self._own_reset_waits:  # only the e-mail can take this further
+        by_email = self._email_step()
+        if by_email:  # only the e-mail can take this further
             waiting = self.query_one("#vault_next_step", Static)
             waiting.set_class(True, "-shown")
-            waiting.update(tr("Next: Confirm the reset in the e-mail"))
+            waiting.update(by_email)
             return
         if self._identity_action is not None:
             return
@@ -2825,16 +2841,20 @@ class VaultScreen(
             self.query_one("#vault_setup", Button).disabled = not (idle and state == "first_user")
             needs_device = idle and state in _NEEDS_THIS_DEVICE
             self.query_one("#vault_recover", Button).disabled = not needs_device
-            self.query_one("#vault_add_device", Button).disabled = not needs_device
+            add = self.query_one("#vault_add_device", Button)
+            add.set_class(self._nobody_approves, "-nobody-approves")
+            add.disabled = not needs_device or self._nobody_approves
             lost = self.query_one("#vault_lost_devices", Button)
             # Classes, not ``display``: a value set here would win over the rules of a pending identity.
             lost.set_class(state not in _NEEDS_THIS_DEVICE, "-no-lost-device")
-            lost.disabled = not needs_device
+            lost.set_class(self._own_reset_waits, "-reset-waits")
+            lost.disabled = not needs_device or self._own_reset_waits  # enabled, its state rule would draw it
             start_over = self.query_one("#vault_start_over", Button)
             start_over.display = self._replaceable_vault() is not None
             start_over.disabled = not (idle and state == "ready" and start_over.display)
             # The e-mail finishes a reset: there is nothing to approve on its device.
             self.query_one("#vault_approve", Button).set_class(self._reset_device_selected(), "-nothing-to-approve")
+            self.query_one("#vault_reset", Button).set_class(self._own_reset_waits, "-reset-waits")
             waiting = idle and state == "confirming"
             self.query_one("#vault_check_link", Button).disabled = not waiting
             self.query_one("#vault_confirm_identity", Button).disabled = not waiting
@@ -2869,7 +2889,9 @@ class VaultScreen(
             shown = self._find_button(button)
             if shown is None or not shown.display:
                 return False
-        if button in self._not_allowed:
+        if button in self._not_allowed or (
+                button in ("vault_reset", "vault_lost_devices") and self._own_reset_waits) or (
+                button == "vault_add_device" and self._nobody_approves):
             return False
         if action == "press_button" and button == "vault_approve" and self._reset_device_selected():
             return True  # no button to press, and the key still answers
@@ -3107,16 +3129,6 @@ class VaultScreen(
             return
         self._render_link_wait()
 
-    @staticmethod
-    def _nobody_can_approve(status: Any) -> bool:
-        """Whether no device could approve this computer again: none has used the identity yet.
-
-        So it is after a reset whose computer stopped waiting for the e-mail.
-        """
-        remote = status.get("remote") if isinstance(status, Mapping) else None
-        holding = identity_holders(remote.get("devices") if isinstance(remote, Mapping) else None)
-        return holding is not None and not any(device.get("last_seen_at") for device in holding)
-
     def _replaced_sentence(self, status: Any) -> str:
         """What an old computer is told once the account has another identity."""
         if not onboarding.identity_replaced(status, self._own_identity_fingerprint()):
@@ -3135,6 +3147,59 @@ class VaultScreen(
             "A reset of your vault identity was requested on {when}. The link in the e-mail finishes it. "
             "If you did not ask for this, cancel it with the link in the e-mail.",
             when=when_label(reset.get("requested_at")))
+
+    def _say_not_on_this_computer(self, status: Any) -> None:
+        """A computer without the identity: how to get it here, and what a waiting reset changes."""
+        if self._own_reset_waits:  # said by the wait, once the load is done
+            return
+        remote = status.get("remote") if isinstance(status, Mapping) else None
+        reset = pending_reset(remote)
+        asked_here = getattr(self._service(), "reset_asked_here", None)
+        if reset is not None and callable(asked_here) and asked_here(remote) is True:
+            self._reset_waits_elsewhere = self._reset_asked_here = True
+            self._next_action = None
+            self._name_step_again()
+            when = when_label(reset.get("requested_at"))
+            self._status(self._words(
+                tr("A reset of your vault identity was requested from this computer on {when}. Confirm it with "
+                   "the link in the e-mail, then choose Recover here and enter the identity recovery key shown for "
+                   "that request.", when=when),
+                tr("A reset of your vault identity was requested from this computer on {when}. Confirm it with "
+                   "the link in the e-mail, then choose Recover here and enter the recovery key shown for that "
+                   "request.", when=when),
+            ))
+            return
+        if reset is not None:
+            self._reset_waits_elsewhere = True
+            self._next_action = None
+            self._name_step_again()
+            when = when_label(reset.get("requested_at"))
+            self._status(self._words(
+                tr("A reset of your vault identity was requested on {when}. Confirm it with the link in the "
+                   "e-mail, or cancel it there if you did not ask for it. Once it is finished, choose Recover here "
+                   "and enter your new identity recovery key.", when=when),
+                tr("A reset of your vault identity was requested on {when}. Confirm it with the link in the "
+                   "e-mail, or cancel it there if you did not ask for it. Once it is finished, choose Recover here "
+                   "and enter your new recovery key.", when=when),
+            ))
+            return
+        approvable = not onboarding.nobody_can_approve(status)
+        self._next_action = "vault_add_device" if approvable else "vault_recover"
+        if not approvable:
+            self._nobody_approves = True
+            self._identity_summary(tr("Recovery needed"), "vault_recover")
+            self._status(self._words(
+                tr("Your vault identity is not on this computer. Choose Recover and enter your identity "
+                   "recovery key."),
+                tr("Your vault identity is not on this computer. Choose Recover and enter your recovery key."),
+            ))
+            return
+        self._status(self._words(
+            tr("Your vault identity is not on this computer. Choose Recover and enter your identity "
+               "recovery key, or Add device to have a device where your vault is unlocked approve this one."),
+            tr("Your vault identity is not on this computer. Choose Recover and enter your recovery key, "
+               "or Add device to have a device where your vault is unlocked approve this one."),
+        ))
 
     def _unfinished_removal_sentence(self, service: Any) -> str:
         """A removal of the personal vault that the load could not finish; Refresh asks again."""
@@ -3188,10 +3253,16 @@ class VaultScreen(
         await show_pending_device(self.app, self._service(), device)
 
     async def _load(self) -> None:
+        service = self._service()
+        if service is not None and getattr(service, "identity_reset_waiting", False) is True:
+            self._start_reset_wait(service)
+        self._reset_waits_elsewhere = self._reset_asked_here = self._nobody_approves = False
         async with self._busy(tr("Checking your vault…")):
             await self._load_now()
         if self._restore_view is not None:
             self.call_after_refresh(self._reopen_view)
+        if self._own_reset_waits and self._identity_state not in {"loading", "unverified", "update_required"}:
+            self._show_reset_wait()
 
     async def _load_now(self) -> None:
         self._standing_status = None  # until this read says what stands
@@ -3229,13 +3300,7 @@ class VaultScreen(
             return
         if readiness == "remote_identity":
             self._set_identity_state(readiness)
-            self._next_action = "vault_add_device"
-            self._status(self._words(
-                tr("Your vault identity is not on this computer. Choose Recover and enter your identity "
-                   "recovery key, or Add device to have a device where your vault is unlocked approve this one."),
-                tr("Your vault identity is not on this computer. Choose Recover and enter your recovery key, "
-                   "or Add device to have a device where your vault is unlocked approve this one."),
-            ))
+            self._say_not_on_this_computer(status)
             return
         if readiness == "custody_missing":
             self._set_identity_state(readiness)
@@ -3283,7 +3348,8 @@ class VaultScreen(
             if isinstance(exc, APIError) and exc.code == "device_not_active":
                 # The keys here stay until new ones are stored: Recover and Add device replace them.
                 self._set_identity_state("device_removed")
-                if self._nobody_can_approve(status):
+                if onboarding.nobody_can_approve(status):
+                    self._nobody_approves = True
                     self._identity_summary(tr("Recovery needed"), "vault_recover")
                     recover = tr("This computer is no longer one of your vault devices. Choose Recover and enter "
                                  "your identity recovery key.")
@@ -3305,6 +3371,9 @@ class VaultScreen(
             return
         self._resume_after_update_refusal()
         self._set_identity_state("ready")
+        retire = getattr(service, "retire_unused_device", None)
+        if callable(retire):
+            await _invoke(service, "retire_unused_device")
         self._vaults = await self._with_holder_names(service, [dict(row) for row in vaults or []])
         learn_vaults(self.app, self._vaults)
         self._forget_changed_waits()
@@ -4840,7 +4909,21 @@ class VaultScreen(
     def action_recover(self) -> None:
         if not self._allows_identity_action(*_NEEDS_THIS_DEVICE):
             return
-        self._ask_identity_key()
+        service = self._service()
+        if callable(getattr(service, "identity_already_here", None)):
+            self.run_worker(self._recover_unless_here(service), group="vault", exclusive=True)
+        else:
+            self._ask_identity_key()
+
+    async def _recover_unless_here(self, service: Any) -> None:
+        """Ask for the key only where another window or command has not saved the identity meanwhile."""
+        async with self._busy(tr("Checking your vault…")):
+            here = await _invoke(service, "identity_already_here")
+        if here is True:
+            self.app.notify(tr("Your vault identity is already on this computer."), markup=False)
+            await self._load()
+        else:
+            self._ask_identity_key()
 
     def _ask_identity_key(self, value: str = "", error: str = "") -> None:
         def callback(recovery_key: Optional[str]) -> None:
@@ -4857,7 +4940,8 @@ class VaultScreen(
             return
         try:
             async with self._busy(tr("Restoring your vault identity on this computer…"), holds_screen=True):
-                await _invoke(service, "recover", recovery_key=recovery_key, device_name=None, platform=None)
+                recovered = await _invoke(
+                    service, "recover", recovery_key=recovery_key, device_name=None, platform=None)
         except Exception as exc:
             _log_identity_failure("recovery", exc)
             if isinstance(exc, RecoveryKeyMismatchError) or str(exc) in _IDENTITY_KEY_REFUSALS:
@@ -4865,7 +4949,9 @@ class VaultScreen(
                 return
             self.app.notify(tr("Vault recovery failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
-        self.app.notify(tr("Your vault identity is restored on this computer."), markup=False)
+        here = isinstance(recovered, Mapping) and recovered.get("already_here") is True
+        self.app.notify(tr("Your vault identity is already on this computer.") if here
+                        else tr("Your vault identity is restored on this computer."), markup=False)
         await self._load()
 
     def action_recovery_rotate(self) -> None:
@@ -4924,6 +5010,8 @@ class VaultScreen(
         self._start_reset("rotate")
 
     def _start_reset(self, reason: str) -> None:
+        if self._own_reset_waits:  # one at a time; the button is hidden meanwhile
+            return
         async def confirm_recovery(recovery_key: str) -> bool:
             return bool(await self.app.push_screen_wait(VaultRecoveryConfirmModal(
                 recovery_key, cancel_hint=RECOVERY_CANCEL_HINT_RESET, **self._recovery_heading(),
@@ -4983,38 +5071,64 @@ class VaultScreen(
             if any(shown):
                 self._status(spent_recovery_key_message(exc, newer=self._newer_on()))
             return
-        self._status(tr(
-            "Identity reset requested. Confirm it through the e-mail and keep this screen open until then: it saves "
-            "the new identity. If you leave, confirm it anyway, then choose Recover and enter your new recovery key."))
-        attempt = 0
-        self._own_reset_waits = True
-        try:
-            async with self._busy(tr("Waiting for you to confirm the reset from the e-mail…")):
-                while True:
-                    status = await _invoke(service, "poll_reset_identity")
-                    if isinstance(status, Mapping) and status.get("state") == "confirmed":
-                        self._own_reset_waits = False
-                        self._status(tr(
-                            "Identity reset confirmed for device {device}.",
-                            device=str(status.get("device_id") or ""),
-                        ))
-                        if self._newer_on():  # what to do now is in the list as it is after the reset
-                            await self._load()
-                            self._status(" ".join((tr("Identity reset confirmed."), self._status_raw)))
-                        return
-                    await asyncio.sleep(_approval_poll_delay(service, attempt))
-                    attempt += 1
-        except asyncio.CancelledError:  # the screen was left; a short terminal shows two rows of a notice
-            self.app.notify(
-                tr("Your reset still waits. After the e-mail, use Recover in Vault with the new recovery key."),
-                severity="warning", markup=False)
-            raise
-        except Exception as exc:
-            self.app.notify(tr("Identity reset confirmation failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
-        finally:
-            if self._own_reset_waits:  # not confirmed: the screen's own next step again
-                self._own_reset_waits = False
-                self._name_step_again()
+        self._start_reset_wait(service)
+        self._show_reset_wait()
+        self._apply_action_state()
+
+    def _start_reset_wait(self, service: Any) -> None:
+        """Have the app wait for the reset's e-mail; only this process holds the new keys until then."""
+        reset_wait.start(
+            self.app, service, poll=lambda: _invoke(service, "poll_reset_identity"),
+            delay=lambda attempt: _approval_poll_delay(service, attempt))
+
+    @property
+    def _own_reset_waits(self) -> bool:
+        """Whether a reset asked for here waits for its e-mail."""
+        return reset_wait.running(self.app)
+
+    def _email_step(self) -> Optional[str]:
+        """The next step while only the e-mail can take the identity further."""
+        if self._own_reset_waits or self._reset_asked_here:
+            return tr("Next: Confirm the reset in the e-mail")
+        if self._reset_waits_elsewhere:
+            return tr("Next: Confirm or cancel the reset in the e-mail")
+        return None
+
+    def _show_reset_wait(self) -> None:
+        request = tr(
+            "Identity reset requested. Confirm it through the e-mail. Servonaut saves the new identity then, so "
+            "keep it open; you can leave this screen. If you close it, confirm anyway, then choose Recover and "
+            "enter your new recovery key.")
+        self._standing_status = request  # what another action says is over once it is done
+        self._status(request)
+        self._next_action = None
+        self._name_step_again()
+        self._show_busy()
+
+    def reset_wait_changed(self) -> None:
+        self._show_busy()
+
+    def reset_wait_ended(self, answer: Mapping[str, Any]) -> None:
+        self.run_worker(self._reload_after_reset(answer), group="vault-reset-reload", exclusive=True)
+
+    async def _reload_after_reset(self, answer: Mapping[str, Any]) -> None:
+        """Read everything again once no other vault work runs: the reload would cancel it."""
+        busy = [worker for worker in self.app.workers
+                if worker.node is self and worker.group == "vault" and not worker.is_finished]
+        if busy:
+            with contextlib.suppress(Exception):  # it failed or was cancelled, and said so itself
+                await self.app.workers.wait_for_complete(busy)
+        self.run_worker(self._show_after_reset(answer), group="vault", exclusive=True)
+
+    async def _show_after_reset(self, answer: Mapping[str, Any]) -> None:
+        await self._load()
+        state = answer.get("state")
+        said = (tr("Identity reset confirmed.") if state in ("confirmed", "saved_already")
+                else reset_wait.outcome_sentence(self.app, answer, on_screen=True))
+        if state in reset_wait.NEW_KEY_ENDINGS:
+            self._status(said)  # it names the new recovery key; what the load says would name Recover again
+        elif said and state != reset_wait.ABANDONED:  # that one is said once, by the app
+            self._status(f"{said} {self._status_raw}")
 
     def action_auto_bind(self) -> None:
         """Review and bind personal-vault keys to the servers named like them."""

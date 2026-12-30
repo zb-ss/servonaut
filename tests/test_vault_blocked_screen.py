@@ -125,7 +125,8 @@ async def test_losing_every_device_asks_with_the_devices_first_and_gives_that_re
 async def test_the_buttons_of_a_lost_identity_leave_the_screen_together_while_work_runs() -> None:
     class _Away(_OnboardingService):
         async def status(self):
-            return {"remote": {"identity": {"identity_id": "i", "trust_status": "confirmed"}, "devices": []},
+            devices = [{"name": "laptop", "status": "active", "last_seen_at": "2026-01-02T10:00:00Z"}]
+            return {"remote": {"identity": {"identity_id": "i", "trust_status": "confirmed"}, "devices": devices},
                     "local_identity": None, "fingerprint": None}
 
     app = _StyledVaultHost(_Away())

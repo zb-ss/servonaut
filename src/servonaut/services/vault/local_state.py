@@ -33,6 +33,20 @@ _UNCHECKED = object()
 logger = logging.getLogger(__name__)
 
 
+#: A request for an identity reset without an answer: its link lasts a day at the service, and an hour on top.
+_UNANSWERED_LAPSES_AFTER = 25 * 60 * 60
+#: Resets noted per account: the one that waits and requests after it that got no answer.
+_NOTES_KEPT = 3
+
+
+def _reset_notes(state: Mapping[str, Any], user_id: int) -> list[dict[str, Any]]:
+    notes = state.get("reset_devices")
+    kept = notes.get(str(user_id)) if isinstance(notes, dict) else None
+    rows = kept if isinstance(kept, list) else [kept]
+    return [dict(note) for note in rows if isinstance(note, dict) and all(
+        isinstance(note.get(name), str) and note.get(name) for name in ("identity_id", "device_id"))]
+
+
 class LocalStateError(RuntimeError):
     """Raised when trusted local state is absent, malformed, or unsafe."""
 
@@ -195,6 +209,50 @@ class VaultLocalState(Format2State):
             _drop_empty_notes(state)
 
         self.update(clear)
+
+    def reset_device_notes(self, user_id: int) -> list[dict[str, Any]]:
+        """The resets this account asked for that are still noted here, newest last."""
+        return _reset_notes(self.load(), user_id)
+
+    def reset_device_note(self, user_id: int) -> dict[str, str] | None:
+        """The identity and device of the newest reset noted here."""
+        notes = self.reset_device_notes(user_id)
+        return {name: notes[-1][name] for name in ("identity_id", "device_id")} if notes else None
+
+    @staticmethod
+    def reset_request_unanswered(note: Mapping[str, Any]) -> bool:
+        """Whether the request *note* was written for may still be answered."""
+        asked = note.get("unanswered")
+        return isinstance(asked, (int, float)) and 0 <= time.time() - asked < _UNANSWERED_LAPSES_AFTER
+
+    def set_reset_device_note(
+        self, user_id: int, identity_id: str, device_id: str, *, unanswered: bool = False,
+    ) -> None:
+        """Ids only: no key and no recovery key is noted.
+
+        A request without an answer may never have arrived, so it is noted
+        beside the earlier ones.  An answered one is the only reset there is.
+        """
+        note: dict[str, Any] = {"identity_id": identity_id, "device_id": device_id}
+        if unanswered:
+            note["unanswered"] = int(time.time())
+        self._change_reset_notes(user_id, lambda notes: [
+            *(row for row in notes if unanswered and row["identity_id"] != identity_id), note][-_NOTES_KEPT:])
+
+    def set_reset_device_notes(self, user_id: int, notes: list[dict[str, Any]]) -> None:
+        self._change_reset_notes(user_id, lambda _notes: notes)
+
+    def _change_reset_notes(
+        self, user_id: int, change: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+    ) -> None:
+        """Read and write under one lock, so that no note of another window is lost."""
+        self.update(lambda state: _put(
+            state, "reset_devices", str(user_id), change(_reset_notes(state, user_id)) or None))
+
+    def clear_reset_device_note(self, user_id: int, identity_id: str | None = None) -> None:
+        """Drop the note of the reset that made *identity_id*, or every note."""
+        self._change_reset_notes(user_id, lambda notes: [
+            note for note in notes if identity_id is not None and note["identity_id"] != identity_id])
 
     def reported_grant_note(self, vault_id: str, state: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """The approval of a reported identity's grant that is not settled by a key change yet.
@@ -436,13 +494,13 @@ def _require_safe_file(path: Path) -> None:
         raise LocalStateError("Vault state file permissions are too broad")
 
 
-def _put(state: dict[str, Any], section: str, key: str, value: dict[str, Any] | None) -> None:
+def _put(state: dict[str, Any], section: str, key: str, value: dict[str, Any] | list[Any] | None) -> None:
     """Set or drop one entry of an optional section; an empty or unreadable section goes."""
     entries = state.get(section)
     entries = dict(entries) if isinstance(entries, dict) else {}
     entries.pop(key, None)
     if value is not None:
-        entries[key] = dict(value)
+        entries[key] = list(value) if isinstance(value, list) else dict(value)
     if entries:
         state[section] = entries
     else:

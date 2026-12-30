@@ -13,10 +13,11 @@ from typing import Any, Optional
 
 from ..format2_switch import Format2Switch, release_switch
 from .app_update import NEEDS_UPDATE, needs_app_update, update_needed_message, vault_called
+from .ca_certificates import when_label
 from .display import shown_text, terminal_safe
 from .errors import AWAITING_ACCESS_MESSAGE
 from .pending_reset import pending_reset
-from .reset_impact import ResetImpact, VaultAtStake
+from .reset_impact import ResetImpact, VaultAtStake, identity_holders
 from .start_over import (
     ESCROW,
     HELD_BY_MEMBER,
@@ -61,6 +62,33 @@ ADD_DEVICE = NextStep(
     "servonaut vault devices add",
     "vault_add_device",
 )
+#: No device has used the identity yet, so there is none to approve this computer.
+RECOVER_ONLY = NextStep(
+    "recover_device",
+    "Your vault identity is not on this computer. Recover it here with your recovery key.",
+    "servonaut vault recover",
+    "vault_recover",
+)
+def reset_asked_here(reset: Mapping[str, Any]) -> NextStep:
+    """The step while the reset noted on this computer waits and no process is known to hold its keys."""
+    return NextStep(
+        "confirm_reset",
+        f"A reset of your vault identity was requested from this computer on "
+        f"{when_label(reset.get('requested_at'))}. Confirm it with the link in the e-mail, then run "
+        "`servonaut vault recover` and enter the recovery key shown for that request.",
+    )
+
+
+def reset_elsewhere(reset: Mapping[str, Any]) -> NextStep:
+    """The step on a computer without the identity while a reset asked for elsewhere waits."""
+    return NextStep(
+        "confirm_reset",
+        f"A reset of your vault identity was requested on {when_label(reset.get('requested_at'))}. Confirm it "
+        "with the link in the e-mail, or cancel it there if you did not ask for it. Once it is finished, run "
+        "`servonaut vault recover` and enter your new recovery key.",
+    )
+
+
 RECOVER_DEVICE = NextStep(
     "recover_device",
     "This computer used your vault before, but its vault key file is missing. "
@@ -202,6 +230,16 @@ def identity_replaced(status: object, own_fingerprint: Optional[str]) -> bool:
     return bool(own_fingerprint) and bool(named) and named != own_fingerprint
 
 
+def nobody_can_approve(status: object) -> bool:
+    """Whether no device could approve this computer: none has used the identity yet.
+
+    So it is after a reset whose computer stopped waiting for the e-mail.
+    """
+    remote = status.get("remote") if isinstance(status, Mapping) else None
+    holding = identity_holders(remote.get("devices") if isinstance(remote, Mapping) else None)
+    return holding is not None and not any(device.get("last_seen_at") for device in holding)
+
+
 def identity_step(status: Mapping[str, Any]) -> Optional[NextStep]:
     """The identity step still to do, or ``None`` once the identity is usable."""
     remote = status.get("remote") if isinstance(status, Mapping) else None
@@ -210,7 +248,12 @@ def identity_step(status: Mapping[str, Any]) -> Optional[NextStep]:
     if not isinstance(identity, Mapping):
         return SETUP
     if not local:
-        return RECOVER_DEVICE if status.get("custody_missing") is True else ADD_DEVICE
+        if status.get("custody_missing") is True:
+            return RECOVER_DEVICE
+        waiting = pending_reset(remote)
+        if waiting is not None:
+            return reset_elsewhere(waiting)
+        return RECOVER_ONLY if nobody_can_approve(status) else ADD_DEVICE
     trust = identity.get("trust_status")
     if trust == "compromised":
         return RESET_IDENTITY
