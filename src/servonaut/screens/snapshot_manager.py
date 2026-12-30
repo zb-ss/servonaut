@@ -311,6 +311,9 @@ class SnapshotManagerScreen(WorkspaceScreen):
 
     def _render_table(self) -> None:
         table = self.query_one("#snapshots_table", DataTable)
+        row = table.cursor_row
+        # The next question is about the selected row: it stays the same snapshot.
+        selected = table.ordered_rows[row].key if 0 <= row < table.row_count else None
         table.clear()
         def _s(x: str) -> str:
             if self.app.demo_mode and self.app.redaction_service:
@@ -326,6 +329,10 @@ class SnapshotManagerScreen(WorkspaceScreen):
                 str(snap.get("hash", ""))[:16],
                 key=str(snap.get("id", idx)),
             )
+        if selected is not None and table.row_count:
+            if selected in table.rows:
+                row = table.get_row_index(selected)
+            table.move_cursor(row=min(row, table.row_count - 1))  # a deleted one leaves its place to the next
 
     # ------------------------------------------------------------------
     # Actions
