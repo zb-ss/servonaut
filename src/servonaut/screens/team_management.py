@@ -2139,6 +2139,12 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         slug = self._current_team_slug
+        consequences = [tr("Member will lose access to all shared servers")]
+        if getattr(self.app, "vault_available", False):
+            consequences.append(tr(
+                "Member will lose access to your team vault, if there is one. "
+                "The keys they could open are then listed there under Exposures."
+            ))
 
         async def _confirm_and_remove() -> None:
             confirmed = await self.app.push_screen_wait(
@@ -2147,7 +2153,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                     description=message_content(
                         tr("Remove [bold]{email}[/bold] from the team?", email="${email}"), email=email,
                     ),
-                    consequences=[tr("Member will lose access to all shared servers")],
+                    consequences=consequences,
                     confirm_text=_member_address(member) or "unknown",  # not-ui: typed to confirm
                     action_label=tr("Remove"),
                     severity="warning",
