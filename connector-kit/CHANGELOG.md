@@ -2,7 +2,7 @@
 
 ## 1.0.0 (not released)
 
-First version.
+First version. The pre-release `1.0.0a1` on PyPI holds an earlier state of it.
 
 - The `Connector` object with `Server` (keywords only), `ProviderError` and
   `SetupError`.
