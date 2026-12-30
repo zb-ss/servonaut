@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from textual.widgets import Static
+from textual.widgets._toast import Toast
 
 from servonaut.cli import vault
 from servonaut.screens._vault_upgrade_words import Words
@@ -16,6 +17,7 @@ from servonaut.services.vault.display import failed_line
 from servonaut.services.vault import recovery_reminder
 from servonaut.services.vault.errors import VaultUserError
 from tests._async_bounds import wait_until
+from tests._vault_upgrade_views import ESCROW, overview
 from tests.test_cli_vault import VAULT_ID, _parser
 from tests.test_vault_newer_status import _NewerService, _line, _loaded
 from tests.test_vault_screen import _StyledVaultHost
@@ -192,10 +194,46 @@ async def test_while_its_own_reset_waits_the_next_step_is_the_email(on, monkeypa
         assert (str(line.render()) if line.has_class("-shown") else "") == before
 
 
-def test_the_upgrade_line_about_recovery_keys() -> None:
-    said = Words.no_recovery_key(SimpleNamespace())
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("navigation_open")
+@pytest.mark.parametrize("on", [True, False], ids=["newer", "older"])
+async def test_leaving_while_the_own_reset_waits_says_how_to_go_on(on, monkeypatch) -> None:
+    monkeypatch.setattr("servonaut.screens.vault._approval_poll_delay", lambda *_given: 0.02)
+    app = _StyledVaultHost(_Resetting(on=on))
+    async with app.run_test(size=(100, 30), notifications=True) as pilot:
+        screen = await _loaded(app, pilot)
+        screen.run_worker(screen._reset_identity(AsyncMock(return_value=True), "lost_all_devices"))
+        await wait_until(lambda: screen._own_reset_waits and "keep this screen open" in _line(screen))
 
-    assert str(said.content) == "After the upgrade no vault recovery key opens this vault."
+        screen.action_back()
+
+        await wait_until(lambda: app.screen is not screen)
+        # Seen where the person lands, not only sent, and whole: a short terminal has two rows for it.
+        await wait_until(lambda: any("with the new recovery key." in str(toast.render())
+                                     for toast in app.screen.query(Toast)))
+        await wait_until(lambda: 0 < app.screen.query(Toast).last().content_size.height <= 2)
+
+
+def test_the_upgrade_line_about_recovery_keys() -> None:
+    def said(*, personal: bool = False, removed: tuple[str, ...] = ()) -> list[str]:
+        words = SimpleNamespace(overview=SimpleNamespace(personal=personal),
+                                review=SimpleNamespace(removed_recovery_keys=removed))
+        return [str(shown.content) for shown in Words.no_recovery_key(words)]
+
+    assert said() == ["After the upgrade no vault recovery key opens this vault."]
+    assert said(personal=True) == []
+    assert said(removed=("office safe",)) == []  # "You get a new one in the next step."
+
+
+@pytest.mark.parametrize(("removed", "said"), [
+    ((), "After the upgrade no vault recovery key opens this vault."),
+    ((("Office safe", ESCROW),), "until a new one is made"),
+], ids=["none before", "a new one follows"])
+def test_the_command_says_once_that_no_recovery_key_opens_the_vault(removed, said) -> None:
+    lines = [line for line in upgrade.describe(overview(removed=removed, sole=False))
+             if "recovery key opens th" in line]
+
+    assert len(lines) == 1 and said in lines[0]
 
 
 def test_the_words_that_mark_an_owed_key_change_are_in_its_reminder() -> None:

@@ -46,6 +46,17 @@ def test_a_solo_user_without_a_vault_is_offered_a_personal_one() -> None:
     assert step.action == "vault_create"
 
 
+def test_no_vault_is_suggested_while_a_reset_waits() -> None:
+    status = _status(identity=_CONFIRMED)
+    status["remote"]["pending_reset"] = {"requested_at": "2026-12-30T10:00:00Z", "expires_at": "2026-12-31T10:00:00Z"}
+
+    step = onboarding.next_step(status, [], can_create_personal=True)
+
+    assert (step.code, step.command, step.action) == ("reset_waits", None, None)
+    assert "finished or cancelled" in step.message
+    assert onboarding.next_step(status, [], can_create_personal=False).code == "no_vault"
+
+
 def test_a_user_whose_plan_has_no_personal_vault_is_told_who_creates_one() -> None:
     step = onboarding.next_step(_status(identity=_CONFIRMED), [], can_create_personal=False)
 
