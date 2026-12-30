@@ -2146,6 +2146,26 @@ class TestTeamManagementButtonKeys:
             team_svc.remove_member.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+    @pytest.mark.parametrize("vault_available", [True, False])
+    async def test_removing_a_member_says_what_happens_to_the_team_vault(self, vault_available, size):
+        from servonaut.screens.confirm_action import ConfirmActionScreen
+
+        app = _WrapperApp(auth_service=_make_auth_service(), team_service=_make_team_service(_SAMPLE_TEAMS))
+        async with app.run_test(headless=True, size=size) as pilot:
+            screen = await self._view_team(app, pilot)
+            app.vault_available = vault_available
+            members = screen.query_one("#members_table", DataTable)
+            members.focus()
+            members.move_cursor(row=1)
+            await pilot.pause()
+            await pilot.press("d")
+            await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen))
+            said = " ".join(str(line.render()) for line in app.screen.query(".consequence_item"))
+            assert "all shared servers" in said
+            assert ("your team vault" in said and "Exposures" in said) is vault_available
+
+    @pytest.mark.asyncio
     async def test_ctrl_s_presses_only_the_open_forms_submit(self):
         team_svc = _make_team_service(_SAMPLE_TEAMS)
         app = _WrapperApp(auth_service=_make_auth_service(), team_service=team_svc)
