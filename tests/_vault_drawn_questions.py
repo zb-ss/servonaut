@@ -13,7 +13,7 @@ from servonaut.services.vault.recovery_key_v2 import RecoveryKeyQuestion
 from servonaut.services.vault.removed_keys import ReturnedKey
 from servonaut.services.vault.rewrap_rule import Question
 
-ESCROW = "6f1c1a52-0b1e-4c6e-9f5e-2a1d3c4b5e6f"
+ESCROW = "6f1c1a52-0b1e-4c6e-9f5e-2a1d3c4b5e6f"  # leak-guard:allow, an invented id
 
 
 def item(

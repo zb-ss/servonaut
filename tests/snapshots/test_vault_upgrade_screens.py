@@ -19,7 +19,7 @@ SIZES = pytest.mark.parametrize("size", [(160, 50), (100, 30)], ids=["160x50", "
 _LONG_PEOPLE = {
     1: ("Alex Doe", "alex@example.com", "owner"),
     **{number: (f"Alexandra Maria Bartholomew-Featherstonehaugh {number}",
-                f"alexandra.bartholomew{number}@engineering.example.com", "admin" if number == 2 else "member")
+                f"alexandra.bartholomew.engineering{number}@example.com", "admin" if number == 2 else "member")
        for number in range(2, 16)},
 }
 

@@ -29,8 +29,8 @@ from tests.test_vault_start_over_screen import (
 )
 
 KEYS = (
-    ("1a2b3c4d-0000-4000-8000-000000000001", "public-one", "office safe"),
-    ("5e6f7a8b-0000-4000-8000-000000000002", "public-two", ""),
+    ("1a2b3c4d-0000-4000-8000-000000000001", "public-one", "office safe"),  # leak-guard:allow, an invented id
+    ("5e6f7a8b-0000-4000-8000-000000000002", "public-two", ""),  # leak-guard:allow, an invented id
 )
 _CANNOT = "Servonaut cannot open this vault with that recovery key after an identity reset yet."
 

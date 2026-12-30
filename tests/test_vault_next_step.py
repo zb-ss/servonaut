@@ -116,7 +116,7 @@ async def test_the_key_starts_the_recovery() -> None:
 
 def _paper_team() -> dict[str, Any]:
     return {"vault_id": "t", "kind": "team", "name": "Keys", "my_role": "owner", "my_grant": None,
-            "access_recovery": {"state": "escrow", "escrow_ids": ["e0000000-0000-4000-8000-000000000001"]}}
+            "access_recovery": {"state": "escrow", "escrow_ids": ["e0000000-0000-4000-8000-000000000001"]}}  # leak-guard:allow, an invented id
 
 
 def _dead_end() -> dict[str, Any]:

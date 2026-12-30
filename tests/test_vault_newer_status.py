@@ -22,7 +22,7 @@ from tests.test_vault_workspace_views import _PERSONAL, _TEAM, _Service, _facts,
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
-_KEY = "77777777-7777-4777-8777-777777777777"
+_KEY = "77777777-7777-4777-8777-777777777777"  # leak-guard:allow, an invented id
 _FINGERPRINT_PART = "Identity fingerprint"
 _KEY_ACTIONS = ("vault_rotate", "vault_grants", "vault_import", "vault_bind_key", "vault_reveal")
 

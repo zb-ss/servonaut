@@ -23,7 +23,7 @@ _PEOPLE = {
     7: ("Pat Moreno", "pat@example.com", "member"),
     8: ("Chris Okafor", "chris@example.com", "member"),
 }
-ESCROW = "1674d230-0000-4000-8000-000000000000"
+ESCROW = "1674d230-0000-4000-8000-000000000000"  # leak-guard:allow, an invented id
 
 
 @dataclass(frozen=True)
@@ -76,7 +76,7 @@ def short_overview() -> upgrade.Overview:
 
 
 RESULT = {"recovery_key_owed": True}
-MADE = {"escrow_id": "74d2309e-0000-4000-8000-000000000000", "can_open_vault": True, "listed_as_made": True}
+MADE = {"escrow_id": "74d2309e-0000-4000-8000-000000000000", "can_open_vault": True, "listed_as_made": True}  # leak-guard:allow, an invented id
 PRINTED = "SVTR2-1CR5A-YMZRK-MGWCT-RFPHC-FV0H6-SDR19-EAXWA-3JQM3-N36Z4-5SWC6-35Z68"
 
 

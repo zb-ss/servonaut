@@ -265,7 +265,7 @@ def _vault(**more):
     return {"vault_id": VAULT, "scope": "team:t", "my_role": "owner", **more}
 
 
-KEY = {"escrow_id": "309efc5a-0000-4000-8000-000000000000", "label": "Safe"}
+KEY = {"escrow_id": "309efc5a-0000-4000-8000-000000000000", "label": "Safe"}  # leak-guard:allow, an invented id
 REMOVE = "`servonaut vault escrow remove"
 
 
@@ -283,7 +283,7 @@ def test_sentences_put_together_from_parts_read_well():
 
 
 def test_keys_listed_one_after_another_keep_their_commands():
-    other = {"escrow_id": "4b1d2c3e-0000-4000-8000-000000000000", "label": "Bank",
+    other = {"escrow_id": "4b1d2c3e-0000-4000-8000-000000000000", "label": "Bank",  # leak-guard:allow, an invented id
              "owner_identity_id": "gone"}
     vault = _vault(escrow=[{**KEY, "owner_identity_id": "gone"}, other])
     error = type("Refused", (), {"details": {"missing_escrow_ids": [KEY["escrow_id"], other["escrow_id"]]}})()
@@ -322,6 +322,6 @@ def test_the_labels_follow_the_language(monkeypatch):
 
 def test_the_names_of_the_rows_in_view_are_collected():
     vaults = [{"name": "Team vault", "team": {"name": "Example"}}, "not a row"]
-    members = [{"display_name": "Sam", "email": "sam@example.test", "user_id": 7}]
+    members = [{"display_name": "Sam", "email": "sam@example.com", "user_id": 7}]
 
-    assert names_of(vaults, members, None) == ["Team vault", "Example", "Sam", "sam@example.test"]
+    assert names_of(vaults, members, None) == ["Team vault", "Example", "Sam", "sam@example.com"]

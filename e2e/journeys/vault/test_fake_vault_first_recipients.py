@@ -762,7 +762,7 @@ def test_a_change_a_new_member_and_a_change_again_at_the_command_line(
 
     vault.seed_identity(_MEMBER)
     vault.seed_keys_record(_MEMBER)
-    fake_cloud.account.join_team(TEAM_SLUG, user_id=_MEMBER, role="member", email="member@example.test")
+    fake_cloud.account.join_team(TEAM_SLUG, user_id=_MEMBER, role="member", email="member@example.com")
 
     changed = cli(home, *command, "--yes", "--json")
     assert changed.returncode == 0, changed.describe()

@@ -59,10 +59,10 @@ VAULT, TEAM, PERSON = "Kestrel vault", "Marlin crew", "Ingrid Falkenberg"
 DEVICE, KEY, LABEL, SERVER = "quartz-lantern", "osprey deploy key", "Blue safe drawer", "tamarind-db"
 FINGERPRINT = "SHA256:" + "Zk3q" * 10 + "Zk3"
 IDENTITY = "7e1f9a2c" * 8
-VAULT_ID = "5d0c1f2a-9b3e-4c7d-8a11-6f2e4b9c0d31"
-ITEM_ID = "a4b8c2d6-1e3f-4a5b-9c7d-0e2f4a6b8c1d"
-DEVICE_ID = "c9e1a3b5-7d2f-4e6a-8b0c-1d3f5a7b9c2e"
-ESCROW_ID = "1674d230-55aa-4f10-9c3b-7a8e2d4f6b01"
+VAULT_ID = "5d0c1f2a-9b3e-4c7d-8a11-6f2e4b9c0d31"  # leak-guard:allow, an invented id
+ITEM_ID = "a4b8c2d6-1e3f-4a5b-9c7d-0e2f4a6b8c1d"  # leak-guard:allow, an invented id
+DEVICE_ID = "c9e1a3b5-7d2f-4e6a-8b0c-1d3f5a7b9c2e"  # leak-guard:allow, an invented id
+ESCROW_ID = "1674d230-55aa-4f10-9c3b-7a8e2d4f6b01"  # leak-guard:allow, an invented id
 NUMBER = "48213 07765 91402 33856 12094 67731 50218 84470 23915 76602 41389 09957"
 
 #: Nothing of these may be drawn in demo mode: whole values and the starts screens cut them to.

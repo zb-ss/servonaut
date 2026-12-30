@@ -194,7 +194,7 @@ def _add_member(journey, fake_cloud, home, servonaut_cmd, vault_id):
     vault = fake_cloud.vault
     vault.seed_identity(_MEMBER)
     vault.seed_keys_record(_MEMBER)
-    fake_cloud.account.join_team(TEAM_SLUG, user_id=_MEMBER, role="member", email="member@example.test")
+    fake_cloud.account.join_team(TEAM_SLUG, user_id=_MEMBER, role="member", email="member@example.com")
     code, granted = _at_terminal(journey, home, servonaut_cmd, "vault", "grants", "process", "--vault", vault_id)
     assert code == 0, granted
     assert vault._vaults[vault_id]["grants"].get(_MEMBER), granted

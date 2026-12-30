@@ -73,7 +73,7 @@ class _RecoverService(_NewerService):
         rows = await super().list_vaults()
         team = {**rows[1], "my_role": self.role, "my_grant": {"version": 1} if self.grant else None}
         if self.access:
-            team["access_recovery"] = {"state": self.access, "escrow_ids": ["e0000000-0000-4000-8000-000000000001"]}
+            team["access_recovery"] = {"state": self.access, "escrow_ids": ["e0000000-0000-4000-8000-000000000001"]}  # leak-guard:allow, an invented id
         return [team, rows[0]]
 
     def recovery_waiting(self, vault_id: str) -> bool:
@@ -549,7 +549,7 @@ async def test_with_the_format_off_nobody_is_looked_up() -> None:
 async def test_removing_a_recovery_key_names_them_too() -> None:
     service = _RecoverService(access=None, grant=True, people=_people(1))
     service.keys = [{
-        "id": "e1111111", "escrow_id": "e1111111-1111-4111-8111-111111111111", "label": "Office safe",
+        "id": "e1111111", "escrow_id": "e1111111-1111-4111-8111-111111111111", "label": "Office safe",  # leak-guard:allow, an invented id
         "added": "2026-03-04T10:00:00Z", "opens_current_vault_key": True, "state": "listed",
         "state_code": "listed", "day": "",
     }]

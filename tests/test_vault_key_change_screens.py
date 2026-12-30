@@ -584,7 +584,7 @@ async def test_demo_mode_redraws_the_account_line_of_the_items_screen() -> None:
         assert _text(screen, "#vkc_account") == "Signed in as alex@Example.com"
         asked.app.demo_mode = True
         screen.refresh_after_demo_toggle()
-        assert _text(screen, "#vkc_account") == "Signed in as alex@Person.com"
+        assert _text(screen, "#vkc_account") == "Signed in as alex@Person.com"  # leak-guard:allow, a stand-in
         await asked.pilot.press("escape")
         await asked.answer()
 

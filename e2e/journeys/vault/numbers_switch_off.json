@@ -194,7 +194,7 @@
    "Granted access to 1 member. In Example team's vault: 3 have access."
   ],
   "err": [
-   "User 4244 <user-4244@example.test> (member) is waiting for access to this vault.",
+   "User 4244 <<address of 4244>> (member) is waiting for access to this vault.",
    "Safety number: <number of third>",
    "Approve only if they confirm exactly this safety number over a channel you trust."
   ],
@@ -362,7 +362,7 @@
    "    \"poll_after_seconds\": 300,",
    "    \"roster\": [",
    "      {",
-   "        \"email\": \"user-4242@example.test\",",
+   "        \"email\": \"<address of 4242>\",",
    "        \"fingerprint\": \"<fingerprint>\",",
    "        \"grant\": {",
    "          \"created_at\": \"<moment>\",",
@@ -397,7 +397,7 @@
    "        \"user_id\": 4242",
    "      },",
    "      {",
-   "        \"email\": \"user-4243@example.test\",",
+   "        \"email\": \"<address of 4243>\",",
    "        \"fingerprint\": \"<fingerprint>\",",
    "        \"grant\": {",
    "          \"created_at\": \"<moment>\",",
@@ -440,7 +440,7 @@
    "          \"via\": \"cli\"",
    "        },",
    "        \"display_name\": \"User 4244\",",
-   "        \"email\": \"user-4244@example.test\",",
+   "        \"email\": \"<address of 4244>\",",
    "        \"fingerprint\": \"<fingerprint>\",",
    "        \"grant\": {",
    "          \"created_at\": \"<moment>\",",
@@ -556,7 +556,7 @@
    "    \"granted_members\": [",
    "      {",
    "        \"display_name\": null,",
-   "        \"email\": \"user-4243@example.test\",",
+   "        \"email\": \"<address of 4243>\",",
    "        \"name\": \"User 4243\",",
    "        \"user_id\": 4243",
    "      }",
@@ -579,7 +579,7 @@
    "]"
   ],
   "err": [
-   "User 4243 <user-4243@example.test> (member) is waiting for access to this vault.",
+   "User 4243 <<address of 4243>> (member) is waiting for access to this vault.",
    "Their vault identity changed since this computer last saw it. Approve only if they confirm they set Servonaut up again (a new computer, a reset): otherwise someone else may be using their account.",
    "Safety number: <number of new member>",
    "Approve only if they confirm exactly this safety number over a channel you trust."
