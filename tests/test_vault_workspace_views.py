@@ -332,7 +332,8 @@ async def test_the_keys_still_open_what_they_opened() -> None:
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await _ready(app)
         screen.query_one("#vault_table", DataTable).focus()
-        bound = {binding.key: binding.action for binding in VaultScreen.BINDINGS}
+        # The first binding of a key is its action; a later one only answers when that one is off.
+        bound = {binding.key: binding.action for binding in reversed(VaultScreen.BINDINGS)}
         assert bound["r"] == "refresh" and bound["v"] == "reveal" and bound["e"] == "exposures"
         assert bound["d"] == "devices" and bound["g"] == "grants" and bound["escape"] == "back"
         assert {bound["l"], bound["i"], bound["m"]} == {"vaults", "items", "roster"}

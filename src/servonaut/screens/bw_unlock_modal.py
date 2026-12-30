@@ -19,7 +19,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, Input, Static
+from textual.widgets import Button, Input, Static
 
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.i18n import tr
@@ -29,6 +29,7 @@ from servonaut.widgets.dialogs import (
     DialogActions, DialogBody, DialogFrame, DialogNotificationSpace,
 )
 from servonaut.widgets.secret_input import SecretInput
+from servonaut.widgets.tick_boxes import TickBox
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +154,7 @@ class BwUnlockModal(CloseWhenShownMixin, ModalScreen[bool]):
             Static(tr("Enter your Bitwarden master password to unlock the vault for this session.")),
             Static(f"[dim]{BW_UNLOCK_SCOPE_NOTE}[/dim]", id="bw_unlock_scope"),
             SecretInput(placeholder=tr("Master password"), id="bw_master_pw"),
-            Checkbox(
+            TickBox(
                 tr("Remember on this device (coming soon)"),
                 value=False,
                 disabled=True,

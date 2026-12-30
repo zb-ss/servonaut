@@ -739,10 +739,19 @@ def key_change_required(vault: Mapping[str, Any]) -> bool:
     )
 
 
+def vault_allows(vault: Mapping[str, Any], permission: str) -> bool:
+    """Whether the vault's ``permissions`` allow *permission* (``write_items``, ``rotate``,
+    ``grant``, ``manage`` or ``view_exposures``).
+
+    False only when the service says so; one that says nothing is asked and decides.
+    """
+    permissions = vault.get("permissions")
+    return not isinstance(permissions, Mapping) or permissions.get(permission) is not False
+
+
 def may_change_vault_key(vault: Mapping[str, Any]) -> bool:
     """False only when the service says this vault identity can't; an older service says nothing."""
-    permissions = vault.get("permissions")
-    return not isinstance(permissions, Mapping) or permissions.get("rotate") is not False
+    return vault_allows(vault, "rotate")
 
 
 def own_identity_reported(vault: Mapping[str, Any], user_id: object, trust_status: object = None) -> bool:
