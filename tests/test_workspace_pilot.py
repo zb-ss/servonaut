@@ -19,7 +19,8 @@ from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.instance_list import InstanceListScreen
 from servonaut.screens.server_actions import ServerActionsScreen
 from servonaut.widgets.chat_panel import ChatPanel
-from servonaut.widgets.fleet_values import ValueRow, instance_values
+from servonaut.widgets.fleet_fields import instance_values
+from servonaut.widgets.fleet_values import ValueRow
 from servonaut.widgets.instance_table import InstanceTable
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.sidebar_section import SidebarSection

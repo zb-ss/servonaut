@@ -17,7 +17,7 @@ from servonaut.screens.instance_list import InstanceListScreen
 from servonaut.screens.server_actions import VaultBindingModal
 from servonaut.screens.team_management import TeamManagementScreen
 from servonaut.styles import CSS_FILES
-from servonaut.widgets.fleet_values import instance_values
+from servonaut.widgets.fleet_fields import instance_values
 from servonaut.widgets.sidebar import Sidebar
 from tests._async_bounds import wait_until
 
@@ -103,9 +103,9 @@ def test_fleet_filter_includes_folded_shared_rows_under_team_chip() -> None:
 
 def test_fleet_values_shows_team_name_only_on_shared_rows() -> None:
     own_vals = instance_values({"id": "i-1", "name": "web-1", "team_name": "Ops"})
-    assert "team_name" not in own_vals
+    assert "team" not in own_vals
     shared_vals = instance_values({"id": "s-1", "name": "web-1", "is_shared": True, "team_name": "Ops"})
-    assert shared_vals["team_name"] == "Ops"
+    assert shared_vals["team"] == "Ops"
 
 
 @pytest.mark.asyncio

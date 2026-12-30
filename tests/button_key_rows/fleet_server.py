@@ -13,6 +13,10 @@ _POWER_KEYS = (
     "tests/test_server_actions_contract_power.py"
     "::test_each_power_key_is_shown_and_presses_its_button"
 )
+_CARD_KEYS = (
+    "tests/test_fleet_actions.py"
+    "::test_the_empty_list_shows_its_keys_and_they_work_only_there"
+)
 _CUSTOM = "servonaut.screens.custom_servers:CustomServersScreen"
 _RENAME = "servonaut.screens.custom_servers:_CustomRenameConfirmModal"
 _PICKER = "servonaut.screens.log_picker:LogPickerModal"
@@ -24,9 +28,9 @@ ROWS = [
         _FLEET, "chip_state_all", "x", hint="tooltip",
         covered_by="tests/test_fleet_quick_filters.py::test_x_clears_both_filters_and_types_x_into_the_search_box",
     ),
-    KeyRow(_FLEET, "btn_empty_add_custom", "C"),
-    KeyRow(_FLEET, "btn_empty_cloud_settings", "G"),
-    KeyRow(_FLEET, "btn_empty_teams", "T"),
+    KeyRow(_FLEET, "btn_empty_add_custom", "C", covered_by=_CARD_KEYS),
+    KeyRow(_FLEET, "btn_empty_cloud_settings", "G", covered_by=_CARD_KEYS),
+    KeyRow(_FLEET, "btn_empty_teams", "T", covered_by=_CARD_KEYS),
     KeyRow(_ADD, "add_server_custom", "c"),
     KeyRow(_ADD, "add_server_aws", "a"),
     KeyRow(_ADD, "add_server_hetzner", "h"),

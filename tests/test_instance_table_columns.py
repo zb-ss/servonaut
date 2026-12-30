@@ -133,18 +133,18 @@ async def test_the_ssh_column_appears_once_a_server_has_a_result() -> None:
         table = app.query_one(InstanceTable)
         table.populate([_server("app-1"), _server("db-1")])
         await _settle(pilot)
-        assert "ssh" not in _column_keys(table)
+        assert "ssh_check" not in _column_keys(table)
 
         verified = _server("db-1", ssh_verify_status="auth_failed")
         table.populate([_server("app-1"), verified])
         await _settle(pilot)
         keys = _column_keys(table)
-        assert keys.index("region") < keys.index("ssh")
+        assert keys.index("region") < keys.index("ssh_check")
 
         # Filtering to servers without a result keeps the column in place.
         table.filter("app-1")
         await _settle(pilot)
-        assert "ssh" in _column_keys(table)
+        assert "ssh_check" in _column_keys(table)
 
 
 @pytest.mark.asyncio
