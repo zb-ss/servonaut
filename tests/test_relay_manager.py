@@ -26,7 +26,7 @@ from servonaut.services.relay_manager import (
     RelayState,
     derive_relay_urls,
 )
-from tests._async_bounds import STEP_TIMEOUT_SECONDS, run_within, wait_until
+from tests._async_bounds import STEP_TIMEOUT_SECONDS, ended_without_answer, run_within, wait_until
 
 # Time limits for the control server itself in tests that shorten the
 # manager's own limits to exercise a bounded stop. The server's limits also
@@ -791,10 +791,7 @@ class TestStartStop:
                 assert listener.stopped is True
                 assert active_owner(lock_path) is None
                 assert not (tmp_path / "relay-control.json").exists()
-                assert (
-                    await asyncio.wait_for(reader.read(), timeout=STEP_TIMEOUT_SECONDS)
-                    == b""
-                )
+                assert await ended_without_answer(reader)
                 with pytest.raises(OSError):
                     await asyncio.open_connection("127.0.0.1", record.port)
 
