@@ -722,7 +722,8 @@ async def test_fake_reset_discard_and_new_vault_with_the_real_client(fake_cloud,
     identity = service.store.identity
     answer = await service.identity._api.request_signed(
         "POST", DISCARD.format(old_vault["vault_id"]), device=identity.device,
-        json=_discard_body(locked, identity.identity_id, identity.signing_seed),
+        # A list row names no versions: the read of the one vault does.
+        json=_discard_body(fake_cloud.vault._vaults[old_vault["vault_id"]], identity.identity_id, identity.signing_seed),
     )
 
     assert answer["removed"] == {"items": 0, "credential_bindings": 0, "open_exposures": 0,
