@@ -539,7 +539,6 @@ class GcpAccountsSection(AccountsSection):
     def on_mount(self) -> None:
         self.query_one("#gcp_account_form").display = False
         self.query_one("#gcp_test_result").display = False
-        super().on_mount()
 
     # ------------------------------------------------------------------
     # Drawing

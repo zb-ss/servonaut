@@ -31,7 +31,7 @@ def test_a_lost_approval_answer_does_not_cost_the_new_computer_its_keys(
         servonaut_cmd, "vault", "devices", "add", "--device-name", "second-device", "--platform", "linux",
         env=env, cwd=secondary.base, armed_log=journey.armed_log, log=journey.children,
     ) as added:
-        device_id = added.expect(r"device_id: ([0-9a-f-]{36})").group(1)
+        device_id = added.expect(r"devices approve ([0-9a-f-]{36})").group(1)
         fake_cloud.vault.lose_approval_answers()
         approved = _approve_device_with_sas(journey, primary, servonaut_cmd, device_id)
         assert approved.returncode == 0, approved.text

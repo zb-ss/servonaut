@@ -24,9 +24,8 @@ _BARE_LITERAL_RE = re.compile(r"^[A-Za-z0-9_]+$")
 def _epoch_seconds(value: datetime) -> float:
     """Epoch seconds for *value*, reading a naive datetime as UTC.
 
-    Callers build their windows from ``datetime.utcnow()``, which is naive;
-    ``datetime.timestamp()`` would read that as local time and shift the
-    window by the machine's UTC offset.
+    ``datetime.timestamp()`` would read a naive one as local time and shift
+    the window by the machine's UTC offset.
     """
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)

@@ -312,6 +312,9 @@ only after a maintainer approves it. The Release workflow runs in two stages:
    that branch instead: fix a problem on master, then cherry-pick the fix onto
    the release branch. A run with nothing new to release, or with no change on
    the branch since its last candidate, does nothing.
+   Before anything is tagged, the whole unit suite runs in parts on the commit
+   to be cut, with the candidate's version written; if a part fails, no
+   candidate is cut. A dry run runs the suite too.
 2. **Final** (Thursdays, or run by hand with `stage: final`). With no open
    candidate it does nothing, and there is no release that week. Otherwise it
    checks that the latest candidate is the head of the release branch, was
@@ -385,6 +388,17 @@ tag; rejecting it, or letting it expire, only skips the macOS preview, which a
 manual run can attach later.
 The update manifests follow by themselves once the mirror has copied the
 release's desktop files.
+
+Both macOS packages of a release wait for each other: nothing is signed or
+published for one processor alone. When GitHub has no hosted Mac for a job, it
+cancels the job after about 20 minutes and the rest of the run is skipped. The
+Retry without a machine workflow then waits 10 minutes and starts the failed
+jobs again, up to 6 attempts for a release tag and 3 for anything else; the
+numbers are at the top of its file. It does nothing after a real failure or a
+cancellation, or once the branch or tag has moved on. If all 6 attempts for a
+release find no machine, its run fails and names the command that starts the
+jobs again by hand. A new attempt of the macOS preview needs its
+`desktop-signing` approval as usual.
 
 ## Release qualification
 

@@ -18,7 +18,14 @@ from pathlib import Path
 import pytest
 
 from e2e.harness import canary
-from e2e.harness.bootstrap import CHILD_SITE_DIR, SANDBOX_SHELL, SANDBOX_USER, is_within, load_guard
+from e2e.harness.bootstrap import (
+    CHILD_SITE_DIR,
+    SANDBOX_SHELL,
+    SANDBOX_USER,
+    is_within,
+    load_guard,
+    worker_basetemp_problem,
+)
 from e2e.harness.processes import armed_records, belongs_to_sandbox, require_armed, stop_sandbox_pid
 
 pytestmark = [pytest.mark.e2e_pr]
@@ -153,6 +160,19 @@ def test_filesystem_guard_protects_real_home_and_outside_writes(e2e_ctx):
     kinds = {entry["kind"] for entry in GUARD.violations()}
     GUARD.clear()
     assert kinds == {"filesystem"}
+
+
+def test_a_worker_run_with_a_basetemp_in_the_home_is_stopped_with_the_way_out(e2e_ctx):
+    home = e2e_ctx.protected_dirs[0]
+    basetemp = str(Path(home) / "runs" / "one")
+
+    problem = worker_basetemp_problem(basetemp, 2, e2e_ctx.protected_dirs)
+
+    assert problem is not None and "SERVONAUT_E2E_ROOT" in problem
+    # One process, no --basetemp, or a folder outside the home all stay as they were.
+    assert worker_basetemp_problem(basetemp, None, e2e_ctx.protected_dirs) is None
+    assert worker_basetemp_problem(None, 2, e2e_ctx.protected_dirs) is None
+    assert worker_basetemp_problem(str(e2e_ctx.root / "t"), 2, e2e_ctx.protected_dirs) is None
 
 
 def test_a_link_in_the_root_can_be_removed_but_not_written_through(journey):

@@ -6364,35 +6364,6 @@
       {
         "classification": {
           "collected": false,
-          "conditional": true,
-          "optional": false,
-          "origin_class": "hook-or-source"
-        },
-        "code": "missing-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "d266d3f47b499876c6cfcc275c1cc2c5375b2f3eaf4a2acb355af259a748705f",
-        "importers": [
-          {
-            "module": "servonaut.services.memory.sync_service",
-            "qualifiers": [
-              "conditional"
-            ]
-          }
-        ],
-        "module": "servonaut.services.config",
-        "reason": "Reviewed PyInstaller missing-module for servonaut.services.config.",
-        "target_facts": {
-          "lock_sha256": "0ad5fea8f3e93c356164b2f740826e4ecb6f07c9f5489802b19167ca8871cc8d",
-          "target": "linux-x64-ubuntu-22.04",
-          "toolchain_sha256": "4a76f477bc90e2867feb418e265a040f0d5fd918903155d18954f89a36b6066a"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
           "conditional": false,
           "optional": false,
           "origin_class": "hook-or-source"
@@ -7754,35 +7725,6 @@
         ],
         "module": "websockets",
         "reason": "Reviewed PyInstaller missing-module for websockets.",
-        "target_facts": {
-          "lock_sha256": "2a1a407880d6fdeee146c357b239037d286ee45828269aeedd29f422ba3ae289",
-          "target": "macos-arm64",
-          "toolchain_sha256": "5e17f0290cf47f9003f24d05e559f8e5af1b01e02c2f770827d3e92b530a01e2"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
-          "conditional": true,
-          "optional": false,
-          "origin_class": "hook-or-source"
-        },
-        "code": "missing-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "0b5ef3d8032c46516df3b060355453025bc454f3563ada406255c478289cda65",
-        "importers": [
-          {
-            "module": "servonaut.services.memory.sync_service",
-            "qualifiers": [
-              "conditional"
-            ]
-          }
-        ],
-        "module": "servonaut.services.config",
-        "reason": "Reviewed PyInstaller missing-module for servonaut.services.config.",
         "target_facts": {
           "lock_sha256": "2a1a407880d6fdeee146c357b239037d286ee45828269aeedd29f422ba3ae289",
           "target": "macos-arm64",
@@ -17280,35 +17222,6 @@
       {
         "classification": {
           "collected": false,
-          "conditional": true,
-          "optional": false,
-          "origin_class": "hook-or-source"
-        },
-        "code": "missing-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "43ff33a86b3b8862d1912ab663cf03243ad1724ed20755a5d0c29a29adbbca5c",
-        "importers": [
-          {
-            "module": "servonaut.services.memory.sync_service",
-            "qualifiers": [
-              "conditional"
-            ]
-          }
-        ],
-        "module": "servonaut.services.config",
-        "reason": "Reviewed PyInstaller missing-module for servonaut.services.config.",
-        "target_facts": {
-          "lock_sha256": "7f9d87e8ffd03b7c9fc9b8193651f8e39fe4e96298417e8d0fe46b76940b6aa2",
-          "target": "macos-x64",
-          "toolchain_sha256": "67314506f44272e7fec8a469fb07718824f5c7ab0d6fca4b7ada4c7a00406c9e"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
           "conditional": false,
           "optional": true,
           "origin_class": "hook-or-source"
@@ -23818,35 +23731,6 @@
         ],
         "module": "rpds.HashTrieMap",
         "reason": "Reviewed PyInstaller missing-module for rpds.HashTrieMap.",
-        "target_facts": {
-          "lock_sha256": "4215a540a8ebcea256dbb7a55a8aeb8e7f1692da61bc85abe26b0fc3a2107a5a",
-          "target": "windows-x64",
-          "toolchain_sha256": "e857a55bfefb25c68d591fe9f1b1da30b24719fd7f219001559922422feb63e4"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
-          "conditional": true,
-          "optional": false,
-          "origin_class": "hook-or-source"
-        },
-        "code": "missing-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "34d3d86bc77d0329c23aed5a78475fc3ebe3d14d8e089676d6a4c6919f46902d",
-        "importers": [
-          {
-            "module": "servonaut.services.memory.sync_service",
-            "qualifiers": [
-              "conditional"
-            ]
-          }
-        ],
-        "module": "servonaut.services.config",
-        "reason": "Reviewed PyInstaller missing-module for servonaut.services.config.",
         "target_facts": {
           "lock_sha256": "4215a540a8ebcea256dbb7a55a8aeb8e7f1692da61bc85abe26b0fc3a2107a5a",
           "target": "windows-x64",

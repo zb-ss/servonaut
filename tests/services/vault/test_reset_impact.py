@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from servonaut.cli import vault as cli_vault
+from servonaut.screens._vault_reset import description_lines
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import onboarding, reset_impact
 from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake
@@ -19,9 +21,9 @@ def _entry(user_id, status="granted", grant=True, name="Alex"):
     return {"user_id": user_id, "status": status, "grant": {"version": 1} if grant else None, "name": name}
 
 
-def _vault(*others, mine=True, escrow=()):
+def _vault(*others, mine=True, escrow=(), role="owner"):
     return {
-        "current_version": 1,
+        "current_version": 1, "my_role": role,
         "vault_id": VAULT_ID, "name": "Ops", "team": {"slug": "web"}, "escrow": list(escrow),
         "my_grant": {"version": 1} if mine else None, "roster": [_entry(ME), *others],
     }
@@ -223,3 +225,155 @@ def test_the_step_does_not_claim_you_are_the_only_one_when_another_holds_the_key
     vault = VaultAtStake(VAULT_ID, "Ops", "Ops", "web", (), True, holders)
     message = onboarding.before_reset(onboarding.RESET_IDENTITY, ResetImpact((vault,))).message
     assert says in message and "you are the only member" not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changes", [
+    {"format": 2}, {"my_grant": {"version": 1, "update_required": True}},
+], ids=["newer-format", "reduced"])
+@pytest.mark.parametrize("where", ["row", "answer", "named"])
+async def test_a_vault_not_handed_on_as_it_is_counts_as_unchecked(changes, where):
+    vault = {**_vault(), **changes} if where != "row" else _vault()
+    row = {**ROW, **changes} if where != "answer" else ROW
+    status = {"last_holder_vaults": [{"vault_id": VAULT_ID, "name": "Ops"}]} if where == "named" else None
+    if where == "named":
+        row = {**ROW, **changes}
+
+    impact = await reset_impact.assess(_service(vault, rows=(row,), status=status))
+
+    if where != "named":
+        assert impact.team_vaults == () and impact.unchecked == (row["name"],)
+    else:  # the service's own statement, with nothing read beside it
+        (vault_at_stake,) = impact.team_vaults
+        assert (vault_at_stake.waiting, vault_at_stake.recovery_key_unsure) == ((), False)
+        assert impact.unchecked == ()
+
+
+@pytest.mark.asyncio
+async def test_a_reset_as_compromised_keeps_an_unread_named_vault_unchecked_too():
+    row = {**ROW, "format": 2}
+    status = {"identity": {"identity_id": "i"}, "last_holder_vaults": [{"vault_id": VAULT_ID, "name": "Ops"}]}
+
+    impact = await reset_impact.assess(_service(_vault(), rows=(row,), status=status), "compromised")
+
+    assert len(impact.team_vaults) == 1 and impact.unchecked == ("Ops",)
+
+
+_SOUND = {"label": "sheet", "revoked_at": None, "granted_version": 1}
+
+
+def _named(named, *, others_reported=False):
+    entries = [{"vault_id": VAULT_ID, "name": "Ops", "others_reported": others_reported}] if named else []
+    return {"identity": {"identity_id": "i"}, "last_holder_vaults": entries}
+
+
+@pytest.mark.asyncio
+async def test_a_reported_holder_does_not_hide_that_the_recovery_key_is_needed():
+    reported = _entry(OTHER, "identity_compromised")
+
+    impact = await reset_impact.assess(_service(_vault(reported, escrow=[_SOUND])))
+
+    assert impact.team_vaults == () and [only.name for only in impact.recovery_only] == ["Ops"]
+
+
+@pytest.mark.asyncio
+async def test_a_vault_the_service_names_is_not_reassured_by_a_key_in_its_answer():
+    service = _service(_vault(escrow=[_SOUND]), status=_named(True))
+
+    impact = await reset_impact.assess(service)
+
+    (at_stake,) = impact.team_vaults
+    assert impact.recovery_only == () and at_stake.recovery_key_doubt == "unconfirmed"
+    command = "\n".join(cli_vault._reset_warning(impact))
+    dialog = "\n".join(description_lines(impact, at_stake, lambda text: text))
+    for said in (command, dialog):
+        assert "this computer cannot confirm that it does" in said and "printed key" not in said
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_key_the_reset_may_remove_is_no_reassurance():
+    mine = {**_SOUND, "owner_identity_id": "i"}
+    another = {**_SOUND, "label": "safe", "owner_identity_id": "j"}
+    service = _service(_vault(escrow=[mine, another]), status=_named(False))
+
+    impact = await reset_impact.assess(service, "compromised")
+
+    (at_stake,) = impact.team_vaults
+    assert impact.recovery_only == () and at_stake.recovery_keys_at_risk
+    said = "\n".join(cli_vault._reset_warning(impact))
+    assert "This reset can also remove the recovery keys you made." in said and "printed key" not in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [False, True], ids=["found", "named"])
+async def test_only_the_owner_is_told_to_have_the_printed_key_at_hand(named):
+    vault = _vault(escrow=[_SOUND], role="admin")
+
+    impact = await reset_impact.assess(_service(vault, status=_named(named)))
+
+    (at_stake,) = impact.team_vaults
+    assert impact.recovery_only == () and at_stake.recovery_key_doubt == "owner_only"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant, holds", [
+    ({"version": 1}, False), ({"version": 2}, True), ({}, None), ({"version": "1"}, True),
+], ids=["older", "current", "empty", "unreadable"])
+async def test_a_grant_of_an_older_version_does_not_make_a_holder(grant, holds):
+    other = {**_entry(OTHER, name="Sam"), "grant": grant}
+    vault = {**_vault(other), "current_version": 2}
+
+    impact = await reset_impact.assess(_service(vault))
+
+    if holds is False:
+        (at_stake,) = impact.team_vaults
+        assert at_stake.waiting == ("Sam",)
+    elif holds:
+        assert impact.team_vaults == () and impact.unchecked == ()
+    else:  # an empty grant says nothing: as before, the vault counts as unchecked
+        assert impact.unchecked == ("Ops",)
+
+
+@pytest.mark.asyncio
+async def test_a_named_vault_that_cannot_be_read_is_also_unchecked_after_a_compromised_reset():
+    service = _service(None, status=_named(True))
+    service.vaults.fetch_vault = AsyncMock(side_effect=ConnectionError("gone"))
+
+    impact = await reset_impact.assess(service, "compromised")
+
+    assert len(impact.team_vaults) == 1 and impact.unchecked == ("Ops",)
+
+
+@pytest.mark.asyncio
+async def test_the_command_and_the_dialog_say_the_same_of_a_recovery_key():
+    owner = await reset_impact.assess(_service(_vault(escrow=[_SOUND])))
+    admin = await reset_impact.assess(_service(_vault(escrow=[_SOUND], role="admin")))
+
+    needed = "after the reset you can open it only with its recovery key. Have that printed key at hand."
+    refused = "Only the owner of the vault can use its recovery key."
+    for impact, said, unsaid in ((owner, needed, refused), (admin, refused, needed)):
+        at_stake = impact.team_vaults[0] if impact.team_vaults else None
+        command = "\n".join(cli_vault._reset_warning(impact))
+        dialog = "\n".join(description_lines(impact, at_stake, lambda text: text))
+        assert said in command and said in dialog and unsaid not in command + dialog
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [False, True], ids=["found", "named"])
+@pytest.mark.parametrize("own_role, is_owner", [
+    ("owner", True), ("admin", False), (None, False),
+], ids=["owner", "admin", "untold"])
+async def test_an_answer_without_my_role_is_read_from_the_own_roster_entry(named, own_role, is_owner):
+    vault = _vault(escrow=[_SOUND], role=None)
+    del vault["my_role"]
+    vault["roster"][0]["role"] = own_role
+
+    impact = await reset_impact.assess(_service(vault, status=_named(named)))
+
+    doubts = [at_stake.recovery_key_doubt for at_stake in impact.team_vaults]
+    if not is_owner:
+        assert doubts == ["owner_only"]
+    elif named:
+        assert doubts == ["unconfirmed"]
+    else:
+        assert doubts == [] and len(impact.recovery_only) == 1

@@ -149,7 +149,7 @@ def test_delete_break_glass_requires_flag_and_warns_specifically(service, monkey
     aborted = capsys.readouterr().err
     assert "Break-glass key: Emergency Root (SHA256:bg)" in aborted
     assert "SSH CA enrollment" in aborted and "root's authorized_keys" in aborted
-    assert "Delete this emergency break-glass key from the team vault [y/N]" in aborted
+    assert "Delete this emergency break-glass key from the team vault? [y/N]" in aborted
     service.delete_ssh_key.assert_not_awaited()
 
     assert _run("delete", "bg-1", "--vault", VAULT_ID, "--break-glass", "--yes", "--json") == 0
@@ -287,7 +287,7 @@ def test_delete_unbind_retry_asks_before_unbinding(service, monkeypatch, capsys)
     monkeypatch.setattr(vault.sys, "stdin", SimpleNamespace(isatty=lambda: True, readline=lambda: next(answers)))
     assert _run("delete", "key", "--vault", VAULT_ID, "--unbind") == 5
     assert service.delete_ssh_key.await_count == 1
-    assert "Unbind this key everywhere and delete it [y/N]" in capsys.readouterr().err
+    assert "Unbind this key everywhere and delete it? [y/N]" in capsys.readouterr().err
 
 
 def test_delete_with_the_flag_given_never_hints_to_pass_it(service, capsys) -> None:

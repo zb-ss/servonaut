@@ -307,7 +307,7 @@ def _build_ambient_service(account: str | None, cfg: AppConfig) -> HetznerServic
     """Preserve CLI token fallback with the same config used to name the primary project."""
     from servonaut.config.accounts import primary_label
     from servonaut.services.hetzner_service import (
-        HetznerService, HetznerNotConfiguredError, HetznerSDKMissingError,
+        HetznerService, HetznerNotConfiguredError, HetznerSDKMissingError, HetznerTokenUnreadError,
     )
 
     primary = primary_label('hetzner', cfg)
@@ -325,6 +325,9 @@ def _build_ambient_service(account: str | None, cfg: AppConfig) -> HetznerServic
             svc = HetznerService(cfg.hetzner)
             svc.resolve_token()
             return svc
+        except HetznerTokenUnreadError as exc:
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(_EXIT_NOT_CONFIGURED) from exc
         except HetznerNotConfiguredError as exc:
             print(
                 f"Hetzner is not configured: {exc}\n"
@@ -345,6 +348,9 @@ def _build_ambient_service(account: str | None, cfg: AppConfig) -> HetznerServic
         # request layer.
         svc.resolve_token()
         return svc
+    except HetznerTokenUnreadError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(_EXIT_NOT_CONFIGURED) from exc
     except HetznerNotConfiguredError as exc:
         print(f"Hetzner not configured: {exc}", file=sys.stderr)
         raise SystemExit(_EXIT_NOT_CONFIGURED) from exc

@@ -435,7 +435,7 @@ def bastion_hop_hint(profile: Any, rows: Iterable[Mapping[str, Any]], vault_runt
     who = f"Team {label}" if label else "A team"
     return (
         f"{who} shares the bastion {profile.bastion_host} with its own key, which needs this computer's "
-        "Servonaut Vault identity: set it up with `servonaut vault setup` (or unlock it). "
+        "Servonaut Vault identity: `servonaut vault status` says what to do. "
         "Until then the hop uses your own SSH setup."
     )
 

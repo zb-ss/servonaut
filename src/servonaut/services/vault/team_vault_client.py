@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 
 from . import crypto
 from .app_update import needs_app_update
-from .errors import NO_LOCAL_IDENTITY, VaultAppUpdateNeeded, VaultUserError, vault_format_message
+from .errors import KEYS_UNREADABLE, NO_LOCAL_IDENTITY, VaultAppUpdateNeeded, VaultUserError, vault_format_message
 from .local_state import VaultHeadMovedError
 from .reported_holder import ReportedGrant, reported_grant, reported_identity_ids, signed_key_refusal
 from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
@@ -215,7 +215,9 @@ def current_identity(store: Any) -> Any:
             return candidate()
         if candidate is not None:
             return candidate
-    raise VaultIdentityMissingError(NO_LOCAL_IDENTITY)
+    has_file = getattr(store, "has_persisted_identity", None)
+    unread = callable(has_file) and has_file() is True
+    raise VaultIdentityMissingError(KEYS_UNREADABLE if unread else NO_LOCAL_IDENTITY)
 
 
 def identity_signing_seed(identity: Any) -> bytes:

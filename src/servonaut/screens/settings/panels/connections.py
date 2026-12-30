@@ -241,9 +241,8 @@ class ConnectionsPanel(SettingsPanel):
     # ------------------------------------------------------------------
 
     def on_mount(self) -> None:
-        """Configure tables then delegate to load()."""
+        """Configure the tables: the base class's handler, run after this one, loads them."""
         self._setup_tables()
-        super().on_mount()
 
     def _setup_tables(self) -> None:
         """Add columns to the DataTables (idempotent)."""

@@ -287,12 +287,15 @@ async def test_rotation_accepts_an_earlier_author_whose_item_a_current_admin_wra
 
 
 @pytest.mark.asyncio
-async def test_rotation_asks_to_approve_an_earlier_author_this_computer_never_saw() -> None:
+async def test_rotation_asks_to_approve_a_former_member_this_computer_never_saw() -> None:
     service = _Service([_item(MEMBER)])
     service.leaves(MEMBER)
 
-    with pytest.raises(VaultRotationBlockedError, match="Approve its safety number"):
-        await service.rotation.rotate(VAULT_ID)
+    assert await _refused(service) == (
+        f"Key rotation did not run: vault item {ITEM_ID} was saved by somebody who is no longer in this team "
+        "and whose identity this computer never approved. Approve that identity's safety number with Process "
+        "grants or `servonaut vault grants process`, then rotate again."
+    )
 
     service.client._pins.approve_retired(MEMBER.wire)
     await service.rotation.rotate(VAULT_ID)
@@ -824,7 +827,7 @@ async def test_an_author_whose_new_identity_cannot_be_approved_yet_is_said_so() 
 
     name = "N" + "a" * 79
     assert message == (
-        f"Key rotation did not run: vault item {ITEM_ID} was written by {name}, whose new identity cannot "
+        f"Key rotation did not run: vault item {ITEM_ID} was saved by {name}, whose new identity cannot "
         "be approved yet because it is not confirmed. After "
         f"{name} confirms it, approve its safety number with Process grants or "
         "`servonaut vault grants process`, then rotate again."
@@ -1028,7 +1031,7 @@ async def test_an_item_whose_signer_only_waits_for_approval_is_not_removed() -> 
         with pytest.raises(VaultUserError) as stopped:
             await call(VAULT_ID, ITEM_ID)
         assert str(stopped.value) == (
-            f"Not removed: vault item {ITEM_ID} was written by a member, whose new identity is not approved on "
+            f"Not removed: vault item {ITEM_ID} was saved by a member, whose new identity is not approved on "
             "this computer. Approve their new safety number with Process grants or "
             "`servonaut vault grants process`, then rotate again."
         )
@@ -1761,3 +1764,18 @@ async def test_a_reported_current_identity_is_refused_with_what_can_be_done(gran
         service.rotation._escrow_owner_key(service.vault, service.vault["escrow"][0], service.client._identity_store.identity)
 
     assert said in str(refused.value) and "reported as lost or stolen" in str(refused.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["team", "personal"])
+async def test_a_rotation_says_which_vault_it_changed_from_what_this_client_read(kind) -> None:
+    service = _Service([_item(OWNER)], kind=kind)
+    answered = service._rotate
+    # Whatever the service calls a vault in its answer is not what is shown.
+    service._rotate = lambda body: {**answered(body), "vault": {"name": "Something else"}}
+
+    result = await service.rotation.rotate(VAULT_ID)
+
+    assert result["vault"] == {key: service.vault.get(key) for key in ("vault_id", "name", "kind")}
+    assert result["vault"]["vault_id"] == VAULT_ID and result["vault"]["kind"] == kind
+    assert result["current_version"] == 2

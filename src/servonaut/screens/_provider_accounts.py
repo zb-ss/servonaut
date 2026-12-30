@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from textual.content import Content
 from textual.css.query import NoMatches
 from textual.widgets import Select
 
@@ -41,6 +42,7 @@ from servonaut.services.accounts.registry import (
     UnknownAccountError,
     row_provider,
 )
+from servonaut.utils.markup import literal
 
 __all__ = [
     "ServerAccountMixin",
@@ -63,6 +65,7 @@ __all__ = [
     "row_account",
     "row_ovh_services",
     "row_service",
+    "settings_status",
     "show_account_labels",
     "shown_label",
     "with_account",
@@ -106,6 +109,57 @@ def provider_accounts(app: Any, provider: str) -> List[AccountRef]:
     """Usable accounts of *provider*, primary first (empty without a registry)."""
     registry = registry_for(app, provider)
     return registry.accounts(provider) if registry is not None else []
+
+
+def hetzner_token_problem(app: Any) -> str:
+    """Why Hetzner is switched on but its token reference yields nothing, or "".
+
+    "" in demo mode: the reason names a file or variable of this computer.
+    """
+    from servonaut.services.hetzner_service import token_problem
+
+    if getattr(app, "demo_mode", False) is True:
+        return ""
+
+    manager = getattr(app, "config_manager", None)
+    hetzner = getattr(manager.get(), "hetzner", None) if manager is not None else None
+    if getattr(hetzner, "enabled", False) is not True:
+        return ""
+    return token_problem(hetzner)
+
+
+def ovh_credential_problem(app: Any) -> str:
+    """Why OVH is switched on but its credentials can't be read, or "" (also in demo mode)."""
+    from servonaut.services.ovh_service import credential_problem
+
+    manager = getattr(app, "config_manager", None)
+    if manager is None or getattr(app, "demo_mode", False) is True:
+        return ""
+    ovh = getattr(manager.get(), "ovh", None)
+    return credential_problem(ovh) if getattr(ovh, "enabled", False) is True else ""
+
+
+def settings_status(app: Any, provider: str, status: str) -> Content:
+    """*status* for the settings page of *provider*, or why its keys can't be read.
+
+    Storage has keys of its own: without them the rest still works, so their
+    reason stands below the status.
+    """
+    problem = hetzner_token_problem(app) if provider == "hetzner" else ovh_credential_problem(app)
+    lines = [literal(problem, "$text-error") if problem else literal(status)]
+    if storage := object_storage_problem(app, provider):
+        lines.append(literal(storage, "$text-error"))
+    return Content("\n").join(lines)
+
+
+def object_storage_problem(app: Any, provider: str) -> str:
+    """Why *provider*'s storage keys can't be read, or "" (also in demo mode)."""
+    from servonaut.services.object_storage_factory import storage_problem
+
+    manager = getattr(app, "config_manager", None)
+    if manager is None or getattr(app, "demo_mode", False) is True:
+        return ""
+    return storage_problem(manager.get(), provider)
 
 
 def inventory(app: Any, provider: str) -> Any:

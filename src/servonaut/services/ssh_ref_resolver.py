@@ -514,11 +514,11 @@ def _identity_needed_message(team: Optional[Mapping[str, Any]], surface: str) ->
         return f"{who} shares this server with its own key. {platform_support.VAULT_UNSUPPORTED_MESSAGE}"
     lead = f"{who} shares this server with its own key, which needs this computer's Servonaut Vault identity"
     if surface == "cli":
-        return f"{lead}: set it up with `servonaut vault setup` (or unlock it), then connect again."
+        return f"{lead}: `servonaut vault status` says what to do, then connect again."
     if surface == "any":
-        return (f"{lead}: set it up (or unlock it) on Servonaut's Vault screen or with "
-                "`servonaut vault setup`, then try again.")
-    return f"{lead}. Open Vault and choose Setup (or unlock it there), then connect again."
+        return (f"{lead}: Servonaut's Vault screen or `servonaut vault status` says what to do, "
+                "then try again.")
+    return f"{lead}: the Vault screen says what to do, then connect again."
 
 
 def team_key_hint(

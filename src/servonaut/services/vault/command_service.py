@@ -81,7 +81,9 @@ from .errors import (
     VaultKeyInUse,
     VaultRecoveryNotConfirmed,
     VaultAppUpdateNeeded,
+    VaultDeviceRejected,
     VaultUserError,
+    keys_of_another_account,
     is_transport_failure,
     loggable_failure,
     vault_failure_reason,
@@ -89,7 +91,7 @@ from .errors import (
 from .grant_processor import GrantProcessor, describe_run
 from .identity_review import IdentityReview, RunAnswers
 from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform
-from .identity_store import IDENTITY_EXISTS, IdentityStore
+from .identity_store import IDENTITY_EXISTS, IdentityStore, IdentityStoreError, home_relative
 from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
 from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
@@ -621,6 +623,18 @@ def _may_be_closed_vault(exc: BaseException) -> bool:
     return isinstance(exc, crypto.UnknownSignerError)
 
 
+def _key_file_owner(facade: Any) -> int | None:
+    """The account of the key file on this computer, when that can be read."""
+    read = getattr(getattr(facade, "store", None), "stored_user_id", None)
+    return read() if callable(read) else None
+
+
+def _missing_identity_reason(store: Any) -> str:
+    """Why no identity is unlocked, as the store words it."""
+    reason = getattr(store, "missing_identity_reason", None)
+    return reason() if callable(reason) else NO_LOCAL_IDENTITY
+
+
 class VaultCommandService:
     """Concrete facade used by ``servonaut vault`` and ``servonaut ca``."""
 
@@ -932,7 +946,7 @@ class VaultCommandService:
     def device_signer(self) -> Any:
         """This device's request signer, for features that sign their own service calls."""
         if self.store.identity is None:
-            raise VaultUserError(NO_LOCAL_IDENTITY)
+            raise VaultUserError(_missing_identity_reason(self.store))
         return self.store.signer()
 
     async def has_remote_identity(self) -> bool:
@@ -949,7 +963,7 @@ class VaultCommandService:
         """
         local = self.store.identity
         if local is None:
-            raise VaultUserError(NO_LOCAL_IDENTITY)
+            raise VaultUserError(_missing_identity_reason(self.store))
         _check_recovery_key(recovery_key)
         wrap = await self.identity.fetch_recovery_wrap()
         try:
@@ -1143,13 +1157,17 @@ class VaultCommandService:
         recovery_confirmation: Callable[[str], bool | Awaitable[bool]],
     ) -> dict[str, Any]:
         self._apply_key_store_setting()
+        await self.refuse_other_account_keys()
         if self.store.identity is not None:
-            raise VaultUserError("a vault identity is already unlocked")
+            raise VaultUserError("this computer is already set up; `servonaut vault status` shows how it stands")
         # A new facade starts locked. Never replace that ciphertext based on a
         # remote preflight: another device can create the remote identity
         # between requests, while this file remains the user's only custody.
         if self.store.has_persisted_identity():
-            self.store.load()
+            try:
+                self.store.load()
+            except (IdentityStoreError, crypto.VaultCryptoError) as exc:
+                raise VaultUserError(IDENTITY_EXISTS) from exc
             raise VaultUserError(IDENTITY_EXISTS)
         remote = await self.identity.status()
         if isinstance(remote, Mapping) and isinstance(remote.get("identity"), Mapping):
@@ -1215,7 +1233,7 @@ class VaultCommandService:
 
     async def confirm_identity(self) -> dict[str, Any]:
         if self.store.identity is None:
-            raise VaultUserError(NO_LOCAL_IDENTITY)
+            raise VaultUserError(_missing_identity_reason(self.store))
         return await self.identity.confirm_identity()
 
     async def list_devices(self) -> list[dict[str, Any]]:
@@ -1276,9 +1294,11 @@ class VaultCommandService:
     ) -> dict[str, Any]:
         """Restore an identity bundle into a freshly registered local device."""
         self._apply_key_store_setting()
+        await self.refuse_other_account_keys()
         # A mistyped key is refused here, before a device is registered for it.
         _check_recovery_key(recovery_key)
         user_id = await self._user_id()
+        self.store.check_can_keep_key(user_id)
         self.identity.begin_pending_device()
         try:
             registered = await self.identity.register_pending_device(
@@ -1321,7 +1341,9 @@ class VaultCommandService:
         terminal response destroys them.
         """
         self._apply_key_store_setting()
+        await self.refuse_other_account_keys()
         user_id = await self._user_id()
+        self.store.check_can_keep_key(user_id)
         pending = self.identity.begin_pending_device()
         self._shown_safety_number = None
         try:
@@ -1437,7 +1459,7 @@ class VaultCommandService:
             raise
         if not await self._confirmed(confirmation, safety_number):
             await self.identity.reject_device(device_id, reason="sas_mismatch")
-            raise VaultUserError("device safety number was not confirmed; registration was rejected")
+            raise VaultDeviceRejected("device safety number was not confirmed; registration was rejected")
         return await self.identity.approve_pinned_device(
             pin, approval, approver_nonce=approver_nonce, confirmed_sas=safety_number,
         )
@@ -1455,6 +1477,7 @@ class VaultCommandService:
         self, *, reason: str, recovery_confirmation: Callable[[str], bool | Awaitable[bool]] | None = None,
     ) -> dict[str, Any]:
         """Create a replacement only after its recovery key has been recorded."""
+        await self.refuse_other_account_keys()
         user_id = await self._user_id()
         replacement = self.store.generate_identity(identity_id=str(uuid.uuid4()), user_id=user_id)
         try:
@@ -1563,13 +1586,44 @@ class VaultCommandService:
         """What an identity reset would lose; never raises."""
         return await reset_impact.assess(self, reason)
 
+    async def _account_of_keys(self) -> int | None:
+        """The signed-in account, to set beside the key file's; ``None`` when it cannot be told."""
+        try:
+            return await self._user_id()
+        except Exception as exc:  # noqa: BLE001 - "not known" is an answer, never a failed status
+            logger.debug("Could not tell the signed-in account (%s)", type(exc).__name__)
+            return None
+
+    async def keys_belong_to_another_account(self) -> bool:
+        """Whether the key file here names another account than the one signed in.
+
+        ``False`` when either cannot be told: saving keys checks the file again.
+        """
+        owner = _key_file_owner(self)
+        if owner is None:
+            return False
+        account = await self._account_of_keys()
+        return type(account) is int and owner != account
+
+    async def refuse_other_account_keys(self) -> None:
+        """Stop before anything is asked or sent that would end in replacing another account's keys."""
+        if await self.keys_belong_to_another_account():
+            raise VaultUserError(keys_of_another_account(home_relative(self.store.path)))
+
     async def next_step(self, status: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """What this user should do next with their vault (fixed text, safe to show)."""
         if status is None:
             status = await self.status()
         step = onboarding.identity_step(status)
+        owner = _key_file_owner(self)
+        account = await self._account_of_keys() if owner is not None else None
+        if type(account) is int and owner != account:
+            return onboarding.keys_other_account(home_relative(self.store.path)).to_dict()
         if step is onboarding.RESET_IDENTITY:
             step = onboarding.before_reset(step, await self.reset_impact())
+        if step in (onboarding.ADD_DEVICE, onboarding.RECOVER_DEVICE) and self.store.has_persisted_identity():
+            # The keys are here. Only this account's own keys get the way out of a lost key.
+            step = onboarding.KEYS_LOCKED if owner is not None and owner == account else onboarding.KEYS_UNKNOWN
         if step is None:
             try:
                 vaults = await self.list_vaults()
@@ -1755,6 +1809,12 @@ class VaultCommandService:
         if first_fault is not None:
             raise first_fault
         return None
+
+    async def refuse_closed_vault(self, vault_id: str) -> None:
+        """Raise what the pickers say when *vault_id* is the user's own closed personal vault."""
+        closed = await self._closed_reason(vault_id)
+        if closed is not None:
+            raise closed
 
     async def others_can_read(self, vault_id: str) -> bool:
         """Whether people other than the user can read the vault; True when that cannot be checked."""
@@ -4273,7 +4333,7 @@ class VaultCommandService:
     def _ca(self, team: str) -> CertificateAuthorityClient:
         identity = self.store.identity
         if identity is None:
-            raise VaultUserError(NO_LOCAL_IDENTITY)
+            raise VaultUserError(_missing_identity_reason(self.store))
         return CertificateAuthorityClient(self.api, team, identity.device, identity.device.device_id, self.store)
 
     async def ca_status(self, *, team: str) -> dict[str, Any]:

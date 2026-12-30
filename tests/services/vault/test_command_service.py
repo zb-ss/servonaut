@@ -28,6 +28,11 @@ from servonaut.services.vault.state_lock import StateLockError
 from servonaut.services.vault.team_vault_client import VaultStateError
 from servonaut.utils.validation import ValidationError
 
+_SERVICE_FAULT = (
+    "the Servonaut service had a problem and nothing is wrong with your setup; try again later"
+    "; HTTP 500, server_error"
+)
+
 
 def _config(*, auto_grant: bool = True) -> SimpleNamespace:
     return SimpleNamespace(vault=SimpleNamespace(
@@ -135,6 +140,7 @@ async def test_async_confirmation_is_supported() -> None:
 @pytest.mark.asyncio
 async def test_add_device_returns_server_deadline_and_discards_on_bad_registration() -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.store.check_can_keep_key = lambda _user_id: None  # this computer can keep a key
     expiry = (datetime_module.datetime.now(datetime_module.timezone.utc) + datetime_module.timedelta(minutes=5)).isoformat()
     pending = SimpleNamespace(device=SimpleNamespace(device_id="11111111-1111-4111-8111-111111111111"))
     identity = MagicMock()
@@ -295,7 +301,7 @@ async def test_setup_locked_existing_custody_is_never_overwritten_by_identity_ra
     ))
     service.identity = identity
 
-    with pytest.raises(RuntimeError, match="local vault identity already exists"):
+    with pytest.raises(RuntimeError, match="already has vault keys"):
         await service.setup(
             device_name="new device", platform="linux", recovery_confirmation=lambda _key: True,
         )
@@ -707,8 +713,8 @@ async def test_ssh_rotation_proves_all_hosts_before_removing_old_key() -> None:
     resolved: list[tuple[str, str, str]] = []
 
     async def list_exposures(*, vault_id: str) -> dict[str, object]:
-        return {"data": [{"exposure_id": "e-1", "item_id": item_id, "status": "open"},
-                         {"exposure_id": "e-2", "item_id": "another-item", "status": "open"}]}
+        return {"data": [{"exposure_id": "e-1", "item_id": item_id, "resolved_at": None},
+                         {"exposure_id": "e-2", "item_id": "another-item", "resolved_at": None}]}
 
     async def resolve_exposure(vault, exposure_id, *, resolution, note):
         resolved.append((exposure_id, resolution, note))
@@ -1021,7 +1027,7 @@ async def test_ssh_rotation_stops_before_any_host_when_the_vault_key_rotation_fa
 
     assert str(raised.value) == (
         "the vault key must be rotated before this SSH key can be replaced, and rotating it failed "
-        "(HTTP 500, server_error); no server was changed"
+        f"({_SERVICE_FAULT}); no server was changed"
     )
     assert not any(call.startswith(("connect:", "append:")) for call in world.calls)
 
@@ -1114,7 +1120,7 @@ async def test_binding_failure_after_the_item_write_keeps_the_new_keys(monkeypat
     result = await _rotate_on(service, "server-1", "server-2")
 
     assert result["rotated"] is False and result["item_written"] is True
-    assert result["error"] == "HTTP 500, server_error"
+    assert result["error"] == _SERVICE_FAULT
     # The vault item holds the new key now: every host keeps both keys.
     assert world.authorized == {
         "server-1": {_OLD_SSH_KEY, _NEW_SSH_KEY}, "server-2": {_OLD_SSH_KEY, _NEW_SSH_KEY},
@@ -2146,11 +2152,11 @@ async def test_krl_updated_event_delivers_only_to_enrolled_hosts_that_drifted() 
     (APIError(code="already_resolved", message="x", status=409), {"resolved": ["e-1"], "needs_owner": False, "failed": []}),
     (APIError(code="forbidden", message="x", status=403), {"resolved": [], "needs_owner": True, "failed": []}),
     (APIError(code="server_error", message="x", status=500),
-     {"resolved": [], "needs_owner": False, "failed": [{"exposure_id": "e-1", "reason": "HTTP 500, server_error"}]}),
+     {"resolved": [], "needs_owner": False, "failed": [{"exposure_id": "e-1", "reason": _SERVICE_FAULT}]}),
 ])
 async def test_rotated_exposure_resolution_reports_each_outcome(failure, expected) -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
-    service.list_exposures = AsyncMock(return_value={"data": [{"exposure_id": "e-1", "item_id": "item", "status": "open"}]})  # type: ignore[method-assign]
+    service.list_exposures = AsyncMock(return_value={"data": [{"exposure_id": "e-1", "item_id": "item", "resolved_at": None}]})  # type: ignore[method-assign]
     service.rotation = SimpleNamespace(resolve_exposure=AsyncMock(side_effect=failure))  # type: ignore[assignment]
 
     outcome = await service._resolve_rotated_exposures("vault", "item", [{"id": "server-1", "name": "web-1"}])
@@ -3009,6 +3015,7 @@ def test_an_unwritable_state_file_never_blocks_unlocking(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_add_device_names_this_computer_and_cancel_withdraws_the_request(monkeypatch) -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.store.check_can_keep_key = lambda _user_id: None  # this computer can keep a key
     monkeypatch.setattr("servonaut.services.vault.command_service.platform_module.node", lambda: "workstation")
     identity = MagicMock()
     identity.begin_pending_device.return_value = SimpleNamespace(device=SimpleNamespace(device_id="dev-1"))
@@ -3034,6 +3041,7 @@ async def test_add_device_names_this_computer_and_cancel_withdraws_the_request(m
 @pytest.mark.asyncio
 async def test_a_failed_recover_withdraws_its_device_and_leaves_no_keys() -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.store.check_can_keep_key = lambda _user_id: None  # this computer can keep a key
     identity = MagicMock()
     identity.register_pending_device = AsyncMock(return_value={"identity": {"identity_id": "x"}})
     identity.fetch_recovery_wrap = AsyncMock(return_value={"blob": "AAAA"})
@@ -3081,6 +3089,7 @@ async def test_a_valid_key_of_another_identity_says_so_and_withdraws_the_device(
     from servonaut.services.vault.identity_client import RecoveryKeyMismatchError
 
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.store.check_can_keep_key = lambda _user_id: None  # this computer can keep a key
     identity = MagicMock()
     identity.register_pending_device = AsyncMock(return_value={"identity": {"identity_id": "x"}})
     identity.fetch_recovery_wrap = AsyncMock(return_value={"blob": "AAAA"})
@@ -3800,3 +3809,13 @@ async def test_a_ca_pin_changed_while_the_person_decides_is_shown_again(tmp_path
     assert shown == ["SHA256:old-user", "SHA256:other-user"]
     assert result["declined"] is True
     assert store.pinned("team-a") == CaPins("SHA256:other-user", "SHA256:host")
+
+
+@pytest.mark.asyncio
+async def test_setup_with_the_keys_open_says_that_this_computer_is_set_up(tmp_path) -> None:
+    store = IdentityStore(tmp_path / "vault_keys.json", environment_key="MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=")
+    store.create(identity_id="11111111-1111-4111-8111-111111111111", user_id=1)
+    service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config(), store=store)
+
+    with pytest.raises(VaultUserError, match="this computer is already set up; `servonaut vault status`"):
+        await service.setup(device_name=None, platform=None, recovery_confirmation=lambda _key: True)
