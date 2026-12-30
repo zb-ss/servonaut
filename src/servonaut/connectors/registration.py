@@ -1,0 +1,265 @@
+"""Make each installed connector a provider of the app.
+
+Called whenever the accounts are built. A connector that can't be used is
+reported, never raised: it stops neither the app nor another provider. Without
+an installed connector nothing but one file check happens.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import threading
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+
+from servonaut.connectors import rules
+from servonaut.connectors.store import (
+    ConnectorStore,
+    Record,
+    StoreError,
+    default_root,
+    outdated_message,
+)
+from servonaut.connectors.text import outside_text
+from servonaut.connectors.titles import title_problem
+from servonaut.providers.contract import CONTRACT_VERSION
+from servonaut.providers.descriptors import (
+    ProviderDescriptor,
+    imitates_a_provider,
+    register_provider,
+    registered,
+    unregister_provider,
+)
+
+if TYPE_CHECKING:
+    from servonaut.config.schema import AppConfig
+
+logger = logging.getLogger(__name__)
+
+_TITLE_MAX = 64  # the longest title a provider may register
+# Said after the name of a connector that nobody but its author has looked at.
+UNREVIEWED = "(unreviewed)"
+
+
+@dataclass(frozen=True)
+class RegistrationProblem:
+    """Why an installed connector is not usable.
+
+    Attributes:
+        code: ``list_unreadable``, ``record_invalid``, ``family_reserved``,
+            ``family_taken``, ``manifest_unreadable``, ``manifest_invalid``,
+            ``manifest_too_large``, ``contract_unsupported``,
+            ``record_outdated``, ``title_taken``, ``title_refused`` or
+            ``interpreter_missing``.
+        message: For the user; safe to show.
+    """
+
+    family: str
+    title: str
+    code: str
+    message: str
+
+
+_lock = threading.Lock()
+# What this module registered: family -> what it registered it with.
+_ours: Dict[str, tuple] = {}
+_records: List[Record] = []
+_problems: List[RegistrationProblem] = []
+_seen: Optional[tuple] = None
+
+
+def sync(config: "AppConfig") -> List[RegistrationProblem]:
+    """Register what is installed, and say what of it can't be used.
+
+    Only looks at the files' dates when nothing changed since the last call.
+    """
+    with _lock:
+        try:
+            _sync(config)
+        except Exception as exc:  # noqa: BLE001 - connectors never stop the app
+            logger.warning("The connectors could not be set up: %s", type(exc).__name__)
+        return list(_problems)
+
+
+def reconcile(config: "AppConfig") -> None:
+    """Stop the processes that no longer match their account."""
+    # Only a host that was loaded can have processes.
+    host = sys.modules.get("servonaut.connectors.host")
+    if host is None or host.host_if_started() is None:
+        return
+    try:
+        from servonaut.connectors.accounts import live_fingerprints
+
+        host.reconcile(live_fingerprints(config))
+    except Exception as exc:  # noqa: BLE001 - as in ``sync``
+        logger.warning("The connectors could not be checked: %s", type(exc).__name__)
+
+
+def shutdown() -> None:
+    """Stop all connectors as the app ends. Never raises.
+
+    Blocks, so an event loop runs it in a thread.
+    """
+    host = sys.modules.get("servonaut.connectors.host")
+    if host is None:
+        return
+    try:
+        host.shutdown_host()
+    except Exception as exc:  # noqa: BLE001 - the rest of the clean-up runs
+        logger.warning("The connectors could not be stopped: %s", type(exc).__name__)
+
+
+def _marked(title: str) -> str:
+    """*title* with the mark, shortened so that both fit."""
+    room = _TITLE_MAX - len(UNREVIEWED) - 1
+    return f"{title[:room].rstrip()} {UNREVIEWED}"
+
+
+def _stamp(path: str) -> Optional[Tuple[int, int, int]]:
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return info.st_mtime_ns, info.st_size, info.st_ino
+
+
+def _list_stamp() -> Optional[Tuple[int, int, int]]:
+    return _stamp(str(default_root() / "installed.json"))
+
+
+def _record_stamps(record: Record) -> tuple:
+    return _stamp(os.path.join(record.path, "connector.toml")), _stamp(record.python)
+
+
+def _state(config: "AppConfig") -> tuple:
+    """The dates of what was read last, as they are now."""
+    return (config.connectors.enabled, _list_stamp(), *map(_record_stamps, _records))
+
+
+def _sync(config: "AppConfig") -> None:
+    global _seen
+    if not _ours and not _problems and not os.path.exists(default_root() / "installed.json"):
+        _seen = None
+        return
+    from servonaut.connectors import accounts
+
+    accounts.use_config(config)
+    if _state(config) == _seen:
+        return
+    _problems.clear()
+    # Each date is taken before its file is read, so that a change made while
+    # reading is read at the next call.
+    enabled, listed = config.connectors.enabled, _list_stamp()
+    if enabled is True:
+        wanted, stamps = _usable(accounts)
+    else:
+        _records.clear()
+        wanted, stamps = {}, []
+    _apply(wanted)
+    _seen = (enabled, listed, *stamps)
+    for problem in _problems:
+        logger.warning("Connector %s: %s", problem.family, problem.message)
+
+
+def _report(family: str, title: str, code: str, message: str) -> None:
+    _problems.append(RegistrationProblem(family, title, code, message))
+
+
+def _installed() -> List[Record]:
+    try:
+        # Reading takes no lock, so no lock time is needed.
+        records, unusable = ConnectorStore(default_root(), 0).scan()
+    except StoreError as exc:
+        _report("", "", "list_unreadable", str(exc))
+        return []
+    for given in unusable:
+        family = outside_text(given, _TITLE_MAX)
+        if rules.is_name(given) and rules.is_reserved_family(given):
+            _report(family, family, "family_reserved",
+                    f"The name {family!r} is reserved, so this connector is not used. "
+                    "Remove it, or install a version with another name.")
+        else:
+            _report(family, family, "record_invalid",
+                    "An installed connector's details can't be used. Add it again.")
+    return records
+
+
+def _usable(accounts) -> Tuple[Dict[str, tuple], list]:
+    """What can register, and the dates of the records' files.
+
+    The first is family -> (descriptor, manifest).
+    """
+    from servonaut.connectors.manifest import ManifestError
+
+    _records[:] = _installed()
+    wanted: Dict[str, tuple] = {}
+    stamps = []
+    for record in _records:
+        stamps.append(_record_stamps(record))
+        # Before anything about its title: a taken name is the plainer reason.
+        if record.family not in _ours and any(
+            item.id == record.family for item in registered()
+        ):
+            _report(record.family, record.title, "family_taken",
+                    f"{record.title} can't be used: another provider is already called "
+                    f"{record.family!r}. Remove this connector or install a version "
+                    "with another name.")
+            continue
+        try:
+            manifest = accounts.load_record_manifest(record)
+        except ManifestError as exc:
+            _report(record.family, record.title, exc.code, str(exc))
+            continue
+        if manifest.contract != CONTRACT_VERSION:
+            _report(record.family, record.title, "contract_unsupported",
+                    f"{record.title} needs a newer version of Servonaut.")
+            continue
+        changed = outdated_message(record, manifest)
+        if changed:
+            _report(record.family, record.title, "record_outdated", changed)
+            continue
+        if not (os.path.isfile(record.python) and os.access(record.python, os.X_OK)):
+            # Registered all the same: its accounts keep their cached servers.
+            _report(record.family, record.title, "interpreter_missing",
+                    f"The Python that runs {record.title} is missing. Add it again.")
+        # The bare title: with the mark it would no longer match the name it copies.
+        if imitates_a_provider(manifest.title, family=record.family):
+            _report(record.family, record.title, "title_taken",
+                    f"{record.title} has the name of another provider, so it is not "
+                    "used. Its author has to give it another title.")
+            continue
+        refused = title_problem(manifest.title)
+        if refused:
+            _report(record.family, record.title, "title_refused",
+                    f"{refused} Its author has to give it another title.")
+            continue
+        # Every connector there is comes from a folder, which nobody reviewed.
+        descriptor = ProviderDescriptor(
+            record.family, _marked(manifest.title), manifest.capabilities,
+        )
+        wanted[record.family] = (descriptor, manifest)
+    return wanted, stamps
+
+
+def _apply(wanted: Dict[str, tuple]) -> None:
+    """Bring the registered providers in line with *wanted*."""
+    for family, registered_as in list(_ours.items()):
+        if wanted.get(family) != registered_as:
+            unregister_provider(family)
+            del _ours[family]
+    for family, entry in wanted.items():
+        if family in _ours:
+            continue
+        from servonaut.connectors.accounts import provider_accounts
+
+        descriptor, manifest = entry
+        try:
+            register_provider(descriptor, accounts=provider_accounts(family, manifest))
+        except ValueError as exc:
+            _report(family, descriptor.title, "family_taken",
+                    f"{descriptor.title} can't be used: {exc}. Remove this connector "
+                    "or install a version with another name or title.")
+        else:
+            _ours[family] = entry

@@ -260,8 +260,9 @@ def _execute_servonaut_hook() -> tuple[dict[str, object], list[tuple[str, object
         ]
 
     def collect_data_files(
-        package: str, *, includes: list[str]
+        package: str, *, include_py_files: bool, includes: list[str]
     ) -> list[tuple[str, str]]:
+        assert include_py_files  # for the one script listed by name
         calls.append(("data", (package, includes)))
         return [("/wheel/memory_screen.tcss", "servonaut")]
 
@@ -903,6 +904,7 @@ def test_servonaut_hook_collects_only_dynamic_settings_panels() -> None:
             (
                 "servonaut",
                 [
+                    "connectors/supervisor.py",
                     "*.css", "*.tcss", "styles/**/*.tcss", "styles/cache.json",
                     "data/*.txt", "locale/**/*.mo",
                 ],

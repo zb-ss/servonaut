@@ -750,6 +750,9 @@ async def run_server() -> None:
     finally:
         checking.cancel()
         await asyncio.gather(checking, return_exceptions=True)
+        from servonaut.connectors import registration
+
+        registration.shutdown()
         reconnect = getattr(server, "reconnect_hint", None)
         if reconnect is not None:
             await reconnect.close()

@@ -48,6 +48,11 @@ class ListingGap(NamedTuple):
     kind: str = LEFT_OUT
 
 
+def _joined(errors: List[str]) -> str:
+    """One line of the accounts' messages: only the last keeps its full stop."""
+    return "; ".join([*(error.removesuffix(".") for error in errors[:-1]), *errors[-1:]])
+
+
 @dataclass
 class AccountBinding:
     """One account of a provider and the service that serves it."""
@@ -221,7 +226,7 @@ class AccountFleet:
             problem = read() if callable(read) else None
             if isinstance(problem, str) and problem:
                 messages.append(self._labelled(binding, problem))
-        return "; ".join(messages) or None
+        return _joined(messages) or None
 
     def saved_gaps(self) -> List[ListingGap]:
         """:meth:`saved_problem`, one entry per problem."""
@@ -308,7 +313,7 @@ class AccountFleet:
             if getattr(binding.service, "last_fetch_partial", False) is True:
                 partial = True
 
-        self.last_fetch_error = "; ".join(errors) if errors else None
+        self.last_fetch_error = _joined(errors) if errors else None
         self.left_out = False
         self.problems = problems
         self.read_anything = answered
@@ -322,7 +327,7 @@ class AccountFleet:
         kept = self._dedupe(rows)
         if self._report_repeats and self._repeats:
             errors.extend(self.repeat_messages())
-            self.last_fetch_error = "; ".join(errors)
+            self.last_fetch_error = _joined(errors)
             self.last_fetch_partial = True
         self.left_out = bool(errors) and not fell_back
         self.gaps = gaps + self._repeat_gaps() if self.left_out else []
@@ -337,7 +342,7 @@ class AccountFleet:
         key = binding.ref.key
         messages = [self._account_errors.get(key), *self.repeat_messages(key)]
         partial = getattr(binding.service, "last_fetch_partial", False) is True
-        return "; ".join(m for m in messages if m) or None, partial or bool(self.repeat_messages(key))
+        return _joined([m for m in messages if m]) or None, partial or bool(self.repeat_messages(key))
 
     async def _fetch_one(self, binding: AccountBinding, force_refresh: bool) -> List[dict]:
         try:

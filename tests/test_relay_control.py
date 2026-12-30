@@ -23,7 +23,7 @@ from servonaut.services.relay_control import (
     request_relay_release,
 )
 from servonaut.services.relay_lock import RelayLock
-from tests._async_bounds import STEP_TIMEOUT_SECONDS, run_within, wait_until
+from tests._async_bounds import STEP_TIMEOUT_SECONDS, ended_without_answer, run_within, wait_until
 
 _VALID_TOKEN = "a" * 43
 
@@ -158,7 +158,7 @@ def test_cancelled_close_cleans_partial_client_and_all_owned_state(tmp_path):
             assert server._record is None
             assert server._release_callback is None
             assert server._release_started is False
-            assert await asyncio.wait_for(reader.read(), timeout=STEP_TIMEOUT_SECONDS) == b""
+            assert await ended_without_answer(reader)
             with pytest.raises(OSError):
                 await asyncio.open_connection("127.0.0.1", record.port)
 
@@ -800,14 +800,28 @@ def test_close_terminates_a_pending_client_connection(tmp_path):
             writer.write(b'{"protocol_version":1')
             await writer.drain()
             await server.close()
-            try:
-                assert await asyncio.wait_for(reader.read(), timeout=STEP_TIMEOUT_SECONDS) == b""
-            except ConnectionError:
-                # A reset is also a completed close for a peer that had not
-                # finished sending a valid request.
-                pass
+            assert await ended_without_answer(reader)
         finally:
             writer.close()
+
+    _run(scenario())
+
+
+@pytest.mark.parametrize("read_first", [True, False])
+def test_a_close_counts_as_one_whether_or_not_all_was_read(read_first):
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            reader, writer = await asyncio.open_connection(*listener.getsockname())
+            peer, _ = listener.accept()
+            with peer:
+                writer.write(b"unfinished")
+                await writer.drain()
+                assert await loop.run_in_executor(None, peer.recv, 100, 0 if read_first else socket.MSG_PEEK)
+            try:
+                assert await ended_without_answer(reader)
+            finally:
+                writer.close()
 
     _run(scenario())
 
