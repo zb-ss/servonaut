@@ -2361,7 +2361,9 @@ async def test_creatable_vaults_offer_personal_and_teams_the_user_runs_without_a
 
     options = await service.creatable_vaults([{"kind": "team", "team": {"slug": "web"}}])
 
-    assert options == [{"team": None, "label": "Personal vault"}, {"team": "ops", "label": "Team vault for Ops"}]
+    # The plain name comes along so that demo mode can hide it inside the label.
+    assert options == [{"team": None, "label": "Personal vault"},
+                       {"team": "ops", "label": "Team vault for Ops", "team_name": "Ops"}]
 
 
 @pytest.mark.asyncio
@@ -2919,9 +2921,11 @@ async def test_team_and_shared_server_choices_are_labelled_and_sorted() -> None:
         {"id": "s2", "name": "web-2", "hostname": "198.51.100.2"}, {"id": "s1", "name": "db\x07"}, {"name": "no id"},
     ])
 
-    assert await service.team_choices() == [{"slug": "ops", "label": "ops"}, {"slug": "zeta", "label": "Zeta (zeta)"}]
+    assert await service.team_choices() == [
+        {"slug": "ops", "label": "ops", "name": "ops"}, {"slug": "zeta", "label": "Zeta (zeta)", "name": "Zeta"}]
     assert await service.shared_server_choices(team="ops") == [
-        {"server_id": "s1", "label": "db"}, {"server_id": "s2", "label": "web-2 (198.51.100.2)"},
+        {"server_id": "s1", "label": "db", "name": "db"},
+        {"server_id": "s2", "label": "web-2 (198.51.100.2)", "name": "web-2"},
     ]
 
 

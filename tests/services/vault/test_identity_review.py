@@ -14,6 +14,7 @@ from servonaut.services.vault.command_service import (
     VaultCommandService, _ApprovalCounter, _process_vault_grants,
 )
 from servonaut.services.vault.display import IdentityApprovalRequest, grant_summary
+from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview, RunAnswers
 from servonaut.services.vault.team_vault_client import (
@@ -668,7 +669,7 @@ async def test_verify_member_names_a_teammate_who_is_in_two_vaults_but_not_two_d
     fetched = [other_scenario.vault, second]
     service.vaults.fetch_vault = AsyncMock(side_effect=lambda _id: fetched.pop(0))
     service.vaults.list_vaults = AsyncMock(return_value=[{"vault_id": "a"}, {"vault_id": "b"}])
-    with pytest.raises(ValueError, match="ambiguous"):
+    with pytest.raises(VaultUserError, match="more than one member matches"):
         await service.verify_member(member="3")
 
 

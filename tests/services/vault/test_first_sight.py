@@ -13,6 +13,7 @@ import pytest
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault import chain, crypto
 from servonaut.services.vault.command_service import VaultCommandService
+from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.roster_pins import RosterPins
@@ -717,7 +718,7 @@ async def test_a_member_search_goes_on_past_a_vault_it_cannot_read(
     monkeypatch.setattr(service.vaults, "fetch_vault", fetch_vault)
 
     answers = {"closed": answers["closed"]}
-    with pytest.raises(ValueError, match="some vaults couldn't be read"):
+    with pytest.raises(VaultUserError, match="some vaults couldn't be read"):
         await service.verify_member(member="2")  # listed there, and nothing is taken from it
 
     answers["readable"] = readable
@@ -750,5 +751,5 @@ async def test_a_member_search_takes_nothing_from_a_vault_no_approval_opens(
     with pytest.raises(VaultRecoveryUnfinished):
         service.vaults.verify_vault(answer)
 
-    with pytest.raises(ValueError, match="some vaults couldn't be read"):
+    with pytest.raises(VaultUserError, match="some vaults couldn't be read"):
         await service.verify_member(member=str(listed))
