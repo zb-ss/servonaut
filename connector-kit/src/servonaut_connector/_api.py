@@ -47,6 +47,9 @@ _WAIT_MAX_SECONDS = 3600.0
 # How long nothing is asked after a limit answer that says no time: the app does
 # not wait by itself, and a refresh would ask again at once.
 _UNSAID_PAUSE_SECONDS = 5.0
+# With less than this left a request is not sent. It could not be answered, and
+# a clock that ticks every 16 ms still shows a little when the time is over.
+_SHORTEST_SECONDS = 0.05
 _FORM = "application/x-www-form-urlencoded"
 # A change answered with a short word ("OK") was accepted; more may be a page.
 _PLAIN_MAX_BYTES = 200
@@ -424,7 +427,7 @@ class Api:
         deadline: float, headers: Mapping[str, str] | None,
     ) -> _Raw:
         left = deadline - time.monotonic()
-        if left <= 0:  # nothing is sent that could not be waited for
+        if left < _SHORTEST_SECONDS:  # nothing is sent that could not be waited for
             raise ProviderError(_UNAVAILABLE, _LATE)
         try:
             request, client = self._request(method, url, content, kind, headers, left)
@@ -432,7 +435,7 @@ class Api:
             raise ProviderError("internal", "The request's address is not valid.") from None
         except httpx.HTTPError:
             raise ProviderError(_UNAVAILABLE, _UNREACHED) from None
-        if deadline <= time.monotonic():
+        if deadline - time.monotonic() < _SHORTEST_SECONDS:
             raise ProviderError(_UNAVAILABLE, _LATE)
         return _deliver(client, request, deadline)
 
