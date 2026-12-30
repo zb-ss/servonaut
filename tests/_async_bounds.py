@@ -40,6 +40,17 @@ async def wait_until(
         await asyncio.sleep(0.005)
 
 
+async def ended_without_answer(reader: asyncio.StreamReader, timeout: float = STEP_TIMEOUT_SECONDS) -> bool:
+    """Wait until the other side closed the connection; whether it had sent nothing.
+
+    A side that closes before it read all it was sent resets the connection.
+    """
+    try:
+        return await asyncio.wait_for(reader.read(), timeout=timeout) == b""
+    except (ConnectionResetError, ConnectionAbortedError):
+        return True
+
+
 async def wait_for_layout(screen: Any) -> None:
     """Wait until *screen* has its breakpoint classes and has laid them out.
 
