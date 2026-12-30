@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import shlex
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +22,7 @@ PLACEHOLDER_SOURCE = "example.com"  # the source address of a new project
 _NOT_PACKAGES = frozenset({"build", "dist", "node_modules", "tests"})
 _MAKE_ENVIRONMENT = (
     "Make one in the connector's folder with `{python} -m venv .venv` and then "
-    "`{inside} -m pip install -e {extras}`, or name another Python with --python."
+    "`{install}`, or name another Python with --python."
 )
 
 
@@ -92,13 +93,26 @@ def find_project(folder: Path) -> Project:
     return Project(folder, packages[0])
 
 
+def install_command(root: Path, python: str) -> str:
+    """What installs the project and its packages into *python*, typed in *root*."""
+    shown = python
+    if os.path.dirname(python):  # a bare name is looked up in PATH and stays as it is
+        path, folder = Path(os.path.abspath(python)), os.path.abspath(root)
+        shown = str(path)
+        if path.is_relative_to(folder):
+            shown = str(path.relative_to(folder))
+            if not os.path.dirname(shown):  # without a folder the shell would look in PATH
+                shown = os.path.join(os.curdir, shown)
+    if os.name == "nt":
+        return (f'"{shown}"' if " " in shown else shown) + ' -m pip install -e ".[test]"'
+    return f"{shlex.quote(shown)} -m pip install -e '.[test]'"
+
+
 def find_interpreter(given: Optional[str], root: Path) -> str:
     """The Python named, else the one of the project's ``.venv``; never the app's."""
     default = venv_python(root)
     how = _MAKE_ENVIRONMENT.format(
-        python="py" if os.name == "nt" else "python3",
-        inside=default.relative_to(root),
-        extras='".[test]"' if os.name == "nt" else "'.[test]'",
+        python="py" if os.name == "nt" else "python3", install=install_command(root, str(default)),
     )
     if not given and not os.path.isfile(default):
         raise ProjectError(f"The folder has no .venv. {how}")

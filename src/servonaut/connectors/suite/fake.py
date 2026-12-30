@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import signal
 import tempfile
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from servonaut.connectors.text import outside_text
 _STOP_SECONDS = 2.0
 _LINE_MAX = 1 << 20
 _LAST_LINES = 5
+_MISSING_MODULE = re.compile(r"ModuleNotFoundError: No module named '([\w.]{1,100})'")
 # Values with these are read from the computer's variables or files.
 _REFERENCES = ("$", "file:")
 
@@ -110,9 +112,11 @@ def _last_lines(errors: Any) -> str:
 
 @contextlib.asynccontextmanager
 async def started_fake(
-    python: str, script: Path, home: Path, timeout: float,
+    python: str, script: Path, home: Path, timeout: float, install: str = "",
 ) -> AsyncIterator[Fake]:
     """Run the stand-in while the block lasts.
+
+    *install* is the command named when a package of the project is missing.
 
     Raises:
         FakeError: It is not there, did not start or said something else.
@@ -133,13 +137,13 @@ async def started_fake(
         except OSError as exc:
             raise FakeError(f"{script.name} could not be run: {exc.strerror}.") from None
         try:
-            yield await _first_line(process, script, errors, timeout)
+            yield await _first_line(process, script, errors, timeout, install)
         finally:
             await _end(process)
 
 
 async def _first_line(
-    process: asyncio.subprocess.Process, script: Path, errors: Any, timeout: float,
+    process: asyncio.subprocess.Process, script: Path, errors: Any, timeout: float, install: str,
 ) -> Fake:
     assert process.stdout is not None
     try:
@@ -151,4 +155,10 @@ async def _first_line(
         reason = f"It said nothing within {timeout:g} seconds."
     except (ValueError, FakeError) as exc:
         reason = str(exc)
-    raise FakeError(f"{script.name} did not start. {reason}{_last_lines(errors)}")
+    last = _last_lines(errors)
+    missing = _MISSING_MODULE.search(last) if install else None
+    if missing:  # the usual reason: the project was not installed, or not completely
+        raise FakeError(
+            f"{script.name} did not start: Python does not find the module {missing.group(1)}. Install the "
+            f"project's packages with `{install}` in the connector's folder, then try again.")
+    raise FakeError(f"{script.name} did not start. {reason}{last}")

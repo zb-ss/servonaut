@@ -38,7 +38,7 @@ from servonaut.connectors.suite.stand import Stand
 from servonaut.connectors.store import ConnectorStore, StoreError
 from servonaut.connectors.suite.fake import Fake, started_fake
 from servonaut.connectors.suite.project import (
-    Project, check_python_version, find_interpreter, new_record,
+    Project, check_python_version, find_interpreter, install_command, new_record,
 )
 from servonaut.connectors.transport import ProcessInfo
 from servonaut.providers.contract import ErrorCode, ProviderError, ServerListing
@@ -250,7 +250,7 @@ class Bench:
             home = self.folder()
             context = started_fake(
                 self.python, self.project.fake_path, home,
-                self.limits.start_timeout_seconds,
+                self.limits.start_timeout_seconds, install_command(self.project.root, self.python),
             )
             self._fake = await self._stack.enter_async_context(context)
         return self._fake
