@@ -15,6 +15,7 @@ from servonaut.providers.rows import ssh_hints
 from servonaut.utils.instance_resolver import display_name, is_contract_row, row_identity
 from servonaut.services.shared_servers import fold_shared
 from servonaut.widgets._layout_refit import LayoutRefitMixin
+from servonaut.widgets.fleet_fields import field_label
 from servonaut.widgets.redrawn_table import RedrawnTable
 
 # What an empty cell shows.
@@ -26,7 +27,8 @@ class _Column:
     """One fleet-table column.
 
     Attributes:
-        key: Column key, also used by ``get_column_index``.
+        key: Column key, also used by ``get_column_index``: the name of the
+            fact it shows, where it shows one (see ``fleet_fields``).
         label: Header text.
         max_width: Longest value shown in full; a longer one is cut short with
             an ellipsis (the detail panel below the table shows it whole).
@@ -40,6 +42,11 @@ class _Column:
     optional: bool = False
 
 
+def _fact(field_id: str, max_width: Optional[int] = None) -> _Column:
+    """A column for one of the server's facts, headed by the fact's label."""
+    return _Column(field_id, field_label(field_id), max_width)
+
+
 # Every column is as wide as its longest value, up to its maximum, so short
 # values leave room for the rest. Most important first: when the terminal is
 # too narrow, the table scrolls sideways and the last columns are the ones
@@ -47,15 +54,15 @@ class _Column:
 # in the fleet inspector, not here.
 COLUMNS: Sequence[_Column] = (
     _Column("index", "#"),
-    _Column("name", tr("Name"), max_width=32),
-    _Column("state", tr("State")),
-    _Column("provider", tr("Provider"), max_width=24),
-    _Column("public_ip", tr("Public IP"), max_width=24),
-    _Column("type", tr("Type"), max_width=20),
-    _Column("region", tr("Region"), max_width=16),
+    _fact("name", max_width=32),
+    _fact("state"),
+    _fact("provider", max_width=24),
+    _fact("public_ip", max_width=24),
+    _fact("type", max_width=20),
+    _fact("region", max_width=16),
     # SSH verify status — at-a-glance BW probe result badge. Shown once any
     # server has a result, so a fleet that never verifies keeps the room.
-    _Column("ssh", "SSH", optional=True),
+    _Column("ssh_check", "SSH", optional=True),
 )
 
 # When the room is short, columns give way in this order before the table
@@ -63,7 +70,7 @@ COLUMNS: Sequence[_Column] = (
 # give way while the inspector sits beside the table. The Name column then
 # gives up width, never below the minimum (the full name is in the inspector
 # or the value line). #, Name, State, Provider and Public IP never leave.
-_GIVE_WAY_ORDER = ("ssh", "region", "type")
+_GIVE_WAY_ORDER = ("ssh_check", "region", "type")
 _NAME_MINIMUM = 16
 
 # Shown in the table's bottom border while some columns are out of view.
@@ -151,6 +158,23 @@ def _search_fields(instance: dict, shared_with: Sequence[str] = ()) -> List[str]
     if shared_with:
         fields.extend(["shared", _SHARED, *shared_with])
     return [str(value).lower() for value in fields if value]
+
+
+def _is_shown_word(query: str, instance: dict) -> bool:
+    """Whether *query* is the server's provider or state in the words on screen.
+
+    The provider matches from the start of one of its words. The state, as the
+    table or its filter chip shows it, matches only as a whole: a search for
+    ``run`` looks for names, and must not list every running server.
+    """
+    from servonaut.screens._fleet_filter import STATE_LABELS, provider_label, row_state, state_label
+
+    if not query:
+        return False
+    states = (instance.get("state"), state_label(instance), STATE_LABELS[row_state(instance)])
+    if query in {str(state or "").strip().lower() for state in states}:
+        return True
+    return f" {provider_label(instance).lower()}".find(f" {query}") >= 0
 
 
 class InstanceTable(LayoutRefitMixin, RedrawnTable):
@@ -260,7 +284,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
         for key in _GIVE_WAY_ORDER:
             if total <= available:
                 break
-            if key in wanted and (key == "ssh" or self.inspector_beside):
+            if key in wanted and (key == "ssh_check" or self.inspector_beside):
                 given_way.add(key)
                 total -= widths[key]
         cap = None
@@ -315,8 +339,10 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
 
         Case-insensitive substring match on name, type, id, provider and,
         when the provider has several accounts, the account label — so
-        ``prod/`` lists that account's servers. *row_filter* narrows the
-        matches further (the screen's state and provider chips).
+        ``prod/`` lists that account's servers. The provider and the state
+        match in the words on screen too (see ``_is_shown_word``).
+        *row_filter* narrows the matches further (the screen's state and
+        provider chips).
 
         Args:
             query: Search query string.
@@ -340,7 +366,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
         return any(
             query_lower in value
             for value in _search_fields(inst, self._shared_with(inst))
-        ) or query_lower in display_name(inst).lower()
+        ) or query_lower in display_name(inst).lower() or _is_shown_word(query_lower.strip(), inst)
 
     def _apply_filters(self) -> None:
         keep = self._row_filter
@@ -483,7 +509,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
             "public_ip": plain("public_ip", instance.get("public_ip")),
             "type": plain("type", instance.get("type")),
             "region": plain("region", instance.get("region")),
-            "ssh": self._ssh_verify_cell(instance),
+            "ssh_check": self._ssh_verify_cell(instance),
         }
 
     def _state_cell(self, instance: dict, coloured: str, plain_cell: Text, state: str) -> Any:
@@ -517,7 +543,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
 
     def _optional_cell(self, key: str, instance: dict) -> Optional[str]:
         """The cell an optional column shows for *instance*, or None if nothing."""
-        if key == "ssh":
+        if key == "ssh_check":
             from servonaut.utils.formatting import format_ssh_verify_state
 
             cell = self._ssh_verify_cell(instance)

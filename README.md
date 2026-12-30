@@ -96,7 +96,7 @@ The TUI is the main interface. Every feature is reachable from the sidebar, with
 | Anywhere | `F2` (or `Ctrl+G`) | Show or hide the AI chat panel |
 | Anywhere | `Esc` | Back |
 | Anywhere | `q` | Quit |
-| Fleet list | `/` | Search servers by name, IP or keyword |
+| Fleet list | `/` | Search servers by name, IP, provider, state or keyword |
 | Fleet list | `r` | Refresh from every provider |
 | Fleet list | `Enter` | Open the server page |
 | Fleet list | `s` | SSH to the selected server |

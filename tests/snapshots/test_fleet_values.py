@@ -17,7 +17,7 @@ from textual.widgets import Input, TextArea
 
 from servonaut.screens.instance_list import InstanceListScreen
 from servonaut.utils import platform_utils
-from servonaut.widgets import fleet_values
+from servonaut.widgets import fleet_fields, fleet_values
 from servonaut.widgets.fleet_values import FleetValueLine, FleetValues, ValueRow
 from servonaut.widgets.instance_table import InstanceTable
 
@@ -57,12 +57,12 @@ def test_values_keep_full_literal_text_and_the_account_fields_only_when_qualifie
         "group": "example", "key_name": "full-key-name", "login_user": "team-user",
         "account": "personal", "account_id": "account-full-id",
     }
-    values = fleet_values.instance_values(row)
+    values = fleet_fields.instance_values(row)
     assert "account" not in values and "account_id" not in values
     assert values["name"] == row["name"] and values["port"] == "2200"
-    qualified = fleet_values.instance_values({**row, "account_qualified": True})
+    qualified = fleet_fields.instance_values({**row, "account_qualified": True})
     assert qualified["account"] == "personal" and qualified["account_id"] == "account-full-id"
-    assert fleet_values.instance_values(None) == {} and fleet_values.instance_values({"name": ""}) == {}
+    assert fleet_fields.instance_values(None) == {} and fleet_fields.instance_values({"name": ""}) == {}
 
 
 def _run(scenario: Scenario, size: str = "160x50", *, demo: bool = False) -> None:

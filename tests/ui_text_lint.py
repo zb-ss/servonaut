@@ -28,7 +28,7 @@ _LABEL_FIRST = {
 }
 _UI_KEYWORDS = {
     "label", "title", "placeholder", "description", "tooltip", "prompt", "help",
-    "message", "body", "short",
+    "message", "body", "short", "short_label",
 }
 _UI_ATTRIBUTES = {
     "border_title", "border_subtitle", "tooltip", "placeholder", "title", "sub_title",
