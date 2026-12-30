@@ -72,7 +72,9 @@ def _write_argv_capture_script(path: Path) -> None:
         "import json\n"
         "import sys\n"
         "from pathlib import Path\n"
-        "Path(sys.argv[1]).write_text(json.dumps(sys.argv[2:]), encoding='utf-8')\n",
+        "unfinished = Path(sys.argv[1] + '.part')\n"
+        "unfinished.write_text(json.dumps(sys.argv[2:]), encoding='utf-8')\n"
+        "unfinished.replace(sys.argv[1])\n",  # there only once it is complete
         encoding="utf-8",
     )
 
