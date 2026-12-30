@@ -221,8 +221,11 @@ class Words:
     def nothing_else(self) -> Line:
         return line(tr("Checked, nothing to report: your other computers, recovery keys, named secrets."))
 
-    def no_recovery_key(self) -> Line:
-        return line(tr("After the upgrade no vault recovery key opens this vault."), "$warning")
+    def no_recovery_key(self) -> list[Line]:
+        """Said where it is news: a personal vault never has one, and a removed key is followed by a new one."""
+        if self.overview.personal or self.review.removed_recovery_keys:
+            return []
+        return [line(tr("After the upgrade no vault recovery key opens this vault."), "$warning")]
 
     def _sole_holder(self) -> list[Line]:
         if "sole_holder" not in self.review.warnings:

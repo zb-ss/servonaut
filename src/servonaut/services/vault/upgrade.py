@@ -836,7 +836,7 @@ def describe(overview: Overview) -> list[str]:
         lines.append(
             "No recovery key opens the vault after this until a new one is made, with `servonaut vault escrow "
             f'setup --vault {terminal_safe(found.vault_id)} --label "Recovery key"`.')
-    if "sole_holder" not in found.warnings:
+    elif "sole_holder" not in found.warnings:
         lines.append(_NO_RECOVERY_KEY)
     if overview.items_problem:
         lines.append(overview.items_problem)

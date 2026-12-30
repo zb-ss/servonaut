@@ -72,7 +72,7 @@ from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 from servonaut.screens._vault_next_part import RECOVER, NextStepPart, nothing_left_to_confirm
 from servonaut.screens._vault_blocked import blocked_sentence, state_word, unfinished_sentence
-from servonaut.services.vault.reset_impact import ResetImpact
+from servonaut.services.vault.reset_impact import ResetImpact, identity_holders
 from servonaut.services import format2_switch
 from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.ca_certificates import when_label
@@ -3107,6 +3107,16 @@ class VaultScreen(
             return
         self._render_link_wait()
 
+    @staticmethod
+    def _nobody_can_approve(status: Any) -> bool:
+        """Whether no device could approve this computer again: none has used the identity yet.
+
+        So it is after a reset whose computer stopped waiting for the e-mail.
+        """
+        remote = status.get("remote") if isinstance(status, Mapping) else None
+        holding = identity_holders(remote.get("devices") if isinstance(remote, Mapping) else None)
+        return holding is not None and not any(device.get("last_seen_at") for device in holding)
+
     def _replaced_sentence(self, status: Any) -> str:
         """What an old computer is told once the account has another identity."""
         if not onboarding.identity_replaced(status, self._own_identity_fingerprint()):
@@ -3273,6 +3283,12 @@ class VaultScreen(
             if isinstance(exc, APIError) and exc.code == "device_not_active":
                 # The keys here stay until new ones are stored: Recover and Add device replace them.
                 self._set_identity_state("device_removed")
+                if self._nobody_can_approve(status):
+                    self._identity_summary(tr("Recovery needed"), "vault_recover")
+                    recover = tr("This computer is no longer one of your vault devices. Choose Recover and enter "
+                                 "your identity recovery key.")
+                    self._status(f"{self._replaced_sentence(status)} {recover}".lstrip())
+                    return
                 self._next_action = "vault_add_device"
                 removed = self._words(
                     tr("This computer is no longer one of your vault devices. Choose Recover and enter your "
@@ -4967,7 +4983,9 @@ class VaultScreen(
             if any(shown):
                 self._status(spent_recovery_key_message(exc, newer=self._newer_on()))
             return
-        self._status(tr("Identity reset requested. Confirm it through the e-mail, then this screen will verify and save the replacement identity."))
+        self._status(tr(
+            "Identity reset requested. Confirm it through the e-mail and keep this screen open until then: it saves "
+            "the new identity. If you leave, confirm it anyway, then choose Recover and enter your new recovery key."))
         attempt = 0
         self._own_reset_waits = True
         try:
@@ -4986,6 +5004,11 @@ class VaultScreen(
                         return
                     await asyncio.sleep(_approval_poll_delay(service, attempt))
                     attempt += 1
+        except asyncio.CancelledError:  # the screen was left; a short terminal shows two rows of a notice
+            self.app.notify(
+                tr("Your reset still waits. After the e-mail, use Recover in Vault with the new recovery key."),
+                severity="warning", markup=False)
+            raise
         except Exception as exc:
             self.app.notify(tr("Identity reset confirmation failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
         finally:

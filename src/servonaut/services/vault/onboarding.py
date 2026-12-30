@@ -15,6 +15,7 @@ from ..format2_switch import Format2Switch, release_switch
 from .app_update import NEEDS_UPDATE, needs_app_update, update_needed_message, vault_called
 from .display import shown_text, terminal_safe
 from .errors import AWAITING_ACCESS_MESSAGE
+from .pending_reset import pending_reset
 from .reset_impact import ResetImpact, VaultAtStake
 from .start_over import (
     ESCROW,
@@ -125,6 +126,11 @@ CREATE_VAULT = NextStep(
     "Create your personal vault to keep SSH keys and secrets encrypted.",
     "servonaut vault create --name Personal",
     "vault_create",
+)
+#: A vault made now would belong to the identity that the waiting reset replaces.
+RESET_WAITS = NextStep(
+    "reset_waits",
+    "Create your vault after the waiting reset of your vault identity is finished or cancelled.",
 )
 NO_VAULT = NextStep(
     "no_vault",
@@ -255,7 +261,9 @@ def vault_step(
 ) -> NextStep:
     """The vault step for a user whose identity is confirmed."""
     if not vaults:
-        return CREATE_VAULT if can_create_personal else NO_VAULT
+        if not can_create_personal:
+            return NO_VAULT
+        return CREATE_VAULT if pending_reset(status.get("remote")) is None else RESET_WAITS
     blocked = blocking_vaults(vaults, status, switch)
     if blocked:
         step, *others = [problem_step(*pair) for pair in blocked]
