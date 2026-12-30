@@ -43,6 +43,7 @@ from servonaut.screens.vault_recovery_keys import (
 )
 from servonaut.screens.vault_rename_key_modal import VaultRenameKeyModal
 from servonaut.services.redaction_service import RedactionService
+from servonaut.services.vault import crypto, crypto_v2
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.display import IdentityApprovalRequest
 from servonaut.services.vault.pins_blob import Conflict
@@ -51,7 +52,10 @@ from tests import _vault_drawn_questions as drawn_questions
 from tests._async_bounds import wait_for_layout, wait_until
 from tests._vault_upgrade_views import VAULT_ID as UPGRADE_VAULT_ID, UpgradeService
 from tests.test_vault_start_over_screen import _Service as _StartOverService, review as start_over_review
+from tests.test_vault_member_waits import _WaitingService
+from tests.test_vault_newer_status import _loaded, _reload
 from tests.test_vault_screen import _StyledVaultHost
+from tests.test_vault_screen_progress import _Service as _AddingService
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("navigation_open")]
 
@@ -64,10 +68,15 @@ ITEM_ID = "a4b8c2d6-1e3f-4a5b-9c7d-0e2f4a6b8c1d"  # leak-guard:allow, an invente
 DEVICE_ID = "c9e1a3b5-7d2f-4e6a-8b0c-1d3f5a7b9c2e"  # leak-guard:allow, an invented id
 ESCROW_ID = "1674d230-55aa-4f10-9c3b-7a8e2d4f6b01"  # leak-guard:allow, an invented id
 NUMBER = "48213 07765 91402 33856 12094 67731 50218 84470 23915 76602 41389 09957"
+#: What two computers compare: six digits, as each way of adding one makes them.
+_UUID = "c9e1a3b5-7d2f-4e6a-8b0c-1d3f5a7b9c2e"  # leak-guard:allow, an invented id
+SHORT_NUMBER = crypto.sas(_UUID, b"f" * 32, b"s" * 32, b"e" * 32, b"d" * 32, b"a" * 32)
+SHORT_NUMBER_V2 = crypto_v2.sas(_UUID, b"f" * 32, b"s" * 32, b"e" * 32, b"k" * 1665, b"d" * 32, b"a" * 32)
 
 #: Nothing of these may be drawn in demo mode: whole values and the starts screens cut them to.
 SECRETS = (VAULT, TEAM, PERSON, DEVICE, KEY, LABEL, SERVER, FINGERPRINT[:19], IDENTITY[:8], VAULT_ID[:8],
-           ITEM_ID[:8], DEVICE_ID[:8], ESCROW_ID[:8], NUMBER[:11])
+           ITEM_ID[:8], DEVICE_ID[:8], ESCROW_ID[:8], NUMBER[:11],
+           SHORT_NUMBER, SHORT_NUMBER_V2)
 
 
 class _Host(_StyledVaultHost):
@@ -257,7 +266,7 @@ def _remove_recovery_key(app, screen):
 
 _DIALOGS = {
     "VaultMemberApprovalModal": _member,
-    "VaultSasConfirmModal": lambda app, screen: VaultSasConfirmModal(NUMBER),
+    "VaultSasConfirmModal": lambda app, screen: VaultSasConfirmModal(SHORT_NUMBER),
     "VaultPendingDeviceModal": lambda app, screen: VaultPendingDeviceModal(
         {"device_id": DEVICE_ID, "device_name": DEVICE, "platform": "linux"}),
     "VaultImportedReferenceModal": lambda app, screen: VaultImportedReferenceModal(
@@ -269,7 +278,7 @@ _DIALOGS = {
         [(screen._target_server_label({"name": SERVER}), {"name": SERVER})], label=screen._target_server_label),
     "VaultAddDeviceModal": lambda app, screen: VaultAddDeviceModal(DEVICE, key_file_missing=False),
     "VaultAddComputerConfirmModal": lambda app, screen: VaultAddComputerConfirmModal(
-        NUMBER, name=DEVICE, platform="linux", scrub=screen.scrub_text),
+        SHORT_NUMBER_V2, name=DEVICE, platform="linux", scrub=screen.scrub_text),
     "VaultDifferencesScreen": _differences,
     "VaultImportModal": lambda app, screen: VaultImportModal(screen._service(), VAULT_ID, vault_name=VAULT),
     "VaultRecoveryLabelModal": lambda app, screen: VaultRecoveryLabelModal(_named(screen, VAULT), prefill=LABEL),
@@ -437,39 +446,48 @@ async def test_every_screen_of_the_vault_modules_is_walked() -> None:
 # -- safety numbers -----------------------------------------------------------------
 
 
-async def test_a_waiting_computer_shows_its_number_only_outside_demo_mode() -> None:
+@pytest.mark.parametrize("number", [SHORT_NUMBER, SHORT_NUMBER_V2], ids=["older", "newer"])
+async def test_a_waiting_computer_shows_its_number_only_outside_demo_mode(number) -> None:
     async def poll(**_kwargs):
-        return {"state": "revealed", "safety_number": NUMBER}
+        return {"state": "revealed", "safety_number": number}
 
-    service = _Service()
+    service = _AddingService(local=None)
     service.poll_pending_device = poll
     service.approval_poll_delay = lambda attempt: 0.01
     app = _Host(service, demo=True)
-    async with app.run_test(size=(160, 50)) as pilot:
+    async with app.run_test(size=(160, 50), notifications=True) as pilot:
         screen = app.screen
         await wait_until(lambda: screen._identity_state != "loading" and not screen._busy_work)
         status = lambda: str(screen.query_one("#vault_status", Static).render())
-        work = SimpleNamespace(message="Waiting", say=lambda words: None)
-        worker = screen.run_worker(screen._wait_for_approval(service, work, {}, ""))
+        screen.query_one("#vault_add_device", Button).press()
+        await wait_until(lambda: isinstance(app.screen, VaultAddDeviceModal)
+                         and bool(app.screen.query("#vault_add_device_start")))
+        app.screen.query_one("#vault_add_device_start", Button).press()
         await wait_until(lambda: "Check that the other device" in status())
-        assert NUMBER[:11] not in status() and "(hidden)" in status()
-        worker.cancel()
-        _switch(app, False)
-        await pilot.pause()
-        assert NUMBER in status()
+        assert number not in drawn(screen) and "(hidden)" in status()
+        screen._refuse_while_busy()
+        assert number not in " ".join(app.said)
+        for demo in (False, True, False):
+            _switch(app, demo)
+            screen.refresh_after_demo_toggle()
+            await pilot.pause()
+            assert (number in status()) is not demo
         _switch(app, True)
-        await pilot.pause()
-        assert NUMBER[:11] not in status()
+        said = screen._status_raw
+        screen.query_one("#vault_cancel_wait", Button).press()
+        await wait_until(lambda: not screen._busy_work)
+        screen._status(said)  # the sentence of the wait, drawn once more after its end
+        assert "Check that the other device" in status() and number not in drawn(screen)
 
 
-@pytest.mark.parametrize("make, yes, safe", [
-    (lambda: VaultSasConfirmModal(NUMBER), "#vault_sas_yes", "#vault_sas_no"),
+@pytest.mark.parametrize("make, yes, safe, number", [
+    (lambda: VaultSasConfirmModal(SHORT_NUMBER), "#vault_sas_yes", "#vault_sas_no", SHORT_NUMBER),
     (lambda: VaultMemberApprovalModal({"user_id": 8, "display_name": PERSON}, NUMBER, False, VAULT),
-     "#vault_member_approve", "#vault_member_skip"),
-    (lambda: VaultAddComputerConfirmModal(NUMBER, name=DEVICE, platform="linux", scrub=str),
-     "#vault_add_match", "#vault_add_differ"),
+     "#vault_member_approve", "#vault_member_skip", NUMBER[:11]),
+    (lambda: VaultAddComputerConfirmModal(SHORT_NUMBER_V2, name=DEVICE, platform="linux", scrub=str),
+     "#vault_add_match", "#vault_add_differ", SHORT_NUMBER_V2),
 ])
-async def test_nobody_is_approved_from_a_hidden_number(make, yes, safe) -> None:
+async def test_nobody_is_approved_from_a_hidden_number(make, yes, safe, number) -> None:
     app = _Host(_Service(), demo=True)
     answered: list = []
     async with app.run_test(size=(100, 30), notifications=True) as pilot:
@@ -481,14 +499,14 @@ async def test_nobody_is_approved_from_a_hidden_number(make, yes, safe) -> None:
         button = dialog.query_one(yes, Button)
         assert not button.display
         assert app.focused is dialog.query_one(safe, Button)
-        assert "nobody can be approved now" in drawn(dialog)
+        assert "nobody can be approved now" in drawn(dialog) and number not in drawn(dialog).replace("\n", " ")
         button.press()  # nor by a press that was already on its way
         await pilot.pause()
         assert app.screen is dialog and not answered
         _switch(app, False)
         await pilot.pause()
         assert button.display and "nobody can be approved now" not in drawn(dialog)
-        assert NUMBER[:11] in drawn(dialog)
+        assert number.split()[0] in drawn(dialog)
         _switch(app, True)
         await pilot.pause()
         assert not button.display
@@ -538,6 +556,23 @@ async def test_no_items_are_kept_on_the_word_of_a_hidden_number(size, numbered) 
         await pilot.pause()
         assert not button.display and app.focused is later
         assert sentence in str(hint.render()) and all(box.value for box in dialog.query(Checkbox))
+
+
+async def test_the_line_about_somebody_who_waits_names_the_vault_by_its_stand_in() -> None:
+    app = _StyledVaultHost(_WaitingService(3))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app, pilot)
+        said = lambda: str(screen.query_one("#vault_status", Static).render())
+        assert "“Platform team”: 3 people wait" in said()
+
+        for demo in (True, False):
+            _switch(app, demo)
+            screen.refresh_after_demo_toggle()
+            await pilot.pause()
+            assert ("Platform team" in said()) is not demo and "3 people wait" in said()
+        _switch(app, True)
+        await _reload(screen, screen._service())  # written anew while demo mode is on
+        assert "Platform team" not in said() and "3 people wait" in said()
 
 
 # -- one stand-in per thing ---------------------------------------------------------

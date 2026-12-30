@@ -99,7 +99,10 @@ async def test_vault_wide_actions_hit_the_vault_on_screen_not_a_table_cursor(
         return service.targets(*VAULT_TARGETS)
 
     targets = await _run(steps)
-    assert targets == [f"{'rotate' if action == 'rotate' else 'process_grants'}->{short(expected)}"]
+    wanted = [f"{'rotate' if action == 'rotate' else 'process_grants'}->{short(expected)}"]
+    if action == "grants" and name == "members":  # the open list is read again
+        wanted.append(f"get_vault->{short(expected)}")
+    assert targets == wanted
 
 
 async def test_import_from_the_items_view_targets_the_open_vault() -> None:
@@ -157,7 +160,8 @@ async def test_members_tab_then_grants_and_rotate_hit_the_vault_whose_members_ar
         return service.targets(*VAULT_TARGETS)
 
     assert await _run(steps) == [
-        f"process_grants->{short(VAULT_B)}", f"rotate->{short(VAULT_B)}", f"list_exposures->{short(VAULT_B)}",
+        f"process_grants->{short(VAULT_B)}", f"get_vault->{short(VAULT_B)}",  # the open list is read again
+        f"rotate->{short(VAULT_B)}", f"list_exposures->{short(VAULT_B)}",
     ]
 
 

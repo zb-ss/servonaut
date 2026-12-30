@@ -180,11 +180,15 @@ def _count(value: Any) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
-def set_up(answer: Any, own_fingerprint: Numbers | str | None) -> list[str]:
+_NUMBER_LATER = ("Your safety number is shown by `servonaut vault status` "
+                 "once you have confirmed your identity.")
+
+
+def set_up(answer: Any, own_fingerprint: Numbers | str | None, *, number_later: bool = False) -> list[str]:
     answer = _map(answer)
     device = _map(answer.get("device"))
     return [f"Your vault identity was created, with this computer as the device {_device(device)}.",
-            *_own_safety_line(own_fingerprint)]
+            *([_NUMBER_LATER] if number_later else _own_safety_line(own_fingerprint))]
 
 
 def recovered(answer: Any, own_fingerprint: Numbers | str | None) -> list[str]:

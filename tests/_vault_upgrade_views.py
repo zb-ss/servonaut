@@ -97,13 +97,21 @@ class UpgradeService(_SwitchedService):
         self.before_confirm = self.after_yes = None
         self.answers: list[bool] = []
         self.sent: list[str] = []
-        self.hint = {"enabled": True}
+        #: What the identity read says about upgrades, and the reader's rights and role.
+        self.upgrades: object = True
         self.permissions = {"rotate": True}
+        self.role = "owner"
+
+    async def status(self):
+        status = await super().status()
+        status["remote"]["settings"] = {"format2": {"upgrades_enabled": self.upgrades}}
+        return status
 
     async def list_vaults(self):
         rows = await super().list_vaults()
         for row in rows:
-            row["format_upgrade"], row["permissions"] = self.hint, self.permissions
+            # As the service sends a list: no word about upgrades.
+            row["format_upgrade"], row["permissions"], row["my_role"] = None, self.permissions, self.role
         return rows
 
     def _read(self):

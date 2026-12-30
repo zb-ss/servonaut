@@ -22,11 +22,16 @@ class _Service(_NewerService):
         super().__init__(**options)
         self.newer, self.role = newer, role
 
+    async def status(self):
+        status = await super().status()
+        status["remote"]["settings"] = {"format2": {"upgrades_enabled": True}}
+        return status
+
     async def list_vaults(self):
         rows = await super().list_vaults()
         more = {"format": 2} if self.newer else {}
         if self.role == "owner" and not self.newer:
-            more = {"format_upgrade": {"enabled": True}, "permissions": {"rotate": True}}
+            more = {"permissions": {"rotate": True}}
         return [{**row, **more, "my_role": self.role, "my_grant": {"version": 1}} for row in rows]
 
 

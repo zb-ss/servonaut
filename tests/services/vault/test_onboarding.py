@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.command_service import VaultCommandService
@@ -407,5 +408,5 @@ async def test_member_checks_skip_a_closed_personal_vault() -> None:
         fetch_vault=AsyncMock(side_effect=AssertionError("a closed vault was read")),
     ))
 
-    with pytest.raises(ValueError, match="no verified vault member"):
+    with pytest.raises(VaultUserError, match="nobody of that name or number"):
         await VaultCommandService.verify_member(facade, member="someone@example.com")
