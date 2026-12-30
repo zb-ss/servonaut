@@ -30,7 +30,8 @@ from servonaut.widgets.fleet_notes import FleetNotes
 from servonaut.services.accounts import AccountRegistry
 from servonaut.utils.platform_utils import CopyOutcome
 from servonaut.widgets import fleet_values
-from servonaut.widgets.fleet_values import ValueRow, instance_values
+from servonaut.widgets.fleet_fields import FLEET_FIELDS, instance_values
+from servonaut.widgets.fleet_values import ValueRow
 from servonaut.widgets.instance_table import InstanceTable
 from tests.test_workflow_polish_regressions import _make_offline_app
 
@@ -622,7 +623,7 @@ async def test_a_server_with_only_a_host_name_shows_and_is_found_by_it(
         app.screen.action_copy_value()
         await pilot.pause()
         step = "down" if wide else "right"
-        for _ in range(len(fleet_values.VALUE_FIELDS)):
+        for _ in range(len(FLEET_FIELDS)):
             if app.screen.focused is row:
                 break
             await pilot.press(step)
