@@ -122,7 +122,7 @@ def test_a_due_vault_key_is_rotated_first_then_the_ssh_key(journey, fake_cloud, 
     # The server lets in the new key only, the one the vault item holds now.
     assert _authorized_fingerprints(server_1) == [item["public_fingerprint"]]
     assert item["public_fingerprint"] != world["old_fingerprint"]
-    assert _exposure(fake_cloud, world)["status"] == "resolved"
+    assert _exposure(fake_cloud, world)["resolution"] == "rotated"
     # The owner's next login uses the rotated key.
     reached = cli(world["owner"], "ssh", "server-1", stdin="hostname\n")
     assert reached.returncode == 0, reached.describe()
@@ -149,7 +149,7 @@ def test_a_refused_save_takes_the_new_key_off_the_server_again(journey, fake_clo
     assert _authorized_fingerprints(server_1) == [world["old_fingerprint"]]
     item = fake_cloud.vault._items[vault_id][item_id]
     assert (item["revision"], item["public_fingerprint"]) == (1, world["old_fingerprint"])
-    assert _exposure(fake_cloud, world)["status"] == "open"
+    assert _exposure(fake_cloud, world)["resolved_at"] is None
     fake_cloud.assert_no_unexpected_errors(
         *expected("no secret store on file", "no key reference"),
         ("PUT", rf"/api/v1/vaults/{vault_id}/items/{item_id}", 409),

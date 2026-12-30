@@ -340,6 +340,8 @@ class RotationService:
         result.pop("reported_recovery_keys", None)
         if reported := keys_of_reported_identities(vault, {grant["escrow_id"] for grant in escrow_grants}):
             result["reported_recovery_keys"] = reported
+        # Which vault this was, from the vault read before the change.
+        result["vault"] = {key: vault.get(key) for key in ("vault_id", "name", "kind")}
         return result
 
     async def _settle_note(self, vault_id: str) -> None:

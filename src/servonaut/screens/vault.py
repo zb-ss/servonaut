@@ -56,12 +56,13 @@ from servonaut.services.client_identity import format_update_required_message
 from servonaut.screens._vault_blocked import blocked_sentence, state_word
 from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services.vault import onboarding, platform_support
+from servonaut.services.vault.ca_certificates import when_label
 from servonaut.services.vault.app_update import needs_app_update
 from servonaut.services.vault.role_limits import refused_by_role
 from servonaut.services.vault.start_over import is_closed_personal, offer, vault_state
 from servonaut.services.vault.display import (
     safety_number,
-    approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, may_change_vault_key, vault_allows, key_change_refusal, own_identity_reported, role_label, roster_status_label,
+    approval_title, device_status_label, exposure_subject, grant_summary, markup_literal, member_approval_lines, may_change_vault_key, vault_allows, key_change_refusal, own_identity_reported, role_label, roster_status_label,
     key_change_required,
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
     strip_terminal_controls, terminal_safe,
@@ -100,6 +101,14 @@ _VIEW_TABS = (
     ("vault_roster", tr("Members"), "m", None),
     ("vault_exposures", tr("Exposures"), "e", None),
 )
+# Why an exposure was opened, by the service's code.
+_EXPOSURE_REASON = {
+    "member_removed": tr("A member was removed"),
+    "member_left": tr("A member left the team"),
+    "member_demoted": tr("A member became a viewer"),
+    "device_compromised": tr("A device was reported compromised"),
+    "identity_compromised": tr("An identity was reported compromised"),
+}
 # The view each table mode belongs to; a rotation result is part of Exposures.
 _VIEW_FOR_MODE = {
     "vaults": "vault_vaults", "items": "vault_items", "devices": "vault_devices",
@@ -189,6 +198,16 @@ def scrub_for_demo(app: Any, value: object) -> str:
     if getattr(app, "demo_mode", False) and redactor is not None:
         return str(redactor.scrub_stream(text))
     return text
+
+
+def _exposure_who(row: Mapping[str, Any]) -> str:
+    return exposure_subject(row, lambda user_id: tr("User {id}", id=user_id))
+
+
+def _exposure_reason(row: Mapping[str, Any]) -> str:
+    """The reason in words; a code without words is shown as it reads."""
+    code = str(row.get("reason") or "")
+    return _EXPOSURE_REASON.get(code) or code.replace("_", " ")
 
 
 def _approval_poll_delay(service: Any, attempt: int) -> float:
@@ -1778,7 +1797,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         table.clear(columns=True); table.add_columns(tr("Subject"), tr("Reason"), tr("Note"), tr("Item ID"), tr("Exposure ID"))
         for row in self._exposures:
             note = tr("Key replaced in vault; old key may still be on servers") if row.get("key_replaced") is True else ""
-            table.add_row(cell(self.scrub_text(row.get("subject") or row.get("public_fingerprint") or "")), cell(self.scrub_text(row.get("reason") or "")), note, cell(self.scrub_text(row.get("item_id") or "")), cell(self.scrub_text(row.get("exposure_id") or "")))
+            table.add_row(cell(self.scrub_text(_exposure_who(row) or "-")), cell(self.scrub_text(_exposure_reason(row))), note, cell(self.scrub_text(row.get("item_id") or "")), cell(self.scrub_text(row.get("exposure_id") or "")))
 
     def _render_rotation(self) -> None:
         self._records_heading("rotation", len(self._rotation_hosts), scoped=True)
@@ -2179,8 +2198,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _exposure_facts(self, row: Mapping[str, Any]) -> list[Content]:
         return [
-            Content.styled(self.scrub_text(row.get("subject") or row.get("public_fingerprint") or tr("Exposure")), "bold"),
-            self._fact(tr("Reason"), row.get("reason")),
+            Content.styled(self.scrub_text(_exposure_who(row) or tr("Exposure")), "bold"),
+            self._fact(tr("Reason"), _exposure_reason(row)),
+            self._fact(tr("Since"), when_label(row["opened_at"]) if row.get("opened_at") else None),
             self._fact(tr("Item ID"), row.get("item_id")),
             self._fact(tr("Exposure ID"), row.get("exposure_id")),
         ]
