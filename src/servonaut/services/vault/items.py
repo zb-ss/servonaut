@@ -21,7 +21,7 @@ from typing import Any
 from ..api_client import APIError
 from . import crypto, newer_items
 from .identity_map import identities_of
-from .display import terminal_safe
+from .display import key_change_required, terminal_safe, vault_allows
 from .errors import VaultUserError, item_refusal
 from .roster_pins import decode_b64
 from .reported_holder import counts_as_wrapper
@@ -89,6 +89,18 @@ def one_run_of_removals() -> Iterator[None]:
         yield
     finally:
         _FORMAT_CHECKED.reset(token)
+
+
+def _refuse_until_key_change(vault: Mapping[str, Any]) -> None:
+    """The service's own answer, given before anything is encrypted for a key that has to be changed.
+
+    Who may not write items at all is left to the service, which gives that reason first.
+    """
+    if key_change_required(vault) and vault_allows(vault, "write_items"):
+        raise APIError(
+            code="vault_rotation_required", message="The vault key has to be changed first.", status=409,
+            details={"current_version": vault.get("current_version")},
+        )
 
 
 class VaultItemService:
@@ -320,6 +332,7 @@ class VaultItemService:
         require_current_grant(vault)
         self._vaults.require_no_key_change_due(vault_id)
         self._vaults.require_may_write(vault)
+        _refuse_until_key_change(vault)
         identity = current_identity(self._vaults._identity_store)
         revision = expected_revision + 1
         key_version = _positive_int(vault.get("current_version"), "vault.current_version")

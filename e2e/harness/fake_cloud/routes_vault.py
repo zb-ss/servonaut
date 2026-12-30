@@ -1227,9 +1227,6 @@ class VaultCloud(VaultFormat2, VaultRecovery):
             if vault_id in self._rotation_due_on_item_write:
                 self._rotation_due_on_item_write.discard(vault_id)
                 self._mark_rotation_due(vault)
-            if vault["rotation"].get("required"):
-                return _refusal(409, "vault_rotation_required", "Rotate the vault key before changing items",
-                                current_version=vault["current_version"])
             expected = body.get("expected_revision")
             old = self._items.setdefault(vault_id, {}).get(item_id)
             refusal = self._app_key_refusal(vault, vault_id, item_id, body, old)
@@ -1239,6 +1236,9 @@ class VaultCloud(VaultFormat2, VaultRecovery):
                 return 409, {"error": {"code": "revision_conflict", "message": "Item revision changed"}}
             if old is None and expected not in (None, 0):
                 return 409, {"error": {"code": "revision_conflict", "message": "Item does not exist"}}
+            if vault["rotation"].get("required"):
+                return _refusal(409, "vault_rotation_required", "Rotate the vault key before changing items",
+                                current_version=vault["current_version"])
             if self._has("duplicate_item") and (old is None or old.get("public_fingerprint") != body.get("public_fingerprint")):
                 fingerprint = body.get("public_fingerprint")
                 twin = next((other_id for other_id, other in self._items[vault_id].items()
