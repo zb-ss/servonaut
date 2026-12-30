@@ -263,6 +263,18 @@ def test_one_list_call_ends_in_time(server, connector, api, monkeypatch):
     assert len(server.seen) == 2  # nothing is sent after the end
 
 
+@pytest.mark.parametrize("send", ["get", "post"])
+def test_nothing_is_sent_with_almost_no_time_left(server, connector, api, send):
+    """Some clocks tick every 16 ms: "a little left" can mean that the time is over."""
+    connector._ends = time.monotonic() + 0.02
+    with pytest.raises(ProviderError) as caught:
+        getattr(api, send)("/servers/1/stop")
+    assert (caught.value.code, caught.value.message) == (
+        "provider_unavailable", "The API did not answer in time.",
+    )
+    assert server.seen == []
+
+
 def test_a_state_read_ends_in_time(server, connector, api, monkeypatch):
     monkeypatch.setattr(_calls, "_CALL_SECONDS", 0.5)
     server.handle = lambda request: (time.sleep(2), Reply())[1]

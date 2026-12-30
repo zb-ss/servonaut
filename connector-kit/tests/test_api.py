@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 
+import httpx
 import pytest
 from conftest import Reply
 
@@ -148,6 +149,21 @@ def test_a_slow_change_is_not_repeated(server, connector):
     api = connector.api(BASE, timeout=0.2)
     server.handle = lambda request: (time.sleep(0.5), Reply())[1]
     assert fails(lambda: api.post("/x")).code == "provider_unavailable"
+    assert len(server.seen) == 1
+
+
+@pytest.mark.parametrize("send", ["get", "post"])
+def test_building_the_client_takes_nothing_from_the_time_to_answer(server, connector, monkeypatch, send):
+    """Loading the certificates takes a few tenths of a second on some computers."""
+    build = httpx.Client
+
+    def slowly(*args, **kwargs):
+        time.sleep(0.4)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", slowly)
+    server.handle = lambda request: Reply(data={"done": True})
+    assert getattr(connector.api(BASE, timeout=0.3), send)("/x") == {"done": True}
     assert len(server.seen) == 1
 
 

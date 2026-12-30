@@ -47,6 +47,9 @@ _WAIT_MAX_SECONDS = 3600.0
 # How long nothing is asked after a limit answer that says no time: the app does
 # not wait by itself, and a refresh would ask again at once.
 _UNSAID_PAUSE_SECONDS = 5.0
+# With less than this left a request is not sent. It could not be answered, and
+# a clock that ticks every 16 ms still shows a little when the time is over.
+_SHORTEST_SECONDS = 0.05
 _FORM = "application/x-www-form-urlencoded"
 # A change answered with a short word ("OK") was accepted; more may be a page.
 _PLAIN_MAX_BYTES = 200
@@ -249,6 +252,7 @@ class Api:
         headers: Mapping[str, str] | None = None,
     ) -> tuple[Any, str, httpx.URL]:
         url = self._url(path, params)
+        self._ready()
         deadline = time.monotonic() + self._seconds_for(timeout)
         waited = False
         redirects = 0
@@ -282,6 +286,7 @@ class Api:
         """One request, never a second one, whatever the answer is."""
         content, kind = _content(body, form)
         url = self._url(path, params)
+        self._ready()
         deadline = time.monotonic() + self._seconds_for(timeout)
         deadline += self._wait_for_turn()
         answer = None
@@ -424,7 +429,7 @@ class Api:
         deadline: float, headers: Mapping[str, str] | None,
     ) -> _Raw:
         left = deadline - time.monotonic()
-        if left <= 0:  # nothing is sent that could not be waited for
+        if left < _SHORTEST_SECONDS:  # nothing is sent that could not be waited for
             raise ProviderError(_UNAVAILABLE, _LATE)
         try:
             request, client = self._request(method, url, content, kind, headers, left)
@@ -432,7 +437,7 @@ class Api:
             raise ProviderError("internal", "The request's address is not valid.") from None
         except httpx.HTTPError:
             raise ProviderError(_UNAVAILABLE, _UNREACHED) from None
-        if deadline <= time.monotonic():
+        if deadline - time.monotonic() < _SHORTEST_SECONDS:
             raise ProviderError(_UNAVAILABLE, _LATE)
         return _deliver(client, request, deadline)
 
@@ -452,7 +457,7 @@ class Api:
             # Some APIs answer 411 without it. It only says "no body"; the
             # other changes carry it already.
             headers.setdefault("Content-Length", "0")
-        client = self._http(test is not None and test != "")
+        client = self._http(bool(test))
         request = client.build_request(
             method, target, content=content, headers=headers,
             timeout=self._timeout if seconds is None else seconds,
@@ -472,6 +477,14 @@ class Api:
             self._auth._apply(self._connector, request)
         finally:  # a sign-in made here is not the change the user asked for
             self._connector._taken = taken
+
+    def _ready(self) -> None:
+        """Build the client before the time of a request starts.
+
+        Loading the certificates can take a few tenths of a second, which are
+        not time the API had to answer.
+        """
+        self._http(bool(os.environ.get(TEST_API)))
 
     def _http(self, test: bool) -> httpx.Client:
         with self._client_lock:
