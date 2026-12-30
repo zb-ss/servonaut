@@ -8,7 +8,7 @@ from textual.widgets import DataTable, Input
 
 from servonaut.services.vault import recovery_setup
 from servonaut.screens.vault_recovery_keys import NewRecoveryKeyModal, RemoveRecoveryKeyScreen, VaultRecoveryLabelModal
-from tests._async_bounds import wait_until
+from tests._async_bounds import focus_arrived, wait_until
 from tests.snapshots.test_vault_newer_status import _IDS, _SIZES, _picture
 from tests.test_vault_workspace_views import _facts
 from tests.test_vault_recovery_keys_screen import _PRINTED, _SECOND, _key, _KeyService
@@ -40,7 +40,7 @@ async def _opened(app, pilot, screen) -> None:
 async def _labelled(app, pilot, screen) -> None:
     await _opened(app, pilot, screen)
     screen.action_new_recovery_key()
-    await wait_until(lambda: isinstance(app.screen, VaultRecoveryLabelModal) and isinstance(app.focused, Input))
+    await wait_until(lambda: isinstance(app.screen, VaultRecoveryLabelModal) and focus_arrived(app, Input))
     app.screen.query_one("#vault_key_label", Input).value = "Office safe"
     await pilot.pause()
 
@@ -77,7 +77,7 @@ def test_make_key(screen_snapshot, size, monkeypatch) -> None:
         await _opened(app, pilot, screen)
         app.push_screen(NewRecoveryKeyModal(
             _PRINTED, vault=lambda: "Personal", label=lambda: "Office safe", key=lambda: "309efc5a"))
-        await wait_until(lambda: isinstance(app.screen, NewRecoveryKeyModal) and app.screen.focused is not None)
+        await wait_until(lambda: isinstance(app.screen, NewRecoveryKeyModal) and focus_arrived(app))
         await pilot.pause()
 
     _show(screen_snapshot, size, _KeyService(), shown)
@@ -89,7 +89,7 @@ def test_remove(screen_snapshot, size) -> None:
         await _opened(app, pilot, screen)
         app.push_screen(RemoveRecoveryKeyScreen(
             vault=lambda: "Personal", label=lambda: "Office safe", key=lambda: "11111111", others=1))
-        await wait_until(lambda: isinstance(app.screen, RemoveRecoveryKeyScreen) and isinstance(app.focused, Input))
+        await wait_until(lambda: isinstance(app.screen, RemoveRecoveryKeyScreen) and focus_arrived(app, Input))
         await pilot.pause()
 
     _show(screen_snapshot, size, _KeyService(_keys()), asked)

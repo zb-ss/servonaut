@@ -10,7 +10,7 @@ from servonaut.screens.vault import scrub_for_demo  # noqa: F401 - the screen im
 from servonaut.screens.vault_recovery_keys import NewRecoveryKeyModal, VaultRecoveryLabelModal
 from servonaut.screens.vault_upgrade import VaultUpgradeScreen
 
-from tests._async_bounds import wait_for_layout, wait_until
+from tests._async_bounds import focus_arrived, wait_for_layout, wait_until
 from tests._vault_upgrade_views import VAULT, VAULT_ID, UpgradeService, overview, short_overview
 from tests.test_vault_screen import _StyledVaultHost
 
@@ -76,7 +76,7 @@ async def _to_yes(screen, pilot) -> None:
 
 
 async def _dialog(app, pilot, kind):
-    await wait_until(lambda: isinstance(app.screen, kind) and app.screen.focused is not None)
+    await wait_until(lambda: isinstance(app.screen, kind) and focus_arrived(app))
     await wait_for_layout(app.screen)
     for _ in range(3):
         await pilot.pause()

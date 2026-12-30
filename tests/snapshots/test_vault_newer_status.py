@@ -7,7 +7,7 @@ from textual.widgets import DataTable, Input
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.vault import VaultScreen
 from servonaut.services.vault.own_keys import OwnKeysState
-from tests._async_bounds import wait_until
+from tests._async_bounds import focus_arrived, wait_until
 from tests.test_vault_newer_status import _NewerService
 from tests.test_vault_screen import _StyledVaultHost
 from tests.test_vault_workspace_views import _facts
@@ -50,7 +50,7 @@ def test_reset_of_an_exposed_identity(screen_snapshot, size) -> None:
     async def ask(app, pilot, screen) -> None:
         screen.action_reset()
         await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen)
-                         and isinstance(app.focused, Input))
+                         and focus_arrived(app, Input))
         await pilot.pause()
 
     _picture(screen_snapshot, size, _NewerService(exposed=True), "Identity fingerprint", ask)

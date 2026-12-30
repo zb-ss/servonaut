@@ -10,7 +10,7 @@ from servonaut.services.vault.key_change_questions import KeyChangeQuestion, abo
 from servonaut.services.vault.safety_numbers import covering
 
 from tests import _vault_drawn_questions as drawn
-from tests._async_bounds import wait_for_layout, wait_until
+from tests._async_bounds import focus_arrived, wait_for_layout, wait_until
 from tests.test_vault_newer_switch_off import _SwitchedService
 from tests.test_vault_screen import _StyledVaultHost
 
@@ -47,7 +47,7 @@ def test_the_plain_question(screen_snapshot, size, name) -> None:
         screen = app.screen
         questions = VaultQuestions(app, vault_name="Platform", show=screen.scrub_text)
         screen.run_worker(questions.ask(_QUESTIONS[name]))
-        await wait_until(lambda: isinstance(app.screen, VaultQuestionModal) and app.screen.focused is not None)
+        await wait_until(lambda: isinstance(app.screen, VaultQuestionModal) and focus_arrived(app))
         await pilot.pause()
         await pilot.pause()
 
@@ -81,7 +81,7 @@ def test_the_drawn_question(screen_snapshot, size, name) -> None:
         screen = app.screen
         questions = VaultQuestions(app, vault_name="Platform", show=screen.scrub_text)
         screen.run_worker(questions.ask(_DRAWN[name]))
-        await wait_until(lambda: app.screen is not screen and app.screen.focused is not None)
+        await wait_until(lambda: app.screen is not screen and focus_arrived(app))
         await wait_for_layout(app.screen)
         await pilot.pause()
         await pilot.pause()
