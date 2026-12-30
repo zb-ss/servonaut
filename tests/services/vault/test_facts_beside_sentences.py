@@ -298,8 +298,8 @@ def test_the_app_can_tell_whether_the_identity_was_handed_on(
     assert calls == ([identity] if asked else [])
 
 
-async def reviewed(tmp_path: Path) -> upgrade.Overview:
-    service = switched_on(_Service([_item(MEMBER)]), tmp_path)
+async def reviewed(tmp_path: Path, item_type: str = "secret") -> upgrade.Overview:
+    service = switched_on(_Service([_item(MEMBER, item_type=item_type)]), tmp_path)
     service.vault.update(format_upgrade={"enabled": True}, permissions={"rotate": True})
 
     async def devices() -> list:
@@ -318,6 +318,19 @@ async def test_a_review_says_the_role_of_each_person_and_roles_do_not_change_its
 
     assert sorted(overview.roles.values()) == ["admin", "member", "owner"]
     assert replace(overview, roles={}).agreed_by(overview.code())  # a code is salted: compared by agreeing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item_type, holds", [("secret", False), ("ssh_key", True), ("break_glass", True)])
+async def test_a_review_knows_whether_the_vault_holds_an_ssh_key(tmp_path: Path, item_type: str, holds: bool) -> None:
+    assert (await reviewed(tmp_path, item_type)).holds_ssh_keys is holds
+
+
+@pytest.mark.parametrize("kinds, emergency, holds", [
+    ([], 0, False), (["memory_key", "config_sync_key"], 0, False), (["a_kind_not_known"], 0, True), ([], 1, True),
+], ids=["empty", "sync-keys", "unknown", "counted-by-the-service"])
+def test_where_it_cannot_be_told_an_ssh_key_is_assumed(kinds: list[str], emergency: int, holds: bool) -> None:
+    assert upgrade._may_hold_ssh_keys(kinds, SimpleNamespace(emergency_keys=emergency)) is holds
 
 
 @pytest.mark.asyncio

@@ -345,8 +345,10 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
             who, other = words.who(), words.what_else()
             if not other:
                 who += [gap(), words.nothing_else()]
+            # A personal vault with nothing else to change needs no second box for this one line.
+            box = who if words.overview.personal and not other else other
             for said in words.no_recovery_key():
-                other += [*([gap()] if other else []), said]
+                box += [*([gap()] if box else []), said]
             return tr("Who can open the vault"), who, [], tr("What else changes"), other, words.urgent()
         if step == "name":
             words = self._words()
@@ -410,13 +412,13 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
         if self._already:
             return [line(tr("“{vault}” uses stronger encryption already.", vault=self._shown_vault()), "$success")]
         words = self._words()
+        steps = words.next_steps()
         lines = [
             line(tr("“{vault}” now uses stronger encryption.", vault=self._shown_vault()), "bold $success"),
             words.can_open_now(),
             *self._new_key_lines(words),
             *words.cannot_yet(),
-            gap(),
-            *words.next_steps(),
+            *([gap(), *steps] if steps else []),
         ]
         for key in ("reported_items_note", "earlier_change", "state_note"):
             if (self._result or {}).get(key):
@@ -424,7 +426,10 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
         return lines
 
     def _new_key_lines(self, words: Words) -> list[Line]:
-        none = line(tr("This vault has no recovery key. The Vault screen reminds you."), "$warning")
+        if words.overview.personal:  # it never has a vault recovery key, and nothing reminds of one
+            none = line(tr("Your identity recovery key opens it if you lose every device."))
+        else:
+            none = line(tr("This vault has no recovery key. The Vault screen reminds you."), "$warning")
         if self._new_key is None:
             return [none]
         what, facts = self._new_key
@@ -684,7 +689,9 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
         removed = self._overview.review.removed_recovery_keys
         prefill = removed[0].label if len(removed) == 1 and removed[0].label and not self._demo() else ""
         not_now = tr("Not now")
-        hint = tr("Not now: the vault has no recovery key. The Vault screen reminds you.")
+        hint = (tr("Not now: your identity recovery key opens it if you lose every device.")
+                if self._overview.personal
+                else tr("Not now: the vault has no recovery key. The Vault screen reminds you."))
         self._waiting.stop()  # nothing runs while the person answers
         label = await dialogs.answer_of(self.app, dialogs.VaultRecoveryLabelModal(
             self._shown_vault, prefill=prefill, cancel=not_now, cancel_hint=hint))

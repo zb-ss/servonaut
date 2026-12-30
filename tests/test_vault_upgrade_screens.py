@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -507,6 +508,40 @@ async def test_without_an_old_recovery_key_none_is_made() -> None:
         await opened.at("done")
         assert "This vault has no recovery key. The Vault screen reminds you." in opened.text()
         assert service.given == []
+
+
+def _personal(**changes) -> UpgradeService:
+    found = replace(short_overview(), **changes)
+    return UpgradeService(reviews=[found], result={"recovery_key_owed": False})
+
+
+@pytest.mark.parametrize("size", _SIZES)
+async def test_a_personal_vault_is_not_said_to_lack_a_recovery_key(size) -> None:
+    async with _open(_personal(), size=size) as opened:
+        await opened.say_yes()
+        await opened.at("done")
+        said = opened.text()
+        assert "Your identity recovery key opens it if you lose every device." in said
+        assert "has no recovery key" not in said and "reminds you" not in said
+
+
+@pytest.mark.parametrize("holds", [True, False], ids=["with-an-ssh-key", "without"])
+async def test_replacing_ssh_keys_is_advised_only_where_the_vault_may_hold_one(holds) -> None:
+    async with _open(_personal(holds_ssh_keys=holds)) as opened:
+        await opened.say_yes()
+        await opened.at("done")
+        said = opened.text().splitlines()
+        assert ("Next" in said) is holds
+        assert any("SSH keys stored before today" in row for row in said) is holds
+
+
+async def test_not_now_on_a_personal_vaults_new_key_promises_no_reminder() -> None:
+    service = UpgradeService(reviews=[overview(personal=True, sole=False)])
+    async with _open(service, personal=True) as opened:
+        label = await _label_dialog(opened)
+        said = "\n".join(str(static.render()) for static in label.query(Static))
+        assert "Not now: your identity recovery key opens it if you lose every device." in said
+        assert "reminds you" not in said
 
 
 def _refused(code: str) -> upgrade.VaultUserError:

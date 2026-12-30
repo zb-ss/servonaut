@@ -222,8 +222,10 @@ class Words:
         return line(tr("Checked, nothing to report: your other computers, recovery keys, named secrets."))
 
     def no_recovery_key(self) -> list[Line]:
-        """Said where it is news: a personal vault never has one, and a removed key is followed by a new one."""
-        if self.overview.personal or self.review.removed_recovery_keys:
+        """What still opens a vault after the upgrade without a vault recovery key, where that is news."""
+        if self.overview.personal:  # it follows the identity
+            return [line(tr("Your identity recovery key opens it if you lose every device."))]
+        if self.review.removed_recovery_keys:  # a new one is made right after
             return []
         return [line(tr("After the upgrade no vault recovery key opens this vault."), "$warning")]
 
@@ -384,7 +386,7 @@ class Words:
         return lines
 
     def next_steps(self) -> list[Line]:
-        lines = [line(tr("Next"), "bold")]
+        lines: list[Line] = []
         devices = self.devices()
         if devices:
             lines.append(inset("• " + tr("Update Servonaut on {names}.", names=self.some(devices))))
@@ -393,10 +395,11 @@ class Words:
             lines.append(inset("• " + tr(
                 "Ask {names} to update Servonaut. Until then Members shows them as “Waiting for update”.",
                 names=self.some(behind))))
-        lines.append(inset("• " + tr(
-            "SSH keys stored before today were protected by the older encryption. Replace the important ones when "
-            "you can.")))
-        return lines
+        if self.overview.holds_ssh_keys:
+            lines.append(inset("• " + tr(
+                "SSH keys stored before today were protected by the older encryption. Replace the important ones "
+                "when you can.")))
+        return [line(tr("Next"), "bold"), *lines] if lines else []
 
 
 def blocker_words(code: str, *, personal_opens: bool, said: Callable[[str], str]) -> tuple[str, str]:

@@ -48,6 +48,7 @@ from .formats import ONE, TWO
 from .grant_processor import ACCESS_STATUSES
 from .identity_keys import OwnRecord, check_own_record, peer_keys
 from .identity_map import identities_of
+from .items import ITEM_TYPES
 from .key_change_questions import KeyChangeAnswer, KeyChangeQuestion, answer_of
 from .newer_vault import own_identity
 from .recovery_line import NONE_OPENS
@@ -110,6 +111,8 @@ class Overview:
     roles: Mapping[int, str] = field(default_factory=dict)
     #: The id of the person asking.
     own: int = 0
+    #: Whether the vault holds an SSH key; true as well where that cannot be told.
+    holds_ssh_keys: bool = True
 
     @property
     def vault(self) -> str:
@@ -346,6 +349,7 @@ async def _read_once(
             raise
         problem = _reworded(str(exc))
 
+    item_types = [str(row.get("type")) for row in rows]
     record, exposed = await _own_record(client, me)
     people, wires = _people(run, identity)
     owned, device_names, device_full = await _devices(devices)
@@ -353,7 +357,7 @@ async def _read_once(
         vault, chain,
         caller=Caller(me, _my_role(vault, me), record, exposed),
         people=sorted(people, key=lambda person: person.user_id),
-        item_types=[str(row.get("type")) for row in rows],
+        item_types=item_types,
         listed_recovery_keys=[str(row.get("escrow_id")) for row in live_keys(vault)],
         verified_recovery_keys=_verified_recovery_keys(run),
         own_devices_outdated=owned,
@@ -379,8 +383,15 @@ async def _read_once(
         },
         roles={entry["user_id"]: str(entry.get("role") or "") for entry in rows},
         own=me.user_id,
+        holds_ssh_keys=_may_hold_ssh_keys(item_types, found),
     )
     return _Read(run, overview, items, old_key, wires)
+
+
+def _may_hold_ssh_keys(item_types: list[str], found: UpgradeReview) -> bool:
+    """An emergency key is an SSH key too, and an item of an unknown type may be one."""
+    return found.emergency_keys > 0 or any(
+        kind in ("ssh_key", "break_glass") or kind not in ITEM_TYPES for kind in item_types)
 
 
 def _reviewed(vault: Mapping[str, Any], chain: Any, **facts: Any) -> UpgradeReview:
@@ -713,6 +724,7 @@ def _done(read: _Read, version: int) -> dict[str, Any]:
         "version": version,
         "recipients": [overview.name(entry.user_id) for entry in found.recipients],
         "own_user_id": overview.own,
+        "personal": overview.personal,
         "recipient_details": overview.recipients(),
         "lost_access_user_ids": list(found.loses_access),
         "lost_access": [overview.name(user_id) for user_id in found.loses_access],
@@ -741,6 +753,8 @@ def _recovery_key_name(entry: Any) -> str:
 
 _UNUSABLE = "their keys cannot be checked here"
 _NO_RECOVERY_KEY = "After the upgrade no vault recovery key opens this vault."
+#: Said instead for a personal vault: it follows the identity.
+_IDENTITY_KEY_OPENS = "Your identity recovery key opens it if you lose every device."
 #: Names said in one line afterwards; the review lists everybody.
 _NAMED = 5
 
@@ -837,7 +851,7 @@ def describe(overview: Overview) -> list[str]:
             "No recovery key opens the vault after this until a new one is made, with `servonaut vault escrow "
             f'setup --vault {terminal_safe(found.vault_id)} --label "Recovery key"`.')
     elif "sole_holder" not in found.warnings:
-        lines.append(_NO_RECOVERY_KEY)
+        lines.append(_IDENTITY_KEY_OPENS if overview.personal else _NO_RECOVERY_KEY)
     if overview.items_problem:
         lines.append(overview.items_problem)
     listed("This upgrade cannot be done now:", [StepRefused.texts[code] for code in found.blockers])
@@ -861,11 +875,13 @@ def describe_done(result: Mapping[str, Any]) -> list[str]:
     ):
         if result.get(key):
             lines.append(f"{title}: {_some(result[key])}.")
-    if result.get("removed_recovery_keys"):
-        lines.append(
-            "Removed vault recovery keys, which open this vault no longer: "
-            f"{_some(result['removed_recovery_keys'])}. No vault recovery key can open it now.")
-    else:
+    removed = result.get("removed_recovery_keys")
+    if removed:
+        then = "" if result.get("personal") else " No vault recovery key can open it now."
+        lines.append(f"Removed vault recovery keys, which open this vault no longer: {_some(removed)}.{then}")
+    if result.get("personal"):
+        lines.append(_IDENTITY_KEY_OPENS)
+    elif not removed:
         lines.append("No vault recovery key can open it.")
     for key in ("reported_items_note", "earlier_change", "state_note"):
         if result.get(key):

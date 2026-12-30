@@ -39,6 +39,16 @@ def test_the_upgrade_result_calls_the_reader_you(own, said) -> None:
     assert f"Can open it: {said}." in done
 
 
+@pytest.mark.parametrize("personal", [True, False], ids=["personal", "team"])
+def test_the_upgrade_result_of_a_personal_vault_names_the_identity_recovery_key(personal) -> None:
+    result = upgrade._done(SimpleNamespace(overview=overview(removed=(), personal=personal)), 2)
+
+    done = upgrade.describe_done(result)
+
+    assert ("Your identity recovery key opens it if you lose every device." in done) is personal
+    assert ("No vault recovery key can open it." in done) is not personal
+
+
 @pytest.mark.parametrize(("reason", "line"), [
     ("The key of Ops can.", "The key of Ops can."),
     ("HTTP 403, forbidden", "Failed (HTTP 403, forbidden)."),
@@ -221,7 +231,8 @@ def test_the_upgrade_line_about_recovery_keys() -> None:
         return [str(shown.content) for shown in Words.no_recovery_key(words)]
 
     assert said() == ["After the upgrade no vault recovery key opens this vault."]
-    assert said(personal=True) == []
+    identity = ["Your identity recovery key opens it if you lose every device."]
+    assert said(personal=True) == said(personal=True, removed=("office safe",)) == identity
     assert said(removed=("office safe",)) == []  # "You get a new one in the next step."
 
 
@@ -234,6 +245,12 @@ def test_the_command_says_once_that_no_recovery_key_opens_the_vault(removed, sai
              if "recovery key opens th" in line]
 
     assert len(lines) == 1 and said in lines[0]
+
+
+def test_the_dry_run_of_a_personal_vault_names_the_identity_recovery_key() -> None:
+    said = upgrade.describe(overview(removed=(), sole=False, personal=True))
+    assert said.count("Your identity recovery key opens it if you lose every device.") == 1
+    assert not any("no vault recovery key opens" in line for line in said)
 
 
 def test_the_words_that_mark_an_owed_key_change_are_in_its_reminder() -> None:

@@ -475,7 +475,8 @@ async def test_what_the_yes_is_told_about_recovery_keys_and_a_personal_vault(fak
 
     text = "\n".join(upgrade.describe(await upgrade.review(here.service, vault_id, devices=devices)))
 
-    assert "After the upgrade no vault recovery key opens this vault." in text
+    assert "Your identity recovery key opens it if you lose every device." in text
+    assert "no vault recovery key opens" not in text
     assert "Memory Sync and config sync stop on them" in text and text.count("Old laptop") == 1
 
 
