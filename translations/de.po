@@ -690,10 +690,6 @@ msgid "Bug reporting requires httpx. Install with: {command}"
 msgstr "Zum Melden von Fehlern wird httpx benötigt. Installation mit: {command}"
 
 #: app.py
-msgid "Hetzner is not configured. Visit Settings → Hetzner to set up a token."
-msgstr "Hetzner ist nicht konfiguriert. Richten Sie unter Einstellungen → Hetzner ein Token ein."
-
-#: app.py
 msgid "OVHcloud is not configured. Visit Settings → OVHcloud to set up credentials."
 msgstr "OVHcloud ist nicht konfiguriert. Richten Sie die Zugangsdaten unter Einstellungen → OVHcloud ein."
 
@@ -701,6 +697,10 @@ msgstr "OVHcloud ist nicht konfiguriert. Richten Sie die Zugangsdaten unter Eins
 #, python-brace-format
 msgid "{provider} Object Storage is not configured. Visit Settings to add credentials."
 msgstr "{provider} Object Storage ist nicht konfiguriert. Fügen Sie in den Einstellungen Zugangsdaten hinzu."
+
+#: app.py
+msgid "Hetzner is not configured. Visit Settings → Hetzner to set up a token."
+msgstr "Hetzner ist nicht konfiguriert. Richten Sie unter Einstellungen → Hetzner ein Token ein."
 
 #: app.py
 msgid "No instances loaded. Load instances first."
@@ -3977,8 +3977,16 @@ msgid "{vault}: you are the only one who can open it. After the reset its items 
 msgstr "{vault}: Nur Sie können ihn öffnen. Nach dem Zurücksetzen sind seine Einträge für das ganze Team verloren."
 
 #: screens/_vault_reset.py
-msgid "Its recovery key may not open it: it gets the vault's key only when that key is next changed."
-msgstr "Der Wiederherstellungsschlüssel dieses Tresors öffnet ihn möglicherweise nicht: Dieser Schlüssel erhält den Tresorschlüssel erst, wenn der Tresorschlüssel das nächste Mal geändert wird."
+msgid "Only the owner of the vault can use its recovery key."
+msgstr "Nur der Inhaber des Tresors kann dessen Wiederherstellungsschlüssel verwenden."
+
+#: screens/_vault_reset.py
+msgid "Its recovery key may not open it: this computer cannot confirm that it does."
+msgstr "Der Wiederherstellungsschlüssel dieses Tresors öffnet ihn möglicherweise nicht: Dieser Computer kann es nicht bestätigen."
+
+#: screens/_vault_reset.py
+msgid "Its recovery key may not open it: it may not have the vault's current key yet."
+msgstr "Der Wiederherstellungsschlüssel dieses Tresors öffnet ihn möglicherweise nicht: Er hat den aktuellen Tresorschlüssel vielleicht noch nicht."
 
 #: screens/_vault_reset.py
 msgid "This reset can also remove the recovery keys you made."
@@ -3988,6 +3996,11 @@ msgstr "Dieses Zurücksetzen kann auch die von Ihnen erstellten Wiederherstellun
 #, python-brace-format
 msgid "Waiting for access: {names}"
 msgstr "Zugang ausstehend für: {names}"
+
+#: screens/_vault_reset.py
+#, python-brace-format
+msgid "{vault}: after the reset you can open it only with its recovery key. Have that printed key at hand."
+msgstr "{vault}: Nach dem Zurücksetzen können Sie diesen Tresor nur noch mit seinem Wiederherstellungsschlüssel öffnen. Halten Sie den ausgedruckten Schlüssel bereit."
 
 #: screens/_vault_reset.py
 #, python-brace-format
@@ -4073,6 +4086,14 @@ msgstr "Das Zurücksetzen wurde abgelehnt. Der eben angezeigte Wiederherstellung
 #: screens/_vault_reset.py
 msgid "It is not known whether the reset request arrived. Do not confirm a reset e-mail from this attempt: this computer kept nothing of it, and the recovery key shown just now is not yours."
 msgstr "Es ist nicht bekannt, ob die Anforderung zum Zurücksetzen angekommen ist. Bestätigen Sie keine E-Mail zum Zurücksetzen aus diesem Versuch: Dieser Computer hat nichts davon behalten, und der eben angezeigte Wiederherstellungsschlüssel ist nicht Ihrer."
+
+#: screens/_vault_reset.py
+msgid "Your recovery key was not replaced: the old one still works. Destroy your copy of the new one."
+msgstr "Ihr Wiederherstellungsschlüssel wurde nicht ersetzt: Der alte gilt weiterhin. Vernichten Sie Ihre Kopie des neuen."
+
+#: screens/_vault_reset.py
+msgid "It is not known whether your new recovery key is in use. Keep the old and the new one, and replace the recovery key again: after that only the newest one works."
+msgstr "Es ist nicht bekannt, ob Ihr neuer Wiederherstellungsschlüssel schon gilt. Bewahren Sie den alten und den neuen auf, und ersetzen Sie den Wiederherstellungsschlüssel noch einmal: Danach gilt nur noch der neueste."
 
 #: screens/agent_activity.py
 msgid "Origin"
@@ -30973,13 +30994,17 @@ msgid "Cannot resolve member id; refresh the team and try again."
 msgstr "Die Mitglieds-ID kann nicht ermittelt werden; aktualisieren Sie das Team und versuchen Sie es erneut."
 
 #: screens/team_management.py
+msgid "Member will lose access to all shared servers"
+msgstr "Das Mitglied verliert den Zugriff auf alle freigegebenen Server"
+
+#: screens/team_management.py
+msgid "Member will lose access to your team vault, if there is one. The keys they could open are then listed there under Exposures."
+msgstr "Das Mitglied verliert den Zugang zu Ihrem Team-Tresor, falls es einen gibt. Die Schlüssel, die es öffnen konnte, stehen dann dort unter „Gefährdungen“."
+
+#: screens/team_management.py
 #, python-brace-format
 msgid "Remove [bold]{email}[/bold] from the team?"
 msgstr "[bold]{email}[/bold] aus dem Team entfernen?"
-
-#: screens/team_management.py
-msgid "Member will lose access to all shared servers"
-msgstr "Das Mitglied verliert den Zugriff auf alle freigegebenen Server"
 
 #: screens/team_management.py
 msgid "Only owners and admins can resend invites."
@@ -31514,6 +31539,26 @@ msgid "Exposures"
 msgstr "Gefährdungen"
 
 #: screens/vault.py
+msgid "A member was removed"
+msgstr "Ein Mitglied wurde entfernt"
+
+#: screens/vault.py
+msgid "A member left the team"
+msgstr "Ein Mitglied hat das Team verlassen"
+
+#: screens/vault.py
+msgid "A member became a viewer"
+msgstr "Ein Mitglied wurde Betrachter"
+
+#: screens/vault.py
+msgid "A device was reported compromised"
+msgstr "Ein Gerät wurde als kompromittiert gemeldet"
+
+#: screens/vault.py
+msgid "An identity was reported compromised"
+msgstr "Eine Identität wurde als kompromittiert gemeldet"
+
+#: screens/vault.py
 msgctxt "vault kind"
 msgid "personal"
 msgstr "persönlich"
@@ -31554,6 +31599,11 @@ msgstr "Nächster Schritt: Ich habe ihn geöffnet: jetzt prüfen"
 #: screens/vault.py
 msgid "Next: Approve device"
 msgstr "Nächster Schritt: Gerät genehmigen"
+
+#: screens/vault.py
+#, python-brace-format
+msgid "User {id}"
+msgstr "Benutzer {id}"
 
 #: screens/vault.py
 msgid "[bold]Revealed vault item[/bold]"
@@ -31959,6 +32009,14 @@ msgstr "Offene Gefährdungen"
 msgid "Vault ID"
 msgstr "Tresor-ID"
 
+#: screens/vault.py screens/vault_start_over.py
+msgid "(hidden)"
+msgstr "(verborgen)"
+
+#: screens/vault.py
+msgid "Your safety number"
+msgstr "Ihre Sicherheitsnummer"
+
 #: screens/vault.py
 msgid "This vault cannot be opened on this computer until a vault identity is approved. Choose Process grants (g) to compare its safety number."
 msgstr "Dieser Tresor kann auf diesem Computer erst geöffnet werden, wenn eine Tresor-Identität genehmigt ist. Wählen Sie „Freigaben verarbeiten“ (g), um die Sicherheitsnummer zu vergleichen."
@@ -32040,6 +32098,10 @@ msgid "No devices returned."
 msgstr "Keine Geräte zurückgegeben."
 
 #: screens/vault.py
+msgid "Only you can open your personal vault. To share a key, save it in a team vault."
+msgstr "Nur Sie können Ihren persönlichen Tresor öffnen. Um einen Schlüssel freizugeben, speichern Sie ihn in einem Team-Tresor."
+
+#: screens/vault.py
 msgid "No members returned for this vault."
 msgstr "Für diesen Tresor wurden keine Mitglieder zurückgegeben."
 
@@ -32076,6 +32138,11 @@ msgstr "Ausgewählte Gefährdung"
 msgid "Nothing selected."
 msgstr "Nichts ausgewählt."
 
+#. said to a member; "it" is their safety number, "them" that person.
+#: screens/vault.py
+msgid "The person who lets you in asks you to read it to them."
+msgstr "Wer Ihnen Zugang gibt, bittet Sie, die Nummer vorzulesen."
+
 #: screens/vault.py
 #, python-brace-format
 msgid "{vault}: access came from a member whose vault identity was reported. Change the vault key now (Rotate vault key). Until then nothing is written to it and nobody is given access."
@@ -32111,6 +32178,10 @@ msgstr "Der Tresorschlüssel kann von diesem Computer aus derzeit nicht geänder
 #: screens/vault.py
 msgid "Exposure"
 msgstr "Gefährdung"
+
+#: screens/vault.py
+msgid "Since"
+msgstr "Seit"
 
 #: screens/vault.py
 msgid "Setup needed"
@@ -32163,6 +32234,10 @@ msgstr "Konfig-Sync: Ihr nächster Upload erstellt einen neuen Schlüssel."
 #: screens/vault.py
 msgid "Public keys of the old vault may still be on your servers: remove them from authorized_keys."
 msgstr "Öffentliche Schlüssel aus dem alten Tresor sind möglicherweise noch auf Ihren Servern: Entfernen Sie sie aus authorized_keys."
+
+#: screens/vault.py
+msgid "Only an owner or admin of the team can do this."
+msgstr "Nur ein Team-Inhaber oder -Admin kann das tun."
 
 #: screens/vault.py
 msgid "Update Servonaut to use this Vault action."
@@ -32262,8 +32337,17 @@ msgid "{message} (Expected at {path}.)"
 msgstr "{message} (Erwartet unter {path}.)"
 
 #: screens/vault.py
+#, python-brace-format
+msgid "The vault keys on this computer belong to another Servonaut account. Sign in as that account, or move {path} somewhere safe to use this account here. To switch back, swap the two files."
+msgstr "Die Tresorschlüssel auf diesem Computer gehören zu einem anderen Servonaut-Konto. Melden Sie sich mit dem anderen Konto an, oder verschieben Sie {path} an einen sicheren Ort, um das jetzige Konto hier zu verwenden. Um zurückzuwechseln, tauschen Sie die beiden Dateien."
+
+#: screens/vault.py
 msgid "Existing local vault custody could not be unlocked. Setup and device enrollment are unavailable."
 msgstr "Die vorhandene lokale Tresor-Verwahrung konnte nicht entsperrt werden. Einrichtung und Geräteregistrierung sind nicht verfügbar."
+
+#: screens/vault.py
+msgid "If these are another Servonaut account's keys, sign in as that account to use them."
+msgstr "Falls diese Schlüssel zu einem anderen Servonaut-Konto gehören, melden Sie sich mit dem anderen Konto an, um sie zu verwenden."
 
 #: screens/vault.py
 msgid "Vault identity state could not be verified. Review account and local vault custody before continuing."
@@ -32756,8 +32840,8 @@ msgstr "Die Gefährdung konnte nicht erledigt werden ({reason})."
 
 #: screens/vault.py
 #, python-brace-format
-msgid "Exposure resolved: {result}"
-msgstr "Gefährdung erledigt: {result}"
+msgid "Exposure resolved. {how}."
+msgstr "Gefährdung erledigt. {how}."
 
 #: screens/vault.py
 msgid "Select an SSH-key exposure first."
@@ -32909,9 +32993,8 @@ msgid "Recovery-key rotation failed ({reason})."
 msgstr "Erneuerung des Wiederherstellungsschlüssels fehlgeschlagen ({reason})."
 
 #: screens/vault.py
-#, python-brace-format
-msgid "Recovery key replaced: {result}"
-msgstr "Wiederherstellungsschlüssel ersetzt: {result}"
+msgid "Your new recovery key is in use. The old recovery key no longer works."
+msgstr "Ihr neuer Wiederherstellungsschlüssel gilt jetzt. Der alte funktioniert nicht mehr."
 
 #: screens/vault.py
 msgid "Checking what a reset would lose…"
@@ -33820,10 +33903,6 @@ msgstr "Beim Neubeginn wird der Tresor endgültig entfernt."
 #, python-brace-format
 msgid "Items ({count}): lost, nobody can read them"
 msgstr "Einträge ({count}): verloren, niemand kann sie lesen"
-
-#: screens/vault_start_over.py
-msgid "(hidden)"
-msgstr "(verborgen)"
 
 #: screens/vault_start_over.py
 msgid "Other items"
