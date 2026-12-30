@@ -264,3 +264,13 @@ def test_screens_of_an_area_are_translated_completely(tmp_path: Path, child: str
     assert _left_in_english(shown) == []
     assert _english_inside(shown) <= _KNOWN_INSIDE.get(module, set())
     assert shown["warnings"] == []
+
+
+def test_the_server_list_picks_the_same_servers_in_every_language(tmp_path: Path) -> None:
+    """Stored values pick the same servers everywhere; the search takes the words on screen as well."""
+    english = _run_child("_fleet_rows_child", tmp_path, None)
+    translated = _run_child("_fleet_rows_child", tmp_path, "x-test")
+    assert translated["labels"] != english["labels"]
+    assert translated["same"] == english["same"]
+    assert any(english["same"]["filters"]) and all(english["by_shown_word"])
+    assert all(translated["by_shown_word"])

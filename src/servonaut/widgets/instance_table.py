@@ -160,6 +160,23 @@ def _search_fields(instance: dict, shared_with: Sequence[str] = ()) -> List[str]
     return [str(value).lower() for value in fields if value]
 
 
+def _is_shown_word(query: str, instance: dict) -> bool:
+    """Whether *query* is the server's provider or state in the words on screen.
+
+    The provider matches from the start of one of its words. The state, as the
+    table or its filter chip shows it, matches only as a whole: a search for
+    ``run`` looks for names, and must not list every running server.
+    """
+    from servonaut.screens._fleet_filter import STATE_LABELS, provider_label, row_state, state_label
+
+    if not query:
+        return False
+    states = (instance.get("state"), state_label(instance), STATE_LABELS[row_state(instance)])
+    if query in {str(state or "").strip().lower() for state in states}:
+        return True
+    return f" {provider_label(instance).lower()}".find(f" {query}") >= 0
+
+
 class InstanceTable(LayoutRefitMixin, RedrawnTable):
     """DataTable subclass for displaying EC2 instances."""
 
@@ -322,8 +339,10 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
 
         Case-insensitive substring match on name, type, id, provider and,
         when the provider has several accounts, the account label — so
-        ``prod/`` lists that account's servers. *row_filter* narrows the
-        matches further (the screen's state and provider chips).
+        ``prod/`` lists that account's servers. The provider and the state
+        match in the words on screen too (see ``_is_shown_word``).
+        *row_filter* narrows the matches further (the screen's state and
+        provider chips).
 
         Args:
             query: Search query string.
@@ -347,7 +366,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
         return any(
             query_lower in value
             for value in _search_fields(inst, self._shared_with(inst))
-        ) or query_lower in display_name(inst).lower()
+        ) or query_lower in display_name(inst).lower() or _is_shown_word(query_lower.strip(), inst)
 
     def _apply_filters(self) -> None:
         keep = self._row_filter
