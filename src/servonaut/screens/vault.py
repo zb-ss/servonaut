@@ -1428,6 +1428,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._restore_vault: Optional[str] = None
         # Rows loaded per view, shown in the view switch once a view has been opened.
         self._view_counts: dict[str, int] = {}
+        self._table_had_focus = False  # when a view without rows hid it
         # The view this screen reopens once the vault is ready (the last one used).
         self._restore_view: Optional[str] = None
         # While the identity waits for its e-mailed link: when it was last checked, the
@@ -1824,6 +1825,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _records_heading(self, view: str, count: int, *, scoped: bool = False) -> None:
         """Frame the current native table without changing its rows or selection."""
         context = trn("{count} record", "{count} records", count=count)
+        vault = None
         if scoped:
             vault = next((row for row in self._vaults if row.get("vault_id") == self._selected_vault_id), None)
             if vault is not None:
@@ -1841,12 +1843,16 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             "exposures": tr("No exposures returned for this vault."),
             "rotation": tr("No server rotation results to display."),
             "devices": tr("No devices returned."),
-            "roster": tr("No members returned for this vault."),
+            "roster": (
+                tr("Only you can open your personal vault. To share a key, save it in a team vault.")
+                if vault is not None and vault.get("kind") == "personal"
+                else tr("No members returned for this vault.")
+            ),
         }.get(view, tr("No records to display.")))
         empty.set_class(count == 0, "-shown")
         self.query_one("#vault_records_panel").set_class(count == 0, "-empty")
         self.set_class(count == 0, "-records-empty")
-        self.query_one("#vault_table", DataTable).display = count != 0
+        self._show_records_table(count != 0)
         count_key = _COUNT_KEY_FOR_HEADING.get(view)
         if count_key is not None:
             self._view_counts[count_key] = count
@@ -1855,6 +1861,18 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         # What is offered differs from view to view, also when a view has no row to highlight.
         self._apply_action_state()
         self._apply_roles()
+
+    def _show_records_table(self, shown: bool) -> None:
+        """Show the table, or hide it for a view without rows; the arrow keys work again after that."""
+        table = self.query_one("#vault_table", DataTable)
+        if not shown:
+            self._table_had_focus = self._table_had_focus or table.has_focus
+            table.display = False
+            return
+        table.display = True
+        if self._table_had_focus and self.focused is None:  # a hidden table loses the focus to nothing
+            table.focus()
+        self._table_had_focus = False
 
     def _identity_summary(self, label: str, action: Optional[str] = None) -> None:
         """Surface the existing next step while keeping its original action widget."""
@@ -4606,7 +4624,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._selected_vault_id = vault_id
         self._table_mode = "roster"
         self._render_roster()
-        self._status(tr("Roster loaded. Compare safety numbers before approving a changed identity."))
+        self._status(tr("Roster loaded. Compare safety numbers before approving a changed identity.") if roster else "")
 
     def action_grants(self) -> None:
         if not self._allows_identity_action("ready"):
