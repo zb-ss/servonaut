@@ -92,6 +92,7 @@ from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeed
 from servonaut.services.vault.errors import (
     APP_KEY_NOT_SHOWN, RECOVERY_KEY_NOT_A_KEY, RECOVERY_KEY_NOT_THIS_IDENTITY, RECOVERY_KEY_TYPO,
     VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure,
+    VaultDeviceRejected,
 )
 from servonaut.services.vault.identity_client import RecoveryKeyMismatchError
 from servonaut.services.vault.identity_store import home_relative
@@ -4624,7 +4625,7 @@ class VaultScreen(
                     self._status(tr("Stopped approving. The device is still waiting: choose Devices to approve it again."))
             raise
         except Exception as exc:
-            self.app.notify(tr("Device approval failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
+            await self._approval_failed(service, device_id, exc)
             return
         await self._reread_devices(service, device_id)
         self._status(tr("Device approved: it can open your vaults now."))
@@ -4640,19 +4641,40 @@ class VaultScreen(
                 ),
                 severity="warning", markup=False)
 
-    async def _reread_devices(self, service: Any, device_id: str) -> None:
-        """Show the devices as they are after an approval, with the cursor on the approved one."""
+    async def _approval_failed(self, service: Any, device_id: str, exc: Exception) -> None:
+        """Say why a device was not approved, and show where it stands now."""
+        refused = isinstance(exc, VaultDeviceRejected)  # the person said the numbers differ
+        if not refused:
+            self.app.notify(tr("Device approval failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
+        rows = await self._reread_devices(service, device_id, approved=False)
+        if refused:
+            self._status(tr("The device was not added: its safety number was not confirmed. Nothing was handed over to it."))
+        elif rows is not None and not any(
+                row.get("device_id") == device_id and row.get("status") == "pending" for row in rows):
+            self._status(tr("The device is not waiting for approval any more."))
+
+    async def _reread_devices(
+        self, service: Any, device_id: str, *, approved: bool = True,
+    ) -> Optional[list[dict[str, Any]]]:
+        """Show the devices as they are after an approval or a failed one, cursor on that device.
+
+        Returns the rows read. When the list can't be read, an approval that went
+        through still marks its device active; after a failure nothing changes.
+        """
+        listed_rows: Optional[list[dict[str, Any]]] = None
         try:
             async with self._busy(tr('Loading devices…')):
                 listed = await _invoke(service, "list_devices")
-            rows = [dict(row) for row in listed or [] if isinstance(row, Mapping)]
-        except Exception as exc:  # noqa: BLE001 - the approval went through all the same
+            rows = listed_rows = [dict(row) for row in listed or [] if isinstance(row, Mapping)]
+        except Exception as exc:  # noqa: BLE001 - what happened is said all the same
             logger.info("Could not read the devices again (%s)", loggable_failure(exc))
+            if not approved:
+                return None
             rows = [{**row, "status": "active"} if row.get("device_id") == device_id else row
                     for row in self._devices]
         self._note_waiting_devices(rows)
         if self._table_mode != "devices":
-            return
+            return listed_rows
         self._devices = rows
         self._render_devices()
         at = next((index for index, row in enumerate(rows) if row.get("device_id") == device_id), None)
@@ -4660,6 +4682,7 @@ class VaultScreen(
             self.query_one("#vault_table", DataTable).move_cursor(row=at)
         self._sync_facts()
         self._apply_action_state()
+        return listed_rows
 
     def action_recover(self) -> None:
         if not self._allows_identity_action(*_NEEDS_THIS_DEVICE):
