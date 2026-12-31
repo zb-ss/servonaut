@@ -39,7 +39,7 @@ from .recovery_key_v2 import (
 )
 from .recovery_keys import ShownRecoveryKey, check_label
 from .recovery_line import current_line
-from .removed_keys import command_key, describe, excluded_ids, live_keys, short_id
+from .removed_keys import command_key, describe, excluded_ids, listed_twice, live_keys, short_id
 from .rotation import after_removal
 from .team_vault_client import (
     VaultChangedMeanwhileError, VaultRotationBlockedError, VaultStateError, current_identity, require_current_grant,
@@ -633,9 +633,12 @@ async def _take_back(client: Any, vault_id: str, escrow_id: str, said: str) -> t
     None: it is listed with its tag by now, or as another key, so it stays.
     """
     sent = escrow_id in client._state.sent_kept_keys(vault_id)
+    user_id = int(current_identity(client._identity_store).user_id)  # a locked identity stops before any note
     opens = False
     try:
         now = await read_case(client, vault_id)
+        if listed_twice(now.vault):  # a removal goes by the id
+            raise VaultChangedMeanwhileError()
         tags = _noted_tags(client, vault_id, {escrow_id})
         made = client._state.registered_recovery_keys(vault_id).get(escrow_id)
         if tags and escrow_id in _listed(now) and (
@@ -647,7 +650,7 @@ async def _take_back(client: Any, vault_id: str, escrow_id: str, said: str) -> t
         logger.warning("The vault could not be opened before a removal: %s", type(exc).__name__)
     client._state.throw_away_recovery_key(vault_id, escrow_id)
     if not opens:
-        recovery_key_admin.mark_to_remove(client, vault_id, escrow_id, had_vault_key=sent)
+        recovery_key_admin.mark_to_remove(client, vault_id, escrow_id, user_id=user_id, had_vault_key=sent)
         removed = False
     elif not sent:
         removed = await recovery_key_admin.take_back_unused(client, vault_id, escrow_id)

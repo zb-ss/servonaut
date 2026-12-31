@@ -44,7 +44,8 @@ from .recovery_key_v2 import (
 from .state_note import disk_failed, not_noted
 from .owner_tags import record_of
 from .removed_keys import (
-    ReturnedKey, describe, excluded_ids, live_keys, may_remove, quoted_label, remove_command, returned_keys, short_id,
+    ReturnedKey, describe, excluded_ids, listed_twice, live_keys, may_remove, quoted_label, remove_command,
+    returned_keys, short_id,
 )
 from .reported_holder import reported_identity_ids
 from .identity_approval import Shown, approval_body, send_approval
@@ -140,7 +141,7 @@ class _Run:
         head = self.chain.head
         self.vault = await self.client.get_vault(self.vault_id)
         chain = self.client.newer_chain(self.vault_id)
-        if chain is None or chain.head.record_hash != head.record_hash:
+        if chain is None or chain.head.record_hash != head.record_hash or listed_twice(self.vault):
             raise VaultChangedMeanwhileError()
         self.chain = chain
 

@@ -348,6 +348,22 @@ async def test_a_no_stands_when_the_key_is_given_the_vault_key_meanwhile(tmp_pat
     assert owner.service.requests() == [("DELETE", f"/escrow/{key}"), ("POST", "/rotate")]
 
 
+@pytest.mark.asyncio
+async def test_no_key_is_removed_when_two_are_listed_under_its_id_by_then(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key(proven=False)
+
+    def ask(_question: Any) -> bool:
+        asked_about = owner.service.answer["escrow"]
+        owner.list_another_under(key)
+        owner.service.answer["escrow"] = [*asked_about, *owner.service.answer["escrow"]]
+        return False
+
+    await owner.refused("two recovery keys under one ID", ask=ask)
+
+    assert owner.service.requests() == [] and len(owner.service.answer["escrow"]) == 2
+
+
 async def removed(owner: Owner, key: str) -> Any:
     return await remove_key(
         owner.here.vaults, VAULT, key, confirm=lambda *_: True, reset_waits=no_reset)

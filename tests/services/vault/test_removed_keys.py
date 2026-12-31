@@ -547,6 +547,42 @@ async def test_a_yes_is_not_for_another_key_listed_under_the_same_id(vaults: Any
     assert "differently than when you were asked" in await refused_removal(client, confirm)
 
 
+@pytest.mark.parametrize("when, words", [
+    ("before", "two recovery keys under one ID (33333333)"),
+    ("during the question", "differently than when you were asked"),
+])
+@pytest.mark.asyncio
+async def test_no_key_is_removed_while_two_are_listed_under_its_id(vaults: Any, when: str, words: str) -> None:
+    client = Client(vaults._state, listing(KEPT, SECOND, kind="team"))
+    twice = listing(KEPT, KEPT, SECOND, kind="team")
+    twice["escrow"][1]["label"] = "another"
+    if when == "before":
+        client.listed = twice
+
+    def confirm(*_shown: Any) -> bool:
+        client.listed = twice
+        return True
+
+    assert words in await refused_removal(client, confirm)
+
+
+@pytest.mark.parametrize("change, words", [
+    ({"versions": [{"key_commitment": "x"}]}, "cannot be removed yet"), ({"my_role": "admin"}, "Only the team's owner"),
+], ids=["upgraded", "no longer the owner"])
+@pytest.mark.asyncio
+async def test_what_stops_a_removal_is_looked_at_again_after_the_answer(vaults: Any, change: dict, words: str) -> None:
+    client = Client(vaults._state, listing(KEPT, SECOND, kind="team"))
+
+    def confirm(*_shown: Any) -> bool:
+        client.listed = listing(KEPT, SECOND, kind="team", **change)
+        return True
+
+    with pytest.raises(VaultUserError, match=words):
+        await recovery_key_admin.remove_key(client, VAULT_ID, "33333333", confirm=confirm, reset_waits=no_reset)
+
+    assert not client.sent
+
+
 @pytest.mark.parametrize("later", ["given the vault key", "not listed any more"])
 @pytest.mark.asyncio
 async def test_a_yes_still_counts_for_the_same_key(vaults: Any, later: str) -> None:

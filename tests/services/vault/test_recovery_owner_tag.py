@@ -600,24 +600,32 @@ async def test_a_key_that_was_sent_the_vault_key_is_looked_at_again_before_it_is
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sent", [False, True], ids=["never sent the vault key", "sent the vault key"])
-async def test_no_key_is_taken_back_while_the_vault_cannot_be_read(tmp_path: Path, sent: bool) -> None:
+@pytest.mark.parametrize("trouble", ["no answer", "not verified", "two under one id"])
+async def test_no_key_is_taken_back_while_the_vault_cannot_be_checked(
+    tmp_path: Path, trouble: str, sent: bool,
+) -> None:
     maker = Maker(tmp_path)
     kept = await (sent_and_lost if sent else kept_unread)(maker)
     maker.keys()[0]["owner_tags"] = []
-    before, read = len(maker.service.requests()), maker.client.get_vault
+    before, answer = len(maker.service.requests()), copy.deepcopy(maker.service.answer)
+    if trouble == "no answer":
+        maker.service.fail[("GET", "")] = (APIError(status=500, code="server_error", message="oops"), False)
+    elif trouble == "not verified":
+        maker.service.answer["versions"][-1]["signature"] = b64(b"x" * 64)
+    else:
+        maker.keys().append({**maker.keys()[0], "label": "another"})
 
-    async def unreadable(_vault_id: str) -> Any:
-        raise APIError(status=500, code="server_error", message="oops")
-
-    maker.client.get_vault = unreadable
     said, had_vault_key = await recovery_setup._take_back(maker.client, VAULT, kept, "Not kept.")
-    maker.client.get_vault = read
 
+    maker.service.answer = answer
     assert maker.service.requests()[before:] == [] and [row["escrow_id"] for row in maker.keys()] == [kept]
     assert had_vault_key is sent and "It may still be listed: remove it with" in said
     # It never gets the vault key, and the next change of the vault key removes it first.
     assert kept in maker.state.removed_recovery_keys(VAULT)
     assert (owed_removal(maker) is not None) is sent
+    if sent:  # nothing is written with a vault key that the key may have
+        with pytest.raises(VaultRefused, match="rotate the vault key before anything else is written"):
+            await maker.here.save()
     await maker.rotation.rotate(VAULT, ask=maker.answering())
     assert maker.service.requests()[before:] == [("DELETE", f"/escrow/{kept}"), ("POST", "/rotate")]
     assert in_new_version(maker) == [] and maker.keys() == []

@@ -13,7 +13,7 @@ from servonaut.services.api_client import APIError
 from .app_update import client_switch
 from .chain import FORMAT_TWO, VerifiedChain
 from .display import shown_text, terminal_safe
-from .errors import VaultUserError, vault_failure_reason
+from .errors import CONTACT_URL, VaultUserError, vault_failure_reason
 from .format2_state import removal_refused
 from .removed_keys import (
     Revocation, command_key, excluded_ids, listed_rows, live_keys, may_remove, quoted_label, revocation, short_id,
@@ -55,6 +55,10 @@ _ACCESS_GONE = (
 _KEY_CHANGED = (
     "The service lists this recovery key differently than when you were asked, so it isn't removed. Nothing was "
     "changed. Look at the list of recovery keys again."
+)
+_TWO_UNDER_ONE_ID = (
+    "The service lists two recovery keys under one ID ({key}), and they cannot be told apart. So none is removed. "
+    "Nothing was changed. Contact support at {url}."
 )
 #: What a listed key says about who gave it the vault key; the rest is the key itself.
 _GRANT_FIELDS = frozenset({"granted_version", "grant_proof"})
@@ -193,6 +197,14 @@ async def _require_another_way_in(vaults: Any, vault: Mapping[str, Any], reset_w
         raise VaultUserError(_RESET_WAITS)
 
 
+def _require_removable(vaults: Any, vault: Mapping[str, Any]) -> None:
+    """Refuse where this app could not change the vault key afterwards, or this person may not remove a key."""
+    if _newer_chain(vaults, str(vault.get("vault_id"))) is None and _newer_format(vaults, vault):
+        raise VaultUserError(_NEWER_FORMAT)
+    if not may_remove(vault):
+        raise VaultUserError(_NOT_OWNER)
+
+
 def _another_stays(vaults: Any, vault: Mapping[str, Any], escrow_id: str) -> bool:
     """Whether another recovery key stays, and so gets the changed vault key."""
     left_out = excluded_ids(vaults, str(vault.get("vault_id"))) | {escrow_id}
@@ -209,12 +221,12 @@ def _listed_as(vault: Mapping[str, Any], escrow_id: str) -> tuple[str, ...]:
     """How a key is listed, whoever gave it the vault key; empty if it is not.
 
     The yes to a removal is for exactly this: another record under the same id
-    is another key.
+    is another key.  The same record listed twice is one key.
     """
-    return tuple(sorted(
+    return tuple(sorted({
         json.dumps({name: value for name, value in row.items() if name not in _GRANT_FIELDS},
                    sort_keys=True, default=str)
-        for row in _standing(vault) if str(row.get("escrow_id")) == escrow_id))
+        for row in _standing(vault) if str(row.get("escrow_id")) == escrow_id}))
 
 
 def require_opens_here(vaults: Any, vault: Mapping[str, Any]) -> None:
@@ -242,16 +254,15 @@ async def remove_key(
     answer is for the key as it was listed then, not for another under its id.
     """
     vault = await readable_vault(vaults, vault_id)
-    if _newer_chain(vaults, vault_id) is None and _newer_format(vaults, vault):
-        raise VaultUserError(_NEWER_FORMAT)
-    if not may_remove(vault):
-        raise VaultUserError(_NOT_OWNER)
+    _require_removable(vaults, vault)
     row = _named(vault, key)
     escrow_id = str(row["escrow_id"])
     await _require_another_way_in(vaults, vault, reset_waits)
     label = quoted_label(row.get("label"))
     others = _another_stays(vaults, vault, escrow_id)
     asked_about = _listed_as(vault, escrow_id)
+    if len(asked_about) > 1:
+        raise VaultUserError(_TWO_UNDER_ONE_ID.format(key=terminal_safe(short_id(escrow_id)), url=CONTACT_URL))
     while True:
         answer = confirm(label, short_id(escrow_id), others)
         if inspect.isawaitable(answer):
@@ -259,6 +270,7 @@ async def remove_key(
         if answer is not True:
             return None
         vault = await readable_vault(vaults, vault_id)
+        _require_removable(vaults, vault)
         if _listed_as(vault, escrow_id) not in (asked_about, ()):
             raise VaultUserError(_KEY_CHANGED)
         await _require_another_way_in(vaults, vault, reset_waits)
@@ -314,17 +326,16 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> str | None
     return None
 
 
-def mark_to_remove(vaults: Any, vault_id: str, escrow_id: str, *, had_vault_key: bool) -> None:
+def mark_to_remove(vaults: Any, vault_id: str, escrow_id: str, *, user_id: int, had_vault_key: bool) -> None:
     """Instead of a removal that must not be sent now: the key is never given the vault key again.
 
     The next change of the vault key removes it first.  One that may have the
-    vault key makes that change due.
+    vault key makes that change due, noted for *user_id*.  Its version is the
+    one stored here, because after a read that failed no chain is at hand.
     """
-    chain = _newer_chain(vaults, vault_id)
-    if had_vault_key and chain is not None:
+    if had_vault_key:
         vaults._state.owe_removal_rotation(
-            vault_id, escrow_id, version=chain.head.version,
-            user_id=int(current_identity(vaults._identity_store).user_id))
+            vault_id, escrow_id, version=vaults._state.known_head(vault_id).version, user_id=user_id)
     vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
 
 
