@@ -230,8 +230,11 @@ _APP_NAMES = frozenset({
     "Servonaut", "this computer",
 })
 _SHORTEST_NAME = 3
-# Text a learned name is never swapped inside: the email and URL rules handle it.
-_WHOLE_TOKENS = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|https?://[^\s'\"<>]+"
+# Text a learned name is never swapped inside: the rules for email, URLs, home folders and log groups handle it.
+_WHOLE_TOKENS = "|".join((
+    r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", r"https?://[^\s'\"<>]+",
+    r"/(?:home|Users)/[^/\s:'\"]+", r"/aws/[a-z0-9\-]+/[A-Za-z0-9\-_./]+",
+))
 
 
 def is_app_name(name: str) -> bool:
@@ -465,11 +468,8 @@ class RedactionService:
                 longest_first = sorted(names, key=len, reverse=True)
                 # A stand-in is kept as it is, so a second pass changes nothing.
                 kept = "|".join(map(re.escape, sorted(set(fakes), key=len, reverse=True)))
-                # A name with an address or a link in it comes before the rule that keeps those whole.
-                around = [name for name in longest_first if "@" in name or "://" in name]
                 pattern = re.compile(
-                    (rf"(?<![\w-])(?:{'|'.join(map(re.escape, around))})(?![\w-])|" if around else "")
-                    + rf"(?P<keep>{_WHOLE_TOKENS}|(?<![\w-])(?:{kept})(?![\w-]))"
+                    rf"(?P<keep>{_WHOLE_TOKENS}|(?<![\w-])(?:{kept})(?![\w-]))"
                     rf"|(?<![\w-])(?:{'|'.join(map(re.escape, longest_first))})(?![\w-])"
                 )
             self._learned_pattern = (key, pattern)

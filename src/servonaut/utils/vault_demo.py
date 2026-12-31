@@ -7,12 +7,13 @@ mode off nothing here changes a character.
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Iterable, Mapping
 
 from servonaut.i18n import tr
 from servonaut.services.redaction_service import LearnedNames, is_app_name, is_learnable_name
 from servonaut.services.vault.display import (
-    NAME_LENGTH, said_names, shown_text, terminal_safe, unquoted,
+    NAME_LENGTH, said_names, said_parts, shown_text, terminal_safe, unquoted,
 )
 from servonaut.services.vault.safety_numbers import numbers_masked
 
@@ -25,9 +26,9 @@ def learned_names(app: Any) -> LearnedNames:
     if redactor is not None and hasattr(redactor, "use_names"):
         redactor.use_names(learned)
         is_stand_in = getattr(redactor, "is_stand_in", lambda _name: False)
-        for kind, names in said_names():
-            if not is_stand_in(names[0]):
-                learned.learn_forms(kind, dict.fromkeys(form for name in names for form in _forms(name)))
+        for kind, name in said_names():
+            if not is_stand_in(name):
+                learned.learn_forms(kind, _forms(name))
     return learned
 
 
@@ -106,14 +107,25 @@ def _exchanged_field(redactor: Any, key: str, item: Any, below: str) -> Any:
     return _exchanged(redactor, item, key)
 
 
-def names_exchanged(app: Any, text: str) -> str:
-    """*text* with a stand-in for every name read or said so far, in demo mode.
+def said_with_stand_ins(app: Any, text: str) -> str:
+    """*text* with every part that a service wrote whole written again, in demo mode of stand-ins.
 
-    Comes before anything else edits *text*: half a name is not found any more.
+    Comes before any other rule: an address, a link or a cut inside a name keeps the rest of it from being found.
     """
-    exchange = getattr(_demo_redactor(app), "redact_learned_names", None)
-    swapped = exchange(text) if exchange is not None else text
-    return swapped if isinstance(swapped, str) else text
+    redactor = _demo_redactor(app)
+    if not hasattr(redactor, "whole_stand_in"):
+        return text
+    for said, write, rows in said_parts():
+        if said in text:
+            text = text.replace(said, write(with_stand_ins(app, rows)))
+    if '"' in text:
+        labels = {form for kind, name in said_names() if kind == "key" and not is_app_name(name)
+                  for form in _forms(name) if form in text}
+        for label in sorted(labels, key=len, reverse=True):
+            shown = redactor.whole_stand_in("key", label)
+            # Not the name of a field: the rule for secrets has to know it to hide the value.
+            text = re.sub(f'"{re.escape(label)}"(?!\\s*[:=])', lambda _match, shown=shown: f'"{shown}"', text)
+    return text
 
 
 def vault_text(app: Any, text: str, *, loose: bool = False) -> str:
@@ -124,7 +136,7 @@ def vault_text(app: Any, text: str, *, loose: bool = False) -> str:
     redactor = _demo_redactor(app)
     if redactor is None:
         return text
-    text = numbers_masked(names_exchanged(app, text), tr("(hidden)"))
+    text = numbers_masked(said_with_stand_ins(app, text), tr("(hidden)"))
     ids = getattr(redactor, "redact_vault_ids", None)
     if ids is not None:
         swapped = ids(text, loose=loose)

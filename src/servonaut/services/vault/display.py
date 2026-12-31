@@ -732,6 +732,10 @@ def _held_sentences(rows: Any) -> list[str]:
     return sentences
 
 
+def _held_text(rows: Any) -> str:
+    return " ".join(_held_sentences(rows))
+
+
 def _unsupported(rows: Any, reason: str = UNKNOWN_STATUS_REASON) -> int:
     """How many rows were left out for *reason*."""
     return sum(1 for row in rows or ()
@@ -864,14 +868,26 @@ def first_recipients_sentence(people: Any) -> str:
     return f"For the first time from this computer: {names}{f' and {more} more' if more > 0 else ''}."
 
 
-#: Names inside sentences the services handed out finished, each in the ways it is written there.
+#: Names inside sentences the services handed out finished: labels of recovery keys and people who are gone.
 #: No screen has to have read them anywhere else, so demo mode learns them here.  In memory only.
-_SAID_NAMES: dict[tuple[str, tuple[str, ...]], None] = {}
+_SAID_NAMES: dict[tuple[str, str], None] = {}
+#: Whole parts of such sentences by their text, with what wrote each and of which rows.
+#: Demo mode has them written again of stand-ins.  In memory only.
+_SAID_PARTS: dict[str, tuple[Callable[[Any], str], Any]] = {}
 
 
-def note_said(kind: str, *forms: object) -> None:
-    if said := tuple(form for form in forms if isinstance(form, str) and form.strip()):
-        _SAID_NAMES[kind, said] = None
+def note_said(kind: str, name: object) -> None:
+    if isinstance(name, str) and name.strip():
+        _SAID_NAMES[kind, name] = None
+
+
+def said_names() -> list[tuple[str, str]]:
+    return list(_SAID_NAMES)
+
+
+def said_parts() -> list[tuple[str, Callable[[Any], str], Any]]:
+    """The noted parts, the longest first."""
+    return [(said, *_SAID_PARTS[said]) for said in sorted(_SAID_PARTS, key=len, reverse=True)]
 
 
 def _named(rows: Any) -> list[Mapping[str, Any]]:
@@ -880,18 +896,18 @@ def _named(rows: Any) -> list[Mapping[str, Any]]:
 
 def note_people(answer: Mapping[str, Any]) -> None:
     """Before a finished sentence about a key change is handed out: the names it holds."""
-    for row in _named(answer.get("first_recipients")):
-        note_said("person", row.get("name"), first_recipient_label(row))
-    for row in _named(answer.get("no_longer_listed")):
-        note_said("person", row.get("display_name"), _gone_label(row))
-    for row in _named(answer.get("skipped")):
-        note_said("person", row.get("name"))
+    for write, key, name in (
+        (first_recipients_sentence, "first_recipients", "name"),
+        (no_longer_listed_sentence, "no_longer_listed", "display_name"),
+        (_update_sentence, "skipped", "name"), (_held_text, "skipped", "name"),
+    ):
+        rows = _named(answer.get(key))
+        if said := write(rows):
+            _SAID_PARTS[said] = (write, rows)
+        for row in rows:
+            note_said("person", row.get(name))
     for row in _named(answer.get("reported_recovery_keys")):
         note_said("key", row.get("label"))
-
-
-def said_names() -> list[tuple[str, tuple[str, ...]]]:
-    return list(_SAID_NAMES)
 
 
 def _in_vault(run: Mapping[str, Any]) -> str:

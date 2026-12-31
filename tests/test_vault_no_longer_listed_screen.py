@@ -196,6 +196,28 @@ def test_a_long_label_of_a_recovery_key_is_hidden_where_a_sentence_cuts_it(label
     assert "Quill" not in scrub_for_demo(app, said)
 
 
+@pytest.mark.parametrize(("name", "text"), [
+    ("password", "password=EXAMPLEONLY"), ("password", "password: EXAMPLEONLY"),
+    ("token", "https://example.org/z?token=EXAMPLEONLY"),
+    ("https://example.org/z", "https://example.org/z?token=EXAMPLEONLY"),
+    ("zed@corp", "zed@corp.EXAMPLEONLY.example"),  # leak-guard:allow, an invented address
+    ("zed@example.org", "zed@example.org.EXAMPLEONLY.example"),
+    ("home", "/home/EXAMPLEONLY/notes"),  # leak-guard:allow, an invented folder
+    ("Users", "/Users/EXAMPLEONLY/notes"), ("aws", "/aws/lambda/EXAMPLEONLY"), ("lambda", "/aws/lambda/EXAMPLEONLY"),
+])
+def test_a_name_never_uncovers_what_another_rule_hides(name: str, text: str) -> None:
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+    assert "EXAMPLEONLY" not in RedactionService().scrub_stream(text)
+    change = {"first_recipients": [{"user_id": 3, "name": name}],
+              "no_longer_listed": [{"user_id": 4, "display_name": name, "email": name if "@" in name else ""}],
+              "reported_recovery_keys": [{"label": name, "remove_command": "servonaut x"}]}
+    said = recovery_setup._removed_and_changed(["the paper key"], change)
+
+    shown = scrub_for_demo(app, _hide_device_name(app, f"{said} {text}", "thinkbox"))
+
+    assert "EXAMPLEONLY" not in shown, shown
+
+
 def test_an_address_with_an_apostrophe_is_hidden_whole_and_quotation_marks_stay() -> None:
     app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
 
