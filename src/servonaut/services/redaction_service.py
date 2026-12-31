@@ -12,7 +12,7 @@ import ipaddress
 import logging
 import os
 import re
-from typing import Any, Optional
+from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Optional
 
 from servonaut.providers import descriptor_for, families, registered
 from servonaut.providers.descriptors import BUILTIN_ONLY
@@ -238,21 +238,93 @@ _APP_NAMES = frozenset({
     "Servonaut", "this computer", "Recovery key", "Identity recovery key",
 })
 _SHORTEST_NAME = 3
-# Text a learned name is never swapped inside: the rules for email, URLs, home folders and log groups handle it.
-_WHOLE_TOKENS = tuple(map(re.compile, (
-    r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", r"https?://[^\s'\"<>]+",
-    r"/(?:home|Users)/[^/\s:'\"]+", r"/aws/[a-z0-9\-]+/[A-Za-z0-9\-_./]+",
-)))
+Span = tuple[int, int]
+# What the rules after the one for learned names replace as a whole.
+_REPLACED_WHOLE = (_EMAIL_RE, _HOME_PATH_RE, _USERS_PATH_RE, _LOG_GROUP_RE, _S3_URI_RE, _ECR_HOST_RE, _IPV4_RE)
+# These leave some of what they match alone, a clock time for instance.
+_REPLACED_MOSTLY = (_IPV6_COMPRESSED_RE, _IPV6_RE, _SHA256_RE, _MD5_RE)
 
 
-def _whole_tokens(text: str) -> list[tuple[int, int]]:
-    """Where *text* has such a token; those that overlap count as one."""
-    spans: list[tuple[int, int]] = []
-    for first, last in sorted(token.span() for pattern in _WHOLE_TOKENS for token in pattern.finditer(text)):
-        if spans and first < spans[-1][1]:
-            first, last = spans[-1][0], max(spans.pop()[1], last)
-        spans.append((first, last))
-    return spans
+class _Token(NamedTuple):
+    """A piece of text that a later rule has to find in one piece."""
+
+    span: Span
+    #: The parts that rule hides, whatever is in them.
+    hidden: tuple[Span, ...] = ()
+    #: The part that stays as it is: the path of a link.
+    path: Span | None = None
+
+
+def _within(inner: Span, outer: Span | None) -> bool:
+    return outer is not None and outer[0] <= inner[0] and inner[1] <= outer[1]
+
+
+def _cut(one: Span, other: Span) -> bool:
+    return one[0] < other[1] and other[0] < one[1] and not _within(one, other) and not _within(other, one)
+
+
+def _tokens(text: str) -> Iterator[_Token]:
+    for pattern in _REPLACED_WHOLE:
+        yield from (_Token(found.span(), (found.span(),)) for found in pattern.finditer(text))
+    for pattern in _REPLACED_MOSTLY:
+        yield from (_Token(found.span()) for found in pattern.finditer(text))
+    for link in _URL_RE.finditer(text):
+        host, end = link.end("host"), link.end()
+        query = min((at for sign in "?#" if (at := text.find(sign, host, end)) >= 0), default=end)
+        yield _Token(link.span(), ((link.start(), host), (query, end)), (host, query))
+
+
+def _groups(names: Iterable[Span], tokens: Iterable[_Token]) -> Iterator[tuple[list[Span], list[_Token]]]:
+    """The names with the tokens they may touch: pieces that overlap are in one group."""
+    pieces: list[tuple[Span, _Token | None]] = [(name, None) for name in names]
+    pieces += [(token.span, token) for token in tokens]
+    found: list[Span] = []
+    near: list[_Token] = []
+    reach = 0
+    for span, token in sorted(pieces, key=lambda piece: piece[0]):
+        if span[0] >= reach:
+            if found:
+                yield found, near
+            found, near = [], []
+        if token is None:
+            found.append(span)
+        else:
+            near.append(token)
+        reach = max(reach, span[1])
+    if found:
+        yield found, near
+
+
+def _hidden_with(name: Span, tokens: list[_Token]) -> Span | None:
+    """What goes together with *name*, so that nothing is left half; None where a later rule hides the name."""
+    hiding = next((token.span for token in tokens if any(_within(name, part) for part in token.hidden)), None)
+    # Two such pieces that overlap: the rule for one leaves half of the other, so all of it goes.
+    if hiding and not any(_cut(token.span, hiding) for token in tokens):
+        return None
+    start, end = name
+    while cut := [
+        token.span for token in tokens
+        if token.span[0] < end and start < token.span[1]
+        and not _within(token.span, (start, end)) and not _within((start, end), token.path)
+    ]:
+        start, end = min(start, *(span[0] for span in cut)), max(end, *(span[1] for span in cut))
+    return start, end
+
+
+def _hidden_parts(names: Mapping[Span, str], text: str) -> Iterator[tuple[int, int, str]]:
+    """Which parts of *text* go, from left to right, and what stands there instead."""
+    for found, near in _groups(names, _tokens(text)):
+        spans = [(span, names[name]) for name in found if (span := _hidden_with(name, near)) is not None]
+        start = end = -1
+        fake = ""
+        for span, stand_in in sorted(spans):
+            if span[0] >= end:
+                if end >= 0:
+                    yield start, end, fake
+                (start, end), fake = span, stand_in
+            end = max(end, span[1])
+        if end >= 0:
+            yield start, end, fake
 
 
 def is_app_name(name: str) -> bool:
@@ -487,9 +559,9 @@ class RedactionService:
                 longest_first = sorted(names, key=len, reverse=True)
                 # A stand-in is kept as it is, so a second pass changes nothing.
                 kept = "|".join(map(re.escape, sorted(set(fakes), key=len, reverse=True)))
-                pattern = re.compile(
-                    rf"(?P<keep>(?<![\w-])(?:{kept})(?![\w-]))"
-                    rf"|(?<![\w-])(?:{'|'.join(map(re.escape, longest_first))})(?![\w-])"
+                pattern = re.compile(  # looks ahead only: names that overlap are all found
+                    rf"(?<![\w-])(?=(?P<keep>(?:{kept})(?![\w-]))"
+                    rf"|(?P<name>(?:{'|'.join(map(re.escape, longest_first))})(?![\w-])))"
                 )
             self._learned_pattern = (key, pattern)
         return self._learned_pattern[1]
@@ -526,20 +598,20 @@ class RedactionService:
         if pattern is None:
             return text
 
-        whole = _whole_tokens(text)
+        names: dict[Span, str] = {}
+        kept = 0
+        for match in pattern.finditer(text):
+            if match["keep"] is not None:
+                kept = match.end("keep")
+            elif match.start() >= kept:
+                names[match.span("name")] = self._learned_fakes[match["name"]]
+        if not names:
+            return text
         out: list[str] = []
         done = 0
-        for match in pattern.finditer(text):
-            start, end = match.span()
-            touched = [(first, last) for first, last in whole if first < end and start < last]
-            # A plain name inside such a token is left to the rule for the token.
-            inside = any(first <= start and end <= last for first, last in touched) and not _whole_tokens(match[0])
-            if match.group("keep") is not None or inside or end <= done:
-                continue
-            # A name with an address or a folder in it goes with all of that: half of it would stay readable.
-            start = max(done, min([start, *(first for first, _ in touched)]))
-            out += [text[done:start], self._learned_fakes[match.group(0)]]
-            done = max([end, *(last for _, last in touched)])
+        for start, end, fake in _hidden_parts(names, text):
+            out += [text[done:start], fake]
+            done = end
         return "".join([*out, text[done:]])
 
     def redact_sha256(self, text: str) -> str:

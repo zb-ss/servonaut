@@ -235,6 +235,26 @@ def test_a_name_with_a_folder_a_link_or_an_address_in_it_goes_as_a_whole(name: s
     assert scrub_for_demo(app, shown) == shown
 
 
+@pytest.mark.parametrize(("names", "text"), [
+    (["example.org."], "zelda.o'quill@example.org."),
+    (["quill@example", "example.org"], "zelda.o'quill@example.org"),
+    (["Zelda and Quill", "Quill and Mutton", "Mutton GmbH"], "Zelda and Quill and Mutton GmbH"),
+    (["Zelda https://z.example.org/a?token"], "Zelda https://z.example.org/a?token=quill"),
+    (["a?token"], "https://zelda.example.org/a?token=quill"),
+    (["quill"], "https://zelda.example.org/quill/a?quill=quill"),
+    (["at 10.20"], "at 10.20.30.40"),
+], ids=["end of an address", "parts of an address", "names that overlap", "link", "query", "path", "IP address"])
+def test_nothing_stays_of_what_a_name_cuts(names: list[str], text: str) -> None:
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+    learn(app, "person", *names)
+
+    shown = scrub_for_demo(app, f"The key {text} is ready.")
+
+    assert not re.search(r"zelda|quill|mutton|10\.20|30\.40", shown, re.IGNORECASE), shown
+    assert re.fullmatch(r"The key (at )?\S+ is ready\.", shown), shown
+    assert scrub_for_demo(app, shown) == shown
+
+
 def test_an_address_with_an_apostrophe_is_hidden_whole_and_quotation_marks_stay() -> None:
     app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
 
