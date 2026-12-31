@@ -21,7 +21,7 @@ from cryptography.x509.oid import NameOID
 
 from servonaut.services import voice_models
 from servonaut.services.update_service import UpdateService
-from servonaut.utils import transfer
+from servonaut.utils import stepped_http, transfer
 from servonaut.utils.tls import client_ssl_context
 
 _STATUS = b"HTTP/1.1 200 OK\r\n"
@@ -199,6 +199,37 @@ def test_an_expired_watch_stays_expired():
     assert watch.expired
     with pytest.raises(TimeoutError):
         watch.check()
+
+
+def _entries(*ports: int) -> list:
+    return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", port)) for port in ports]
+
+
+def test_a_refused_connection_says_so_in_the_words_of_the_system(monkeypatch):
+    with socket.socket() as unused:  # bound and not listening: every system refuses it
+        unused.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(stepped_http, "_addresses", lambda *_: _entries(unused.getsockname()[1]))
+        with pytest.raises(ConnectionRefusedError) as refused:
+            stepped_http._connect(transfer.DeadlineWatch(_FAR), ("example.test", 443))
+    assert "unknown error" not in str(refused.value).lower()
+
+
+def test_no_other_address_is_asked_when_the_time_is_up(monkeypatch):
+    asked = []
+    watch = transfer.DeadlineWatch(_FAR)
+
+    def _times_out(entry, _timeout, _watch):
+        asked.append(entry[4][1])
+        watch.deadline = 0
+        raise TimeoutError("time is up")
+
+    monkeypatch.setattr(stepped_http, "_addresses", lambda *_: _entries(1, 2, 3))
+    monkeypatch.setattr(stepped_http, "_connect_one", _times_out)
+
+    with pytest.raises(TimeoutError):
+        stepped_http._connect(watch, ("example.test", 443))
+
+    assert asked == [1]
 
 
 def test_a_request_without_a_watch_uses_the_shared_context_unchanged():

@@ -10,6 +10,7 @@ lookup, connecting, TLS handshake, reading) is cut into steps, and the request's
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import functools
 import http.client
@@ -143,7 +144,14 @@ def _wait_until_connected(
                 break
     error = connecting.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
     if error:
-        raise OSError(error, os.strerror(error))
+        raise _refusal(error)
+
+
+def _refusal(number: int) -> OSError:
+    """The error for a number the socket gave, of its own class and in the system's words."""
+    if os.name == "nt":  # numbers of its own, which ``os.strerror`` does not know
+        return ctypes.WinError(number)
+    return OSError(number, os.strerror(number))
 
 
 def _connect_one(entry: tuple, timeout: Optional[float], watch: Watch) -> socket.socket:
@@ -156,7 +164,7 @@ def _connect_one(entry: tuple, timeout: Optional[float], watch: Watch) -> socket
         # this the address would pass as connected and no other one be tried.
         started = connecting.connect_ex(address)
         if started not in _UNDER_WAY:
-            raise OSError(started, os.strerror(started))
+            raise _refusal(started)
         _wait_until_connected(connecting, timeout, watch)
         connecting.settimeout(timeout)
     except BaseException:
@@ -171,6 +179,7 @@ def _connect(watch: Watch, address: tuple, timeout: Any = None, *_: object) -> s
         timeout = socket.getdefaulttimeout()  # http.client's "no time-out given"
     refused: Optional[OSError] = None
     for entry in _addresses(*address, watch):
+        watch.check()  # when the time is up, no other address is asked
         try:
             return _connect_one(entry, timeout, watch)
         except OSError as exc:
