@@ -25,11 +25,12 @@ import asyncio
 import logging
 import subprocess
 from dataclasses import replace
-from typing import Callable, List, Optional, TYPE_CHECKING, Tuple
+from typing import Dict, List, Optional, TYPE_CHECKING, Tuple
 
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Grid, Horizontal, ScrollableContainer, Vertical
+from textual.content import Content
 from textual.widget import Widget
 from textual.widgets import Button, Footer, Input, Select, Static
 
@@ -59,6 +60,8 @@ if TYPE_CHECKING:
     from servonaut.app import ServonautApp
 
 logger = logging.getLogger(__name__)
+
+_REMOTE_KEY = "#hetzner_select_remote_ssh_key"
 
 
 class HetznerSetupScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
@@ -132,8 +135,10 @@ class HetznerSetupScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
         self._show_label = show_label
         # Whether the label row is on screen; decided in compose.
         self._label_shown = False
-        # The provider's keys as listed, redrawn when demo mode flips.
-        self._remote_keys: List[dict] = []
+        # The provider's SSH keys: names offered in the dropdown, and the
+        # fingerprint of each listed one (None until the list was loaded).
+        self._offered_keys: List[str] = []
+        self._listed_keys: Optional[Dict[str, str]] = None
 
     @property
     def app(self) -> "ServonautApp":  # type: ignore[override]
@@ -527,10 +532,7 @@ class HetznerSetupScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
         # they can save without first clicking Test connection (e.g.
         # tweaking only the username). Test connection later swaps in
         # the full API list and preserves whichever value is selected.
-        self._seed_select(
-            "#hetzner_select_remote_ssh_key", h.default_hetzner_ssh_key or "",
-            shown=self._shown_key_name,
-        )
+        self._seed_remote_key(h.default_hetzner_ssh_key or "")
         self._seed_select(
             "#hetzner_select_image", h.default_image or "ubuntu-22.04",
         )
@@ -574,14 +576,9 @@ class HetznerSetupScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
             s3.region if s3.region in known_regions else HETZNER_S3_DEFAULT_REGION
         )
         self.query_one("#hetzner_input_s3_endpoint_url", Input).value = s3.endpoint_url
-        self._seed_select(
-            "#hetzner_select_remote_ssh_key", extra.default_hetzner_ssh_key,
-            shown=self._shown_key_name,
-        )
+        self._seed_remote_key(extra.default_hetzner_ssh_key)
 
-    def _seed_select(
-        self, selector: str, value: str, shown: Callable[[str], str] = str,
-    ) -> None:
+    def _seed_select(self, selector: str, value: str) -> None:
         """Pre-populate a Select with one option (the saved config value).
 
         Empty strings collapse to BLANK so the placeholder prompt
@@ -590,7 +587,7 @@ class HetznerSetupScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
         """
         sel = self.query_one(selector, Select)
         if value:
-            sel.set_options([(shown(value), value)])
+            sel.set_options([(value, value)])
             sel.value = value
         else:
             sel.set_options([])
@@ -626,9 +623,7 @@ class HetznerSetupScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
         username = self.query_one("#hetzner_input_username", Input).value.strip()
         values = {
             "api_token": self.query_one("#hetzner_input_token", Input).value.strip(),
-            "default_hetzner_ssh_key": self._select_value(
-                "#hetzner_select_remote_ssh_key"
-            ),
+            "default_hetzner_ssh_key": self._select_value(_REMOTE_KEY),
             "default_local_ssh_key": self.query_one(
                 "#hetzner_input_local_ssh_key", Input
             ).value.strip(),
@@ -878,35 +873,47 @@ class HetznerSetupScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
         if isinstance(keys_res, Exception):
             logger.warning("list_ssh_keys failed: %s", keys_res)
         else:
-            self._remote_keys = list(keys_res)
-            self._render_remote_keys()
+            self._offer_listed_keys(keys_res)
 
-    def _render_remote_keys(self) -> None:
-        """Offer the listed keys; names and fingerprints are stand-ins in demo mode."""
-        options = []
-        for key in self._remote_keys:
-            name = key.get("name", "")
-            if not name:
-                continue
-            fingerprint = display_fingerprint(self.app, key.get("fingerprint") or "")[:23]
-            label = self._shown_key_name(name)
-            options.append((f"{label} — {fingerprint}" if fingerprint else label, name))
-        self._refresh_select(
-            "#hetzner_select_remote_ssh_key", options, shown=self._shown_key_name,
-        )
+    def _seed_remote_key(self, saved: str) -> None:
+        """Offer only the saved key until the provider's list is loaded."""
+        self._offered_keys = [saved] if saved else []
+        self._listed_keys = None
+        self._draw_remote_keys(saved)
 
-    def _shown_key_name(self, name: str) -> str:
-        if name and getattr(self.app, "demo_mode", False) and self.app.redaction_service:
-            return self.app.redaction_service.redact_key_name(name)
-        return name
+    def _offer_listed_keys(self, keys: List[dict]) -> None:
+        """Offer the provider's keys; a chosen key that is not listed stays on offer."""
+        chosen = self._select_value(_REMOTE_KEY)
+        self._listed_keys = {
+            key["name"]: key.get("fingerprint") or "" for key in reversed(keys) if key.get("name")
+        }
+        names = [key["name"] for key in keys if key.get("name")]
+        if chosen:
+            names = names if chosen in self._listed_keys else [chosen, *names]
+        self._offered_keys = list(dict.fromkeys(names))
+        self._draw_remote_keys(chosen or next(iter(names), ""))
+
+    def _draw_remote_keys(self, chosen: str) -> None:
+        """Draw the offered keys with *chosen* selected ("" for none)."""
+        select = self.query_one(_REMOTE_KEY, Select)
+        select.set_options([(self._remote_key_label(name), name) for name in self._offered_keys])
+        select.value = chosen or Select.NULL
+
+    def _remote_key_label(self, name: str) -> Content:
+        """A key's name and fingerprint; stand-ins in demo mode."""
+        shown = name
+        if getattr(self.app, "demo_mode", False) and self.app.redaction_service:
+            shown = self.app.redaction_service.redact_key_name(name)
+        if self._listed_keys is None:
+            return literal(shown)
+        if name not in self._listed_keys:
+            return literal(tr("{value} (saved)", value=shown))
+        fingerprint = display_fingerprint(self.app, self._listed_keys[name])[:23]
+        return literal(f"{shown} — {fingerprint}" if fingerprint else shown)
 
     def refresh_after_demo_toggle(self) -> None:
-        if self._remote_keys:
-            self._render_remote_keys()
-            return
-        # Not listed yet: only the saved key is offered.
-        selector = "#hetzner_select_remote_ssh_key"
-        self._seed_select(selector, self._select_value(selector), shown=self._shown_key_name)
+        # Only the labels change: what is chosen, also nothing, stays.
+        self._draw_remote_keys(self._select_value(_REMOTE_KEY))
 
     def _fill_create_defaults(self, types_res, images_res, locations_res) -> None:
         """Offer the listed server types, images and locations."""
@@ -967,7 +974,6 @@ class HetznerSetupScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
 
     def _refresh_select(
         self, selector: str, options: List[Tuple[str, str]],
-        shown: Callable[[str], str] = str,
     ) -> None:
         """Replace a Select's options while preserving the current value.
 
@@ -982,7 +988,7 @@ class HetznerSetupScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
         merged: List[Tuple[str, str]] = []
         seen = set()
         if current and not any(opt_value == current for _, opt_value in options):
-            merged.append((literal(tr("{value} (saved)", value=shown(current))), current))
+            merged.append((literal(tr("{value} (saved)", value=current)), current))
             seen.add(current)
         for label, value in options:
             if value in seen:

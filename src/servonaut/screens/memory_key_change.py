@@ -173,7 +173,7 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
                                         "confirmed. Press {key} to turn it off.",
                                         key="ctrl+shift+d",
                                     ),
-                                    id="keychange-demo-note",
+                                    id="keychange-demo-note", classes="keychange-section-heading",
                                 )
                                 for index, change in enumerate(self._changes):
                                     with Vertical(classes="keychange-item"):

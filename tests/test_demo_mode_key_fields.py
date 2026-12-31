@@ -1,6 +1,7 @@
 """Demo mode shows stand-ins for key fingerprints and providers' key ids."""
 from __future__ import annotations
 
+import contextlib
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
@@ -129,19 +130,22 @@ async def test_aws_create_key_pairs_show_stand_ins() -> None:
 
     pair = {"key_name": "alpha-laptop", "key_pair_id": "key-0123456789abcdef0", "fingerprint": _SHA1}
     app = _make_cloud_host(AWSCreateScreen, demo=True)
-    app.aws_service.list_key_pairs = AsyncMock(return_value=[pair])
+    other = {**pair, "key_name": "beta-laptop", "key_pair_id": "key-fedcba9876543210f"}
+    app.aws_service.list_key_pairs = AsyncMock(return_value=[pair, other])
     async with app.run_test(size=(160, 50)) as pilot:
         screen = app.screen
         table = screen.query_one("#aws_keys_table", DataTable)
-        await wait_until(lambda: table.row_count == 1)
-        (row,) = _rows(table)
+        await wait_until(lambda: table.row_count == 2)
+        row = _rows(table)[0]
         assert row[1].startswith("key-") and row[1] != pair["key_pair_id"]
         assert row[2] != _SHA1[:32] and _pairs(row[2]) == _pairs(_SHA1[:32])
 
+        table.move_cursor(row=1)
         app.demo_mode = False
         screen.refresh_after_demo_toggle()
         await pilot.pause()
-        assert _rows(table) == [["alpha-laptop", pair["key_pair_id"], _SHA1[:32]]]
+        assert _rows(table)[0] == ["alpha-laptop", pair["key_pair_id"], _SHA1[:32]]
+        assert table.cursor_row == 1  # the chosen key stays chosen
 
 
 @pytest.mark.asyncio
@@ -177,53 +181,69 @@ def test_public_key_pickers_show_stand_in_fingerprints() -> None:
     assert _SHA256[:19] not in label and "SHA256:" in label
 
 
-@pytest.mark.asyncio
-async def test_hetzner_setup_key_choices_show_stand_ins() -> None:
-    from servonaut.screens.hetzner_setup import HetznerSetupScreen
-    from tests.test_hetzner_setup_screen import _harness
-
-    screen = HetznerSetupScreen()
-    app = await _harness(screen)
-    app.demo_mode = True
-    app.redaction_service = RedactionService()
-    async with app.run_test() as pilot:
-        select = screen.query_one("#hetzner_select_remote_ssh_key", Select)
-        screen._remote_keys = [dict(_KEYS[0])]
-        screen._render_remote_keys()
-
-        def labels() -> str:
-            return " ".join(str(label) for label, _value in select._options)
-
-        assert _MD5[:11] not in labels() and "alpha-laptop" not in labels()
-        assert select.value == "alpha-laptop"  # what is saved stays real
-
-        app.demo_mode = False
-        screen.refresh_after_demo_toggle()
-        await pilot.pause()
-        assert f"alpha-laptop — {_MD5[:23]}" in labels()
-
-
-@pytest.mark.asyncio
-async def test_hetzner_setup_shows_a_stand_in_for_the_saved_key_before_the_list_is_loaded() -> None:
+@contextlib.asynccontextmanager
+async def _hetzner_setup(saved: str = ""):
+    """The setup page in demo mode with *saved* as the stored key, and its key dropdown."""
     from servonaut.screens.hetzner_setup import HetznerSetupScreen
 
     app = _make_cloud_host(HetznerSetupScreen, demo=True)
-    app.config_manager.get.return_value.hetzner.default_hetzner_ssh_key = "alpha-laptop"
+    app.config_manager.get.return_value.hetzner.default_hetzner_ssh_key = saved
     async with app.run_test(size=(160, 50)):
         screen = app.screen
-        await wait_until(lambda: isinstance(screen, HetznerSetupScreen) and screen.is_mounted)
-        select = screen.query_one("#hetzner_select_remote_ssh_key", Select)
-        await wait_until(lambda: select.value == "alpha-laptop")
+        # The image is filled in after the key, so the form has been loaded.
+        await wait_until(lambda: isinstance(screen, HetznerSetupScreen)
+                         and screen._select_value("#hetzner_select_image"))
+        yield app, screen, screen.query_one("#hetzner_select_remote_ssh_key", Select)
 
-        def labels() -> list[str]:
-            return [str(label) for label, value in select._options if value is not Select.NULL]
 
-        (hidden,) = labels()
-        assert hidden == app.redaction_service.redact_key_name("alpha-laptop") != "alpha-laptop"
+def _choices(select: Select) -> dict[str, str]:
+    return {value: str(label) for label, value in select._options if value is not Select.NULL}
 
-        app.demo_mode = False
-        screen.refresh_after_demo_toggle()
-        assert labels() == ["alpha-laptop"] and select.value == "alpha-laptop"
+
+def _toggle_demo(app, screen) -> None:
+    app.demo_mode = not app.demo_mode
+    screen.refresh_after_demo_toggle()
+
+
+@pytest.mark.asyncio
+async def test_hetzner_setup_key_choices_show_stand_ins() -> None:
+    async with _hetzner_setup("alpha-laptop") as (app, screen, select):
+        # Before the list is loaded only the saved key is offered.
+        stand_in = app.redaction_service.redact_key_name("alpha-laptop")
+        assert _choices(select) == {"alpha-laptop": stand_in} and stand_in != "alpha-laptop"
+
+        screen._offer_listed_keys([dict(key) for key in _KEYS])
+        shown = _choices(select)
+        assert list(shown) == ["alpha-laptop", "beta-laptop"]
+        assert shown["alpha-laptop"].startswith(f"{stand_in} — ")
+        for key in _KEYS:
+            assert key["name"] not in str(list(shown.values()))
+            assert key["fingerprint"][:11] not in str(list(shown.values()))
+        assert select.value == "alpha-laptop"  # what is saved stays real
+
+        _toggle_demo(app, screen)
+        assert _choices(select) == {
+            key["name"]: f"{key['name']} — {key['fingerprint'][:23]}" for key in _KEYS
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("listed", "chosen"), [
+    (False, ""), (False, "gone-laptop"),  # only the saved key is offered yet
+    (True, ""), (True, "gone-laptop"), (True, "alpha-laptop"),
+])
+async def test_switching_demo_mode_never_changes_the_chosen_hetzner_key(listed: bool, chosen: str) -> None:
+    async with _hetzner_setup("gone-laptop") as (app, screen, select):
+        if listed:
+            screen._offer_listed_keys([dict(key) for key in _KEYS])
+        select.value = chosen or Select.NULL
+        offered = list(_choices(select))
+        assert "gone-laptop" in offered
+
+        for _ in range(2):
+            _toggle_demo(app, screen)
+            assert screen._collect_form_values()["default_hetzner_ssh_key"] == chosen
+            assert list(_choices(select)) == offered
 
 
 def test_memory_key_change_shows_stand_in_fingerprints() -> None:

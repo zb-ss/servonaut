@@ -338,6 +338,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "fleet_db_reason",
         # provider_account_resources.tcss: .provider-account-workspace .provider-account-selection
         "ip_selected_context",
+        "keychange-demo-note",  # Reason: Static; styled by .keychange-section-heading
         # memory_key_change.tcss: MemberKeyChangeScreen #keychange-btn-row Button
         "keychange-btn-cancel",
         "keychange-btn-confirm",
