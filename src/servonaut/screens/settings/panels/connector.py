@@ -242,6 +242,10 @@ class ConnectorPanel(SettingsPanel):
         )
         yield HiddenServersSection(self._entry.record.family)
 
+    def keeps_its_top(self) -> bool:
+        # What stopped the connector stands above its switch.
+        return True
+
     @property
     def _switch_id(self) -> str:
         return f"{self.PANEL_ID}_enabled"

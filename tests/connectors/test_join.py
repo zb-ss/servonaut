@@ -160,6 +160,35 @@ async def test_a_blocked_connectors_settings_say_what_the_page_says(world):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES)
+async def test_a_settings_page_opens_with_what_stopped_the_connector(world, size):
+    """Also when the first field gets the focus after the notice has appeared."""
+    _publish("1.0.0")
+    world.install()
+    _publish("1.0.0", blocked=("1.0.0",))
+    app = _Host()
+    async with app.run_test(size=size) as pilot:
+        await _ready(app, pilot)
+        app.push_screen(SettingsScreen("connector_madecloud"))
+        panel = await _page(app, pilot)
+        state = panel.query_one(".connector-state", Static)
+
+        def _in_first_field() -> bool:
+            return app.focused is not None and panel in app.focused.ancestors
+
+        await wait_until(lambda: _in_first_field() and state.region.height > 0)
+
+        app.screen.set_focus(None)
+        app.screen._focus_first_field(panel.PANEL_ID)
+        await wait_until(_in_first_field)
+        await pilot.pause()
+
+        body = next(iter(panel.query(".panel-body")))
+        assert body.scroll_offset.y == body.scroll_target_y == 0
+        assert state.region.y >= body.region.y  # its first line, "Blocked on …", is in view
+
+
+@pytest.mark.asyncio
 async def test_an_update_is_hinted_at_on_the_settings_page(world):
     _publish("1.0.0")
     world.install()
