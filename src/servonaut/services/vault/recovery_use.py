@@ -387,7 +387,18 @@ async def _send(
                 raise _unknown(exc) from exc
             break
     if found.recovery.owner_verified:
-        client._state.remember_known_recovery_key(found.recovery, day=date.today().isoformat())
+        # The recovery went through: a note that fails here must not hide that.
+        _noted(None, lambda: client._state.remember_known_recovery_key(
+            found.recovery, day=date.today().isoformat()))
+
+
+def _noted(otherwise: Any, access: Callable[[], Any]) -> Any:
+    """What *access* to this computer's notes gives after a recovery, or *otherwise* where it fails."""
+    try:
+        return access()
+    except Exception as exc:  # noqa: BLE001 - what the recovery did is said either way
+        logger.warning("The notes about a recovery could not be used: %s", type(exc).__name__)
+        return otherwise
 
 
 def _unknown(exc: Exception) -> VaultRecoveryUnknown:
@@ -553,7 +564,6 @@ async def _change_key(
     elif not found.recovery.owner_verified and found.problem is None:
         notes.append(_UNKNOWN_OWNER.format(label=f'"{quoted_label(label)}"'))
     other_proof = tag_lost = unsure = False
-    owed_before = _removal_sent(service._vaults, vault_id, found.escrow_id)
     try:
         case = await _require_an_item_opens(service, vault_id, ask)
         other_proof = _lists_another_proof_key(case, found)
@@ -572,8 +582,8 @@ async def _change_key(
             reason = str(exc) if isinstance(exc, VaultStateError) else _STOPPED
         result["reason"] = _CHANGED_AGAIN.format(vault=terminal_safe(vault_id)) if changed_again else reason
         gone = found.escrow_id in removed
-        asked_for = gone or _removal_sent(service._vaults, vault_id, found.escrow_id)
-        unsure = asked_for and not gone and not owed_before  # asked for in this run, and nobody confirmed it
+        asked_for = gone or _noted(False, lambda: _removal_sent(service._vaults, vault_id, found.escrow_id))
+        unsure = asked_for and not gone  # nobody confirmed it
         if gone:
             notes.append(rotation2.other_keys_removed_note(quoted_label(label), vault_id))
         elif unsure:
@@ -594,7 +604,7 @@ async def _change_key(
         result["recovery_keys_removed"] = sorted(removed)
     if tag_lost and not unsure and found.escrow_id not in removed:
         notes.append(_TAG_NOT_KEPT)
-    notes = [*take_recognised(service._vaults, vault_id), *notes]
+    notes = [*_noted([], lambda: take_recognised(service._vaults, vault_id)), *notes]
     if other_proof:
         notes = [f"{note} {_LISTED_DIFFERENTLY}" if "other keys than the ones on your paper" in note else note
                  for note in notes]
@@ -633,7 +643,7 @@ def _lists_another_proof_key(case: recovery_setup.Case, found: FoundRecoveryKey)
 async def _changed_again(client: Any, vault_id: str) -> bool:
     """Whether the vault key was changed again since the recovery, leaving this person without it."""
     me = own_identity(client)
-    accepted = None if me is None else client._state.recovery_accepted(vault_id, me.user_id)
+    accepted = None if me is None else _noted(None, lambda: client._state.recovery_accepted(vault_id, me.user_id))
     if accepted is None:
         return False
     try:

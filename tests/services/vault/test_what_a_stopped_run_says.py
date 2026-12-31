@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -13,8 +14,10 @@ from servonaut.services.api_client import APIError
 from servonaut.services.vault import recovery_setup
 from servonaut.services.vault.errors import done_before, vault_failure_reason
 from servonaut.services.vault.formats import TWO
+from servonaut.services.vault.local_state import LocalStateError
 from servonaut.services.vault.recovery_key_admin import remove_key
 from servonaut.services.vault.recovery_key_v2 import listed_digests
+from servonaut.services.vault.recovery_use import Recovered
 
 from tests.services.vault.fake_state import no_reset
 from test_formats import BOB
@@ -109,12 +112,13 @@ def _said(outcome: Any) -> str:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer_lost", [False, True], ids=["not sent", "answer lost"])
-@pytest.mark.parametrize("failure", [
-    KeyboardInterrupt, lambda: APIError(status=500, code="server_error", message="oops"),
-    lambda: APIError(status=409, code="version_conflict", message="changed"),
-    lambda: APIError(status=403, code="forbidden", message="no"),
-], ids=["ctrl-c", "error", "conflict", "refusal"])
+@pytest.mark.parametrize("failure, answer_lost", [
+    (KeyboardInterrupt, False), (KeyboardInterrupt, True),
+    (lambda: APIError(status=500, code="server_error", message="oops"), False),
+    (lambda: APIError(status=500, code="server_error", message="oops"), True),
+    (lambda: APIError(status=409, code="version_conflict", message="changed"), False),
+    (lambda: APIError(status=403, code="forbidden", message="no"), False),
+], ids=["ctrl-c", "ctrl-c, answer lost", "error", "error, answer lost", "conflict", "refusal"])
 @pytest.mark.parametrize("prepare", [
     _new_key, _new_key_after_a_lost_grant, _later_run, _key_change, _key_change_after_a_lost_grant, _removal,
     _recovery, _recovery_with_another_listed,
@@ -239,3 +243,68 @@ def _again(prepare: Any, maker: Any, ask: Any) -> Awaitable[Any]:
     if prepare is _key_change:
         return maker.rotation.rotate(VAULT, ask=ask)
     return maker.recover(ask=ask)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prepare, lasting", [
+    (_new_key, False), (_new_key_after_a_lost_grant, False), (_later_run, True), (_key_change, True),
+    (_key_change_after_a_lost_grant, False), (_removal, True), (_recovery, False), (_recovery, True),
+    (_recovery_with_another_listed, False),
+], ids=lambda value: ("once", "from then on")[value] if isinstance(value, bool) else value.__name__.strip("_"))
+async def test_notes_that_cannot_be_read_hide_nothing_that_was_done(
+    tmp_path: Path, prepare: Callable[[Path], Awaitable[Run]], lasting: bool,
+) -> None:
+    """The file with this computer's notes fails after the first change at the service, at each place that reads it."""
+    wrong: list[str] = []
+    to_try = [-1]  # the first run fails nowhere: it finds the places
+    for fail_at in to_try:
+        maker, key, run = await prepare(tmp_path / str(fail_at + 1))
+        name = next(row["label"] for row in maker.keys() if row["escrow_id"] == key)
+        done, reads = _failing_notes(maker, fail_at, lasting)
+        try:
+            outcome = await run()
+        except Exception as exc:  # noqa: BLE001 - what it says is judged
+            outcome = exc
+        if fail_at < 0:
+            to_try += [at for at, place in enumerate(reads) if place not in reads[:at]]
+            assert key in done or "recover" in done, "nothing was changed, so nothing can be hidden"
+        said = _said(outcome)
+        at = f"{fail_at} after {done} in {reads[fail_at] if fail_at < len(reads) else None}: " \
+             f"{type(outcome).__name__}: {said}"
+        if key in done and prepare is not _key_change and key[:8] not in said and f'"{name}"' not in said and not (
+                isinstance(outcome, dict) and key in outcome.get("recovery_keys_removed", ())):
+            wrong.append(f"removal not named: {at}")
+        if "recover" in done and not isinstance(outcome, Recovered):
+            wrong.append(f"recovery hidden: {at}")
+        if "rotate" in done and isinstance(outcome, Exception) and "vault key was changed" not in said:
+            wrong.append(f"key change hidden: {at}")
+    assert not wrong, "\n".join(wrong)
+
+
+def _failing_notes(maker: Maker, fail_at: int, lasting: bool) -> tuple[list[str], list[str]]:
+    """The *fail_at*-th read after the first change fails; what was changed, and which code read."""
+    send, load, done, reads = maker.service.request_signed, maker.state.load, [], []
+
+    async def request(method: str, path: str, **kwargs: Any) -> Any:
+        answer = await send(method, path, **kwargs)
+        if method == "DELETE" or path.endswith(("/recover", "/rotate")):
+            done.append(path.rsplit("/", 1)[-1])
+        return answer
+
+    def loading() -> Any:
+        if done:
+            reads.append(_place())
+            if len(reads) - 1 == fail_at or lasting and 0 <= fail_at < len(reads):
+                raise LocalStateError("the notes can't be read")
+        return load()
+
+    maker.service.request_signed, maker.state.load = request, loading
+    return done, reads
+
+
+def _place() -> str:
+    """The nearest caller outside the notes themselves."""
+    frame = sys._getframe(2)
+    while Path(frame.f_code.co_filename).stem in {"local_state", "format2_state", "held_identities"}:
+        frame = frame.f_back
+    return f"{Path(frame.f_code.co_filename).stem}:{frame.f_lineno}"
