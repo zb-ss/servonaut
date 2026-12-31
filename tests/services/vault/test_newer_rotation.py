@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import copy
 import logging
 import time
 import uuid
@@ -731,7 +732,8 @@ async def test_an_admin_given_access_by_a_reported_owner_changes_the_key(tmp_pat
 
 
 @pytest.mark.parametrize("listed", [
-    "still", "with a field it does not use", "no more", "another", "under another owner before", "nobody could look"])
+    "still", "with a field it does not use", "no more", "another", "under another owner before", "nobody could look",
+    "as before the change"])
 @pytest.mark.parametrize("arrives", [None, "with the change", "at the last question", "before it"])
 @pytest.mark.asyncio
 async def test_a_report_that_arrives_during_the_key_change_is_said(
@@ -743,20 +745,25 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(
     await admin.here.vaults.get_vault(VAULT)
     send, last_question = admin.service.request_signed, rotation2._confirm_left_out
 
-    changed = []
+    changed: list[Any] = []
 
     async def request(method: str, path: str, **kwargs: Any) -> Any:
         if changed and listed == "nobody could look":
             raise ConnectionError("no route")
+        if changed and method == "GET" and path == BASE and listed == "as before the change":
+            return copy.deepcopy(changed[0])
+        before = copy.deepcopy(admin.service.answer)
         answer = await send(method, path, **kwargs)
         if path.endswith("/rotate"):
-            changed.append(path)
+            changed.append(before)
             if arrives == "with the change":
                 admin.service.answer["roster"][0]["status"] = "identity_compromised"
             if listed == "no more":
                 admin.service.answer["escrow"] = []
             elif listed == "another":
                 admin.list_another_under(key)
+            elif listed == "as before the change":
+                before["roster"][0]["status"] = admin.service.answer["roster"][0]["status"]
             elif listed == "with a field it does not use":
                 admin.service.answer["escrow"][0]["enc_public_key"] = "AA=="
             else:
@@ -783,7 +790,8 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(
     assert named == ([(key, "paper")] if learned else [])
     # A command naming the key by its ID must not reach another one.
     again = f"`servonaut vault rotate --vault {VAULT}`" if listed in ("no more", "another") else None
-    look = f"`servonaut vault escrow list --vault {VAULT}`" if listed == "nobody could look" else None
+    look = f"`servonaut vault escrow list --vault {VAULT}`" if listed in (
+        "nobody could look", "as before the change") else None
     assert [(row.get("change_command"), row.get("check_command"), row["remove_command"])
             for row in result.get("reported_recovery_keys", ())] == [(again, look, "")] * len(named)
     # What was known before was asked about, and is not said a second time.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 from types import SimpleNamespace
 
 import pytest
@@ -576,15 +577,19 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_no_removal_is_advised_where_the_vault_could_not_be_read_after_the_change(
-    tmp_path, monkeypatch,
+@pytest.mark.parametrize("answer_after", ["none", "from before the change"])
+async def test_no_removal_is_advised_where_no_list_from_after_the_change_was_read(
+    tmp_path, monkeypatch, answer_after,
 ) -> None:
     service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"))
-    send, changed = service.request_signed, []
+    send, changed, before = service.request_signed, [], copy.deepcopy(service.vault)
 
     async def request(method, path, **kwargs):
-        if changed:
+        if changed and answer_after == "none":
             raise ConnectionError("no route")
+        if changed and method == "GET" and path.endswith(VAULT_ID):
+            changed.append(path)
+            return copy.deepcopy(before)
         answer = await send(method, path, **kwargs)
         changed.extend([path] if path.endswith("/rotate") else [])
         return answer
@@ -595,8 +600,34 @@ async def test_no_removal_is_advised_where_the_vault_could_not_be_read_after_the
 
     assert [key["label"] for key in result["reported_recovery_keys"]] == ["recovery"]
     said = rotation_summary(result)
+    assert len(changed) == (1 if answer_after == "none" else 2)  # the old list was read
     assert "escrow remove" not in said
     assert f"before you remove anything. Run `servonaut vault escrow list --vault {VAULT_ID}`." in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [
+    True, 5, "x", {"a": 1}, [None, 5, [], "x"], [{"user_id": []}, {}],
+    [{"user_id": {}, "reason": [], "name": {}, "status": [], "identity": 3}],
+    [{"user_id": 3, "reason": "unsupported_status", "name": 7}] * 2,
+], ids=repr)
+async def test_an_answer_of_another_shape_hides_nothing(tmp_path, monkeypatch, value) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"))
+    send = service.request_signed
+
+    async def request(method, path, **kwargs):
+        answer = await send(method, path, **kwargs)
+        return answer if not path.endswith("/rotate") else dict.fromkeys((
+            "current_version", "retired_version", "items_rewrapped", "grants_created", "skipped_recipients",
+            "skipped", "rotation"), value)
+
+    monkeypatch.setattr(service, "request_signed", request)
+
+    result = await service.rotation.rotate(VAULT_ID, ask=_Person(*[True] * 9))
+
+    ssh = {**result, "vault_key_rotated": True, "members_skipped": result.get("skipped")}
+    for said in (rotation_summary(result), vault_key_rotated_first(ssh), grant_summary([{**result, "accepted": []}])):
+        assert 'The recovery key "recovery" opens the vault' in said
 
 
 @pytest.mark.asyncio

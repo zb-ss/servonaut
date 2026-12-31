@@ -784,11 +784,11 @@ def _how_to_remove(rows: list[Mapping[str, Any]]) -> str:
 
 
 def _look_first(rows: list[Mapping[str, Any]]) -> str:
-    """Before a removal, where the list could not be read after the change: an ID may stand for another key."""
+    """Before a removal, where no list from after the change was read: an ID may stand for another key."""
     if not rows:
         return ""
     listed = "it is" if len(rows) == 1 else "they are"
-    return (f"The vault could not be read again after that, so look whether {listed} still listed before "
+    return (f"The list could not be looked up again after that, so look whether {listed} still listed before "
             f"you remove anything. Run {rows[0]['check_command']}.")
 
 
@@ -867,7 +867,7 @@ def rotation_summary(result: Any) -> str:
         if type(granted) is int:
             sentences.append(f"{_count(granted, 'person has', 'people have')} access.")
         # Those this client has its own finding about are spoken of below.
-        named = {row.get("user_id") for row in answer.get("skipped") or () if isinstance(row, Mapping)}
+        named = [row.get("user_id") for row in answer.get("skipped") or () if isinstance(row, Mapping)]
         answered = answer.get("skipped_recipients")
         waiting = sum(
             1 for row in (answered if isinstance(answered, list) else ())

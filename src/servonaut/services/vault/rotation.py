@@ -313,6 +313,13 @@ _COVERAGE = {
 }
 
 
+def _holds_version(vault: Mapping[str, Any], version: int, public_key: bytes) -> bool:
+    """Whether this verified read of the vault was made after the change to this very version."""
+    listed = base64.b64encode(public_key).decode()
+    return any(isinstance(row, Mapping) and row.get("version") == version and row.get("public_key") == listed
+               for row in vault.get("versions") or ())
+
+
 #: What this client adds to the answer to a key change, for its people and its own next steps.
 _OWN_FINDINGS = frozenset({
     "earlier_change", "first_recipients", "others_wait_note", "recovery_key_change_notes", "recovery_keys_line",
@@ -634,9 +641,11 @@ class RotationService:
             result["first_recipients"] = met.first
         if notes := [note for note in (*unremoved, unnoted or unread) if note]:
             result["state_note"] = " ".join(notes)
+        # A read from before the change says nothing about what is listed since.
+        now = changed if changed is not None and _holds_version(changed, new_version, new_public) else None
         # The rows that were sealed to: whatever is listed under these ids by now, they got the new key.
         if escrow_grants and (keys := keys_of_reported_identities(
-                vault, {grant["escrow_id"] for grant in escrow_grants}, reported, now=changed)):
+                vault, {grant["escrow_id"] for grant in escrow_grants}, reported, now=now)):
             result["reported_recovery_keys"] = keys
         if reported_items:
             result["reported_items_note"] = reported_items

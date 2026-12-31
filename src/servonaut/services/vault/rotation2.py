@@ -246,9 +246,12 @@ async def rotate_once(
         result["recovery_key_change_notes"] = list(dict.fromkeys(key_notes))
     # The list may name another owner than the one whose signature was checked.
     signers = {key.escrow_id: str(key.owner_identity_id) for key in recovery.seal if key.owner_identity_id}
+    # A read from before the change says nothing about what is listed since.
+    now = run.changed if any(
+        version.record_hash == made.facts.record_hash for version in run.chain.versions) else None
     if keys := keys_of_reported_identities(
             judged, {key.escrow_id for key in recovery.seal if not _told_of_report(run, key)}, reported,
-            signers=signers, now=run.changed, public_keys=readable_digest):
+            signers=signers, now=now, public_keys=readable_digest):
         result["reported_recovery_keys"] = keys
     if waiting:
         result["pending"] = waiting

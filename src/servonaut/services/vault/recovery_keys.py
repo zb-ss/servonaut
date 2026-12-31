@@ -78,7 +78,7 @@ def keys_of_reported_identities(
 
     *vault* is the one these keys were checked in and sealed to from.  *signers*
     says whose signature was verified, where the list may name somebody else.
-    *now* is the vault as it was read after that; ``None``: it could not be read.
+    *now* is the vault as it was read after that; ``None``: no read of it is that new.
     *public_keys* reads what the vault's format seals to from a row.
 
     Each row says what helps by one command.  A key is removed by its ID, so
