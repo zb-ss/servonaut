@@ -266,7 +266,8 @@ async def test_a_removal_says_that_the_typed_account_was_not_saved(world):
         await wait_until(
             lambda: any("wasn't saved" in note.message for note in app._notifications)
         )
-        assert not app.screen.query("#navbtn_connector_madecloud")
+        # The notice comes first, then the pages are built again.
+        await wait_until(lambda: not app.screen.query("#navbtn_connector_madecloud"))
         # The page it fell back to has finished loading.
         await wait_until(
             lambda: getattr(app.screen._current_panel(), "_loaded", False)
