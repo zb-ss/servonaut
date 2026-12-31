@@ -322,9 +322,19 @@ def test_empty_context_is_refused() -> None:
 def test_the_modules_import_with_an_older_library() -> None:
     script = textwrap.dedent(
         """
-        import sys
-        for name in ("primitives.hpke", "primitives.asymmetric.mlkem", "primitives.asymmetric.mldsa"):
-            sys.modules["cryptography.hazmat." + name] = None
+        import builtins
+        primitives = "cryptography.hazmat.primitives."
+        missing = {primitives + name for name in ("hpke", "asymmetric.mlkem", "asymmetric.mldsa")}
+        real = builtins.__import__
+
+        def older(name, globals=None, locals=None, fromlist=(), level=0):
+            # Missing for Servonaut only: a newer library needs some of them itself.
+            asked = {name, *(f"{name}.{part}" for part in fromlist or ())}
+            if (globals or {}).get("__name__", "").startswith("servonaut") and asked & missing:
+                raise ImportError("not in this release")
+            return real(name, globals, locals, fromlist, level)
+
+        builtins.__import__ = older
         from servonaut.services.vault import crypto_v2, hybrid_kem
         assert hybrid_kem.is_usable() is False
         print("imported")
