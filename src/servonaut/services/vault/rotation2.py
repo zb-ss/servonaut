@@ -552,6 +552,7 @@ async def _decide(run: _Run, question: RecoveryKeyQuestion) -> bool:
 
 
 async def _remove(run: _Run, escrow_id: str) -> None:
+    await recovery_key_admin.require_open_here(run.client, run.vault_id)
     try:
         unnoted = await recovery_key_admin.send_removal(run.client, run.vault_id, escrow_id)
     except recovery_key_admin.RemovalRefused as exc:

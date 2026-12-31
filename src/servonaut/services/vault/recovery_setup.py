@@ -391,6 +391,7 @@ async def _settle(
             answers[question] = await _decide(ask, question, thrown)
         owed = _owed(case, answers)
     if owed.step is Owed.REMOVE:
+        await recovery_key_admin.require_open_here(client, vault_id)
         for escrow_id in owed.declined:
             unnoted = await recovery_key_admin.send_removal(client, vault_id, escrow_id)
             said += [unnoted] if unnoted else []

@@ -31,6 +31,7 @@ from servonaut.services.vault.team_vault_client import (
     VaultRotationBlockedError,
 )
 
+from tests.services.vault.fake_state import no_reset
 from test_formats import ALICE, BOB
 from test_newer_grants import CAROL, SCOPE, VAULT, Team, keyed
 from test_newer_items import BASE, ITEM, VALUE, Here, Service
@@ -233,6 +234,22 @@ async def test_a_declined_recovery_key_is_removed_first(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_no_key_is_removed_when_the_access_ends_during_the_question(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key(proven=False)
+
+    def ask(_question: Any) -> bool:
+        owner.service.answer["my_grant"] = None
+        return False
+
+    with pytest.raises(VaultUserError, match="can't open this vault any more"):
+        await owner.rotate(ask=ask)
+
+    assert owner.service.requests() == []
+    assert [row["escrow_id"] for row in owner.service.answer["escrow"]] == [key]
+
+
+@pytest.mark.asyncio
 async def test_an_admin_is_offered_no_removal(tmp_path: Path) -> None:
     owner = Owner(tmp_path)
     owner.recovery_key(proven=False)
@@ -244,7 +261,8 @@ async def test_an_admin_is_offered_no_removal(tmp_path: Path) -> None:
 
 
 async def removed(owner: Owner, key: str) -> Any:
-    return await remove_key(owner.here.vaults, VAULT, key, confirm=lambda *_: True)
+    return await remove_key(
+        owner.here.vaults, VAULT, key, confirm=lambda *_: True, reset_waits=no_reset)
 
 
 @pytest.mark.asyncio

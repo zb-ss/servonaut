@@ -48,6 +48,9 @@ _NO_OTHER_WAY_KNOWN = (
     "This computer can't open this vault, and the service doesn't say that somebody else can. So no recovery key is "
     "removed. Nothing was changed. Get access to the vault first, then remove the key."
 )
+_ACCESS_GONE = (
+    "This computer can't open this vault any more. So no recovery key is removed now, and the vault key stays as it is."
+)
 _RESET_WAITS = (
     "A reset of your vault identity is waiting, and afterwards you may need this recovery key to open the vault. So "
     "it isn't removed. Nothing was changed. Finish or cancel the reset first."
@@ -163,31 +166,30 @@ def _opens_here(vaults: Any, vault: Mapping[str, Any]) -> bool:
     return True
 
 
-async def _require_another_way_in(
-    vaults: Any, vault: Mapping[str, Any], escrow_id: str, reset_waits: ResetWaits | None,
-) -> None:
-    """Refuse a removal unless it is known that the vault can still be opened without the key.
+async def _require_another_way_in(vaults: Any, vault: Mapping[str, Any], reset_waits: ResetWaits) -> None:
+    """Refuse a removal unless it is known that the vault can still be opened without a recovery key.
 
     What the service doesn't say, or says in a way that can't be read, is no proof.
 
     Raises:
-        VaultUserError: No other way in is known; nothing was sent.
+        VaultUserError: No other way in is known, or a reset waits; nothing was sent.
     """
     if not _opens_here(vaults, vault):
         state = access_state(vault)
-        if state in {ANOTHER_ADMIN, HELD_BY_MEMBER}:
-            return
-        said = _NO_OTHER_WAY_KNOWN
-        if state == ESCROW:
-            said = _ONLY_WAY_IN_PERSONAL if vault.get("kind") == "personal" else _ONLY_WAY_IN
-        raise VaultUserError(said.format(vault=terminal_safe(vault.get("vault_id"))))
-    left_out = excluded_ids(vaults, str(vault.get("vault_id"))) | {escrow_id}
-    if any(_holds_current(row, vault) is True and str(row.get("escrow_id")) not in left_out
-           for row in live_keys(vault)):
-        return
-    # A finished reset takes this person's own way in, and leaves only the recovery key.
-    if reset_waits is not None and await reset_waits():
+        if state not in {ANOTHER_ADMIN, HELD_BY_MEMBER}:
+            said = _NO_OTHER_WAY_KNOWN
+            if state == ESCROW:
+                said = _ONLY_WAY_IN_PERSONAL if vault.get("kind") == "personal" else _ONLY_WAY_IN
+            raise VaultUserError(said.format(vault=terminal_safe(vault.get("vault_id"))))
+    # A finished reset takes this person's own way in, and can take other recovery keys with it.
+    if await reset_waits():
         raise VaultUserError(_RESET_WAITS)
+
+
+def _another_stays(vaults: Any, vault: Mapping[str, Any], escrow_id: str) -> bool:
+    """Whether another recovery key stays, and so gets the changed vault key."""
+    left_out = excluded_ids(vaults, str(vault.get("vault_id"))) | {escrow_id}
+    return any(str(other.get("escrow_id")) not in left_out for other in live_keys(vault))
 
 
 async def _readable_vault(vaults: Any, vault_id: str) -> Mapping[str, Any]:
@@ -196,8 +198,20 @@ async def _readable_vault(vaults: Any, vault_id: str) -> Mapping[str, Any]:
     return vault
 
 
+async def require_open_here(vaults: Any, vault_id: str) -> None:
+    """Before a key that the person turned down is removed: read the vault again and open it.
+
+    The questions came after the last read, and the vault key is changed right after the removal.
+
+    Raises:
+        VaultUserError: The vault can't be opened here any more; nothing was sent.
+    """
+    if not _opens_here(vaults, await _readable_vault(vaults, vault_id)):
+        raise VaultUserError(_ACCESS_GONE)
+
+
 async def remove_key(
-    vaults: Any, vault_id: str, key: str, *, confirm: RemovalConfirmation, reset_waits: ResetWaits | None = None,
+    vaults: Any, vault_id: str, key: str, *, confirm: RemovalConfirmation, reset_waits: ResetWaits,
 ) -> dict[str, Any] | None:
     """Remove one recovery key and remember it; None when the person said no.
 
@@ -205,9 +219,9 @@ async def remove_key(
     can open.  A key already removed at the service counts as removed.  So does
     one whose removal was not clearly refused: the person asked for it, and it
     must get no new key.  A key is removed only while another way into the
-    vault is known; that is looked at again after the answer, because a question
-    can stay open for long.  *reset_waits* tells whether a reset of this
-    person's identity is waiting.
+    vault is known and no reset of this person's identity waits.  Both are
+    looked at again after the answer, because a question can stay open for
+    long, and it is asked again when no other recovery key stays any more.
     """
     vault = await _readable_vault(vaults, vault_id)
     if _newer_chain(vaults, vault_id) is None and _newer_format(vaults, vault):
@@ -216,16 +230,20 @@ async def remove_key(
         raise VaultUserError(_NOT_OWNER)
     row = _named(vault, key)
     escrow_id = str(row["escrow_id"])
-    await _require_another_way_in(vaults, vault, escrow_id, reset_waits)
+    await _require_another_way_in(vaults, vault, reset_waits)
     label = quoted_label(row.get("label"))
-    left_out = excluded_ids(vaults, vault_id) | {escrow_id}
-    others = any(str(other.get("escrow_id")) not in left_out for other in live_keys(vault))
-    answer = confirm(label, short_id(escrow_id), others)
-    if inspect.isawaitable(answer):
-        answer = await answer
-    if answer is not True:
-        return None
-    await _require_another_way_in(vaults, await _readable_vault(vaults, vault_id), escrow_id, reset_waits)
+    others = _another_stays(vaults, vault, escrow_id)
+    while True:
+        answer = confirm(label, short_id(escrow_id), others)
+        if inspect.isawaitable(answer):
+            answer = await answer
+        if answer is not True:
+            return None
+        vault = await _readable_vault(vaults, vault_id)
+        await _require_another_way_in(vaults, vault, reset_waits)
+        if not others or _another_stays(vaults, vault, escrow_id):
+            break
+        others = False  # the yes was for a vault that keeps a recovery key
     unnoted = await send_removal(vaults, vault_id, escrow_id)
     removed = {"removed": label, "id": short_id(escrow_id), "vault_id": vault_id}
     if unnoted:

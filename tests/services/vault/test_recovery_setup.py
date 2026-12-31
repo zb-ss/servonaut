@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import inspect
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,6 +23,7 @@ from servonaut.services.vault.formats import TWO
 from servonaut.services.vault.recovery_key_v2 import RotationStep, recovery_keys_at_rotation
 from servonaut.services.vault.team_vault_client import VaultUserError
 
+from tests.services.vault.fake_state import no_reset
 from test_formats import ALICE, BOB
 from test_newer_grants import VAULT, keyed
 from test_newer_items import BASE
@@ -250,6 +252,27 @@ async def test_a_half_made_key_without_a_note_is_asked_about_and_removed_before_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["before", "during_the_question"])
+async def test_a_half_made_key_stays_where_the_vault_does_not_open(tmp_path: Path, lost: str) -> None:
+    maker = Maker(tmp_path)
+    half = maker.recovery_key("old sheet", proven=False)
+    answer = maker.answering(False)
+    if lost == "before":
+        maker.service.answer["my_grant"] = None
+
+    async def asked(question: Any) -> bool:
+        said = answer(question)
+        maker.service.answer["my_grant"] = None
+        return await said if inspect.isawaitable(said) else said
+
+    with pytest.raises(Exception, match="can't open this vault any more"):
+        await maker.make(ask=asked)
+
+    assert len(maker.asked) == 1 and [row["escrow_id"] for row in maker.keys()] == [half]
+    assert maker.service.requests() == [] and maker.shown == [] and maker.changed == 0
+
+
+@pytest.mark.asyncio
 async def test_without_an_answer_about_a_half_made_key_nothing_is_made(tmp_path: Path) -> None:
     maker = Maker(tmp_path)
     maker.recovery_key("old sheet", proven=False)
@@ -315,7 +338,8 @@ async def test_a_key_listed_after_not_wanted_is_a_warning_with_the_command_that_
     (second,) = await maker.reminders()
     assert other[:8] in second and maker.state.recovery_key_unwanted(VAULT) is True
     maker.keys().pop()
-    removed = await recovery_key_admin.remove_key(maker.client, VAULT, key[:8], confirm=lambda *_: True)
+    removed = await recovery_key_admin.remove_key(
+        maker.client, VAULT, key[:8], confirm=lambda *_: True, reset_waits=no_reset)
     assert removed["id"] == key[:8] and await maker.reminders() == []
 
 
@@ -417,7 +441,8 @@ async def test_a_removed_key_leaves_what_its_paper_is_recognised_by(tmp_path: Pa
     made = await maker.make()
     digest = maker.state.known_recovery_keys(VAULT)[made["escrow_id"]].keys_digest
 
-    await recovery_key_admin.remove_key(maker.client, VAULT, made["escrow_id"], confirm=lambda *_: True)
+    await recovery_key_admin.remove_key(
+        maker.client, VAULT, made["escrow_id"], confirm=lambda *_: True, reset_waits=no_reset)
 
     label, kept, day = maker.state.replaced_recovery_keys(VAULT)[made["escrow_id"]]
     assert (label, kept) == ("safe", digest) and day

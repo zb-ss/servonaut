@@ -63,3 +63,8 @@ def pins_of(state: VaultLocalState) -> RosterPins:
         update=lambda change: state.update_identities(
             lambda data: change(data.setdefault("identity_pins", {}))),
     )
+
+
+async def no_reset() -> bool:
+    """No reset of the identity is waiting."""
+    return False

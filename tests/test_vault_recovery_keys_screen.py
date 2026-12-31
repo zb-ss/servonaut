@@ -617,6 +617,46 @@ async def test_the_removal_says_what_stays(keys, says) -> None:
         assert service.sent == [] and len(_cells(screen)) == len(keys)
 
 
+class _AskedTwice(_KeyService):
+    """The other recovery key leaves the vault while the first question is open."""
+
+    async def remove_recovery_key(self, *, vault_id, key, confirm):
+        for others_stay in (True, False):
+            if not await confirm("Office safe", key[:8], others_stay):
+                return None
+        self.sent.append(("remove", key))
+        self.keys.clear()
+        return {"removed": "Office safe", "id": key[:8], "vault_id": vault_id}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+@pytest.mark.parametrize("second", ["yes", "no"])
+async def test_the_question_comes_again_when_no_other_key_stays(second, size) -> None:
+    service = _AskedTwice([_key(), _key(_SECOND, "Home")])
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=size) as pilot:
+        screen = await _open(app, pilot)
+        screen.action_remove_recovery_key()
+        first = await _dialog(app, pilot, RemoveRecoveryKeyScreen)
+        assert "1 other recovery key still opens this vault." in first.query_one("#modal_description", Static).render().plain
+        first.query_one("#confirm_input", Input).value = "REMOVE"
+        await pilot.pause()
+        first.query_one("#btn_confirm", Button).press()
+        await wait_until(lambda: app.screen is not first and isinstance(app.screen, RemoveRecoveryKeyScreen))
+        again = await _dialog(app, pilot, RemoveRecoveryKeyScreen)
+        assert "No recovery key will open this vault afterwards." in again.query_one("#modal_description", Static).render().plain
+        assert service.sent == [] and again.query_one("#confirm_input", Input).value == ""
+        if second == "yes":
+            again.query_one("#confirm_input", Input).value = "REMOVE"
+            await pilot.pause()
+            again.query_one("#btn_confirm", Button).press()
+        else:
+            await pilot.press("escape")
+        await _done(screen)
+        assert [what for what, _ in service.sent] == (["remove", "rotate"] if second == "yes" else [])
+
+
 @pytest.mark.asyncio
 async def test_a_removed_key_is_locked_out_by_a_change_of_the_vault_key() -> None:
     service = _KeyService([_key(), _key(_SECOND, "Home")])

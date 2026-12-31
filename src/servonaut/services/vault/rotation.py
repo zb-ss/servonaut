@@ -684,6 +684,8 @@ class RotationService:
         """Remove what the person did not keep; the sentences about removals that could not be noted."""
         unnoted = []
         rows = {str(row.get("escrow_id")): row for row in live_keys(vault)}
+        if declined:
+            await recovery_key_admin.require_open_here(self._vaults, str(vault["vault_id"]))
         for escrow_id in declined:
             try:
                 note = await recovery_key_admin.send_removal(self._vaults, str(vault["vault_id"]), escrow_id)

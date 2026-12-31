@@ -26,6 +26,7 @@ from servonaut.services.vault.rotation import RotationService
 from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultRotationBlockedError
 from servonaut.services.vault.items import VaultItemService
 
+from tests.services.vault.fake_state import no_reset
 from test_rotation_items import _OWNER_BEFORE, OWNER, VAULT_ID, _escrow, _item, _Service
 from test_rotation_items import _Person as _Identity
 
@@ -235,6 +236,20 @@ async def test_a_key_of_a_reported_identity_that_is_not_kept_is_removed_first(tm
 
 
 @pytest.mark.asyncio
+async def test_no_key_is_removed_when_the_access_ends_during_the_question(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"))
+
+    def ask(_question) -> bool:
+        service.vault["my_grant"] = None
+        return False
+
+    with pytest.raises(VaultUserError, match="can't open this vault any more"):
+        await service.rotation.rotate(VAULT_ID, ask=ask)
+
+    assert service.deletes == [] and service.posts == []
+
+
+@pytest.mark.asyncio
 async def test_without_an_answer_nothing_is_sent_and_the_person_is_asked_again(tmp_path) -> None:
     service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"))
     ask = _Person(None, True)
@@ -365,7 +380,8 @@ async def test_an_owner_taking_the_vault_back_removes_the_refused_key_and_then_c
 
 
 async def _remove(service: _Vault, key: str) -> None:
-    assert await remove_key(service.client, VAULT_ID, key, confirm=lambda *_: True)
+    assert await remove_key(
+        service.client, VAULT_ID, key, confirm=lambda *_: True, reset_waits=no_reset)
 
 
 @pytest.mark.asyncio

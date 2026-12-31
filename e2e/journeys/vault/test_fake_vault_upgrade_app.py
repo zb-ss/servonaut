@@ -50,6 +50,10 @@ async def no_devices() -> list[dict[str, Any]]:
     return []
 
 
+async def _no_reset() -> bool:
+    return False
+
+
 def computer(world: World, name: str) -> SimpleNamespace:
     vaults, api = admin_computer(world, name)
 
@@ -531,7 +535,8 @@ async def test_an_old_recovery_key_that_stops_the_owed_change_is_no_circle(fake_
     with pytest.raises(VaultRotationBlockedError, match="escrow remove"):
         await here.service.rotate(vault_id)
 
-    await recovery_key_admin.remove_key(here.vaults, vault_id, escrow_id, confirm=lambda *_shown: True)
+    await recovery_key_admin.remove_key(
+        here.vaults, vault_id, escrow_id, confirm=lambda *_shown: True, reset_waits=_no_reset)
     await here.service.rotate(vault_id)
 
     assert await upgraded(here, vault_id)
@@ -806,7 +811,8 @@ async def test_an_upgrade_ends_a_refused_removal_without_asking(fake_cloud, monk
     with monkeypatch.context() as patched:
         patched.setattr(here.vaults, "_signed", forbidden)
         with pytest.raises(recovery_key_admin.RemovalRefused):
-            await recovery_key_admin.remove_key(here.vaults, vault_id, listed, confirm=lambda *_shown: True)
+            await recovery_key_admin.remove_key(
+                here.vaults, vault_id, listed, confirm=lambda *_shown: True, reset_waits=_no_reset)
     assert listed in here.vaults._state.refused_recovery_removals(vault_id)
 
     result = await upgraded(here, vault_id)
@@ -1053,7 +1059,7 @@ OLD_DOORS = {
     "list-recovery-keys": lambda here, vault_id: recovery_key_admin.list_keys(here.vaults, vault_id),
     "delete-item": lambda here, vault_id: here.items.delete_item(vault_id, ITEM, 1),
     "remove-recovery-key": lambda here, vault_id: recovery_key_admin.remove_key(
-        here.vaults, vault_id, "safe", confirm=lambda *_shown: True),
+        here.vaults, vault_id, "safe", confirm=lambda *_shown: True, reset_waits=_no_reset),
 }
 
 
