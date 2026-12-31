@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -110,6 +111,8 @@ class _Service:
                  people: tuple[_Person, ...] = (OWNER, ADMIN, MEMBER), signed_rows: bool = False,
                  vault_id: str = VAULT_ID) -> None:
         self.items = {item["item_id"]: item for item in items}
+        #: Whom the service says it made no grant for.
+        self.skips: Any = []
         self.signed_rows, self.fetched, self.rotations = signed_rows, [], []
         self.posts, self.deletes, self.listed = [], [], 0
         self.revisions: dict[str, int] = {}
@@ -147,7 +150,7 @@ class _Service:
         self.client = TeamVaultClient(self, store, RosterPins(lambda: self.pins, self._save_pins), FakeState(
             state, pins=lambda: self.pins,
             ask_before_access=lambda _vault: None,
-            record_item_revision=lambda _item, _revision: None, record_vault_head=lambda *_: None))
+            record_item_revision=lambda _item, _revision: None, record_vault_head=lambda *_, **__: None))
         self.item_service = VaultItemService(self, self.client)
         self.rotation = RotationService(self.client, self.item_service)
 
@@ -194,7 +197,7 @@ class _Service:
             self.items[row["item_id"]].update(
                 key_version=2, wrapped_item_key=row["wrapped_item_key"], wrap_signature=row["wrap_signature"],
                 wrapper_identity_id=OWNER.identity_id)
-        return {"current_version": 2}
+        return {"current_version": 2, "skipped_recipients": self.skips}
 
     async def read(self, item_id: str = ITEM_ID) -> str:
         vault = await self.client.get_vault(self.vault_id)
@@ -1277,7 +1280,7 @@ class _NewVault:
         self.items: dict[str, dict] = {}
         store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
         state = FakeState(ask_before_access=lambda _vault: None, record_item_revision=lambda *_: None,
-                          record_vault_head=lambda *_: None)
+                          record_vault_head=lambda *_, **__: None)
         self.client = TeamVaultClient(self, store, RosterPins(lambda: {}, lambda _pins: None), state)
         self.item_service = VaultItemService(self, self.client)
 
@@ -1407,7 +1410,7 @@ async def _rotated_answers(service: _Service) -> tuple[dict, dict]:
 def _recorded_heads(service: _Service) -> list[int]:
     """The versions recorded as this computer's vault head from here on."""
     heads: list[int] = []
-    service.client._state.record_vault_head = lambda _vault_id, version, _record_hash, _checked: heads.append(version)
+    service.client._state.record_vault_head = lambda _vault_id, version, _record_hash, _checked, **_: heads.append(version)
     return heads
 
 

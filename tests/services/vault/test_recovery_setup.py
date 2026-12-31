@@ -254,6 +254,22 @@ async def test_a_half_made_key_without_a_note_is_asked_about_and_removed_before_
 
 
 @pytest.mark.asyncio
+async def test_the_key_change_before_a_new_key_passes_on_who_is_listed_no_more(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    maker.recovery_key("old sheet", proven=False)
+    gone = [{"user_id": 3, "display_name": "Milo", "email": "milo@example.com"}]
+
+    async def key_change() -> dict[str, Any]:
+        await maker.key_change()
+        return {"no_longer_listed": gone}
+
+    result = await maker.make(ask=maker.answering(False), key_change=key_change)
+
+    assert result["no_longer_listed"] == gone
+    assert any("is no longer listed and gets no new key: Milo <milo@example.com>." in note for note in result["notes"])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lost", ["before", "during_the_question"])
 async def test_a_half_made_key_stays_where_the_vault_does_not_open(tmp_path: Path, lost: str) -> None:
     maker = Maker(tmp_path)

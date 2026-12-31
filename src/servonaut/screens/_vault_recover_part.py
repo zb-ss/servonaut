@@ -145,7 +145,7 @@ class RecoverVaultPart:
             rotated = dict(rotated) if isinstance(rotated, Mapping) else {}
             if rotated.get("earlier_change"):
                 said.append(self.scrub_text(self.app_sentence(rotated["earlier_change"])))
-            said.append(self.scrub_text(self.app_sentence(rotation_summary(rotated))))
+            said.append(self.scrub_text(self._outcome(rotation_summary, rotated)))
             return said
         reason = str(result.get("reason") or "")
         if not reason.startswith(_SAYS_RECOVERED):

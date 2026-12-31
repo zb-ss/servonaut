@@ -473,14 +473,22 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  e2e:
-    name: end-to-end journeys / Python 3.12
+  # The journeys run in parts at the same time, split by file and balanced by
+  # the time the files take (e2e/harness/ci_shard.py). The `e2e` job collects
+  # the results under the name that branch protection requires.
+  e2e-part:
+    name: end-to-end journeys part (${{ matrix.shard }}/${{ matrix.count }}) / Python 3.12
     runs-on: ubuntu-latest
-    # The suite takes about 35 to 60 minutes on four workers including the
-    # install, the longer runs on a busy runner; the limit only stops a hung
-    # run, so it leaves room above that rather than cancelling a healthy run
-    # near the end.
-    timeout-minutes: 90
+    # A part takes about 15 minutes on four workers, 20 on a busy runner; the
+    # limit only stops a hung run.
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+        count: [3]
+    env:
+      SERVONAUT_E2E_SHARD: ${{ matrix.shard }}/${{ matrix.count }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -521,17 +529,79 @@ jobs:
         run: >-
           python -m pytest e2e --tb=short -q
           -m "e2e_pr and not e2e_quarantine and not needs_browser"
-          -n auto --dist loadgroup
+          -n auto --dist loadgroup -p e2e.harness.ci_shard --durations=20
 
       - name: Upload failure artifacts
         # Public: every fixture is neutral, and paths and credentials are scrubbed.
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-failure-artifacts
+          name: e2e-failure-artifacts-${{ matrix.shard }}
           path: e2e-artifacts/
           retention-days: 7
+          overwrite: true
           if-no-files-found: ignore
+
+      - name: Record the part result
+        if: always()
+        run: echo "${{ job.status }}" > part-result.txt
+
+      # overwrite lets a rerun of one part replace its earlier artifact.
+      - name: Upload the part result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-result-${{ matrix.shard }}
+          path: part-result.txt
+          overwrite: true
+
+  # The required check. It always runs and fails unless every part reported
+  # success: a skipped job would otherwise count as passing, and a missing
+  # result means a part was cancelled or died.
+  e2e:
+    name: end-to-end journeys / Python 3.12
+    needs: e2e-part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The number of parts of `e2e-part`.
+      PARTS: "3"
+      # This attempt's outcome of all parts. A result file alone can be left
+      # over from an earlier attempt of the run, when a part did not get as
+      # far as replacing it.
+      PARTS_RESULT: ${{ needs.e2e-part.result }}
+    steps:
+      - name: Download the part results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: e2e-result-*
+          path: results
+
+      - name: Require every part to have succeeded
+        run: |
+          status=0
+          if [ "$PARTS_RESULT" != "success" ]; then
+            echo "::error::the parts finished as ${PARTS_RESULT:-unknown}"
+            status=1
+          fi
+          shopt -s nullglob
+          results=(results/e2e-result-*)
+          if [ "${#results[@]}" -ne "$PARTS" ]; then
+            echo "::error::expected ${PARTS} part results, found ${#results[@]}"
+            status=1
+          fi
+          for ((part = 1; part <= PARTS; part++)); do
+            file="results/e2e-result-${part}/part-result.txt"
+            if [ ! -f "$file" ]; then
+              echo "::error::part ${part}/${PARTS} reported no result"
+              status=1
+            elif [ "$(tr -d '[:space:]' < "$file")" != "success" ]; then
+              echo "::error::part ${part}/${PARTS} finished as $(tr -d '[:space:]' < "$file")"
+              status=1
+            fi
+          done
+          exit "$status"
 
   e2e-desktop:
     name: end-to-end desktop journeys / Python 3.12
@@ -640,6 +710,7 @@ jobs:
           tests/test_terminal_wrapper_sweep.py
           tests/test_mcp_installer.py
           tests/test_update_service.py
+          tests/test_transfer_deadline.py
           tests/test_distribution_dependency_setup.py
           tests/test_runtime_integration.py
           tests/test_vault_platform_windows.py

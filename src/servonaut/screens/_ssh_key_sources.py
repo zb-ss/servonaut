@@ -16,7 +16,7 @@ from textual.widgets import Button, Input, Label, Select, Static
 
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
-from servonaut.screens._demo_resolve import display_text
+from servonaut.screens._demo_resolve import display_fingerprint, display_text
 from servonaut.screens._vault_blocked import unopenable_sentence
 from servonaut.screens._vault_command_words import newer_on
 from servonaut.widgets.action_button import action_label
@@ -51,7 +51,7 @@ def format_local_public_key_options(
         if not path:
             continue
         key_type = str(entry.get("key_type") or "ssh-key")
-        fingerprint = _short_fingerprint(str(entry.get("fingerprint") or ""))
+        fingerprint = _short_fingerprint(display_fingerprint(app, str(entry.get("fingerprint") or "")))
         if demo:
             raw_name = str(entry.get("name") or entry.get("filename") or f"key-{index:02d}")
             display_name = redactor.redact_key_name(raw_name) if redactor else f"key-{index:02d}"
@@ -152,7 +152,7 @@ class VaultPublicKeyPickerModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScree
             item_id = str(key.get("item_id") or "")
             if not item_id:
                 continue
-            short_fp = _short_fingerprint(str(key.get("fingerprint") or ""))
+            short_fp = _short_fingerprint(display_fingerprint(self.app, str(key.get("fingerprint") or "")))
             if demo:
                 name = key.get("name")
                 if isinstance(name, str) and name:

@@ -643,6 +643,10 @@ python -m pytest e2e -n auto --dist loadgroup   # in parallel, as CI runs it
 python -m pytest e2e -m "not needs_browser"     # skip the browser journeys
 ```
 
+CI runs the journeys without a browser in parts at the same time, split by file.
+To run what one part ran, set `SERVONAUT_E2E_SHARD=1/3` and add
+`-p e2e.harness.ci_shard` and the job's `-m` selection.
+
 On macOS the suite runs too, with `TMPDIR=/tmp` so the sockets of the stand-ins
 and SSH agents stay under the path-length limit (`TMPDIR=/tmp python -m pytest
 e2e`). Without `/proc` the harness inspects processes through the system `ps`.

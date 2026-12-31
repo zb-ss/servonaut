@@ -321,6 +321,35 @@ def vault_step(
     return READY
 
 
+_VIEWER_HAS_NO_KEY = (
+    "You are a viewer in this team, and viewers can't open its vaults. "
+    "An owner or admin of the team can change your role."
+)
+
+
+def no_access_sentence(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None) -> Optional[str]:
+    """What ``vault status`` says of a vault this person holds no key for, with its command.
+
+    None where it has nothing to say: the vault needs a newer app, or the
+    person's role is unknown.
+    """
+    if vault.get("kind") == "personal":
+        code = closed_personal_code(vault, switch)
+    else:
+        code = vault_problem(vault, _USABLE_IDENTITY, switch)
+    if code == NEEDS_UPDATE:
+        return None
+    if code is not None:
+        step = problem_step(code, vault)
+    elif is_awaiting_access(vault, switch):
+        step = AWAITING_ACCESS
+    elif vault.get("kind") == "team" and vault.get("my_role") == "viewer":
+        return _VIEWER_HAS_NO_KEY
+    else:
+        return None
+    return f"{step.message} Run `{step.command}`." if step.command else step.message
+
+
 def next_step(
     status: Mapping[str, Any],
     vaults: Optional[Sequence[Mapping[str, Any]]] = None,

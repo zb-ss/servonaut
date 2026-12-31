@@ -22,6 +22,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from . import key_holders
 from .errors import VaultUserError
 from .format2_state import Format2State, discard_in, note_accepted
 from .state_lock import remove_stale_temporaries, state_lock
@@ -358,6 +359,7 @@ class VaultLocalState(Format2State):
 
     def record_vault_head(
         self, vault_id: str, version: int, record_hash: str, checked_against: object = _UNCHECKED,
+        *, also: key_holders.Note | None = None,
     ) -> None:
         """Record a verified chain head, rejecting a rollback or a fork locally.
 
@@ -383,6 +385,8 @@ class VaultLocalState(Format2State):
                 ):
                     raise LocalStateError("Vault version rollback detected")
             heads[vault_id] = {"version": version, "record_hash": record_hash}
+            if also is not None:  # who holds this head's key, in the same write
+                also(state)
 
         self.update_once_accepted(record)
 

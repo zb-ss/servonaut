@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from . import crypto, crypto_v2
+from . import crypto, crypto_v2, key_holders
 from .chain import (
     FIRST_SIGHT, FORMAT_ONE, AcceptedRecord, KnownHead, OwnIdentity, RecoveryChain,
     TrustedIdentity, UnpinnedChain, VaultRefused, VerifiedChain, check_unpinned_chain, offered_identity, require,
@@ -75,7 +75,9 @@ class VaultReader:
                 _require_only_older_part(chain.head.version, chain.update_needed, newer)
                 break
             try:
-                self._state.record_known_head(vault_id, chain.known_head, known=known)
+                self._state.record_known_head(
+                    vault_id, chain.known_head, known=known,
+                    also=key_holders.noting(vault_id, vault, chain.head.version))
             except VaultRefused as exc:
                 # Another window stored a head meanwhile: check against that one.
                 if exc.code != "head_moved" or last_try:

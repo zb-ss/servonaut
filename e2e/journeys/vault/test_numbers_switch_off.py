@@ -4,6 +4,7 @@ The test service lists published keys for every member.  What each command
 prints and sends is compared with a recording of the app as released; values
 that differ from run to run (ids, keys, signatures, days) are named or masked,
 so any other safety number shows up as a difference.
+Added to it since: the note in the local state who has a vault's key (``key_holders``).
 """
 
 from __future__ import annotations

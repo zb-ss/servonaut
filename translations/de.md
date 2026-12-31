@@ -39,6 +39,7 @@ here when you had to decide on one.
 | account | Konto |
 | acknowledge | quittieren |
 | action | Aktion |
+| added by hand, hand-added entry | manuell hinzugefügt, manueller Eintrag |
 | AI | KI (but "Servonaut AI" is a name) |
 | annotation | Notiz |
 | approve | genehmigen |
@@ -47,9 +48,11 @@ here when you had to decide on one.
 | ban / unban (IP) | sperren / entsperren, page: "IP-Sperren" |
 | billing, billed | Abrechnung, abgerechnet ("berechnet" reads as calculated) |
 | bind, binding (a key to a server) | zuordnen, Zuordnung |
+| block, blocked (a connector) | sperren, gesperrt |
 | break-glass key | Notfallschlüssel |
 | bucket | Bucket |
 | certificate | Zertifikat |
+| check against a list (a connector) | abgleichen |
 | command | Befehl |
 | compromised, reported compromised | kompromittiert, als kompromittiert gemeldet |
 | computer, machine / device | Computer / Gerät |
@@ -57,6 +60,7 @@ here when you had to decide on one.
 | Config sync | Konfig-Sync |
 | confirm | bestätigen |
 | connect, connection | verbinden, Verbindung |
+| connector | Konnektor, Konnektoren |
 | console | Konsole |
 | credentials | Zugangsdaten |
 | custom server | eigener Server |
@@ -64,6 +68,7 @@ here when you had to decide on one.
 | deletion protection | Löschschutz |
 | demo mode | Demomodus |
 | details | Details |
+| developer copy (of a connector) | Entwicklerkopie |
 | discard / dismiss | verwerfen / ausblenden |
 | drift | Drift, Abweichung |
 | dry run | Probelauf |
@@ -81,6 +86,7 @@ here when you had to decide on one.
 | floating IP | Floating IP |
 | follow log | Log verfolgen |
 | grant (access to a vault) | Freigabe |
+| hand over (to a new computer) | übergeben |
 | guard level | Schutzstufe |
 | host key | Host-Schlüssel |
 | hosted summary | gehostete Zusammenfassung |
@@ -100,7 +106,9 @@ here when you had to decide on one.
 | location / region | Standort / Region |
 | lock / unlock (vault) | sperren / entsperren |
 | log, log group | Log, Log-Gruppe |
+| marketplace | Marktplatz |
 | member / owner / admin | Mitglied / Inhaber / Admin |
+| named secret | benanntes Geheimnis |
 | Memory (saved facts about a server) | Memory: "Memory öffnen", "Server-Memory", "Flotten-Memory" |
 | memory (RAM) | RAM |
 | network, network zone | Netzwerk, Netzwerkzone |
@@ -114,15 +122,18 @@ here when you had to decide on one.
 | plan (subscription) | Tarif |
 | power off / shut down | ausschalten / herunterfahren |
 | primary IP | Primary IP |
+| printed key, the sheet | ausgedruckter Schlüssel, Ausdruck |
 | private / public (IP, key) | privat / öffentlich |
 | proactive monitoring | proaktive Überwachung |
 | probe (a server for Memory) | erfassen, Erfassung |
 | project | Projekt |
 | provider | Anbieter |
+| publisher (of a connector) | Herausgeber |
 | reboot | neu starten |
 | rebuild / reinstall | neu aufsetzen / neu installieren |
-| recovery key | Wiederherstellungsschlüssel |
+| recovery key: any / of the identity (SVRK1-) / of a vault (SVTR1-, SVTR2-) | Wiederherstellungsschlüssel / Identitäts-Wiederherstellungsschlüssel / Tresor-Wiederherstellungsschlüssel; never shorten one kind to another |
 | refresh | aktualisieren |
+| registry (Servonaut's list of connectors) | Servonaut-Registry |
 | relay | Relay |
 | remediation | Behebung |
 | rename | umbenennen |
@@ -132,6 +143,7 @@ here when you had to decide on one.
 | restore | wiederherstellen |
 | reverse DNS | Reverse DNS |
 | review | prüfen |
+| reviewed (a connector) | geprüft |
 | revoke | widerrufen |
 | role | Rolle |
 | rotate (a key) | erneuern |
@@ -147,6 +159,7 @@ here when you had to decide on one.
 | set up, setup | einrichten, Einrichtung |
 | share / shared (with a team) | freigeben / freigegeben |
 | sign in / sign out, a login | anmelden / abmelden, Anmeldung |
+| signing key | Signaturschlüssel |
 | snapshot | Snapshot |
 | speech model | the one that reads replies aloud: Sprachausgabemodell; the one for dictation: Spracherkennungsmodell |
 | start / stop | starten / stoppen |
@@ -166,7 +179,9 @@ here when you had to decide on one.
 | unavailable | nicht verfügbar |
 | update | aktualisieren, Update |
 | upgrade (plan) | Upgrade |
+| upgrade (a vault to stronger encryption) | umstellen, Umstellung ("stärkere Verschlüsselung") |
 | vault | Tresor ("Servonaut-Tresor", "Team-Tresor", "Tresorschlüssel") |
+| verified provider (mark of a connector) | Anbieter geprüft (always name the provider: the connector itself was not reviewed; 17 characters at most) |
 | verify | überprüfen |
 | voice input / voice output | Spracheingabe / Sprachausgabe |
 | volume | Volume |

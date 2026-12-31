@@ -394,7 +394,7 @@ def test_opening_my_grant_matches_the_client_of_today() -> None:
         record_hash=b64(version.record_hash), creator_identity_id=ALICE.identity_id)
     vault = {"vault_id": VAULT_ID, "scope": PERSONAL, "kind": "personal", "current_version": 1,
              "versions": [record], "my_grant": grant}
-    state = FakeState(record_vault_head=lambda *args: None)
+    state = FakeState(record_vault_head=lambda *args, **_: None)
     pins = SimpleNamespace(verify_identity=None)
     client = TeamVaultClient(None, SimpleNamespace(identity=legacy(ALICE)), pins, state)
     assert client.open_my_grant(vault) == ONE.open_grant(grant, version, ALICE.public, ALICE) == key

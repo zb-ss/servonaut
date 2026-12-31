@@ -18,7 +18,10 @@ from typing import TYPE_CHECKING, Any
 
 from servonaut.services.api_client import LONG_TIMEOUT_SECONDS, APIError
 
-from . import first_recipients, key_change_items, name_marks, newer_grants, review_code, rotation2, safety_numbers
+from . import (
+    first_recipients, key_change_items, key_holders, name_marks, newer_grants, review_code, rotation2,
+    safety_numbers,
+)
 from .chain import OwnIdentity, VaultRefused, VerifiedRecoveryKey
 from .crypto import VaultCryptoError
 from .display import (
@@ -30,6 +33,7 @@ from .display import (
     role_label,
     shown_text,
     terminal_safe,
+    no_longer_listed_sentence,
 )
 from .errors import add_done_before, vault_failure_reason
 from .first_recipients import NEW_FOR, new_since
@@ -652,6 +656,7 @@ async def _send(service: RotationService, read: _Read, send: UpgradeSend, sent: 
     named = tuple(
         first_recipients.mark(one.user_id, one.identity.fingerprint, one.identity.keys_fingerprint)
         for one in send.recipients if one.identity.identity_id != run.me.identity_id)
+    gone = key_holders.no_longer_listed(client._state, run.vault, read.overview.own)
     # Noted before the request: a stop after it must not leave this unknown.
     had = client._state.had_recovery_key(vault_id)
     client._state.record_had_recovery_key(vault_id, bool(send.removed_recovery_keys))
@@ -679,6 +684,8 @@ async def _send(service: RotationService, read: _Read, send: UpgradeSend, sent: 
     except Exception as exc:  # noqa: BLE001 - the upgrade was made
         unnoted = not_noted(exc)
     result = _done(read, made.facts.version)
+    if gone:
+        result["no_longer_listed"] = gone
     result["recovery_keys_line"] = NONE_OPENS  # an upgrade removes every recovery key
     result["recovery_key_owed"] = read.overview.review.makes_recovery_key
     if unnoted:
@@ -888,6 +895,8 @@ def describe_done(result: Mapping[str, Any]) -> list[str]:
         lines.append(_IDENTITY_KEY_OPENS)
     elif not removed:
         lines.append("No vault recovery key can open it.")
+    if gone := no_longer_listed_sentence(result.get("no_longer_listed")):
+        lines.append(gone)
     for key in ("reported_items_note", "earlier_change", "state_note"):
         if result.get(key):
             lines.append(str(result[key]))

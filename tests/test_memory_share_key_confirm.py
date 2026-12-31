@@ -12,7 +12,7 @@ import base64
 import gc
 import logging
 import warnings
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
 import pytest
 from textual.widgets import Button, Checkbox, Select, SelectionList
@@ -57,6 +57,7 @@ class _KeyBackend(_Backend):
         self.coverage_error: Exception | None = None
         self.wrap_posts: List[Dict[str, Any]] = []
         self.skip_users: set = set()  # answered as skipped (key_changed) and left missing
+        self.before_wrap_answer: Callable[[], None] = lambda: None
         self.wrap_error: Exception | None = None
         # Holds the member-key request of one team until released.
         self.hold_team: str | None = None
@@ -81,6 +82,7 @@ class _KeyBackend(_Backend):
             self.calls.append(f"POST {path}")
             body = kw["json"]
             self.wrap_posts.append(body)
+            self.before_wrap_answer()
             if self.wrap_error is not None:
                 raise self.wrap_error
             sent = {w["recipient_user_id"] for w in body["wraps"]}
@@ -366,16 +368,22 @@ async def test_a_share_gone_during_the_top_up_is_said_not_shown_raw():
 
 
 async def test_demo_mode_names_stand_ins_in_the_waiting_line_and_the_toast():
+    """No key can be confirmed in demo mode: it is off for that, and on again before the answer."""
     backend, _ = _live_with_waiting_member()
     app = _KeyHost(backend, demo=True)
+    backend.before_wrap_answer = lambda: setattr(app, "demo_mode", True)
     async with app.run_test(size=(120, 50)) as pilot:
         screen = await _live_panel(app, pilot)
         await _settle(pilot, screen, lambda: "waiting" in _text(screen, "#share-existing-text"), "line")
         assert "Lee Member" not in _text(screen, "#share-existing-text")
         screen.query_one("#share-btn-keys", Button).press()
         key_screen = await _wait_for_key_screen(app, pilot, screen)
+        assert key_screen.query_one("#keychange-btn-confirm", Button).disabled
+        app.demo_mode = False
+        key_screen.refresh_after_demo_toggle()
         await _confirm_keys(pilot, screen, key_screen)
         await _settle(pilot, screen, lambda: any("now" in n for n in app.notes), "toast")
+        assert app.demo_mode and any("stand-in" in n for n in app.notes)
         assert not any("Lee Member" in n for n in app.notes)
 
 

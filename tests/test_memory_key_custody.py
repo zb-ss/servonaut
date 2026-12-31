@@ -27,6 +27,7 @@ from servonaut.services.memory.key_custody import (
 from servonaut.services.memory.rate_limiter import RateLimitKey, RateLimiter
 from servonaut.services.vault.app_keys import AppKeyRef, PersonalVaultUnopenable
 from servonaut.services.vault.crypto import IntegrityError
+from servonaut.services.vault.team_vault_client import VaultNoAccessError
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.state_lock import StateLockError
 
@@ -913,6 +914,7 @@ LONG_AGO = "2026-01-01T00:00:00+00:00"
     [
         (PersonalVaultUnopenable(), "personal_vault_unopenable"),
         (IntegrityError("vault version creator is not pinned"), "vault_unreadable"),
+        (VaultNoAccessError("no key here"), "vault_unreadable"),
     ],
 )
 async def test_a_vault_that_cannot_be_verified_never_raises(env, error, reason) -> None:
@@ -930,6 +932,7 @@ async def test_a_vault_that_cannot_be_verified_never_raises(env, error, reason) 
     [
         (PersonalVaultUnopenable(), "personal_vault_unopenable"),
         (IntegrityError("vault version creator is not pinned"), "vault_unreadable"),
+        (VaultNoAccessError("no key here"), "vault_unreadable"),
     ],
 )
 async def test_an_item_read_that_cannot_be_verified_never_raises(env, error, reason) -> None:

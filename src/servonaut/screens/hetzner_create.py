@@ -47,7 +47,7 @@ from servonaut.utils.markup import cell, literal, message_content
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
-from servonaut.screens._demo_resolve import replace_instances
+from servonaut.screens._demo_resolve import display_fingerprint, display_key_id, replace_instances
 from servonaut.screens._hetzner_image_write import (
     ImageWrite,
     check_image_write,
@@ -711,8 +711,8 @@ class HetznerCreateScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen)
             fingerprint = key.get("fingerprint", "")
             table.add_row(
                 cell(self._display_key_name(str(key.get("name", "")))),
-                cell(placement_display(self.app, key["id"], "id") if key.get("id") else ""),
-                cell(placement_display(self.app, fingerprint, "id")[:32] if fingerprint else ""),
+                cell(display_key_id(self.app, str(key["id"])) if key.get("id") else ""),
+                cell(display_fingerprint(self.app, str(fingerprint or ""))[:32]),
             )
         if 0 <= selected < len(self._ssh_keys):
             table.move_cursor(row=selected)

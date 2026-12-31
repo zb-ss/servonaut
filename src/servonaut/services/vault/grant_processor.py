@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from . import crypto
-from . import newer_grants
+from . import key_holders, newer_grants
 from .display import UNKNOWN_STATUS_REASON, UNLISTED_IDENTITY_REASON, roster_status
 from .held_back import REPORTED, held_back
 from .identity_approval import Shown, approval_body, approve_if_accepted, send_approval, shown_of
@@ -249,6 +249,9 @@ class GrantProcessor:
                 else row for row in result["skipped"]
             ]
         self._note_named(vault, result, grants, chain is not None)
+        sent = {row["recipient_user_id"] for row in grants}
+        key_holders.note_granted(self._vaults._state, vault, version, sent & {
+            who for row in result["accepted"] if type(who := row.get("recipient_user_id")) is int})
         result["pending_confirmation"] = pending
         result["skipped"] = [*result["skipped"], *unsupported]
         return describe_run(result, vault)
