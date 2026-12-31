@@ -109,9 +109,9 @@ def _line(screen: VaultScreen, name: str) -> str:
 async def _waiting(app: _Host) -> VaultScreen:
     await wait_for_async(
         lambda: bool(app.screen.query("#vault_next_step")) and not app.screen._busy_work and app.screen._own_reset_waits
-        and _line(app.screen, "vault_next_step") == "Next: Confirm the reset in the e-mail",
-        desc="the screen waits for the e-mail")
-    assert "you can leave this screen" in _line(app.screen, "vault_status")
+        and _line(app.screen, "vault_next_step") == "Next: Confirm the reset in the e-mail"
+        and "you can leave this screen" in _line(app.screen, "vault_status"),
+        desc="the screen waits for the e-mail and says that it can be left")
     return app.screen
 
 
