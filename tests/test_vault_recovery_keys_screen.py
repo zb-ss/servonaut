@@ -17,7 +17,7 @@ from servonaut.services.vault.crypto_v2 import format_vault_recovery_key
 from servonaut.services.vault.errors import CONTACT_URL, VaultUserError
 from servonaut.services.vault.recovery_key_admin import RemovalRefused
 from servonaut.services.vault.recovery_keys import ShownRecoveryKey
-from servonaut.services.vault.team_vault_client import VaultKeyChangeUnknown
+from servonaut.services.vault.team_vault_client import VaultKeyChangeUnknown, VaultRotationBlockedError
 from tests._async_bounds import wait_until
 from tests.test_vault_newer_status import _NewerService, _line, _loaded, _next, _reload
 from tests.test_vault_screen import _StyledVaultHost
@@ -31,6 +31,13 @@ _NEW = "33333333-3333-4333-8333-333333333333"
 #: A key of the real form and length, from fixed bytes.
 _PRINTED = format_vault_recovery_key(bytes(range(32)))
 _BUTTONS = ("vault_new_recovery_key", "vault_remove_recovery_key")
+
+
+def _wrapped(cause: Exception) -> Exception:
+    """As a key change ends that removed another key before it stopped."""
+    stopped = VaultRotationBlockedError(f"{cause} “Home” was already removed.")
+    stopped.__cause__ = cause
+    return stopped
 
 
 def _key(escrow_id: str = _FIRST, label: str = "Office safe", **more: Any) -> dict[str, Any]:
@@ -699,6 +706,8 @@ async def test_removing_the_last_key_leads_to_a_new_one() -> None:
          "Next: Change vault key"),
         (VaultKeyChangeUnknown("It is not known whether the vault key changed."),
          "was removed. It is not known whether the vault key changed.", "Next: Refresh"),
+        (_wrapped(VaultKeyChangeUnknown("The answer was lost.")),
+         "was removed. The answer was lost. “Home” was already removed.", "Next: Refresh"),
     ],
 )
 async def test_a_change_that_stops_says_the_key_was_removed(failure, says, next_step) -> None:

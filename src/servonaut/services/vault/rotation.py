@@ -37,7 +37,8 @@ from .display import (
 )
 from .change_record import ChangeRecord, KeyChange
 from .errors import (
-    CONTACT_URL, KEY_CHANGED, add_done_before, done_before, say_key_changed, vault_failure_reason,
+    CONTACT_URL, KEY_CHANGED, add_done_before, done_before, note_key_change, say_key_changed,
+    vault_failure_reason,
 )
 from .grant_processor import ACCESS_STATUSES, NO_ACCESS_STATUSES, Approval
 from .reported_holder import (
@@ -466,6 +467,7 @@ class RotationService:
                 raise
         except BaseException as exc:
             names, advice = record.removed_names(), record.paper_may_be_void()
+            note_key_change(exc, record.key)
             if not isinstance(exc, Exception):  # stopped by the person
                 if record.key is KeyChange.MADE:
                     say_key_changed(exc, [*record.taken_back, removed_and_changed(names)])
@@ -480,7 +482,9 @@ class RotationService:
             said = after_removal(vault_id, names, exc) if names else vault_failure_reason(exc)
             if advice:
                 said = f"{said.rstrip('.')}. {rotation2.DO_NOT_RESET}"
-            raise VaultRotationBlockedError(" ".join([*record.taken_back, said])) from exc
+            stopped = VaultRotationBlockedError(" ".join([*record.taken_back, said]))
+            note_key_change(stopped, record.key)
+            raise stopped from exc
 
     def _with_earlier(self, vault_id: str, result: dict[str, Any]) -> dict[str, Any]:
         made = getattr(self._vaults, "take_earlier_change", lambda _vault_id: None)(vault_id)

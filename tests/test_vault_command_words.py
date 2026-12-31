@@ -90,6 +90,8 @@ PAIRS = [
      'It is not known whether the service took the vault recovery key. Keep the printed key and choose Process grants, which gives it the vault key if it was registered.'),
     ('{_SENT}has to be changed: `servonaut vault rotate --vault {vault}`.',
      '{_SENT}has to be changed: choose Change vault key.'),
+    ('{_SENT}has to be changed. If it was not changed just now, run `servonaut vault rotate --vault {vault}`.',
+     '{_SENT}has to be changed. If it was not changed just now, choose Change vault key.'),
     (' It may still be listed: remove it with `servonaut vault escrow remove --vault {vault} --key {key}`.',
      ' It may still be listed: remove it with Remove key under Recovery keys.'),
     ('The service does not list the vault recovery key {key} that was kept on this computer. Unless it appears later, its paper opens nothing; `servonaut vault escrow setup --vault {vault} --label "Recovery key"` makes a new one.',

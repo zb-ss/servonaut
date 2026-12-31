@@ -15,8 +15,9 @@ from servonaut.services.vault import (
     chain, crypto, crypto_v2, owner_tags, recovery_read, recovery_setup, recovery_trust, recovery_use,
 )
 from servonaut.services.vault.chain import VaultRefused
+from servonaut.services.vault.change_record import KeyChange
 from servonaut.services.vault.command_service import VaultCommandService
-from servonaut.services.vault.errors import done_before
+from servonaut.services.vault.errors import done_before, note_key_change
 from servonaut.services.vault.formats import ONE, TWO
 from servonaut.services.vault.recovery_key_v2 import typed_key
 from servonaut.services.vault.rewrap_rule import Signers
@@ -26,7 +27,7 @@ from servonaut.services.vault.team_vault_client import (
 )
 
 from test_formats import ALICE, BOB
-from test_newer_grants import CAROL, SCOPE, VAULT, keyed
+from test_newer_grants import CAROL, SCOPE, VAULT
 from test_newer_rotation import b64
 from test_recovery_key_v2 import VAULT_ID, chain_of, make
 from test_recovery_giver import EARLIER, granted_by, listed, lost, pinned_earlier, recovery_record
@@ -667,6 +668,24 @@ async def test_a_setup_whose_key_change_then_fails_still_says_to_throw_the_paper
         await maker.make("spare", key_change=failing)
 
     assert f'"safe" ({kept[:8]})' in str(error.value) and "has to be changed" in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped", [VaultUserError("The answer was lost."), KeyboardInterrupt()],
+                         ids=["answer lost", "ctrl-c"])
+async def test_a_setup_does_not_guess_what_became_of_a_key_change_that_was_sent(tmp_path: Path, stopped) -> None:
+    maker = Maker(tmp_path)
+    kept = await sent_and_lost(maker)
+
+    async def sent() -> None:
+        note_key_change(stopped, KeyChange.SENT)
+        raise stopped
+
+    with pytest.raises(type(stopped)) as caught:
+        await maker.make("spare", key_change=sent)
+
+    said = " ".join([*done_before(caught.value), str(caught.value)])
+    assert f'"safe" ({kept[:8]})' in said and "If it was not changed just now, run `servonaut vault rotate" in said
 
 
 @pytest.mark.asyncio

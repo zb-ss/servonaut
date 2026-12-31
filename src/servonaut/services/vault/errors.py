@@ -18,6 +18,7 @@ from servonaut.services.retry_after import retry_after_seconds, wait_text
 from servonaut.services.version_policy import compare_versions
 from servonaut.utils.validation import ValidationError
 
+from .change_record import KeyChange
 from .crypto import IntegrityError, UnknownSignerError
 from .display import strip_terminal_controls, terminal_safe
 
@@ -703,14 +704,26 @@ def add_done_before(exc: BaseException, said: Iterable[str]) -> None:
     exc.done_before = (*said, *done_before(exc))  # type: ignore[attr-defined]
 
 
-def key_was_changed(exc: BaseException) -> bool:
-    """Whether the vault key was changed before *exc* stopped the run."""
-    return bool(getattr(exc, "vault_key_changed", False))
+def note_key_change(exc: BaseException, how_far: KeyChange) -> None:
+    """Note on *exc* how far the change of the vault key was when it stopped the run."""
+    exc.key_change = how_far  # type: ignore[attr-defined]
+
+
+def key_change_of(exc: BaseException) -> KeyChange:
+    """How far the change of the vault key was when *exc*, or what is behind it, stopped the run."""
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        if (how_far := getattr(current, "key_change", None)) is not None:
+            return how_far
+        seen.add(id(current))
+        current = current.__cause__
+    return KeyChange.NOT_SENT
 
 
 def say_key_changed(exc: BaseException, said: Iterable[str]) -> None:
     """Note on *exc* that the vault key was changed, in the words of *said*."""
-    exc.vault_key_changed = True  # type: ignore[attr-defined]
+    note_key_change(exc, KeyChange.MADE)
     exc.done_before = (  # type: ignore[attr-defined]
         *said, *(note for note in done_before(exc) if note != KEY_CHANGED))
 

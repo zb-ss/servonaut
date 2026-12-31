@@ -18,11 +18,12 @@ from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake
 from servonaut.cli import vault, vault_words
 from servonaut.cli.prompting import StoppedAtQuestion
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
+from servonaut.services.vault.change_record import KeyChange
 from servonaut.services.vault.command_service import VaultCommandService
-from servonaut.services.vault.errors import VaultUserError, add_done_before, say_key_changed
+from servonaut.services.vault.errors import VaultUserError, add_done_before, note_key_change, say_key_changed
 from servonaut.services.vault.key_change_questions import about_recovery_key
 from servonaut.services.vault.recovery_key_v2 import RecoveryKeyQuestion
-from servonaut.services.vault.team_vault_client import VaultRecoveryUnknown
+from servonaut.services.vault.team_vault_client import VaultKeyChangeUnknown, VaultRecoveryUnknown
 from servonaut.services.api_client import APIError
 from servonaut.services.vault.pins_blob import Conflict
 
@@ -3196,6 +3197,26 @@ def test_escrow_remove_stopped_during_the_key_change_says_what_is_left(capsys, m
         _removing(monkeypatch, "--yes", rotate=KeyboardInterrupt())
 
     assert "the vault key is still the old one" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]], ids=["text", "json"])
+@pytest.mark.parametrize("stopped", [
+    VaultKeyChangeUnknown("The answer to the change of the vault key was lost."), KeyboardInterrupt(),
+], ids=["answer lost", "ctrl-c"])
+def test_escrow_remove_does_not_guess_what_became_of_the_key_change(capsys, monkeypatch, stopped, flags) -> None:
+    note_key_change(stopped, KeyChange.SENT)
+
+    if isinstance(stopped, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            _removing(monkeypatch, "--yes", *flags, rotate=stopped)
+    else:
+        assert _removing(monkeypatch, "--yes", *flags, rotate=stopped) == (1, ["remove", "rotate"])
+
+    shown = capsys.readouterr()
+    assert "The vault recovery key is removed. " in shown.err and "still the old one" not in shown.err
+    assert f"If the vault key was not changed, run `servonaut vault rotate --vault {VAULT_ID}`." in shown.err
+    if flags and not isinstance(stopped, KeyboardInterrupt):
+        assert json.loads(shown.out)["vault_key_changed"] is None
 
 
 def test_escrow_remove_stopped_after_the_key_change_does_not_ask_for_another(capsys, monkeypatch) -> None:

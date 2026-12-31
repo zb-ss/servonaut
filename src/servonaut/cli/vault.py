@@ -32,6 +32,7 @@ from servonaut.cli.prompting import (
     yes_no,
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
+from servonaut.services.vault.change_record import KeyChange
 from servonaut.services.vault.own_keys import OwnKeysState
 from servonaut.services.vault import reset_wait
 from servonaut.services.vault.pending_reset import AWAITING_RESET, as_listed
@@ -67,7 +68,7 @@ from servonaut.services.vault.display import (
 from servonaut.services.vault.errors import (
     UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultAppUpdateNeeded, VaultDeviceRejected,
     VaultDuplicateKey, VaultKeyInUse, VaultUserError,
-    done_before, key_was_changed, vault_failure_reason,
+    done_before, key_change_of, vault_failure_reason,
     CONTACT_URL,
     NOT_CONFIRMED_YET,
 )
@@ -1219,14 +1220,20 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
         asking = _rotation_questions(output)
         rotated = await _invoke(services, "rotate", vault_id=args.vault, **asking)
     except Exception as exc:
+        unsure = key_change_of(exc) is KeyChange.SENT
         if output:
-            _print_json({**removed, "vault_key_changed": False})
-        print(f"{still_old}: {vault_failure_reason(exc)}", file=sys.stderr)
-        print(repeat, file=sys.stderr)
+            _print_json({**removed, "vault_key_changed": None if unsure else False})
+        reason = vault_failure_reason(exc)
+        print(f"The vault recovery key is removed. {reason}" if unsure else f"{still_old}: {reason}", file=sys.stderr)
+        print(_IF_NOT_CHANGED.format(vault=vault_id) if unsure else repeat, file=sys.stderr)
         return _EXIT_ERROR
     except BaseException as exc:
-        if not key_was_changed(exc):
+        how_far = key_change_of(exc)
+        if how_far is KeyChange.NOT_SENT:
             print(f"{still_old}. {repeat}", file=sys.stderr)
+        elif how_far is KeyChange.SENT:
+            print("The vault recovery key is removed. It is not known whether the change of the vault key went "
+                  f"through. {_IF_NOT_CHANGED.format(vault=vault_id)}", file=sys.stderr)
         raise
     if output:
         _print_json({**removed, "vault_key_changed": True, "rotation": rotated})
@@ -1235,6 +1242,9 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
     print(f'To make a new vault recovery key: `servonaut vault escrow setup --vault {vault_id} --label '
           '"Recovery key"`.', file=sys.stderr)
     return _EXIT_OK
+
+
+_IF_NOT_CHANGED = "If the vault key was not changed, run `servonaut vault rotate --vault {vault}`."
 
 
 def _quoted(names: Any) -> str:

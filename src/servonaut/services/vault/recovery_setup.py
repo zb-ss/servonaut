@@ -19,8 +19,9 @@ from servonaut.services.api_client import APIError
 from . import key_change_items, recovery_key_admin, rotation2, upgrade
 from .chain import VerifiedChain, VerifiedRecoveryKey
 from .display import first_recipients_sentence, terminal_safe
+from .change_record import KeyChange
 from .errors import (
-    CONTACT_URL, VaultUserError, add_done_before, key_was_changed, say_key_changed, vault_failure_reason,
+    CONTACT_URL, VaultUserError, add_done_before, key_change_of, say_key_changed, vault_failure_reason,
 )
 from .format2_state import clearly_refused
 from .formats import TWO, is_label, recovery_keys_digest
@@ -53,7 +54,7 @@ logger = logging.getLogger(__name__)
 #: Shown the printed key; true once the person proved they kept it.
 Confirmation = Callable[[str], "bool | Awaitable[bool]"]
 #: Changes the vault key after a recovery key was removed.
-KeyChange = Callable[[], Awaitable[Any]]
+ChangeKey = Callable[[], Awaitable[Any]]
 
 _NO_TERMINAL = (
     "A vault recovery key is shown once, on a terminal: run this in one. Nothing was made."
@@ -75,6 +76,9 @@ _UNTAGGED_KEPT = (
 )
 _SENT = " It may already have been given the vault key, so the vault key "
 _CHANGE_DUE = _SENT + "has to be changed: `servonaut vault rotate --vault {vault}`."
+_CHANGE_UNSURE = (
+    _SENT + "has to be changed. If it was not changed just now, run `servonaut vault rotate --vault {vault}`."
+)
 _CHANGE_DONE = _SENT + "was changed."
 _STILL_LISTED = (
     " It may still be listed: remove it with `servonaut vault escrow remove --vault {vault} --key {key}`."
@@ -383,7 +387,7 @@ def _removed_and_changed(removed: list[str], changed: Any) -> str:
 
 async def _remove_declined(
     client: Any, vault_id: str, declined: Mapping[str, Mapping[str, Any]], refused: Collection[tuple[str, bytes]],
-    key_change: KeyChange, said: list[str],
+    key_change: ChangeKey, said: list[str],
 ) -> set[str]:
     """Remove the keys the person turned down, then change the vault key; what is said goes to *said*.
 
@@ -412,7 +416,7 @@ async def _remove_declined(
     except BaseException as exc:
         if not removed:
             raise
-        if key_was_changed(exc):  # stopped after it
+        if key_change_of(exc) is KeyChange.MADE:  # stopped after it
             say_key_changed(exc, [removed_and_changed(removed)])
             raise
         if not isinstance(exc, Exception):  # stopped by the person
@@ -423,7 +427,7 @@ async def _remove_declined(
 
 
 async def _settle(
-    client: Any, vault_id: str, ask: KeyChangeAnswer | None, key_change: KeyChange, said: list[str],
+    client: Any, vault_id: str, ask: KeyChangeAnswer | None, key_change: ChangeKey, said: list[str],
 ) -> tuple[list[str], list[str]]:
     """Deal with half-made keys before another one is made.
 
@@ -465,10 +469,12 @@ async def _settle(
                 try:
                     changed = await key_change()
                 except BaseException as exc:  # the paper is thrown away: that must still be said
-                    if key_was_changed(exc):  # stopped after it
+                    how_far = key_change_of(exc)
+                    if how_far is KeyChange.MADE:  # stopped after it
                         say_key_changed(exc, [f"{sentence}{_CHANGE_DONE}"])
                         raise
-                    due = _CHANGE_DUE.format(vault=terminal_safe(vault_id))
+                    due = (_CHANGE_UNSURE if how_far is KeyChange.SENT else _CHANGE_DUE).format(
+                        vault=terminal_safe(vault_id))
                     if not isinstance(exc, Exception):  # stopped by the person
                         add_done_before(exc, [f"{sentence}{due}"])
                         raise
@@ -576,7 +582,7 @@ async def keep_without(client: Any, vault_id: str) -> None:
 
 async def make(
     client: Any, vault_id: str, label: str, *, confirm: Confirmation | None, ask: KeyChangeAnswer | None,
-    terminal: bool, key_change: KeyChange,
+    terminal: bool, key_change: ChangeKey,
 ) -> dict[str, Any]:
     """Show a new recovery key, then register it and give it the vault key."""
     check_label(label)

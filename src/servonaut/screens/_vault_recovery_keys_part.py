@@ -6,7 +6,7 @@ from datetime import date
 from typing import Any, Optional
 
 from textual.content import Content
-from textual.widgets import DataTable, Static
+from textual.widgets import DataTable
 
 from servonaut.i18n import tr, trc, trn
 from servonaut.screens._vault_command_words import failure_words, said_words
@@ -492,15 +492,18 @@ class RecoveryKeysPart:
         try:
             result = await self._service().rotate(
                 vault_id=vault_id, ask=questions.ask, recovery_key=questions.returned)
-        except (VaultKeyChangeUnknown, VaultKeyChangeSuperseded) as exc:
-            said = [tr("Recovery key “{label}” ({key}) was removed.", **named),
-                    self.scrub_text(self.failure_reason(exc))]
-            if isinstance(exc, VaultKeyChangeUnknown):
-                next_step = tr("Next: Refresh")
         except Exception as exc:
-            said = [tr("Recovery key “{label}” ({key}) was removed, but the vault key was not changed yet "
-                       "({reason}).", reason=self.scrub_text(self.failure_reason(exc)), **named)]
-            next_step = tr("Next: Change vault key")
+            reason = self.scrub_text(self.failure_reason(exc))
+            # Another removal in the same run wraps what stopped the change.
+            stopped_by = (exc, exc.__cause__)
+            unknown = any(isinstance(error, VaultKeyChangeUnknown) for error in stopped_by)
+            if unknown or any(isinstance(error, VaultKeyChangeSuperseded) for error in stopped_by):
+                said = [tr("Recovery key “{label}” ({key}) was removed.", **named), reason]
+                next_step = tr("Next: Refresh") if unknown else None
+            else:
+                said = [tr("Recovery key “{label}” ({key}) was removed, but the vault key was not changed yet "
+                           "({reason}).", reason=reason, **named)]
+                next_step = tr("Next: Change vault key")
         else:
             said = [tr("Recovery key “{label}” ({key}) was removed.", **named),
                     self.scrub_text(self.app_sentence(rotation_summary(result)))]
