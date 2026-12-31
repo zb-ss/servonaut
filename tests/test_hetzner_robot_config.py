@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from unittest.mock import Mock
 from copy import deepcopy
 
@@ -102,6 +103,7 @@ def test_invalid_robot_password_is_ignored_during_other_saves(tmp_path, caplog, 
 
 
 def test_wrong_robot_reference_has_no_cloud_fallback_and_keeps_paths_out_of_logs(tmp_path, caplog, monkeypatch):
+    caplog.set_level(logging.INFO)  # as the app runs, whatever an earlier test left
     unresolved = tmp_path / "exclusive-robot-fixture-path"
     config = AppConfig(hetzner_robot=HetznerRobotConfig(
         enabled=True, username="robot-user", password=f"file:{unresolved}",
