@@ -199,7 +199,7 @@ async def test_details_close_when_their_connector_was_removed(world):
         world.market.remove(_FAMILY)
         app.screen.refresh_after_demo_toggle()  # reads it again
         await wait_until(lambda: isinstance(app.screen, ConnectorsScreen))
-        assert "This connector is not installed any more." in _said(app)
+        await wait_until(lambda: "This connector is not installed any more." in _said(app))
 
 
 @pytest.mark.asyncio

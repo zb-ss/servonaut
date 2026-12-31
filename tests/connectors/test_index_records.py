@@ -117,7 +117,8 @@ def _release(record: Record, manifest: str, case: str = "good", **said) -> Path:
     hostile_environment(folder / "venv", case)
     module = Path(record.path)
     module.mkdir(parents=True)
-    (module / "connector.toml").write_text(manifest)
+    # As bytes: the record holds their checksum, and text gets other line ends on Windows.
+    (module / "connector.toml").write_bytes(manifest.encode())
     releases.write_record(folder, {
         "id": record.id, "version": record.version, "python": record.install.python,
         "wheel_sha256": record.install.wheel_sha256,

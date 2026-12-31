@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -402,11 +403,9 @@ def test_a_signed_title_still_can_not_take_a_built_in_name(title):
 
 def test_an_unvouched_title_that_claims_a_review_is_not_shown():
     record = _installed()
-    path = record.path + "/connector.toml"
-    text = _MANIFEST.format(version="1.0.0").replace("Made Up", "Servonaut Verified")
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    forged = replace(record, manifest_sha256=parse_manifest(text.encode()).sha256)
+    manifest = _MANIFEST.format(version="1.0.0").replace("Made Up", "Servonaut Verified").encode()
+    Path(record.path, "connector.toml").write_bytes(manifest)
+    forged = replace(record, manifest_sha256=parse_manifest(manifest).sha256)
     from servonaut.connectors.store import ConnectorStore
 
     ConnectorStore(default_root(), 5).add(forged)  # no list was ever accepted

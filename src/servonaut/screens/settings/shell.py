@@ -476,7 +476,7 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         for body in panel.query(".panel-body"):
             field = next((widget for widget in body.query("*") if widget in focusable), None)
             if field is not None:
-                field.focus()
+                field.focus(scroll_visible=not panel.keeps_its_top())
                 return
         if panel.fields_loading():
             self._focus_when_ready = (panel, self.focused, keep_user_focus)

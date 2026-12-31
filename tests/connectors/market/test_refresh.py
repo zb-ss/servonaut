@@ -16,9 +16,15 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from ipaddress import ip_address
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from servonaut import __version__
 from servonaut.config.schema import AppConfig, ConnectorsConfig
@@ -34,6 +40,7 @@ from servonaut.connectors.market import fetch, index_store
 from servonaut.connectors.market.fetch import fetch_package
 from servonaut.connectors.market.index_store import IndexStore
 from servonaut.connectors.market.refresh import MarketRefresh, Refreshed, base_url
+from servonaut.utils.tls import client_ssl_context
 
 from .fake_host import Answer, serving
 from .samples import version
@@ -165,7 +172,7 @@ def test_a_broken_certificate_setup_is_not_a_disk_error(host, store, monkeypatch
     def _broken():
         raise ssl.SSLError("bad certificate bundle")
 
-    monkeypatch.setattr(download, "client_ssl_context", _broken)
+    monkeypatch.setattr(download, "new_client_ssl_context", _broken)
 
     assert _market(store).refresh().error == "unreachable"
 
@@ -666,6 +673,116 @@ def test_cancel_before_there_is_a_connection(host, tmp_path, monkeypatch, hang):
     assert time.monotonic() - started < 2
     assert list(tmp_path.iterdir()) == []
     release.set()
+
+
+# -- the end of a request, without help from the system ---------------------------------
+
+
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory) -> Path:
+    """A key and certificate for 127.0.0.1, in one file."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.now(timezone.utc)
+    signed = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(1)
+        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    path = tmp_path_factory.mktemp("tls") / "both.pem"
+    path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ) + signed.public_bytes(serialization.Encoding.PEM)
+    )
+    return path
+
+
+@pytest.fixture
+def tls_host(certificate, monkeypatch):
+    served_with = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    served_with.load_cert_chain(certificate)
+    monkeypatch.setattr(
+        download, "new_client_ssl_context",
+        lambda: ssl.create_default_context(cafile=str(certificate)),
+    )
+    with serving(served_with) as served:
+        yield served
+
+
+@pytest.fixture
+def _closing_ends_no_read(monkeypatch):
+    """As on Windows, where another thread can't end a waiting read this way."""
+    monkeypatch.setattr(socket.socket, "shutdown", lambda *_: None)
+
+
+def test_a_whole_file_over_tls(tls_host, tmp_path):
+    body = os.urandom(300_000)
+    tls_host.answers["/x"] = Answer(body)
+
+    _download(tls_host, tmp_path, body, max_bytes=len(body), size=len(body))
+
+    assert (tmp_path / "x").read_bytes() == body
+
+
+@pytest.mark.parametrize("kind", ["host", "tls_host"])
+@pytest.mark.parametrize("answer", [
+    Answer(b"x" * 100, drip=60), Answer(b"x" * 100, delay=60), Answer(drip_headers=0.05),
+], ids=["body", "no answer", "headers"])
+@pytest.mark.parametrize("ends", ["cancel", "deadline"])
+def test_a_waiting_read_ends(request, tmp_path, kind, answer, ends, _closing_ends_no_read):
+    served, cancel = request.getfixturevalue(kind), threading.Event()
+    served.answers["/x"] = answer
+    timer = threading.Timer(0.5, cancel.set)
+    if ends == "cancel":
+        timer.start()
+    started = time.monotonic()
+
+    with pytest.raises(Cancelled if ends == "cancel" else DownloadError) as caught:
+        download_file(
+            f"{served.url}/x", tmp_path / "x", sha256="a" * 64, max_bytes=1000,
+            deadline_seconds=30 if ends == "cancel" else 0.5, socket_timeout=30, cancel=cancel,
+        )
+
+    assert time.monotonic() - started < 10  # far below the time-out of the socket
+    assert ends == "cancel" or caught.value.detail == "timed out"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_handshake_nobody_answers_ends(host, tmp_path, _closing_ends_no_read):
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # connects, then says nothing
+        started = time.monotonic()
+        with pytest.raises(DownloadError) as caught:
+            fetch_bytes(
+                f"https://127.0.0.1:{silent.getsockname()[1]}/x", max_bytes=10,
+                deadline_seconds=0.5, socket_timeout=30,
+            )
+
+    assert time.monotonic() - started < 10 and caught.value.detail == "timed out"
+
+
+def test_the_time_out_of_a_silent_server_is_kept(host):
+    host.answers["/x"] = Answer(b"x", delay=60)
+    started = time.monotonic()
+
+    with pytest.raises(DownloadError) as caught:
+        fetch_bytes(f"{host.url}/x", max_bytes=10, deadline_seconds=60, socket_timeout=0.5)
+
+    assert 0.4 < time.monotonic() - started < 10 and caught.value.detail == "timed out"
+
+
+def test_requests_do_not_share_their_tls_setup():
+    one, two = (
+        download._HTTPSHandler(download._Watch(1)) for _ in range(2)
+    )
+
+    assert one._tls is not two._tls and one._tls.sslsocket_class is not two._tls.sslsocket_class
+    assert client_ssl_context().sslsocket_class is ssl.SSLSocket
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows sockets have no such limit")

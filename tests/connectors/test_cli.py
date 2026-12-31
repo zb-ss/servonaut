@@ -666,6 +666,7 @@ def test_remove_needs_a_name_it_knows_and_a_yes(cli, monkeypatch):
     assert code == 1 and "--yes" in text and cli.records
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the vault needs Linux or macOS")
 def test_a_vault_key_is_bound_to_a_server_of_an_added_connector(cli, monkeypatch, capsys):
     from servonaut.cli import vault
     from servonaut.config.schema import AppConfig

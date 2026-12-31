@@ -784,7 +784,10 @@ def _listed_providers(state: _RegistryState) -> tuple[str, ...]:
 
 def _mark_unavailable(state: _RegistryState, ref: AccountRef, reason: str) -> None:
     state.unavailable[f"{ref.provider}:{ref.key}"] = reason
-    logger.info("%s is not available: %s", ref.title, reason)
+    # The app shows the reason. It can name the file a login is read from, which
+    # the everyday log leaves out.
+    logger.info("%s is not available", ref.title)
+    logger.debug("%s is not available: %s", ref.title, reason)
 
 
 def _account(state: _RegistryState, provider: str, label: Optional[str]) -> AccountRef:
