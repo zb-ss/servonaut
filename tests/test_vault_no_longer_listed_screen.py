@@ -197,16 +197,17 @@ def test_a_long_label_of_a_recovery_key_is_hidden_where_a_sentence_cuts_it(label
 
 
 @pytest.mark.parametrize(("name", "text"), [
-    ("password", "password=EXAMPLEONLY"), ("password", "password: EXAMPLEONLY"),
-    ("token", "https://example.org/z?token=EXAMPLEONLY"),
-    ("https://example.org/z", "https://example.org/z?token=EXAMPLEONLY"),
-    ("zed@corp", "zed@corp.EXAMPLEONLY.example"),  # leak-guard:allow, an invented address
-    ("zed@example.org", "zed@example.org.EXAMPLEONLY.example"),
-    ("home", "/home/EXAMPLEONLY/notes"),  # leak-guard:allow, an invented folder
-    ("Users", "/Users/EXAMPLEONLY/notes"), ("aws", "/aws/lambda/EXAMPLEONLY"), ("lambda", "/aws/lambda/EXAMPLEONLY"),
+    ("password", "password={}"), ("password", "password: {}"),
+    ("token", "https://example.org/z?token={}"),
+    ("https://example.org/z", "https://example.org/z?token={}"),
+    ("zed@corp", "zed@corp.{}.example"),  # leak-guard:allow, an invented address
+    ("zed@example.org", "zed@example.org.{}.example"),
+    ("home", "/home/{}/notes"),  # leak-guard:allow, an invented folder
+    ("Users", "/Users/{}/notes"), ("aws", "/aws/lambda/{}"), ("lambda", "/aws/lambda/{}"),
 ])
 def test_a_name_never_uncovers_what_another_rule_hides(name: str, text: str) -> None:
     app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+    text = text.format("EXAMPLEONLY")
     assert "EXAMPLEONLY" not in RedactionService().scrub_stream(text)
     change = {"first_recipients": [{"user_id": 3, "name": name}],
               "no_longer_listed": [{"user_id": 4, "display_name": name, "email": name if "@" in name else ""}],
