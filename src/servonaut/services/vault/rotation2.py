@@ -123,6 +123,8 @@ class _Run:
     answered: dict[RecoveryKeyQuestion, bool] = field(default_factory=dict)
     #: Typed recovery keys the person is told about, that the identity behind them was reported.
     told_reported: set[str] = field(default_factory=set)
+    #: The vault as it was read after the change; ``None``: it was not.
+    changed: Mapping[str, Any] | None = None
     #: What was done at the service so far; kept across attempts.
     record: ChangeRecord = field(default_factory=ChangeRecord)
 
@@ -230,7 +232,7 @@ async def rotate_once(
         unnoted = not_noted(exc)
     unnoted = await _settle_after(run, made.facts, [key.escrow_id for key in recovery.seal]) or unnoted
     unnoted = _forget_kept(client, run.vault_id, recovery.seal) or unnoted
-    reported, unread = service._reported_by_now(known_reported, judged, run.vault)
+    reported, unread = service._reported_by_now(known_reported, judged, run.changed)
     unnoted = unnoted or unread
     result: dict[str, Any] = {
         "vault_id": run.vault_id, "version": made.facts.version, "recovery_keys_line": line_for(recovery.seal),
@@ -246,7 +248,7 @@ async def rotate_once(
     signers = {key.escrow_id: str(key.owner_identity_id) for key in recovery.seal if key.owner_identity_id}
     if keys := keys_of_reported_identities(
             judged, {key.escrow_id for key in recovery.seal if not _told_of_report(run, key)}, reported,
-            signers=signers, now=run.vault):
+            signers=signers, now=run.changed, public_keys=readable_digest):
         result["reported_recovery_keys"] = keys
     if waiting:
         result["pending"] = waiting
@@ -775,7 +777,7 @@ async def _settle_after(run: _Run, made: VerifiedVersion, sealed_ids: list[str])
     Returns what to say if the state file could not be written.
     """
     try:
-        run.vault = await run.client.get_vault(run.vault_id)
+        run.vault = run.changed = await run.client.get_vault(run.vault_id)
         chain = run.client.newer_chain(run.vault_id)
         if chain is not None:
             run.chain = chain

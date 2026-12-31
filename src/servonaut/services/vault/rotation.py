@@ -313,16 +313,22 @@ _COVERAGE = {
 }
 
 
+#: What this client adds to the answer to a key change, for its people and its own next steps.
+_OWN_FINDINGS = frozenset({
+    "earlier_change", "first_recipients", "others_wait_note", "recovery_key_change_notes", "recovery_keys_line",
+    "reported_items_note", "reported_recovery_keys", "state_note", "unnamed_holders_note", "vault",
+})
+
+
 def _add_left_out(
     result: dict[str, Any], vault: Mapping[str, Any], left_out: list[dict[str, Any]], *, newer_rule: bool,
 ) -> None:
     """Put who this app gave no key to into the answer's ``skipped``; only a list of the service's is read."""
     answered = result.get("skipped")
     if not isinstance(answered, list):
+        result.pop("skipped", None)  # nothing that can be said
         if left_out:
             result["skipped"] = list(left_out)
-        elif newer_rule:
-            result.pop("skipped", None)  # nothing that can be said
     elif newer_rule:  # the service's rows, under the names of the verified list
         if answered or left_out:
             result["skipped"] = [*left_out_holders.answered_rows(answered, vault, left_out), *left_out]
@@ -611,7 +617,9 @@ class RotationService:
             result = await (send() if noted is None else noted(vault_id, new_version, sent_hash, send, **named))
             record.made(
                 current_version=new_version, vault={key: vault.get(key) for key in ("vault_id", "name", "kind")})
-            result = {"current_version": new_version} if result is None else result
+            # This client's own findings are never taken from the service.
+            result = {key: value for key, value in result.items() if key not in _OWN_FINDINGS} if isinstance(
+                result, Mapping) else {"current_version": new_version}
         except APIError as exc:
             if clearly_refused(exc.status, exc.code):
                 record.key = KeyChange.NOT_SENT
@@ -622,13 +630,6 @@ class RotationService:
 
         unnoted, changed = await self._settle_note(vault_id, sealed_to_recovery_keys=bool(escrow_grants))
         reported, unread = self._reported_by_now(reported, vault, changed)
-        # This client's own finding: nothing of that name is taken from the service.
-        result.pop("reported_items_note", None)
-        result.pop("others_wait_note", None)
-        result.pop("unnamed_holders_note", None)
-        result.pop("state_note", None)
-        result.pop("reported_recovery_keys", None)
-        result.pop("first_recipients", None)
         if met is not None:
             result["first_recipients"] = met.first
         if notes := [note for note in (*unremoved, unnoted or unread) if note]:

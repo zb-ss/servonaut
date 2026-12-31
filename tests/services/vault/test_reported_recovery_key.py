@@ -22,7 +22,7 @@ from servonaut.services.vault.local_state import LocalStateError, VaultLocalStat
 from servonaut.services.vault.recovery_key_admin import remove_key
 from servonaut.services.vault.removed_keys import remove_command
 from servonaut.services.vault.roster_pins import RosterPins
-from servonaut.services.vault.rotation import RotationService
+from servonaut.services.vault.rotation import _OWN_FINDINGS, RotationService
 from servonaut.services.vault.team_vault_client import (
     TeamVaultClient, VaultChangedMeanwhileError, VaultRotationBlockedError,
 )
@@ -520,6 +520,17 @@ def test_a_key_that_is_not_listed_any_more_is_not_to_be_removed() -> None:
     assert many.count("`servonaut") == 1 and 'they can open the vault "Ops" until' in many
 
 
+def test_keys_nobody_could_look_up_are_looked_at_before_a_removal() -> None:
+    unknown = {"escrow_id": "k", "remove_command": "", "check_command": "`servonaut vault escrow list --vault v`"}
+
+    one = reported_recovery_keys_sentence([{**unknown, "label": "Safe"}])
+    many = reported_recovery_keys_sentence([{**unknown, "label": label} for label in "ab"])
+
+    assert "so look whether it is still listed before you remove anything" in one
+    assert many.startswith('2 recovery keys ("a", "b") open the vault') and "whether they are still listed" in many
+    assert one.endswith("Run `servonaut vault escrow list --vault v`.") and many.count("`servonaut") == 1
+
+
 def test_an_approval_prompt_says_that_the_identity_is_listed_as_reported() -> None:
     entry = {"user_id": 3, "status": "awaiting_grant", "identity": {"compromised_at": "2026-01-01T00:00:00Z"}}
 
@@ -531,7 +542,7 @@ def test_an_approval_prompt_says_that_the_identity_is_listed_as_reported() -> No
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("arrives", ["while a key is removed", "with the change"])
-@pytest.mark.parametrize("listed", ["still", "no more", "another"])
+@pytest.mark.parametrize("listed", ["still", "with a field it does not use", "no more", "another"])
 async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, monkeypatch, arrives, listed) -> None:
     """The other key was sealed to before anybody knew of the report."""
     service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(_OWNER_FIRST, "first"))
@@ -544,7 +555,9 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, mon
         if method == "DELETE" if arrives == "while a key is removed" else path.endswith("/rotate"):
             service.vault["identities"][_OWNER_FIRST.identity_id] = {
                 **_OWNER_FIRST.wire, "trust_status": "compromised"}
-        if path.endswith("/rotate") and listed != "still":
+        if path.endswith("/rotate") and "field" in listed:
+            service.vault["escrow"] = [{**row, "kem_public_key": "AA=="} for row in service.vault["escrow"]]
+        elif path.endswith("/rotate") and listed != "still":
             service.vault["escrow"] = [] if listed == "no more" else [
                 {**_escrow(OWNER, "first", secret=b"\x05" * 32), "label": "another paper"}]
         return answer
@@ -557,8 +570,57 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, mon
     assert [(key["escrow_id"], key["label"]) for key in result["reported_recovery_keys"]] == [("first", "recovery")]
     said = rotation_summary(result)
     # The ID stands for this very key, or a command naming it would reach another one.
-    assert (f"`servonaut vault escrow remove --vault {VAULT_ID} --key first`" in said) is (listed == "still")
-    assert (f"Run `servonaut vault rotate --vault {VAULT_ID}`." in said) is (listed != "still")
+    same = listed in ("still", "with a field it does not use")
+    assert (f"`servonaut vault escrow remove --vault {VAULT_ID} --key first`" in said) is same
+    assert (f"Run `servonaut vault rotate --vault {VAULT_ID}`." in said) is not same
+
+
+@pytest.mark.asyncio
+async def test_no_removal_is_advised_where_the_vault_could_not_be_read_after_the_change(
+    tmp_path, monkeypatch,
+) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"))
+    send, changed = service.request_signed, []
+
+    async def request(method, path, **kwargs):
+        if changed:
+            raise ConnectionError("no route")
+        answer = await send(method, path, **kwargs)
+        changed.extend([path] if path.endswith("/rotate") else [])
+        return answer
+
+    monkeypatch.setattr(service, "request_signed", request)
+
+    result = await service.rotation.rotate(VAULT_ID, ask=_Person(*[True] * 9))
+
+    assert [key["label"] for key in result["reported_recovery_keys"]] == ["recovery"]
+    said = rotation_summary(result)
+    assert "escrow remove" not in said
+    assert f"before you remove anything. Run `servonaut vault escrow list --vault {VAULT_ID}`." in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["the service says this", True, [1], {"a": "b"}])
+async def test_nothing_this_app_says_itself_is_taken_from_the_answer(tmp_path, monkeypatch, value) -> None:
+    service = _vault(tmp_path)
+    send = service.request_signed
+
+    async def request(method, path, **kwargs):
+        answer = await send(method, path, **kwargs)
+        if not path.endswith("/rotate"):
+            return answer
+        return {**(answer or {}), "current_version": 2, **dict.fromkeys(_OWN_FINDINGS, value),
+                **({} if isinstance(value, list) else {"skipped": value, "skipped_recipients": value})}
+
+    monkeypatch.setattr(service, "request_signed", request)
+
+    result = await service.rotation.rotate(VAULT_ID, ask=_Person(*[True] * 9))
+
+    assert result["current_version"] == 2
+    assert not [name for name in _OWN_FINDINGS if result.get(name) == value]
+    # What stands under "skipped_recipients" is only ever counted.
+    assert result.get("skipped") != value and "the service says this" not in rotation_summary(result)
+    assert "the service says this" not in vault_key_rotated_first({**result, "vault_key_rotated": True})
 
 
 def test_what_one_read_found_reported_stands_when_the_next_one_fails(tmp_path) -> None:

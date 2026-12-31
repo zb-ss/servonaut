@@ -765,33 +765,48 @@ def reported_recovery_keys_sentence(keys: Any, vault: str = "the vault") -> str:
     chose: it is shown short and cannot close the quotation marks around it.
     """
     rows = [key for key in keys or () if isinstance(key, Mapping)]
-    listed = [key for key in rows if not key.get("change_command")]
     gone = [key for key in rows if key.get("change_command")]
-    return " ".join(filter(None, (_reported_keys_listed(listed, vault), _reported_keys_gone(gone, vault))))
+    unknown = [key for key in rows if key.get("check_command")]
+    listed = [key for key in rows if key not in gone and key not in unknown]
+    return " ".join(filter(None, (
+        _reported_keys(listed, vault, _how_to_remove(listed)), _reported_keys(unknown, vault, _look_first(unknown)),
+        _reported_keys_gone(gone, vault))))
 
 
 def _quoted_labels(rows: list[Mapping[str, Any]]) -> list[str]:
     return [f'"{unquoted(shown_text(key.get("label"), "unnamed"))}"' for key in rows]
 
 
-def _reported_keys_listed(rows: list[Mapping[str, Any]], vault: str) -> str:
+def _how_to_remove(rows: list[Mapping[str, Any]]) -> str:
+    commands = [str(key["remove_command"]) for key in rows if key.get("remove_command")]
+    them = "it" if len(rows) == 1 else "them"
+    return f"Remove {them} with {', '.join(commands)}." if commands else f"Ask the team's owner to remove {them}."
+
+
+def _look_first(rows: list[Mapping[str, Any]]) -> str:
+    """Before a removal, where the list could not be read after the change: an ID may stand for another key."""
+    if not rows:
+        return ""
+    listed = "it is" if len(rows) == 1 else "they are"
+    return (f"The vault could not be read again after that, so look whether {listed} still listed before "
+            f"you remove anything. Run {rows[0]['check_command']}.")
+
+
+def _reported_keys(rows: list[Mapping[str, Any]], vault: str, advice: str) -> str:
     labels = _quoted_labels(rows)
     if not labels:
         return ""
-    commands = [str(key["remove_command"]) for key in rows if key.get("remove_command")]
     if len(labels) == 1:
-        remove = f"Remove it with {commands[0]}." if commands else "Ask the team's owner to remove it."
         return (
             f"The recovery key {labels[0]} opens {vault} with the new vault key too. It was registered "
             "with a vault identity that was reported as lost or stolen; the Servonaut service keeps "
-            f"such a key when it is older than the report. {remove}"
+            f"such a key when it is older than the report. {advice}"
         )
-    remove = f"Remove them with {', '.join(commands)}." if commands else "Ask the team's owner to remove them."
     among = "among them " if len(labels) > 3 else ""
     return (
         f"{len(labels)} recovery keys ({among}{', '.join(labels[:3])}) open {vault} with the new vault key "
         "too. They were registered with a vault identity that was reported as lost or stolen; the "
-        f"Servonaut service keeps such keys when they are older than the report. {remove}"
+        f"Servonaut service keeps such keys when they are older than the report. {advice}"
     )
 
 
@@ -853,8 +868,9 @@ def rotation_summary(result: Any) -> str:
             sentences.append(f"{_count(granted, 'person has', 'people have')} access.")
         # Those this client has its own finding about are spoken of below.
         named = {row.get("user_id") for row in answer.get("skipped") or () if isinstance(row, Mapping)}
+        answered = answer.get("skipped_recipients")
         waiting = sum(
-            1 for row in answer.get("skipped_recipients") or ()
+            1 for row in (answered if isinstance(answered, list) else ())
             if isinstance(row, Mapping) and row.get("user_id") not in named
         )
         if waiting:

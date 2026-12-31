@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -64,21 +64,31 @@ def check_label(label: Any) -> None:
         raise VaultUserError(LABEL_REFUSED)
 
 
+def _sealing_key(row: Mapping[str, Any]) -> Any:
+    """What the first format seals to; whatever else a row lists is nothing it uses."""
+    return row.get("enc_public_key")
+
+
 def keys_of_reported_identities(
     vault: Mapping[str, Any], escrow_ids: Collection[str], reported: Collection[str], *,
-    signers: Mapping[str, str] | None = None, now: Mapping[str, Any] | None = None,
+    now: Mapping[str, Any] | None, signers: Mapping[str, str] | None = None,
+    public_keys: Callable[[Mapping[str, Any]], Any] = _sealing_key,
 ) -> list[dict[str, str]]:
     """Which of the recovery keys in *escrow_ids* were registered with an identity in *reported*.
 
     *vault* is the one these keys were checked in and sealed to from.  *signers*
     says whose signature was verified, where the list may name somebody else.
-    *now* is the vault as it was read after that; ``None``: it was not.
+    *now* is the vault as it was read after that; ``None``: it could not be read.
+    *public_keys* reads what the vault's format seals to from a row.
 
-    Each row names the command that removes the key, ``""`` where the reader may
-    not.  A command names a key by its ID, so there is none once *now* lists no
-    key or another one under it; the vault key is changed again instead.
+    Each row says what helps by one command.  A key is removed by its ID, so
+    ``remove_command`` is there only where *now* still lists this very key under
+    it (``""``: the reader may not remove it).  ``change_command``: it does not,
+    so the vault key is changed again.  ``check_command``: nobody knows, so the
+    list is looked at first.
     """
     signers, found = signers or {}, []
+    vault_word = command_word(vault.get("vault_id"))
     for row in listed_rows(vault):
         escrow_id = str(row.get("escrow_id"))
         # A removed copy of a kept key shares its ID and is not that key.
@@ -87,23 +97,24 @@ def keys_of_reported_identities(
         if signers.get(escrow_id, str(row.get("owner_identity_id"))) not in reported:
             continue
         key = {"escrow_id": escrow_id, "label": str(row.get("label") or ""), "remove_command": ""}
-        if now is not None and not _still_listed(row, now):
-            key["change_command"] = f"`servonaut vault rotate --vault {command_word(vault.get('vault_id'))}`"
+        if now is None:
+            key["check_command"] = f"`servonaut vault escrow list --vault {vault_word}`"
+        elif not _still_listed(row, now, public_keys):
+            key["change_command"] = f"`servonaut vault rotate --vault {vault_word}`"
         elif may_remove(vault):
             key["remove_command"] = remove_command(vault, escrow_id)
         found.append(key)
     return found
 
 
-def _still_listed(row: Mapping[str, Any], vault: Mapping[str, Any]) -> bool:
+def _still_listed(
+    row: Mapping[str, Any], vault: Mapping[str, Any], public_keys: Callable[[Mapping[str, Any]], Any],
+) -> bool:
     """Whether the ID of *row* stands for this very key in *vault*, and for no other."""
+    sealed_to = public_keys(row)
     under = [other for other in listed_rows(vault) if str(other.get("escrow_id")) == str(row.get("escrow_id"))
              and revocation(other) is not Revocation.REMOVED]
-    return bool(under) and all(_public_keys(other) == _public_keys(row) for other in under)
-
-
-def _public_keys(row: Mapping[str, Any]) -> tuple[Any, ...]:
-    return tuple(row.get(name) for name in ("enc_public_key", "kem_public_key", "proof_public_key"))
+    return sealed_to is not None and bool(under) and all(public_keys(other) == sealed_to for other in under)
 
 
 def signature_valid(vault_id: str, row: Mapping[str, Any], owner_public: bytes) -> bool:

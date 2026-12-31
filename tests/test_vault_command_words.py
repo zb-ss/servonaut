@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from servonaut.screens._vault_command_words import _buttons, app_words, names_of
+from servonaut.services.vault.display import reported_recovery_keys_sentence
 from servonaut.services.vault.removed_keys import _removed_refusal, _returned_refusal
 from servonaut.services.vault.rotation import after_removal, _recovery_keys_left_out
 
@@ -18,6 +19,10 @@ VAULT = "22222222-2222-4222-8222-222222222222"
 # Every service sentence that changes, as it is and as the screen says it.  A new
 # or reworded one fails here: read the new form aloud, then add it.
 PAIRS = [
+    ('`servonaut vault escrow list --vault {vault_word}`',
+     'Recovery keys'),
+    ('`servonaut vault rotate --vault {vault_word}`',
+     'Change vault key'),
     ('; run `servonaut vault rotate --vault {vault_id}`',
      '; choose Change vault key'),
     ('credential binding signer identity is not approved on this computer; compare its safety number and approve it with Process grants on the Vault screen or `servonaut vault grants process`',
@@ -292,6 +297,17 @@ def test_sentences_put_together_from_parts_read_well():
         "It came back. Remove it with Remove key under Recovery keys, or choose Change vault key and say there "
         "what happens to it.")
     assert after.endswith(": choose Change vault key.") and "servonaut" not in after
+
+
+def test_what_helps_against_a_reported_recovery_key_is_named_as_a_button():
+    row = {"escrow_id": KEY["escrow_id"], "label": "Safe", "remove_command": ""}
+    gone = {**row, "change_command": f"`servonaut vault rotate --vault {VAULT}`"}
+    unknown = {**row, "check_command": f"`servonaut vault escrow list --vault {VAULT}`"}
+
+    assert app_words(reported_recovery_keys_sentence([gone]), newer=True).endswith(
+        "until the vault key is changed again. Choose Change vault key.")
+    assert app_words(reported_recovery_keys_sentence([unknown]), newer=True).endswith(
+        "whether it is still listed before you remove anything. Choose Recovery keys.")
 
 
 def test_keys_listed_one_after_another_keep_their_commands():

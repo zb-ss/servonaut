@@ -1860,13 +1860,13 @@ def test_a_report_listed_only_in_the_owners_row_counts_too(row) -> None:
     vault = {
         "identities": {"now": {"identity_id": "now", "trust_status": "confirmed"}},
         "roster": [{"user_id": 1, "role": "owner", "status": row["status"], "identity": identity}],
-        "escrow": [{"escrow_id": "k", "owner_identity_id": "now", "label": "Office safe"}],
+        "escrow": [{"escrow_id": "k", "owner_identity_id": "now", "label": "Office safe", "enc_public_key": "a2V5"}],
     }
 
-    found = keys_of_reported_identities(vault, {"k"}, reported_identity_ids(vault))
+    found = keys_of_reported_identities(vault, {"k"}, reported_identity_ids(vault), now=vault)
     assert found == [{"escrow_id": "k", "label": "Office safe", "remove_command": ""}]
     vault["roster"][0].update(status="granted", identity={"identity_id": "now"})
-    assert keys_of_reported_identities(vault, {"k"}, reported_identity_ids(vault)) == []
+    assert keys_of_reported_identities(vault, {"k"}, reported_identity_ids(vault), now=vault) == []
 
 
 def test_a_team_name_cannot_turn_the_sentence_around() -> None:
