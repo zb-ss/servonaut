@@ -730,6 +730,35 @@ async def test_an_admin_given_access_by_a_reported_owner_changes_the_key(tmp_pat
     assert admin.service.requests() == [("POST", "/rotate")]
 
 
+@pytest.mark.parametrize("arrives", [None, "with the change", "before it"])
+@pytest.mark.asyncio
+async def test_a_report_that_arrives_with_the_key_change_is_said(tmp_path: Path, arrives: str | None) -> None:
+    """The recovery key of the reported identity has the new vault key by then."""
+    admin = as_admin(tmp_path, Owner(tmp_path / "unused"))
+    key = admin.recovery_key()
+    await admin.here.vaults.get_vault(VAULT)
+    send = admin.service.request_signed
+
+    async def request(method: str, path: str, **kwargs: Any) -> Any:
+        answer = await send(method, path, **kwargs)
+        if path.endswith("/rotate") and arrives == "with the change":
+            admin.service.answer["roster"][0]["status"] = "identity_compromised"
+        return answer
+
+    admin.service.request_signed = request
+    if arrives == "before it":
+        admin.service.answer["roster"][0]["status"] = "identity_compromised"
+
+    result = await admin.rotate(ask=admin.answering(True))
+
+    assert [row["escrow_id"] for row in admin.body()["escrow_grants"]] == [key]
+    named = [row["escrow_id"] for row in result.get("reported_recovery_keys", ())]
+    assert named == ([key] if arrives == "with the change" else [])
+    # What was known before was asked about, and is not said a second time.
+    assert [question.recovery.problem for question in admin.asked] == (
+        ["owner_compromised"] if arrives == "before it" else [])
+
+
 @pytest.mark.asyncio
 async def test_a_key_that_does_not_match_is_refused_whoever_signed_the_grant(tmp_path: Path) -> None:
     admin = as_admin(tmp_path, Owner(tmp_path / "unused"))

@@ -533,7 +533,6 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, mon
         return answer
 
     monkeypatch.setattr(service, "request_signed", request)
-    monkeypatch.setattr(service.client, "key_change_due", lambda _vault_id: True)
 
     result = await service.rotation.rotate(VAULT_ID, ask=_Person(False, *[True] * 9))
 
@@ -547,7 +546,7 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, mon
 @pytest.mark.parametrize("on", [False, True], ids=["switch off", "switch on"])
 async def test_a_key_change_is_reported_wherever_the_notes_fail_after_it(tmp_path, on, lasting) -> None:
     """Another recovery key stays, so that there is something to say about it afterwards."""
-    for fail_at in range(60):
+    for fail_at in range(200):
         service = _vault(tmp_path / str(fail_at), _escrow(OWNER, "stays"), on=on)
         load, reads = service.client._state.load, []
 

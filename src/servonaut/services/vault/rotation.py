@@ -511,11 +511,9 @@ class RotationService:
         if twice := listed_twice(vault):  # before any question or removal
             raise VaultRotationBlockedError(twice)
         if rotation2.takes(self._vaults, vault_id):
-            result = await rotation2.rotate_once(
+            return await rotation2.rotate_once(
                 self, vault, approval=approval, ask=ask, waits=waits, approved=approved, typed=typed,
                 answered=answered, record=record, unattended=unattended)
-            result.pop("reported_recovery_keys", None)  # never taken from the service
-            return result
         old_key = self._vaults.open_my_grant(vault)
         require_current_grant(vault)
         # Before any recovery key is sealed to; a yes counts from here on.
@@ -622,8 +620,9 @@ class RotationService:
                 raise
             raise VaultRotationBlockedError(refusal) from exc
 
-        unnoted = await self._settle_note(vault_id)
-        reported, unread = self._reported_by_now(vault, reported)
+        unnoted, changed = await self._settle_note(vault_id, sealed_to_recovery_keys=bool(escrow_grants))
+        now = vault if changed is None else changed
+        reported, unread = self._reported_by_now(now, reported)
         # This client's own finding: nothing of that name is taken from the service.
         result.pop("reported_items_note", None)
         result.pop("others_wait_note", None)
@@ -636,7 +635,7 @@ class RotationService:
         if notes := [note for note in (*unremoved, unnoted or unread) if note]:
             result["state_note"] = " ".join(notes)
         if escrow_grants and (keys := keys_of_reported_identities(
-                vault, {grant["escrow_id"] for grant in escrow_grants}, reported)):
+                now, {grant["escrow_id"] for grant in escrow_grants}, reported)):
             result["reported_recovery_keys"] = keys
         if reported_items:
             result["reported_items_note"] = reported_items
@@ -799,16 +798,23 @@ class RotationService:
                 raise VaultRotationBlockedError(left_out_holders.refusal(approved))
         return left_out_holders.replace_rows(left_out, found), unnamed
 
-    async def _settle_note(self, vault_id: str) -> str | None:
-        """Read the changed vault once, so that a note asking for this change is dropped."""
+    async def _settle_note(
+        self, vault_id: str, *, sealed_to_recovery_keys: bool,
+    ) -> tuple[str | None, Mapping[str, Any] | None]:
+        """Read the changed vault once where that can say something; what could not be noted, and the vault.
+
+        A note asking for this change is dropped, and an identity that was
+        reported meanwhile is seen: its recovery keys got the new key too.
+        """
         try:
-            if not self._vaults.key_change_due(vault_id):
-                return None
-            self._vaults.verify_vault(await self._vaults.get_vault(vault_id))
+            if not sealed_to_recovery_keys and not self._vaults.key_change_due(vault_id):
+                return None, None
+            changed = await self._vaults.get_vault(vault_id)
+            self._vaults.verify_vault(changed)
         except Exception as exc:  # noqa: BLE001 - the change was made; the next reading settles it
             logger.info("Could not read the changed vault yet (%s)", type(exc).__name__)
-            return not_noted(exc) if disk_failed(exc) else None
-        return None
+            return not_noted(exc) if disk_failed(exc) else None, None
+        return None, changed
 
     def _refusal_digest(self, vault: Mapping[str, Any], metadata: list[dict[str, Any]], identity: Any) -> str:
         """A digest of everything that decides whether a rotation is refused."""

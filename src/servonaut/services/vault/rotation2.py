@@ -45,6 +45,7 @@ from .recovery_key_v2 import (
     readable_digest,
     recovery_keys_at_rotation,
 )
+from .recovery_keys import keys_of_reported_identities
 from .state_note import disk_failed, not_noted
 from .owner_tags import record_of
 from .removed_keys import (
@@ -206,6 +207,7 @@ async def rotate_once(
     met = first_recipients.judge(
         client, run.vault, first_recipients.sealed_to(grants, str(identity.identity_id)), newer=True,
         approved=approved)
+    reported_before = service._reported_ids(run.vault)  # what is known of these was asked about or said already
     await _send(run, {
         "expected_version": run.chain.head.version, "version": made.record, "grants": grants,
         "escrow_grants": escrow_grants, "item_rewraps": rewraps,
@@ -225,6 +227,8 @@ async def rotate_once(
         unnoted = not_noted(exc)
     unnoted = await _settle_after(run, made.facts, [key.escrow_id for key in recovery.seal]) or unnoted
     unnoted = _forget_kept(client, run.vault_id, recovery.seal) or unnoted
+    reported_now, unread = service._reported_by_now(run.vault, reported_before)
+    unnoted = unnoted or unread
     result: dict[str, Any] = {
         "vault_id": run.vault_id, "version": made.facts.version, "recovery_keys_line": line_for(recovery.seal),
         "first_recipients": met.first}
@@ -235,6 +239,9 @@ async def rotate_once(
         other_keys_removed_note(removal.label, run.vault_id) for removal in record.listed_with_other_keys())]
     if key_notes:
         result["recovery_key_change_notes"] = list(dict.fromkeys(key_notes))
+    if keys := keys_of_reported_identities(
+            run.vault, {key.escrow_id for key in recovery.seal}, reported_now - reported_before):
+        result["reported_recovery_keys"] = keys
     if waiting:
         result["pending"] = waiting
     if left_out:
