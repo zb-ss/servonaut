@@ -86,6 +86,7 @@ here when you had to decide on one.
 | floating IP | Floating IP |
 | follow log | Log verfolgen |
 | grant (access to a vault) | Freigabe |
+| hand over (to a new computer) | übergeben |
 | guard level | Schutzstufe |
 | host key | Host-Schlüssel |
 | hosted summary | gehostete Zusammenfassung |
@@ -107,6 +108,7 @@ here when you had to decide on one.
 | log, log group | Log, Log-Gruppe |
 | marketplace | Marktplatz |
 | member / owner / admin | Mitglied / Inhaber / Admin |
+| named secret | benanntes Geheimnis |
 | Memory (saved facts about a server) | Memory: "Memory öffnen", "Server-Memory", "Flotten-Memory" |
 | memory (RAM) | RAM |
 | network, network zone | Netzwerk, Netzwerkzone |
@@ -120,6 +122,7 @@ here when you had to decide on one.
 | plan (subscription) | Tarif |
 | power off / shut down | ausschalten / herunterfahren |
 | primary IP | Primary IP |
+| printed key, the sheet | ausgedruckter Schlüssel, Ausdruck |
 | private / public (IP, key) | privat / öffentlich |
 | proactive monitoring | proaktive Überwachung |
 | probe (a server for Memory) | erfassen, Erfassung |
@@ -128,7 +131,7 @@ here when you had to decide on one.
 | publisher (of a connector) | Herausgeber |
 | reboot | neu starten |
 | rebuild / reinstall | neu aufsetzen / neu installieren |
-| recovery key | Wiederherstellungsschlüssel |
+| recovery key: any / of the identity (SVRK1-) / of a vault (SVTR1-, SVTR2-) | Wiederherstellungsschlüssel / Identitäts-Wiederherstellungsschlüssel / Tresor-Wiederherstellungsschlüssel; never shorten one kind to another |
 | refresh | aktualisieren |
 | registry (Servonaut's list of connectors) | Servonaut-Registry |
 | relay | Relay |
@@ -176,6 +179,7 @@ here when you had to decide on one.
 | unavailable | nicht verfügbar |
 | update | aktualisieren, Update |
 | upgrade (plan) | Upgrade |
+| upgrade (a vault to stronger encryption) | umstellen, Umstellung ("stärkere Verschlüsselung") |
 | vault | Tresor ("Servonaut-Tresor", "Team-Tresor", "Tresorschlüssel") |
 | verified provider (mark of a connector) | Anbieter geprüft (always name the provider: the connector itself was not reviewed; 17 characters at most) |
 | verify | überprüfen |
