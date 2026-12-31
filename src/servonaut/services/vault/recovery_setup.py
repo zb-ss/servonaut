@@ -21,7 +21,7 @@ from .chain import VerifiedChain, VerifiedRecoveryKey
 from .display import first_recipients_sentence, key_change_notes, reported_recovery_keys_sentence, terminal_safe
 from .change_record import KeyChange
 from .errors import (
-    CONTACT_URL, VaultUserError, add_done_before, key_change_of, say_key_changed, vault_failure_reason,
+    CONTACT_URL, VaultUserError, add_done_before, done_before, key_change_of, say_key_changed, vault_failure_reason,
 )
 from .format2_state import clearly_refused
 from .formats import TWO, is_label, recovery_keys_digest
@@ -375,6 +375,11 @@ def kept_sentence(case: Case, escrow_id: str) -> str:
     return _UNTAGGED_KEPT.format(name=name, url=CONTACT_URL)
 
 
+def _change_due(vault_id: str, said: str = _CHANGE_DUE) -> str:
+    """A key that may have the vault key was taken back: what is left to do, and what not to do before it."""
+    return f"{said.format(vault=terminal_safe(vault_id))} {rotation2.DO_NOT_RESET}"
+
+
 def _found_by(changed: Any) -> str:
     """What the key change found, to go on with a sentence: who got it for the first time and which keys to mind."""
     answer = changed if isinstance(changed, Mapping) else {}
@@ -475,8 +480,7 @@ async def _settle(
                     if how_far is KeyChange.MADE:  # stopped after it
                         say_key_changed(exc, [f"{sentence}{_CHANGE_DONE}"])
                         raise
-                    due = (_CHANGE_UNSURE if how_far is KeyChange.SENT else _CHANGE_DUE).format(
-                        vault=terminal_safe(vault_id))
+                    due = _change_due(vault_id, _CHANGE_UNSURE if how_far is KeyChange.SENT else _CHANGE_DUE)
                     if not isinstance(exc, Exception):  # stopped by the person
                         add_done_before(exc, [f"{sentence}{due}"])
                         raise
@@ -547,7 +551,7 @@ async def finish_noted(
                 continue
             sentence, sent = taken
             if sent:
-                sentence += _CHANGE_DUE.format(vault=terminal_safe(vault_id))
+                sentence += _change_due(vault_id)
             said["recovery_key_notes"] = [*said.get("recovery_key_notes", []), sentence]
         if done.proven:
             said["recovery_keys_granted"] = len(done.proven)
@@ -635,7 +639,7 @@ async def _make_another(
     if escrow_id in done.untagged and (
             back := await _take_back(client, vault_id, escrow_id, _UNTAGGED.format(url=CONTACT_URL))) is not None:
         sentence, sent = back
-        raise VaultUserError(sentence + (_CHANGE_DUE.format(vault=terminal_safe(vault_id)) if sent else ""))
+        raise VaultUserError(sentence + (_change_due(vault_id) if sent else ""))
     proven, problem = done.proven, done.problem
     if escrow_id in done.other:
         notes = [*notes, _OTHER_KEY.format(key=short_id(escrow_id), vault=terminal_safe(vault_id))]
@@ -711,6 +715,9 @@ async def _take_back(client: Any, vault_id: str, escrow_id: str, said: str) -> t
         except Exception as exc:  # noqa: BLE001 - the removal is noted and stays owed
             logger.warning("A recovery key was not removed: %s", type(exc).__name__)
             removed = False
+        except BaseException as stop:  # stopped while the removal was out: what it says ends with what not to do
+            stop.done_before = (*done_before(stop), rotation2.DO_NOT_RESET)  # type: ignore[attr-defined]
+            raise
     if not removed:
         said += _STILL_LISTED.format(vault=terminal_safe(vault_id), key=command_key(escrow_id))
     return said, sent

@@ -12,8 +12,9 @@ from servonaut.i18n import tr, trc, trn
 from servonaut.screens._vault_command_words import failure_words, said_words
 from servonaut.screens._vault_questions import VaultQuestions
 from servonaut.services.vault import recovery_setup
+from servonaut.services.vault.change_record import KeyChange
 from servonaut.services.vault.display import rotation_summary
-from servonaut.services.vault.errors import CONTACT_URL, VaultUserError, done_before
+from servonaut.services.vault.errors import CONTACT_URL, VaultUserError, done_before, key_change_of
 from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.team_vault_client import VaultKeyChangeSuperseded, VaultKeyChangeUnknown
 from servonaut.utils.markup import cell, literal
@@ -500,6 +501,10 @@ class RecoveryKeysPart:
             if unknown or any(isinstance(error, VaultKeyChangeSuperseded) for error in stopped_by):
                 said = [tr("Recovery key “{label}” ({key}) was removed.", **named), reason]
                 next_step = tr("Next: Refresh") if unknown else None
+            elif key_change_of(exc) is KeyChange.SENT:
+                said = [tr("Recovery key “{label}” ({key}) was removed.", **named),
+                        tr("It is not known whether the vault key was changed ({reason}).", reason=reason)]
+                next_step = tr("Next: Refresh")
             else:
                 said = [tr("Recovery key “{label}” ({key}) was removed, but the vault key was not changed yet "
                            "({reason}).", reason=reason, **named)]

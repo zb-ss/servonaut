@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from servonaut.services.format2_switch import Format2Switch
-from servonaut.services.vault import chain, crypto
+from servonaut.services.vault import chain, crypto, grant_processor
 from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.display import grant_summary
 from servonaut.services.vault.formats import TWO
@@ -167,6 +167,36 @@ async def test_a_skipped_person_outside_the_roster_keeps_their_id(tmp_path: Path
 
     assert run["skipped"] == [{"user_id": 4711, "reason": "app_update_needed", "name": "user 4711"}]
     assert "user 4711" in grant_summary([run])
+
+
+_ODD = [None, True, 5, "x", {"a": 1}, [None, 5, "x", []], [{"recipient_user_id": [], "reason": {}, "name": []}],
+        [{"recipient_user_id": {}, "reason": "identity_keys_missing"}]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", _ODD, ids=repr)
+async def test_a_grants_answer_of_another_shape_stops_nothing(tmp_path: Path, value: Any) -> None:
+    team, api = Team((BOB, "awaiting_grant", True)), Api()
+    api.answer = dict.fromkeys(
+        ("accepted", "skipped", "escrow_accepted", "rotation_blocked", "reported_recovery_keys", "earlier_change",
+         "recovery_keys_failed", "recovery_key_notes", "vault_failed", "recovery_keys_line"), value)
+
+    run = await GrantProcessor(client(tmp_path, api)).process_auto_grants(team.answer)
+
+    assert set(run) == {"accepted", "skipped", "pending_confirmation", "vault", "granted_members", "access_counts"}
+    assert run["accepted"] == [] and granted_to(api) == [BOB.user_id]
+    assert grant_summary([run])
+
+
+@pytest.mark.parametrize("value", [*_ODD, [{"recipient_user_id": 5, "grant_id": "g"}]], ids=repr)
+def test_only_rows_about_a_person_are_read_from_a_grants_answer(value: Any) -> None:
+    read = grant_processor._answered({"accepted": value, "skipped": value, "rotation_blocked": "said by the service"})
+
+    assert set(read) == {"accepted", "skipped"}
+    assert [row["recipient_user_id"] for row in read["accepted"]] == (
+        [5] if value == [{"recipient_user_id": 5, "grant_id": "g"}] else [])
+    assert all(isinstance(row, dict) for row in read["skipped"])
+    assert grant_processor._answered(value if isinstance(value, dict) else {}) == {"accepted": [], "skipped": []}
 
 
 @pytest.mark.asyncio

@@ -118,6 +118,10 @@ def _oops() -> APIError:
     return APIError(status=500, code="server_error", message="oops")
 
 
+def _not_there() -> APIError:
+    return APIError(status=404, code="not_found", message="not found")
+
+
 def _no(question: Any) -> bool:
     return question.recovery is None  # yes to everything else
 
@@ -152,6 +156,7 @@ class Watched:
         self.send = maker.service.request_signed
         self.sent: list[tuple[str, str]] = []
         self.made: dict[str, bool] = {}
+        self.not_found: str | None = None  # a removal answered so is settled by the next read of the list
         maker.service.request_signed = self.request
 
     async def request(self, method: str, path: str, **kwargs: Any) -> Any:
@@ -162,10 +167,16 @@ class Watched:
         change = path.rsplit("/", 1)[-1] if method != "GET" else ""
         if method == "DELETE" or change in ("recover", "rotate", "grants"):
             self.made[change] = False
-            self.after(number, method)
+            try:
+                self.after(number, method)
+            except APIError as exc:
+                self.not_found = change if exc.status == 404 else None
+                raise
             self.made[change] = True
         else:
             self.after(number, method)
+            if self.not_found:
+                self.made[self.not_found], self.not_found = True, None
         return answer
 
     def before(self, number: int, method: str) -> None:
@@ -207,6 +218,7 @@ class Watched:
         judge("key change hidden", made.get("rotate") and isinstance(outcome, Recovered) and not changed)
         judge("key change asked for again", made.get("rotate") and "vault rotate" in said)
         judge("key change denied", "rotate" in made and _DENIED.search(said))
+        judge("key change not left open", "rotate" in made and finished and outcome.get("next"))
         judge("key change suggested that cannot work", NO_ITEM_OPENS.casefold() in said.casefold() and (
             "vault rotate" in said))
         judge("key change made up", "rotate" not in made and re.search(r"key was changed\b", said))
@@ -214,6 +226,8 @@ class Watched:
         if self.prepare is _recovery_with_another_listed and key in made:
             judge("other keys not said", not other_keys)
         if self.prepare in (_recovery_with_another_listed, _recovery_with_a_removal_left) and key in made:
+            judge("reset not advised against", "rotate" not in made and DO_NOT_RESET not in said)
+        if self.prepare in (_key_change_after_a_lost_grant, _new_key_after_a_lost_grant, _later_run) and key in made:
             judge("reset not advised against", "rotate" not in made and DO_NOT_RESET not in said)
         return found
 
@@ -233,17 +247,19 @@ NO_ITEM_OPENS = "not one item of the vault opens"
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure, answer_lost, removal_lost", [
-    (asyncio.CancelledError, False, False), (asyncio.CancelledError, True, False),  # Ctrl-C while a request is out
-    (asyncio.CancelledError, False, True),
-    (_oops, False, False), (_oops, True, False),
-    (lambda: APIError(status=409, code="version_conflict", message="changed"), False, False),
-    (lambda: APIError(status=403, code="forbidden", message="no"), False, False),
-], ids=["ctrl-c", "ctrl-c, answer lost", "ctrl-c after a removal without an answer", "error", "error, answer lost",
-        "conflict", "refusal"])
+    (asyncio.CancelledError, False, None), (asyncio.CancelledError, True, None),  # Ctrl-C while a request is out
+    (asyncio.CancelledError, False, _oops), (asyncio.CancelledError, False, _not_there),
+    (KeyboardInterrupt, False, None), (KeyboardInterrupt, True, None), (KeyboardInterrupt, False, _not_there),
+    (_oops, False, None), (_oops, True, None),
+    (lambda: APIError(status=409, code="version_conflict", message="changed"), False, None),
+    (lambda: APIError(status=403, code="forbidden", message="no"), False, None),
+], ids=["ctrl-c", "ctrl-c, answer lost", "ctrl-c after a removal without an answer",
+        "ctrl-c after a removal not found", "interrupt", "interrupt, answer lost",
+        "interrupt after a removal not found", "error", "error, answer lost", "conflict", "refusal"])
 @pytest.mark.parametrize("prepare", _ALL, ids=lambda made: made.__name__.strip("_"))
 async def test_a_run_that_stops_anywhere_says_what_was_done_and_no_more(
     tmp_path: Path, prepare: Callable[[Path], Awaitable[Run]], failure: Callable[[], BaseException],
-    answer_lost: bool, removal_lost: bool,
+    answer_lost: bool, removal_lost: Callable[[], APIError] | None,
 ) -> None:
     wrong: list[str] = []
     for stop_at in range(MOST):
@@ -258,7 +274,7 @@ async def test_a_run_that_stops_anywhere_says_what_was_done_and_no_more(
             if number == stop_at and answer_lost:
                 raise failure()
             if method == "DELETE" and removal_lost:
-                raise _oops()
+                raise removal_lost()
 
         watched.before, watched.after = before, after
         outcome = await watched.outcome(run)
@@ -270,6 +286,61 @@ async def test_a_run_that_stops_anywhere_says_what_was_done_and_no_more(
     else:
         pytest.fail("the run sends more requests than this test stops at")
     assert not wrong, "\n".join(wrong)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prepare", [one for one in _ALL if one not in (_later_run, _removal, *_REMOVES_NOTHING)],
+                         ids=lambda made: made.__name__.strip("_"))
+async def test_a_key_change_nobody_knows_the_outcome_of_is_left_open(
+    tmp_path: Path, prepare: Callable[[Path], Awaitable[Run]],
+) -> None:
+    """Its answer is lost, and the service answers nothing after it."""
+    maker, key, run = await prepare(tmp_path)
+    watched = Watched(maker, prepare, key)
+
+    def before(_number: int, _method: str) -> None:
+        if "rotate" in watched.made:
+            raise _oops()
+
+    def after(_number: int, _method: str) -> None:
+        if "rotate" in watched.made:
+            raise _oops()
+
+    watched.before, watched.after = before, after
+    outcome = await watched.outcome(run)
+
+    assert watched.made["rotate"] is False, "the key change never went out"
+    assert not watched.wrong(outcome)
+    assert not isinstance(outcome, Recovered) or outcome["vault_key_changed"] is None
+    said = _said(outcome)
+    assert "not known" in said and re.search(r"[Ii]f (the vault key|it) was not changed", said), said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("another", [False, True], ids=["only the typed key", "another key removed first"])
+async def test_a_removal_the_service_refuses_is_not_followed_by_a_key_change_that_cannot_work(
+    tmp_path: Path, another: bool,
+) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    if another:
+        owner.other_key("old sheet")
+    serve(owner, after_recover=lambda: list_other_keys(owner))
+    answer = owner.service.request_signed
+
+    async def request(method: str, path: str, **kwargs: Any) -> Any:
+        if method == "DELETE" and path.endswith(owner.key):
+            raise APIError(status=403, code="forbidden", message="no")
+        return await answer(method, path, **kwargs)
+
+    owner.service.request_signed = request
+
+    done = await owner.recover(ask=_no)
+
+    assert done["vault_key_changed"] is False and "next" not in done
+    assert "and the service didn't remove it" in done["reason"]
+    assert done["reason"].count("vault rotate") == 1  # after the key is removed, not on its own
+    assert ("already removed" in done["reason"]) is another
 
 
 @pytest.mark.asyncio

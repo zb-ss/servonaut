@@ -177,6 +177,9 @@ class RecoverVaultPart:
         self._status(said)
         if not unchanged:
             return
+        if recovered.get("vault_key_changed") is None:  # nobody knows: what was said leaves it open
+            self._name_next_step(tr("Next: Refresh"))
+            return
         if recovered.get("next"):
             self._name_next_step(tr("Next: Change vault key"))
         self.app.notify(

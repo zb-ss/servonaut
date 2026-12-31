@@ -330,7 +330,14 @@ async def send_removal(
             vaults._state.mark_removal_refused(vault_id, escrow_id, day=date.today().isoformat())
             raise _refused(vault_id, escrow_id, exc) from exc
         # "Not found" can be said about the vault, or by something on the way: the list decides.
-        if exc.status != 404 or await _still_stands(vaults, vault_id, escrow_id):
+        try:
+            stands = exc.status != 404 or await _still_stands(vaults, vault_id, escrow_id)
+        except Exception:  # why the list could not be read says it all
+            raise
+        except BaseException as stop:  # stopped while the list was read: the removal went out
+            add_done_before(stop, [str(_not_confirmed(vaults, vault_id, escrow_id))])
+            raise
+        if stands:
             raise _not_confirmed(vaults, vault_id, escrow_id) from exc
     except Exception as exc:
         raise _not_confirmed(vaults, vault_id, escrow_id) from exc

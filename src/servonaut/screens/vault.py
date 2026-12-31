@@ -77,6 +77,7 @@ from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.services import format2_switch
 from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.ca_certificates import when_label
+from servonaut.services.vault.change_record import KeyChange
 from servonaut.services.vault.app_update import client_switch, needs_app_update
 from servonaut.services.vault.role_limits import refused_by_role
 from servonaut.services.vault.start_over import key_change_out_of_reach, offer, shows_newer_format, vault_state
@@ -92,7 +93,7 @@ from servonaut.services.vault.safety_numbers import (
 )
 from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded, VaultRecoveryUnfinished
 from servonaut.services.vault.errors import (
-    APP_KEY_NOT_SHOWN, RECOVERY_KEY_NOT_A_KEY, RECOVERY_KEY_NOT_THIS_IDENTITY, RECOVERY_KEY_TYPO,
+    APP_KEY_NOT_SHOWN, RECOVERY_KEY_NOT_A_KEY, RECOVERY_KEY_NOT_THIS_IDENTITY, RECOVERY_KEY_TYPO, key_change_of,
     VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure,
     VaultDeviceRejected,
 )
@@ -5715,6 +5716,10 @@ class VaultScreen(
         except Exception as exc:
             # The reason can be long and name a command: it stays on the screen, a notice would cut it.
             reason = self.failure_reason(exc)
+            if key_change_of(exc) is KeyChange.SENT:
+                self._status(tr("It is not known whether the vault key was changed ({reason}).", reason=reason))
+                self.query_one("#vault_status").scroll_visible(immediate=True)
+                return
             self._status(self._words(
                 tr("The vault key was not changed ({reason}).", reason=reason),
                 tr("Vault rotation failed ({reason}).", reason=reason),

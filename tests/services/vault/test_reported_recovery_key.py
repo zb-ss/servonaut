@@ -576,12 +576,16 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, mon
     assert (f"Run `servonaut vault rotate --vault {VAULT_ID}`." in said) is not same
 
 
+_BOTH = pytest.mark.parametrize("on", [False, True], ids=["switch off", "switch on"])
+
+
+@_BOTH
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer_after", ["none", "from before the change"])
 async def test_no_removal_is_advised_where_no_list_from_after_the_change_was_read(
-    tmp_path, monkeypatch, answer_after,
+    tmp_path, monkeypatch, answer_after, on,
 ) -> None:
-    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"))
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), on=on)
     send, changed, before = service.request_signed, [], copy.deepcopy(service.vault)
 
     async def request(method, path, **kwargs):
@@ -605,14 +609,46 @@ async def test_no_removal_is_advised_where_no_list_from_after_the_change_was_rea
     assert f"before you remove anything. Run `servonaut vault escrow list --vault {VAULT_ID}`." in said
 
 
+@_BOTH
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", ["still", "with a field it does not use", "no more", "another"])
+async def test_a_report_that_arrives_with_the_change_is_said_without_a_question(
+    tmp_path, monkeypatch, listed, on,
+) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_FIRST, "first"), on=on)
+    service.vault["identities"][_OWNER_FIRST.identity_id] = _OWNER_FIRST.wire
+    service.client._pins.approve_retired(_OWNER_FIRST.wire)
+    send = service.request_signed
+
+    async def request(method, path, **kwargs):
+        answer = await send(method, path, **kwargs)
+        if path.endswith("/rotate"):
+            service.vault["identities"][_OWNER_FIRST.identity_id] = {
+                **_OWNER_FIRST.wire, "trust_status": "compromised"}
+            (row,) = service.vault["escrow"]
+            service.vault["escrow"] = {
+                "still": [row], "no more": [], "with a field it does not use": [{**row, "proof_public_key": "AA=="}],
+                "another": [_escrow(OWNER, "first", secret=b"\x05" * 32)]}[listed]
+        return answer
+
+    monkeypatch.setattr(service, "request_signed", request)
+
+    result = await service.rotation.rotate(VAULT_ID)
+
+    (key,) = result["reported_recovery_keys"]
+    assert (key["label"], bool(key["remove_command"]), "change_command" in key) == (
+        "recovery", listed not in ("no more", "another"), listed in ("no more", "another"))
+
+
+@_BOTH
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", [
     True, 5, "x", {"a": 1}, [None, 5, [], "x"], [{"user_id": []}, {}],
     [{"user_id": {}, "reason": [], "name": {}, "status": [], "identity": 3}],
     [{"user_id": 3, "reason": "unsupported_status", "name": 7}] * 2,
 ], ids=repr)
-async def test_an_answer_of_another_shape_hides_nothing(tmp_path, monkeypatch, value) -> None:
-    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"))
+async def test_an_answer_of_another_shape_hides_nothing(tmp_path, monkeypatch, value, on) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), on=on)
     send = service.request_signed
 
     async def request(method, path, **kwargs):
@@ -630,10 +666,20 @@ async def test_an_answer_of_another_shape_hides_nothing(tmp_path, monkeypatch, v
         assert 'The recovery key "recovery" opens the vault' in said
 
 
+@pytest.mark.parametrize("value", [
+    True, 5, "x", {"a": 1}, [None, 5, [], "x"], [{"user_id": [], "reason": {}, "name": []}]], ids=repr)
+def test_rows_of_another_shape_stop_no_summary_of_a_run(value) -> None:
+    run = {"vault": {"name": "Ops"}, "reported_recovery_keys": _rows("Safe"),
+           **dict.fromkeys(("accepted", "skipped", "pending_confirmation"), value)}
+
+    assert '"Safe" opens the vault' in grant_summary([run])
+
+
+@_BOTH
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", ["the service says this", True, [1], {"a": "b"}])
-async def test_nothing_this_app_says_itself_is_taken_from_the_answer(tmp_path, monkeypatch, value) -> None:
-    service = _vault(tmp_path)
+async def test_nothing_this_app_says_itself_is_taken_from_the_answer(tmp_path, monkeypatch, value, on) -> None:
+    service = _vault(tmp_path, on=on)
     send = service.request_signed
 
     async def request(method, path, **kwargs):

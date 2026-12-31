@@ -105,6 +105,28 @@ async def test_vault_wide_actions_hit_the_vault_on_screen_not_a_table_cursor(
     assert targets == wanted
 
 
+async def test_a_key_change_nobody_knows_the_outcome_of_is_not_called_undone() -> None:
+    """The service answers a sent change with an error; it may have been made."""
+    from tests.test_vault_recovery_keys_screen import _answer_lost
+
+    async def steps(app: Any, pilot: Any, service: FakeVaultService) -> tuple[str, list[str]]:
+        async def rotate(**_kwargs: Any) -> Any:
+            raise _answer_lost()
+
+        service.rotate = rotate
+        notices: list[str] = []
+        app.notify = lambda message, **_kwargs: notices.append(str(message))
+        await _rotate(app, pilot)
+        status = vault_screen(app).query_one("#vault_status")
+        await wait_until(lambda: "HTTP 500" in str(status.render()))
+        return str(status.render()), notices
+
+    said, notices = await _run(steps)
+
+    assert said.startswith("It is not known whether the vault key was changed (") and said.endswith(").")
+    assert not [notice for notice in notices if "not changed" in notice or "not rotated" in notice]
+
+
 async def test_import_from_the_items_view_targets_the_open_vault() -> None:
     async def steps(app: Any, pilot: Any, service: FakeVaultService) -> str:
         await move_cursor(app, pilot, 0)

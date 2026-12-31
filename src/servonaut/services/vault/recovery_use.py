@@ -22,8 +22,8 @@ from .change_record import ChangeRecord, KeyChange, Why
 from .crypto import FINGERPRINT_BYTES, IntegrityError, VaultCryptoError
 from .display import shown_text, terminal_safe, unquoted
 from .errors import (
-    CONTACT_URL, KEY_CHANGED, OWN_IDENTITY_REPORTED, VaultUserError, add_done_before, done_before, loggable_failure,
-    vault_failure_reason,
+    CONTACT_URL, IF_KEY_NOT_CHANGED, KEY_CHANGED, OWN_IDENTITY_REPORTED, VaultUserError, add_done_before, done_before,
+    loggable_failure, vault_failure_reason,
 )
 from .format2_state import RotationOwed, clearly_refused
 from .formats import FORMAT_TWO, TWO, recovery_keys_digest, wire_bytes
@@ -612,10 +612,12 @@ async def _change_key(
         if reason == type(exc).__name__:  # never a class name as the reason
             reason = str(exc) if isinstance(exc, VaultStateError) else _STOPPED
         # A key change would stop at the first item, or at the key that was not removed.
-        may_help = not isinstance(exc, (VaultNoItemOpensError, rotation2.OtherKeysNotRemovedError))
+        # The removal of another key in the same run wraps what stopped the change.
+        may_help = not any(isinstance(error, (VaultNoItemOpensError, rotation2.OtherKeysNotRemovedError))
+                           for error in (exc, exc.__cause__))
         try:
             changed_again = await _changed_again(service._vaults, vault_id)
-        except asyncio.CancelledError as stop:
+        except (asyncio.CancelledError, KeyboardInterrupt) as stop:
             where = _where_the_key_stands(vault_id, record) if may_help else _NOT_CHANGED
             add_done_before(stop, [where, *stands([f"{reason[:1].upper()}{reason[1:].rstrip('.')}."])])
             raise
@@ -625,8 +627,14 @@ async def _change_key(
                 rotation2.DO_NOT_RESET not in result["reason"]):
             said = result["reason"].rstrip(".")
             result["reason"] = f"{said}. {rotation2.DO_NOT_RESET}"
+        if record.key is KeyChange.SENT:
+            result["vault_key_changed"] = None  # nobody knows
         if may_help and not changed_again:
-            result["next"] = f"servonaut vault rotate --vault {terminal_safe(vault_id)}"
+            if record.key is KeyChange.SENT:  # no step to take without looking
+                said = result["reason"].rstrip(".")
+                result["reason"] = f"{said}. {IF_KEY_NOT_CHANGED.format(vault=terminal_safe(vault_id))}"
+            else:
+                result["next"] = f"servonaut vault rotate --vault {terminal_safe(vault_id)}"
     else:
         result["vault_key_changed"] = True
         rotated = dict(changed or {})

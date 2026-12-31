@@ -10,7 +10,9 @@ from textual.widgets import Button, DataTable, Static
 
 from servonaut.i18n import tr
 from servonaut.screens._vault_questions import VaultQuestions
+from servonaut.services.vault.change_record import KeyChange
 from servonaut.services.vault.display import rotation_summary, terminal_safe
+from servonaut.services.vault.errors import key_change_of
 from servonaut.services.vault.team_vault_client import (
     VaultChangedMeanwhileError,
     VaultKeyChangeSuperseded,
@@ -121,6 +123,9 @@ class KeyChangePart:
             next_step = self._offer_key_change
         elif self._say_newer_refusal(exc):
             return
+        elif key_change_of(exc) is KeyChange.SENT:  # a vault of the older format passes the failure on as it came
+            self._say_key_outcome(tr("It is not known whether the vault key was changed ({reason}).", reason=reason))
+            next_step = self._offer_refresh
         else:
             # The reason can be long and name a command: it stays on the screen.
             said_already = reason.startswith(_NOT_CHANGED)

@@ -274,6 +274,22 @@ async def test_a_key_that_was_not_changed_keeps_its_reason_and_names_the_next_st
 
 
 @pytest.mark.asyncio
+async def test_a_key_change_nobody_knows_the_outcome_of_is_left_open() -> None:
+    answer = _unchanged(_TEAM)
+    answer.update(vault_key_changed=None, reason="It is not known yet whether it went through.")
+    del answer["next"]
+    app = _StyledVaultHost(_RecoverService(answer=answer))
+    notices: list[str] = []
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app, pilot)
+        app.notify = lambda message, **_kwargs: notices.append(str(message))
+        said = await _recovered(app, pilot, screen, "Recovered, but changing the vault key did not finish.")
+        assert said.endswith("It is not known yet whether it went through.")
+        assert _next(screen) == "Next: Refresh"
+        assert not [notice for notice in notices if "not changed" in notice]
+
+
+@pytest.mark.asyncio
 async def test_removed_recovery_keys_lead_to_a_new_one() -> None:
     service = _RecoverService(answer=_changed(
         _TEAM, recovery_keys_removed=["e-2"], notes=["The other recovery key was removed."]))

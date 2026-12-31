@@ -527,8 +527,8 @@ def grant_summary(results: Any) -> str:
     ``skipped`` and ``pending_confirmation`` entries).
     """
     runs = [run for run in results if isinstance(run, Mapping)] if isinstance(results, list) else []
-    granted = sum(len(run.get("accepted") or []) for run in runs)
-    every_row = [row for run in runs for row in (run.get("skipped") or [])]
+    granted = sum(len(_rows(run.get("accepted"))) for run in runs)
+    every_row = [row for run in runs for row in _rows(run.get("skipped"))]
     skipped_rows = [row for row in every_row if not isinstance(row, KeyWithheld)]
     unsupported = _unsupported(skipped_rows)
     unlisted = _unsupported(skipped_rows, UNLISTED_IDENTITY_REASON)
@@ -537,7 +537,7 @@ def grant_summary(results: Any) -> str:
     skipped = len(skipped_rows) - unsupported - unlisted - _unsupported(skipped_rows, APP_UPDATE_REASON) \
         - sum(1 for row in skipped_rows if _named_as_held(row))
     pending = [
-        entry for run in runs for entry in (run.get("pending_confirmation") or [])
+        entry for run in runs for entry in _rows(run.get("pending_confirmation"))
         if isinstance(entry, Mapping)
     ]
     # Where members stand is only said for runs that processed grants: a run that
@@ -670,7 +670,7 @@ def _update_sentence(rows: Any) -> str:
     """Who got no access because their app is too old, by name; empty if nobody."""
     names = [
         shown_text(row.get("name") or "", f"user {row.get('user_id')}")
-        for row in rows or () if isinstance(row, Mapping) and row.get("reason") == APP_UPDATE_REASON
+        for row in rows or () if _reason(row) == APP_UPDATE_REASON
     ]
     if not names:
         return ""
@@ -699,8 +699,18 @@ class ServiceSaid(KeyWithheld):
     """A row of the service's answer: *words* are its reason, said as the service's and no more."""
 
 
+def _reason(row: Any) -> str:
+    """The code a row was left out for, or "" for none this app can read: the service's rows are read here too."""
+    reason = row.get("reason") if isinstance(row, Mapping) else None
+    return reason if isinstance(reason, str) else ""
+
+
+def _rows(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
 def _named_as_held(row: Any) -> bool:
-    return isinstance(row, Mapping) and row.get("reason") in _HELD_BACK and bool(row.get("name"))
+    return _reason(row) in _HELD_BACK and bool(row.get("name"))
 
 
 def _held_sentences(rows: Any) -> list[str]:
@@ -722,7 +732,7 @@ def _held_sentences(rows: Any) -> list[str]:
 def _unsupported(rows: Any, reason: str = UNKNOWN_STATUS_REASON) -> int:
     """How many rows were left out for *reason*."""
     return sum(1 for row in rows or ()
-               if isinstance(row, Mapping) and not isinstance(row, KeyWithheld) and row.get("reason") == reason)
+               if not isinstance(row, KeyWithheld) and _reason(row) == reason)
 
 
 def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
@@ -859,6 +869,7 @@ def rotation_summary(result: Any) -> str:
     """
     answer = result if isinstance(result, Mapping) else {}
     vault = answer.get("vault") if isinstance(answer.get("vault"), Mapping) else {}
+    skipped = _rows(answer.get("skipped"))
     name = f'"{shown_text(vault["name"])}"' if vault.get("name") else "the vault"
     version = answer.get("current_version")
     sentences = [f"The key of {name} was replaced{f' (now version {version})' if type(version) is int else ''}."]
@@ -867,10 +878,9 @@ def rotation_summary(result: Any) -> str:
         if type(granted) is int:
             sentences.append(f"{_count(granted, 'person has', 'people have')} access.")
         # Those this client has its own finding about are spoken of below.
-        named = [row.get("user_id") for row in answer.get("skipped") or () if isinstance(row, Mapping)]
-        answered = answer.get("skipped_recipients")
+        named = [row.get("user_id") for row in skipped if isinstance(row, Mapping)]
         waiting = sum(
-            1 for row in (answered if isinstance(answered, list) else ())
+            1 for row in _rows(answer.get("skipped_recipients"))
             if isinstance(row, Mapping) and row.get("user_id") not in named
         )
         if waiting:
@@ -880,13 +890,13 @@ def rotation_summary(result: Any) -> str:
     for key in ("recovery_keys_line", "reported_items_note", "others_wait_note", "unnamed_holders_note"):
         if answer.get(key):
             sentences.append(str(answer[key]))
-    if unsupported := _unsupported(answer.get("skipped")):
+    if unsupported := _unsupported(skipped):
         sentences.append(_unsupported_sentence(unsupported))
-    if unlisted := _unsupported(answer.get("skipped"), UNLISTED_IDENTITY_REASON):
+    if unlisted := _unsupported(skipped, UNLISTED_IDENTITY_REASON):
         sentences.append(_unlisted_sentence(unlisted))
-    if outdated := _update_sentence(answer.get("skipped")):
+    if outdated := _update_sentence(skipped):
         sentences.append(outdated)
-    sentences += _held_sentences(answer.get("skipped"))
+    sentences += _held_sentences(skipped)
     if reported := reported_recovery_keys_sentence(answer.get("reported_recovery_keys")):
         sentences.append(reported)
     return " ".join([*sentences, *key_change_notes(answer)])

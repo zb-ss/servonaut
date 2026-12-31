@@ -3246,6 +3246,23 @@ def test_rotate_asks_about_a_returned_recovery_key_only_at_a_terminal(monkeypatc
     assert ("recovery_key" in rotate.await_args.kwargs) is asked
 
 
+@pytest.mark.parametrize("how_far", [KeyChange.SENT, KeyChange.NOT_SENT], ids=["answer lost", "refused"])
+def test_rotate_says_when_nobody_knows_whether_the_key_was_changed(monkeypatch, capsys, how_far) -> None:
+    stopped = APIError(status=500, code="server_error", message="oops")
+    note_key_change(stopped, how_far)
+    _recovery_key_service(rotate=AsyncMock(side_effect=stopped))
+    try:
+        code = vault.handle_vault_command(_parser().parse_args(["vault", "rotate", "--vault", VAULT_ID, "--yes"]))
+    finally:
+        vault.set_vault_service_factory(None)
+
+    shown = capsys.readouterr().err
+    said = ("It is not known whether the vault key was changed. If the vault key was not changed, run "
+            f"`servonaut vault rotate --vault {VAULT_ID}`.")
+    assert code == 1 and "HTTP 500" in shown
+    assert (said in shown) is (how_far is KeyChange.SENT)
+
+
 def test_recovery_of_an_older_answer_is_said_in_words(monkeypatch, capsys) -> None:
     answer = {"recovered": True, "vault_key_changed": False, "reason": "as sent", "next": "as sent too"}
 

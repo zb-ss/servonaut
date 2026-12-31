@@ -70,6 +70,7 @@ from servonaut.services.vault.errors import (
     VaultDuplicateKey, VaultKeyInUse, VaultUserError,
     done_before, key_change_of, vault_failure_reason,
     CONTACT_URL,
+    IF_KEY_NOT_CHANGED,
     NOT_CONFIRMED_YET,
 )
 from servonaut.services.vault.recovery_line import NONE_OPENS
@@ -1225,7 +1226,7 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
             _print_json({**removed, "vault_key_changed": None if unsure else False})
         reason = vault_failure_reason(exc)
         print(f"The vault recovery key is removed. {reason}" if unsure else f"{still_old}: {reason}", file=sys.stderr)
-        print(_IF_NOT_CHANGED.format(vault=vault_id) if unsure else repeat, file=sys.stderr)
+        print(IF_KEY_NOT_CHANGED.format(vault=vault_id) if unsure else repeat, file=sys.stderr)
         return _EXIT_ERROR
     except BaseException as exc:
         how_far = key_change_of(exc)
@@ -1233,7 +1234,7 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
             print(f"{still_old}. {repeat}", file=sys.stderr)
         elif how_far is KeyChange.SENT:
             print("The vault recovery key is removed. It is not known whether the change of the vault key went "
-                  f"through. {_IF_NOT_CHANGED.format(vault=vault_id)}", file=sys.stderr)
+                  f"through. {IF_KEY_NOT_CHANGED.format(vault=vault_id)}", file=sys.stderr)
         raise
     if output:
         _print_json({**removed, "vault_key_changed": True, "rotation": rotated})
@@ -1242,9 +1243,6 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
     print(f'To make a new vault recovery key: `servonaut vault escrow setup --vault {vault_id} --label '
           '"Recovery key"`.', file=sys.stderr)
     return _EXIT_OK
-
-
-_IF_NOT_CHANGED = "If the vault key was not changed, run `servonaut vault rotate --vault {vault}`."
 
 
 def _quoted(names: Any) -> str:
@@ -2844,6 +2842,9 @@ async def _handle(args: argparse.Namespace) -> int:
         if exc.status == 403 and exc.code == "forbidden":
             message = await _waiting_message(services, args)
         print(message or failed_line("Vault request failed", vault_failure_reason(exc)), file=sys.stderr)
+        if key_change_of(exc) is KeyChange.SENT and getattr(args, "vault", None):
+            print("It is not known whether the vault key was changed. "
+                  f"{IF_KEY_NOT_CHANGED.format(vault=terminal_safe(args.vault))}", file=sys.stderr)
         return _EXIT_ERROR
     except Exception as exc:  # avoid server/local exception text leaking secret material
         print(_not_an_item_id(args, exc)

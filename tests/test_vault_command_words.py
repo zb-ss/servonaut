@@ -19,6 +19,8 @@ VAULT = "22222222-2222-4222-8222-222222222222"
 # Every service sentence that changes, as it is and as the screen says it.  A new
 # or reworded one fails here: read the new form aloud, then add it.
 PAIRS = [
+    ('If the vault key was not changed, run `servonaut vault rotate --vault {vault}`.',
+     'If the vault key was not changed, choose Change vault key.'),
     ('`servonaut vault escrow list --vault {vault_word}`',
      'Recovery keys'),
     ('`servonaut vault rotate --vault {vault_word}`',

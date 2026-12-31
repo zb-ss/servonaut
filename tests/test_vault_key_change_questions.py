@@ -12,6 +12,8 @@ from servonaut.services.redaction_service import RedactionService
 from servonaut.screens._vault_questions import VaultQuestionModal, VaultQuestions
 from servonaut.services.vault.key_change_questions import KeyChangeQuestion
 from servonaut.services.vault.chain import VaultRefused
+from servonaut.services.vault.change_record import KeyChange
+from servonaut.services.vault.errors import key_change_of
 from servonaut.services.vault.removed_keys import ReturnedKey
 from servonaut.services.vault.team_vault_client import (
     VaultChangedMeanwhileError,
@@ -20,6 +22,7 @@ from servonaut.services.vault.team_vault_client import (
     VaultRotationBlockedError,
 )
 from tests.test_vault_newer_switch_off import _SwitchedService
+from tests.test_vault_recovery_keys_screen import _answer_lost
 from tests.test_vault_workspace_views import _ready
 from tests.test_vault_screen import _StyledVaultHost
 from tests._async_bounds import wait_for_layout, wait_until
@@ -436,6 +439,8 @@ _UNKNOWN_OUTCOME = VaultKeyChangeUnknown("It is not known yet whether it went th
     (_UNKNOWN_OUTCOME, "Next: Refresh"),
     (_after_removal(_UNKNOWN_OUTCOME), "Next: Refresh"),
     (VaultKeyChangeSuperseded("The key was changed by somebody else meanwhile."), ""),
+    (_answer_lost(), "Next: Refresh"),
+    (_after_removal(_answer_lost()), "Next: Refresh"),
     (_after_removal(VaultRefused("malformed")), "Next: Change vault key"),
     (VaultRotationBlockedError("The vault key was not changed: an approval is missing."), ""),
 ])
@@ -444,12 +449,15 @@ async def test_what_became_of_the_key_and_what_comes_next(refusal, next_step) ->
     app = _StyledVaultHost(service)
     async with app.run_test(size=(160, 50)) as pilot:
         screen, _ = await _change(app, service)
-        await wait_until(lambda: str(refusal)[:30] in _text(screen, "#vault_status"))
+        unknown = key_change_of(refusal) is KeyChange.SENT
+        await wait_until(lambda: ("is not known" if unknown else str(refusal)[:30]) in _text(screen, "#vault_status"))
         await pilot.pause()
         await pilot.pause()
         said = _text(screen, "#vault_status")
         if isinstance(refusal, (VaultKeyChangeUnknown, VaultKeyChangeSuperseded)):
             assert said == str(refusal)
+        elif unknown:
+            assert said.startswith("It is not known whether the vault key was changed (")
         elif refusal.__cause__ is None:
             assert said == str(refusal)  # it says "not changed" itself, so nothing is put in front
         else:

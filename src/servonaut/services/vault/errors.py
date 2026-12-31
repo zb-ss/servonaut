@@ -691,6 +691,8 @@ def refusal_code(exc: BaseException) -> str | None:
     return None
 
 
+#: After a change of the vault key nobody knows the outcome of.
+IF_KEY_NOT_CHANGED = "If the vault key was not changed, run `servonaut vault rotate --vault {vault}`."
 KEY_CHANGED = "The vault key was changed."
 
 

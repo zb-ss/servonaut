@@ -65,6 +65,19 @@ def describe_run(result: dict[str, Any], vault: Mapping[str, Any]) -> dict[str, 
     return result
 
 
+def _answered(answer: Any) -> dict[str, Any]:
+    """What a grants answer says of each person, as far as this app can read it.
+
+    Nothing else is taken over: what a run reports beside it are this app's own findings.
+    """
+    def rows(key: str) -> list[Mapping[str, Any]]:
+        listed = answer.get(key) if isinstance(answer, Mapping) else None
+        return [row for row in listed if isinstance(row, Mapping)] if isinstance(listed, list) else []
+
+    accepted = [row for row in rows("accepted") if type(row.get("recipient_user_id")) is int]
+    return {"accepted": accepted, "skipped": rows("skipped")}
+
+
 class GrantProcessor:
     """Prepare grants without prompting or hiding any recipient decision.
 
@@ -227,18 +240,17 @@ class GrantProcessor:
         body = {"version": version, "grants": grants}
         if chain is not None:
             body["format"] = chain.format
-        result = await self._vaults._signed("POST", f"/api/v1/vaults/{vault['vault_id']}/grants", body)
+        result = _answered(await self._vaults._signed("POST", f"/api/v1/vaults/{vault['vault_id']}/grants", body))
         if chain is not None:
             entries = {row.get("user_id"): row for row in vault.get("roster", []) if isinstance(row, Mapping)}
             result["skipped"] = [
-                newer_grants.left_out(
-                    entries.get(row.get("recipient_user_id")) or {"user_id": row.get("recipient_user_id")})
-                if row.get("reason") == "identity_keys_missing" else row
-                for row in result.get("skipped") or []
+                newer_grants.left_out(entries.get(who, {"user_id": who}))
+                if type(who := row.get("recipient_user_id")) is int and row.get("reason") == "identity_keys_missing"
+                else row for row in result["skipped"]
             ]
         self._note_named(vault, result, grants, chain is not None)
         result["pending_confirmation"] = pending
-        result["skipped"] = [*(result.get("skipped") or []), *unsupported]
+        result["skipped"] = [*result["skipped"], *unsupported]
         return describe_run(result, vault)
 
     def _note_named(
@@ -249,7 +261,7 @@ class GrantProcessor:
 
         if not first_recipients.switched_on(self._vaults):
             return
-        taken = {row.get("recipient_user_id") for row in result.get("accepted") or () if isinstance(row, Mapping)}
+        taken = {row["recipient_user_id"] for row in result["accepted"]}
         try:
             ids = {str(row["recipient_identity_id"]) for row in grants if row["recipient_user_id"] in taken}
             met = first_recipients.judge(self._vaults, vault, ids, newer=newer)

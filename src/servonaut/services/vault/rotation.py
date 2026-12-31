@@ -410,7 +410,9 @@ def after_removal(vault_id: str, removed: Sequence[str], exc: Exception | None) 
     then = "and the vault key still has to be changed" if refused else "and if the vault key was not changed, change it"
     reason = "" if exc is None else vault_failure_reason(exc).strip().rstrip(".")
     command = f"`servonaut vault rotate --vault {command_word(vault_id)}`"
-    return f"{reason[:1].upper()}{reason[1:]}{'. ' if reason else ''}{said}, {then}: run {command}."
+    # Such a reason names its own first step; the key change alone would stop there again.
+    run = "" if isinstance(exc, rotation2.OtherKeysNotRemovedError) else f": run {command}"
+    return f"{reason[:1].upper()}{reason[1:]}{'. ' if reason else ''}{said}, {then}{run}."
 
 
 def removed_and_changed(removed: Sequence[str]) -> str:
