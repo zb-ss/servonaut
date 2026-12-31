@@ -131,7 +131,8 @@ async def test_a_read_since_the_change_stands(tmp_path: Path) -> None:
     assert _held(service)["people"] == people
 
 
-@pytest.mark.parametrize(("number", "end"), [(5, "Person 5."), (6, "Person 5 and 1 more."), (500, " and 495 more.")])
+@pytest.mark.parametrize(
+    ("number", "end"), [(5, "Person 5 (user 5)."), (6, "Person 5 (user 5) and 1 more."), (500, " and 495 more.")])
 def test_a_long_list_is_counted_and_kept_whole_in_the_data(number: int, end: str) -> None:
     gone = [{"user_id": at, "display_name": f"Person {at}", "email": ""} for at in range(1, number + 1)]
 
@@ -171,9 +172,9 @@ def test_a_grant_run_and_an_ssh_key_change_say_the_line() -> None:
     gone = [{"user_id": 7, "display_name": "Sam", "email": ""}]
     run = {"vault": {"kind": "team", "name": "Ops"}, "no_longer_listed": gone, "grants_processed": False}
 
-    assert f"{_LINE}Sam." in grant_summary([run])
-    assert f'In the vault "Ops": {_LINE}Sam.' in grant_summary([run, {**run, "no_longer_listed": []}])
-    assert f"{_LINE}Sam." in vault_key_rotated_first({"vault_key_rotated": True, "no_longer_listed": gone})
+    assert f"{_LINE}Sam (user 7)." in grant_summary([run])
+    assert f'In the vault "Ops": {_LINE}Sam (user 7).' in grant_summary([run, {**run, "no_longer_listed": []}])
+    assert f"{_LINE}Sam (user 7)." in vault_key_rotated_first({"vault_key_rotated": True, "no_longer_listed": gone})
 
 
 def _released_app() -> Any:
@@ -220,7 +221,7 @@ def test_an_upgrade_says_the_line() -> None:
     result = {"vault": "the vault", "version": 2, "recipients": ["you"], "own_user_id": 1, "personal": False,
               "no_longer_listed": [{"user_id": 7, "display_name": "Sam", "email": ""}]}
 
-    assert f"{_LINE}Sam." in upgrade.describe_done(result)
+    assert f"{_LINE}Sam (user 7)." in upgrade.describe_done(result)
 
 
 @pytest.mark.asyncio

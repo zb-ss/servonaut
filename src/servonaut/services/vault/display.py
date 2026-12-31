@@ -788,11 +788,7 @@ def reported_recovery_keys_sentence(keys: Any, vault: str = "the vault") -> str:
 
 
 def _quoted_labels(rows: list[Mapping[str, Any]]) -> list[str]:
-    quoted = []
-    for key in rows:
-        note_said("key", key.get("label"))
-        quoted.append(f'"{unquoted(shown_text(key.get("label"), "unnamed"))}"')
-    return quoted
+    return [f'"{unquoted(shown_text(key.get("label"), "unnamed"))}"' for key in rows]
 
 
 def _how_to_remove(rows: list[Mapping[str, Any]]) -> str:
@@ -868,17 +864,33 @@ def first_recipients_sentence(people: Any) -> str:
     return f"For the first time from this computer: {names}{f' and {more} more' if more > 0 else ''}."
 
 
-#: Names inside sentences the services wrote whole: labels of recovery keys and people who are gone.
+#: Names inside sentences the services handed out finished, each in the ways it is written there.
 #: No screen has to have read them anywhere else, so demo mode learns them here.  In memory only.
-_SAID_NAMES: dict[tuple[str, str], None] = {}
+_SAID_NAMES: dict[tuple[str, tuple[str, ...]], None] = {}
 
 
-def note_said(kind: str, name: object) -> None:
-    if isinstance(name, str) and name.strip():
-        _SAID_NAMES[kind, name] = None
+def note_said(kind: str, *forms: object) -> None:
+    if said := tuple(form for form in forms if isinstance(form, str) and form.strip()):
+        _SAID_NAMES[kind, said] = None
 
 
-def said_names() -> list[tuple[str, str]]:
+def _named(rows: Any) -> list[Mapping[str, Any]]:
+    return [row for row in rows if isinstance(row, Mapping)] if isinstance(rows, (list, tuple)) else []
+
+
+def note_people(answer: Mapping[str, Any]) -> None:
+    """Before a finished sentence about a key change is handed out: the names it holds."""
+    for row in _named(answer.get("first_recipients")):
+        note_said("person", row.get("name"), first_recipient_label(row))
+    for row in _named(answer.get("no_longer_listed")):
+        note_said("person", row.get("display_name"), _gone_label(row))
+    for row in _named(answer.get("skipped")):
+        note_said("person", row.get("name"))
+    for row in _named(answer.get("reported_recovery_keys")):
+        note_said("key", row.get("label"))
+
+
+def said_names() -> list[tuple[str, tuple[str, ...]]]:
     return list(_SAID_NAMES)
 
 
@@ -886,15 +898,19 @@ def _in_vault(run: Mapping[str, Any]) -> str:
     return f"In {_quoted_vault(run)}: "
 
 
+def _gone_label(row: Mapping[str, Any]) -> str:
+    """Name and address, else name and user id: no list shows any more which account it was."""
+    if row.get("email"):
+        return terminal_safe(member_label(row))
+    return first_recipient_label({"name": row.get("display_name"), "user_id": row.get("user_id")})
+
+
 def no_longer_listed_sentence(rows: Any) -> str:
     """Who held the key when last read here and is not listed any more; empty if nobody."""
     listed = [row for row in _rows(rows) if isinstance(row, Mapping)]
     if not listed:
         return ""
-    for row in listed:
-        for key in ("display_name", "name"):
-            note_said("person", row.get(key))
-    names = ", ".join(terminal_safe(member_label(row)) for row in listed[:_FIRST_NAMED])
+    names = ", ".join(_gone_label(row) for row in listed[:_FIRST_NAMED])
     more = f" and {len(listed) - _FIRST_NAMED} more" if len(listed) > _FIRST_NAMED else ""
     return (
         f"Had access when this computer last read the vault, is no longer listed and gets no new key: {names}{more}.")

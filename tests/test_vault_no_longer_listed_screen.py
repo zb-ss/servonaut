@@ -92,11 +92,13 @@ def test_demo_mode_hides_the_vault_and_the_person_in_the_toast_of_an_automatic_r
 
 # Each of these can't be picked out of a finished sentence: too short, all digits, an unusual or cut address.
 _HARD_PEOPLE = [("Qx", ""), ("4711", ""), ("张伟", ""), ("Zelda Quill", "zelda@corp"),
-                ("", "zelda@localhost"), ("Zelda Quill", "q" * 90 + "@example.org")]
+                ("", "zelda@localhost"), ("Zelda Quill", "q" * 90 + "@example.org"),
+                ("Zelda O'Quill", "zelda.o'quill@example.org"), ("", "zelda!quill@example.org")]
+_HARD_PEOPLE_IDS = ["short", "digits", "two signs", "no dot", "address only", "cut", "apostrophe", "other sign"]
 _HARD_VAULTS = [{"name": "QZ"}, {"name": "42"}, {"name": "Q" * 90 + " tail"}, {"team_name": "Zz"}]
 
 
-@pytest.mark.parametrize("person", _HARD_PEOPLE, ids=["short", "digits", "two signs", "no dot", "address only", "cut"])
+@pytest.mark.parametrize("person", _HARD_PEOPLE, ids=_HARD_PEOPLE_IDS)
 @pytest.mark.parametrize("named", _HARD_VAULTS, ids=["short vault", "number vault", "long vault", "team"])
 def test_demo_mode_leaves_nothing_of_a_hard_name_address_or_vault(person, named) -> None:
     host = SimpleNamespace(notify=MagicMock(), demo_mode=True, redaction_service=RedactionService())
@@ -115,9 +117,10 @@ def test_demo_mode_leaves_nothing_of_a_hard_name_address_or_vault(person, named)
         assert "no longer listed" in shown
         for value in real:
             assert value[:12] not in shown, shown
+        assert not re.search("zelda|quill|corp", shown, re.IGNORECASE), shown
 
 
-@pytest.mark.parametrize("person", _HARD_PEOPLE, ids=["short", "digits", "two signs", "no dot", "address only", "cut"])
+@pytest.mark.parametrize("person", _HARD_PEOPLE, ids=_HARD_PEOPLE_IDS)
 @pytest.mark.parametrize("named", _HARD_VAULTS, ids=["short vault", "number vault", "long vault", "team"])
 def test_demo_mode_leaves_nothing_of_a_hard_name_in_the_access_notice(person, named) -> None:
     name, email = person
@@ -130,6 +133,7 @@ def test_demo_mode_leaves_nothing_of_a_hard_name_in_the_access_notice(person, na
     assert all(" and " in line and " now have access to " in line for line in shown[1:])
     for value in filter(None, (name, email, other["display_name"], other["email"], *named.values())):
         assert all(value[:12] not in line for line in shown), shown
+    assert not re.search("zelda|quill|corp", " ".join(shown), re.IGNORECASE), shown
 
 
 def _access_notices(*groups: list[dict], vault: dict) -> list[str]:
@@ -151,6 +155,41 @@ def test_a_notice_is_not_mixed_up_with_an_earlier_one_of_similar_names(earlier: 
     for line in (first, second):
         assert not {"Alex", "Kim", "Lee"} & set(line.replace(",", " ").split()), line
     assert second.count(", ") + second.count(" and ") == len(now) - 1
+
+
+@pytest.mark.parametrize("failed", [False, True], ids=["it went on", "it stopped"])
+@pytest.mark.parametrize("person", [("Li", ""), ("Qx", "zed@corp"), ("Zelda O'Quill", "zelda.o'quill@example.org"),
+                                    ("Bo and Kim", ""), ("42", "")], ids=lambda person: person[0])
+def test_a_finished_sentence_of_the_services_hides_everybody_too(person: tuple[str, str], failed: bool) -> None:
+    """Said by the making of a recovery key and by a failure after the key change: only the text reaches a screen."""
+    name, email = person
+    change = {"first_recipients": [{"user_id": 17243, "name": name}, {"user_id": 9, "name": "Kim"}],
+              "no_longer_listed": [{"user_id": 17244, "display_name": name, "email": email},
+                                   {"user_id": 9, "display_name": "Bo", "email": ""}],
+              "reported_recovery_keys": [{"label": "Qx", "remove_command": "servonaut x"}]}
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+    if failed:
+        with pytest.raises(VaultUserError) as raised, _after_key_change(change):
+            raise VaultUserError("the server could not be reached")
+        said = str(raised.value)
+    else:
+        said = recovery_setup._removed_and_changed(["the paper key"], change)
+    assert f"{name} (user 17243)" in said  # real outside demo mode
+
+    shown = scrub_for_demo(app, said)
+
+    assert "For the first time from this computer" in shown and "is no longer listed" in shown
+    left = {name, "Kim", "Bo", "Li", "Qx", "Zelda", "Quill", "zed", "corp", "17243", "17244"}
+    assert not left & set(re.findall(r"\w+", shown)), shown
+
+
+def test_an_address_with_an_apostrophe_is_hidden_whole_and_quotation_marks_stay() -> None:
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+
+    shown = scrub_for_demo(app, "Ask zelda.o'quill@example.org or 'mia@example.org'.")
+
+    assert "zelda" not in shown and "quill" not in shown and "mia" not in shown
+    assert re.fullmatch(r"Ask \S+@example\.com or '\S+@example\.com'\.", shown), shown
 
 
 def test_every_notice_of_a_run_over_many_vaults_is_without_names() -> None:
@@ -215,7 +254,7 @@ async def test_the_outcome_on_the_screen_is_without_names_of_any_kind(what: str,
         await (screen._rotate("v-team-owner") if what == "key change" else screen._process_grants("v-team-owner"))
         await wait_until(lambda: "is no longer listed" in str(status.render()))
         if switched_on_later:
-            assert "Bo and Kim, Bo, Qx" in str(status.render())  # real outside demo mode
+            assert "Bo and Kim (user 3), Bo (user 3), Qx (user 3)" in str(status.render())  # real outside demo mode
             app.demo_mode, app.redaction_service = True, RedactionService()
             screen.refresh_after_demo_toggle()
 
@@ -239,7 +278,9 @@ def test_demo_mode_exchanges_the_whole_name(name: str) -> None:
 
     for shown in (toast, line):
         assert "Zelda" not in shown
-    assert f"key: {name}." not in line and f'the vault "{name}"' not in toast
+    assert not re.search(rf"key: {re.escape(name)}\b", line)
+    # A vault called by a word of the app keeps that name, as in the list of vaults.
+    assert (f'the vault "{name}"' in toast) is (name in ("Personal", "Vault"))
 
 
 def test_demo_mode_exchanges_the_names_before_the_computer_name_is_taken_out() -> None:

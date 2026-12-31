@@ -62,6 +62,7 @@ from .display import (
     key_change_notes,
     key_change_required,
     may_change_vault_key,
+    note_people,
     own_identity_reported,
     shown_text,
     terminal_safe,
@@ -373,6 +374,7 @@ def _after_key_change(key_change: Mapping[str, Any] | None) -> Iterator[None]:
     except Exception as exc:
         if key_change is None:
             raise
+        note_people(key_change)
         changed = vault_key_rotated_first({
             "vault_key_rotated": True, "members_skipped": key_change.get("skipped"),
             "first_recipients": key_change.get("first_recipients"),

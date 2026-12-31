@@ -165,7 +165,8 @@ _S3_URI_RE = re.compile(r"s3://([a-z0-9][a-z0-9\-\.]{2,62}[a-z0-9])")
 # first by the URL regex (order matters in scrub_stream pipeline).
 # Idempotent: local parts already in _fake_names pass through unchanged.
 _EMAIL_RE = re.compile(
-    r"\b([A-Za-z0-9._%+\-]+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b"
+    # An apostrophe only between two letters (o'brien): elsewhere it is a quotation mark.
+    r"\b((?:[A-Za-z0-9._%+\-]|(?<=[A-Za-z0-9])['’](?=[A-Za-z0-9]))+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b"
 )
 
 
@@ -231,6 +232,11 @@ _APP_NAMES = frozenset({
 _SHORTEST_NAME = 3
 # Text a learned name is never swapped inside: the email and URL rules handle it.
 _WHOLE_TOKENS = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|https?://[^\s'\"<>]+"
+
+
+def is_app_name(name: str) -> bool:
+    """Whether *name* is a word of the app, which says nothing about anybody."""
+    return name.strip() in _APP_NAMES
 
 
 def is_learnable_name(name: object) -> bool:
@@ -1235,6 +1241,12 @@ class RedactionService:
             fake_local = self.redact_name(local)
             return f"{fake_local}@example.com"
         return _EMAIL_RE.sub(_replace, text)
+
+    def whole_email(self, address: str) -> str:
+        """The stand-in for *address* alone, also for one the pattern would only find a part of."""
+        if _EMAIL_RE.fullmatch(address):
+            return self.redact_email(address)
+        return f"{self.redact_name(address)}@example.com"
 
     def redact_resource_name(self, text: str) -> str:
         """Redact S3 bucket names via explicit s3:// URIs only.

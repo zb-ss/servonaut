@@ -10,7 +10,7 @@ import copy
 from typing import Any, Iterable, Mapping
 
 from servonaut.i18n import tr
-from servonaut.services.redaction_service import LearnedNames, is_learnable_name
+from servonaut.services.redaction_service import LearnedNames, is_app_name, is_learnable_name
 from servonaut.services.vault.display import (
     NAME_LENGTH, said_names, shown_text, terminal_safe, unquoted,
 )
@@ -25,9 +25,9 @@ def learned_names(app: Any) -> LearnedNames:
     if redactor is not None and hasattr(redactor, "use_names"):
         redactor.use_names(learned)
         is_stand_in = getattr(redactor, "is_stand_in", lambda _name: False)
-        for kind, name in said_names():
-            if not is_stand_in(name):
-                learned.learn_forms(kind, _forms(name))
+        for kind, names in said_names():
+            if not is_stand_in(names[0]):
+                learned.learn_forms(kind, dict.fromkeys(form for name in names for form in _forms(name)))
     return learned
 
 
@@ -98,9 +98,10 @@ def _exchanged_field(redactor: Any, key: str, item: Any, below: str) -> Any:
         return redactor.stand_in_number(item)
     if isinstance(item, str) and item.strip():
         if key == "email":
-            swapped = redactor.redact_email(item)
-            return swapped if swapped != item else redactor.whole_stand_in("person", item)
+            return redactor.whole_email(item)
         kind = _NAME_BELOW.get(below, "person") if key == "name" else _NAMES.get(key)
+        if kind == "vault" and is_app_name(item):  # the list shows it so too
+            return item
         return redactor.whole_stand_in(kind, item) if kind else item
     return _exchanged(redactor, item, key)
 

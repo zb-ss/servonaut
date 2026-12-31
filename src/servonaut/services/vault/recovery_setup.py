@@ -19,7 +19,7 @@ from servonaut.services.api_client import APIError
 from . import key_change_items, recovery_key_admin, rotation2, upgrade
 from .chain import VerifiedChain, VerifiedRecoveryKey
 from .display import (
-    first_recipients_sentence, key_change_notes, no_longer_listed_sentence, note_said,
+    first_recipients_sentence, key_change_notes, no_longer_listed_sentence, note_people, note_said,
     reported_recovery_keys_sentence, terminal_safe,
 )
 from .change_record import KeyChange
@@ -387,6 +387,7 @@ def _change_due(vault_id: str, said: str = _CHANGE_DUE) -> str:
 def _found_by(changed: Any) -> str:
     """What the key change found, to go on with a sentence: who got it for the first time and which keys to mind."""
     answer = changed if isinstance(changed, Mapping) else {}
+    note_people(answer)
     said = [first_recipients_sentence(answer.get("first_recipients")),
             no_longer_listed_sentence(answer.get("no_longer_listed")),
             reported_recovery_keys_sentence(answer.get("reported_recovery_keys")), *key_change_notes(answer)]
