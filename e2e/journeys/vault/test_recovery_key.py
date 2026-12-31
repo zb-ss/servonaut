@@ -113,6 +113,12 @@ async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
     approved = on_terminal(journey, new_home, servonaut_cmd, "vault", "grants", "process", "--vault", vault_id)
     assert approved.prompts, approved.text
 
+    # The recovery key is all that opens the vault now, so it can't be removed.
+    listed = _json(cli(new_home, "vault", "escrow", "list", "--vault", vault_id, "--json"))["recovery_keys"]
+    kept = cli(new_home, "vault", "escrow", "remove", "--vault", vault_id, "--key", listed[0]["id"], "--yes")
+    assert kept.returncode != 0 and "can only be opened with a vault recovery key" in kept.stderr, kept.describe()
+    assert cast.cloud._escrows[vault_id] == [listed[0]["escrow_id"]]
+
     code, text = recover()
     assert code == 0, text
 

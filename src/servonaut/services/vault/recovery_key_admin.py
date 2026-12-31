@@ -9,6 +9,7 @@ from typing import Any
 
 from servonaut.services.api_client import APIError
 
+from .app_update import client_switch
 from .chain import FORMAT_TWO, VerifiedChain
 from .display import shown_text, terminal_safe
 from .errors import VaultUserError, vault_failure_reason
@@ -16,6 +17,7 @@ from .format2_state import removal_refused
 from .removed_keys import (
     Revocation, command_key, excluded_ids, listed_rows, live_keys, may_remove, quoted_label, revocation, short_id,
 )
+from .start_over import only_recovery_key_opens
 from .state_note import disk_failed, removal_not_noted
 from .team_vault_client import current_identity
 
@@ -32,6 +34,14 @@ _AMBIGUOUS_KEY = (
     "`servonaut vault escrow list --vault {vault} --json` shows."
 )
 _NOT_OWNER = "Only the team's owner can remove a vault recovery key: ask the team's owner."
+_ONLY_WAY_IN = (
+    "This vault can only be opened with a vault recovery key right now, so none is removed. Nothing was changed. "
+    "First open it with `servonaut vault escrow recover --vault {vault}`."
+)
+_ONLY_WAY_IN_PERSONAL = (
+    "Your personal vault can only be opened with its own vault recovery key right now, so none is removed. "
+    "Nothing was changed."
+)
 _NEWER_FORMAT = (
     "A vault recovery key of this vault cannot be removed yet: this version of Servonaut cannot change "
     "this vault's key afterwards. Nothing was changed."
@@ -134,7 +144,8 @@ async def remove_key(
     The caller changes the vault key next: only that ends what the removed key
     can open.  A key already removed at the service counts as removed.  So does
     one whose removal was not clearly refused: the person asked for it, and it
-    must get no new key.
+    must get no new key.  While only a recovery key opens the vault, none is
+    removed.
     """
     vault = await vaults.get_vault(vault_id)
     getattr(vaults, "require_openable", lambda _vault: None)(vault)  # its list is empty here, not its keys gone
@@ -143,6 +154,10 @@ async def remove_key(
     if not may_remove(vault):
         raise VaultUserError(_NOT_OWNER)
     row = _named(vault, key)
+    if only_recovery_key_opens(vault, client_switch(vaults)):
+        personal = vault.get("kind") == "personal"
+        raise VaultUserError((_ONLY_WAY_IN_PERSONAL if personal else _ONLY_WAY_IN).format(
+            vault=terminal_safe(vault_id)))
     escrow_id = str(row["escrow_id"])
     label = quoted_label(row.get("label"))
     left_out = excluded_ids(vaults, vault_id) | {escrow_id}

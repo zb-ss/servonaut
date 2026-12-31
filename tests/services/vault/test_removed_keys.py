@@ -388,6 +388,46 @@ async def test_nothing_is_sent_without_a_yes_to_a_known_key(
     assert client.sent == []
 
 
+def closed(kind: str, state: str, **more: Any) -> dict[str, Any]:
+    recovery = {"state": state, "escrow_ids": [KEPT] if state == "escrow" else []}
+    return listing(KEPT, **{"kind": kind, "my_grant": None, "access_recovery": recovery, **more})
+
+
+@pytest.mark.parametrize("others", [(), ("44444444-4444-4444-8444-444444444444",)], ids=["last", "one_of_two"])
+@pytest.mark.parametrize("kind, words", [
+    ("team", f"First open it with `servonaut vault escrow recover --vault {VAULT_ID}`."),
+    ("personal", "Your personal vault can only be opened with its own vault recovery key"),
+])
+@pytest.mark.asyncio
+async def test_no_key_is_removed_while_only_a_recovery_key_opens_the_vault(
+    vaults: Any, kind: str, words: str, others: tuple,
+) -> None:
+    listed = closed(kind, "escrow")
+    listed["escrow"] += listing(*others)["escrow"] if others else []
+    client = Client(vaults._state, listed)
+    asked: list = []
+
+    with pytest.raises(VaultUserError) as refused:
+        await recovery_key_admin.remove_key(
+            client, VAULT_ID, "33333333", confirm=lambda *shown: asked.append(shown) or True)
+
+    assert words in str(refused.value) and "Nothing was changed." in str(refused.value)
+    assert not asked and not client.sent
+    assert vaults._state.removed_recovery_keys(VAULT_ID) == frozenset({GONE})
+
+
+@pytest.mark.parametrize("listed", [
+    closed("team", "another_admin"), closed("team", "held_by_member", member=1),
+    closed("team", "escrow", my_grant={"version": 1}),
+], ids=["another_admin", "member", "open_here"])
+@pytest.mark.asyncio
+async def test_a_key_is_removed_where_somebody_can_still_open_the_vault(vaults: Any, listed: dict) -> None:
+    client = Client(vaults._state, listed)
+
+    assert await recovery_key_admin.remove_key(client, VAULT_ID, "33333333", confirm=lambda *_shown: True)
+    assert client.sent == [("DELETE", KEPT)]
+
+
 @pytest.mark.asyncio
 async def test_the_list_says_the_state_of_each_key(vaults: Any) -> None:
     third = "55555555-5555-4555-8555-555555555555"

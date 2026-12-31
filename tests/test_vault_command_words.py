@@ -154,6 +154,8 @@ PAIRS = [
      "this vault cannot be opened on this computer yet: a member's vault identity was registered again, with the same keys, and this computer has not approved that. Once the member confirms that they did this, approve it with Process grants"),
     ('Access to this vault came from a member whose vault identity was reported. Change the vault key now: `servonaut vault rotate --vault {vault_id}`. Until then nothing is written to it and nobody is given access.',
      'Access to this vault came from a member whose vault identity was reported. Change the vault key now: choose Change vault key. Until then nothing is written to it and nobody is given access.'),
+    ('This vault can only be opened with a vault recovery key right now, so none is removed. Nothing was changed. First open it with `servonaut vault escrow recover --vault {vault}`.',
+     'This vault can only be opened with a vault recovery key right now, so none is removed. Nothing was changed. First open it with Recover this vault.'),
     ('The service shows this vault as recovered with its recovery key, with its key not changed yet. Finish with `servonaut vault escrow recover --vault {vault_id}`.',
      'The service shows this vault as recovered with its recovery key, with its key not changed yet. Finish with Recover this vault.'),
     ('the access you were given comes from a member whose vault identity was reported as lost or compromised; compare their safety number and approve it with Process grants on the Vault screen or `servonaut vault grants process`',
