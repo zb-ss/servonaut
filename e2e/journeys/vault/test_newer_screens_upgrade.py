@@ -99,7 +99,7 @@ async def test_the_upgrade_is_reviewed_confirmed_and_makes_a_new_recovery_key(
         label.query_one("#vault_key_label_continue", Button).press()
         key = await wait_for_async(
             lambda: app.screen if isinstance(app.screen, NewRecoveryKeyModal)
-            and app.screen.query("#vault_recovery_confirm") else None, desc="the new key", timeout=60)
+            and app.screen.is_mounted else None, desc="the new key", timeout=60)
         for index in key._checks:
             key.query_one(f"#vault_recovery_group_{index}", Input).value = key._groups[index]
         key.query_one("#vault_recovery_confirm", Button).press()

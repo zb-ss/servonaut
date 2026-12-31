@@ -63,7 +63,7 @@ async def _open_picker(app):
     await wait_for_async(lambda: screen._table_mode == "items" and len(screen._items) == 3, desc="three keys loaded")
     screen.query_one("#vault_delete_keys", Button).press()
     modal = await wait_for_async(
-        lambda: app.screen if isinstance(app.screen, BulkActionModal)
+        lambda: app.screen if isinstance(app.screen, BulkActionModal) and app.screen.is_mounted
         and bool(app.screen.query("#bulk_action_list"))
         and app.screen.query_one("#bulk_action_list", SelectionList).option_count == 3
         and bool(app.screen.query("#bulk_action_preset")) else None,
@@ -99,7 +99,7 @@ async def test_duplicate_copies_preset_selects_the_unbound_copies_and_deletes_th
         )
 
         modal.query_one("#bulk_action_submit", Button).press()
-        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen is not modal
+        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen.is_mounted and app.screen is not modal
                              and bool(app.screen.query("#bulk_action_confirm_input")), desc="usage reviewed")
         review = app.screen
         review.query_one("#bulk_action_confirm_input", Input).value = "DELETE"
