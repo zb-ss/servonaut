@@ -238,8 +238,8 @@ async def test_no_network_keeps_the_stored_list_and_says_so(world, monkeypatch, 
     app = _Host()
     async with app.run_test(size=size) as pilot:
         screen = await _ready(app, pilot)
-        await wait_until(lambda: screen._problem is not None)
-        await pilot.pause()
+        # The list is read once more between the failed fetch and the notice about it.
+        await wait_until(lambda: "Could not reach connectors.example.test" in _words(app))
         said = _words(app)
         assert "Could not reach connectors.example.test (no connection)." in said
         assert "stays in use" in said
@@ -404,8 +404,8 @@ async def test_a_whole_row_stays_under_a_tall_notice(world, monkeypatch, blocked
     app = _Host()
     async with app.run_test(size=(100, 30)) as pilot:
         screen = await _ready(app, pilot)
-        await wait_until(lambda: screen._problem is not None)
-        await pilot.pause()
+        # The list is read once more between the failed fetch and the notice about it.
+        await wait_until(lambda: "Could not reach connectors.example.test" in _words(app))
         listing = screen.query_one("#connectors_list", OptionList)
         assert listing.scrollable_content_region.height >= 2
         assert _inside(app, listing)
