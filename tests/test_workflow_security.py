@@ -26,6 +26,7 @@ ALL_WORKFLOWS = sorted(WORKFLOWS.glob("*.yml"))
 # packaging workflows and the local composite action carry their own pins.
 SHA_PINNED_WORKFLOWS = (
     "ci.yml",
+    "connector-kit-release.yml",
     "desktop-probe.yml",
     "leak-guard.yml",
     "publish.yml",
@@ -582,6 +583,32 @@ def test_ci_runs_native_job_object_containment_only_on_windows() -> None:
     assert 'tests/desktop/test_process_tree.py::test_windows_native_job_object_reclaims_child_and_grandchild' in step
 
 
+def test_ci_runs_the_connector_tests_on_every_native_runner() -> None:
+    job = _jobs((WORKFLOWS / 'ci.yml').read_text(encoding='utf-8'))['native-runtime']
+    assert 'os: [macos-latest, macos-15-intel, windows-latest]' in job
+    steps = _steps(job)
+    names = [next(
+        (line for line in step.splitlines() if 'name:' in line), '') for step in steps]
+    step = next(step for step in steps if 'name: Run native connector tests' in step)
+    assert ' '.join(step.split()).endswith(
+        'run: >- python -m pytest --tb=short -q --timeout=120'
+        ' tests/connectors tests/desktop/test_process_tree.py'
+    )
+    assert 'if:' not in step
+    position = steps.index(step)
+    assert 'name: Run native runtime tests' in names[position - 1]
+
+
+def test_ci_runs_the_real_connector_installer_on_each_system() -> None:
+    job = _jobs((WORKFLOWS / 'ci.yml').read_text(encoding='utf-8'))['real-installer']
+    assert 'os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]' in job
+    assert 'timeout-minutes: 20' in job
+    step = next(step for step in _steps(job) if 'name: Run the real installer' in step)
+    assert 'SERVONAUT_REAL_INSTALLER: "1"' in step  # without it every test skips
+    assert 'python -m pytest --tb=short -q tests/connectors/native' in step
+    assert 'if:' not in job and 'continue-on-error' not in job
+
+
 def test_ci_runs_the_browser_journeys_in_their_own_job() -> None:
     jobs = _jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
     # Together the two end-to-end jobs run every pull-request journey once.
@@ -828,3 +855,27 @@ def test_ci_coverage_shards_get_a_longer_per_test_timeout() -> None:
     (step,) = [s for s in _steps(jobs["unit"]) if "name: Run tests with coverage" in s]
     assert "--timeout=180" in step
     assert "--cov=servonaut" in step
+
+
+def test_the_connector_kit_is_published_only_on_request_without_a_token() -> None:
+    source = (WORKFLOWS / "connector-kit-release.yml").read_text(encoding="utf-8")
+    assert _top_level_block(source, "on")[0] == "workflow_dispatch:"
+    assert "type: boolean\n        default: true\n" in source
+    assert "secrets." not in source
+    jobs = _jobs(source)
+    assert "id-token" not in jobs["build"]
+    publish = jobs["publish"]
+    assert "if: ${{ !inputs.dry_run }}" in publish
+    assert "environment: connector-kit-pypi" in publish
+    assert "permissions:\n      id-token: write\n" in publish
+    assert "actions/checkout@" not in publish and "run:" not in publish
+
+
+def test_the_connector_kit_release_takes_master_and_locked_build_tools() -> None:
+    source = (WORKFLOWS / "connector-kit-release.yml").read_text(encoding="utf-8")
+    build = _jobs(source)["build"]
+    assert "fetch-depth: 0" in build
+    assert 'git merge-base --is-ancestor "${GITHUB_SHA}" origin/master' in build
+    assert "--require-hashes" in build and "--no-isolation" in build
+    assert "packaging/standalone_cli/requirements/wheel-build-tools.txt" in build
+    assert "pip install build" not in build

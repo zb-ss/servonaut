@@ -1631,9 +1631,12 @@ def test_single_flight_join_shares_probe_independently_of_key_lock(
 
 def test_atexit_terminates_in_flight_dpkg_query_process_group(tmp_path: Path) -> None:
     pid_file = tmp_path / "sleeper.pid"
+    # In place only once the number is in it: the parent may exit as soon as the file is there.
     sleeper_script = (
         "import os, pathlib, time\n"
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+        f"unfinished = pathlib.Path({str(pid_file.with_suffix('.part'))!r})\n"
+        "unfinished.write_text(str(os.getpid()), encoding='utf-8')\n"
+        f"unfinished.replace({str(pid_file)!r})\n"
         "time.sleep(30)\n"
     )
     parent_script = (

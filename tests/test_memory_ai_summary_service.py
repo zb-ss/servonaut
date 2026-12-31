@@ -30,6 +30,7 @@ from servonaut.services.memory.interfaces import (
     BackendMaintenance,
     BetaWaitlist,
     MemoryBackendError,
+    ReservedInstanceIdError,
     UpsellRequired,
     ValidationFailed,
 )
@@ -526,6 +527,24 @@ def _run_summary(service, retrieval, *, source="vault", passphrase_provider=None
 def disclosed(service):
     service.confirm_provider_disclosure_shown("i-123")
     return service
+
+
+@pytest.mark.parametrize("server_id", ["a/../b", "..", "web 1", "sync", ""])
+@pytest.mark.parametrize("call", [
+    lambda service, server_id: service.request_consent_token(server_id, "client"),
+    lambda service, server_id: service.dispatch_summary(
+        server_id, "token", "client", passphrase="made up",
+    ),
+    lambda service, server_id: service.get_latest_summary(server_id),
+], ids=["consent", "dispatch", "latest"])
+def test_an_id_that_is_no_server_id_never_reaches_the_address(
+    service, mock_api, call, server_id,
+):
+    service.confirm_provider_disclosure_shown(server_id)
+    with pytest.raises(ReservedInstanceIdError):
+        run(call(service, server_id))
+    mock_api.get.assert_not_awaited()
+    mock_api.post.assert_not_awaited()
 
 
 class TestDispatchBodies:

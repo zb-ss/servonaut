@@ -151,6 +151,10 @@ class InteractiveCli:
         self._process.stdin.write(line.encode() + b"\n")
         self._process.stdin.flush()
 
+    def kill(self) -> None:
+        """End the command at once, as a crash would; it cannot clean up."""
+        self._process.kill()
+
     def close(self, *, timeout: float = 30.0) -> CliResult:
         """Close standard input, wait for the exit and collect the result."""
         if self.result is not None:

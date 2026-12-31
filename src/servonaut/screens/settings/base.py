@@ -116,6 +116,14 @@ class SettingsPanel(Vertical):
         """Yield the panel-specific form rows. Subclasses MUST override."""
         return iter(())
 
+    def keeps_its_top(self) -> bool:
+        """Whether opening Settings on this panel must not scroll to its first field.
+
+        For a panel that shows a notice above its fields: scrolled to the field,
+        a narrow terminal would open it with the notice already out of sight.
+        """
+        return False
+
     def fields_loading(self) -> bool:
         """Whether every field is still disabled while the panel loads.
 

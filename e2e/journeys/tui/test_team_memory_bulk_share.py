@@ -47,8 +47,8 @@ from e2e.journeys.tui.test_team_memory_share_member import (
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
 SECOND = fleet.EDGE_1
-# Memory Sync ids are letters, digits, "-" and "_": this one is not accepted.
-DOTTED = AwsHost("vps-1", "vps-1.e2e.test", "running", "t3.micro", "us-east-1", "10.0.4.10")
+# Memory Sync ids are letters, digits, ".", "-" and "_": this one is not accepted.
+ODD_ID = AwsHost("vps-1", "vps-1~e2e", "running", "t3.micro", "us-east-1", "10.0.4.10")
 TABLE = "#fleet-memory-table"
 MARK = "✓ "
 
@@ -167,10 +167,10 @@ async def test_share_two_servers_and_skip_one_memory_sync_cannot_store(
     _seed_two(seed, fake_cloud, monkeypatch)
     async with tui() as t:
         await _synced_both(t)
-        # Probed on this computer since: memory only here, under a dotted id.
-        seed_memory(seed.home, DOTTED, MODULES)
-        table = await _open_fleet_memory(t, {HOST.name, SECOND.name, DOTTED.name})
-        for name in (HOST.name, SECOND.name, DOTTED.name):
+        # Probed on this computer since: memory only here, under an id the service refuses.
+        seed_memory(seed.home, ODD_ID, MODULES)
+        table = await _open_fleet_memory(t, {HOST.name, SECOND.name, ODD_ID.name})
+        for name in (HOST.name, SECOND.name, ODD_ID.name):
             await _mark(t, table, name)
         assert _status(t).startswith("3 marked")
 
@@ -178,17 +178,17 @@ async def test_share_two_servers_and_skip_one_memory_sync_cannot_store(
         status, summary = await _share(t)
         assert "2 shared, 1 skipped" in status
         assert "Shared (2)" in summary and "Skipped (1)" in summary
-        assert f"{DOTTED.name} — Memory Sync does not accept this server's id" in summary
+        assert f"{ODD_ID.name} — Memory Sync does not accept this server's id" in summary
         await t.wait_for_toast(r"^Shared with team Ops: 2 shared, 1 skipped\.$")
 
-        # One grant per server; the dotted id never reached the service.
+        # One grant per server; the refused id never reached the service.
         assert sorted(_posted(fake_cloud)) == sorted([HOST.instance_id, SECOND.instance_id])
         live = _live(fake_cloud)
         assert set(live) == {HOST.instance_id, SECOND.instance_id}
         for grant in live.values():
             assert grant["required_role"] == "viewer"
             assert any(w["recipient_user_id"] == TEAMMATE for w in grant["wraps"])
-        assert not any(DOTTED.instance_id in r["path"] for r in fake_cloud.requests())
+        assert not any(ODD_ID.instance_id in r["path"] for r in fake_cloud.requests())
 
         await _close_form(t)
     fake_cloud.assert_no_unexpected_errors(*FIRST_SYNC)

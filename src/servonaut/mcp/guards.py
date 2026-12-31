@@ -720,6 +720,12 @@ class CommandGuard:
             'get_server_memory', 'list_server_memories',
             # recall_server_findings: reads persisted findings from disk; no SSH.
             'recall_server_findings',
+            # What a connector says about one of its tools; changes nothing.
+            'connector_tool_info',
+            # Pseudo-tool for a connector's tool that the signed list of
+            # connectors marks as reading only. Which tools those are is decided
+            # by the connector tools themselves, at each use.
+            'connector_tool_read',
             # Hetzner — readonly catalogue / inventory queries.
             'hetzner_list_servers', 'hetzner_list_server_types',
             'hetzner_list_ssh_keys',
@@ -883,6 +889,9 @@ class CommandGuard:
             's3_create_bucket', 's3_delete_bucket', 's3_upload_object',
             's3_delete_object', 's3_copy_object', 's3_move_object',
             's3_generate_presigned_url', 's3_set_bucket_policy',
+            # Pseudo-tool checked for every tool of a connector: third-party
+            # code, so what it changes can't be known.
+            'connector_tool_write',
         }
 
         if self._level == GuardLevel.READONLY:

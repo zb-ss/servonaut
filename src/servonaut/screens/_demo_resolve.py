@@ -14,7 +14,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from servonaut.i18n import tr
-from servonaut.providers.descriptors import row_family
+from servonaut.providers.descriptors import UNKNOWN, descriptor_for, row_family
 
 # Defined outside the screens package so services and widgets can show demo
 # text without importing the package (which imports them back).
@@ -221,7 +221,12 @@ def replace_instances(
     def kept(row: Dict[str, Any]) -> bool:
         if source is None:
             return keep_shared and row_source(row) == "shared"
-        return row_source(row) != source
+        family = row_source(row)
+        # A connector that was removed has no family any more: only its rows'
+        # label says so. A built-in provider always has one.
+        if family == UNKNOWN and descriptor_for(source) is None:
+            return str(row.get("provider") or "").strip().lower() != source
+        return family != source
 
     pristine = getattr(app, "_instances_pristine", None)
     pristine = pristine if isinstance(pristine, list) else []

@@ -15,6 +15,7 @@ import re
 from typing import Any, Optional
 
 from servonaut.providers import descriptor_for, families, registered
+from servonaut.providers.descriptors import BUILTIN_ONLY
 from servonaut.services.memory.redaction import default_redactor
 
 logger = logging.getLogger(__name__)
@@ -210,6 +211,19 @@ def _hash_int(value: str, modulo: int) -> int:
 def _hash_pick(value: str, choices: list) -> str:
     """Pick a consistent item from a list based on the input string."""
     return choices[_hash_int(value, len(choices))]
+
+
+# Stand-ins for a connector row's region and type, which are free text.
+_CONNECTOR_FIELD_RE = re.compile(r"(?:region|type)-[0-9]{1,2}")
+
+
+def is_connector_family(descriptor: Any) -> bool:
+    """Whether *descriptor* is a connector's: not a provider of the app."""
+    return (
+        descriptor is not None
+        and not descriptor.legacy
+        and descriptor.id not in BUILTIN_ONLY
+    )
 
 
 class RedactionService:
@@ -676,6 +690,8 @@ class RedactionService:
         descriptor = descriptor_for(instance)
         if descriptor is not None and not descriptor.legacy:
             self._redact_contract_fields(instance, descriptor.id)
+        if is_connector_family(descriptor):
+            self._redact_connector_fields(instance)
         if instance.get("provider") and not shared:
             instance["provider"] = self.redact_provider(instance["provider"])
         if instance.get("group"):
@@ -716,6 +732,18 @@ class RedactionService:
             instance["native_id"] = str(instance.get("id") or "").removeprefix(f"{family}-")
         if instance.get("hostname"):
             instance["hostname"] = self.redact_server_hostname(instance["hostname"])
+
+    def _redact_connector_fields(self, instance: dict[str, Any]) -> None:
+        """A connector writes what it likes into ``region`` and ``type``."""
+        for field in ("region", "type"):
+            if instance.get(field):
+                instance[field] = self.redact_connector_field(field, instance[field])
+
+    def redact_connector_field(self, field: str, value: str) -> str:
+        """The stand-in of a connector row's ``region`` or ``type``."""
+        if value in self._authored or _CONNECTOR_FIELD_RE.fullmatch(value):
+            return value
+        return f"{field}-{_hash_int(value, 30) + 1}"
 
     def _redact_shared_fields(self, instance: dict[str, Any]) -> None:
         """The team's own fields of a team shared server row.

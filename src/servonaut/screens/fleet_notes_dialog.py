@@ -45,9 +45,13 @@ class FleetNotesModal(ModalScreen[Optional[object]]):
     FleetNotesModal #fleet_notes_body Button { margin-bottom: 1; }
     """
 
-    def __init__(self, entries: Sequence[Tuple[str, Optional[NoteTarget]]]) -> None:
+    def __init__(
+        self, entries: Sequence[Tuple[str, Optional[NoteTarget]]], *, warning: bool = True,
+    ) -> None:
+        """*warning* is False when no note says that something is wrong."""
         super().__init__()
         self._entries = list(entries)
+        self._warning = warning
 
     def compose(self) -> ComposeResult:
         body = []
@@ -65,7 +69,7 @@ class FleetNotesModal(ModalScreen[Optional[object]]):
                 id="fleet_notes_actions",
             ),
             id="fleet_notes_frame",
-            severity="warning",
+            severity="warning" if self._warning else "neutral",
         )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

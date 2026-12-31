@@ -35,7 +35,7 @@ from servonaut.services.memory.interfaces import (
     ValidationFailed,
 )
 from servonaut.services.memory.rate_limiter import RateLimitKey, RateLimiter
-from servonaut.services.memory.retrieval_service import StaleEnvelopes
+from servonaut.services.memory.retrieval_service import StaleEnvelopes, _validate_instance_id
 
 if TYPE_CHECKING:
     from servonaut.services.api_client import APIClient
@@ -313,7 +313,9 @@ class AISummaryService:
             BetaWaitlist: If not on the beta allowlist.
             BackendMaintenance: On 503.
             ValidationFailed: On 422 with per-field errors.
+            ReservedInstanceIdError: The service has no summary for such an id.
         """
+        _validate_instance_id(instance_id)
         self._require_feature()
         if instance_id not in self._disclosure_confirmed:
             raise ConsentNotConfirmedError(instance_id)
@@ -375,6 +377,7 @@ class AISummaryService:
         """
         if (envelope_keys is None) == (passphrase is None):
             raise ValueError("Send exactly one of envelope_keys and passphrase")
+        _validate_instance_id(instance_id)
         self._require_feature()
         if instance_id not in self._disclosure_confirmed:
             raise ConsentNotConfirmedError(instance_id)
@@ -510,6 +513,7 @@ class AISummaryService:
             The raw envelope dict, a pending-status dict when ``after`` is
             unchanged, or ``None`` when plain latest returns 404.
         """
+        _validate_instance_id(instance_id)
         self._require_feature()
         try:
             path = f"/api/v1/memory/summary/{instance_id}/latest"

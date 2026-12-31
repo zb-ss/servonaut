@@ -25,6 +25,9 @@ libraries at the local fakes (see ``provider_redirects.py``).
 provider as soon as the provider table is imported (see
 ``fake_contract_provider.py``); a registration that fails stops the process.
 
+``SERVONAUT_E2E_MARKET``, when set, points the connector marketplace at the
+suite's pretend registry and stand-in installer (see ``market_hook.py``).
+
 ``SERVONAUT_E2E_HOSTNAME``, when set, is the machine name the process sees
 (``socket.gethostname``, ``os.uname`` and ``platform.node``), so names derived
 from it, such as relay client IDs and vault device names, never carry the
@@ -50,6 +53,8 @@ ENV_OWNER_PID = "SERVONAUT_E2E_OWNER_PID"
 ENV_OWNER_ROOT = "SERVONAUT_E2E_OWNER_ROOT"
 ENV_HOSTNAME = "SERVONAUT_E2E_HOSTNAME"
 ENV_CONTRACT_PROVIDER = "SERVONAUT_E2E_CONTRACT_PROVIDER"
+ENV_MARKET = "SERVONAUT_E2E_MARKET"
+_MARKET_MODULE = "_servonaut_e2e_market_hook"
 _CONTRACT_MODULE = "_servonaut_e2e_contract_provider"
 _PROVIDER_TABLE = "servonaut.providers.descriptors"
 EXIT_UNGUARDED = 70
@@ -278,6 +283,18 @@ def _install_contract_provider():
     )
 
 
+class _MarketFinder(_RedirectFinder):
+    """The same hook for the marketplace, replaced apart from the others."""
+
+
+def _install_market_hook():
+    hooks = {}
+    if os.environ.get(ENV_MARKET):
+        path = os.path.join(_HARNESS_DIR, "market_hook.py")
+        hooks = load_module(_MARKET_MODULE, path).hooks()
+    _install_finder(_MarketFinder, hooks)
+
+
 def _pin_hostname():
     name = os.environ.get(ENV_HOSTNAME)
     if not name:
@@ -302,4 +319,5 @@ def arm(*, watch_owner=True):
     _install_redirects()
     _redirect_providers()
     _install_contract_provider()
+    _install_market_hook()
     _pin_hostname()

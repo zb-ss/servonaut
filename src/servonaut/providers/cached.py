@@ -253,6 +253,16 @@ class CachedProvider:
         """Whatever is cached, regardless of age."""
         return self._load_cache(ignore_ttl=True) or []
 
+    def listed_at(self) -> Optional[datetime]:
+        """When the cached rows were listed; None when that is not known."""
+        timestamp = (self._read_cache() or {}).get("timestamp")
+        try:
+            written_at = datetime.fromisoformat(timestamp)
+        except (TypeError, ValueError):
+            return None
+        # ``datetime.min`` marks rows as stale, not as listed long ago.
+        return None if written_at.year == datetime.min.year else written_at
+
     def has_cached_instances(self) -> bool:
         """Whether this account was listed on this machine (an empty list counts)."""
         return self._load_cache(ignore_ttl=True) is not None
@@ -441,6 +451,15 @@ class CachedProvider:
             return None
         return data if isinstance(data, dict) else None
 
+    def _rows_outdated(self) -> bool:
+        """Whether the backend says saved rows must be asked for again, however new.
+
+        Optional: a connector that may not run any more says so, so that the
+        read fails and the user learns why, with the rows still shown.
+        """
+        outdated = getattr(self._backend, "rows_outdated", None)
+        return bool(outdated and outdated())
+
     def _load_cache(self, ignore_ttl: bool = False) -> Optional[List[dict]]:
         entry = self._load_entry(ignore_ttl)
         return None if entry is None else entry[0]
@@ -460,6 +479,8 @@ class CachedProvider:
         except ValueError:
             return None
         if not ignore_ttl:
+            if self._rows_outdated():
+                return None
             age = datetime.now(written_at.tzinfo) - written_at
             if age >= timedelta(seconds=self._cache_ttl_seconds):
                 return None
