@@ -9,7 +9,7 @@ happened or what to do.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError, VaultFormatRequiredError
@@ -691,8 +691,13 @@ def refusal_code(exc: BaseException) -> str | None:
 
 
 def done_before(exc: BaseException) -> tuple[str, ...]:
-    """What the same run did to the vault before it failed: it stands, and has to be said too."""
+    """What the same run did to the vault before it stopped: it stands, and has to be said too."""
     return tuple(getattr(exc, "done_before", ()))
+
+
+def add_done_before(exc: BaseException, said: Iterable[str]) -> None:
+    """Note on *exc*, whatever kind it is, what was done earlier than all it says already."""
+    exc.done_before = (*said, *done_before(exc))  # type: ignore[attr-defined]
 
 
 def vault_failure_reason(exc: BaseException) -> str:

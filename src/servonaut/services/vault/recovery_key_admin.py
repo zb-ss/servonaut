@@ -12,8 +12,8 @@ from servonaut.services.api_client import APIError
 
 from .app_update import client_switch
 from .chain import FORMAT_TWO, VerifiedChain
-from .display import shown_text, terminal_safe
-from .errors import CONTACT_URL, VaultUserError, vault_failure_reason
+from .display import terminal_safe
+from .errors import CONTACT_URL, VaultUserError, add_done_before, vault_failure_reason
 from .format2_state import removal_refused
 from .recovery_key_v2 import readable_digest
 from .removed_keys import (
@@ -328,8 +328,8 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str, *, keys_diges
             raise _not_confirmed(vaults, vault_id, escrow_id) from exc
     except Exception as exc:
         raise _not_confirmed(vaults, vault_id, escrow_id) from exc
-    except BaseException:  # stopped while the request was out
-        vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
+    except BaseException as exc:  # stopped while the request was out
+        add_done_before(exc, [str(_not_confirmed(vaults, vault_id, escrow_id))])
         raise
     try:
         vaults._state.remember_removed_recovery_key(vault_id, escrow_id, confirmed_on=date.today().isoformat())

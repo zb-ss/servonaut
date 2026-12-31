@@ -16,9 +16,10 @@ import pytest
 from tests.format2_position import SWITCHED_ON
 from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake
 from servonaut.cli import vault, vault_words
+from servonaut.cli.prompting import StoppedAtQuestion
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.command_service import VaultCommandService
-from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.errors import VaultUserError, add_done_before
 from servonaut.services.vault.key_change_questions import about_recovery_key
 from servonaut.services.vault.recovery_key_v2 import RecoveryKeyQuestion
 from servonaut.services.vault.team_vault_client import VaultRecoveryUnknown
@@ -151,7 +152,6 @@ _NOT_CONFIRMED = "The request was not confirmed as rejected: start `servonaut va
     ("not_sent", _NOT_CONFIRMED),
 ])
 def test_ctrl_c_at_the_device_safety_number_rejects_the_request(capsys, monkeypatch, outcome, said) -> None:
-    from servonaut.cli.prompting import StoppedAtQuestion
     from servonaut.services.api_client import APIError
     from servonaut.services.vault.errors import VaultDeviceRejected
     from servonaut.services.vault.identity_store import IdentityStoreError
@@ -324,7 +324,7 @@ def test_escrow_setup_requires_one_time_recovery_confirmation_and_redacts_json(m
 
 def test_a_stopped_escrow_setup_says_what_was_done_before(monkeypatch, capsys) -> None:
     stopped = VaultUserError("escrow recovery key was not confirmed")
-    stopped.done_before = ("The old key was removed and the vault key was changed.",)
+    add_done_before(stopped, ["The old key was removed and the vault key was changed."])
 
     class Service:
         close = MagicMock()
@@ -348,6 +348,37 @@ def test_a_stopped_escrow_setup_says_what_was_done_before(monkeypatch, capsys) -
     first, second = capsys.readouterr().err.splitlines()[-2:]
     assert first == "The old key was removed and the vault key was changed."
     assert "escrow recovery key was not confirmed" in second
+
+
+@pytest.mark.parametrize("command, method", [
+    (["escrow", "setup", "--vault", VAULT_ID, "--label", "offline"], "setup_escrow"),
+    (["rotate", "--vault", VAULT_ID, "--yes"], "rotate"),
+], ids=["a new recovery key", "a new vault key"])
+@pytest.mark.parametrize("done", [True, False], ids=["after a removal", "before anything"])
+def test_ctrl_c_never_says_that_nothing_was_changed_after_a_removal(
+    monkeypatch, capsys, command: list[str], method: str, done: bool,
+) -> None:
+    note = "The old key was removed."
+
+    async def stopped(**_kwargs):
+        stop = StoppedAtQuestion()
+        if done:
+            add_done_before(stop, [note])
+        raise stop
+
+    service = SimpleNamespace(
+        close=MagicMock(), refuse_closed_vault=AsyncMock(return_value=None),
+        others_can_read=AsyncMock(return_value=True), **{method: stopped})
+    monkeypatch.setattr(vault, "_say_first_recipients", AsyncMock())
+    vault.set_vault_service_factory(lambda: service)
+    try:
+        assert vault.handle_vault_command(_parser().parse_args(["vault", *command])) == 130
+    finally:
+        vault.set_vault_service_factory(None)
+
+    said = capsys.readouterr().err
+    assert ("Nothing was changed" in said, said.count(note)) == (not done, int(done)), said
+    assert ("Nothing more was changed" in said) is done
 
 
 def test_setup_json_keeps_recovery_key_off_stdout(monkeypatch, capsys) -> None:

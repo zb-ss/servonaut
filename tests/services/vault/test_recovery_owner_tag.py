@@ -16,6 +16,7 @@ from servonaut.services.vault import (
 )
 from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.command_service import VaultCommandService
+from servonaut.services.vault.errors import done_before
 from servonaut.services.vault.formats import ONE, TWO
 from servonaut.services.vault.recovery_key_v2 import typed_key
 from servonaut.services.vault.rewrap_rule import Signers
@@ -666,6 +667,21 @@ async def test_a_setup_whose_key_change_then_fails_still_says_to_throw_the_paper
         await maker.make("spare", key_change=failing)
 
     assert f'"safe" ({kept[:8]})' in str(error.value) and "has to be changed" in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_a_setup_stopped_in_its_key_change_still_says_to_throw_the_paper_away(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    kept = await sent_and_lost(maker)
+
+    async def stopped() -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        await maker.make("spare", key_change=stopped)
+
+    (note,) = done_before(caught.value)
+    assert f'"safe" ({kept[:8]})' in note and "Throw the paper" in note and "has to be changed" in note
 
 
 # --- a run nobody is shown -----------------------------------------------------

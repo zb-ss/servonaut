@@ -19,7 +19,10 @@ from . import newer_grants, newer_items, newer_vault, recovery_read, recovery_se
 from .chain import VaultRefused
 from .crypto import FINGERPRINT_BYTES, IntegrityError, VaultCryptoError
 from .display import shown_text, terminal_safe, unquoted
-from .errors import CONTACT_URL, OWN_IDENTITY_REPORTED, VaultUserError, loggable_failure, vault_failure_reason
+from .errors import (
+    CONTACT_URL, OWN_IDENTITY_REPORTED, VaultUserError, add_done_before, done_before, loggable_failure,
+    vault_failure_reason,
+)
 from .format2_state import RotationOwed, clearly_refused
 from .formats import FORMAT_TWO, TWO, recovery_keys_digest, wire_bytes
 from .key_change_questions import KeyChangeAnswer, KeyChangeQuestion, about_giver, about_recovery_key, answer_of
@@ -50,8 +53,10 @@ from .typed_recovery_key import digest_if_typed
 
 logger = logging.getLogger(__name__)
 
-#: Changes the vault key: what is asked, and the keys whose paper was typed.
-KeyChange = Callable[["KeyChangeAnswer | None", "dict[str, bytes]"], Awaitable[Mapping[str, Any]]]
+#: Changes the vault key: what is asked, the keys whose paper was typed, those turned down,
+#: and where the ids of removed keys go.
+KeyChange = Callable[
+    ["KeyChangeAnswer | None", "dict[str, bytes]", "Mapping[str, bytes]", "set[str]"], Awaitable[Mapping[str, Any]]]
 
 _OPEN_ALREADY = "This vault can be opened here already; nothing was done."
 _REPLACED = 'This is the paper of the recovery key "{label}", {what}; it opens nothing any more.'
@@ -542,7 +547,7 @@ async def _change_key(
     result = Recovered(
         vault_id=vault_id, escrow_id=found.escrow_id, label=label, recovered=True, vault_key_changed=False)
     notes: list[str] = []
-    turned_down = set(declined)
+    removed: set[str] = set()  # what the key change really removed
     if found.problem == "owner_compromised":
         notes.append(rotation2.REPORTED_TYPED_KEY)
     elif not found.recovery.owner_verified and found.problem is None:
@@ -553,20 +558,11 @@ async def _change_key(
         other_proof = _lists_another_proof_key(case, found)
         tag_lost = not _lists_own_tag(case, found)
 
-        async def answering(question: KeyChangeQuestion) -> Any:
-            key = question.recovery
-            if key is None or key.escrow_id not in declined:
-                return await answer_of(ask, question)
-            if key.keys_digest == declined[key.escrow_id]:  # decided before anything was sent
-                return False
-            answer = await answer_of(ask, question)
-            if answer is not False:  # other public keys by now, and those stay
-                turned_down.discard(key.escrow_id)
-            return answer
-
-        changed = await key_change(None if ask is None else answering, typed)
+        changed = await key_change(ask, typed, declined, removed)
     except KeyboardInterrupt as stop:  # Ctrl-C at one of the questions: the recovery stands
-        raise type(stop)(_LEFT_OPEN.format(vault=terminal_safe(vault_id))) from None
+        again = type(stop)(_LEFT_OPEN.format(vault=terminal_safe(vault_id)))
+        add_done_before(again, done_before(stop))
+        raise again from None
     except Exception as exc:  # the recovery stands; say what is left to do
         logger.warning("The vault key was not changed after a recovery: %s", type(exc).__name__)
         changed_again = await _changed_again(service._vaults, vault_id)
@@ -579,7 +575,7 @@ async def _change_key(
             if rotation2.DO_NOT_RESET not in result["reason"]:
                 said = result["reason"].rstrip(".")
                 result["reason"] = f"{said}. {rotation2.DO_NOT_RESET}"
-            result["recovery_keys_removed"] = [found.escrow_id]
+            removed.add(found.escrow_id)
         # A key change would stop at the first item, or at the new version.
         if not isinstance(exc, (VaultNoItemOpensError, rotation2.OtherKeysNotRemovedError)) and not changed_again:
             result["next"] = f"servonaut vault rotate --vault {terminal_safe(vault_id)}"
@@ -587,10 +583,10 @@ async def _change_key(
         result["vault_key_changed"] = True
         rotated = dict(changed or {})
         notes.extend(rotated.pop("recovery_key_change_notes", ()))
-        removed = turned_down | set(rotated.pop("other_keys_removed", ()))
+        rotated.pop("other_keys_removed", None)
         result["rotation"] = rotated
-        if removed:
-            result["recovery_keys_removed"] = sorted(removed)
+    if removed:
+        result["recovery_keys_removed"] = sorted(removed)
     if tag_lost and found.escrow_id not in result.get("recovery_keys_removed", ()):
         notes.append(_TAG_NOT_KEPT)
     notes = [*take_recognised(service._vaults, vault_id), *notes]

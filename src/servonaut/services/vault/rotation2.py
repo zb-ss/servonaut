@@ -38,6 +38,7 @@ from .recovery_key_v2 import (
     RecoveryKeyQuestion,
     RecoveryRotation,
     RotationStep,
+    another_than_declined,
     compromised_key_question,
     readable_digest,
     recovery_keys_at_rotation,
@@ -45,7 +46,7 @@ from .recovery_key_v2 import (
 from .state_note import disk_failed, not_noted
 from .owner_tags import record_of
 from .removed_keys import (
-    ReturnedKey, Revocation, describe, excluded_ids, listed_rows, listed_twice, live_keys, may_remove,
+    ReturnedKey, Revocation, another_stays, describe, excluded_ids, listed_rows, listed_twice, live_keys, may_remove,
     quoted_label, remove_command, returned_keys, revocation, short_id,
 )
 from .reported_holder import reported_identity_ids
@@ -124,6 +125,8 @@ class _Run:
     other_removed: list[str] = field(default_factory=list)
     #: What is said of kept keys that were taken back; kept across attempts.
     taken_back: list[str] = field(default_factory=list)
+    #: The ids of all the keys removed; kept across attempts.
+    removed_ids: set[str] = field(default_factory=set)
 
     @property
     def vault_id(self) -> str:
@@ -150,7 +153,7 @@ class _Run:
 async def rotate_once(
     service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
     approved: list[Any], typed: dict[str, bytes], refused: dict[RecoveryKeyQuestion, bool], removed: list[str],
-    other_removed: list[str], taken_back: list[str], unattended: bool = False,
+    other_removed: list[str], taken_back: list[str], removed_ids: set[str], unattended: bool = False,
 ) -> dict[str, Any]:
     """Give a vault of the newer format a new key version.
 
@@ -165,7 +168,8 @@ async def rotate_once(
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}unlock your vault identity first.")
     identity = current_identity(client._identity_store)
     run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed,
-               refused=refused, removed=removed, other_removed=other_removed, taken_back=taken_back)
+               refused=refused, removed=removed, other_removed=other_removed, taken_back=taken_back,
+               removed_ids=removed_ids)
     run.settle()
     _ask_everybody_after_recovery(run)
     if unattended:
@@ -475,6 +479,10 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
         if not _to_remove(plan):
             if plan.reported_typed and plan.step is RotationStep.ROTATE:
                 run.key_notes.append(REPORTED_TYPED_KEY)
+            run.key_notes += [
+                another_stays(key.escrow_id) for key in plan.seal
+                if another_than_declined(
+                    answers, key.escrow_id, recovery_keys_digest(key.public_key, key.proof_public_key))]
             return plan
         # One at a time, each on its own read, and only if the plan still says so: a no is for the
         # public keys that were asked about, and another key under the same id is asked about anew.
@@ -613,6 +621,7 @@ async def _remove(run: _Run, escrow_id: str, keys_digest: bytes | None) -> None:
         raise VaultRotationBlockedError(
             f"{_NOT_CHANGED}a recovery key could not be removed. Remove it with "
             f"{remove_command(run.vault, escrow_id)}.") from exc
+    run.removed_ids.add(escrow_id)
     if unnoted:
         run.unnoted.append(unnoted)
 

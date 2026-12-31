@@ -20,7 +20,7 @@ from . import key_change_items, recovery_key_admin, rotation2, upgrade
 from .chain import VaultRefused, VerifiedChain, VerifiedRecoveryKey
 from .crypto import VaultCryptoError
 from .display import first_recipients_sentence, terminal_safe
-from .errors import CONTACT_URL, VaultUserError, vault_failure_reason
+from .errors import CONTACT_URL, VaultUserError, add_done_before, vault_failure_reason
 from .format2_state import clearly_refused
 from .formats import TWO, is_label, recovery_keys_digest
 from .key_change_questions import KeyChangeAnswer, about_recovery_key, answer_of
@@ -30,6 +30,7 @@ from .recovery_key_v2 import (
     Owed,
     OwedRecovery,
     RecoveryKeyQuestion,
+    another_than_declined,
     kept_keys_as_made,
     listed_digests,
     readable_digest,
@@ -40,7 +41,7 @@ from .recovery_key_v2 import (
 )
 from .recovery_keys import ShownRecoveryKey, check_label
 from .recovery_line import current_line
-from .removed_keys import command_key, describe, excluded_ids, live_keys, short_id
+from .removed_keys import another_stays, command_key, describe, excluded_ids, live_keys, short_id
 from .rotation import after_removal
 from .team_vault_client import (
     VaultChangedMeanwhileError, VaultRotationBlockedError, VaultStateError, current_identity, require_current_grant,
@@ -409,21 +410,28 @@ async def _remove_declined(
             said += [unnoted] if unnoted else []
         if removed:
             said.append(_removed_and_changed(removed, await key_change()))
-    except Exception as exc:
+    except BaseException as exc:
         if not removed:
+            raise
+        if not isinstance(exc, Exception):  # stopped by the person
+            add_done_before(exc, [after_removal(vault_id, removed, None)])
             raise
         raise VaultRotationBlockedError(after_removal(vault_id, removed, exc)) from exc
     return changed
 
 
 async def _settle(
-    client: Any, vault_id: str, ask: KeyChangeAnswer | None, key_change: KeyChange,
+    client: Any, vault_id: str, ask: KeyChangeAnswer | None, key_change: KeyChange, said: list[str],
 ) -> tuple[list[str], list[str]]:
-    """Deal with half-made keys before another one is made; what to say about them."""
+    """Deal with half-made keys before another one is made.
+
+    What is done to them goes to *said* at once, because this can stop at any
+    point.  Returned is what to say of keys that are not listed, and their ids.
+    """
     case = await read_case(client, vault_id)
     if not case.is_owner:
         return [], []
-    said, told = tell_unlisted(case)
+    unlisted, told = tell_unlisted(case)
     answers: dict[RecoveryKeyQuestion, bool] = {}
     put_off: set[str] = set()
     while (owed := _owed(case, answers)).step in {Owed.ASK, Owed.REMOVE}:
@@ -439,6 +447,8 @@ async def _settle(
             raise VaultChangedMeanwhileError()
         put_off |= changed
         case = await read_case(client, vault_id)
+    said += [another_stays(key.escrow_id) for key in case.proven()
+             if another_than_declined(answers, key.escrow_id, _digest(key))]
     if owed.step is Owed.GRANT:
         unasked = {escrow_id for escrow_id, _digest_, signed_by in owed.sealable if signed_by is None}
         done = await grant(client, vault_id, {
@@ -452,9 +462,12 @@ async def _settle(
             if sent:
                 try:
                     changed = await key_change()
-                except Exception as exc:  # the paper is thrown away: that must still be said
-                    reason = vault_failure_reason(exc)
+                except BaseException as exc:  # the paper is thrown away: that must still be said
                     due = _CHANGE_DUE.format(vault=terminal_safe(vault_id))
+                    if not isinstance(exc, Exception):  # stopped by the person
+                        add_done_before(exc, [f"{sentence}{due}"])
+                        raise
+                    reason = vault_failure_reason(exc)
                     raise VaultUserError(f"{sentence}{due} {reason}") from exc
                 sentence += _CHANGE_DONE + _first_time(changed)
             said.append(sentence)
@@ -466,7 +479,7 @@ async def _settle(
             for escrow_id in sorted(done.other)]
         if done.problem:
             said.append(f"A vault recovery key kept here still cannot open this vault: {done.problem}.")
-    return said, told
+    return unlisted, told
 
 
 async def finish_noted(
@@ -566,11 +579,12 @@ async def make(
         raise VaultUserError(_NO_TERMINAL)
     case = await read_case(client, vault_id)
     client.require_own_not_reported(case.vault, case.identity)
-    notes, told = await _settle(client, vault_id, ask, key_change)
+    done: list[str] = []
     try:
-        return await _make_another(client, vault_id, label, confirm, notes, told)
-    except Exception as exc:
-        exc.done_before = tuple(notes)  # see errors.done_before
+        unlisted, told = await _settle(client, vault_id, ask, key_change, done)
+        return await _make_another(client, vault_id, label, confirm, [*unlisted, *done], told)
+    except BaseException as exc:  # also when the person stops it
+        add_done_before(exc, done)
         raise
 
 

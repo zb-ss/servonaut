@@ -22,6 +22,7 @@ from servonaut.services.vault import (
 from servonaut.services.vault.errors import done_before
 from servonaut.services.vault.formats import TWO
 from servonaut.services.vault.recovery_key_v2 import RotationStep, listed_digests, recovery_keys_at_rotation
+from servonaut.services.vault.removed_keys import another_stays
 from servonaut.services.vault.team_vault_client import VaultUserError
 
 from tests.services.vault.fake_state import no_reset
@@ -683,3 +684,49 @@ async def test_nothing_is_said_to_be_done_before_when_nothing_was(tmp_path: Path
         await Maker(tmp_path).make(confirm=lambda _shown: False)
 
     assert done_before(caught.value) == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["at the new key", "at the read after the change", "in the change"])
+async def test_a_removal_before_a_new_key_is_said_however_the_run_stops(tmp_path: Path, stop: str) -> None:
+    maker = Maker(tmp_path)
+    maker.recovery_key("old paper", proven=False)
+    change, stopped = maker.key_change, []
+
+    def confirm(_shown: Any) -> bool:
+        raise KeyboardInterrupt
+
+    async def key_change() -> Any:
+        if stop == "in the change":
+            raise KeyboardInterrupt
+        result = await change()
+        if stop == "at the read after the change":
+            stopped.append(APIError(status=500, code="server_error", message="oops"))
+            maker.service.fail[("GET", "")] = (stopped[0], False)
+        return result
+
+    with pytest.raises(BaseException) as caught:
+        await maker.make("new paper", ask=lambda _question: False, confirm=confirm, key_change=key_change)
+
+    assert isinstance(caught.value, type(stopped[0]) if stopped else KeyboardInterrupt), caught.value
+    (note,) = done_before(caught.value)
+    assert note.startswith('The vault recovery key "old paper" (id ')
+    if stop == "in the change":
+        assert "was already removed, and if the vault key was not changed, change it: run" in note
+    else:
+        assert "was removed, and the vault key was changed." in note
+
+
+@pytest.mark.asyncio
+async def test_a_no_is_not_said_to_have_removed_a_key_that_stays(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    key = maker.recovery_key("old paper", proven=False)
+
+    def ask(_question: Any) -> bool:
+        maker.list_another_under(key)  # one that has the vault key already
+        return False
+
+    result = await maker.make("new paper", ask=ask)
+
+    assert "DELETE" not in [method for method, _ in maker.service.requests()]
+    assert another_stays(key) in result["notes"] and not any("removed," in note for note in result["notes"])

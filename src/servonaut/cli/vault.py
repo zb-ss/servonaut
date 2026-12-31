@@ -1178,10 +1178,22 @@ async def _setup_escrow(services: Any, vault_id: str, label: str) -> Any:
         return await _invoke(
             services, "setup_escrow", vault_id=vault_id, label=label,
             recovery_confirmation=_confirm_recovery_key, **_setup_questions())
-    except Exception as exc:
-        for note in done_before(exc):
-            print(note, file=sys.stderr)
+    except BaseException as exc:  # also Ctrl-C
+        _say_done_before(exc)
         raise
+
+
+def _say_done_before(exc: BaseException) -> None:
+    """What a stopped command did before, said once; after it, Ctrl-C never means that nothing was changed."""
+    said = done_before(exc)
+    if not said:
+        return
+    exc.done_before = ()  # type: ignore[attr-defined]
+    for number, note in enumerate(said):
+        # A question left the cursor behind its prompt.
+        print(f"\n{note}" if number == 0 and isinstance(exc, StoppedAtQuestion) else note, file=sys.stderr)
+    if isinstance(exc, StoppedAtQuestion) and not str(exc):
+        raise StoppedAtQuestion(_STOPPED_MIDWAY) from None
 
 
 async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: bool) -> int:
@@ -2773,6 +2785,9 @@ async def _handle(args: argparse.Namespace) -> int:
             raise ValueError(f"Unknown vault command: {command}")
         # Reached only by a command that went through: the failures return or raise above.
         await _say_recovery_reminders(services, args)
+    except (KeyboardInterrupt, asyncio.CancelledError) as exc:
+        _say_done_before(exc)
+        raise
     except HostKeysNeeded as exc:
         print(failed_line("Vault operation failed", vault_failure_reason(exc)), file=sys.stderr)
         print(

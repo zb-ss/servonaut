@@ -70,8 +70,9 @@ async def test_a_member_is_asked_about_with_the_safety_number(tmp_path: Path, kn
         shown.append((member["user_id"], safety_number))
         return answer
 
-    async def key_change(ask: Any, typed: dict[str, bytes]) -> Any:
-        return await owner.rotation.rotate(VAULT, ask=ask, typed=typed, approval=approval)
+    async def key_change(ask: Any, typed: Any, declined: Any, removed: set[str]) -> Any:
+        return await owner.rotation.rotate(
+            VAULT, ask=ask, typed=typed, approval=approval, turned_down=declined, removed_ids=removed)
 
     done = await recovery_use.recover(
         owner.rotation, VAULT, owner.paper, ask=says_yes([]), key_change=key_change)

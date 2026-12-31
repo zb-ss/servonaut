@@ -13,9 +13,11 @@ from servonaut.services.api_client import APIError
 from servonaut.services.vault import key_change_items, recovery_use
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.display import grant_summary
+from servonaut.services.vault.errors import done_before
 from servonaut.services.vault.formats import TWO
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview
+from servonaut.services.vault.removed_keys import another_stays, short_id
 from servonaut.services.vault.team_vault_client import (
     VaultRecoveryUnknown, VaultRotationBlockedError, VaultUserError,
 )
@@ -101,11 +103,12 @@ class Loser(Maker):
         return self.paper
 
     async def recover(self, printed: str | None = None, ask: Any = None) -> dict[str, Any]:
-        async def key_change(answer: Any, typed: dict[str, bytes]) -> Any:
-            return await self.rotation.rotate(VAULT, ask=answer, typed=typed)
+        async def no_refusal(_vault_id: str) -> None:
+            return None
 
-        return await recovery_use.recover(
-            self.rotation, VAULT, printed or self.paper, ask=ask, key_change=key_change)
+        facade = SimpleNamespace(vaults=self.client, rotation=self.rotation, escrow_recovery_refusal=no_refusal)
+        return await VaultCommandService.recover_escrow(
+            facade, vault_id=VAULT, escrow_key=printed or self.paper, ask=ask)
 
     def asked_for(self) -> list[str]:
         return [path.removeprefix(BASE).rsplit("/", 1)[-1] for method, path, _ in self.service.sent
@@ -248,7 +251,7 @@ async def test_a_stop_at_a_question_of_the_key_change_says_what_was_done_and_is_
     from servonaut.cli.prompting import StoppedAtQuestion
     from servonaut.services.vault import recovery_reminder
 
-    async def stopped(_ask: Any, _typed: dict[str, bytes]) -> Any:
+    async def stopped(*_given: Any) -> Any:
         raise StoppedAtQuestion("Stopped. Nothing more was changed.")
 
     owner = Loser(tmp_path)
@@ -518,3 +521,49 @@ async def test_an_answer_at_a_recovery_is_for_the_keys_listed_then(tmp_path: Pat
     assert done["vault_key_changed"] is True, done
     assert done.get("recovery_keys_removed") == (None if keeps else [other])
     assert (other in [row["escrow_id"] for row in owner.keys() if not row["revoked_at"]]) is keeps
+
+
+@pytest.mark.asyncio
+async def test_a_declined_key_that_was_not_removed_is_not_reported_as_removed(tmp_path: Path) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    _paper, other = owner.other_key()
+    answer = owner.service.request_signed
+
+    async def then_another(method: str, path: str, **kwargs: Any) -> Any:
+        given = await answer(method, path, **kwargs)
+        if method == "POST" and path.endswith("/recover"):
+            owner.list_another_under(other)  # one that has the vault key already
+        return given
+
+    owner.service.request_signed = then_another
+    done = await owner.recover(ask=lambda question: False if question.type_to_keep else pytest.fail("asked"))
+
+    assert done["vault_key_changed"] is True and "recovery_keys_removed" not in done, done
+    assert "DELETE" not in [method for method, _ in owner.service.requests()]
+    assert another_stays(other) in done["notes"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", [KeyboardInterrupt(), APIError(status=503, code="unavailable", message="oops")])
+async def test_a_key_removed_after_a_recovery_is_named_when_the_change_stops(tmp_path: Path, how: Any) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    _paper, other = owner.other_key()
+    answer = owner.service.request_signed
+
+    async def stopped(method: str, path: str, **kwargs: Any) -> Any:
+        if method == "POST" and path.endswith("/rotate"):
+            raise how
+        return await answer(method, path, **kwargs)
+
+    owner.service.request_signed = stopped
+    if isinstance(how, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt) as caught:
+            await owner.recover(ask=lambda _question: False)
+        said = " ".join(done_before(caught.value))
+    else:
+        done = await owner.recover(ask=lambda _question: False)
+        assert done["vault_key_changed"] is False and done["recovery_keys_removed"] == [other]
+        said = done["reason"]
+    assert f"(id {short_id(other)}) was already removed" in said, said

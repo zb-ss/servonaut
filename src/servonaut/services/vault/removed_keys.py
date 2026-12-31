@@ -87,6 +87,12 @@ def quoted_label(label: object) -> str:
     return unquoted(shown_text(label or ""))
 
 
+def another_stays(escrow_id: str) -> str:
+    """After a no: the id lists other public keys by now, and those had the vault key already."""
+    return (f"The service lists another recovery key under the ID {short_id(escrow_id)} than the one you turned "
+            "down. It already had the vault key, so it stays. Remove it if you don't want it.")
+
+
 def listed_twice(vault: Mapping[str, Any]) -> str | None:
     """The sentence that stops a key change while two standing keys share an id; None without one.
 

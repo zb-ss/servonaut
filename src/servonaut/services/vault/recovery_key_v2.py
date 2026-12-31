@@ -757,6 +757,12 @@ def _not_as_removed(listed: bytes | None, noted: bytes | None) -> str | None:
     return None if hmac.compare_digest(listed, noted) else "record_changed"
 
 
+def another_than_declined(answers: Mapping[RecoveryKeyQuestion, bool], escrow_id: str, keys_digest: bytes) -> bool:
+    """Whether a no was for other public keys under this id than these, and nobody was asked about these."""
+    asked = {question.keys_digest: answer for question, answer in answers.items() if question.escrow_id == escrow_id}
+    return False in asked.values() and keys_digest not in asked
+
+
 def _said_no(answers: Mapping[RecoveryKeyQuestion, bool], escrow_id: str, keys_digest: bytes) -> bool:
     """A no counts for these keys whatever else holds, also once the question would read differently."""
     return any(

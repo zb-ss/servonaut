@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import copy
 import logging
 import time
 import uuid
@@ -19,7 +18,7 @@ from servonaut.services.api_client import APIError
 from servonaut.services.vault import crypto, newer_grants, rotation2
 from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.command_service import VaultCommandService, _owes_removal_change
-from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.errors import VaultUserError, done_before
 from servonaut.services.vault.formats import TWO
 from servonaut.services.vault.key_change_items import chain_for
 from servonaut.services.vault.newer_vault import own_identity
@@ -27,6 +26,7 @@ from servonaut.services.vault.recovery_key_admin import remove_key
 from servonaut.services.vault.rewrap_rule import may_write_under
 from servonaut.services.vault.rotation import RotationService
 from servonaut.services.vault.recovery_key_v2 import listed_digests
+from servonaut.services.vault.removed_keys import another_stays
 from servonaut.services.vault.team_vault_client import (
     VaultChangedMeanwhileError,
     VaultReportedHolderApprovalNeeded,
@@ -1130,3 +1130,47 @@ async def test_a_key_whose_note_of_its_removal_cannot_be_read_ends_the_change(tm
 
     sent = [method for method, _ in owner.service.requests()]
     assert len(reads) < 60 and set(sent) == {"DELETE"} and len(sent) <= 2, sent
+
+
+@pytest.mark.asyncio
+async def test_ctrl_c_after_a_removal_leaves_a_note_of_it(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    owner.recovery_key("paper", proven=False)
+    answer = owner.service.request_signed
+
+    async def stopped(method: str, path: str, **kwargs: Any) -> Any:
+        if method == "POST":
+            raise KeyboardInterrupt
+        return await answer(method, path, **kwargs)
+
+    owner.service.request_signed = stopped
+    with pytest.raises(KeyboardInterrupt) as caught:
+        await owner.rotate(ask=owner.answering(False))
+
+    (note,) = done_before(caught.value)
+    assert note.startswith('The vault recovery key "paper" (id ') and "was already removed" in note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked_again", [False, True], ids=["it has the vault key", "a yes to it"])
+async def test_another_key_that_stays_after_a_no_is_named_once_nobody_was_asked(
+    tmp_path: Path, asked_again: bool,
+) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key("paper", proven=False)
+    asked: list[Any] = []
+
+    def ask(question: Any) -> bool:
+        asked.append(question)
+        if len(asked) == 1:
+            owner.list_another_under(key)
+            if asked_again:
+                owner.service.answer["escrow"][0]["grant_proof"] = None
+            return False
+        return True
+
+    result = await owner.rotate(ask=ask)
+
+    assert len(asked) == (2 if asked_again else 1)
+    assert (another_stays(key) in result.get("recovery_key_change_notes", ())) is not asked_again
+    assert [method for method, _ in owner.service.requests()] == ["POST"]
