@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import dataclasses
-import json
 import pickle
 from functools import partial
 from typing import Any
@@ -1171,7 +1170,7 @@ def test_the_typed_or_used_key_of_a_reported_identity_is_kept_and_said() -> None
     record = listed(made, grant_proof=proof_of(made, by=ALICE))
     for given in ({"note": note}, {"typed": {identifier: digest}}):
         plan = rotation([record], signers=marked_bob(), **given)
-        assert (plan.step, plan.reported_typed, plan.questions) == (rk.RotationStep.ROTATE, True, ())
+        assert (plan.step, bool(plan.reported_typed), plan.questions) == (rk.RotationStep.ROTATE, True, ())
         assert [key.escrow_id for key in plan.seal] == [identifier]
         assert not rotation([record], **given).reported_typed
 

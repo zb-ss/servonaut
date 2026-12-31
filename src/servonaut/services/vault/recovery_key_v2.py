@@ -579,8 +579,8 @@ class RecoveryRotation:
     verified: tuple[VerifiedRecoveryKey, ...] = ()
     #: Listed with other keys than the printed ones that were typed or used: removed, not asked about.
     other_keys: tuple[str, ...] = ()
-    #: A typed or used key is kept although the identity that registered it was reported.
-    reported_typed: bool = False
+    #: Typed or used keys that are kept although the identity that registered them was reported.
+    reported_typed: frozenset[str] = frozenset()
     #: Those of ``seal`` that have the current vault key already, by a proof that was checked.
     proven: frozenset[str] = frozenset()
 
@@ -834,7 +834,7 @@ def recovery_keys_at_rotation(
     pinned = {owner.identity_id: owner for owner in owners}
     answers = _require_answers(answers)
     seal, questions, declined, left_out, signed_keys = [], [], [], [], []
-    other_keys, reported_typed, proven = [], False, set()
+    other_keys, reported_typed, proven = [], set(), set()
     for escrow_id, record, differing in _live(records):
         used = note is not None and escrow_id == note.escrow_id
         digest, before = _listed_digest(record), known.get(escrow_id)
@@ -867,8 +867,9 @@ def recovery_keys_at_rotation(
             try:
                 key = TWO.noted_recovery_key(record, vault_id=chain.vault_id, keys_digest=printed)
                 key, unasked = signed or key, True
-                reported_typed = reported_typed or str(record.get("owner_identity_id")) in signers.compromised() or (
-                    owner is not None and _is_compromised(owner, signers))
+                if str(record.get("owner_identity_id")) in signers.compromised() or (
+                        owner is not None and _is_compromised(owner, signers)):
+                    reported_typed.add(escrow_id)
             except (VaultRefused, crypto.VaultCryptoError):
                 problem = "recovery_record_invalid"
         elif owner is not None and _is_compromised(owner, signers) and signed is None:
@@ -922,7 +923,7 @@ def recovery_keys_at_rotation(
     verified = tuple(key for key in signed_keys if key.escrow_id in kept or key.escrow_id in known)
     return RecoveryRotation(
         step, sealed, tuple(questions), tuple(declined), tuple(left_out), verified, tuple(other_keys),
-        reported_typed, frozenset(proven & {key.escrow_id for key in sealed}))
+        frozenset(reported_typed), frozenset(proven & {key.escrow_id for key in sealed}))
 
 
 def require_rotated_since(recovery: Recovery, chain: VerifiedChain) -> None:

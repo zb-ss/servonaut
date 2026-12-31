@@ -121,6 +121,8 @@ class _Run:
     key_notes: list[str] = field(default_factory=list)
     #: What the person said about recovery keys; kept across attempts, and there only a no stands.
     answered: dict[RecoveryKeyQuestion, bool] = field(default_factory=dict)
+    #: Typed recovery keys the person is told about, that the identity behind them was reported.
+    told_reported: set[str] = field(default_factory=set)
     #: What was done at the service so far; kept across attempts.
     record: ChangeRecord = field(default_factory=ChangeRecord)
 
@@ -207,7 +209,8 @@ async def rotate_once(
     met = first_recipients.judge(
         client, run.vault, first_recipients.sealed_to(grants, str(identity.identity_id)), newer=True,
         approved=approved)
-    reported_before = service._reported_ids(run.vault)  # what is known of these was asked about or said already
+    judged = run.vault  # what the new key is sealed to, whatever is listed after the change
+    known_reported = service._reported_ids(judged)
     await _send(run, {
         "expected_version": run.chain.head.version, "version": made.record, "grants": grants,
         "escrow_grants": escrow_grants, "item_rewraps": rewraps,
@@ -227,7 +230,7 @@ async def rotate_once(
         unnoted = not_noted(exc)
     unnoted = await _settle_after(run, made.facts, [key.escrow_id for key in recovery.seal]) or unnoted
     unnoted = _forget_kept(client, run.vault_id, recovery.seal) or unnoted
-    reported_now, unread = service._reported_by_now(run.vault, reported_before)
+    reported, unread = service._reported_by_now(known_reported, judged, run.vault)
     unnoted = unnoted or unread
     result: dict[str, Any] = {
         "vault_id": run.vault_id, "version": made.facts.version, "recovery_keys_line": line_for(recovery.seal),
@@ -240,7 +243,7 @@ async def rotate_once(
     if key_notes:
         result["recovery_key_change_notes"] = list(dict.fromkeys(key_notes))
     if keys := keys_of_reported_identities(
-            run.vault, {key.escrow_id for key in recovery.seal}, reported_now - reported_before):
+            judged, {key.escrow_id for key in recovery.seal if not _told_of_report(run, key)}, reported):
         result["reported_recovery_keys"] = keys
     if waiting:
         result["pending"] = waiting
@@ -251,6 +254,14 @@ async def rotate_once(
     if said:
         result["reported_items_note"] = said[0]
     return result
+
+
+def _told_of_report(run: _Run, key: Any) -> bool:
+    """Whether this run told the person that the identity behind this very key was reported."""
+    digest = recovery_keys_digest(key.public_key, key.proof_public_key)
+    return key.escrow_id in run.told_reported or any(
+        question.escrow_id == key.escrow_id and question.keys_digest == digest
+        and question.problem == "owner_compromised" for question in run.answered)
 
 
 def _ask_everybody_after_recovery(run: _Run) -> None:
@@ -478,6 +489,7 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
         if not _to_remove(plan):
             if plan.reported_typed and plan.step is RotationStep.ROTATE:
                 run.key_notes.append(REPORTED_TYPED_KEY)
+                run.told_reported |= plan.reported_typed
             run.key_notes += [
                 another_stays(key.escrow_id) for key in plan.seal
                 if key.escrow_id in plan.proven and another_than_declined(

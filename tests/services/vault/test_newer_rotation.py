@@ -730,33 +730,94 @@ async def test_an_admin_given_access_by_a_reported_owner_changes_the_key(tmp_pat
     assert admin.service.requests() == [("POST", "/rotate")]
 
 
-@pytest.mark.parametrize("arrives", [None, "with the change", "before it"])
+@pytest.mark.parametrize("listed", ["still", "no more", "another"])
+@pytest.mark.parametrize("arrives", [None, "with the change", "at the last question", "before it"])
 @pytest.mark.asyncio
-async def test_a_report_that_arrives_with_the_key_change_is_said(tmp_path: Path, arrives: str | None) -> None:
+async def test_a_report_that_arrives_during_the_key_change_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arrives: str | None, listed: str,
+) -> None:
     """The recovery key of the reported identity has the new vault key by then."""
     admin = as_admin(tmp_path, Owner(tmp_path / "unused"))
     key = admin.recovery_key()
     await admin.here.vaults.get_vault(VAULT)
-    send = admin.service.request_signed
+    send, last_question = admin.service.request_signed, rotation2._confirm_left_out
 
     async def request(method: str, path: str, **kwargs: Any) -> Any:
         answer = await send(method, path, **kwargs)
-        if path.endswith("/rotate") and arrives == "with the change":
-            admin.service.answer["roster"][0]["status"] = "identity_compromised"
+        if path.endswith("/rotate"):
+            if arrives == "with the change":
+                admin.service.answer["roster"][0]["status"] = "identity_compromised"
+            if listed == "no more":
+                admin.service.answer["escrow"] = []
+            elif listed == "another":
+                admin.list_another_under(key)
         return answer
 
+    async def confirm(*args: Any) -> None:
+        await last_question(*args)
+        if arrives == "at the last question":
+            admin.state.remember_compromised([ALICE.public.fingerprint], signing_keys=[ALICE.sig_public_key])
+
     admin.service.request_signed = request
+    monkeypatch.setattr(rotation2, "_confirm_left_out", confirm)
     if arrives == "before it":
         admin.service.answer["roster"][0]["status"] = "identity_compromised"
 
     result = await admin.rotate(ask=admin.answering(True))
 
     assert [row["escrow_id"] for row in admin.body()["escrow_grants"]] == [key]
-    named = [row["escrow_id"] for row in result.get("reported_recovery_keys", ())]
-    assert named == ([key] if arrives == "with the change" else [])
+    named = [(row["escrow_id"], row["label"]) for row in result.get("reported_recovery_keys", ())]
+    assert named == ([(key, "paper")] if arrives in ("with the change", "at the last question") else [])
     # What was known before was asked about, and is not said a second time.
     assert [question.recovery.problem for question in admin.asked] == (
         ["owner_compromised"] if arrives == "before it" else [])
+
+
+@pytest.mark.parametrize("arrives,unreadable_from", [
+    ("with the change", "the last read"), ("at the last question", "the last read"),
+    ("at the last question", "the change")])
+@pytest.mark.asyncio
+async def test_a_report_is_said_where_the_notes_cannot_be_read_after_the_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arrives: str, unreadable_from: str,
+) -> None:
+    admin = as_admin(tmp_path, Owner(tmp_path / "unused"))
+    key = admin.recovery_key()
+    await admin.here.vaults.get_vault(VAULT)
+    send, last_question, settle = admin.service.request_signed, rotation2._confirm_left_out, rotation2._settle_after
+
+    def unreadable(*_args: Any) -> Any:
+        raise PermissionError(13, "Permission denied")
+
+    def notes_fail(now: str) -> None:
+        if now == unreadable_from:
+            monkeypatch.setattr(type(admin.here.vaults.roster), "reported", unreadable)
+
+    async def settled(*args: Any) -> str | None:
+        said = await settle(*args)
+        notes_fail("the last read")
+        return said
+
+    async def request(method: str, path: str, **kwargs: Any) -> Any:
+        answer = await send(method, path, **kwargs)
+        if path.endswith("/rotate"):
+            if arrives == "with the change":
+                admin.service.answer["roster"][0]["status"] = "identity_compromised"
+            notes_fail("the change")
+        return answer
+
+    async def confirm(*args: Any) -> None:
+        await last_question(*args)
+        if arrives == "at the last question":
+            admin.state.remember_compromised([ALICE.public.fingerprint], signing_keys=[ALICE.sig_public_key])
+
+    admin.service.request_signed = request
+    monkeypatch.setattr(rotation2, "_confirm_left_out", confirm)
+    monkeypatch.setattr(rotation2, "_settle_after", settled)
+
+    result = await admin.rotate(ask=admin.answering(True))
+
+    assert [row["escrow_id"] for row in result["reported_recovery_keys"]] == [key]
+    assert result["state_note"]
 
 
 @pytest.mark.asyncio

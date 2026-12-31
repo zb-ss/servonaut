@@ -518,7 +518,8 @@ def test_an_approval_prompt_says_that_the_identity_is_listed_as_reported() -> No
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("arrives", ["while a key is removed", "with the change"])
-async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, monkeypatch, arrives) -> None:
+@pytest.mark.parametrize("listed", ["still", "no more", "another"])
+async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, monkeypatch, arrives, listed) -> None:
     """The other key was sealed to before anybody knew of the report."""
     service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(_OWNER_FIRST, "first"))
     service.vault["identities"][_OWNER_FIRST.identity_id] = _OWNER_FIRST.wire
@@ -530,6 +531,9 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, mon
         if method == "DELETE" if arrives == "while a key is removed" else path.endswith("/rotate"):
             service.vault["identities"][_OWNER_FIRST.identity_id] = {
                 **_OWNER_FIRST.wire, "trust_status": "compromised"}
+        if path.endswith("/rotate") and listed != "still":
+            service.vault["escrow"] = [] if listed == "no more" else [
+                {**_escrow(OWNER, "first"), "label": "another paper"}]
         return answer
 
     monkeypatch.setattr(service, "request_signed", request)
@@ -537,7 +541,7 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, mon
     result = await service.rotation.rotate(VAULT_ID, ask=_Person(False, *[True] * 9))
 
     assert service.deletes == ["before"] and _sealed(service) == ["first"]
-    assert [key["escrow_id"] for key in result["reported_recovery_keys"]] == ["first"]
+    assert [(key["escrow_id"], key["label"]) for key in result["reported_recovery_keys"]] == [("first", "recovery")]
     assert f"`servonaut vault escrow remove --vault {VAULT_ID} --key first`" in rotation_summary(result)
 
 
