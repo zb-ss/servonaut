@@ -377,6 +377,7 @@ async def test_chat_overlay_keeps_controls_and_text_selection_usable(
         await pilot.press("f7")
         assert search.selected_text == search.value
         await _click(pilot, "#workspace_chat")
+        await wait_until(lambda: bool(screen.query("#chat-input")))
         await pilot.pause()
         panel = screen.query_one(ChatPanel)
         assert panel.display
@@ -397,8 +398,9 @@ async def test_chat_overlay_keeps_controls_and_text_selection_usable(
         assert composer.text == "An unsent draft\nSecond line"
         assert app.focused is composer
         await _click(pilot, "#workspace_chat")
+        await wait_until(lambda: panel._collapsed)
         await pilot.pause()
-        assert screen.query_one(ChatPanel)._collapsed
+        assert screen.query_one(ChatPanel) is panel
         _assert_controls_clickable(app)
 
 

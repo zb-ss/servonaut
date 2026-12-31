@@ -79,6 +79,7 @@ async def test_reflow_keeps_the_values_and_the_chat_draft(
         rows = _line_values(app)
         values = {field: row.value for field, row in rows.items()}
         await pilot.press("f2")
+        await wait_until(lambda: bool(app.screen.query("#chat-input")))
         await pilot.pause()
         composer = app.screen.query_one("#chat-input", TextArea)
         composer.load_text("Keep this unsent draft")
@@ -129,6 +130,9 @@ async def test_action_labels_and_link_affordance_stay_visible_without_width_jump
             panel = next(iter(app.screen.query(ChatPanel)), None)
             if bool(panel and not panel._collapsed) != chat_open:
                 await pilot.press("f2")
+                await wait_until(lambda: chat_open is any(
+                    not shown._collapsed for shown in app.screen.query(ChatPanel)
+                ))
             await pilot.pause()
             panel = next(iter(app.screen.query(ChatPanel)), None)
             expected = (

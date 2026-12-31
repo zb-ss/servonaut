@@ -216,7 +216,10 @@ async def test_compact_transitions_keep_draft_scroll_worker_and_tab_order(theme:
             app.action_toggle_navigation()
             await pilot.pause()
             assert not app.screen.has_class("-chat-replace")
-            await pilot.press("f2", "f2")
+            await pilot.press("f2")
+            await wait_until(lambda: panel._collapsed)
+            await pilot.press("f2")
+            await wait_until(lambda: not panel._collapsed)
             await pilot.pause()
             assert editor.document is document and editor.selection == selection
             assert editor.scroll_offset == scroll and not worker.is_finished

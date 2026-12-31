@@ -251,7 +251,8 @@ async def test_hidden_panel_unmount_on_exit_still_cancels_owned_turn() -> None:
         panel.run_worker(held_turn(), group="ai_chat")
         await wait_until(started.is_set)
         await pilot.press("f2")
-        assert panel._collapsed and panel.is_attached
+        await wait_until(lambda: panel._collapsed)
+        assert panel.is_attached
     assert cancelled.is_set() and not panel.is_attached
 
 
@@ -290,8 +291,9 @@ async def test_collapse_restores_same_editor_document_selection_and_scroll(key: 
         await pilot.pause()
         document, selection, scroll = editor.document, editor.selection, editor.scroll_offset
         await pilot.press(key)
+        await wait_until(lambda: panel._collapsed)
         await pilot.pause()
-        assert panel.is_attached and panel._collapsed
+        assert panel.is_attached
         assert not panel.query_one("#chat-inner").display
         assert app.focused is None or app.focused not in panel.walk_children()
         restored = await _open_chat(app, pilot, key)
@@ -326,7 +328,8 @@ async def test_real_text_turn_finishes_once_while_collapsed(monkeypatch: pytest.
         await wait_until(started.is_set)
         editor.load_text("Next unsent draft")
         await pilot.press("f2")
-        assert panel.is_attached and panel._collapsed and panel._thinking
+        await wait_until(lambda: panel._collapsed)
+        assert panel.is_attached and panel._thinking
         release.set()
         await wait_until(lambda: not panel._thinking)
         assert [message.content for message in session.messages] == [
@@ -469,6 +472,8 @@ async def test_collapse_stops_audio_and_late_callbacks_leave_draft_untouched(sta
         panel._conversation_state = state
         old_callback = panel._voice_callback(panel._handle_convo_transcript, panel._voice_generation)
         await pilot.press("f2")
+        await wait_until(lambda: panel._collapsed)
+        await pilot.pause()
         app.voice_input_service.cancel_recording.assert_called_once_with()
         app.voice_output_service.stop.assert_called_once_with()
         app.voice_conversation_service.stop.assert_called_once_with(join=False)
@@ -549,7 +554,9 @@ async def test_delayed_audio_work_cannot_restart_after_collapse_and_restore(
             await wait_until(entered.is_set)
             app.notify = Mock()
             await pilot.press("f2")
-            assert panel.is_attached and panel._collapsed
+            await wait_until(lambda: panel._collapsed)
+            await pilot.pause()
+            assert panel.is_attached
             if operation == "transcription":
                 app.notify.assert_called_once_with(
                     "Dictation stopped. Your draft was kept.",
@@ -585,7 +592,10 @@ async def test_speech_queued_before_collapse_cannot_start_after_restore(
         jobs: list = []
         monkeypatch.setattr(panel, "run_worker", lambda job, **kwargs: jobs.append(job))
         assert panel._maybe_speak_reply("A reply queued for playback.")
-        await pilot.press("f2", "ctrl+g")
+        await pilot.press("f2")
+        await wait_until(lambda: panel._collapsed)
+        await pilot.press("ctrl+g")
+        await wait_until(lambda: not panel._collapsed)
         await jobs.pop(0)
         output.is_available.assert_not_called()
         output.speak.assert_not_called()
@@ -637,6 +647,7 @@ async def test_collapse_during_device_open_retires_late_start(
         try:
             await wait_until(entered.is_set)
             await pilot.press("f2")
+            await wait_until(lambda: panel._collapsed)
             await _open_chat(app, pilot, "ctrl+g")
             # Another audio request cannot take over a device still opening.
             if kind == "capture":
@@ -718,6 +729,7 @@ async def test_collapsed_turn_retains_existing_push_pop_lifetime() -> None:
         panel.run_worker(held_turn(), group="ai_chat")
         await wait_until(started.is_set)
         await pilot.press("f2")
+        await wait_until(lambda: panel._collapsed)
         adjacent = _ContentScreen()
         await app.push_screen(adjacent)
         assert not adjacent.query(ChatPanel)
@@ -761,8 +773,9 @@ async def test_end_buttons_respect_operation_hold_and_active_screen(
         await wait_until(started.is_set)
         if button_id == "btn-chat-end":
             await pilot.press("f2")
+            await wait_until(lambda: panel._collapsed)
             await pilot.pause()
-            assert panel._collapsed and panel.has_class("--compact-collapsed")
+            assert panel.has_class("--compact-collapsed")
         collapsed = panel._collapsed
         end = panel.query_one(f"#{button_id}", Button)
 

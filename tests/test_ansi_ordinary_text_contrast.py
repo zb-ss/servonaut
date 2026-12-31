@@ -217,6 +217,7 @@ async def test_native_chat_controls_keep_hover_and_keyboard_focus_distinct(
     rows, failures = [], []
     async with app.run_test(size=(160, 50)) as pilot:
         await pilot.press("f2")
+        await wait_until(lambda: bool(app.screen.query("#chat-input")))
         await pilot.pause()
         panel = app.screen.query_one(ChatPanel)
         editor = panel.query_one("#chat-input", TextArea)
