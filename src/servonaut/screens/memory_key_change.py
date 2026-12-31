@@ -26,6 +26,7 @@ from textual.content import Content
 
 from servonaut.i18n import tr, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._demo_resolve import display_fingerprint
 from servonaut.utils.markup import literal, scrub
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
@@ -89,7 +90,7 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
         return tr("Trust and share again") if self._again else tr("Trust and share")
 
     def _describe(self, change: KeyChange) -> Content:
-        new_key = tr("New key: {fingerprint}", fingerprint=short_fingerprint(change.fingerprint))
+        new_key = tr("New key: {fingerprint}", fingerprint=short_fingerprint(display_fingerprint(self.app, change.fingerprint)))
         parts = [
             literal(self._shown_name(change), "bold"),
             Content(f"\n{new_key}"),
@@ -97,7 +98,7 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
         if change.previous_fingerprint:
             previous = tr(
                 "Previous key: {fingerprint}",
-                fingerprint=short_fingerprint(change.previous_fingerprint),
+                fingerprint=short_fingerprint(display_fingerprint(self.app, change.previous_fingerprint)),
             )
             parts.append(Content(f"\n{previous}"))
         when = _changed_on(change.rotated_at)
@@ -105,6 +106,21 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
             changed = tr("Changed on: {time}", time=when)
             parts.append(Content(f"\n{changed}"))
         return Content.assemble(*parts)
+
+    def _demo_hides_keys(self) -> bool:
+        """Demo mode shows stand-in fingerprints: nothing can be checked against them."""
+        return bool(getattr(self.app, "demo_mode", False))
+
+    def _sync_trust(self) -> None:
+        """Offer the ticks and Confirm only while the real fingerprints are shown."""
+        hidden = self._demo_hides_keys()
+        self.query_one("#keychange-demo-note", Static).display = hidden
+        for index in range(len(self._changes)):
+            self.query_one(f"#keychange-check-{index}", Checkbox).disabled = hidden
+        ticked = len(self._ticked())
+        ready = ticked == len(self._changes) if self._mode == "share" else ticked > 0
+        self.query_one("#keychange-btn-confirm", Button).disabled = hidden or not ready
+        self.refresh_bindings()
 
     def _check_label(self, change: KeyChange) -> Content:
         return Content(tr("{name}'s key matches", name=self._shown_name(change)))
@@ -151,6 +167,14 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
                                 yield Static(tr("Verify with the member"), classes="keychange-section-heading")
                                 yield Static(guide, id="keychange-body")
                             with Vertical(id="keychange-list"):
+                                yield Static(
+                                    tr(
+                                        "Demo mode hides the real fingerprints, so no key can be "
+                                        "confirmed. Press {key} to turn it off.",
+                                        key="ctrl+shift+d",
+                                    ),
+                                    id="keychange-demo-note",
+                                )
                                 for index, change in enumerate(self._changes):
                                     with Vertical(classes="keychange-item"):
                                         yield Static(self._describe(change), classes="keychange-details")
@@ -167,6 +191,7 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
         yield Footer()
 
     def on_mount(self) -> None:
+        self._sync_trust()
         self.query_one("#keychange-btn-cancel", Button).focus()
 
     def _say(self, widget: Static, content: Content) -> None:
@@ -181,6 +206,7 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
         for index, change in enumerate(self._changes):
             self._say(self.query(".keychange-details")[index], self._describe(change))
             self.query_one(f"#keychange-check-{index}", Checkbox).label = self._check_label(change)
+        self._sync_trust()
 
     def _ticked(self) -> List[KeyChange]:
         return [
@@ -189,16 +215,14 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
         ]
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
-        ticked = len(self._ticked())
-        ready = ticked == len(self._changes) if self._mode == "share" else ticked > 0
-        self.query_one("#keychange-btn-confirm", Button).disabled = not ready
-        self.refresh_bindings()
+        self._sync_trust()
 
     def action_cancel(self) -> None:
         self.dismiss(None)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "keychange-btn-confirm" and not event.button.disabled:
+        if (event.button.id == "keychange-btn-confirm" and not event.button.disabled
+                and not self._demo_hides_keys()):
             self.dismiss(self._ticked())
         elif event.button.id == "keychange-btn-cancel":
             self.dismiss(None)

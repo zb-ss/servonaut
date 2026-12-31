@@ -710,6 +710,7 @@ jobs:
           tests/test_terminal_wrapper_sweep.py
           tests/test_mcp_installer.py
           tests/test_update_service.py
+          tests/test_transfer_deadline.py
           tests/test_distribution_dependency_setup.py
           tests/test_runtime_integration.py
           tests/test_vault_platform_windows.py
