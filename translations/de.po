@@ -311,6 +311,14 @@ msgid "Bitwarden SSH-key items and the servers using them"
 msgstr "Bitwarden-SSH-Schlüsseleinträge und die Server, die sie nutzen"
 
 #: app.py
+msgid "Go to Connectors"
+msgstr "Zu den Konnektoren"
+
+#: app.py widgets/sidebar.py
+msgid "Find, install and update provider connectors"
+msgstr "Konnektoren für Anbieter finden, installieren und aktualisieren"
+
+#: app.py
 msgid "Go to Findings"
 msgstr "Zu den Befunden"
 
@@ -571,7 +579,7 @@ msgstr ", "
 msgid "Settings: {category}"
 msgstr "Einstellungen: {category}"
 
-#: app.py screens/instance_list.py screens/team_management.py
+#: app.py screens/_fleet_actions.py screens/team_management.py
 msgid "Add custom server"
 msgstr "Eigenen Server hinzufügen"
 
@@ -835,7 +843,7 @@ msgstr "Sie sind nicht mehr Mitglied von {team}."
 
 #: screens/_account_refresh.py screens/server_actions.py
 #: screens/settings/panels/ip_ban.py widgets/account_picker.py
-#: widgets/fleet_values.py widgets/sidebar.py
+#: widgets/fleet_fields.py widgets/sidebar.py
 msgid "Account"
 msgstr "Konto"
 
@@ -902,8 +910,9 @@ msgctxt "no logins"
 msgid "none"
 msgstr "keine"
 
-#: screens/_ca_revoke_modal.py screens/_hetzner_dns_dialogs.py
-#: screens/_hetzner_firewall_dialogs.py screens/_hetzner_floating_ip_dialogs.py
+#: screens/_ca_revoke_modal.py screens/_fleet_notes.py
+#: screens/_hetzner_dns_dialogs.py screens/_hetzner_firewall_dialogs.py
+#: screens/_hetzner_floating_ip_dialogs.py
 #: screens/_hetzner_storage_box_dialogs.py
 #: screens/hetzner_load_balancer_dialogs.py screens/hetzner_network_dialogs.py
 #: screens/hetzner_volume_dialogs.py
@@ -921,7 +930,8 @@ msgstr "Prüfen"
 #: screens/bw_key_import.py screens/bw_unlock_modal.py
 #: screens/bw_vault_manager.py screens/ca.py screens/choice_menu.py
 #: screens/cloudtrail_browser.py screens/command_picker.py
-#: screens/confirm_action.py screens/custom_servers.py
+#: screens/confirm_action.py screens/connectors/ask.py
+#: screens/connectors/progress.py screens/custom_servers.py
 #: screens/db_coverage_view.py screens/db_credential_scan.py
 #: screens/db_scan_roots.py screens/files_dialogs.py
 #: screens/hetzner_disposable_cleanup.py screens/hetzner_firewalls.py
@@ -935,16 +945,17 @@ msgstr "Prüfen"
 #: screens/remediation_confirm.py screens/scan_confirm.py
 #: screens/secrets_clear_modal.py screens/secrets_setup.py
 #: screens/server_actions.py screens/server_picker.py
-#: screens/settings/aws_accounts.py screens/settings/gcp_accounts.py
-#: screens/settings/hetzner_robot.py screens/settings/panels/bw_ssh.py
-#: screens/settings/panels/connections.py screens/settings/panels/ip_ban.py
-#: screens/settings/shell.py screens/snapshot_manager.py
-#: screens/ssh_ref_editor.py screens/team_management.py
-#: screens/team_share_confirm.py screens/text_editor_modal.py
-#: screens/theme_name_prompt.py screens/tool_confirm_modal.py screens/vault.py
-#: screens/vault_auto_bind.py screens/vault_import_modal.py
-#: screens/vault_rename_key_modal.py screens/vault_start_over.py
-#: widgets/chat_panel.py widgets/transfer_queue_panel.py
+#: screens/settings/aws_accounts.py screens/settings/connector_accounts.py
+#: screens/settings/gcp_accounts.py screens/settings/hetzner_robot.py
+#: screens/settings/panels/bw_ssh.py screens/settings/panels/connections.py
+#: screens/settings/panels/ip_ban.py screens/settings/shell.py
+#: screens/snapshot_manager.py screens/ssh_ref_editor.py
+#: screens/team_management.py screens/team_share_confirm.py
+#: screens/text_editor_modal.py screens/theme_name_prompt.py
+#: screens/tool_confirm_modal.py screens/vault.py screens/vault_auto_bind.py
+#: screens/vault_import_modal.py screens/vault_rename_key_modal.py
+#: screens/vault_start_over.py widgets/chat_panel.py
+#: widgets/transfer_queue_panel.py
 msgid "Cancel"
 msgstr "Abbrechen"
 
@@ -1101,7 +1112,7 @@ msgstr "{hours} Std."
 msgid "{minutes} min"
 msgstr "{minutes} min"
 
-#: screens/_ca_text.py
+#: screens/_ca_text.py screens/connectors/progress.py
 #, python-brace-format
 msgid "{seconds} s"
 msgstr "{seconds} s"
@@ -1335,7 +1346,7 @@ msgstr[1] "Prüfung der Ausstellungskette: geprüfte Einträge: {checked}, {coun
 #: screens/ovh_reinstall.py screens/ovh_ssh_keys.py screens/ovh_storage.py
 #: screens/settings/panels/appearance.py screens/settings/panels/ip_ban.py
 #: screens/team_management.py screens/vault.py screens/vault_import_modal.py
-#: widgets/file_pane.py widgets/fleet_values.py widgets/instance_table.py
+#: widgets/file_pane.py widgets/fleet_fields.py
 msgid "Name"
 msgstr "Name"
 
@@ -1346,7 +1357,7 @@ msgstr "Name"
 #: screens/hetzner_ssh_keys.py screens/hetzner_storage_boxes.py
 #: screens/hetzner_volumes.py screens/ovh_billing.py
 #: screens/ovh_cloud_create.py screens/server_actions.py
-#: widgets/fleet_values.py
+#: widgets/fleet_fields.py
 msgid "ID"
 msgstr "ID"
 
@@ -1355,20 +1366,20 @@ msgstr "ID"
 #: screens/hetzner_images.py screens/hetzner_load_balancer_dialogs.py
 #: screens/object_storage.py screens/ovh_billing.py screens/ovh_dns.py
 #: screens/ovh_ip_management.py screens/server_actions.py screens/vault.py
-#: widgets/fleet_values.py widgets/instance_table.py
+#: widgets/fleet_fields.py
 msgid "Type"
 msgstr "Typ"
 
-#: screens/_cloud_columns.py screens/_ovh_columns.py
-#: screens/hetzner_storage_boxes.py screens/instance_list.py
+#: screens/_cloud_columns.py screens/_fleet_actions.py screens/_ovh_columns.py
+#: screens/connectors/progress.py screens/hetzner_storage_boxes.py
 #: screens/ovh_billing.py screens/settings/panels/appearance.py
 #: screens/settings/panels/connections.py screens/vault.py
-#: widgets/fleet_values.py widgets/instance_table.py
+#: widgets/fleet_fields.py
 msgid "State"
 msgstr "Status"
 
 #: screens/_cloud_columns.py screens/_ovh_columns.py screens/server_actions.py
-#: widgets/fleet_values.py widgets/instance_table.py
+#: widgets/fleet_fields.py
 msgid "Public IP"
 msgstr "Öffentliche IP"
 
@@ -1377,7 +1388,7 @@ msgstr "Öffentliche IP"
 #: screens/cloudwatch_browser.py screens/object_storage.py
 #: screens/ovh_cloud_create.py screens/ovh_storage.py screens/server_actions.py
 #: screens/settings/panels/ip_ban.py screens/team_management.py
-#: widgets/fleet_values.py widgets/instance_table.py
+#: widgets/fleet_fields.py
 msgid "Region"
 msgstr "Region"
 
@@ -1387,7 +1398,7 @@ msgid "Created"
 msgstr "Erstellt"
 
 #: screens/_cloudtrail_columns.py screens/agent_activity.py
-#: screens/cloudwatch_browser.py
+#: screens/cloudwatch_browser.py screens/connectors/progress.py
 msgid "Time"
 msgstr "Zeit"
 
@@ -1417,6 +1428,230 @@ msgstr "Fehler"
 msgid "The real server behind this row is not known in demo mode, so nothing was sent. Press {key} to turn demo mode off and try again."
 msgstr "Der echte Server hinter dieser Zeile ist im Demomodus nicht bekannt, daher wurde nichts gesendet. Drücken Sie {key}, um den Demomodus auszuschalten, und versuchen Sie es erneut."
 
+#: screens/_fleet_actions.py
+msgid "Show all"
+msgstr "Alle zeigen"
+
+#: screens/_fleet_actions.py
+msgid "Clear the state and provider filters"
+msgstr "Status- und Anbieterfilter zurücksetzen"
+
+#: screens/_fleet_actions.py
+msgid "Cloud settings"
+msgstr "Cloud-Einstellungen"
+
+#: screens/_fleet_actions.py screens/team_management.py widgets/sidebar.py
+msgid "Teams"
+msgstr "Teams"
+
+#: screens/_fleet_actions.py screens/agent_activity.py
+#: screens/ai_conversations_screen.py screens/aws_manager.py
+#: screens/backup_restore.py screens/bw_vault_manager.py screens/ca.py
+#: screens/db_coverage_view.py screens/files.py screens/findings.py
+#: screens/fleet_memory.py screens/fleet_notes_dialog.py screens/hetzner_dns.py
+#: screens/hetzner_firewalls.py screens/hetzner_floating_ips.py
+#: screens/hetzner_images.py screens/hetzner_load_balancers.py
+#: screens/hetzner_manager.py screens/hetzner_networks.py
+#: screens/hetzner_placement_groups.py screens/hetzner_robot.py
+#: screens/hetzner_ssh_keys.py screens/hetzner_storage_boxes.py
+#: screens/hetzner_volumes.py screens/ip_ban.py screens/key_management.py
+#: screens/memory_drift.py screens/memory_sync_setup.py
+#: screens/object_storage.py screens/ovh_dns.py screens/ovh_manager.py
+#: screens/ovh_ssh_keys.py screens/ovh_storage.py screens/secrets.py
+#: screens/secrets_list.py screens/server_actions.py
+#: screens/snapshot_manager.py screens/vault.py widgets/chat_panel.py
+msgid "Refresh"
+msgstr "Aktualisieren"
+
+#: screens/_fleet_actions.py
+msgid "Fetch the fleet again from every provider"
+msgstr "Flotte bei allen Anbietern neu abrufen"
+
+#: screens/_fleet_actions.py screens/agent_activity.py
+#: screens/connectors/page.py screens/instance_list.py
+#: screens/settings/shell.py
+msgid "Search"
+msgstr "Suchen"
+
+#: screens/_fleet_actions.py
+msgid "Search instances and keyword scan results"
+msgstr "Instanzen und Ergebnisse der Stichwort-Scans durchsuchen"
+
+#: screens/_fleet_actions.py
+msgid "Cycle the state filter: all, running, stopped, other"
+msgstr "Statusfilter wechseln: alle, läuft, gestoppt, sonstige"
+
+#: screens/_fleet_actions.py screens/ai_conversations_screen.py
+#: screens/custom_servers.py screens/fleet_memory.py screens/secrets.py
+#: screens/server_actions.py screens/settings/panels/appearance.py
+#: screens/settings/panels/ovh.py widgets/chat_panel.py widgets/fleet_fields.py
+msgid "Provider"
+msgstr "Anbieter"
+
+#: screens/_fleet_actions.py
+msgid "Cycle the provider filter: all, then each provider in the list"
+msgstr "Anbieterfilter wechseln: alle, dann jeder Anbieter in der Liste"
+
+#: screens/_fleet_actions.py screens/connectors/page.py screens/findings.py
+#: screens/hetzner_robot.py screens/instance_list.py
+#: screens/settings/panels/ip_ban.py widgets/fleet_notes.py
+#: widgets/transfer_queue_panel.py
+msgid "Details"
+msgstr "Details"
+
+#: screens/_fleet_actions.py
+msgid "Read what the line above the server list says, in full"
+msgstr "Den Text der Zeile über der Serverliste vollständig lesen"
+
+#: screens/_fleet_actions.py
+msgid "All actions"
+msgstr "Alle Aktionen"
+
+#: screens/_fleet_actions.py screens/findings.py screens/hetzner_images.py
+#: screens/hetzner_networks.py screens/hetzner_storage_boxes.py
+#: screens/hetzner_volumes.py screens/secrets.py
+msgid "Actions"
+msgstr "Aktionen"
+
+#: screens/_fleet_actions.py
+msgid "Open the selected server's actions"
+msgstr "Aktionen des ausgewählten Servers öffnen"
+
+#: screens/_fleet_actions.py screens/console.py screens/server_actions.py
+#: screens/settings/panels/appearance.py
+msgid "SSH connect"
+msgstr "SSH verbinden"
+
+#: screens/_fleet_actions.py
+msgid "SSH into the selected server in a new terminal window"
+msgstr "Per SSH in einem neuen Terminalfenster mit dem ausgewählten Server verbinden"
+
+#: screens/_fleet_actions.py screens/console.py screens/help.py
+#: screens/server_actions.py screens/settings/panels/appearance.py
+msgid "Files"
+msgstr "Dateien"
+
+#: screens/_fleet_actions.py
+msgid "Open Files: this computer and the selected server side by side"
+msgstr "Dateien öffnen: dieser Computer und der ausgewählte Server nebeneinander"
+
+#: screens/_fleet_actions.py screens/console.py screens/help.py
+#: screens/server_actions.py
+msgid "Console"
+msgstr "Konsole"
+
+#: screens/_fleet_actions.py
+msgid "Run commands on the selected server"
+msgstr "Befehle auf dem ausgewählten Server ausführen"
+
+#: screens/_fleet_actions.py screens/console.py screens/server_actions.py
+msgid "Follow log"
+msgstr "Live-Log"
+
+#: screens/_fleet_actions.py screens/server_actions.py
+msgid "Logs"
+msgstr "Logs"
+
+#: screens/_fleet_actions.py
+msgid "Follow a log file of the selected server in Console"
+msgstr "Eine Log-Datei des ausgewählten Servers in der Konsole verfolgen"
+
+#: screens/_fleet_actions.py screens/console.py screens/settings/registry.py
+msgid "AI"
+msgstr "KI"
+
+#: screens/_fleet_actions.py
+msgid "Analyse the selected server's logs with AI"
+msgstr "Logs des ausgewählten Servers mit KI analysieren"
+
+#: screens/_fleet_actions.py screens/fleet_memory.py screens/server_actions.py
+#: screens/settings/registry.py
+msgid "Memory"
+msgstr "Memory"
+
+#: screens/_fleet_actions.py
+msgid "Open the selected server's memory (cached facts)"
+msgstr "Memory des ausgewählten Servers öffnen (zwischengespeicherte Fakten)"
+
+#: screens/_fleet_actions.py
+msgid "DB vault"
+msgstr "DB-Tresor"
+
+#: screens/_fleet_actions.py
+msgid "Scan the fleet for database credentials"
+msgstr "Flotte nach Datenbank-Zugangsdaten scannen"
+
+#: screens/_fleet_actions.py
+msgid "SSH ref"
+msgstr "SSH-Verweis"
+
+#: screens/_fleet_actions.py
+msgid "Set the Bitwarden SSH key reference of the selected server"
+msgstr "Verweis auf den Bitwarden-SSH-Schlüssel des ausgewählten Servers festlegen"
+
+#: screens/_fleet_actions.py screens/server_actions.py
+#: screens/team_management.py screens/vault_auto_bind.py
+msgid "Vault key"
+msgstr "Tresorschlüssel"
+
+#: screens/_fleet_actions.py
+msgid "Bind a Vault SSH key to the selected server"
+msgstr "Einen Tresor-SSH-Schlüssel dem ausgewählten Server zuordnen"
+
+#: screens/_fleet_actions.py
+msgid "+ Add server"
+msgstr "+ Server hinzufügen"
+
+#: screens/_fleet_actions.py screens/custom_servers.py
+#: screens/hetzner_placement_groups.py
+msgid "Add server"
+msgstr "Server hinzufügen"
+
+#: screens/_fleet_actions.py
+msgid "Add a custom server or launch a cloud instance"
+msgstr "Eigenen Server hinzufügen oder Cloud-Instanz erstellen"
+
+#: screens/_fleet_actions.py screens/server_actions.py
+msgid "Verify"
+msgstr "Überprüfen"
+
+#: screens/_fleet_actions.py
+msgid "Check that the selected server's SSH key works"
+msgstr "Überprüfen, ob der SSH-Schlüssel des ausgewählten Servers funktioniert"
+
+#: screens/_fleet_actions.py
+msgid "Copy row"
+msgstr "Zeile kopieren"
+
+#: screens/_fleet_actions.py
+msgid "Copy the selected server's details"
+msgstr "Details des ausgewählten Servers kopieren"
+
+#: screens/_fleet_actions.py widgets/fleet_values.py
+msgid "Copy value"
+msgstr "Wert kopieren"
+
+#: screens/_fleet_actions.py
+msgid "Pick one value of the selected server to copy"
+msgstr "Einen Wert des ausgewählten Servers zum Kopieren auswählen"
+
+#: screens/_fleet_actions.py widgets/memory_prompt.py
+msgid "Build memory"
+msgstr "Memory erstellen"
+
+#: screens/_fleet_actions.py screens/team_management.py
+#: widgets/memory_prompt.py
+msgid "Not now"
+msgstr "Nicht jetzt"
+
+#: screens/_fleet_actions.py
+msgid "Cancel slow"
+msgstr "Abwarten beenden"
+
+#: screens/_fleet_actions.py
+msgid "Stop waiting for the providers that have not answered"
+msgstr "Nicht mehr auf Anbieter warten, die noch nicht geantwortet haben"
+
 #: screens/_fleet_filter.py screens/hetzner_placement_groups.py
 #: screens/settings/panels/updates.py
 msgid "Running"
@@ -1436,7 +1671,7 @@ msgid "Custom"
 msgstr "Eigene"
 
 #: screens/_fleet_filter.py screens/ca.py screens/memory_bulk_share.py
-#: screens/memory_share.py screens/server_actions.py widgets/fleet_values.py
+#: screens/memory_share.py screens/server_actions.py widgets/fleet_fields.py
 #: widgets/sidebar.py
 msgid "Team"
 msgstr "Team"
@@ -1773,6 +2008,49 @@ msgstr "{problem}; die Liste ist möglicherweise unvollständig"
 #, python-brace-format
 msgid "The {provider} server list could not be refreshed."
 msgstr "Die Serverliste von {provider} konnte nicht aktualisiert werden."
+
+#: screens/_fleet_notes.py
+msgid "Open Connectors"
+msgstr "Konnektoren öffnen"
+
+#: screens/_fleet_notes.py
+msgid "Its servers stay in your list as they were last seen."
+msgstr "Die Server dieses Anbieters bleiben in Ihrer Liste, wie sie zuletzt gesehen wurden."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} stopped: this version was blocked."
+msgstr "{provider} gestoppt: Diese Version wurde gesperrt."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} stopped: this version isn't on the list of connectors any more."
+msgstr "{provider} gestoppt: Diese Version steht nicht mehr auf der Liste der Konnektoren."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} stopped: its files have changed."
+msgstr "{provider} gestoppt: Konnektor-Dateien geändert."
+
+#: screens/_fleet_notes.py
+msgid "Servonaut doesn't start it until you've added it again."
+msgstr "Servonaut startet den Konnektor erst wieder, wenn Sie ihn neu hinzugefügt haben."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{provider} stopped: its files are missing."
+msgstr "{provider} gestoppt: Konnektor-Dateien fehlen."
+
+#: screens/_fleet_notes.py
+msgid "Servonaut can't start it until they're back."
+msgstr "Servonaut kann den Konnektor erst starten, wenn sie wieder da sind."
+
+#: screens/_fleet_notes.py
+#, python-brace-format
+msgid "{count} server you added by hand is also listed by {provider}."
+msgid_plural "{count} servers you added by hand are also listed by {provider}."
+msgstr[0] "{count} manuell hinzugefügter Server steht auch bei {provider}."
+msgstr[1] "{count} manuell hinzugefügte Server stehen auch bei {provider}."
 
 #: screens/_hetzner_dns_dialogs.py
 msgid "Create primary zone"
@@ -2321,7 +2599,8 @@ msgid "Unassigned"
 msgstr "Nicht zugewiesen"
 
 #: screens/_hetzner_floating_ip_dialogs.py
-#: screens/hetzner_load_balancer_dialogs.py screens/settings/panels/gcp.py
+#: screens/hetzner_load_balancer_dialogs.py
+#: screens/settings/panels/connector.py screens/settings/panels/gcp.py
 #: screens/settings/panels/hetzner.py
 msgid "Enabled"
 msgstr "Aktiviert"
@@ -3234,8 +3513,8 @@ msgstr "Der neue Monatspreis fehlt. Preise aktualisieren und neu prüfen."
 #: screens/bw_unlock_modal.py screens/console.py screens/copy_mode.py
 #: screens/files_dialogs.py screens/fleet_memory.py
 #: screens/fleet_notes_dialog.py screens/help.py
-#: screens/hetzner_image_dialogs.py screens/log_picker.py
-#: screens/memory_bulk_share.py screens/memory_drift.py
+#: screens/hetzner_image_dialogs.py screens/listed_twice.py
+#: screens/log_picker.py screens/memory_bulk_share.py screens/memory_drift.py
 #: screens/object_storage.py screens/vault.py screens/vault_start_over.py
 #: widgets/relay_indicator.py widgets/upsell_modal.py
 msgid "Close"
@@ -4103,9 +4382,9 @@ msgstr "Herkunft"
 #: screens/db_coverage_view.py screens/db_fleet_scan.py screens/findings.py
 #: screens/hetzner_disposable_cleanup.py screens/hetzner_images.py
 #: screens/memory_drift.py screens/ovh_billing.py screens/ovh_storage.py
-#: screens/settings/accounts.py screens/settings/panels/updates.py
-#: screens/team_management.py screens/vault.py screens/vault_auto_bind.py
-#: widgets/memory_panes.py
+#: screens/settings/accounts.py screens/settings/connector_accounts.py
+#: screens/settings/panels/updates.py screens/team_management.py
+#: screens/vault.py screens/vault_auto_bind.py widgets/memory_panes.py
 msgid "Status"
 msgstr "Status"
 
@@ -4336,57 +4615,35 @@ msgstr "lokal"
 #: screens/ai_conversations_screen.py screens/aws_create.py
 #: screens/aws_manager.py screens/backup_restore.py screens/bug_report.py
 #: screens/bw_vault_manager.py screens/ca.py screens/cloudtrail_browser.py
-#: screens/cloudwatch_browser.py screens/console.py screens/custom_servers.py
-#: screens/db_coverage_view.py screens/db_credential_scan.py
-#: screens/db_fleet_scan.py screens/db_scan_roots.py screens/files.py
-#: screens/findings.py screens/fleet_memory.py screens/help.py
-#: screens/hetzner_create.py screens/hetzner_disposable_cleanup.py
-#: screens/hetzner_dns.py screens/hetzner_firewalls.py
-#: screens/hetzner_floating_ips.py screens/hetzner_image_dialogs.py
-#: screens/hetzner_images.py screens/hetzner_load_balancers.py
-#: screens/hetzner_manager.py screens/hetzner_network_dialogs.py
-#: screens/hetzner_networks.py screens/hetzner_placement_groups.py
-#: screens/hetzner_robot.py screens/hetzner_setup.py
-#: screens/hetzner_ssh_keys.py screens/hetzner_storage_boxes.py
-#: screens/hetzner_volume_dialogs.py screens/hetzner_volumes.py
-#: screens/ip_ban.py screens/key_management.py screens/log_picker.py
-#: screens/login.py screens/memory.py screens/memory_authored.py
-#: screens/memory_drift.py screens/memory_export.py screens/memory_summary.py
-#: screens/memory_sync_setup.py screens/object_storage.py
-#: screens/ovh_billing.py screens/ovh_cloud_create.py screens/ovh_dns.py
-#: screens/ovh_firewall.py screens/ovh_ip_management.py screens/ovh_manager.py
-#: screens/ovh_reinstall.py screens/ovh_resize.py screens/ovh_setup.py
-#: screens/ovh_snapshots.py screens/ovh_ssh_keys.py screens/ovh_storage.py
-#: screens/scan_results.py screens/secrets.py screens/secrets_list.py
-#: screens/secrets_setup.py screens/server_actions.py screens/settings/shell.py
-#: screens/snapshot_manager.py screens/team_management.py screens/vault.py
-#: screens/vault_auto_bind.py screens/vault_start_over.py
-#: widgets/relay_indicator.py
+#: screens/cloudwatch_browser.py screens/connectors/details.py
+#: screens/connectors/page.py screens/connectors/progress.py screens/console.py
+#: screens/custom_servers.py screens/db_coverage_view.py
+#: screens/db_credential_scan.py screens/db_fleet_scan.py
+#: screens/db_scan_roots.py screens/files.py screens/findings.py
+#: screens/fleet_memory.py screens/help.py screens/hetzner_create.py
+#: screens/hetzner_disposable_cleanup.py screens/hetzner_dns.py
+#: screens/hetzner_firewalls.py screens/hetzner_floating_ips.py
+#: screens/hetzner_image_dialogs.py screens/hetzner_images.py
+#: screens/hetzner_load_balancers.py screens/hetzner_manager.py
+#: screens/hetzner_network_dialogs.py screens/hetzner_networks.py
+#: screens/hetzner_placement_groups.py screens/hetzner_robot.py
+#: screens/hetzner_setup.py screens/hetzner_ssh_keys.py
+#: screens/hetzner_storage_boxes.py screens/hetzner_volume_dialogs.py
+#: screens/hetzner_volumes.py screens/ip_ban.py screens/key_management.py
+#: screens/log_picker.py screens/login.py screens/memory.py
+#: screens/memory_authored.py screens/memory_drift.py screens/memory_export.py
+#: screens/memory_summary.py screens/memory_sync_setup.py
+#: screens/object_storage.py screens/ovh_billing.py screens/ovh_cloud_create.py
+#: screens/ovh_dns.py screens/ovh_firewall.py screens/ovh_ip_management.py
+#: screens/ovh_manager.py screens/ovh_reinstall.py screens/ovh_resize.py
+#: screens/ovh_setup.py screens/ovh_snapshots.py screens/ovh_ssh_keys.py
+#: screens/ovh_storage.py screens/scan_results.py screens/secrets.py
+#: screens/secrets_list.py screens/secrets_setup.py screens/server_actions.py
+#: screens/settings/shell.py screens/snapshot_manager.py
+#: screens/team_management.py screens/vault.py screens/vault_auto_bind.py
+#: screens/vault_start_over.py widgets/relay_indicator.py
 msgid "Back"
 msgstr "Zurück"
-
-#: screens/agent_activity.py screens/ai_conversations_screen.py
-#: screens/aws_manager.py screens/backup_restore.py screens/bw_vault_manager.py
-#: screens/ca.py screens/db_coverage_view.py screens/files.py
-#: screens/findings.py screens/fleet_memory.py screens/fleet_notes_dialog.py
-#: screens/hetzner_dns.py screens/hetzner_firewalls.py
-#: screens/hetzner_floating_ips.py screens/hetzner_images.py
-#: screens/hetzner_load_balancers.py screens/hetzner_manager.py
-#: screens/hetzner_networks.py screens/hetzner_placement_groups.py
-#: screens/hetzner_robot.py screens/hetzner_ssh_keys.py
-#: screens/hetzner_storage_boxes.py screens/hetzner_volumes.py
-#: screens/instance_list.py screens/ip_ban.py screens/key_management.py
-#: screens/memory_drift.py screens/memory_sync_setup.py
-#: screens/object_storage.py screens/ovh_dns.py screens/ovh_manager.py
-#: screens/ovh_ssh_keys.py screens/ovh_storage.py screens/secrets.py
-#: screens/secrets_list.py screens/server_actions.py
-#: screens/snapshot_manager.py screens/vault.py widgets/chat_panel.py
-msgid "Refresh"
-msgstr "Aktualisieren"
-
-#: screens/agent_activity.py screens/instance_list.py screens/settings/shell.py
-msgid "Search"
-msgstr "Suchen"
 
 #: screens/agent_activity.py screens/ai_analysis.py
 msgid "Clear"
@@ -4928,11 +5185,11 @@ msgstr "[dim]Der Pfad gilt relativ zum aktuellen Verzeichnis. Er muss innerhalb 
 #: screens/custom_servers.py screens/db_scan_roots.py screens/hetzner_setup.py
 #: screens/hetzner_ssh_keys.py screens/log_picker.py screens/ovh_setup.py
 #: screens/ovh_ssh_keys.py screens/secrets_setup.py
-#: screens/settings/aws_accounts.py screens/settings/gcp_accounts.py
-#: screens/settings/panels/bw_ssh.py screens/settings/panels/memory_sync.py
-#: screens/settings/shell.py screens/snapshot_manager.py
-#: screens/ssh_ref_editor.py screens/text_editor_modal.py
-#: screens/vault_rename_key_modal.py
+#: screens/settings/aws_accounts.py screens/settings/connector_accounts.py
+#: screens/settings/gcp_accounts.py screens/settings/panels/bw_ssh.py
+#: screens/settings/panels/memory_sync.py screens/settings/shell.py
+#: screens/snapshot_manager.py screens/ssh_ref_editor.py
+#: screens/text_editor_modal.py screens/vault_rename_key_modal.py
 msgid "Save"
 msgstr "Speichern"
 
@@ -5036,14 +5293,6 @@ msgstr "Nachrichten"
 #: screens/ai_conversations_screen.py screens/settings/panels/ai_provider.py
 msgid "Model"
 msgstr "Modell"
-
-#: screens/ai_conversations_screen.py screens/custom_servers.py
-#: screens/fleet_memory.py screens/instance_list.py screens/secrets.py
-#: screens/server_actions.py screens/settings/panels/appearance.py
-#: screens/settings/panels/ovh.py widgets/chat_panel.py widgets/fleet_values.py
-#: widgets/instance_table.py
-msgid "Provider"
-msgstr "Anbieter"
 
 #: screens/ai_conversations_screen.py
 msgctxt "column title"
@@ -6354,7 +6603,7 @@ msgid "[dim][b]u[/b] Pricing   ·   [b]o[/b] Docs[/dim]"
 msgstr "[dim][b]u[/b] Preise   ·   [b]o[/b] Doku[/dim]"
 
 #: screens/bw_item_picker.py screens/custom_servers.py
-#: screens/server_actions.py widgets/fleet_values.py
+#: screens/server_actions.py widgets/fleet_fields.py
 msgid "Username"
 msgstr "Benutzername"
 
@@ -8298,6 +8547,1253 @@ msgstr "Dabei geschieht Folgendes:"
 msgid "Type \"[bold]{text}[/bold]\" to confirm:"
 msgstr "Zum Bestätigen „[bold]{text}[/bold]“ eingeben:"
 
+#: screens/connectors/_about.py
+#, python-brace-format
+msgid "{label}."
+msgstr "{label}."
+
+#: screens/connectors/_about.py
+msgid "What it can do"
+msgstr "Was der Konnektor kann"
+
+#: screens/connectors/_about.py
+msgid "Addresses it says it contacts"
+msgstr "Adressen, die er nach eigener Angabe kontaktiert"
+
+#: screens/connectors/_about.py
+msgid "What you will enter for it"
+msgstr "Was Sie für ihn eingeben"
+
+#: screens/connectors/_about.py
+msgid "What it gets from Servonaut:"
+msgstr "Was er von Servonaut erhält:"
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "Jan"
+msgstr "Jan."
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "Feb"
+msgstr "Feb."
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "Mar"
+msgstr "März"
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "Apr"
+msgstr "Apr."
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "May"
+msgstr "Mai"
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "Jun"
+msgstr "Juni"
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "Jul"
+msgstr "Juli"
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "Aug"
+msgstr "Aug."
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "Sep"
+msgstr "Sept."
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "Oct"
+msgstr "Okt."
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "Nov"
+msgstr "Nov."
+
+#: screens/connectors/_text.py
+msgctxt "month, short"
+msgid "Dec"
+msgstr "Dez."
+
+#: screens/connectors/_text.py
+msgid "No reason given."
+msgstr "Kein Grund angegeben."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{day} {month} {year}"
+msgstr "{day}. {month} {year}"
+
+#: screens/connectors/_text.py
+msgid "no account yet"
+msgstr "noch kein Konto"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{count} account ({labels})"
+msgid_plural "{count} accounts ({labels})"
+msgstr[0] "{count} Konto ({labels})"
+msgstr[1] "{count} Konten ({labels})"
+
+#: screens/connectors/_text.py
+msgid "Official"
+msgstr "Offiziell"
+
+#: screens/connectors/_text.py
+msgid "Reviewed"
+msgstr "Geprüft"
+
+#: screens/connectors/_text.py
+msgid "Verified provider"
+msgstr "Verifizierter Anbieter"
+
+#: screens/connectors/_text.py
+msgid "Its source code was read before this version was listed."
+msgstr "Der Quellcode wurde gelesen, bevor diese Version in die Liste kam."
+
+#: screens/connectors/_text.py
+msgid "× can't be read"
+msgstr "× nicht lesbar"
+
+#: screens/connectors/_text.py
+msgid "× blocked"
+msgstr "× gesperrt"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "needs Servonaut {version}"
+msgstr "braucht Servonaut {version}"
+
+#: screens/connectors/_text.py
+msgid "can't be installed"
+msgstr "nicht installierbar"
+
+#: screens/connectors/_text.py
+msgid "○ not installed"
+msgstr "○ nicht installiert"
+
+#: screens/connectors/_text.py
+msgid "× blocked · stopped"
+msgstr "× gesperrt · gestoppt"
+
+#: screens/connectors/_text.py
+msgid "× no longer listed"
+msgstr "× nicht mehr gelistet"
+
+#: screens/connectors/_text.py
+msgid "not checked, not started"
+msgstr "kein Abgleich, kein Start"
+
+#: screens/connectors/_text.py
+msgid "! installed, with a warning"
+msgstr "! installiert, mit Warnung"
+
+#: screens/connectors/_text.py
+msgid "✓ added from a folder"
+msgstr "✓ aus Ordner hinzugefügt"
+
+#: screens/connectors/_text.py
+msgid "✓ installed"
+msgstr "✓ installiert"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "↑ {version} · updating is off"
+msgstr "↑ {version} · Updates aus"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "↑ update to {version}"
+msgstr "↑ Update auf {version}"
+
+#: screens/connectors/_text.py
+msgid "checked today"
+msgstr "heute abgerufen"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "checked {day}"
+msgstr "abgerufen am {day}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{count} connector. List of {listed}, {checked}."
+msgid_plural "{count} connectors. List of {listed}, {checked}."
+msgstr[0] "{count} Konnektor. Liste vom {listed}, {checked}."
+msgstr[1] "{count} Konnektoren. Liste vom {listed}, {checked}."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{count} connector. List of {listed}."
+msgid_plural "{count} connectors. List of {listed}."
+msgstr[0] "{count} Konnektor. Liste vom {listed}."
+msgstr[1] "{count} Konnektoren. Liste vom {listed}."
+
+#: screens/connectors/_text.py screens/settings/panels/connector.py
+msgid "Runs as you: it can read and change everything your user account can."
+msgstr "Läuft mit Ihren Rechten und kann alles lesen und ändern, worauf Ihr Benutzerkonto Zugriff hat."
+
+#: screens/connectors/_text.py
+msgid "It runs as you."
+msgstr "Der Konnektor läuft mit Ihren Rechten."
+
+#: screens/connectors/_text.py
+msgid "It can read and change everything your user account can, including your SSH keys and Servonaut's own files. Servonaut does not separate it from your other files and programs."
+msgstr "Er kann alles lesen und ändern, worauf Ihr Benutzerkonto Zugriff hat, auch Ihre SSH-Schlüssel und die Dateien von Servonaut selbst. Servonaut schottet ihn nicht von Ihren anderen Dateien und Programmen ab."
+
+#: screens/connectors/_text.py
+msgid "It decides which address and user name Servonaut connects to for its servers: keep host key checking on."
+msgstr "Er bestimmt, welche Adresse und welchen Benutzernamen Servonaut für die Verbindung zu den Servern dieses Anbieters verwendet: Lassen Sie die Prüfung der Host-Schlüssel eingeschaltet."
+
+#: screens/connectors/_text.py
+msgid "the settings you enter for it, a folder of its own for its files, and your proxy and certificate settings (not a proxy password). Nothing from your other accounts."
+msgstr "die Einstellungen, die Sie für ihn eingeben, einen eigenen Ordner für seine Dateien sowie Ihre Proxy- und Zertifikatseinstellungen (kein Proxy-Passwort). Nichts aus Ihren anderen Konten."
+
+#: screens/connectors/_text.py
+msgid "Servonaut shows this list. It does not limit which addresses the connector contacts."
+msgstr "Servonaut zeigt diese Liste nur an und begrenzt nicht, welche Adressen der Konnektor kontaktiert."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Published by {name}, {address}."
+msgstr "Herausgegeben von {name}, {address}."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Source: {source} at commit {commit}"
+msgstr "Quelle: {source}, Commit {commit}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Reviewed on {day}. Licence {licence}."
+msgstr "Geprüft am {day}. Lizenz: {licence}."
+
+#: screens/connectors/_text.py
+msgid "reads only"
+msgstr "liest nur"
+
+#: screens/connectors/_text.py
+msgid "changes things"
+msgstr "ändert etwas"
+
+#: screens/connectors/_text.py
+msgid "start, stop and restart servers"
+msgstr "Server starten, stoppen und neu starten"
+
+#: screens/connectors/_text.py
+msgid "start and stop servers"
+msgstr "Server starten und stoppen"
+
+#: screens/connectors/_text.py
+msgid "start and restart servers"
+msgstr "Server starten und neu starten"
+
+#: screens/connectors/_text.py
+msgid "stop and restart servers"
+msgstr "Server stoppen und neu starten"
+
+#: screens/connectors/_text.py
+msgid "start servers"
+msgstr "Server starten"
+
+#: screens/connectors/_text.py
+msgid "stop servers"
+msgstr "Server stoppen"
+
+#: screens/connectors/_text.py
+msgid "restart servers"
+msgstr "Server neu starten"
+
+#: screens/connectors/_text.py
+msgid "list your servers at this provider"
+msgstr "Ihre Server bei diesem Anbieter auflisten"
+
+#: screens/connectors/_text.py
+msgid "read a server's state"
+msgstr "den Status eines Servers lesen"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} ({effect})"
+msgstr "{name} ({effect})"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "offer {count} extra tool to AI agents: {tools}"
+msgid_plural "offer {count} extra tools to AI agents: {tools}"
+msgstr[0] "KI-Agenten {count} zusätzliches Tool anbieten: {tools}"
+msgstr[1] "KI-Agenten {count} zusätzliche Tools anbieten: {tools}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "the address you enter as {label}"
+msgstr "die Adresse, die Sie unter {label} eingeben"
+
+#: screens/connectors/_text.py
+msgctxt "no address"
+msgid "none"
+msgstr "keine"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{kind}, required"
+msgstr "{kind}, erforderlich"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{kind}, optional"
+msgstr "{kind}, optional"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{label} ({kind})"
+msgstr "{label} ({kind})"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Installing downloads the connector ({size} KB) from {host} and its packages from {index}."
+msgstr "Bei der Installation werden der Konnektor ({size} KB) von {host} und seine Pakete von {index} heruntergeladen."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "This is the first connector on this computer: it also downloads an installer and Python {version} from {host}."
+msgstr "Dies ist der erste Konnektor auf diesem Computer: Daher werden auch ein Installationsprogramm und Python {version} von {host} heruntergeladen."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "This is older than the version you have. {title} {version} is blocked."
+msgstr "Diese Version ist älter als Ihre jetzige. {title} {version} ist gesperrt."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The Servonaut registry has a warning about {title} {version}: {reason}"
+msgstr "Die Servonaut-Registry warnt vor {title} {version}: {reason}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "This is from another publisher than the connector you have for this provider ({old}). Only one of them can be installed, so it is replaced. Your notes, SSH keys and key bindings for these servers stay."
+msgstr "Dieser Konnektor kommt von einem anderen Herausgeber als Ihr jetziger für diesen Anbieter ({old}). Nur einer von beiden kann installiert sein, daher wird Ihr jetziger ersetzt. Ihre Notizen, SSH-Schlüssel und Schlüsselzuordnungen für diese Server bleiben erhalten."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "It replaces your developer copy of {title}."
+msgstr "Diese Installation ersetzt Ihre Entwicklerkopie von {title}."
+
+#: screens/connectors/_text.py
+msgctxt "in an update"
+msgid "added"
+msgstr "neu"
+
+#: screens/connectors/_text.py
+msgctxt "in an update"
+msgid "removed"
+msgstr "entfernt"
+
+#: screens/connectors/_text.py
+msgctxt "in an update"
+msgid "changed"
+msgstr "geändert"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "contacts a new address: {host}"
+msgstr "kontaktiert eine neue Adresse: {host}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "no longer contacts: {host}"
+msgstr "kontaktiert nicht mehr: {host}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "new ability: {name}"
+msgstr "neue Fähigkeit: {name}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "no longer: {name}"
+msgstr "nicht mehr möglich: {name}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "new extra tool for AI agents: {name} ({effect})"
+msgstr "neues zusätzliches Tool für KI-Agenten: {name} ({effect})"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "tool gone: {name}"
+msgstr "Tool entfällt: {name}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "the tool {name} was “{old}” and is now “{new}”"
+msgstr "das Tool {name} war „{old}“ und ist jetzt „{new}“"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "new setting: {label} ({kind}, required). Your accounts won't work until you enter it."
+msgstr "neue Einstellung: {label} ({kind}, erforderlich). Ihre Konten funktionieren erst, wenn Sie diese Einstellung eingegeben haben."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "new setting: {label} ({kind}, optional)"
+msgstr "neue Einstellung: {label} ({kind}, optional)"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "setting gone: {label}"
+msgstr "Einstellung entfällt: {label}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "the setting {label} is now {kind}"
+msgstr "die Einstellung {label} ist jetzt: {kind}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "its label was {old} and is now {new}"
+msgstr "die Kennzeichnung war „{old}“ und ist jetzt „{new}“"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Your account ({labels}) and its saved settings are passed to the new version."
+msgid_plural "Your {count} accounts ({labels}) and their saved settings are passed to the new version."
+msgstr[0] "Ihr Konto ({labels}) und seine gespeicherten Einstellungen werden an die neue Version übergeben."
+msgstr[1] "Ihre {count} Konten ({labels}) und ihre gespeicherten Einstellungen werden an die neue Version übergeben."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{old} stays in use until {new} is installed and has started."
+msgstr "{old} bleibt in Gebrauch, bis {new} installiert und gestartet ist."
+
+#: screens/connectors/_text.py
+msgid "× What is stored about it can't be read"
+msgstr "× Die gespeicherten Angaben zu diesem Konnektor sind nicht lesbar"
+
+#: screens/connectors/_text.py
+msgid "Remove it and install it again."
+msgstr "Entfernen Sie den Konnektor und installieren Sie ihn erneut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Replace the credentials you gave it. Accounts: {labels}."
+msgstr "Ersetzen Sie die Zugangsdaten, die Sie ihm gegeben haben. Konten: {labels}."
+
+#: screens/connectors/_text.py
+msgid "Replace the credentials you gave it."
+msgstr "Ersetzen Sie die Zugangsdaten, die Sie ihm gegeben haben."
+
+#: screens/connectors/_text.py
+msgid "Servonaut does not start it any more. Its servers stay in your list as they were last seen."
+msgstr "Servonaut startet den Konnektor nicht mehr. Seine Server bleiben in Ihrer Liste, wie sie zuletzt gesehen wurden."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "× Blocked on {day} and stopped"
+msgstr "× Am {day} gesperrt und gestoppt"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Reason given by the Servonaut registry: {reason}"
+msgstr "Grund laut Servonaut-Registry: {reason}"
+
+#: screens/connectors/_text.py
+msgid "Update it if a newer version is offered, or remove it."
+msgstr "Aktualisieren Sie den Konnektor, falls eine neuere Version angeboten wird, oder entfernen Sie ihn."
+
+#: screens/connectors/_text.py
+msgid "× No longer listed, and stopped"
+msgstr "× Nicht mehr gelistet und gestoppt"
+
+#: screens/connectors/_text.py
+msgid "It is not in Servonaut's list of reviewed connectors any more. This happens when the registry took a version out of its list, or never published it."
+msgstr "Der Konnektor steht nicht mehr auf Servonauts Liste geprüfter Konnektoren. Das passiert, wenn die Registry eine Version von der Liste genommen oder nie veröffentlicht hat."
+
+#: screens/connectors/_text.py
+msgid "Remove it and install it again from the list."
+msgstr "Entfernen Sie den Konnektor und installieren Sie ihn erneut aus der Liste."
+
+#: screens/connectors/_text.py
+msgid "! The Servonaut registry has a warning"
+msgstr "! Warnung der Servonaut-Registry"
+
+#: screens/connectors/_text.py
+msgid "It keeps running."
+msgstr "Der Konnektor läuft weiter."
+
+#: screens/connectors/_text.py
+msgid "Not checked, so not started"
+msgstr "Nicht abgeglichen, daher nicht gestartet"
+
+#: screens/connectors/_text.py
+msgid "Connectors from the marketplace are not started until the list has been fetched."
+msgstr "Konnektoren aus dem Marktplatz werden erst gestartet, wenn die Liste abgerufen wurde."
+
+#: screens/connectors/_text.py
+msgid "It could not be checked against a current list. It keeps running."
+msgstr "Der Konnektor konnte nicht mit einer aktuellen Liste abgeglichen werden. Er läuft weiter."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The last list was fetched on {day}."
+msgstr "Die letzte Liste wurde am {day} abgerufen."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Could not reach {host} ({reason})."
+msgstr "{host} ist nicht erreichbar ({reason})."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Could not reach {host}."
+msgstr "{host} ist nicht erreichbar."
+
+#: screens/connectors/_text.py
+msgctxt "an error answer"
+msgid "no status"
+msgstr "kein Status"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{host} answered with an error ({status})."
+msgstr "{host} hat mit einem Fehler geantwortet ({status})."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The list of signing keys from {host} has run out."
+msgstr "Die Liste der Signaturschlüssel von {host} ist abgelaufen."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The list of connectors from {host} has run out."
+msgstr "Die Liste der Konnektoren von {host} ist abgelaufen."
+
+#: screens/connectors/_text.py
+msgid "The list is dated in the future for this computer. Check this computer's clock."
+msgstr "Das Datum der Liste liegt für diesen Computer in der Zukunft. Prüfen Sie die Uhr dieses Computers."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The list from {host} has a signature that does not match. It was not used."
+msgstr "Die Signatur der Liste von {host} passt nicht. Die Liste wurde nicht verwendet."
+
+#: screens/connectors/_text.py
+msgid "The list is signed with a key this version of Servonaut does not trust. It was not used. Update Servonaut."
+msgstr "Die Liste ist mit einem Schlüssel signiert, dem diese Version von Servonaut nicht vertraut. Sie wurde nicht verwendet. Aktualisieren Sie Servonaut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{host} sent an older list than the one this computer already has. It was not used."
+msgstr "{host} hat eine ältere Liste gesendet als die, die dieser Computer schon hat. Sie wurde nicht verwendet."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{host} sent a list that differs from the one with the same number that this computer already accepted. It was not used."
+msgstr "{host} hat eine Liste gesendet, die von der schon angenommenen Liste mit derselben Nummer abweicht. Die neue Liste wurde nicht verwendet."
+
+#: screens/connectors/_text.py
+msgctxt "an error"
+msgid "no reason given"
+msgstr "kein Grund angegeben"
+
+#: screens/connectors/_text.py
+msgid "The list is in a newer format. Update Servonaut to use it."
+msgstr "Die Liste hat ein neueres Format. Aktualisieren Sie Servonaut, um sie zu verwenden."
+
+#: screens/connectors/_text.py
+msgid "This version of Servonaut needs a newer list of signing keys than this computer has, and it could not be fetched."
+msgstr "Diese Version von Servonaut braucht eine neuere Liste der Signaturschlüssel, als dieser Computer hat, und sie konnte nicht abgerufen werden."
+
+#: screens/connectors/_text.py
+msgid "The list of signing keys on this computer has run out, and a newer one could not be fetched."
+msgstr "Die Liste der Signaturschlüssel auf diesem Computer ist abgelaufen, und eine neuere konnte nicht abgerufen werden."
+
+#: screens/connectors/_text.py
+msgid "The list of connectors on this computer is damaged."
+msgstr "Die Liste der Konnektoren auf diesem Computer ist beschädigt."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The list of connectors on this computer can't be read: {path}. Check that the file is yours and that you can read it."
+msgstr "Die Liste der Konnektoren auf diesem Computer kann nicht gelesen werden: {path}. Prüfen Sie, ob die Datei Ihnen gehört und Sie sie lesen dürfen."
+
+#: screens/connectors/_text.py
+msgid "The list of connectors on this computer was written by a newer version of Servonaut. Update Servonaut to use it."
+msgstr "Die Liste der Konnektoren auf diesem Computer wurde von einer neueren Version von Servonaut geschrieben. Aktualisieren Sie Servonaut, um sie zu verwenden."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{host} sent the list in a packed form that was not asked for. It was not used. A proxy on the way may be the reason."
+msgstr "{host} hat die Liste komprimiert gesendet, obwohl das nicht angefordert war. Sie wurde nicht verwendet. Ein Proxy auf dem Weg kann der Grund sein."
+
+#: screens/connectors/_text.py
+msgid "Another Servonaut is fetching the list of connectors. Try again in a moment."
+msgstr "Ein anderes laufendes Servonaut ruft die Liste der Konnektoren gerade ab. Versuchen Sie es gleich erneut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The list of connectors could not be saved: {reason}. Check the free space and the folder {folder}."
+msgstr "Die Liste der Konnektoren konnte nicht gespeichert werden: {reason}. Prüfen Sie den freien Speicherplatz und den Ordner {folder}."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The list from {host} is damaged and was not used."
+msgstr "Die Liste von {host} ist beschädigt und wurde nicht verwendet."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The list of {accepted} stays in use; it is valid until {expires}."
+msgstr "Die Liste vom {accepted} bleibt in Gebrauch; sie gilt bis {expires}."
+
+#: screens/connectors/_text.py
+msgid "This computer has no list of connectors that Servonaut can use."
+msgstr "Dieser Computer hat keine Liste der Konnektoren, die Servonaut verwenden kann."
+
+#: screens/connectors/_text.py
+msgid "Installing and updating are off until a current list arrives. Installed connectors keep working, and connectors that were blocked stay blocked."
+msgstr "Installieren und Aktualisieren sind aus, bis eine aktuelle Liste da ist. Installierte Konnektoren funktionieren weiter, und gesperrte Konnektoren bleiben gesperrt."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The list on this computer ran out on {day}."
+msgstr "Die Liste auf diesem Computer ist am {day} abgelaufen."
+
+#: screens/connectors/_text.py
+msgid "The connector marketplace is not open yet in this version of Servonaut."
+msgstr "In dieser Version von Servonaut ist der Konnektor-Marktplatz noch nicht verfügbar."
+
+#: screens/connectors/_text.py
+msgid "The connector marketplace is switched off (connectors.market_enabled in your settings). Installed connectors keep working."
+msgstr "Der Konnektor-Marktplatz ist ausgeschaltet (connectors.market_enabled in Ihren Einstellungen). Installierte Konnektoren funktionieren weiter."
+
+#: screens/connectors/_text.py
+msgid "Nothing can be installed or updated without a current list of connectors. Refresh the list and try again."
+msgstr "Ohne eine aktuelle Liste der Konnektoren kann nichts installiert oder aktualisiert werden. Aktualisieren Sie die Liste und versuchen Sie es erneut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The list has no connector named {name}."
+msgstr "Die Liste enthält keinen Konnektor namens {name}."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Several connectors have this name: {detail}."
+msgstr "Mehrere Konnektoren haben diesen Namen: {detail}."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "No version of {name} in the list can be installed by this version of Servonaut. Update Servonaut and try again."
+msgstr "Diese Version von Servonaut kann keine der gelisteten Versionen von {name} installieren. Aktualisieren Sie Servonaut und versuchen Sie es erneut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} needs Servonaut {detail} or newer. You have {app}. Update Servonaut and try again."
+msgstr "{name} braucht Servonaut {detail} oder neuer. Sie haben {app}. Aktualisieren Sie Servonaut und versuchen Sie es erneut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} was made for an older kind of Servonaut. Its author has to update it before it can be installed."
+msgstr "{name} wurde für eine ältere Generation von Servonaut erstellt. Der Autor muss den Konnektor aktualisieren, bevor er installiert werden kann."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} is blocked and can't be installed. Reason given by the Servonaut registry: {reason} Wait for a newer version."
+msgstr "{name} ist gesperrt und kann nicht installiert werden. Grund laut Servonaut-Registry: {reason} Warten Sie auf eine neuere Version."
+
+#: screens/connectors/_text.py
+msgid "Servonaut already has this provider built in, so no connector can be installed for it."
+msgstr "Dieser Anbieter ist in Servonaut schon eingebaut, daher kann für ihn kein Konnektor installiert werden."
+
+#: screens/connectors/_text.py
+msgid "Connectors can't be installed on this system yet: Servonaut has no installer for it. Use another computer for this provider."
+msgstr "Auf diesem System können noch keine Konnektoren installiert werden: Servonaut hat kein Installationsprogramm dafür. Verwenden Sie für diesen Anbieter einen anderen Computer."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} could not be installed: there is not enough free space. Free some space in {folder} and try again."
+msgstr "{name} konnte nicht installiert werden: Es ist nicht genug Speicherplatz frei. Geben Sie in {folder} Speicherplatz frei und versuchen Sie es erneut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} is up to date: there is nothing newer to install."
+msgstr "{name} ist aktuell: Es gibt nichts Neueres zu installieren."
+
+#: screens/connectors/_text.py
+msgid "Servonaut's settings file (config.json) can't be read. Nothing was changed. Correct the file, then try again."
+msgstr "Die Einstellungsdatei von Servonaut (config.json) kann nicht gelesen werden. Nichts wurde geändert. Korrigieren Sie die Datei und versuchen Sie es dann erneut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "What this computer has stored about {name} can't be read. Remove it and install it again."
+msgstr "Was dieser Computer über {name} gespeichert hat, kann nicht gelesen werden. Entfernen Sie den Konnektor und installieren Sie ihn erneut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Could not reach the server to download {name}. Check your internet connection and try again. Nothing was changed."
+msgstr "Der Server für den Download von {name} ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut. Nichts wurde geändert."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The server answered with an error ({detail}) while {name} was downloaded. Try again later. Nothing was changed."
+msgstr "Der Server hat beim Herunterladen von {name} mit einem Fehler geantwortet ({detail}). Versuchen Sie es später erneut. Nichts wurde geändert."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The server sent {name} in a packed form that was not asked for; a proxy on the way may be the reason. Try again later. Nothing was changed."
+msgstr "Der Server hat {name} komprimiert gesendet, obwohl das nicht angefordert war; ein Proxy auf dem Weg kann der Grund sein. Versuchen Sie es später erneut. Nichts wurde geändert."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The package of {name} is not the listed one: its checksum does not match. Nothing was installed. If this happens again, report it."
+msgstr "Das Paket von {name} ist nicht das aus der Liste: Die Prüfsumme passt nicht. Nichts wurde installiert. Falls das erneut passiert, melden Sie es."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The package of {name} is not built the way a connector has to be ({detail}). Nothing was installed. Report it to its publisher."
+msgstr "Das Paket von {name} ist nicht so aufgebaut, wie es bei einem Konnektor sein muss ({detail}). Nichts wurde installiert. Melden Sie es dem Herausgeber."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} needs a newer Python ({detail}) than this version of Servonaut runs connectors with. Update Servonaut and try again. Nothing was installed."
+msgstr "{name} braucht ein neueres Python ({detail}) als das, mit dem diese Version von Servonaut Konnektoren ausführt. Aktualisieren Sie Servonaut und versuchen Sie es erneut. Nichts wurde installiert."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "The list of packages of {name} is not usable ({detail}). Nothing was installed. Report it to its publisher."
+msgstr "Die Paketliste von {name} ist nicht verwendbar ({detail}). Nichts wurde installiert. Melden Sie es dem Herausgeber."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} could not be installed: the installer or Python could not be downloaded from github.com. Check your connection and try again. Nothing was changed."
+msgstr "{name} konnte nicht installiert werden: Das Installationsprogramm oder Python konnte nicht von github.com heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut. Nichts wurde geändert."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} could not be installed: a downloaded installer file is not the expected one. Try again; if it happens again, report it. Nothing was changed."
+msgstr "{name} konnte nicht installiert werden: Eine heruntergeladene Datei des Installationsprogramms ist nicht die erwartete. Versuchen Sie es erneut; falls es wieder passiert, melden Sie es. Nichts wurde geändert."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} could not be installed: its Python could not be set up. Nothing was changed. The details are in the log: {log}"
+msgstr "{name} konnte nicht installiert werden: Das zugehörige Python konnte nicht eingerichtet werden. Nichts wurde geändert. Details stehen im Log: {log}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} could not be installed: the disk is full. Nothing was changed. Free some space in {folder} and try again."
+msgstr "{name} konnte nicht installiert werden: Der Datenträger ist voll. Nichts wurde geändert. Geben Sie in {folder} Speicherplatz frei und versuchen Sie es erneut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} could not be installed: a file could not be read or written ({detail}). Nothing was changed. Check the free space and the folder {folder}."
+msgstr "{name} konnte nicht installiert werden: Eine Datei konnte nicht gelesen oder geschrieben werden ({detail}). Nichts wurde geändert. Prüfen Sie den freien Speicherplatz und den Ordner {folder}."
+
+#: screens/connectors/_text.py
+msgid "The setting connectors.package_index_url is not an address Servonaut uses. It needs https. Change it and try again."
+msgstr "Die Einstellung connectors.package_index_url ist keine Adresse, die Servonaut verwendet. Sie muss mit https beginnen. Ändern Sie sie und versuchen Sie es erneut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} could not be installed: one of its packages could not be fetched or did not match its checksum. Nothing was changed. The details are in the log: {log}"
+msgstr "{name} konnte nicht installiert werden: Eines der Pakete konnte nicht abgerufen werden oder passte nicht zu seiner Prüfsumme. Nichts wurde geändert. Details stehen im Log: {log}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} could not be installed: it took too long. Nothing was changed. The details are in the log: {log}"
+msgstr "{name} konnte nicht installiert werden: Es hat zu lange gedauert. Nichts wurde geändert. Details stehen im Log: {log}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} could not be installed: it stopped making progress. Nothing was changed. The details are in the log: {log}"
+msgstr "{name} konnte nicht installiert werden: Es ging nicht mehr voran. Nichts wurde geändert. Details stehen im Log: {log}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} could not be installed: what was installed is not what was listed. Nothing was changed. The details are in the log: {log}"
+msgstr "{name} konnte nicht installiert werden: Installiert wurde etwas anderes, als in der Liste steht. Nichts wurde geändert. Details stehen im Log: {log}"
+
+#: screens/connectors/_text.py
+msgid "Stopped. Nothing was changed."
+msgstr "Abgebrochen. Nichts wurde geändert."
+
+#: screens/connectors/_text.py
+msgid "Another Servonaut is installing or removing a connector right now. Try again when it has finished."
+msgstr "Ein anderes laufendes Servonaut installiert oder entfernt gerade einen Konnektor. Versuchen Sie es erneut, wenn es fertig ist."
+
+#: screens/connectors/_text.py
+msgid "Another connector took its place while you were asked. Nothing was removed."
+msgstr "Während der Rückfrage ist ein anderer Konnektor an die Stelle dieses Konnektors getreten. Nichts wurde entfernt."
+
+#: screens/connectors/_text.py
+msgid "Its version changed while you were asked. Nothing was removed."
+msgstr "Während der Rückfrage hat sich die Version geändert. Nichts wurde entfernt."
+
+#: screens/connectors/_text.py
+msgid "It was installed again while you were asked. Nothing was removed."
+msgstr "Während der Rückfrage wurde der Konnektor erneut installiert. Nichts wurde entfernt."
+
+#: screens/connectors/_text.py
+msgid "Its accounts changed while you were asked. Nothing was removed."
+msgstr "Während der Rückfrage haben sich die Konten des Konnektors geändert. Nichts wurde entfernt."
+
+#: screens/connectors/_text.py
+msgid "The list or your installed connectors changed while you were answering. Nothing was changed. Try again."
+msgstr "Während Ihrer Antwort haben sich die Liste oder Ihre installierten Konnektoren geändert. Nichts wurde geändert. Versuchen Sie es erneut."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} was installed but did not start: {reason} Nothing was changed. The version you have stays in use."
+msgstr "{name} wurde installiert, ist aber nicht gestartet: {reason} Nichts wurde geändert. Ihre jetzige Version bleibt in Gebrauch."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} was blocked while it was being installed, so it was not installed. Reason given by the Servonaut registry: {reason}"
+msgstr "{name} wurde während der Installation gesperrt und daher nicht installiert. Grund laut Servonaut-Registry: {reason}"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} was taken off the list while it was being installed, so it was not installed."
+msgstr "{name} wurde während der Installation von der Liste genommen und daher nicht installiert."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{reason} Connectors from the marketplace are not started until the list has been fetched."
+msgstr "{reason} Konnektoren aus dem Marktplatz werden erst gestartet, wenn die Liste abgerufen wurde."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} is not installed."
+msgstr "{name} ist nicht installiert."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "{name} was added from a folder, so there is nothing to check it against."
+msgstr "{name} wurde aus einem Ordner hinzugefügt, daher gibt es nichts zum Abgleichen."
+
+#: screens/connectors/_text.py
+msgid "SERVONAUT_CONNECTORS_URL is not an address Servonaut uses. It needs https (http only for this computer). Change or remove it."
+msgstr "SERVONAUT_CONNECTORS_URL ist keine Adresse, die Servonaut verwendet. Sie muss mit https beginnen (http nur für diesen Computer). Ändern oder entfernen Sie sie."
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Downloading and checking {name}"
+msgstr "{name} herunterladen und prüfen"
+
+#: screens/connectors/_text.py
+msgid "Preparing the installer"
+msgstr "Installationsprogramm vorbereiten"
+
+#: screens/connectors/_text.py
+#, python-brace-format
+msgid "Preparing Python {version}"
+msgstr "Python {version} vorbereiten"
+
+#: screens/connectors/_text.py
+msgid "Preparing Python"
+msgstr "Python vorbereiten"
+
+#: screens/connectors/_text.py
+msgid "Creating its environment"
+msgstr "Umgebung erstellen"
+
+#: screens/connectors/_text.py
+msgid "Installing its packages"
+msgstr "Pakete installieren"
+
+#: screens/connectors/_text.py
+msgid "Preparing its files"
+msgstr "Dateien vorbereiten"
+
+#: screens/connectors/_text.py
+msgid "Checking the result"
+msgstr "Ergebnis prüfen"
+
+#: screens/connectors/_text.py
+msgid "Putting it in place"
+msgstr "An den richtigen Ort legen"
+
+#: screens/connectors/_text.py
+msgid "Starting it once"
+msgstr "Einmal starten"
+
+#: screens/connectors/ask.py screens/findings.py screens/tool_confirm_modal.py
+#: screens/vault_start_over.py
+msgid "Scroll"
+msgstr "Scrollen"
+
+#: screens/connectors/ask.py screens/vault_start_over.py
+msgid "Page up"
+msgstr "Seite nach oben"
+
+#: screens/connectors/ask.py screens/vault_start_over.py
+msgid "Page down"
+msgstr "Seite nach unten"
+
+#: screens/connectors/ask.py
+#, python-brace-format
+msgid "Install {title} again"
+msgstr "{title} erneut installieren"
+
+#: screens/connectors/ask.py screens/connectors/details.py
+#, python-brace-format
+msgid "Update to {version}"
+msgstr "Auf {version} aktualisieren"
+
+#: screens/connectors/ask.py
+#, python-brace-format
+msgid "Install {title}"
+msgstr "{title} installieren"
+
+#: screens/connectors/ask.py
+#, python-brace-format
+msgid "Connectors › Update {title}"
+msgstr "Konnektoren › {title} aktualisieren"
+
+#: screens/connectors/ask.py
+#, python-brace-format
+msgid "Connectors › Install {title}"
+msgstr "Konnektoren › {title} installieren"
+
+#: screens/connectors/ask.py
+#, python-brace-format
+msgid "{title} {old} → {new}"
+msgstr "{title} {old} → {new}"
+
+#: screens/connectors/ask.py
+#, python-brace-format
+msgid "Reviewed on {day}."
+msgstr "Geprüft am {day}."
+
+#: screens/connectors/ask.py
+msgid "What is new, in the author's words:"
+msgstr "Was neu ist, in den Worten des Autors:"
+
+#: screens/connectors/ask.py
+msgid "This version differs from the one you have in what it may do:"
+msgstr "Diese Version darf etwas anderes als Ihre jetzige:"
+
+#: screens/connectors/ask.py
+msgid "This version may do exactly what the one you have may do."
+msgstr "Diese Version darf genau das, was Ihre jetzige darf."
+
+#: screens/connectors/ask.py
+msgid "Pass your saved accounts?"
+msgstr "Gespeicherte Konten übergeben?"
+
+#: screens/connectors/ask.py
+#, python-brace-format
+msgid "{id} would get your saved accounts ({labels}), with their passwords and tokens."
+msgstr "{id} würde Ihre gespeicherten Konten ({labels}) mit ihren Passwörtern und Tokens erhalten."
+
+#: screens/connectors/ask.py
+msgid "Another publisher's program reads these credentials."
+msgstr "Das Programm eines anderen Herausgebers liest diese Zugangsdaten."
+
+#: screens/connectors/ask.py
+msgid "Pass accounts"
+msgstr "Konten übergeben"
+
+#: screens/connectors/ask.py
+msgid "Nothing was changed. To start without the saved accounts, remove the old connector first."
+msgstr "Nichts wurde geändert. Um ohne die gespeicherten Konten zu beginnen, entfernen Sie zuerst den alten Konnektor."
+
+#: screens/connectors/details.py screens/connectors/page.py
+msgid "Update"
+msgstr "Update"
+
+#: screens/connectors/details.py screens/connectors/page.py
+#: screens/secrets_setup.py
+msgid "Install"
+msgstr "Installieren"
+
+#: screens/connectors/details.py screens/connectors/page.py
+#: screens/custom_servers.py screens/db_coverage_view.py
+#: screens/db_scan_roots.py screens/hetzner_firewalls.py screens/log_picker.py
+#: screens/settings/accounts.py screens/settings/aws_accounts.py
+#: screens/settings/connector_accounts.py screens/settings/gcp_accounts.py
+#: screens/settings/panels/connections.py screens/settings/panels/ip_ban.py
+#: screens/settings/panels/scan.py screens/team_management.py
+msgid "Remove"
+msgstr "Entfernen"
+
+#: screens/connectors/details.py screens/settings/accounts.py
+#: screens/settings/connector_accounts.py screens/settings/gcp_accounts.py
+msgid "Accounts"
+msgstr "Konten"
+
+#: screens/connectors/details.py
+#, python-brace-format
+msgid "Connectors › {name}"
+msgstr "Konnektoren › {name}"
+
+#: screens/connectors/details.py screens/connectors/page.py
+msgid "What to do"
+msgstr "Was zu tun ist"
+
+#: screens/connectors/details.py screens/connectors/page.py
+msgid "This version differs from the one you have in what it may do."
+msgstr "Diese Version darf etwas anderes als Ihre jetzige."
+
+#: screens/connectors/details.py
+msgid "Accounts and settings"
+msgstr "Konten und Einstellungen"
+
+#: screens/connectors/details.py screens/connectors/links.py
+#: screens/connectors/page.py screens/settings/connector_accounts.py
+#: screens/settings/shell.py
+msgid "This connector is not installed any more."
+msgstr "Dieser Konnektor ist nicht mehr installiert."
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "All {count}"
+msgid_plural "All {count}"
+msgstr[0] "Alle {count}"
+msgstr[1] "Alle {count}"
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "Installed {count}"
+msgid_plural "Installed {count}"
+msgstr[0] "Installiert {count}"
+msgstr[1] "Installiert {count}"
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "Updates {count}"
+msgid_plural "Updates {count}"
+msgstr[0] "Updates {count}"
+msgstr[1] "Updates {count}"
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "Needs attention {count}"
+msgid_plural "Needs attention {count}"
+msgstr[0] "Handlungsbedarf {count}"
+msgstr[1] "Handlungsbedarf {count}"
+
+#: screens/connectors/page.py screens/memory_sync_setup.py
+msgid "Try again"
+msgstr "Erneut versuchen"
+
+#: screens/connectors/page.py screens/ip_ban.py
+msgid "Refresh list"
+msgstr "Liste aktualisieren"
+
+#: screens/connectors/page.py
+msgid "A connector is being removed. Wait until it has ended."
+msgstr "Ein Konnektor wird gerade entfernt. Warten Sie, bis der Vorgang beendet ist."
+
+#: screens/connectors/page.py widgets/sidebar.py
+msgid "Connectors"
+msgstr "Konnektoren"
+
+#: screens/connectors/page.py
+msgid "Search connectors…"
+msgstr "Konnektoren suchen…"
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "Removing {name}…"
+msgstr "{name} wird entfernt…"
+
+#: screens/connectors/page.py
+msgid "Looking at what would be installed…"
+msgstr "Es wird ermittelt, was installiert würde…"
+
+#: screens/connectors/page.py screens/settings/panels/connector.py
+msgid "Reading the list of connectors…"
+msgstr "Die Liste der Konnektoren wird gelesen…"
+
+#: screens/connectors/page.py
+msgid "Fetching the list of connectors…"
+msgstr "Die Liste der Konnektoren wird abgerufen…"
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "The connectors could not be read. The details are in the log: {log}"
+msgstr "Die Konnektoren konnten nicht gelesen werden. Details stehen im Log: {log}"
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "No connector matches “{words}”."
+msgstr "Kein Konnektor passt zu „{words}“."
+
+#: screens/connectors/page.py
+msgid "No connector is installed."
+msgstr "Es ist kein Konnektor installiert."
+
+#: screens/connectors/page.py
+msgid "No update is waiting."
+msgstr "Es stehen keine Updates aus."
+
+#: screens/connectors/page.py
+msgid "Nothing needs attention."
+msgstr "Kein Handlungsbedarf."
+
+#: screens/connectors/page.py
+msgid "The list has no connectors."
+msgstr "Die Liste enthält keine Konnektoren."
+
+#: screens/connectors/page.py
+msgid "No list of connectors is on this computer yet. Refresh the list when you're online."
+msgstr "Auf diesem Computer gibt es noch keine Liste der Konnektoren. Aktualisieren Sie die Liste, wenn Sie online sind."
+
+#: screens/connectors/page.py
+msgid "Installing and updating are off until a current list arrives."
+msgstr "Installieren und Aktualisieren sind aus, bis eine aktuelle Liste da ist."
+
+#: screens/connectors/page.py
+msgid "This connector is not in the list any more."
+msgstr "Dieser Konnektor steht nicht mehr auf der Liste."
+
+#: screens/connectors/page.py
+msgid "That didn't work. Nothing was changed."
+msgstr "Das hat nicht funktioniert. Nichts wurde geändert."
+
+#: screens/connectors/page.py
+msgid "This connector changed meanwhile. Look at it again."
+msgstr "Dieser Konnektor hat sich inzwischen geändert. Sehen Sie ihn sich noch einmal an."
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "Remove its accounts ({labels}) with their saved passwords and tokens, their cached servers and their private folders"
+msgstr "Seine Konten ({labels}) mit ihren gespeicherten Passwörtern und Tokens, ihren zwischengespeicherten Servern und ihren privaten Ordnern entfernen"
+
+#: screens/connectors/page.py
+msgid "Remove its accounts, their cached servers and their private folders"
+msgstr "Seine Konten, ihre zwischengespeicherten Server und ihre privaten Ordner entfernen"
+
+#: screens/connectors/page.py
+msgid "Remove the connector"
+msgstr "Konnektor entfernen"
+
+#: screens/connectors/page.py
+msgid "Show your hidden hand-added servers in the list again"
+msgstr "Ihre ausgeblendeten, manuell hinzugefügten Server wieder in der Liste anzeigen"
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "Remove {title} {version}?"
+msgstr "{title} {version} entfernen?"
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "To keep the accounts' settings, use: {command}"
+msgstr "Um die Einstellungen der Konten zu behalten, verwenden Sie: {command}"
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "It isn't clear whether {name} was changed. Refresh the list."
+msgstr "Es ist unklar, ob {name} geändert wurde. Aktualisieren Sie die Liste."
+
+#: screens/connectors/page.py
+#, python-brace-format
+msgid "Removed {name}."
+msgstr "{name} entfernt."
+
+#: screens/connectors/progress.py
+msgid "Wait"
+msgstr "Warten"
+
+#: screens/connectors/progress.py screens/settings/connector_accounts.py
+msgid "Add an account"
+msgstr "Konto hinzufügen"
+
+#: screens/connectors/progress.py
+#, python-brace-format
+msgid "Connectors › Installing {title}"
+msgstr "Konnektoren › {title} wird installiert"
+
+#: screens/connectors/progress.py
+#, python-brace-format
+msgid "Installing {name}"
+msgstr "{name} wird installiert"
+
+#: screens/connectors/progress.py
+msgid "You can stop until the last step. If you do, nothing is changed."
+msgstr "Sie können bis zum letzten Schritt abbrechen. Dann wird nichts geändert."
+
+#: screens/connectors/progress.py
+msgid "Done"
+msgstr "Fertig"
+
+#: screens/connectors/progress.py
+msgid "A connector is being installed. Cancel it or wait until it has ended."
+msgstr "Ein Konnektor wird gerade installiert. Brechen Sie ab oder warten Sie, bis der Vorgang beendet ist."
+
+#: screens/connectors/progress.py
+#, python-brace-format
+msgid "Updated {title} to {version}."
+msgstr "{title} auf {version} aktualisiert."
+
+#: screens/connectors/progress.py
+#, python-brace-format
+msgid "Installed {title} {version}."
+msgstr "{title} {version} installiert."
+
+#: screens/connectors/progress.py
+msgid "It lists no servers until it has an account. Add one now, or later in Settings under Cloud providers."
+msgstr "Ohne Konto listet der Konnektor keine Server auf. Fügen Sie jetzt eines hinzu, oder später in den Einstellungen unter „Cloud-Anbieter“."
+
+#: screens/connectors/progress.py
+#, python-brace-format
+msgid "It lists no servers until it has an account. Add one with: {command}"
+msgstr "Ohne Konto listet der Konnektor keine Server auf. Fügen Sie eines hinzu mit: {command}"
+
+#: screens/connectors/progress.py
+#, python-brace-format
+msgid "Step {step} of {total}   Elapsed: {seconds} s"
+msgstr "Schritt {step} von {total}   Dauer: {seconds} s"
+
+#: screens/connectors/progress.py
+msgid "Step"
+msgstr "Schritt"
+
+#: screens/connectors/progress.py screens/settings/panels/connections.py
+msgid "From"
+msgstr "Herkunft"
+
+#: screens/connectors/progress.py
+msgid "waiting"
+msgstr "wartet"
+
+#: screens/connectors/progress.py
+msgid "running"
+msgstr "läuft"
+
+#: screens/connectors/progress.py
+msgid "done"
+msgstr "fertig"
+
+#: screens/connectors/progress.py
+msgid "failed"
+msgstr "Fehler"
+
+#: screens/connectors/progress.py
+msgid "It is stopping. Wait until it has ended."
+msgstr "Der Vorgang wird abgebrochen. Warten Sie, bis er beendet ist."
+
+#: screens/connectors/progress.py
+msgid "The last step can't be stopped. Wait until it has ended."
+msgstr "Der letzte Schritt kann nicht abgebrochen werden. Warten Sie, bis er beendet ist."
+
+#: screens/connectors/progress.py
+msgid "Stopping…"
+msgstr "Wird abgebrochen…"
+
 #: screens/console.py
 #, python-brace-format
 msgid "Enter run · ↑↓ history · {saved_key} saved commands · {save_key} save · {tab_key} run in a new tab · Esc to the output"
@@ -8334,10 +9830,6 @@ msgstr "Auswählen"
 #: screens/console.py
 msgid "Send to AI"
 msgstr "An KI senden"
-
-#: screens/console.py screens/instance_list.py screens/settings/registry.py
-msgid "AI"
-msgstr "KI"
 
 #: screens/console.py screens/fleet_memory.py screens/memory.py
 #: screens/secrets.py
@@ -8381,10 +9873,6 @@ msgstr "Vorheriger Tab"
 #: screens/console.py
 msgid "Show the previous tab"
 msgstr "Vorherigen Tab zeigen"
-
-#: screens/console.py screens/instance_list.py screens/server_actions.py
-msgid "Follow log"
-msgstr "Live-Log"
 
 #: screens/console.py
 msgid "Follow a log file in a new tab"
@@ -8510,11 +9998,6 @@ msgstr "Ausführen"
 msgid "Console · {server}"
 msgstr "Konsole · {server}"
 
-#: screens/console.py screens/help.py screens/instance_list.py
-#: screens/server_actions.py
-msgid "Console"
-msgstr "Konsole"
-
 #: screens/console.py
 msgid "Switch to another server"
 msgstr "Zu einem anderen Server wechseln"
@@ -8541,16 +10024,6 @@ msgstr "Diesen Tab schließen · {key}"
 #: screens/console.py
 msgid "command"
 msgstr "Befehl"
-
-#: screens/console.py screens/instance_list.py screens/server_actions.py
-#: screens/settings/panels/appearance.py
-msgid "SSH connect"
-msgstr "SSH verbinden"
-
-#: screens/console.py screens/help.py screens/instance_list.py
-#: screens/server_actions.py screens/settings/panels/appearance.py
-msgid "Files"
-msgstr "Dateien"
 
 #: screens/console.py
 #, python-brace-format
@@ -8770,27 +10243,19 @@ msgstr "[bold]Umbenennen des Servers bestätigen[/bold]"
 #: screens/custom_servers.py screens/db_scan_roots.py
 #: screens/hetzner_ssh_keys.py screens/log_picker.py screens/ovh_ssh_keys.py
 #: screens/settings/accounts.py screens/settings/aws_accounts.py
-#: screens/settings/gcp_accounts.py screens/settings/panels/connections.py
-#: screens/settings/panels/ip_ban.py
+#: screens/settings/connector_accounts.py screens/settings/gcp_accounts.py
+#: screens/settings/panels/connections.py screens/settings/panels/ip_ban.py
 msgid "Add"
 msgstr "Hinzufügen"
 
 #: screens/custom_servers.py screens/log_picker.py screens/ovh_dns.py
 #: screens/server_actions.py screens/settings/accounts.py
-#: screens/settings/aws_accounts.py screens/settings/gcp_accounts.py
-#: screens/settings/panels/bw_ssh.py screens/settings/panels/connections.py
-#: screens/settings/panels/ip_ban.py screens/text_editor_modal.py
+#: screens/settings/aws_accounts.py screens/settings/connector_accounts.py
+#: screens/settings/gcp_accounts.py screens/settings/panels/bw_ssh.py
+#: screens/settings/panels/connections.py screens/settings/panels/ip_ban.py
+#: screens/text_editor_modal.py
 msgid "Edit"
 msgstr "Bearbeiten"
-
-#: screens/custom_servers.py screens/db_coverage_view.py
-#: screens/db_scan_roots.py screens/hetzner_firewalls.py screens/log_picker.py
-#: screens/settings/accounts.py screens/settings/aws_accounts.py
-#: screens/settings/gcp_accounts.py screens/settings/panels/connections.py
-#: screens/settings/panels/ip_ban.py screens/settings/panels/scan.py
-#: screens/team_management.py
-msgid "Remove"
-msgstr "Entfernen"
 
 #: screens/custom_servers.py screens/team_management.py
 msgid "Bind vault key"
@@ -8807,11 +10272,6 @@ msgstr "Ihre SSH-Hosts, zusammen mit den Cloud-Servern unter Instanzen verfügba
 #: screens/custom_servers.py
 msgid "Saved hosts"
 msgstr "Gespeicherte Hosts"
-
-#: screens/custom_servers.py screens/hetzner_placement_groups.py
-#: screens/instance_list.py
-msgid "Add server"
-msgstr "Server hinzufügen"
 
 #: screens/custom_servers.py
 msgid "Edit selected"
@@ -8859,7 +10319,7 @@ msgstr "Organisation"
 msgid "Hosting provider"
 msgstr "Hosting-Anbieter"
 
-#: screens/custom_servers.py screens/server_actions.py widgets/fleet_values.py
+#: screens/custom_servers.py screens/server_actions.py widgets/fleet_fields.py
 msgid "Group"
 msgstr "Gruppe"
 
@@ -8885,11 +10345,11 @@ msgid "Host"
 msgstr "Host"
 
 #: screens/custom_servers.py screens/ovh_firewall.py screens/server_actions.py
-#: widgets/fleet_values.py
+#: widgets/fleet_fields.py
 msgid "Port"
 msgstr "Port"
 
-#: screens/custom_servers.py widgets/fleet_values.py
+#: screens/custom_servers.py widgets/fleet_fields.py
 msgctxt "table column: SSH key"
 msgid "Key"
 msgstr "Schlüssel"
@@ -10275,12 +11735,6 @@ msgstr "Anmeldung erforderlich"
 msgid "Sign in to your Servonaut account to see proactive monitoring findings for your fleet."
 msgstr "Melden Sie sich bei Ihrem Servonaut-Konto an, um die Befunde der proaktiven Überwachung für Ihre Flotte zu sehen."
 
-#: screens/findings.py screens/hetzner_images.py screens/hetzner_networks.py
-#: screens/hetzner_storage_boxes.py screens/hetzner_volumes.py
-#: screens/instance_list.py screens/secrets.py
-msgid "Actions"
-msgstr "Aktionen"
-
 #: screens/findings.py screens/secrets.py
 msgid "Open docs"
 msgstr "Doku öffnen"
@@ -10433,11 +11887,6 @@ msgstr "Rückgängig"
 msgid "IP ban"
 msgstr "IP-Sperren"
 
-#: screens/findings.py screens/tool_confirm_modal.py
-#: screens/vault_start_over.py
-msgid "Scroll"
-msgstr "Scrollen"
-
 #: screens/findings.py screens/vault_start_over.py
 msgid "Top"
 msgstr "Anfang"
@@ -10485,12 +11934,6 @@ msgstr "Zuletzt am"
 #: screens/findings.py
 msgid "Finding id"
 msgstr "Befund-ID"
-
-#: screens/findings.py screens/hetzner_robot.py screens/instance_list.py
-#: screens/settings/panels/ip_ban.py widgets/fleet_notes.py
-#: widgets/transfer_queue_panel.py
-msgid "Details"
-msgstr "Details"
 
 #: screens/findings.py
 msgid "Evidence"
@@ -11014,11 +12457,6 @@ msgctxt "memory source"
 msgid "Source"
 msgstr "Quelle"
 
-#: screens/fleet_memory.py screens/instance_list.py screens/server_actions.py
-#: screens/settings/registry.py
-msgid "Memory"
-msgstr "Memory"
-
 #: screens/fleet_memory.py
 msgid "Shared with"
 msgstr "Freigabe für"
@@ -11541,6 +12979,10 @@ msgstr "**Verwaltung & Assistenten:** Die Server jedes Kontos auflisten, neue In
 #: screens/help.py
 msgid "**Multi-account switching:** Configure additional AWS profiles, OVH accounts, and Hetzner projects in **Settings → Cloud providers**; servers display as `account/name`."
 msgstr "**Mehrere Konten:** Zusätzliche AWS-Profile, OVH-Konten und Hetzner-Projekte konfigurieren Sie unter **Einstellungen → Cloud-Anbieter**; Server werden als `account/name` angezeigt."
+
+#: screens/help.py
+msgid "**Connectors:** Each connector you added has its own page under **Settings → Cloud providers**, to add its accounts and test the connection."
+msgstr "**Konnektoren:** Jeder hinzugefügte Konnektor hat eine eigene Seite unter **Einstellungen → Cloud-Anbieter**, auf der Sie seine Konten hinzufügen und die Verbindung testen."
 
 #: screens/help.py
 msgid "**Project SSH keys:** Register Hetzner or OVH SSH keys directly from `~/.ssh/*.pub` or Vault while adding keys or provisioning servers."
@@ -12446,7 +13888,7 @@ msgstr "Bereinigung von Hetzner-Wegwerf-Servern"
 #: screens/hetzner_images.py screens/hetzner_load_balancers.py
 #: screens/hetzner_networks.py screens/hetzner_storage_boxes.py
 #: screens/hetzner_volumes.py screens/secrets.py screens/server_actions.py
-#: widgets/fleet_values.py
+#: widgets/fleet_fields.py
 msgid "Project"
 msgstr "Projekt"
 
@@ -12817,7 +14259,7 @@ msgid "Partially applied"
 msgstr "Teilweise angewendet"
 
 #: screens/hetzner_firewalls.py screens/hetzner_floating_ips.py
-#: screens/memory_bulk_share.py
+#: screens/memory_bulk_share.py screens/settings/connector_accounts.py
 msgid "Failed"
 msgstr "Fehlgeschlagen"
 
@@ -13051,7 +14493,8 @@ msgstr "Adressen des Projekts"
 msgid "Assignment and protection"
 msgstr "Zuweisung und Schutz"
 
-#: screens/hetzner_floating_ips.py screens/vault_auto_bind.py
+#: screens/hetzner_floating_ips.py screens/listed_twice.py
+#: screens/vault_auto_bind.py
 msgid "Address"
 msgstr "Adresse"
 
@@ -14031,7 +15474,7 @@ msgid_plural "{count} servers across {projects} projects"
 msgstr[0] "{count} Server in {projects} Projekten"
 msgstr[1] "{count} Server in {projects} Projekten"
 
-#: screens/hetzner_manager.py
+#: screens/hetzner_manager.py screens/settings/connector_accounts.py
 #, python-brace-format
 msgid "{count} server"
 msgid_plural "{count} servers"
@@ -15339,7 +16782,8 @@ msgid "{url} (auto-derived from region — leave blank unless you have a custom 
 msgstr "{url} (aus der Region abgeleitet – leer lassen, sofern Sie keinen eigenen Endpoint haben)"
 
 #: screens/hetzner_setup.py screens/ovh_setup.py screens/secrets_setup.py
-#: screens/settings/gcp_accounts.py screens/settings/hetzner_robot.py
+#: screens/settings/connector_accounts.py screens/settings/gcp_accounts.py
+#: screens/settings/hetzner_robot.py
 msgid "Test connection"
 msgstr "Verbindung testen"
 
@@ -16475,149 +17919,8 @@ msgid "Add an existing SSH host directly or launch a new cloud instance."
 msgstr "Vorhandenen SSH-Host direkt hinzufügen oder neue Cloud-Instanz erstellen."
 
 #: screens/instance_list.py
-msgid "Show all"
-msgstr "Alle zeigen"
-
-#: screens/instance_list.py
-msgid "Clear the state and provider filters"
-msgstr "Status- und Anbieterfilter zurücksetzen"
-
-#: screens/instance_list.py
-msgid "Cloud settings"
-msgstr "Cloud-Einstellungen"
-
-#: screens/instance_list.py screens/team_management.py widgets/sidebar.py
-msgid "Teams"
-msgstr "Teams"
-
-#: screens/instance_list.py
-msgid "Fetch the fleet again from every provider"
-msgstr "Flotte bei allen Anbietern neu abrufen"
-
-#: screens/instance_list.py
-msgid "Search instances and keyword scan results"
-msgstr "Instanzen und Ergebnisse der Stichwort-Scans durchsuchen"
-
-#: screens/instance_list.py
-msgid "Cycle the state filter: all, running, stopped, other"
-msgstr "Statusfilter wechseln: alle, läuft, gestoppt, sonstige"
-
-#: screens/instance_list.py
-msgid "Cycle the provider filter: all, then each provider in the list"
-msgstr "Anbieterfilter wechseln: alle, dann jeder Anbieter in der Liste"
-
-#: screens/instance_list.py
-msgid "Read what the line above the server list says, in full"
-msgstr "Den Text der Zeile über der Serverliste vollständig lesen"
-
-#: screens/instance_list.py
-msgid "Open the selected server's actions"
-msgstr "Aktionen des ausgewählten Servers öffnen"
-
-#: screens/instance_list.py
-msgid "SSH into the selected server in a new terminal window"
-msgstr "Per SSH in einem neuen Terminalfenster mit dem ausgewählten Server verbinden"
-
-#: screens/instance_list.py
-msgid "Open Files: this computer and the selected server side by side"
-msgstr "Dateien öffnen: dieser Computer und der ausgewählte Server nebeneinander"
-
-#: screens/instance_list.py
-msgid "Run commands on the selected server"
-msgstr "Befehle auf dem ausgewählten Server ausführen"
-
-#: screens/instance_list.py screens/server_actions.py
-msgid "Logs"
-msgstr "Logs"
-
-#: screens/instance_list.py
-msgid "Follow a log file of the selected server in Console"
-msgstr "Eine Log-Datei des ausgewählten Servers in der Konsole verfolgen"
-
-#: screens/instance_list.py
-msgid "Analyse the selected server's logs with AI"
-msgstr "Logs des ausgewählten Servers mit KI analysieren"
-
-#: screens/instance_list.py
-msgid "Open the selected server's memory (cached facts)"
-msgstr "Memory des ausgewählten Servers öffnen (zwischengespeicherte Fakten)"
-
-#: screens/instance_list.py
-msgid "DB vault"
-msgstr "DB-Tresor"
-
-#: screens/instance_list.py
-msgid "Scan the fleet for database credentials"
-msgstr "Flotte nach Datenbank-Zugangsdaten scannen"
-
-#: screens/instance_list.py
-msgid "SSH ref"
-msgstr "SSH-Verweis"
-
-#: screens/instance_list.py
-msgid "Set the Bitwarden SSH key reference of the selected server"
-msgstr "Verweis auf den Bitwarden-SSH-Schlüssel des ausgewählten Servers festlegen"
-
-#: screens/instance_list.py screens/server_actions.py
-#: screens/team_management.py screens/vault_auto_bind.py
-msgid "Vault key"
-msgstr "Tresorschlüssel"
-
-#: screens/instance_list.py
-msgid "Bind a Vault SSH key to the selected server"
-msgstr "Einen Tresor-SSH-Schlüssel dem ausgewählten Server zuordnen"
-
-#: screens/instance_list.py
-msgid "Add a custom server or launch a cloud instance"
-msgstr "Eigenen Server hinzufügen oder Cloud-Instanz erstellen"
-
-#: screens/instance_list.py screens/server_actions.py
-msgid "Verify"
-msgstr "Überprüfen"
-
-#: screens/instance_list.py
-msgid "Check that the selected server's SSH key works"
-msgstr "Überprüfen, ob der SSH-Schlüssel des ausgewählten Servers funktioniert"
-
-#: screens/instance_list.py
-msgid "Copy row"
-msgstr "Zeile kopieren"
-
-#: screens/instance_list.py
-msgid "Copy the selected server's details"
-msgstr "Details des ausgewählten Servers kopieren"
-
-#: screens/instance_list.py widgets/fleet_values.py
-msgid "Copy value"
-msgstr "Wert kopieren"
-
-#: screens/instance_list.py
-msgid "Pick one value of the selected server to copy"
-msgstr "Einen Wert des ausgewählten Servers zum Kopieren auswählen"
-
-#: screens/instance_list.py widgets/memory_prompt.py
-msgid "Build memory"
-msgstr "Memory erstellen"
-
-#: screens/instance_list.py screens/team_management.py widgets/memory_prompt.py
-msgid "Not now"
-msgstr "Nicht jetzt"
-
-#: screens/instance_list.py
-msgid "Cancel slow"
-msgstr "Abwarten beenden"
-
-#: screens/instance_list.py
-msgid "Stop waiting for the providers that have not answered"
-msgstr "Nicht mehr auf Anbieter warten, die noch nicht geantwortet haben"
-
-#: screens/instance_list.py
 msgid "Search servers, IPs and keywords…"
 msgstr "Server, IPs und Stichwörter suchen…"
-
-#: screens/instance_list.py
-msgid "+ Add server"
-msgstr "+ Server hinzufügen"
 
 #: screens/instance_list.py
 #, python-brace-format
@@ -16635,10 +17938,6 @@ msgstr "[bold]Noch keine Server in Ihrer Flotte[/bold]"
 #: screens/instance_list.py
 msgid "Add a custom SSH host, configure cloud providers, or open Teams for shared servers."
 msgstr "Fügen Sie einen eigenen SSH-Host hinzu, konfigurieren Sie Cloud-Anbieter oder öffnen Sie Teams für freigegebene Server."
-
-#: screens/instance_list.py
-msgid "All actions"
-msgstr "Alle Aktionen"
 
 #: screens/instance_list.py
 msgid "Click a value to copy it"
@@ -16973,10 +18272,6 @@ msgstr "Ausgewählte IP kopieren"
 #: screens/ip_ban.py
 msgid "Recent audit log"
 msgstr "Letzte Audit-Log-Einträge"
-
-#: screens/ip_ban.py
-msgid "Refresh list"
-msgstr "Liste aktualisieren"
 
 #: screens/ip_ban.py
 #, python-brace-format
@@ -17339,6 +18634,92 @@ msgstr "Fehler: Zeitüberschreitung beim Befehl"
 #: screens/key_management.py
 msgid "Key information refreshed"
 msgstr "Schlüsselinformationen aktualisiert"
+
+#: screens/listed_twice.py
+msgid "Hide"
+msgstr "Ausblenden"
+
+#: screens/listed_twice.py screens/settings/connector_hidden.py
+msgid "Show again"
+msgstr "Wieder anzeigen"
+
+#: screens/listed_twice.py screens/voice_model_cleanup_modal.py
+msgid "Keep both"
+msgstr "Beide behalten"
+
+#: screens/listed_twice.py
+msgid "Servers listed twice"
+msgstr "Doppelt gelistete Server"
+
+#: screens/listed_twice.py
+msgid "These servers are in your list twice: once added by hand, once from a connector. Hiding only changes what the list shows. Notes, keys and settings of the hand-added entry stay where they are, and you can show it again at any time."
+msgstr "Diese Server stehen zweimal in Ihrer Liste: einmal manuell hinzugefügt, einmal von einem Konnektor. Das Ausblenden ändert nur, was die Liste zeigt. Notizen, Schlüssel und Einstellungen des manuellen Eintrags bleiben, wo sie sind, und Sie können ihn jederzeit wieder anzeigen."
+
+#: screens/listed_twice.py
+msgid "Hide the hand-added entry"
+msgstr "Manuellen Eintrag ausblenden"
+
+#: screens/listed_twice.py
+msgid "name"
+msgstr "Name"
+
+#: screens/listed_twice.py
+msgid "user"
+msgstr "Benutzer"
+
+#: screens/listed_twice.py
+#, python-brace-format
+msgid "user: {yours} / {theirs}"
+msgstr "Benutzer: {yours} / {theirs}"
+
+#: screens/listed_twice.py
+#, python-brace-format
+msgid "{name} (hidden)"
+msgstr "{name} (ausgeblendet)"
+
+#: screens/listed_twice.py
+msgid "Added by hand"
+msgstr "Manuell hinzugefügt"
+
+#: screens/listed_twice.py
+msgid "From connector"
+msgstr "Vom Konnektor"
+
+#: screens/listed_twice.py
+msgid "Differs"
+msgstr "Abweichung"
+
+#: screens/listed_twice.py
+msgid "Nothing left to review."
+msgstr "Es gibt nichts mehr zu prüfen."
+
+#: screens/listed_twice.py
+#, python-brace-format
+msgid "Address: {address}"
+msgstr "Adresse: {address}"
+
+#: screens/listed_twice.py
+#, python-brace-format
+msgid "Differs: {what}"
+msgstr "Abweichung: {what}"
+
+#: screens/listed_twice.py screens/settings/connector_hidden.py
+msgid "Couldn't save your choice. Nothing was changed."
+msgstr "Ihre Auswahl konnte nicht gespeichert werden. Nichts wurde geändert."
+
+#: screens/listed_twice.py
+#, python-brace-format
+msgid "Hidden: {name} (added by hand)."
+msgstr "Ausgeblendet: {name} (manuell hinzugefügt)."
+
+#: screens/listed_twice.py screens/settings/connector_hidden.py
+#, python-brace-format
+msgid "{name} is in the list again."
+msgstr "{name} ist wieder in der Liste."
+
+#: screens/listed_twice.py
+msgid "Both stay in your list."
+msgstr "Beide bleiben in Ihrer Liste."
 
 #. words someone may type to find "Add custom path", separated by spaces.
 #: screens/log_picker.py
@@ -20477,10 +21858,6 @@ msgid "Servonaut could not check where your Memory Sync key is kept. Try again i
 msgstr "Servonaut konnte nicht prüfen, wo Ihr Memory-Sync-Schlüssel aufbewahrt wird. Versuchen Sie es gleich noch einmal."
 
 #: screens/memory_sync_setup.py
-msgid "Try again"
-msgstr "Erneut versuchen"
-
-#: screens/memory_sync_setup.py
 msgid "Set up Memory Sync"
 msgstr "Memory Sync einrichten"
 
@@ -21689,7 +23066,7 @@ msgid "IP address"
 msgstr "IP-Adresse"
 
 #: screens/ovh_dns.py screens/server_actions.py screens/team_management.py
-#: widgets/fleet_values.py
+#: widgets/fleet_fields.py
 msgid "Hostname"
 msgstr "Hostname"
 
@@ -22612,7 +23989,7 @@ msgid "Upgrade failed: {error}"
 msgstr "Upgrade fehlgeschlagen: {error}"
 
 #: screens/ovh_setup.py screens/settings/accounts.py
-#: screens/settings/gcp_accounts.py
+#: screens/settings/connector_accounts.py screens/settings/gcp_accounts.py
 msgid "Add account"
 msgstr "Konto hinzufügen"
 
@@ -24265,10 +25642,6 @@ msgid "No active provider. Sign in and configure a team or use the local store."
 msgstr "Kein aktiver Anbieter. Melden Sie sich an und konfigurieren Sie ein Team, oder nutzen Sie den lokalen Speicher."
 
 #: screens/secrets_setup.py
-msgid "Install"
-msgstr "Installieren"
-
-#: screens/secrets_setup.py
 msgid "[bold]Install Bitwarden Secrets CLI (bws)?[/bold]"
 msgstr "[bold]Bitwarden Secrets CLI (bws) installieren?[/bold]"
 
@@ -25024,7 +26397,7 @@ msgstr "k. A."
 msgid "N/A (shared by the team)"
 msgstr "k. A. (vom Team freigegeben)"
 
-#: screens/server_actions.py widgets/fleet_values.py
+#: screens/server_actions.py widgets/fleet_fields.py
 msgid "Team login"
 msgstr "Team-Anmeldung"
 
@@ -25036,7 +26409,7 @@ msgstr "UNBEKANNT"
 msgid "OS"
 msgstr "OS"
 
-#: screens/server_actions.py widgets/fleet_values.py
+#: screens/server_actions.py widgets/fleet_fields.py
 msgid "Private IP"
 msgstr "Private IP"
 
@@ -25460,11 +26833,11 @@ msgstr "Server filtern"
 msgid "Select an account to edit"
 msgstr "Wählen Sie ein Konto zum Bearbeiten aus"
 
-#: screens/settings/accounts.py
+#: screens/settings/accounts.py screens/settings/connector_accounts.py
 msgid "Select an account to remove"
 msgstr "Wählen Sie ein Konto zum Entfernen aus"
 
-#: screens/settings/accounts.py
+#: screens/settings/accounts.py screens/settings/connector_accounts.py
 msgid "That account no longer exists"
 msgstr "Dieses Konto existiert nicht mehr"
 
@@ -25473,7 +26846,7 @@ msgstr "Dieses Konto existiert nicht mehr"
 msgid "Remove the {provider} account [b]{name}[/b]?"
 msgstr "Das {provider}-Konto [b]{name}[/b] entfernen?"
 
-#: screens/settings/accounts.py
+#: screens/settings/accounts.py screens/settings/connector_accounts.py
 #, python-brace-format
 msgid "Removed {provider} account '{name}'"
 msgstr "{provider}-Konto '{name}' entfernt"
@@ -25606,11 +26979,8 @@ msgid_plural "{provider}: {servers} server(s) from {count} accounts."
 msgstr[0] "{provider}: {servers} Server aus {count} Konto."
 msgstr[1] "{provider}: {servers} Server aus {count} Konten."
 
-#: screens/settings/accounts.py screens/settings/gcp_accounts.py
-msgid "Accounts"
-msgstr "Konten"
-
 #: screens/settings/accounts.py screens/settings/aws_accounts.py
+#: screens/settings/connector_accounts.py screens/settings/connector_form.py
 #: screens/settings/gcp_accounts.py screens/snapshot_manager.py
 msgid "Label"
 msgstr "Label"
@@ -25619,7 +26989,7 @@ msgstr "Label"
 msgid "Editing accounts is disabled in demo mode — the form would show the real account names. Press ctrl+shift+d to turn demo mode off."
 msgstr "Das Bearbeiten von Konten ist im Demomodus deaktiviert – das Formular würde die echten Kontonamen anzeigen. Drücken Sie ctrl+shift+d, um den Demomodus auszuschalten."
 
-#: screens/settings/accounts.py
+#: screens/settings/accounts.py screens/settings/connector_accounts.py
 #, python-brace-format
 msgid "Its servers leave the server list. Nothing changes at {provider}."
 msgstr "Seine Server verschwinden aus der Serverliste. Bei {provider} ändert sich nichts."
@@ -25821,6 +27191,235 @@ msgstr "Die Einstellungen für {panel} konnten nicht gespeichert werden: {error}
 #: screens/settings/base.py
 msgid "Saved"
 msgstr "Gespeichert"
+
+#: screens/settings/connector_accounts.py
+msgid "Sign-in failed"
+msgstr "Anmeldung fehlgeschlagen"
+
+#: screens/settings/connector_accounts.py
+msgid "Not allowed"
+msgstr "Nicht erlaubt"
+
+#: screens/settings/connector_accounts.py
+msgid "Too many requests"
+msgstr "Zu viele Anfragen"
+
+#: screens/settings/connector_accounts.py
+msgid "Check the settings"
+msgstr "Einstellungen prüfen"
+
+#: screens/settings/connector_accounts.py
+msgid "No answer"
+msgstr "Keine Antwort"
+
+#: screens/settings/connector_accounts.py
+msgid "off"
+msgstr "aus"
+
+#: screens/settings/connector_accounts.py
+msgid "check the label"
+msgstr "Label prüfen"
+
+#: screens/settings/connector_accounts.py
+msgid "check the settings"
+msgstr "Einstellungen prüfen"
+
+#: screens/settings/connector_accounts.py
+msgid "unavailable"
+msgstr "nicht verfügbar"
+
+#: screens/settings/connector_accounts.py
+msgid "Pass the proxy password"
+msgstr "Proxy-Passwort übergeben"
+
+#: screens/settings/connector_accounts.py
+msgid "Your proxy address holds a user name or password. The connector gets it only when this is on."
+msgstr "Ihre Proxy-Adresse enthält einen Benutzernamen oder ein Passwort. Der Konnektor erhält diese Angaben nur, wenn dies eingeschaltet ist."
+
+#: screens/settings/connector_accounts.py
+#, python-brace-format
+msgid "{account}: {problem}"
+msgstr "{account}: {problem}"
+
+#: screens/settings/connector_accounts.py
+msgid "listing…"
+msgstr "Server werden aufgelistet…"
+
+#: screens/settings/connector_accounts.py
+msgid "not listed yet"
+msgstr "noch nicht aufgelistet"
+
+#: screens/settings/connector_accounts.py
+msgid "incomplete"
+msgstr "unvollständig"
+
+#: screens/settings/connector_accounts.py
+msgid "The account form was closed for demo mode. Nothing was saved."
+msgstr "Das Kontoformular wurde für den Demomodus geschlossen. Nichts wurde gespeichert."
+
+#: screens/settings/connector_accounts.py screens/settings/gcp_accounts.py
+msgid "Adding accounts is disabled in demo mode — the form would show the real account names. Press ctrl+shift+d to turn demo mode off."
+msgstr "Das Hinzufügen von Konten ist im Demomodus deaktiviert – das Formular würde die echten Kontonamen anzeigen. Drücken Sie ctrl+shift+d, um den Demomodus auszuschalten."
+
+#: screens/settings/connector_accounts.py
+#, python-brace-format
+msgid "Remove the {provider} account {name}?"
+msgstr "Konto {name} von {provider} entfernen?"
+
+#. {panel} is the title of a settings page
+#: screens/settings/connector_accounts.py
+#, python-brace-format
+msgid "Could not save {panel} settings: the settings file can't be read."
+msgstr "Einstellungen für {panel} konnten nicht gespeichert werden: Die Einstellungsdatei kann nicht gelesen werden."
+
+#: screens/settings/connector_accounts.py
+msgid "the settings file can't be read"
+msgstr "die Einstellungsdatei kann nicht gelesen werden"
+
+#: screens/settings/connector_accounts.py
+#, python-brace-format
+msgid "Edit the account {label}"
+msgstr "Konto {label} bearbeiten"
+
+#: screens/settings/connector_accounts.py
+#, python-brace-format
+msgid "The label {label} is already used by another account."
+msgstr "Das Label {label} wird schon von einem anderen Konto verwendet."
+
+#: screens/settings/connector_accounts.py
+#, python-brace-format
+msgid "Saved the account {label}."
+msgstr "Konto {label} gespeichert."
+
+#: screens/settings/connector_accounts.py screens/settings/gcp_accounts.py
+msgid "Select an account to test"
+msgstr "Wählen Sie ein Konto zum Testen aus"
+
+#: screens/settings/connector_accounts.py screens/settings/gcp_accounts.py
+#, python-brace-format
+msgid "Connection test: {account}"
+msgstr "Verbindungstest: {account}"
+
+#: screens/settings/connector_accounts.py
+#, python-brace-format
+msgid "Testing the connection… {seconds} s"
+msgstr "Verbindung wird getestet… {seconds} s"
+
+#: screens/settings/connector_accounts.py screens/settings/gcp_accounts.py
+msgid "The connection test could not be run."
+msgstr "Der Verbindungstest konnte nicht ausgeführt werden."
+
+#: screens/settings/connector_accounts.py
+#, python-brace-format
+msgid "✗ {problem}: {message}"
+msgstr "✗ {problem}: {message}"
+
+#: screens/settings/connector_accounts.py
+msgid "✓ Connected."
+msgstr "✓ Verbunden."
+
+#: screens/settings/connector_accounts.py
+#, python-brace-format
+msgid "✓ Connected. {count} server on the first page."
+msgid_plural "✓ Connected. {count} servers on the first page."
+msgstr[0] "✓ Verbunden. {count} Server auf der ersten Seite."
+msgstr[1] "✓ Verbunden. {count} Server auf der ersten Seite."
+
+#: screens/settings/connector_accounts.py
+msgid "The test was cancelled."
+msgstr "Der Test wurde abgebrochen."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "Not encrypted: {field} starts with http://."
+msgstr "Nicht verschlüsselt: {field} beginnt mit http://."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "{field} is too long."
+msgstr "{field} ist zu lang."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "{field} has to be one line of text."
+msgstr "{field} muss aus einer Textzeile bestehen."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "{field} has to be an address like https://api.example.com."
+msgstr "{field} muss eine Adresse wie https://api.example.com sein."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "{field} can't hold a user name or password. Use the fields for those."
+msgstr "{field} darf keinen Benutzernamen und kein Passwort enthalten. Verwenden Sie dafür die vorgesehenen Felder."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "{field} has too many items."
+msgstr "{field} hat zu viele Einträge."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "{field} has to be a full path, such as ~/certs/ca.pem."
+msgstr "{field} muss ein vollständiger Pfad sein, etwa ~/certs/ca.pem."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "{field}: there is no file at that path that can be read."
+msgstr "{field}: Unter diesem Pfad gibt es keine lesbare Datei."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "{field} holds a character that can't be used."
+msgstr "{field} enthält ein Zeichen, das nicht verwendet werden kann."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "{field}: the variable {name} isn't set here."
+msgstr "{field}: Die Variable {name} ist hier nicht gesetzt."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "{field} is needed."
+msgstr "{field} ist erforderlich."
+
+#: screens/settings/connector_form.py
+#, python-brace-format
+msgid "Choose one of the values of {field}."
+msgstr "Wählen Sie einen der Werte von {field} aus."
+
+#: screens/settings/connector_form.py
+msgid "A value, $ENV_VAR or file:/path/to/file"
+msgstr "Ein Wert, $ENV_VAR oder file:/path/to/file"
+
+#: screens/settings/connector_form.py
+msgid "Separate several with commas."
+msgstr "Mehrere Einträge mit Kommas trennen."
+
+#: screens/settings/connector_form.py
+msgid "The saved value is removed when you save."
+msgstr "Der gespeicherte Wert wird beim Speichern entfernt."
+
+#: screens/settings/connector_form.py
+msgid "Choose one"
+msgstr "Auswählen"
+
+#: screens/settings/connector_form.py
+msgid "saved"
+msgstr "gespeichert"
+
+#: screens/settings/connector_form.py
+msgid "Keep it"
+msgstr "Behalten"
+
+#: screens/settings/connector_form.py
+msgid "Remove the saved value"
+msgstr "Gespeicherten Wert entfernen"
+
+#: screens/settings/connector_hidden.py
+msgid "Hidden hand-added servers"
+msgstr "Ausgeblendete, manuell hinzugefügte Server"
 
 #: screens/settings/gcp_accounts.py
 msgid "The Google login named by GOOGLE_APPLICATION_CREDENTIALS cannot be used."
@@ -26027,30 +27626,13 @@ msgid "default"
 msgstr "Standard"
 
 #: screens/settings/gcp_accounts.py
-msgid "Adding accounts is disabled in demo mode — the form would show the real account names. Press ctrl+shift+d to turn demo mode off."
-msgstr "Das Hinzufügen von Konten ist im Demomodus deaktiviert – das Formular würde die echten Kontonamen anzeigen. Drücken Sie ctrl+shift+d, um den Demomodus auszuschalten."
-
-#: screens/settings/gcp_accounts.py
 msgid "The first account is the Google Cloud settings themselves and cannot be removed. Switch Google Cloud off to stop listing it."
 msgstr "Das erste Konto entspricht den Google-Cloud-Einstellungen selbst und kann nicht entfernt werden. Schalten Sie Google Cloud aus, damit es nicht mehr aufgelistet wird."
-
-#: screens/settings/gcp_accounts.py
-msgid "Select an account to test"
-msgstr "Wählen Sie ein Konto zum Testen aus"
-
-#: screens/settings/gcp_accounts.py
-#, python-brace-format
-msgid "Connection test: {account}"
-msgstr "Verbindungstest: {account}"
 
 #: screens/settings/gcp_accounts.py
 #, python-brace-format
 msgid "Testing the connection of {account}…"
 msgstr "Verbindung von {account} wird getestet…"
-
-#: screens/settings/gcp_accounts.py
-msgid "The connection test could not be run."
-msgstr "Der Verbindungstest konnte nicht ausgeführt werden."
 
 #: screens/settings/gcp_accounts.py
 #, python-brace-format
@@ -27165,10 +28747,6 @@ msgid "Option"
 msgstr "Option"
 
 #: screens/settings/panels/connections.py
-msgid "From"
-msgstr "Herkunft"
-
-#: screens/settings/panels/connections.py
 msgid "Allowed"
 msgstr "Erlaubt"
 
@@ -27276,6 +28854,160 @@ msgstr "Profil '{name}' gespeichert (noch nicht geschrieben: unten auf „Speich
 #, python-brace-format
 msgid "Rule '{name}' saved (not yet written — click Save below)"
 msgstr "Regel '{name}' gespeichert (noch nicht geschrieben: unten auf „Speichern“ klicken)"
+
+#: screens/settings/panels/connector.py
+msgid "Its files have changed or are missing since it was installed."
+msgstr "Die Dateien haben sich seit der Installation geändert oder fehlen."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "Remove it and install it again. To keep the accounts' settings, use: {command}"
+msgstr "Entfernen Sie den Konnektor und installieren Sie ihn erneut. Um die Einstellungen der Konten zu behalten, verwenden Sie: {command}"
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "Another provider is already called {name}."
+msgstr "Ein anderer Anbieter heißt schon {name}."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "Remove this connector with {command}."
+msgstr "Entfernen Sie diesen Konnektor mit {command}."
+
+#: screens/settings/panels/connector.py
+msgid "Its connector.toml can't be read. The folder may be gone or moved."
+msgstr "Die Datei connector.toml kann nicht gelesen werden. Der Ordner wurde vielleicht gelöscht oder verschoben."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "Put the folder back, or add the connector again with {command}."
+msgstr "Legen Sie den Ordner zurück, oder fügen Sie den Konnektor mit {command} erneut hinzu."
+
+#: screens/settings/panels/connector.py
+msgid "Its connector.toml isn't valid."
+msgstr "Die Datei connector.toml ist nicht gültig."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "Get a fixed version from its author, then add it again with {command}."
+msgstr "Besorgen Sie sich vom Autor eine korrigierte Version, und fügen Sie sie dann mit {command} erneut hinzu."
+
+#: screens/settings/panels/connector.py
+msgid "It needs a newer version of Servonaut."
+msgstr "Der Konnektor braucht eine neuere Version von Servonaut."
+
+#: screens/settings/panels/connector.py
+msgid "Update Servonaut."
+msgstr "Aktualisieren Sie Servonaut."
+
+#: screens/settings/panels/connector.py
+msgid "It has changed on disk since you added it."
+msgstr "Der Konnektor hat sich auf dem Datenträger geändert, seit Sie ihn hinzugefügt haben."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "Check what changed, then add it again with {command}."
+msgstr "Prüfen Sie, was sich geändert hat, und fügen Sie ihn dann mit {command} erneut hinzu."
+
+#: screens/settings/panels/connector.py
+msgid "Its title can't be used: it copies a provider's name or claims a review."
+msgstr "Der Titel kann nicht verwendet werden: Er übernimmt den Namen eines Anbieters oder gibt vor, der Konnektor sei geprüft."
+
+#: screens/settings/panels/connector.py
+msgid "Its author has to give it another title."
+msgstr "Der Autor muss dem Konnektor einen anderen Titel geben."
+
+#: screens/settings/panels/connector.py
+msgid "The Python that runs it is missing."
+msgstr "Das Python, mit dem der Konnektor läuft, fehlt."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "Add it again with {command}."
+msgstr "Fügen Sie ihn mit {command} erneut hinzu."
+
+#: screens/settings/panels/connector.py
+msgid "One of its tools isn't offered to agents because of its name."
+msgstr "Eines der Tools dieses Konnektors wird Agenten wegen des Tool-Namens nicht angeboten."
+
+#: screens/settings/panels/connector.py
+msgid "Its author has to rename the tool."
+msgstr "Der Autor muss das Tool umbenennen."
+
+#: screens/settings/panels/connector.py
+msgid "It can't be used."
+msgstr "Der Konnektor kann nicht verwendet werden."
+
+#: screens/settings/panels/connector.py
+msgid "About this connector"
+msgstr "Über diesen Konnektor"
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "Developer copy from {folder} · version {version} · not reviewed by Servonaut"
+msgstr "Entwicklerkopie aus {folder} · Version {version} · nicht von Servonaut geprüft"
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "Developer copy · version {version} · not reviewed by Servonaut"
+msgstr "Entwicklerkopie · Version {version} · nicht von Servonaut geprüft"
+
+#: screens/settings/panels/connector.py
+msgid "From the marketplace"
+msgstr "Aus dem Marktplatz"
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "version {version}"
+msgstr "Version {version}"
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "published by {publisher}"
+msgstr "herausgegeben von {publisher}"
+
+#: screens/settings/panels/connector.py
+msgid "See About this connector."
+msgstr "Siehe „Über diesen Konnektor“."
+
+#: screens/settings/panels/connector.py
+msgid "The Connectors page can't show this connector right now."
+msgstr "Die Seite „Konnektoren“ kann diesen Konnektor gerade nicht anzeigen."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "{provider} changed. Your change to its settings wasn't saved."
+msgstr "{provider} hat sich geändert. Ihre Änderung an den Einstellungen wurde nicht gespeichert."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "{provider} changed. What you typed is still in the form."
+msgstr "{provider} hat sich geändert. Ihre Eingaben stehen noch im Formular."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "{provider} changed. Some of what you typed no longer fits: check the form."
+msgstr "{provider} hat sich geändert. Einige Ihrer Eingaben passen nicht mehr: Prüfen Sie das Formular."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "{provider} changed. The account you were editing is gone, so what you typed wasn't saved."
+msgstr "{provider} hat sich geändert. Das Konto, das Sie bearbeitet haben, gibt es nicht mehr, daher wurden Ihre Eingaben nicht gespeichert."
+
+#: screens/settings/panels/connector.py screens/settings/shell.py
+#, python-brace-format
+msgid "{provider} changed. What you typed into its account form wasn't saved."
+msgstr "{provider} hat sich geändert. Ihre Eingaben im Kontoformular wurden nicht gespeichert."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "{provider} is switched on."
+msgstr "{provider} ist eingeschaltet."
+
+#: screens/settings/panels/connector.py
+#, python-brace-format
+msgid "{provider} is switched off. Its servers leave the server list."
+msgstr "{provider} ist ausgeschaltet. Die Server von {provider} verschwinden aus der Serverliste."
 
 #: screens/settings/panels/custom_servers.py
 msgid "Manage non-AWS servers (DigitalOcean, Hetzner, bare-metal, etc.)."
@@ -29872,6 +31604,11 @@ msgctxt "search words"
 msgid "abuseipdb, ip, lookup, reputation, geolocation, abuse"
 msgstr "abuseipdb, ip, abfrage, reputation, geolokalisierung, missbrauch"
 
+#: screens/settings/registry.py
+msgctxt "search words"
+msgid "connector, accounts"
+msgstr "konnektor, connector, konten"
+
 #: screens/settings/shell.py
 msgid "Discard"
 msgstr "Verwerfen"
@@ -29934,6 +31671,21 @@ msgstr "⚠ {panel}: nicht verfügbar"
 #, python-brace-format
 msgid "Settings › {panel}"
 msgstr "Einstellungen › {panel}"
+
+#: screens/settings/shell.py
+#, python-brace-format
+msgid "{provider} was removed. What you typed into its account form wasn't saved."
+msgstr "{provider} wurde entfernt. Ihre Eingaben im Kontoformular wurden nicht gespeichert."
+
+#: screens/settings/shell.py
+#, python-brace-format
+msgid "{provider} was removed. Your change to its settings wasn't saved."
+msgstr "{provider} wurde entfernt. Ihre Änderung an den Einstellungen wurde nicht gespeichert."
+
+#: screens/settings/shell.py
+#, python-brace-format
+msgid "The list of installed connectors can't be read. Fix or remove {file}."
+msgstr "Die Liste der installierten Konnektoren kann nicht gelesen werden. Reparieren oder entfernen Sie {file}."
 
 #: screens/settings/widgets.py
 #, python-brace-format
@@ -32994,7 +34746,7 @@ msgstr "Erneuerung des Wiederherstellungsschlüssels fehlgeschlagen ({reason})."
 
 #: screens/vault.py
 msgid "Your new recovery key is in use. The old recovery key no longer works."
-msgstr "Ihr neuer Wiederherstellungsschlüssel gilt jetzt. Der alte funktioniert nicht mehr."
+msgstr "Ihr neuer Wiederherstellungsschlüssel gilt jetzt. Der alte gilt nicht mehr."
 
 #: screens/vault.py
 msgid "Checking what a reset would lose…"
@@ -33780,14 +35532,6 @@ msgid "Break-glass keys"
 msgstr "Notfallschlüssel"
 
 #: screens/vault_start_over.py
-msgid "Page up"
-msgstr "Seite nach oben"
-
-#: screens/vault_start_over.py
-msgid "Page down"
-msgstr "Seite nach unten"
-
-#: screens/vault_start_over.py
 msgid "End"
 msgstr "Ende"
 
@@ -34157,10 +35901,6 @@ msgstr "Die Spracheingabe verwendet jetzt [bold]{model}[/bold]. Diese Downloads 
 #, python-brace-format
 msgid "Removing them frees {size}. Keep them to switch back without downloading again."
 msgstr "Das Entfernen gibt {size} frei. Behalten Sie sie, um ohne erneuten Download zurückzuwechseln."
-
-#: screens/voice_model_cleanup_modal.py
-msgid "Keep both"
-msgstr "Beide behalten"
 
 #: screens/voice_model_cleanup_modal.py
 #, python-brace-format
@@ -35288,6 +37028,55 @@ msgstr "Auswahl aller angezeigten Zeilen aufheben (Ctrl+N)"
 msgid "Sort: {order}"
 msgstr "Sortierung: {order}"
 
+#: widgets/fleet_fields.py
+msgctxt "short field label"
+msgid "IP"
+msgstr "IP"
+
+#: widgets/fleet_fields.py
+msgctxt "short field label"
+msgid "Priv"
+msgstr "Priv."
+
+#: widgets/fleet_fields.py
+msgctxt "short field label"
+msgid "Host"
+msgstr "Host"
+
+#: widgets/fleet_fields.py
+msgctxt "short field label"
+msgid "Proj"
+msgstr "Proj."
+
+#: widgets/fleet_fields.py
+msgctxt "short field label"
+msgid "Prov"
+msgstr "Anb."
+
+#: widgets/fleet_fields.py
+msgctxt "short field label"
+msgid "Login"
+msgstr "Login"
+
+#: widgets/fleet_fields.py
+msgctxt "short field label"
+msgid "User"
+msgstr "Benutzer"
+
+#: widgets/fleet_fields.py
+msgctxt "short field label"
+msgid "Acct"
+msgstr "Konto"
+
+#: widgets/fleet_fields.py
+msgid "Account ID"
+msgstr "Konto-ID"
+
+#: widgets/fleet_fields.py
+msgctxt "short field label"
+msgid "Acct ID"
+msgstr "Konto-ID"
+
 #: widgets/fleet_notes.py
 #, python-brace-format
 msgid "+{count} more"
@@ -35302,55 +37091,6 @@ msgstr "Zeilen erscheinen, sobald ein Anbieter antwortet. Esc bricht die noch la
 #: widgets/fleet_skeleton.py
 msgid "Esc stops the providers still loading."
 msgstr "Esc bricht die noch ladenden Anbieter ab."
-
-#: widgets/fleet_values.py
-msgctxt "short field label"
-msgid "IP"
-msgstr "IP"
-
-#: widgets/fleet_values.py
-msgctxt "short field label"
-msgid "Priv"
-msgstr "Priv."
-
-#: widgets/fleet_values.py
-msgctxt "short field label"
-msgid "Host"
-msgstr "Host"
-
-#: widgets/fleet_values.py
-msgctxt "short field label"
-msgid "Proj"
-msgstr "Proj."
-
-#: widgets/fleet_values.py
-msgctxt "short field label"
-msgid "Prov"
-msgstr "Anb."
-
-#: widgets/fleet_values.py
-msgctxt "short field label"
-msgid "Login"
-msgstr "Login"
-
-#: widgets/fleet_values.py
-msgctxt "short field label"
-msgid "User"
-msgstr "Benutzer"
-
-#: widgets/fleet_values.py
-msgctxt "short field label"
-msgid "Acct"
-msgstr "Konto"
-
-#: widgets/fleet_values.py
-msgid "Account ID"
-msgstr "Konto-ID"
-
-#: widgets/fleet_values.py
-msgctxt "short field label"
-msgid "Acct ID"
-msgstr "Konto-ID"
 
 #: widgets/fleet_values.py
 msgid "✓ copied"
