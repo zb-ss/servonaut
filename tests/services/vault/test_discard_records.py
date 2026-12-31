@@ -16,7 +16,7 @@ KEPT = "22222222-2222-4222-8222-222222222222"  # leak-guard:allow, an invented i
 #: Tables of the state file that are keyed by vault id.
 PER_VAULT = (
     "vault_heads", "vault_heads_v2", "items_seen", "removed_recovery_keys", "had_recovery_key", "recovery_owed",
-    "registered_recovery_keys", "removal_owed", "known_recovery_keys", "reported_grants", "ask_before_access",
+    "registered_recovery_keys", "removed_recovery_key_digests", "removal_owed", "known_recovery_keys", "reported_grants", "ask_before_access",
 )
 #: What is about people, this computer or other things; a removal leaves it.
 NOT_PER_VAULT = (

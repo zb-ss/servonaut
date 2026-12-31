@@ -275,7 +275,7 @@ async def test_not_found_counts_as_removed_only_when_the_list_agrees(
 ) -> None:
     client = Client(vaults._state, listed, failure)
 
-    await recovery_key_admin.send_removal(client, VAULT_ID, KEPT)
+    await recovery_key_admin.send_removal(client, VAULT_ID, KEPT, keys_digest=None)
 
     assert (KEPT in vaults._state.removed_recovery_keys(VAULT_ID)) is remembered
 
@@ -289,7 +289,7 @@ async def test_a_vault_that_is_not_found_marks_nothing(vaults: Any) -> None:
 
     client.get_vault = missing
     with pytest.raises(VaultUserError, match="did not find this vault"):
-        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT)
+        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT, keys_digest=None)
 
     assert KEPT not in vaults._state.removed_recovery_keys(VAULT_ID)
     assert vaults._state.refused_recovery_removals(VAULT_ID) == {}
@@ -299,7 +299,7 @@ async def test_a_vault_that_is_not_found_marks_nothing(vaults: Any) -> None:
 async def test_a_refused_removal_is_asked_about_until_it_is_kept_or_gone(vaults: Any) -> None:
     client = Client(vaults._state, listing(KEPT), refusal(403))
     with pytest.raises(recovery_key_admin.RemovalRefused):
-        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT)
+        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT, keys_digest=None)
     note_listed(vaults._state, listing(KEPT), vault_format=1)  # a read keeps the mark
     asked: list = []
 
@@ -317,11 +317,11 @@ async def test_a_refused_removal_is_asked_about_until_it_is_kept_or_gone(vaults:
 async def test_a_removal_ends_the_mark(vaults: Any, later: str) -> None:
     client = Client(vaults._state, listing(KEPT), refusal(403))
     with pytest.raises(recovery_key_admin.RemovalRefused):
-        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT)
+        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT, keys_digest=None)
 
     if later == "removed_now":
         client.failure = None
-        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT)
+        await recovery_key_admin.send_removal(client, VAULT_ID, KEPT, keys_digest=None)
     else:
         note_listed(vaults._state, listing(), vault_format=1)
 

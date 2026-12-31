@@ -21,7 +21,7 @@ from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._numbers_hidden import approval_button, numbers_hidden
 from servonaut.screens._read_through import ReadThrough, read_first_hint
 from servonaut.screens._vault_questions import Answering, VaultQuestionModal
-from servonaut.services.vault.key_change_questions import author_safety_number
+from servonaut.services.vault.key_change_questions import SEEN_BEFORE, author_safety_number
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
@@ -41,6 +41,8 @@ _PROBLEMS = {
         lambda: tr("It is listed with other keys than the ones this computer checked before."),
     "No identity of the owner known here signed it.":  # not-ui: matches a service line
         lambda: tr("No identity of the owner known here signed it."),
+    "This computer noted it as removed or gone, and the service lists it again.":  # not-ui: matches a service line
+        lambda: tr("This computer noted it as removed or gone, and the service lists it again."),
 }
 # The service's line that asks for the paper; the screen's field says it.
 _TYPING = "Type its printed key"  # not-ui: matches a service line
@@ -453,7 +455,7 @@ class VaultRecoveryKeyQuestionModal(VaultQuestionModal):
         label = recovery.label if recovery.label is not None else recovery.known_label
         lines = [tr("Vault recovery key “{label}” ({key}).", label=self._as_name(label), key=key) if label
                  else tr("Vault recovery key without a checked label ({key}).", key=key)]
-        if recovery.known_label is None:
+        if recovery.known_label is None and recovery.problem not in SEEN_BEFORE:
             lines.append(tr("This computer has never seen this recovery key."))
         said = list(self._question.lines)
         if self._question.type_to_keep:

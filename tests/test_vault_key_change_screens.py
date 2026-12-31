@@ -372,6 +372,7 @@ async def test_a_returned_key_is_told_by_its_kind(question, heading, said, unsai
     ("recovery_record_invalid", "Its record cannot be checked."),
     ("record_changed", "It is listed with other keys than the ones this computer checked before."),
     ("owner_unknown", "No identity of the owner known here signed it."),
+    ("listed_again", "This computer noted it as removed or gone, and the service lists it again."),
 ])
 async def test_a_recovery_key_question_says_what_is_wrong(problem, words) -> None:
     async with _open() as asked:

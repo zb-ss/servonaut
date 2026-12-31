@@ -26,6 +26,7 @@ from servonaut.services.vault.newer_vault import own_identity
 from servonaut.services.vault.recovery_key_admin import remove_key
 from servonaut.services.vault.rewrap_rule import may_write_under
 from servonaut.services.vault.rotation import RotationService
+from servonaut.services.vault.recovery_key_v2 import listed_digests
 from servonaut.services.vault.team_vault_client import (
     VaultChangedMeanwhileError,
     VaultReportedHolderApprovalNeeded,
@@ -362,6 +363,76 @@ async def test_no_key_is_removed_when_two_are_listed_under_its_id_by_then(tmp_pa
     await owner.refused("two recovery keys under one ID", ask=ask)
 
     assert owner.service.requests() == [] and len(owner.service.answer["escrow"]) == 2
+
+
+@pytest.mark.parametrize("keep", [True, False], ids=["nothing decided", "removed"])
+@pytest.mark.asyncio
+async def test_another_key_under_a_removed_id_goes_only_after_a_question(tmp_path: Path, keep: bool) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key()
+    owner.service.fail[("DELETE", "escrow")] = (APIError(status=500, code="server_error", message="oops"), False)
+    with pytest.raises(VaultUserError):
+        await removed(owner, key)
+    owner.service.fail.clear()
+    owner.list_another_under(key)
+    before = len(owner.service.requests())
+
+    if keep:
+        await owner.refused("Nothing was decided about it", ask=owner.answering(True))
+        assert "It is listed with other keys than the ones this computer checked before." in owner.asked[0].lines
+        await owner.refused("Nothing was decided about it")  # nobody to ask: said again
+        assert owner.service.requests()[before:] == [] and len(owner.service.answer["escrow"]) == 1
+    else:
+        await owner.rotate(ask=owner.answering(False))
+        assert [method for method, _path in owner.service.requests()[before:]] == ["DELETE", "POST"]
+        assert owner.body()["escrow_grants"] == []
+    assert len(owner.asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_removal_from_before_a_key_was_kept_does_not_count_any_more(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key()
+    (row,) = owner.service.answer["escrow"]
+    lost = (APIError(status=500, code="server_error", message="oops"), False)
+    owner.service.fail[("DELETE", "escrow")] = lost
+    with pytest.raises(VaultUserError):
+        await removed(owner, key)
+    owner.state.keep_removed_recovery_key(VAULT, key, day="2030-01-02")
+    owner.service.answer["escrow"] = [{**row, "kem_public_key": "?"}]
+    owner.service.fail[("DELETE", "escrow")] = lost
+    with pytest.raises(VaultUserError):
+        await owner.rotate(ask=owner.answering(False))
+    owner.service.answer["escrow"] = [row]
+    owner.service.fail.clear()
+    before = len(owner.service.requests())
+
+    await owner.refused("Nothing was decided about it", ask=owner.answering(True))
+
+    assert "This computer noted it as removed or gone, and the service lists it again." in owner.asked[-1].lines
+    assert owner.service.requests()[before:] == [] and owner.service.answer["escrow"] == [row]
+
+
+@pytest.mark.asyncio
+async def test_a_key_missing_from_one_read_is_still_known_by_its_keys(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key(proven=False)
+    (row,) = owner.service.answer["escrow"]
+    digest = listed_digests([row])[key]
+    owner.service.fail[("DELETE", "escrow")] = (APIError(status=500, code="server_error", message="oops"), False)
+
+    def ask(_question: Any) -> bool:
+        owner.service.answer["escrow"] = []
+        return False
+
+    with pytest.raises(VaultUserError):
+        await owner.rotate(ask=ask)
+    owner.service.answer["escrow"] = [row]
+    owner.service.fail.clear()
+
+    assert owner.state.removed_as(VAULT) == {key: digest}
+    await owner.rotate(ask=owner.answering())
+    assert owner.asked == [] and owner.service.answer["escrow"] == [] and owner.body()["escrow_grants"] == []
 
 
 async def removed(owner: Owner, key: str) -> Any:

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import base64
 import enum
+import hashlib
 import hmac
+import json
 import uuid
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import InitVar, dataclass, field
@@ -544,11 +546,11 @@ class RecoveryKeyQuestion:
     created_at: str | None = field(compare=False)
     #: ``None``: nothing is wrong with it that this computer could tell; or
     #: ``grant_proof_invalid``, ``recovery_record_invalid``, ``record_changed``,
-    #: ``owner_compromised`` or ``owner_unknown``.
+    #: ``owner_compromised``, ``owner_unknown`` or ``listed_again``.
     problem: str | None = None
     #: The label this computer verified for this id before; ``None``: it never did.
     known_label: str | None = None
-    #: Of the public keys listed now; ``None``: they can't be read.
+    #: What names the public keys listed now, also where they can't be read.
     keys_digest: bytes | None = None
     #: The identity whose signature on the record was checked; ``None``: none was.
     signed_by: str | None = None
@@ -639,8 +641,8 @@ def kept_keys_as_made(
     )
 
 
-def listed_digests(records: Iterable[Any]) -> dict[str, bytes | None]:
-    """The digest of the public keys each live record lists, signed or not."""
+def listed_digests(records: Iterable[Any]) -> dict[str, bytes]:
+    """What names the public keys each live record lists, signed or not; see :func:`_listed_digest`."""
     return {escrow_id: _listed_digest(record) for escrow_id, record, _ in _live(records)}
 
 
@@ -649,8 +651,21 @@ def listed_recovery_keys(records: Iterable[Any]) -> frozenset[str]:
     return frozenset(escrow_id for escrow_id, _, _ in _live(records))
 
 
-def _listed_digest(record: Mapping[str, Any]) -> bytes | None:
-    """The digest of the public keys a record lists, signed or not."""
+def _listed_digest(record: Mapping[str, Any]) -> bytes:
+    """What names the public keys a record lists, signed or not.
+
+    Keys that can't be read are named by the fields as they are listed: an
+    answer about them is for no others.  That never equals a digest of keys.
+    """
+    if (digest := readable_digest(record)) is not None:
+        return digest
+    fields = [record.get(name) for name in ("kem_public_key", "proof_public_key", "enc_public_key")]
+    return hashlib.sha256(
+        crypto.msg("recovery-key-unreadable", json.dumps(fields, sort_keys=True, default=str).encode())).digest()
+
+
+def readable_digest(record: Mapping[str, Any]) -> bytes | None:
+    """The digest of the public keys a record lists; ``None``: they can't be read."""
     try:
         return recovery_keys_digest(
             wire_bytes(record.get("kem_public_key"), hybrid_kem.PUBLIC_KEY_BYTES),
@@ -733,7 +748,16 @@ def _question(
         None if known is None else known.label, keys_digest, signed_by)
 
 
-def _said_no(answers: Mapping[RecoveryKeyQuestion, bool], escrow_id: str, keys_digest: bytes | None) -> bool:
+def _not_as_removed(listed: bytes | None, noted: bytes | None) -> str | None:
+    """Why a removed key is asked about before it is removed again; ``None``: it lists the very keys noted then."""
+    if listed is None:
+        return "recovery_record_invalid"
+    if noted is None:
+        return "listed_again"
+    return None if hmac.compare_digest(listed, noted) else "record_changed"
+
+
+def _said_no(answers: Mapping[RecoveryKeyQuestion, bool], escrow_id: str, keys_digest: bytes) -> bool:
     """A no counts for these keys whatever else holds, also once the question would read differently."""
     return any(
         answer is False and (asked.escrow_id, asked.keys_digest) == (escrow_id, keys_digest)
@@ -755,6 +779,7 @@ def recovery_keys_at_rotation(
     signers: Signers,
     may_remove: bool,
     removed_ids: Collection[str],
+    removed_as: Mapping[str, bytes] | None = None,
     known: Mapping[str, KnownRecoveryKey],
     answers: Mapping[RecoveryKeyQuestion, bool] | None = None,
     note: RotationOwed | None,
@@ -769,8 +794,11 @@ def recovery_keys_at_rotation(
     used for a recovery (*note*, while it is about this version).  *owners* are the
     pinned identities of the current owner, earlier ones included.  *may_remove*
     is whether this person may remove a recovery key.  *removed_ids* this computer
-    remembers as removed; they are never sealed to.  *answers* holds the person's
-    yes or no to the questions returned before; a no counts whatever else holds.
+    remembers as removed; they are never sealed to, and are removed again unasked
+    only while the very public keys noted in *removed_as* are listed: anything else
+    under such an id is asked about, also where none were noted or can be read.
+    *answers* holds the person's yes or no to the questions returned before; a no
+    counts whatever else holds.
     *known* is what this computer verified before.  A key in *registered_here*,
     made and kept on this computer and not yet proven, is sealed to unasked when
     *own_identity_id* signed its record and it lists the public keys noted then;
@@ -801,10 +829,17 @@ def recovery_keys_at_rotation(
     other_keys, reported_typed = [], False
     for escrow_id, record, differing in _live(records):
         used = note is not None and escrow_id == note.escrow_id
-        if escrow_id in removed_ids:
-            left_out.append(escrow_id)
-            continue
         digest, before = _listed_digest(record), known.get(escrow_id)
+        readable = None if differing else readable_digest(record)
+        if escrow_id in removed_ids:
+            problem = _not_as_removed(readable, (removed_as or {}).get(escrow_id))
+            if problem is None:
+                left_out.append(escrow_id)
+            elif _said_no(answers, escrow_id, digest):
+                declined.append(escrow_id)
+            else:
+                questions.append(_question({"escrow_id": escrow_id}, None, problem, before, digest, signed_by=None))
+            continue
         owner, signed_as = _owner_of(record, chain, pinned)
         recorded = used or before is not None or escrow_id in (registered_here or {})
         if owner is not None and _not_believed(owner, recorded, unrecorded_owners):
@@ -817,7 +852,7 @@ def recovery_keys_at_rotation(
             problem = "recovery_record_invalid"
         elif printed is not None:
             # The printed key proves these public keys and no others, whatever is listed.
-            if digest is None or not hmac.compare_digest(digest, printed):
+            if not hmac.compare_digest(digest, printed):
                 other_keys.append(escrow_id)
                 continue
             label = None if signed is None else signed.label
@@ -830,7 +865,7 @@ def recovery_keys_at_rotation(
                 problem = "recovery_record_invalid"
         elif owner is not None and _is_compromised(owner, signers) and signed is None:
             problem = "recovery_record_invalid"
-        elif before is not None and digest is not None and digest != before.keys_digest:
+        elif before is not None and readable is not None and readable != before.keys_digest:
             label, problem = None if signed is None else signed.label, "record_changed"
         elif owner is not None and _is_compromised(owner, signers):
             # A proof only shows that somebody's app sealed to it, perhaps before

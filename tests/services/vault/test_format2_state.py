@@ -412,6 +412,28 @@ def test_recovery_keys_of_a_vault(state) -> None:
     assert state.removed_recovery_keys(OTHER_VAULT) == frozenset()
 
 
+@pytest.mark.parametrize("ends", [
+    lambda state: state.keep_removed_recovery_key(VAULT, ESCROW, day="2030-01-02"),
+    lambda state: state.accept_gone_recovery_key(VAULT, ESCROW),
+    lambda state: state.mark_removal_refused(VAULT, ESCROW, day="2030-01-02"),
+    lambda state: state.note_removed_as(VAULT, ESCROW, None),
+    lambda state: state.discard_vault(VAULT),
+], ids=["kept", "accepted", "refused", "removed with keys that can't be read", "vault gone"])
+@pytest.mark.parametrize("removed", [False, True])
+def test_which_keys_a_removal_was_for_is_forgotten_when_that_removal_no_longer_counts(state, ends, removed) -> None:
+    state.note_removed_as(VAULT, ESCROW, b"a" * 32)
+    if removed:
+        state.remember_removed_recovery_key(VAULT, ESCROW)
+    state.note_removed_as(VAULT, "another-key", b"c" * 32)
+    state.note_removed_as(VAULT, ESCROW, b"b" * 32)
+    assert state.removed_as(VAULT)[ESCROW] == b"b" * 32
+
+    ends(state)
+
+    assert ESCROW not in state.removed_as(VAULT)
+    state.note_removed_as(VAULT, ESCROW, None)  # nothing noted: nothing to end
+
+
 def test_the_note_of_the_higher_version_is_kept(state) -> None:
     assert state.rotation_owed(VAULT, 7) is None
     state.owe_rotation(note(3))

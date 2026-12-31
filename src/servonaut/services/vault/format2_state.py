@@ -88,6 +88,9 @@ _UNWANTED = "recovery_key_not_wanted"
 _REPLACED = "replaced_recovery_keys"
 # Recovery keys whose registration was refused: the person was told to throw the paper away.
 _THROWN = "thrown_away_recovery_keys"
+# The public keys the latest removal of a key was for, noted before it is sent.  It ends with the wish to
+# remove the key: with a yes to keep it, and with a refusal, after which it is asked about.
+_REMOVED_AS = "removed_recovery_key_digests"
 # Whom this computer had pinned when it first found itself without access to a vault.
 _BASELINE = "recovery_baseline"
 # What a recovery went on with, per vault and account.
@@ -102,7 +105,7 @@ _NOTE_COUNTS_AGAIN_DAYS = 30
 _PER_VAULT = (
     _HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _REFUSED,
     _CONFIRMED, _AGAIN, _KEPT, _SENT, _FIRST_READS,
-    _UNWANTED, _REPLACED, _THROWN, _BASELINE, _ACCEPTED, _NAMED)
+    _UNWANTED, _REPLACED, _THROWN, _REMOVED_AS, _BASELINE, _ACCEPTED, _NAMED)
 
 #: The answers with status 503 that say the service did nothing.
 _SWITCHED_OFF = frozenset({"feature_disabled", "vault_read_only"})
@@ -789,6 +792,31 @@ class Format2State(HeldIdentities):
 
         self.update(record)
 
+    def note_removed_as(self, vault_id: str, escrow_id: str, keys_digest: bytes | None) -> None:
+        """Before a removal: which public keys it is for; what an earlier one was for no longer counts.
+
+        Another key listed under the same id later is not the one that was to go.
+        ``None``: they can't be read, or the vault is of the first format.
+        """
+        _name(vault_id)
+        _name(escrow_id)
+        require(keys_digest is None or (isinstance(keys_digest, bytes) and len(keys_digest) == 32), "unverified")
+        if keys_digest is None and escrow_id not in _record(_table(self.load(), _REMOVED_AS), vault_id):
+            return
+
+        def record(state: dict[str, Any]) -> None:
+            if keys_digest is None:
+                _drop_mark(state, _REMOVED_AS, vault_id, escrow_id)
+            elif not _discarded(state, vault_id):
+                _set_mark(state, _REMOVED_AS, vault_id, escrow_id, keys_digest.hex())
+
+        self.update(record)
+
+    def removed_as(self, vault_id: str) -> dict[str, bytes]:
+        """The noted public keys of removals, by recovery key; not every removal has them."""
+        entries = _record(_table(self.load(), _REMOVED_AS), _name(vault_id))
+        return {escrow_id: _bytes32(digest) for escrow_id, digest in entries.items()}
+
     def replaced_recovery_keys(self, vault_id: str) -> dict[str, tuple[str, bytes, str]]:
         """Removed keys this computer had verified: label, public-key digest and the day, if known."""
         entries = _record(_table(self.load(), _REPLACED), _name(vault_id))
@@ -827,6 +855,7 @@ class Format2State(HeldIdentities):
             removed[vault_id] = [entry for entry in _strings(removed.get(vault_id, [])) if entry != escrow_id]
             state[_REMOVED] = removed
             _drop_mark(state, _AGAIN, vault_id, escrow_id)
+            _drop_mark(state, _REMOVED_AS, vault_id, escrow_id)
             _drop_gone(state, vault_id, escrow_id)  # or the next change would ask a second time
             _set_mark(state, _KEPT, vault_id, escrow_id, day)
             # No change of the vault key is owed for a key that is kept.
@@ -899,7 +928,14 @@ class Format2State(HeldIdentities):
 
     def accept_gone_recovery_key(self, vault_id: str, escrow_id: str) -> None:
         """The person wants a key that had vanished; it counts as listed from the next read."""
-        self.update(lambda state: _drop_gone(state, _name(vault_id), _name(escrow_id)))
+        _name(vault_id)
+        _name(escrow_id)
+
+        def record(state: dict[str, Any]) -> None:
+            _drop_gone(state, vault_id, escrow_id)
+            _drop_mark(state, _REMOVED_AS, vault_id, escrow_id)
+
+        self.update(record)
 
     def refused_recovery_removals(self, vault_id: str) -> dict[str, str]:
         """The keys still to be removed because the service refused it, with the day it did."""
@@ -922,6 +958,7 @@ class Format2State(HeldIdentities):
         def record(state: dict[str, Any]) -> None:
             if _discarded(state, vault_id):
                 return
+            _drop_mark(state, _REMOVED_AS, vault_id, escrow_id)
             if escrow_id in _strings(_table(state, _REMOVED).get(vault_id, [])):
                 _set_mark(state, _AGAIN, vault_id, escrow_id, day)
                 return

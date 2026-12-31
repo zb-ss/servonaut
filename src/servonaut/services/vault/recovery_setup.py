@@ -32,6 +32,7 @@ from .recovery_key_v2 import (
     RecoveryKeyQuestion,
     kept_keys_as_made,
     listed_digests,
+    readable_digest,
     make_recovery_key,
     owed_recovery_key,
     owner_verified_keys,
@@ -379,28 +380,29 @@ def _removed_and_changed(changed: Any) -> str:
 
 
 async def _remove_declined(
-    client: Any, vault_id: str, declined: Collection[str], refused: Collection[tuple[str, bytes | None]],
+    client: Any, vault_id: str, declined: Mapping[str, Mapping[str, Any]], refused: Collection[tuple[str, bytes]],
     key_change: KeyChange, said: list[str],
 ) -> set[str]:
     """Remove the keys the person turned down, then change the vault key; what is said goes to *said*.
 
-    *refused* are the ids with the digest of the public keys that were asked
-    about: a no is for those, whatever else the record says by then.  Each key
-    is removed on its own read, and only while the vault opens here.  Returned
-    are the ids that list other public keys by now: those stay, and are asked
-    about anew.
+    *declined* are the records the last no was about, by id.  *refused* are the
+    ids with the digest of the public keys that were asked about: a no is for
+    those, whatever else the record says by then.  Each key is removed on its own
+    read, and only while the vault opens here.  Returned are the ids that list
+    other public keys by now: those stay, and are asked about anew.
     """
     changed: set[str] = set()
     removed: list[str] = []
     try:
-        for escrow_id in declined:
+        for escrow_id, record in declined.items():
             case = await read_case(client, vault_id)
             rows = [row for row in live_keys(case.vault) if str(row.get("escrow_id")) == escrow_id]
             if rows and (len(rows) > 1 or (escrow_id, listed_digests(rows)[escrow_id]) not in refused):
                 changed.add(escrow_id)
                 continue
             recovery_key_admin.require_opens_here(client, case.vault)
-            unnoted = await recovery_key_admin.send_removal(client, vault_id, escrow_id)
+            digest = readable_digest(rows[0] if rows else record)  # not listed any more: as it was then
+            unnoted = await recovery_key_admin.send_removal(client, vault_id, escrow_id, keys_digest=digest)
             removed.append(describe(record_of(case.records(), escrow_id) or {"escrow_id": escrow_id}))
             said += [unnoted] if unnoted else []
         if removed:
@@ -429,7 +431,8 @@ async def _settle(
                 answers[question] = await _decide(ask, question, thrown)
             continue
         refused = {(asked.escrow_id, asked.keys_digest) for asked, kept in answers.items() if not kept}
-        changed = await _remove_declined(client, vault_id, owed.declined, refused, key_change, said)
+        declined = {escrow_id: record_of(case.records(), escrow_id) for escrow_id in owed.declined}
+        changed = await _remove_declined(client, vault_id, declined, refused, key_change, said)
         if changed & put_off:
             raise VaultChangedMeanwhileError()
         put_off |= changed
@@ -632,15 +635,15 @@ async def _take_back(client: Any, vault_id: str, escrow_id: str, said: str) -> t
     just read and opens here; it is marked then, and never gets the vault key.
     None: it is listed with its tag by now, or as another key, so it stays.
     """
+    made = client._state.registered_recovery_keys(vault_id).get(escrow_id)
     sent = escrow_id in client._state.sent_kept_keys(vault_id)
     user_id = int(current_identity(client._identity_store).user_id)  # a locked identity stops before any note
     opens = False
     try:
         now = await read_case(client, vault_id)
-        if listed_twice(now.vault):  # a removal goes by the id
+        if made is None or listed_twice(now.vault):  # a removal goes by the id, and is for the key made here
             raise VaultChangedMeanwhileError()
         tags = _noted_tags(client, vault_id, {escrow_id})
-        made = client._state.registered_recovery_keys(vault_id).get(escrow_id)
         if tags and escrow_id in _listed(now) and (
                 not _untagged(now, tags) or listed_digests(now.records()).get(escrow_id) != made):
             return None
@@ -650,13 +653,14 @@ async def _take_back(client: Any, vault_id: str, escrow_id: str, said: str) -> t
         logger.warning("The vault could not be opened before a removal: %s", type(exc).__name__)
     client._state.throw_away_recovery_key(vault_id, escrow_id)
     if not opens:
-        recovery_key_admin.mark_to_remove(client, vault_id, escrow_id, user_id=user_id, had_vault_key=sent)
+        recovery_key_admin.mark_to_remove(
+            client, vault_id, escrow_id, keys_digest=made, user_id=user_id, had_vault_key=sent)
         removed = False
     elif not sent:
-        removed = await recovery_key_admin.take_back_unused(client, vault_id, escrow_id)
+        removed = await recovery_key_admin.take_back_unused(client, vault_id, escrow_id, keys_digest=made)
     else:
         try:
-            unnoted = await recovery_key_admin.send_removal(client, vault_id, escrow_id)
+            unnoted = await recovery_key_admin.send_removal(client, vault_id, escrow_id, keys_digest=made)
             said += f" {unnoted}" if unnoted else ""
             removed = True
         except Exception as exc:  # noqa: BLE001 - the removal is noted and stays owed

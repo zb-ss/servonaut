@@ -700,7 +700,8 @@ class RotationService:
         for escrow_id, public_key in declined.items():
             await self._require_as_decided(vault, escrow_id, public_key)
             try:
-                note = await recovery_key_admin.send_removal(self._vaults, str(vault["vault_id"]), escrow_id)
+                note = await recovery_key_admin.send_removal(
+                    self._vaults, str(vault["vault_id"]), escrow_id, keys_digest=None)  # of the newer format only
             except recovery_key_admin.RemovalRefused as exc:
                 raise VaultRotationBlockedError(f"The vault key was not changed: {exc}") from exc
             except APIError as exc:

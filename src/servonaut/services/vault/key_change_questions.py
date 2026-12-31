@@ -121,7 +121,10 @@ _PROBLEMS = {
     "recovery_record_invalid": "Its record cannot be checked.",
     "record_changed": "It is listed with other keys than the ones this computer checked before.",
     "owner_unknown": "No identity of the owner known here signed it.",
+    "listed_again": "This computer noted it as removed or gone, and the service lists it again.",
 }
+#: Problems of a key this computer saw before, whatever label it knew.
+SEEN_BEFORE = frozenset({"record_changed", "listed_again"})
 _SOUND = frozenset({None, "grant_proof_invalid", "owner_compromised"})
 
 
@@ -135,7 +138,9 @@ def about_recovery_key(
     """
     name = question.label if question.label is not None else question.known_label
     label = f'"{quoted_label(name)}"' if name else "without a checked label"
-    seen = "" if question.known_label is not None else ", never seen on this computer"
+    # "Never seen" would contradict that it lists other keys than before, or is listed again.
+    seen = "" if question.known_label is not None or question.problem in SEEN_BEFORE else (
+        ", never seen on this computer")
     keep = may_keep and question.problem in _SOUND
     lines = (
         f"Vault recovery key {label} ({short_id(question.escrow_id)}){seen}.",

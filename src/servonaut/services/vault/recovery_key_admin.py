@@ -15,6 +15,7 @@ from .chain import FORMAT_TWO, VerifiedChain
 from .display import shown_text, terminal_safe
 from .errors import CONTACT_URL, VaultUserError, vault_failure_reason
 from .format2_state import removal_refused
+from .recovery_key_v2 import readable_digest
 from .removed_keys import (
     Revocation, command_key, excluded_ids, listed_rows, live_keys, may_remove, quoted_label, revocation, short_id,
 )
@@ -263,6 +264,7 @@ async def remove_key(
     asked_about = _listed_as(vault, escrow_id)
     if len(asked_about) > 1:
         raise VaultUserError(_TWO_UNDER_ONE_ID.format(key=terminal_safe(short_id(escrow_id)), url=CONTACT_URL))
+    keys_digest = readable_digest(row)
     while True:
         answer = confirm(label, short_id(escrow_id), others)
         if inspect.isawaitable(answer):
@@ -277,22 +279,25 @@ async def remove_key(
         if not others or _another_stays(vaults, vault, escrow_id):
             break
         others = False  # the yes was for a vault that keeps a recovery key
-    unnoted = await send_removal(vaults, vault_id, escrow_id)
+    unnoted = await send_removal(vaults, vault_id, escrow_id, keys_digest=keys_digest)
     removed = {"removed": label, "id": short_id(escrow_id), "vault_id": vault_id}
     if unnoted:
         removed["state_note"] = unnoted
     return removed
 
 
-async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> str | None:
+async def send_removal(vaults: Any, vault_id: str, escrow_id: str, *, keys_digest: bytes | None) -> str | None:
     """Send the removal and remember it; a sentence if it went through and could not be noted.
 
     For a vault of the newer format the change of its key is noted first, so
-    that it is made also when this run stops.  A clear refusal drops that note
-    and leaves the key marked to be removed.
+    that it is made also when this run stops, and with it the public keys the
+    removal is for (*keys_digest*, ``None`` if they can't be read): only those are
+    removed again unasked.  A clear refusal drops the first note and leaves the
+    key marked to be removed.
     """
     path = f"/api/v1/vaults/{vault_id}/escrow/{escrow_id}"
     vaults.refuse_change("DELETE", path)  # what stops here was never sent
+    vaults._state.note_removed_as(vault_id, escrow_id, keys_digest)
     chain = _newer_chain(vaults, vault_id)
     user_id = None
     if chain is not None:
@@ -326,20 +331,24 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> str | None
     return None
 
 
-def mark_to_remove(vaults: Any, vault_id: str, escrow_id: str, *, user_id: int, had_vault_key: bool) -> None:
+def mark_to_remove(
+    vaults: Any, vault_id: str, escrow_id: str, *, keys_digest: bytes | None, user_id: int, had_vault_key: bool,
+) -> None:
     """Instead of a removal that must not be sent now: the key is never given the vault key again.
 
-    The next change of the vault key removes it first.  One that may have the
+    The next change of the vault key removes it first, if the public keys of
+    *keys_digest* are listed then, and asks about others.  One that may have the
     vault key makes that change due, noted for *user_id*.  Its version is the
     one stored here, because after a read that failed no chain is at hand.
     """
+    vaults._state.note_removed_as(vault_id, escrow_id, keys_digest)
     if had_vault_key:
         vaults._state.owe_removal_rotation(
             vault_id, escrow_id, version=vaults._state.known_head(vault_id).version, user_id=user_id)
     vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
 
 
-async def take_back_unused(vaults: Any, vault_id: str, escrow_id: str) -> bool:
+async def take_back_unused(vaults: Any, vault_id: str, escrow_id: str, *, keys_digest: bytes) -> bool:
     """Remove a key registered a moment ago that was never given the vault key.
 
     Nothing was sealed to it, so no change of the vault key follows.  It is
@@ -348,6 +357,7 @@ async def take_back_unused(vaults: Any, vault_id: str, escrow_id: str) -> bool:
     """
     path = f"/api/v1/vaults/{vault_id}/escrow/{escrow_id}"
     confirmed = ""
+    vaults._state.note_removed_as(vault_id, escrow_id, keys_digest)
     try:
         vaults.refuse_change("DELETE", path)
         await vaults._signed("DELETE", path)

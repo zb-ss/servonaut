@@ -631,6 +631,29 @@ async def test_no_key_is_taken_back_while_the_vault_cannot_be_checked(
     assert in_new_version(maker) == [] and maker.keys() == []
 
 
+@pytest.mark.parametrize("sent", [False, True], ids=["never sent the vault key", "sent the vault key"])
+@pytest.mark.asyncio
+async def test_another_key_left_under_the_id_of_one_to_remove_is_asked_about(tmp_path: Path, sent: bool) -> None:
+    maker = Maker(tmp_path)
+    kept = await (sent_and_lost if sent else kept_unread)(maker)
+    maker.keys()[0]["owner_tags"] = []
+    made = maker.keys()[0]
+    maker.list_another_under(kept)
+    another = maker.keys()[0]
+    maker.service.answer["escrow"] = [made, another]
+    await recovery_setup._take_back(maker.client, VAULT, kept, "Not kept.")
+    maker.service.answer["escrow"] = [another]
+    before = len(maker.service.requests())
+
+    with pytest.raises(VaultRotationBlockedError, match="Nothing was decided about it"):
+        await maker.rotation.rotate(VAULT, ask=maker.answering(True))
+
+    assert maker.service.requests()[before:] == [] and maker.keys() == [another]
+    await maker.rotation.rotate(VAULT, ask=maker.answering(False))
+    assert maker.service.requests()[before:] == [("DELETE", f"/escrow/{kept}"), ("POST", "/rotate")]
+    assert in_new_version(maker) == []
+
+
 @pytest.mark.asyncio
 async def test_a_setup_whose_key_change_then_fails_still_says_to_throw_the_paper_away(tmp_path: Path) -> None:
     maker = Maker(tmp_path)

@@ -464,6 +464,8 @@ def rotation(records: list, **changes: Any) -> rk.RecoveryRotation:
         "records": records, "owners": [BOB.with_keys], "signers": SIGNERS, "may_remove": True, "removed_ids": [],
         "known": {}, "note": None}
     given.update(changes)
+    if given["removed_ids"]:  # noted as they are listed, unless a test says otherwise
+        given.setdefault("removed_as", rk.listed_digests(records))
     answers = given.pop("answers", None)
     if answers:
         given["answers"] = answered(answers, rk.recovery_keys_at_rotation(CHAIN, **given).questions, records)
@@ -562,12 +564,54 @@ def test_a_key_that_cannot_be_checked_is_asked_about_and_only_a_no_goes_on(kind,
     no = rotation(records, may_remove=is_owner, answers={identifier: False})
     assert (no.step, no.declined, no.seal) == (step, (identifier,), ())
     removed = rotation(records, may_remove=is_owner, removed_ids=[identifier])
-    if is_owner:
+    if kind == "two records":  # a removal goes by the id, so it can't be sent again unasked
+        assert (removed.step, removed.seal, removed.left_out) == (rk.RotationStep.ASK, (), ())
+    elif is_owner:
         assert removed.step is rk.RotationStep.ROTATE
         assert [key.escrow_id for key in removed.seal] == [good.facts.escrow_id]
     else:
         assert (removed.step, removed.seal, removed.left_out) == (
             rk.RotationStep.OWNER_MUST_REMOVE, (), (identifier,))
+
+
+@pytest.mark.parametrize("noted, problem", [
+    ("the same keys", None), ("other keys", "record_changed"), ("nothing", "listed_again"),
+    ("keys that can't be read", "recovery_record_invalid"),
+])
+def test_a_removed_key_goes_again_unasked_only_with_the_keys_it_had(noted: str, problem: "str | None") -> None:
+    made = make()
+    identifier, records = made.facts.escrow_id, [listed(made, grant_proof=proof_of(made))]
+    if noted == "keys that can't be read":
+        records[0]["kem_public_key"] = "?"
+    digest = b"o" * 32 if noted == "other keys" else rk.listed_digests(records)[identifier]
+    removed_as = {} if noted == "nothing" else {identifier: digest}
+
+    def plan(**kwargs):
+        return rotation(records, removed_ids=[identifier], removed_as=removed_as, **kwargs)
+
+    if problem is None:
+        assert (plan().step, plan().left_out) == (rk.RotationStep.ROTATE, (identifier,))
+        return
+    asked = plan()
+    assert (asked.step, asked.left_out, asked.seal) == (rk.RotationStep.ASK, (), ())
+    assert [question.problem for question in asked.questions] == [problem]
+    assert plan(answers={identifier: True}).step is rk.RotationStep.ASK  # it never gets the vault key
+    assert plan(answers={identifier: False}).declined == (identifier,)
+
+
+def test_a_no_to_keys_that_cannot_be_read_is_for_no_others() -> None:
+    made = make()
+    identifier = made.facts.escrow_id
+    asked = rotation([listed(made, kem_public_key="?")])
+    answers = {question: False for question in asked.questions}
+
+    def plan(kem: str) -> rk.RecoveryRotation:
+        return rk.recovery_keys_at_rotation(
+            CHAIN, records=[listed(made, kem_public_key=kem, label="other")], owners=[BOB.with_keys],
+            signers=SIGNERS, may_remove=True, removed_ids=[], known={}, note=None, answers=answers)
+
+    assert plan("?").declined == (identifier,)
+    assert (plan("!").step, plan("!").declined) == (rk.RotationStep.ASK, ())
 
 
 @pytest.mark.parametrize("damage", [{"signature": b64(b"s" * 64)}, {"sealed_key_sha256": "ab" * 32}])
@@ -626,8 +670,13 @@ def test_a_new_key_is_shown_with_the_start_of_its_id() -> None:
     assert made.short_id == made.facts.escrow_id[:8] and len(made.short_id) == 8
 
 
-@pytest.mark.parametrize("changes", [{"kem_public_key": "!"}, {"proof_public_key": b64(b"p" * 32)}])
-def test_the_key_just_used_is_removed_when_it_is_listed_with_other_keys(changes: dict) -> None:
+@pytest.mark.parametrize("changes, once_removed", [
+    ({"kem_public_key": "!"}, rk.RotationStep.ASK),  # keys that can't be read are never the ones noted
+    ({"proof_public_key": b64(b"p" * 32)}, rk.RotationStep.ROTATE),
+])
+def test_the_key_just_used_is_removed_when_it_is_listed_with_other_keys(
+    changes: dict, once_removed: rk.RotationStep,
+) -> None:
     made = make()
     done = answer_challenge(find(made.printed, [listed(made)]), challenge_answer(made), pinned=PINNED)
     identifier = made.facts.escrow_id
@@ -637,7 +686,7 @@ def test_the_key_just_used_is_removed_when_it_is_listed_with_other_keys(changes:
         assert (plan.step, plan.seal, plan.questions) == (rk.RotationStep.REMOVE_FIRST, (), ())
         assert plan.other_keys == (identifier,)
     after = rotation(records, note=done.owed, removed_ids=[identifier])
-    assert (after.step, after.seal) == (rk.RotationStep.ROTATE, ())
+    assert (after.step, after.seal) == (once_removed, ())
     # Removing it changes nothing of the note: a new version is still owed.
     with pytest.raises(rk.RecoveryRefused):
         rk.require_no_rotation_owed(done.owed, CHAIN)

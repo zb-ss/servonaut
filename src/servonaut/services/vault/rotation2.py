@@ -39,6 +39,7 @@ from .recovery_key_v2 import (
     RecoveryRotation,
     RotationStep,
     compromised_key_question,
+    readable_digest,
     recovery_keys_at_rotation,
 )
 from .state_note import disk_failed, not_noted
@@ -412,12 +413,15 @@ def _owner_name(run: _Run) -> str | None:
 def _plan(run: _Run, answers: Mapping[RecoveryKeyQuestion, bool]) -> RecoveryRotation:
     state, vault_id = run.client._state, run.vault_id
     removal = state.removal_rotation_owed(vault_id, run.me.user_id)
-    # A removal that was asked for and is still listed is sent again.
-    removed = excluded_ids(run.client, vault_id) | (frozenset() if removal is None else removal.escrow_ids)
+    # A removal that was asked for and is still listed is sent again; a key that only vanished is asked about.
+    sent = state.removed_recovery_keys(vault_id) | (frozenset() if removal is None else removal.escrow_ids)
+    removed = excluded_ids(run.client, vault_id) | sent
+    removed_as = {escrow_id: digest for escrow_id, digest in state.removed_as(vault_id).items() if escrow_id in sent}
     return recovery_keys_at_rotation(
         run.chain, records=run.vault.get("escrow") or (), owners=_owners(run),
         signers=key_change_items.signers_for_change(run.client, run.vault), may_remove=may_remove(run.vault),
-        removed_ids=removed, known=state.known_recovery_keys(vault_id), answers=answers,
+        removed_ids=removed, removed_as=removed_as,
+        known=state.known_recovery_keys(vault_id), answers=answers,
         note=state.rotation_owed(vault_id, run.me.user_id),
         registered_here=kept_unasked(run.client, run.vault, run.me), own_identity_id=run.me.identity_id,
         typed=run.typed, unrecorded_owners=owners_without_a_record(run.client, run.vault, run.me))
@@ -475,6 +479,7 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
         # One at a time, each on its own read, and only if the plan still says so: a no is for the
         # public keys that were asked about, and another key under the same id is asked about anew.
         escrow_id = _to_remove(plan)[0]
+        keys_digest = _digest_listed(run, escrow_id)
         await run.reread()
         run.settle()
         if _listed(run, escrow_id) and escrow_id not in _to_remove(_plan(run, answers)):
@@ -482,16 +487,22 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
                 raise VaultChangedMeanwhileError()
             put_off.add(escrow_id)
             continue
+        keys_digest = _digest_listed(run, escrow_id) or keys_digest  # not listed on this read: as it was before
         if escrow_id in plan.other_keys:
-            await _remove_other_keys(run, escrow_id)
+            await _remove_other_keys(run, escrow_id, keys_digest)
         else:
             row = record_of(run.vault.get("escrow") or (), escrow_id)
-            await _remove(run, escrow_id)
+            await _remove(run, escrow_id, keys_digest)
             run.removed.append(describe(row or {"escrow_id": escrow_id}))
         await run.reread()
         run.settle()
         if _listed(run, escrow_id):
             raise VaultChangedMeanwhileError()
+
+
+def _digest_listed(run: _Run, escrow_id: str) -> bytes | None:
+    """Of the public keys this read lists for the key; ``None``: not listed, or they can't be read."""
+    return next((readable_digest(row) for row in live_keys(run.vault) if str(row.get("escrow_id")) == escrow_id), None)
 
 
 def _listed(run: _Run, escrow_id: str) -> bool:
@@ -542,7 +553,7 @@ async def _remove_untagged(run: _Run) -> None:
         label = listed_label(run.vault, escrow_id)
         run.client._state.throw_away_recovery_key(run.vault_id, escrow_id)
         run.taken_back.append(sentence)  # before the request: it is said however this ends
-        await _remove(run, escrow_id)
+        await _remove(run, escrow_id, _digest_listed(run, escrow_id))
         run.other_removed.append(f'the recovery key "{label}"')
         await run.reread()
         run.settle()
@@ -589,11 +600,12 @@ async def _decide(run: _Run, question: RecoveryKeyQuestion) -> bool:
     raise VaultRotationBlockedError(f"{_NOT_CHANGED}{shown.lines[0]} Nothing was decided about it.")
 
 
-async def _remove(run: _Run, escrow_id: str) -> None:
-    """Remove a key; the vault was read just before."""
+async def _remove(run: _Run, escrow_id: str, keys_digest: bytes | None) -> None:
+    """Remove a key, meant with the public keys of *keys_digest*; the vault was read just before."""
     recovery_key_admin.require_opens_here(run.client, run.vault)
     try:
-        unnoted = await recovery_key_admin.send_removal(run.client, run.vault_id, escrow_id)
+        unnoted = await recovery_key_admin.send_removal(
+            run.client, run.vault_id, escrow_id, keys_digest=keys_digest)
     except recovery_key_admin.RemovalRefused as exc:
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}{exc}") from exc
     except APIError as exc:
@@ -604,11 +616,11 @@ async def _remove(run: _Run, escrow_id: str) -> None:
         run.unnoted.append(unnoted)
 
 
-async def _remove_other_keys(run: _Run, escrow_id: str) -> None:
+async def _remove_other_keys(run: _Run, escrow_id: str, keys_digest: bytes | None) -> None:
     """Remove a key that is listed with other keys than the printed ones."""
     label = listed_label(run.vault, escrow_id)
     try:
-        await _remove(run, escrow_id)
+        await _remove(run, escrow_id, keys_digest)
     except VaultRotationBlockedError as exc:
         if not isinstance(exc.__cause__, recovery_key_admin.RemovalRefused):
             raise
