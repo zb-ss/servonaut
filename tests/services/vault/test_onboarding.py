@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.command_service import VaultCommandService
@@ -43,6 +44,17 @@ def test_a_solo_user_without_a_vault_is_offered_a_personal_one() -> None:
     assert step.code == "create_vault"
     assert step.command == "servonaut vault create --name Personal"
     assert step.action == "vault_create"
+
+
+def test_no_vault_is_suggested_while_a_reset_waits() -> None:
+    status = _status(identity=_CONFIRMED)
+    status["remote"]["pending_reset"] = {"requested_at": "2026-12-30T10:00:00Z", "expires_at": "2026-12-31T10:00:00Z"}
+
+    step = onboarding.next_step(status, [], can_create_personal=True)
+
+    assert (step.code, step.command, step.action) == ("reset_waits", None, None)
+    assert "finished or cancelled" in step.message
+    assert onboarding.next_step(status, [], can_create_personal=False).code == "no_vault"
 
 
 def test_a_user_whose_plan_has_no_personal_vault_is_told_who_creates_one() -> None:
@@ -407,5 +419,5 @@ async def test_member_checks_skip_a_closed_personal_vault() -> None:
         fetch_vault=AsyncMock(side_effect=AssertionError("a closed vault was read")),
     ))
 
-    with pytest.raises(ValueError, match="no verified vault member"):
+    with pytest.raises(VaultUserError, match="nobody of that name or number"):
         await VaultCommandService.verify_member(facade, member="someone@example.com")

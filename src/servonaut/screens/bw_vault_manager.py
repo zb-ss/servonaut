@@ -35,6 +35,7 @@ from textual.widgets import Button, DataTable, Footer, Label, Select, Static, Te
 from servonaut.screens._browser import open_browser_url
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._vault_blocked import unopenable_sentence
+from servonaut.screens._vault_command_words import newer_on
 from servonaut.screens._demo_resolve import connection_instance, display_text
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.services.bw_errors import BwError
@@ -56,6 +57,7 @@ from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.utils.instance_resolver import display_name
 from servonaut.utils.theme_text import follow_theme, themed_text
+from servonaut.utils.vault_demo import learn_vault_choices, vault_text
 from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
@@ -175,6 +177,7 @@ class _BwRefServerPickerModal(ModalScreen[Optional[dict]]):
         select.set_options(options)
         if isinstance(current, int) and 0 <= current < len(options):
             select.value = current
+        select.mutate_reactive(Select.value)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "bw_ref_picker_cancel":
@@ -202,17 +205,11 @@ class _VaultTargetPickerModal(ModalScreen[Optional[dict]]):
         self._choices = list(choices)
 
     def _options(self) -> list[tuple[Content, int]]:
-        redactor = (
-            getattr(self.app, "redaction_service", None)
-            if getattr(self.app, "demo_mode", False)
-            else None
-        )
+        learn_vault_choices(self.app, self._choices)
         options: list[tuple[Content, int]] = []
         for idx, choice in enumerate(self._choices):
             label = str(choice.get("label") or choice.get("vault_id") or tr("Vault {number}", number=idx + 1))
-            if redactor is not None:
-                label = redactor.scrub_stream(label)
-            options.append((literal(label), idx))
+            options.append((literal(vault_text(self.app, label)), idx))
         return options
 
     def compose(self) -> ComposeResult:
@@ -250,6 +247,7 @@ class _VaultTargetPickerModal(ModalScreen[Optional[dict]]):
         select.set_options(options)
         if isinstance(current, int) and 0 <= current < len(options):
             select.value = current
+        select.mutate_reactive(Select.value)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "bw_vault_target_cancel":
@@ -893,7 +891,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
                 choices = await vault_svc.vault_choices()
             except Exception as exc:  # noqa: BLE001
                 self.app.notify(
-                    unopenable_sentence(exc)
+                    unopenable_sentence(exc, newer=newer_on(self.app))
                     or tr("Could not read Servonaut vaults: {error}", error=self._demo_safe(str(exc))),
                     severity="error",
                     markup=False,
@@ -919,7 +917,8 @@ class BwVaultManagerScreen(WorkspaceScreen):
 
             selected = self._selected_row()
             preselect_id = str(selected["item_id"]) if selected and selected.get("item_id") else None
-            vault_name = self._demo_safe(str(chosen.get("label") or ""))
+            learn_vault_choices(self.app, [chosen])
+            vault_name = str(chosen.get("label") or "")
             summary = await self.app.push_screen_wait(
                 VaultImportModal(
                     vault_svc,

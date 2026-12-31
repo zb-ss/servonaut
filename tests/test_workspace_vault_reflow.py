@@ -162,7 +162,7 @@ class _VaultService:
             raise VaultUserError("device safety number was not confirmed; registration was rejected")
         return {"confirmed": accepted}
 
-    async def process_grants(self, *, vault_id: str | None = None, interactive: bool = False, approval: Any = None) -> list[dict[str, Any]]:
+    async def process_grants(self, *, vault_id: str | None = None, interactive: bool = False, approval: Any = None, key_change: Any = None) -> list[dict[str, Any]]:
         assert vault_id == "vault-1" and interactive is False and callable(approval)
         accepted = await approval({"display_name": "Example member", "role": "member"}, "1234 5678", False)
         self.results.append(("member", accepted))

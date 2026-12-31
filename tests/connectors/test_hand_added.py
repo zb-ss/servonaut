@@ -176,10 +176,10 @@ def test_hostile_rows_neither_crash_nor_pair():
 def test_many_rows_cost_linear_time():
     rows = [listed(server_id=f"example-{i}", public_ip="9.9.9.9") for i in range(20_000)]
     own = [custom(f"web-{i}", port=2000 + i) for i in range(200)]
-    started = time.monotonic()
+    started = time.process_time()
     assert find_pairs(own, rows, section()) == []
     assert hidden_custom_ids([*own, *rows], section(hidden_entry())) == set()
-    assert time.monotonic() - started < 5
+    assert time.process_time() - started < 5
 
 
 def test_a_hidden_server_is_left_out_while_its_twin_is_listed():

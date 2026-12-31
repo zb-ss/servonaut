@@ -35,8 +35,8 @@ def test_cli_removes_an_item_that_cannot_be_verified_and_then_rotates(
     rotated = cli(home, *rotate)
 
     assert rotated.returncode == 0, rotated.describe()
-    # The documented answer, and the vault this client changed.
-    assert sorted(json.loads(rotated.stdout)) == [
+    # The documented answer, and the vault this client changed; the newer format adds whom it met first.
+    assert sorted(set(json.loads(rotated.stdout)) - {"first_recipients"}) == [
         "current_version", "grants_created", "items_rewrapped", "retired_version", "rotation",
         "skipped_recipients", "vault"]
     shown = cli(home, "vault", "list", "--json")

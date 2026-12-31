@@ -666,6 +666,7 @@ The vault isn't available on Windows yet. Open it with Servonaut on Linux or mac
 | `vault.strict_verification` | bool | Requires a local safety-number confirmation before a new or changed member identity receives a vault grant. |
 | `vault.allow_file_key_store` | bool | Allows the explicitly weaker, mode-restricted local device-key fallback when no trusted OS keyring is available. Keep this disabled unless headless operation requires it. Also what lets a computer without a keychain open the vault-held Memory Sync and config sync keys. |
 | `vault.poll_after_seconds` | int | Poll interval used when a live vault-event connection is unavailable. |
+| `vault.name_lookup_seconds` | number | How long a new computer waits for vault and member names before it asks about entries that differ (default `5`). |
 | `vault.approval_poll_initial_seconds` / `vault.approval_poll_max_seconds` | number | Initial and capped delay while a new device waits for approval. |
 | `vault.agent_key_ttl_seconds` | int | Maximum lifetime of a key loaded into the private SSH agent. |
 | `vault.binding_read_cache_seconds` | number | How long Servonaut reuses its last check of which vault key one of your own servers is bound to (default `60`). Reviews that cover all your servers, such as Auto-bind or the check before a key is deleted, then send fewer requests. Deleting a key and binding a server always check again. `0` checks every time. A binding made on another computer can take this long to show here. |
@@ -699,11 +700,11 @@ holds ciphertext. The key that encrypts snapshots is kept one of two ways:
 
 **Move key to vault.** When your vault is unlocked and some snapshots still use
 a passphrase, the **Config snapshots** screen shows **Move key to vault**. It
-asks for your vault recovery key first and checks it. It then uploads your
+asks for your identity recovery key first and checks it. It then uploads your
 current config under the vault key and, only after that snapshot exists,
 deletes your old passphrase snapshots from the service. If the upload cannot
 be confirmed, nothing is deleted. Afterwards the sync passphrase no longer
-opens anything, and your vault recovery key is the only recovery path. The
+opens anything, and your identity recovery key is the only recovery path. The
 same move is part of `servonaut memory move-key-to-vault` (use `--skip-memory`
 to move only this key); see [Moving an existing account to the
 vault](memory.md#moving-an-existing-account-to-the-vault).

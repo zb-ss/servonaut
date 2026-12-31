@@ -5,11 +5,13 @@ import base64
 import os
 import uuid
 from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Any, Mapping
 
 from servonaut.services.api_client import APIError, APIClient
 from servonaut.services.memory.crypto import secure_zero
 
+from . import crypto
 from .errors import NO_LOCAL_IDENTITY, VaultUserError
 from .crypto import (
     IntegrityError,
@@ -38,6 +40,10 @@ class IdentityProtocolError(RuntimeError):
 
 class NoLocalIdentityError(IdentityProtocolError, VaultUserError):
     """This computer holds no unlocked vault identity, so it cannot sign the request."""
+
+
+class ResetDeviceGoneError(IdentityProtocolError):
+    """A reset was confirmed, but the device made with it is no longer active."""
 
 
 class RecoveryKeyMismatchError(IdentityProtocolError):
@@ -87,10 +93,15 @@ class IdentityClient:
         self._revealed_to_approver_nonce: bytes | None = None
         self._pending_state: str | None = None
         self._approved_content: tuple[Any, Any] | None = None
+        #: Told of every read of our own identity.
+        self.observer: Callable[[Any], None] | None = None
 
     async def status(self) -> dict[str, Any]:
         """Fetch untrusted identity status; callers verify before acting on it."""
-        return await self._api.get("/api/v1/vault/identity/me", timeout=self._timeout)
+        response = await self._api.get("/api/v1/vault/identity/me", timeout=self._timeout)
+        if self.observer is not None:
+            self.observer(response)
+        return response
 
     async def enroll(
         self,
@@ -173,14 +184,13 @@ class IdentityClient:
             timeout=self._timeout, json=body,
         )
 
-    def save_confirmed_reset(self, replacement: LocalIdentity) -> None:
-        """Persist a replacement only after status proves it is active/confirmed."""
-        self._store.save(replacement)
-
     def finish_confirmed_reset(
         self, *, replacement: LocalIdentity, status: Mapping[str, Any],
-    ) -> LocalIdentity:
-        """Persist a reset replacement only after a verified REST reread."""
+    ) -> LocalIdentity | None:
+        """Persist a reset replacement only after a verified REST reread.
+
+        ``None``: this identity is stored here already with another device.
+        """
         remote = status.get("identity")
         if status.get("pending_reset") is not None or not isinstance(remote, dict):
             raise IdentityProtocolError("Identity reset is not confirmed")
@@ -193,8 +203,15 @@ class IdentityClient:
             or enc_public != replacement.encryption_public_key
         ):
             raise IdentityProtocolError("Confirmed reset identity does not match the replacement")
-        self.save_confirmed_reset(replacement)
-        return replacement
+        devices = status.get("devices")
+        if not isinstance(devices, list):
+            raise IdentityProtocolError("Identity status lists no devices")
+        done = self._store.save_confirmed_reset(replacement, device_active=any(
+            isinstance(row, Mapping) and row.get("device_id") == replacement.device.device_id
+            and row.get("status") == "active" for row in devices))
+        if done == "device_gone":
+            raise ResetDeviceGoneError("The device of the confirmed reset is no longer active")
+        return replacement if done == "saved" else None
 
     @staticmethod
     def discard_reset_replacement(replacement: LocalIdentity) -> None:
@@ -241,7 +258,7 @@ class IdentityClient:
             json={
                 "device_id": pending.device.device_id,
                 "name": name,
-                "platform": _platform_value(platform),
+                "platform": platform_value(platform),
                 "client": client,
                 "device_sig_public_key": _b64(pending.device.signing_public_key),
                 "device_enc_public_key": _b64(pending.device.encryption_public_key),
@@ -448,6 +465,28 @@ class IdentityClient:
     ) -> dict[str, Any]:
         """Recover a bundle on a pending device after locally verifying all keys."""
         pending = self._required_pending()
+        checked, seeds = self.open_recovery_wrap(
+            recovery_key=recovery_key, recovery_wrap=recovery_wrap, identity=identity)
+        recovered = LocalIdentity(
+            identity_id=checked[0], user_id=checked[1], signing_seed=seeds[0], encryption_secret_key=seeds[1],
+            device=pending.device,
+        )
+        endorsement = sign(recovered.signing_seed, endorsement_message(
+            recovered.identity_id, recovered.user_id, pending.device.device_id,
+            pending.device.signing_public_key, pending.device.encryption_public_key,
+        ))
+        result = await self._api.request_signed(
+            "POST", "/api/v1/vault/devices/me/activate", device=pending.device,
+            timeout=self._timeout, json={"endorsement_signature": _b64(endorsement), "method": "recovery_key"},
+        )
+        self._store.save(recovered)
+        self._hand_pending_to_identity()
+        return result
+
+    def open_recovery_wrap(
+        self, *, recovery_key: str, recovery_wrap: dict[str, Any], identity: dict[str, Any]
+    ) -> tuple[Any, tuple[bytes, bytes]]:
+        """The verified identity object and the seeds the recovery key opens for it."""
         checked = _verified_server_identity(identity)
         from .crypto import open_wrap, decode_bundle
         try:
@@ -468,23 +507,11 @@ class IdentityClient:
             seeds = decode_bundle(plain)
         except ValueError as exc:
             raise IdentityProtocolError("Recovery bundle could not be verified") from exc
-        recovered = LocalIdentity(
-            identity_id=checked[0], user_id=checked[1], signing_seed=seeds[0], encryption_secret_key=seeds[1],
-            device=pending.device,
-        )
-        if recovered.fingerprint_raw != checked[4]:
+        if crypto.identity_fingerprint(
+            crypto.public_from_seed(seeds[0]), crypto.x25519_public(seeds[1]),
+        ) != checked[4]:
             raise IdentityProtocolError("Recovered bundle does not match the server identity")
-        endorsement = sign(recovered.signing_seed, endorsement_message(
-            recovered.identity_id, recovered.user_id, pending.device.device_id,
-            pending.device.signing_public_key, pending.device.encryption_public_key,
-        ))
-        result = await self._api.request_signed(
-            "POST", "/api/v1/vault/devices/me/activate", device=pending.device,
-            timeout=self._timeout, json={"endorsement_signature": _b64(endorsement), "method": "recovery_key"},
-        )
-        self._store.save(recovered)
-        self._hand_pending_to_identity()
-        return result
+        return checked, seeds
 
     def finish_pending_approval(
         self, *, approval: dict[str, Any], identity: dict[str, Any]
@@ -655,7 +682,7 @@ class IdentityClient:
             },
             "device": {
                 "device_id": identity.device.device_id, "name": _device_name(device_name),
-                "platform": _platform_value(platform), "client": _client_value(client),
+                "platform": platform_value(platform), "client": _client_value(client),
                 "device_sig_public_key": _b64(identity.device.signing_public_key),
                 "device_enc_public_key": _b64(identity.device.encryption_public_key),
                 "registration_signature": _b64(registration_signature),
@@ -704,7 +731,7 @@ def device_platform() -> str:
     return "other"
 
 
-def _platform_value(value: str) -> str:
+def platform_value(value: str) -> str:
     if value not in DEVICE_PLATFORMS:
         raise ValueError("invalid device platform")
     return value

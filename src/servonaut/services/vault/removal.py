@@ -13,6 +13,7 @@ import base64
 import contextlib
 import logging
 import time
+import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Optional
@@ -21,19 +22,23 @@ from servonaut.services.api_client import APIError, VaultFormatRequiredError
 from servonaut.services.retry_after import retry_after_seconds, wait_text
 from servonaut.utils.validation import ValidationError
 
-from . import crypto
-from .app_update import needs_app_update
-from .display import terminal_safe
+from . import crypto, newer_grants, newer_items, newer_start_over
+from .app_update import needs_app_update, update_needed_message
+from .chain import VaultRefused
+from .display import shown_text, terminal_safe
 from .errors import (
     NO_LOCAL_IDENTITY, EarlierRemovalFinished, StartOverRefused, loggable_failure, vault_failure_reason,
 )
 from .identity_store import IdentityStoreError
+from .newer_vault import takes_newer_path
 from .own_bindings import servers_using_vault
 from .auto_bind import is_personal_server
 from .personal_targets import instance_target
 from .team_vault_client import identity_encryption_public, identity_encryption_secret
 from .start_over import (
     is_closed,
+    offer_after_reading,
+    CONFIRM_PHRASE,
     ESCROW,
     RECOVERY_KEY_EXISTS,
     STILL_OPENABLE,
@@ -46,6 +51,7 @@ from .start_over import (
     confirm_word,
     offer,
     personal_state,
+    parse_access_recovery,
 )
 
 logger = logging.getLogger(__name__)
@@ -66,6 +72,8 @@ _OFFER_CODES = {"has_grant": STILL_OPENABLE}
 _UNSETTLED_STATUSES = frozenset({408, 499})
 # How long a request that got no answer is still expected to be carried out.
 _NOTE_KEPT_SECONDS = 24 * 60 * 60
+# Which start of the app a note was last read by.
+_RUN = uuid.uuid4().hex
 _GIVE_UP_RECOVERY_KEY = "recovery_key"
 _GIVE_UP_RECOVERED = "recovered"
 _GIVE_UP_REFUSALS = {
@@ -87,6 +95,17 @@ class _Checked:
     # Who was checked: only this identity signs, for this account.
     identity: Any
     user_id: int
+    # What has to be typed to confirm.
+    word: str
+    # Of a vault of the newer format only, see ``StartOverReview``.
+    newer: bool = False
+    recovery_keys: tuple[tuple[str, str, str], ...] = ()
+    recovery_started: bool = False
+
+
+def seen_gone_in_this_run(note: Mapping[str, Any]) -> bool:
+    """Whether this run already found the noted vault gone once; the next start reads it again."""
+    return note.get("seen_gone") == _RUN
 
 
 def _wait(exc: APIError) -> str:
@@ -155,7 +174,7 @@ def recovery_key_labels(vault: Mapping[str, Any]) -> tuple[str, ...]:
         raise StartOverRefused("unreadable_answer")
     readable = [entry if isinstance(entry, Mapping) else {} for entry in entries]
     return tuple(
-        terminal_safe(entry.get("label") or "") for entry in readable if not is_revoked(entry)
+        shown_text(entry.get("label") or "") for entry in readable if not is_revoked(entry)
     )
 
 
@@ -198,9 +217,11 @@ class StartOverFlow:
         preview = checked.preview
         name = checked.vault.get("name")
         names_read = await self._server_names(vault_id, servers)
+        can_create = self._service.can_create_personal_vault()
+        blocker = await self._new_vault_blocker(checked) if checked.newer and can_create else ""
         return StartOverReview(
             vault_id=vault_id, vault_name=name if isinstance(name, str) else "",
-            confirm_word=confirm_word(name), version=preview.version, record_hash=preview.record_hash,
+            confirm_word=checked.word, version=preview.version, record_hash=preview.record_hash,
             give_up=checked.give_up, mfa_required=preview.mfa_required,
             would_remove=preview.would_remove, items_by_type=preview.items_by_type,
             ssh_key_fingerprints=preview.ssh_key_fingerprints,
@@ -209,9 +230,26 @@ class StartOverFlow:
                 names_read is not None and len(names_read) != preview.would_remove.credential_bindings
             ),
             recovery_key_labels=checked.recovery_key_labels,
-            can_create_new_vault=self._service.can_create_personal_vault(),
+            can_create_new_vault=can_create and not blocker,
             earlier_request_unanswered=sent_at,
+            newer=checked.newer, recovery_keys=checked.recovery_keys,
+            recovery_started=checked.recovery_started, new_vault_blocker=blocker,
         )
+
+    async def _new_vault_blocker(self, checked: _Checked) -> str:
+        """What is known before the removal to stand in the way of the new vault."""
+        vaults = self._service.vaults
+        try:
+            if vaults._switch.ready and newer_grants.is_exposed(vaults, checked.identity):
+                return "identity_exposed"
+            if not vaults._state.newer_account(checked.user_id):
+                return ""
+            answer = await self._service.api.get("/api/v1/vault/identity/me")
+            taken = answer["settings"]["format2"]["upgrades_enabled"] is True
+        except Exception as exc:  # noqa: BLE001 - creating then says what is there
+            logger.info("Could not tell whether a new vault can be made (%s)", loggable_failure(exc))
+            return ""
+        return "" if taken and vaults._switch.usable() else "newer_unavailable"
 
     async def _unanswered_since(self) -> Optional[int]:
         """When an unsettled request of this account was sent; None without one.
@@ -219,7 +257,7 @@ class StartOverFlow:
         Read by account: a locked key store does not make the request go away.
         """
         note = self._service.state.start_over_note(await self._service._user_id())
-        return None if note is None else int(note["sent_at"])
+        return None if note is None or "seen_gone" in note else int(note["sent_at"])
 
     async def _server_names(
         self, vault_id: str, inventory: Sequence[Mapping[str, Any]],
@@ -264,17 +302,35 @@ class StartOverFlow:
             if exc.status == 404:
                 raise StartOverRefused("vault_gone") from exc
             raise
+        except VaultRefused as exc:
+            if exc.code != "vault_discarded":
+                raise
+            raise StartOverRefused("vault_gone") from exc  # removed from this computer
         if vault.get("kind") != "personal" or not service.items.is_own_personal_vault(vault):
             raise StartOverRefused("not_personal")
-        if needs_app_update(vault):
-            raise StartOverRefused("needs_update")
-        decision = offer(vault, status)
+        switch = service.vaults._switch
+        if needs_app_update(vault, switch):
+            # An app that reads the newer format is here only without the library for it.
+            reason = update_needed_message("Your personal vault").removesuffix(".") if switch.ready else ""
+            raise StartOverRefused("needs_update", reason)
+        newer = newer_items.switched_on(service.vaults) and takes_newer_path(
+            vault, switch=switch, state=service.vaults._state)
+        identity = service.store.identity
+        if newer:
+            # An open vault has no recovery state: it is told apart before that is asked.
+            self._refuse_own_chain(vault, identity)
+        # What the service says about access to a newer vault is not asked first.
+        decision = offer_after_reading(vault, status) if newer else offer(vault, status, switch)
         if decision.kind == "not_offered":
             raise StartOverRefused(_OFFER_CODES.get(decision.reason, decision.reason))
-        stored = service.state.load().get("vault_heads", {}).get(vault_id)
-        head = check_chain(vault, stored)
-        identity = service.store.identity
+        if newer:
+            head = newer_start_over.current_record(vault, service.state.known_head(vault_id))
+        else:
+            head = check_chain(vault, service.state.load().get("vault_heads", {}).get(vault_id))
         recovered = self._holds_recovered_key(vault, identity)
+        if newer and recovered:
+            # Only a newer Servonaut writes such a grant, so updating is always the way out.
+            raise StartOverRefused("vault_key_held")
         preview = await service.vaults.discard_preview(vault_id)
         if preview.blocked_by == STILL_OPENABLE:
             raise StartOverRefused(STILL_OPENABLE, from_service=True)
@@ -288,7 +344,22 @@ class StartOverFlow:
         give_up = tuple(reason for reason, holds in (
             (_GIVE_UP_RECOVERY_KEY, has_recovery_key), (_GIVE_UP_RECOVERED, recovered),
         ) if holds)
-        return _Checked(vault, preview, give_up, labels, identity, user_id)
+        if not newer:
+            return _Checked(vault, preview, give_up, labels, identity, user_id, confirm_word(vault.get("name")))
+        started = service.state.rotation_owed(vault_id, user_id)
+        access = parse_access_recovery(vault.get("access_recovery"))
+        named = (*preview.escrow_ids, *(access.escrow_ids if access else ()),
+                 *((started.escrow_id,) if started else ()))
+        keys = newer_start_over.keys_to_ask_about(vault, service.state, named)
+        if has_recovery_key and not keys:
+            # A key is counted and none can be asked about: no answer the person gives would do.
+            raise StartOverRefused("unreadable_answer")
+        if keys and _GIVE_UP_RECOVERY_KEY not in give_up:
+            give_up = (_GIVE_UP_RECOVERY_KEY, *give_up)
+        # The name is the service's word here, so it is never what has to be typed.
+        return _Checked(
+            vault, preview, give_up, labels, identity, user_id, CONFIRM_PHRASE, newer=True, recovery_keys=keys,
+            recovery_started=started is not None)
 
     def _require_own_identity(self, status: Mapping[str, Any], user_id: int) -> None:
         """This computer holds the identity the account has now, and it is the signed-in account's."""
@@ -317,16 +388,25 @@ class StartOverFlow:
         Refuses when this identity can open the vault. True when its grant, of
         this or an earlier version, decrypts although it cannot be verified.
         """
+        self._refuse_own_chain(vault, identity)
         grant = vault.get("my_grant")
-        if vault["versions"][-1]["creator_identity_id"] == identity.identity_id:
-            raise StartOverRefused(STILL_OPENABLE, opens_here=grant is not None)
         if grant is None:
             return False
+        decrypts = newer_start_over.grant_decrypts(vault, grant, identity) \
+            if newer_items.switched_on(self._service.vaults) else None
+        if decrypts is not None:
+            return decrypts
         try:
             self._service.vaults.open_my_grant(vault)
         except crypto.IntegrityError:
             return self._grant_decrypts(vault, grant, identity)
         raise StartOverRefused(STILL_OPENABLE)
+
+    @staticmethod
+    def _refuse_own_chain(vault: Mapping[str, Any], identity: Any) -> None:
+        """No honest chain of a personal vault has an earlier identity sign after the current one."""
+        if any(row["creator_identity_id"] == identity.identity_id for row in vault["versions"]):
+            raise StartOverRefused(STILL_OPENABLE, opens_here=vault.get("my_grant") is not None)
 
     @staticmethod
     def _grant_decrypts(vault: Mapping[str, Any], grant: object, identity: Any) -> bool:
@@ -375,11 +455,13 @@ class StartOverFlow:
         )
         if shown != current:
             raise StartOverRefused("version_conflict")
-        if confirmation.typed_name != confirm_word(checked.vault.get("name")):
+        if confirmation.typed_name != checked.word:
             raise StartOverRefused("name_mismatch")
         if not checked.give_up:
             return
-        if confirmation.gives_up is not True:
+        # Every key asked about by itself; a changed list is a new question.
+        answered = tuple(sorted(confirmation.lost_keys)) == tuple(sorted(checked.recovery_keys))
+        if confirmation.gives_up is not True or not answered:
             raise StartOverRefused(_GIVE_UP_REFUSALS[checked.give_up])
         if _GIVE_UP_RECOVERY_KEY in checked.give_up and preview.mfa_required:
             raise StartOverRefused("mfa_required")
@@ -396,7 +478,7 @@ class StartOverFlow:
         signature = crypto.sign(bytes(identity.signing_seed), crypto.discard_message(
             vault_id, preview.version, base64.b64decode(preview.record_hash), identity.identity_id, lost,
         ))
-        written, earlier = self._write_note(user_id, preview)
+        written, earlier = self._write_note(user_id, preview, newer=checked.newer)
         try:
             removed = await self._service.vaults.discard_vault(
                 vault_id, version=preview.version, recovery_key_lost=lost, signature=signature,
@@ -416,7 +498,7 @@ class StartOverFlow:
         return self._result(vault_id, "removed", removed)
 
     def _write_note(
-        self, user_id: int, preview: DiscardPreview,
+        self, user_id: int, preview: DiscardPreview, *, newer: bool,
     ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
         """Remember what is about to be removed; without the note nothing is sent.
 
@@ -427,6 +509,8 @@ class StartOverFlow:
                 "user_id": user_id, "vault_id": preview.vault_id,
                 "version": preview.version, "record_hash": preview.record_hash,
                 "last_sent_at": int(time.time()),
+                # For such a vault one answer that it is gone is not believed for good.
+                **({"newer": True} if newer else {}),
             })
         except Exception as exc:
             raise StartOverRefused("could_not_check", vault_failure_reason(exc)) from exc
@@ -452,6 +536,8 @@ class StartOverFlow:
         """Whether the vault is gone by id and from the list, or there; None when that is unclear."""
         vaults = self._service.vaults
         try:
+            if self._service.state.was_discarded(vault_id) is True:
+                return True  # another run has settled it
             try:
                 await vaults.fetch_vault(vault_id)
                 return False
@@ -466,6 +552,23 @@ class StartOverFlow:
             return None
         # The two reads disagree: neither is believed.
         return None if listed else True
+
+    async def owes_finishing(self) -> bool:
+        """Whether :meth:`finish_pending` would finish a removal here; changes nothing."""
+        service = self._service
+        if not service.start_over_unsettled():
+            return False
+        user_id = await service._user_id()
+        held = service.store.identity
+        if held is None or held.user_id != user_id:
+            return False
+        note = service.state.start_over_note(user_id)
+        if note is None:
+            return False
+        gone = await self._is_gone(note["vault_id"])
+        if gone is None:
+            raise StartOverRefused("outcome_unknown")
+        return gone and "seen_gone" not in note
 
     async def finish_pending(self) -> Optional[StartOverResult]:
         """Settle a removal whose answer never arrived, for the signed-in account only."""
@@ -482,9 +585,16 @@ class StartOverFlow:
         if note is None:
             return None
         vault_id = note["vault_id"]
+        if seen_gone_in_this_run(note):
+            return None
         gone = await self._is_gone(vault_id)
         if gone is None:
             raise StartOverRefused("outcome_unknown")
+        if "seen_gone" in note:  # said when it was first seen; this read ends it
+            if gone:
+                self._forget(vault_id, user_id, None)
+            self._drop_note(user_id)
+            return None
         if not gone:
             if time.time() - note["last_sent_at"] > _NOTE_KEPT_SECONDS:
                 logger.warning("A request to remove a vault got no answer and the vault is still there a day "
@@ -507,7 +617,23 @@ class StartOverFlow:
             logger.warning("Could not remove the note about a vault removal (%s)", loggable_failure(exc))
 
     def _clean_up(self, vault_id: str, user_id: int, removed: Optional[RemovalCounts]) -> None:
-        """Forget this vault here. A failure keeps the note, so a later run tries again."""
+        """Forget this vault here. A failure keeps the note, so a later run tries again.
+
+        Without an answer to the request a newer vault is kept on record, and the
+        note with it, until a later start finds it gone as well.
+        """
+        try:
+            note = self._service.state.start_over_note(user_id)
+            if removed is None and note is not None and note.get("newer") and note["vault_id"] == vault_id:
+                self._service.state.set_start_over_note({**note, "seen_gone": _RUN})
+                self._service.forget_removed_vault(vault_id, user_id, memory_key_retired=None, keep_records=True)
+                return
+        except Exception as exc:  # noqa: BLE001 - the vault is gone: that is what gets reported
+            logger.warning("Could not note that a removed vault is gone (%s)", loggable_failure(exc))
+            return
+        self._forget(vault_id, user_id, removed)
+
+    def _forget(self, vault_id: str, user_id: int, removed: Optional[RemovalCounts]) -> None:
         try:
             self._service.forget_removed_vault(
                 vault_id, user_id,
@@ -546,7 +672,11 @@ class StartOverFlow:
                 result, new_vault="identity_reported" if reported else "failed",
                 new_vault_error=vault_failure_reason(exc),
             )
-        return replace(result, new_vault="created", new_vault_id=str(created.get("vault_id")))
+        new_id = str(created.get("vault_id"))
+        if new_id == result.vault_id or self._service.state.was_discarded(new_id) is True:
+            return replace(result, new_vault="failed",
+                           new_vault_error="the service answered with the ID of a removed vault")
+        return replace(result, new_vault="created", new_vault_id=new_id)
 
     async def _existing_personal_vault(self, removed_id: str) -> Optional[Mapping[str, Any]]:
         """The account's own personal vault; None when there is none, or that cannot be read."""

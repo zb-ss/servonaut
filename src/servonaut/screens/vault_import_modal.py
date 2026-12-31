@@ -31,6 +31,7 @@ from textual.widgets import Button, Checkbox, Input, Static
 
 from servonaut.i18n import tr, trc
 from servonaut.utils.markup import literal, message_content
+from servonaut.utils.vault_demo import learn, vault_text
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -38,6 +39,7 @@ from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens.bw_passphrase_modal import BwPassphraseModal
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.screens.confirm_action import ConfirmActionScreen
+from servonaut.screens._vault_command_words import failure_words, said_words
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_key_import import (
     DecryptedKey,
@@ -56,7 +58,6 @@ from servonaut.services.vault.errors import (
     VaultDuplicateKey,
     VaultUserError,
     loggable_failure,
-    vault_failure_reason,
 )
 from servonaut.services.vault.display import TEAM_VAULT_KEY_NOTE, markup_literal, terminal_safe
 from servonaut.widgets.action_button import action_label
@@ -251,13 +252,18 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
     def _display(self, value: str) -> str:
         value = terminal_safe(value)
         if getattr(self.app, "demo_mode", False):
-            return str(self._redactor().scrub_stream(value))
+            return self._hidden(value)
         return value
+
+    def _hidden(self, value: str) -> str:
+        if getattr(self.app, "redaction_service", None) is not None:
+            return vault_text(self.app, value)
+        return str(self._redactor().scrub_stream(value))
 
     def _set_status(self, value: str) -> None:
         self._status_raw = value
         if getattr(self.app, "demo_mode", False):
-            value = str(self._redactor().scrub_stream(value))
+            value = self._hidden(value)
         self.query_one("#vault_import_status", Static).update(markup_literal(terminal_safe(value)))
 
     def refresh_after_demo_toggle(self) -> None:
@@ -268,6 +274,8 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
         elif self._source == "bitwarden" and not self._loading:
             self._show_bitwarden_options(keep_selection=True)
         self._sync_demo_cidr_mask()
+        for heading in self.query("#vault_import_title").results(Static):
+            heading.update(self._title_content())
         self._set_status(self._status_raw)
         self._busy.redraw()
 
@@ -276,7 +284,8 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
         title = Content.styled(tr("Import SSH key into encrypted vault"), "bold")
         if not self._vault_name:
             return title
-        return Content.assemble(title, "\n", literal(tr("Vault: {name}", name=self._vault_name)))
+        learn(self.app, "vault", self._vault_name)
+        return Content.assemble(title, "\n", literal(tr("Vault: {name}", name=self._display(self._vault_name))))
 
     def _team_note_widgets(self) -> list[Static]:
         if not self._team_vault:
@@ -368,7 +377,7 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
         try:
             normalized = normalized_cidrs(parts)
         except VaultUserError as exc:
-            self._set_status(str(exc))
+            self._set_status(said_words(self.app, str(exc)))
             return
         networks = trc("between items of a list", ", ").join(normalized)
         self._set_status(tr("Break-glass source networks: {networks}", networks=networks))
@@ -416,7 +425,7 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
             logger.warning("Could not read the vault's existing keys (%s)", loggable_failure(exc))
             self._existing = {}
             self._existing_ok = False
-            self._existing_failure = vault_failure_reason(exc)
+            self._existing_failure = failure_words(self.app, exc)
 
     def _existing_plain(self, fingerprint: str | None) -> str:
         """Plain text of the note for a key the vault holds ('' when it does not)."""
@@ -772,7 +781,7 @@ class VaultImportModal(CloseWhenShownMixin, ButtonKeysMixin, PickerActions, Moda
         try:
             return True, normalized_cidrs(parts)
         except (VaultUserError, ValueError) as exc:
-            msg = str(exc) or tr(
+            msg = said_words(self.app, str(exc)) or tr(
                 "Enter valid comma-separated IPv4/IPv6 CIDRs (for example 10.0.0.0/8), "
                 "or uncheck break-glass import."
             )

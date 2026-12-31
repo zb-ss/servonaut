@@ -19,6 +19,7 @@ Field names and signed bytes are each written in one function here
 from __future__ import annotations
 
 import copy
+import dataclasses
 import uuid
 from collections import Counter
 from typing import Any, Callable, Optional
@@ -90,6 +91,14 @@ def discard_answer(vault_id: str, removed: dict[str, Any]) -> dict[str, Any]:
 def binding_row(provider: str, instance_id: str, binding: dict[str, Any]) -> dict[str, Any]:
     """One row of ``GET /api/v1/me/credential-bindings``."""
     return {"provider": provider, "instance_id": instance_id, "credential_binding": copy.deepcopy(binding)}
+
+
+def retired_identity(identity: dict[str, Any], compromised: bool) -> dict[str, Any]:
+    """The record kept of a replaced identity; a reported compromise outlives the retirement."""
+    kept = {**identity, "status": "retired", "grantable": False}
+    if compromised:
+        kept["trust_status"] = "compromised"
+    return kept
 
 
 class VaultRecovery:
@@ -217,11 +226,16 @@ class VaultRecovery:
             reason = body.get("reason")
             if reason not in {"lost_all_devices", "compromised", "rotate"}:
                 return _refusal(422, "validation_failed", "Invalid value", field="reason")
+            waiting = self._pending_resets.get(user_id)
+            if waiting is not None:  # an open reset is never superseded
+                return _refusal(409, "reset_pending", "A reset of your vault identity is waiting",
+                                requested_at=waiting["requested_at"], expires_at=waiting["expires_at"])
             parsed, failure = self._parsed_enrollment(user_id, body)
             if failure is not None:
                 return failure
             expires = self._link_sent("pending_confirmation")["expires_at"]
-            self._pending_resets[user_id] = {"reason": reason, "expires_at": expires, "enrollment": parsed}
+            self._pending_resets[user_id] = {
+                "reason": reason, "expires_at": expires, "enrollment": parsed, "requested_at": parsed[1].created_at}
             return 202, {"state": "pending_reset", "expires_at": expires}
 
     def pending_reset(self, user_id: int) -> Optional[dict[str, Any]]:
@@ -229,9 +243,19 @@ class VaultRecovery:
         pending = self._pending_resets.get(user_id)
         if pending is None:
             return None
-        identity = pending["enrollment"][0]
-        return {"identity_id": identity["identity_id"], "fingerprint": identity["fingerprint"],
-                "reason": pending["reason"], "expires_at": pending["expires_at"]}
+        identity = {**pending["enrollment"][0], "status": "pending_reset", "trust_status": "pending_confirmation",
+                    "grantable": False}
+        return {"identity": self._public_identity(identity), "requested_at": pending["requested_at"],
+                "expires_at": pending["expires_at"], "reason": pending["reason"]}
+
+    def reset_devices(self, user_id: int, current_device: Optional[str] = None) -> list[dict[str, Any]]:
+        """The waiting reset's own device, which the service lists as pending."""
+        pending = self._pending_resets.get(user_id)
+        if pending is None:
+            return []
+        device = dataclasses.replace(
+            pending["enrollment"][1], status="pending", activated_at=None, activation_method=None)
+        return [self._public_device(device, current_device)]
 
     def confirm_reset(self, user_id: int) -> str:
         """Control: the user opened the e-mailed link. Returns the retired identity's id."""
@@ -241,16 +265,16 @@ class VaultRecovery:
                 raise KeyError(user_id)
             identity, device, recovery_blob = pending["enrollment"]
             identity.update({"trust_status": "confirmed", "grantable": True, "confirmed_via": "email"})
-            retired = self._drop_identity(user_id)
+            retired = self._drop_identity(user_id, compromised=pending["reason"] == "compromised")
             self._identities[user_id], self._devices[device.device_id] = identity, device
             self._recovery_wraps[user_id] = {"blob": recovery_blob, "created_at": _now(), "last_fetched_at": None}
             self._rename_in_rosters(user_id, identity)
             return retired
 
-    def _drop_identity(self, user_id: int) -> str:
+    def _drop_identity(self, user_id: int, *, compromised: bool = False) -> str:
         """Retire the current identity: its devices are revoked, its wrap and grants removed."""
         identity = self._identities.pop(user_id)
-        self._retired_identities.append({**identity, "status": "retired", "grantable": False})
+        self._retired_identities.append(retired_identity(identity, compromised))
         self._fixture_keys.pop(user_id, None)
         self._recovery_wraps.pop(user_id, None)
         for device in self._devices.values():
@@ -273,9 +297,7 @@ class VaultRecovery:
 
     def _escrow_ids(self, vault_id: str) -> list[str]:
         """The vault's live recovery keys: those a test seeded and those registered through the service."""
-        registered = self._vaults[vault_id].get("escrow", {})
-        live = [escrow_id for escrow_id, row in registered.items() if not row.get("revoked_at")]
-        return [*self._escrows.get(vault_id, []), *live]
+        return list(self._escrows.get(vault_id, []))
 
     # -- access_recovery ---------------------------------------------------
 

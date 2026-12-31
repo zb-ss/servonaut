@@ -158,7 +158,7 @@ async def test_install_update_block_and_remove(world, size):
         await pilot.press("escape")
         screen = await _ready(app, pilot)
         await wait_until(lambda: "↑ update to 1.1.0" in _text(app))
-        assert _visible(screen, "connectors_update")
+        await wait_until(lambda: _visible(screen, "connectors_update"))
 
         await pilot.press("u")
         await _on(app, ConnectorAskScreen)
@@ -185,7 +185,7 @@ async def test_install_update_block_and_remove(world, size):
         await pilot.pause()
         assert "Made-up reason." in _words(app)
         assert "Accounts: lab." in _words(app)
-        assert _visible(screen, "connectors_remove")
+        await wait_until(lambda: _visible(screen, "connectors_remove"))
         assert not _visible(screen, "connectors_update")
         await wait_until(
             lambda: str(app.screen.query_one("#nav_connectors", Button).label) == "Connectors 1"

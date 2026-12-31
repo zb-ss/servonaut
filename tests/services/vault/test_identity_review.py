@@ -7,6 +7,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.format2_switch import release_switch
+from servonaut.services.vault.safety_numbers import json_fields
 from servonaut.services.vault import background, crypto
 from servonaut.services.vault.command_service import (
     VaultCommandService, _ApprovalCounter, _process_vault_grants,
@@ -355,7 +358,8 @@ async def test_verify_member_never_reads_out_the_number_of_an_earlier_identity_i
     result = await service.verify_member(member="3")
 
     assert result["earlier_identities"] == [
-        {"identity_id": _ADMIN_OLD_ID, "safety_number": None, "approved_here": False}
+        {"identity_id": _ADMIN_OLD_ID, "safety_number": None, "approved_here": False,
+         **(json_fields(None) if release_switch().ready else {})}
     ]
     # A selector that only matches earlier identities: no number at the top level either.
     scenario.vault["roster"] = [row for row in scenario.vault["roster"] if row["user_id"] != 3]
@@ -665,7 +669,7 @@ async def test_verify_member_names_a_teammate_who_is_in_two_vaults_but_not_two_d
     fetched = [other_scenario.vault, second]
     service.vaults.fetch_vault = AsyncMock(side_effect=lambda _id: fetched.pop(0))
     service.vaults.list_vaults = AsyncMock(return_value=[{"vault_id": "a"}, {"vault_id": "b"}])
-    with pytest.raises(ValueError, match="ambiguous"):
+    with pytest.raises(VaultUserError, match="more than one member matches"):
         await service.verify_member(member="3")
 
 

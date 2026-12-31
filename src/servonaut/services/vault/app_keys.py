@@ -14,7 +14,7 @@ from typing import Any
 
 from servonaut.services.api_client import VaultFormatRequiredError
 
-from .app_update import NEEDS_UPDATE, needs_app_update, update_needed_message
+from .app_update import NEEDS_UPDATE, client_switch, needs_app_update, update_needed_message
 from .errors import VaultAppUpdateNeeded, VaultUserError
 from .items import APP_KEY_TYPES, VaultItemService
 from .start_over import is_closed
@@ -87,9 +87,9 @@ class AppKeyItems:
             if row.get("kind") != "personal" or not row.get("vault_id"):
                 continue
             # Asked first: what a newer format shows of grants says nothing about them.
-            if needs_app_update(row) and self._items.is_own_personal_vault(row):
+            if needs_app_update(row, client_switch(self._vaults)) and self._items.is_own_personal_vault(row):
                 raise PersonalVaultNeedsUpdate()
-            if is_closed(row) and self._items.is_own_personal_vault(row):
+            if is_closed(row, client_switch(self._vaults)) and self._items.is_own_personal_vault(row):
                 unopenable = True
                 continue
             # The list row's label is unsigned; the verified vault's scope and owner decide.

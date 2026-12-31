@@ -43,7 +43,8 @@ def _service(vault=None, rows=(ROW,), status=None):
 async def test_the_only_holder_is_told_who_is_waiting():
     waiting = _entry(OTHER, "awaiting_grant", grant=False, name="Sam")
     impact = await reset_impact.assess(_service(_vault(waiting)))
-    assert impact.team_vaults == (VaultAtStake(VAULT_ID, "Ops", "Ops", "web", ("Sam",), False),)
+    assert impact.team_vaults == (
+        VaultAtStake(VAULT_ID, "Ops", "Ops", "web", ("Sam",), False, may_make_recovery_key=True),)
     assert impact.fully_known and impact.has_personal_vault is False
 
 
@@ -257,6 +258,15 @@ async def test_a_reset_as_compromised_keeps_an_unread_named_vault_unchecked_too(
     impact = await reset_impact.assess(_service(_vault(), rows=(row,), status=status), "compromised")
 
     assert len(impact.team_vaults) == 1 and impact.unchecked == ("Ops",)
+
+
+@pytest.mark.asyncio
+async def test_a_vault_only_its_recovery_key_opens_is_named_without_being_at_stake():
+    vault = _vault(escrow=[{"label": "sheet", "revoked_at": None, "granted_version": 1}])
+
+    impact = await reset_impact.assess(_service(vault))
+
+    assert impact.team_vaults == () and [only.name for only in impact.recovery_only] == ["Ops"]
 
 
 _SOUND = {"label": "sheet", "revoked_at": None, "granted_version": 1}

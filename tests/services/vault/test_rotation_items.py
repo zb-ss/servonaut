@@ -12,9 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.format2_position import SWITCHED_ON, only_off, only_on
 from servonaut.cli import vault as cli_vault
 from servonaut.services.api_client import ClientUpdateRequiredError, APIError, RateLimitedError
 from servonaut.services.vault import crypto
+from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.display import (
     VAULT_KEY_ROTATED_FIRST,
@@ -27,9 +29,12 @@ from servonaut.services.vault.errors import VaultUserError, vault_failure_reason
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.recovery_keys import keys_of_reported_identities
+from servonaut.services.vault.reported_holder import reported_identity_ids
 from servonaut.services.vault.items import CONFIG_KEY_ID_LABEL, VaultItemService
+from servonaut.services.vault.local_state import LocalStateError
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.rotation import RotationService, _ReadWaits
+from tests.services.vault.fake_state import FakeState
 from servonaut.services.vault.team_vault_client import (
     TeamVaultClient,
     VaultIdentityApprovalNeeded,
@@ -139,9 +144,10 @@ class _Service:
         self.pins: dict[str, str] = {}
         state = {"vault_heads": {}, "item_revisions": self.revisions}
         store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
-        self.client = TeamVaultClient(self, store, RosterPins(lambda: self.pins, self._save_pins), SimpleNamespace(
-            load=lambda: state, reported_grant_note=lambda _vault: None, ask_before_access=lambda _vault: None, record_item_revision=lambda _item, _revision: None,
-            record_vault_head=lambda *_: None))
+        self.client = TeamVaultClient(self, store, RosterPins(lambda: self.pins, self._save_pins), FakeState(
+            state, pins=lambda: self.pins,
+            ask_before_access=lambda _vault: None,
+            record_item_revision=lambda _item, _revision: None, record_vault_head=lambda *_: None))
         self.item_service = VaultItemService(self, self.client)
         self.rotation = RotationService(self.client, self.item_service)
 
@@ -264,6 +270,7 @@ async def test_rotation_needs_no_item_fetch_when_the_list_carries_both_signature
     assert plain.fetched == [ITEM_ID]
 
 
+@only_off("with format 2 on a person is asked about such an item first")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("leaver", [ADMIN, MEMBER], ids=["admin", "member"])
 async def test_rotation_after_the_author_left_keeps_their_items(leaver) -> None:
@@ -273,6 +280,22 @@ async def test_rotation_after_the_author_left_keeps_their_items(leaver) -> None:
 
     await service.rotation.rotate(VAULT_ID)
 
+    assert await service.read() == "opaque"
+
+
+@only_on("an item of someone who left, never read here, is kept only on a person's yes")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("leaver", [ADMIN, MEMBER], ids=["admin", "member"])
+async def test_an_unread_item_of_someone_who_left_is_asked_about(leaver) -> None:
+    service = _Service([_item(leaver)])
+    await service.client.get_vault(VAULT_ID)
+    service.leaves(leaver)
+
+    with pytest.raises(VaultRotationBlockedError, match="whether to keep"):
+        await service.rotation.rotate(VAULT_ID)
+    assert service.rotations == []
+
+    await service.rotation.rotate(VAULT_ID, ask=lambda _question: True)
     assert await service.read() == "opaque"
 
 
@@ -286,6 +309,7 @@ async def test_rotation_accepts_an_earlier_author_whose_item_a_current_admin_wra
     assert await service.read() == "opaque"
 
 
+@only_off("with format 2 on the question is whether to keep the item")
 @pytest.mark.asyncio
 async def test_rotation_asks_to_approve_a_former_member_this_computer_never_saw() -> None:
     service = _Service([_item(MEMBER)])
@@ -300,6 +324,20 @@ async def test_rotation_asks_to_approve_a_former_member_this_computer_never_saw(
     service.client._pins.approve_retired(MEMBER.wire)
     await service.rotation.rotate(VAULT_ID)
     assert await service.read() == "opaque"
+
+
+@only_on("a yes keeps the item without approving its author")
+@pytest.mark.asyncio
+async def test_an_earlier_author_this_computer_never_saw_is_asked_about() -> None:
+    service = _Service([_item(MEMBER)])
+    service.leaves(MEMBER)
+
+    with pytest.raises(VaultRotationBlockedError, match="whether to keep"):
+        await service.rotation.rotate(VAULT_ID)
+    await service.rotation.rotate(VAULT_ID, ask=lambda _question: True)
+
+    assert await service.read() == "opaque"
+    assert not service.client._pins.is_pinned(MEMBER.wire)
 
 
 @pytest.mark.asyncio
@@ -332,7 +370,10 @@ async def test_rotation_keeps_an_approved_authors_item_when_the_wrapping_admin_h
 async def test_a_rotation_by_someone_else_meanwhile_is_not_reported_as_a_bad_item() -> None:
     service = _Service([{**_item(MEMBER), "key_version": 2}])
 
-    with pytest.raises(VaultStateError, match="changed at the same moment") as stopped:
+    # Switched on, an item that stays ahead of the vault over two reads is named.
+    said = (f"item {ITEM_ID} is listed with a newer vault key than the vault itself" if SWITCHED_ON
+            else "changed at the same moment")
+    with pytest.raises(VaultStateError, match=said) as stopped:
         await service.rotation.rotate(VAULT_ID)
     assert not isinstance(stopped.value, VaultRotationBlockedError)
     assert service.rotations == []
@@ -363,6 +404,23 @@ async def test_a_vault_that_changed_meanwhile_is_tried_once_more_and_then_said_p
         assert vault_failure_reason(stopped.value).startswith("the vault changed at the same moment")
     assert len(attempts) == 2
     assert len(service.rotations) == int(rotated)
+
+
+@pytest.mark.asyncio
+async def test_a_change_that_was_made_is_reported_though_the_notes_cannot_be_read_after_it(monkeypatch) -> None:
+    service = _Service([_item(MEMBER)])
+    due = service.client.key_change_due
+
+    def unreadable(vault_id: str) -> bool:
+        if service.rotations:
+            raise LocalStateError("the notes can't be read")
+        return due(vault_id)
+
+    monkeypatch.setattr(service.client, "key_change_due", unreadable)
+
+    done = await service.rotation.rotate(VAULT_ID)
+
+    assert done["current_version"] == 2 and len(service.rotations) == 1
 
 
 @pytest.mark.asyncio
@@ -816,6 +874,29 @@ async def test_a_grant_run_says_which_reported_recovery_keys_got_the_new_key() -
 
 
 @pytest.mark.asyncio
+async def test_a_grant_run_says_what_its_key_change_could_not_note(monkeypatch) -> None:
+    service = _reported_team(_REPORTED)
+    service.vault.update(rotation={"required": True}, permissions={"grant": True})
+    client, rotate = service.client, service.rotation.rotate
+    client.list_vaults = lambda: _answer([{"vault_id": VAULT_ID}])
+
+    async def noted_in_part(*args, **kwargs):
+        return {**await rotate(*args, **kwargs), "state_note": "Not all of it was noted."}
+
+    monkeypatch.setattr(service.rotation, "rotate", noted_in_part)
+    command = SimpleNamespace(
+        store=SimpleNamespace(identity=OWNER), vaults=client, rotation=service.rotation,
+        grants=GrantProcessor(client), identity_review=IdentityReview(client),
+        config=SimpleNamespace(vault=SimpleNamespace(auto_grant=True)),
+    )
+
+    (run,) = await VaultCommandService.process_grants(command)
+
+    assert "Not all of it was noted." in run["recovery_key_change_notes"]
+    assert "Not all of it was noted." in grant_summary([run])
+
+
+@pytest.mark.asyncio
 async def test_an_author_whose_new_identity_cannot_be_approved_yet_is_said_so() -> None:
     service = _Service([_item(MEMBER)])
     service.client._pins.observe(_Person(3, "g", OTHER_ITEM_ID).wire)
@@ -831,6 +912,9 @@ async def test_an_author_whose_new_identity_cannot_be_approved_yet_is_said_so() 
         "be approved yet because it is not confirmed. After "
         f"{name} confirms it, approve its safety number with Process grants or "
         "`servonaut vault grants process`, then rotate again."
+        # With the newer format switched on there is a second way out.
+        + (" If they cannot confirm now, remove them from the team instead, then change the vault key."
+           if SWITCHED_ON else "")
     )
 
 
@@ -1192,11 +1276,13 @@ class _NewVault:
         self.vault: dict = {}
         self.items: dict[str, dict] = {}
         store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
-        state = SimpleNamespace(load=lambda: {"vault_heads": {}}, reported_grant_note=lambda _vault: None, ask_before_access=lambda _vault: None,
-                                record_item_revision=lambda *_: None,
-                                record_vault_head=lambda *_: None)
+        state = FakeState(ask_before_access=lambda _vault: None, record_item_revision=lambda *_: None,
+                          record_vault_head=lambda *_: None)
         self.client = TeamVaultClient(self, store, RosterPins(lambda: {}, lambda _pins: None), state)
         self.item_service = VaultItemService(self, self.client)
+
+    async def get(self, _path, **_kwargs):
+        return {}
 
     async def request_signed(self, method, path, *, json=None, device=None, **_kwargs):
         if method == "POST":
@@ -1290,7 +1376,12 @@ async def test_an_owner_with_a_new_identity_keeps_using_the_team_vault(seen_befo
             service.client.approve_identity(answer, identity)
 
     assert await service.read() == "opaque"
-    await _write(service)
+    if SWITCHED_ON:
+        # The earlier identity last changed the key: nothing is written before it was changed again.
+        with pytest.raises(VaultRefused, match="rotate it first"):
+            await _write(service)
+    else:
+        await _write(service)
 
 
 def _answers(service: _Service, *answers: dict) -> list[str]:
@@ -1363,6 +1454,7 @@ def _placeholder_grant(service: _Service) -> None:
     service.vault["my_grant"] = {"version": 1, "update_required": True}
 
 
+@only_off("an app that says it knows format 2 treats such a grant as a fault of the service")
 @pytest.mark.asyncio
 async def test_a_placeholder_grant_still_leads_to_the_item_list() -> None:
     service = _Service([])
@@ -1384,12 +1476,26 @@ async def test_a_placeholder_grant_still_leads_to_the_item_list() -> None:
     assert asked == [VAULT_ID]
 
 
+@only_off("an app that says it knows format 2 treats such a grant as a fault of the service")
 @pytest.mark.asyncio
 async def test_nothing_is_written_under_a_placeholder_grant() -> None:
     service = _Service([])
     _placeholder_grant(service)
 
-    with pytest.raises((KeyError, VaultStateError)):
+    with pytest.raises(VaultUserError, match="update Servonaut"):
+        await service.item_service.write_item(VAULT_ID, ITEM_ID, "secret", SECRET, expected_revision=0)
+    assert service.posts == []
+
+
+@only_on("such a grant is a fault of the service: nothing is read or written")
+@pytest.mark.asyncio
+async def test_a_placeholder_grant_is_refused_as_a_fault_of_the_service() -> None:
+    service = _Service([])
+    _placeholder_grant(service)
+
+    with pytest.raises(VaultRefused, match="does not fit this app"):
+        await service.client.get_vault(VAULT_ID)
+    with pytest.raises(VaultRefused, match="does not fit this app"):
         await service.item_service.write_item(VAULT_ID, ITEM_ID, "secret", SECRET, expected_revision=0)
     assert service.posts == []
 
@@ -1417,8 +1523,10 @@ async def test_a_personal_vault_this_app_cannot_open_is_left_out_of_the_picker()
 _ESCROW_SECRET = b"e" * 32
 
 
-def _escrow(owner: _Person, escrow_id: str, signer: _Person | None = None) -> dict:
-    enc_key = crypto.x25519_public(_ESCROW_SECRET)
+def _escrow(
+    owner: _Person, escrow_id: str, signer: _Person | None = None, *, secret: bytes | None = None,
+) -> dict:
+    enc_key = crypto.x25519_public(secret or _ESCROW_SECRET)
     message = crypto.escrow_message(VAULT_ID, escrow_id, enc_key, "recovery", owner.identity_id)
     return {"escrow_id": escrow_id, "label": "recovery", "owner_identity_id": owner.identity_id,
             "enc_public_key": _b64(enc_key), "signature": _b64(crypto.sign((signer or owner).signing_seed, message))}
@@ -1473,9 +1581,10 @@ async def test_a_recovery_key_from_before_the_owner_set_up_a_new_identity_gets_t
 async def test_a_recovery_key_of_an_earlier_owner_identity_waits_for_its_approval() -> None:
     service = _team_with_escrow(_escrow(_OWNER_BEFORE, "before"), listed=(_OWNER_BEFORE,))
 
-    with pytest.raises(VaultRotationBlockedError, match="an earlier identity of the vault owner.*grants process"):
+    with pytest.raises(VaultRotationBlockedError, match="an earlier identity of the vault owner.*grants process") as said:
         await service.rotation.rotate(VAULT_ID)
     assert service.rotations == [] and service.posts == []
+    assert f"escrow remove --vault {VAULT_ID} --key before`" in str(said.value)
 
     (waiting,) = service.client.pending_identities(service.vault)
     assert waiting.identity_id == _OWNER_BEFORE.identity_id and waiting.retired
@@ -1485,20 +1594,29 @@ async def test_a_recovery_key_of_an_earlier_owner_identity_waits_for_its_approva
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["another_member", "not_listed", "listed_under_another_id"])
+@pytest.mark.parametrize("change", ["another_member", "not_listed"])
 async def test_a_recovery_key_nobody_shows_to_be_the_owners_gets_nothing(change) -> None:
     signer = MEMBER if change == "another_member" else _OWNER_BEFORE
     service = _team_with_escrow(_escrow(signer, "other"), listed=(_OWNER_BEFORE,))
     service.client._pins.approve_retired(_OWNER_BEFORE.wire)
     if change == "not_listed":
         del service.vault["identities"][_OWNER_BEFORE.identity_id]
-    elif change == "listed_under_another_id":
-        service.vault["escrow"][0]["owner_identity_id"] = NEWCOMER.identity_id
-        service.vault["identities"][NEWCOMER.identity_id] = _OWNER_BEFORE.wire
 
     await service.rotation.rotate(VAULT_ID)
 
     assert service.rotations[0]["escrow_grants"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_key_whose_owner_is_listed_under_another_id_stops_the_rotation() -> None:
+    service = _team_with_escrow(_escrow(_OWNER_BEFORE, "other"), listed=(_OWNER_BEFORE,))
+    service.client._pins.approve_retired(_OWNER_BEFORE.wire)
+    service.vault["escrow"][0]["owner_identity_id"] = NEWCOMER.identity_id
+    service.vault["identities"][NEWCOMER.identity_id] = _OWNER_BEFORE.wire
+
+    with pytest.raises(VaultStateError, match="under another ID than its own"):
+        await service.rotation.rotate(VAULT_ID)
+    assert service.rotations == []
 
 
 @pytest.mark.asyncio
@@ -1653,6 +1771,17 @@ async def test_other_tasks_get_their_turn_while_the_items_are_checked() -> None:
     assert seen[0] < seen[1] < seen[2]
 
 
+@pytest.mark.parametrize("mark", ["removed", "gone"])
+@pytest.mark.asyncio
+async def test_a_removed_key_listed_with_its_date_does_not_hold_up_the_change(mark: str) -> None:
+    escrow_id = "22222222-2222-4222-8222-222222222222"
+    service = _team_with_escrow({**_escrow(OWNER, escrow_id), "revoked_at": "2026-01-01T00:00:00Z"})
+    marked = "removed_recovery_keys" if mark == "removed" else "gone_recovery_keys"
+    setattr(service.client._state, marked, lambda _vault_id: frozenset({escrow_id}))
+
+    await service.rotation.rotate(VAULT_ID)
+
+    assert service.rotations[0]["escrow_grants"] == []
 _REPORTED = {"trust_status": "compromised", "compromised_at": "2026-01-01T00:00:00+00:00"}
 
 
@@ -1671,7 +1800,8 @@ async def test_a_recovery_key_of_a_reported_identity_is_named_after_the_key_chan
 
     result = await service.rotation.rotate(VAULT_ID)
 
-    assert result["reported_recovery_keys"] == [{"escrow_id": "before", "label": "recovery"}]
+    named = [(row["escrow_id"], row["label"]) for row in result["reported_recovery_keys"]]
+    assert named == [("before", "recovery")]
     assert [grant["escrow_id"] for grant in service.rotations[0]["escrow_grants"]] == ["before"]
     said = rotation_summary(result)
     assert said.count('The recovery key "recovery" opens the vault with the new vault key too.') == 1
@@ -1730,12 +1860,13 @@ def test_a_report_listed_only_in_the_owners_row_counts_too(row) -> None:
     vault = {
         "identities": {"now": {"identity_id": "now", "trust_status": "confirmed"}},
         "roster": [{"user_id": 1, "role": "owner", "status": row["status"], "identity": identity}],
-        "escrow": [{"escrow_id": "k", "owner_identity_id": "now", "label": "Office safe"}],
+        "escrow": [{"escrow_id": "k", "owner_identity_id": "now", "label": "Office safe", "enc_public_key": "a2V5"}],
     }
 
-    assert keys_of_reported_identities(vault, {"k"}) == [{"escrow_id": "k", "label": "Office safe"}]
+    found = keys_of_reported_identities(vault, {"k"}, reported_identity_ids(vault), now=vault)
+    assert found == [{"escrow_id": "k", "label": "Office safe", "remove_command": ""}]
     vault["roster"][0].update(status="granted", identity={"identity_id": "now"})
-    assert keys_of_reported_identities(vault, {"k"}) == []
+    assert keys_of_reported_identities(vault, {"k"}, reported_identity_ids(vault), now=vault) == []
 
 
 def test_a_team_name_cannot_turn_the_sentence_around() -> None:

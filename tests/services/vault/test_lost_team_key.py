@@ -37,7 +37,7 @@ def _service(tmp_path, fresh_answers):
         environment_key="MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
     )
     store.create(identity_id="11111111-1111-4111-8111-111111111111", user_id=1)
-    service = VaultCommandService(object(), SimpleNamespace(user_id=1, access_token="token-1"), _config(), store=store)
+    service = VaultCommandService(SimpleNamespace(), SimpleNamespace(user_id=1, access_token="token-1"), _config(), store=store)
     service._resolve_ca_ssh = AsyncMock(return_value=None)  # type: ignore[method-assign]
     service.ssh_destination = lambda _instance: ("198.51.100.7", 22)  # type: ignore[method-assign]
     answers = [BINDING, *fresh_answers]

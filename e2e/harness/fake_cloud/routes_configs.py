@@ -240,14 +240,21 @@ class ConfigSnapshots:
             return len(self._snapshots) != before
 
 
-def add_routes(app: web.Application, store: ScenarioStore, snapshots: ConfigSnapshots) -> None:
-    """Register the config-snapshot routes on *app*."""
+def add_routes(app: web.Application, store: ScenarioStore, snapshots: ConfigSnapshots,
+               update_required: Callable[[web.Request], Optional[web.Response]] = lambda _request: None) -> None:
+    """Register the config-snapshot routes on *app*.
 
-    def guarded(handler: Any) -> Any:
+    *update_required* is the 426 an app gets while the account's config key is
+    in a vault it cannot open. It applies to reading and writing snapshots, not
+    to renaming or deleting them.
+    """
+
+    def guarded(handler: Any, *, needs_key: bool = True) -> Any:
         async def wrapper(request: web.Request) -> web.StreamResponse:
             if not bearer_ok(request, store):
                 return unauthorized()
-            return await handler(request)
+            refusal = update_required(request) if needs_key else None
+            return refusal if refusal is not None else await handler(request)
 
         return wrapper
 
@@ -287,11 +294,15 @@ def add_routes(app: web.Application, store: ScenarioStore, snapshots: ConfigSnap
             return _not_found()
         return web.Response(status=204)
 
+    async def restore(_request: web.Request) -> web.Response:
+        raise web.HTTPNotFound()  # Not modelled; only its 426 is.
+
     one = f"{CONFIGS}/{{snapshot_id}}"
+    app.router.add_post(f"{one}/restore", guarded(restore))
     app.router.add_post(CONFIGS, guarded(push))
     app.router.add_get(CONFIGS, guarded(listing))
-    app.router.add_delete(CONFIGS, guarded(delete_many))
+    app.router.add_delete(CONFIGS, guarded(delete_many, needs_key=False))
     app.router.add_get(f"{CONFIGS}/latest", guarded(latest))
     app.router.add_get(one, guarded(fetch))
-    app.router.add_patch(one, guarded(rename))
-    app.router.add_delete(one, guarded(delete))
+    app.router.add_patch(one, guarded(rename, needs_key=False))
+    app.router.add_delete(one, guarded(delete, needs_key=False))

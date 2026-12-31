@@ -11,12 +11,13 @@ key was changed on this computer.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Optional
 
-from .display import member_reported, reported_as_lost_or_stolen, terminal_safe
+from .identity_map import identities_of
+from .display import member_label, member_reported, reported_as_lost_or_stolen, terminal_safe
 from .errors import CONTACT_URL
 
 REPORTED_STATUS = "identity_compromised"
@@ -53,7 +54,7 @@ class ReportedGrant:
 
 def reported_grant(
     vault: Mapping[str, Any], *, user_id: int, note: Optional[Mapping[str, Any]],
-    fingerprint_of: Callable[[Mapping[str, Any]], bytes],
+    fingerprint_of: Callable[[Mapping[str, Any]], bytes], remembered: Collection[str] = (),
 ) -> Optional[ReportedGrant]:
     """Judge this person's grant when a reported identity signed it; None when none did.
 
@@ -63,17 +64,21 @@ def reported_grant(
     identity that was not reported holds the key; the signer is a current owner
     or admin; no version of the key was signed with the reported identity; the
     grant is for the current version.  ``approved`` then says whether the person
-    approved exactly this identity for this version.
+    approved exactly this identity for this version.  *remembered* are the ids
+    of identities this computer saw reported before; they count as reported.
     """
     grant = vault.get("my_grant")
-    identities = vault.get("identities")
+    identities = identities_of(vault)
     if not isinstance(grant, Mapping) or not isinstance(identities, Mapping):
         return None
     granter_id = str(grant.get("granter_identity_id"))
     signer = identities.get(granter_id)
     roster = [entry for entry in vault.get("roster") or [] if isinstance(entry, Mapping)]
     entries = [entry for entry in roster if _identity_id(entry) == granter_id]
-    if not isinstance(signer, Mapping) or not any(entry.get("status") == REPORTED_STATUS for entry in entries):
+    def is_reported(entry: Mapping[str, Any]) -> bool:
+        return entry.get("status") == REPORTED_STATUS or _identity_id(entry) in remembered
+
+    if not isinstance(signer, Mapping) or not (granter_id in remembered or any(map(is_reported, entries))):
         return None
     fingerprint = fingerprint_of(signer).hex()
     current = vault.get("current_version")
@@ -81,7 +86,7 @@ def reported_grant(
     if str(vault.get("scope", "")).startswith("user:") or vault.get("kind") != "team" \
             or [entry.get("role") for entry in roster if entry.get("user_id") == user_id] != ["owner"]:
         refusal = _NOT_OWNER
-    elif any(_holds_key(entry) and entry.get("status") != REPORTED_STATUS
+    elif any(_holds_key(entry) and not is_reported(entry)
              for entry in roster if entry.get("user_id") != user_id):
         refusal = _OTHERS_HOLD
     elif not _is_granter(entries, signer, granter_id):
@@ -125,28 +130,38 @@ def approval_stands(vault: Mapping[str, Any], approval: Any) -> bool:
         return False
     if approval.get("via") == "web":
         return True
-    identities = vault.get("identities")
+    identities = identities_of(vault)
     approver = identities.get(str(approval.get("approver_identity_id"))) if isinstance(identities, Mapping) else None
     return isinstance(approver, Mapping) and approver.get("trust_status") != "compromised"
 
 
-def signed_key_refusal(vault: Mapping[str, Any], unknown: set[str]) -> Optional[str]:
+def signed_key_refusal(vault: Mapping[str, Any], unknown: set[str], *, later: bool = False) -> Optional[str]:
     """What is left to do when a version of the key was made with a reported identity; else None.
 
     *unknown* holds the version creators this computer cannot vouch for.  Such a
-    version is never accepted, whoever asks.
+    version is never accepted, whoever asks.  *later* also names what ends the
+    refusal for a computer that never saw that identity.
     """
-    reported = any(
-        _identity_id(entry) in unknown and entry.get("status") == REPORTED_STATUS
-        for entry in vault.get("roster") or [] if isinstance(entry, Mapping)
-    )
+    reported = [
+        entry for entry in vault.get("roster") or [] if isinstance(entry, Mapping)
+        and _identity_id(entry) in unknown and entry.get("status") == REPORTED_STATUS
+    ]
     if not reported:
         return None
-    return (
+    lead = (
         "a version of this vault's key was made with a vault identity that was reported as lost or "
-        "compromised, so it is not accepted here. Ask another owner or admin who still has access, or use a "
-        "computer where you approved that member's identity before. If neither exists, contact support at "
-        f"{CONTACT_URL}; keep the vault until then."
+        "compromised, so it is not accepted here. Ask another owner or admin who still has access"
+    )
+    if not later:
+        return (
+            f"{lead}, or use a computer where you approved that member's identity before. If neither exists, "
+            f"contact support at {CONTACT_URL}; keep the vault until then."
+        )
+    return (
+        f"{lead}, use a computer where you approved that member's identity before, or wait until "
+        f"{terminal_safe(member_label(reported[0]))} has set up a new vault identity; this computer then asks "
+        f"you to confirm the earlier one. If none of these works, contact support at {CONTACT_URL}; keep the "
+        "vault until then."
     )
 
 

@@ -324,7 +324,7 @@ async def test_demo_mode_hides_names_and_takes_the_word_as_shown() -> None:
 
     given = review(
         vault_name="Alice things", confirm_word="Alice things", give_up=("recovery_key",),
-        recovery_key_labels=("safe at home",),
+        recovery_key_labels=("safe at home",), ssh_key_fingerprints=("SHA256:" + "q7" * 21 + "q",),
     )
     service = _Service(given)
     app = _StyledVaultHost(service)
@@ -341,9 +341,9 @@ async def test_demo_mode_hides_names_and_takes_the_word_as_shown() -> None:
             return f"{account} {_text(screen)}"
 
         shown = said()
-        for real in ("Alice things", "web-1", "SHA256:abc", "member@example.com"):
+        for real in ("Alice things", "web-1", "SHA256:q7q7q7q7q7q7q7", "member@example.com"):
             assert real not in shown, real
-        assert "[prod]" in shown and "(hidden)" in shown
+        assert "[prod]" in shown and "SHA256:" in shown
         await _reach(screen, pilot, "vso_continue", "give_up")
         assert "safe at home" not in said()
         await _reach(screen, pilot, "vso_without", "name")

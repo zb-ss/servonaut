@@ -20,10 +20,12 @@ from e2e.harness.sshd import LOOPBACK
 from e2e.harness.vault_custody import setup_vault
 from e2e.journeys.custody.wi12b_support import set_up_in_vault
 from e2e.journeys.vault.test_cli_key_names import TEAM_ROW
+from tests.format2_position import only_off
 
 pytestmark = [
     pytest.mark.e2e_pr, pytest.mark.asyncio, pytest.mark.needs_sshd,
     pytest.mark.xdist_group("custody-upgraded-vault"),
+    only_off("these are the answers to an app that does not read the newer format"),
 ]
 
 LOGIN = "deploy"

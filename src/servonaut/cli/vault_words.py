@@ -12,11 +12,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from servonaut.services.format2_switch import release_switch
 from servonaut.services.vault.ca_certificates import when_label
 from servonaut.services.vault.display import (
-    EXPOSURE_RESOLUTIONS, device_status_label, exposure_is_open, exposure_subject, safety_number, terminal_safe,
+    EXPOSURE_RESOLUTIONS, device_status_label, exposure_is_open, exposure_subject, terminal_safe,
 )
 from servonaut.services.vault.items import APP_KEY_LABELS, APP_KEY_TYPES
+from servonaut.services.vault.onboarding import identity_replaced
+from servonaut.services.vault.pending_reset import with_reset_device
+from servonaut.services.vault.safety_numbers import Numbers, of_hex, older_line
+from servonaut.services.vault.safety_numbers import lines as safety_lines
 
 _EXPOSURE_REASONS = {
     "member_removed": "a member was removed",
@@ -55,12 +60,15 @@ def _when(value: Any, default: str = "never") -> str:
 KEYS_LOCKED = "keys-locked"
 
 
-def _own_safety_line(own_fingerprint: str | None, whose: str = "Your safety number") -> list[str]:
-    number = safety_number(own_fingerprint)
+def _own_safety_line(own: Numbers | str | None, whose: str = "Your safety number") -> list[str]:
+    """*own* is the numbers to show, or the fingerprint of the keys held here (as *own_fingerprint*)."""
+    if isinstance(own, Numbers):
+        return safety_lines(own, label=whose)
+    number = of_hex(own)
     if number:
         return [f"{whose}: {number}"]
     shown = whose[0].lower() + whose[1:]
-    if own_fingerprint == KEYS_LOCKED:
+    if own == KEYS_LOCKED:
         return [f"The vault keys on this computer are locked, so {shown} cannot be shown."]
     return [f"This computer holds no vault keys, so it cannot show {shown}."]
 
@@ -71,8 +79,7 @@ def _device(device: Mapping[str, Any]) -> str:
 
 def _replaced(answer: Any, own_fingerprint: str | None) -> bool:
     """Whether the account has another vault identity now than the one this computer holds."""
-    named = _map(_map(_map(answer).get("remote")).get("identity")).get("fingerprint")
-    return own_fingerprint not in (None, "", KEYS_LOCKED) and bool(named) and named != own_fingerprint
+    return own_fingerprint != KEYS_LOCKED and identity_replaced(answer, own_fingerprint)
 
 
 def status_warning(answer: Any, own_fingerprint: str | None) -> list[str]:
@@ -85,6 +92,7 @@ def status_warning(answer: Any, own_fingerprint: str | None) -> list[str]:
 
 def status(
     answer: Any, own_device_id: str | None = None, own_fingerprint: str | None = None, *, number: bool = True,
+    numbers: Numbers | None = None, reset_named: bool = False,
 ) -> list[str]:
     """The details of ``vault status``, printed after the state and the next step."""
     answer = _map(answer)
@@ -92,12 +100,14 @@ def status(
     identity = _map(remote.get("identity"))
     # The number of a replaced identity is nobody's "yours" any more.
     shown = number and (identity or own_fingerprint) and not _replaced(answer, own_fingerprint)
-    lines = _own_safety_line(own_fingerprint) if shown else []
+    lines = _own_safety_line(own_fingerprint if numbers is None else numbers) if shown else []
     pending = _map(remote.get("pending_reset"))
-    if pending:
+    if pending and not reset_named:  # the next step has said it
         lines.append("A reset of your vault identity is waiting for the link in the e-mail "
-                     f"(valid until {_when(pending.get('expires_at'), 'unknown')}).")
-    active = [device for device in _rows(remote.get("devices")) if device.get("status") != "revoked"]
+                     f"(valid until {_when(pending.get('expires_at'), 'unknown')}). "
+                     "If you did not ask for this, cancel it with the link in the e-mail.")
+    listed = with_reset_device(_rows(remote.get("devices")), remote)
+    active = [device for device in listed if device.get("status") != "revoked"]
     if active:
         lines.append("Devices:")
         for device in active:
@@ -106,8 +116,10 @@ def status(
                          f"{device_status_label(device.get('status'))}, last used {_when(device.get('last_seen_at'))}")
     wrap = _map(remote.get("recovery_wrap"))
     if identity and wrap:
-        lines.append(f"Recovery key: made {_when(wrap.get('created_at'), 'at an unknown time')}."
-                     if wrap.get("present") else "Recovery key: none is stored.")
+        # A vault has recovery keys of its own where the newer format is on: say which this one is.
+        label = "Identity recovery key" if release_switch().ready else "Recovery key"
+        lines.append(f"{label}: made {_when(wrap.get('created_at'), 'at an unknown time')}."
+                     if wrap.get("present") else f"{label}: none is stored.")
     return lines
 
 
@@ -137,7 +149,7 @@ def device_requested(pending: Any) -> list[str]:
     ]
 
 
-def device_joined(own_fingerprint: str | None) -> list[str]:
+def device_joined(own_fingerprint: Numbers | str | None) -> list[str]:
     return ["Approved: this computer can now open your vaults.", *_own_safety_line(own_fingerprint)]
 
 
@@ -175,21 +187,25 @@ def _count(value: Any) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
-def set_up(answer: Any, own_fingerprint: str | None) -> list[str]:
+_NUMBER_LATER = ("Your safety number is shown by `servonaut vault status` "
+                 "once you have confirmed your identity.")
+
+
+def set_up(answer: Any, own_fingerprint: Numbers | str | None, *, number_later: bool = False) -> list[str]:
     answer = _map(answer)
     device = _map(answer.get("device"))
     return [f"Your vault identity was created, with this computer as the device {_device(device)}.",
-            *_own_safety_line(own_fingerprint)]
+            *([_NUMBER_LATER] if number_later else _own_safety_line(own_fingerprint))]
 
 
-def recovered(answer: Any, own_fingerprint: str | None) -> list[str]:
+def recovered(answer: Any, own_fingerprint: Numbers | str | None) -> list[str]:
     answer = _map(answer)
     device = _map(answer.get("device"))
     return [f"This computer holds your vault identity again, as the device {_device(device)}.",
             *_own_safety_line(own_fingerprint)]
 
 
-def identity_confirmed(own_fingerprint: str | None) -> list[str]:
+def identity_confirmed(own_fingerprint: Numbers | str | None) -> list[str]:
     """Shown under the confirmation's own sentence."""
     return _own_safety_line(own_fingerprint)
 
@@ -207,7 +223,7 @@ def reset_requested(answer: Any) -> list[str]:
             f"(valid until {_when(expires, 'unknown')})."]
 
 
-def reset_done(own_fingerprint: str | None) -> list[str]:
+def reset_done(own_fingerprint: Numbers | str | None) -> list[str]:
     return ["Your vault identity was reset.", *_own_safety_line(own_fingerprint, "Your new safety number")]
 
 
@@ -382,21 +398,30 @@ def exposure_resolved(answer: Any) -> list[str]:
 
 
 def member(answer: Any) -> list[str]:
+    note = getattr(answer, "words", None)
     answer = _map(answer)
     name = _text(answer.get("display_name"), f"user {_text(answer.get('user_id'), 'unknown')}")
     number = answer.get("safety_number")
     lines: list[str] = []
     if number:
         lines.append(f"Safety number of {name}: {terminal_safe(number)}")
+        if answer.get("safety_number_older"):
+            lines.append(older_line(terminal_safe(answer["safety_number_older"])))
+        if note:
+            lines.append(note)
         lines.append("Approved on this computer." if answer.get("approved_here") is True else
                      "Not approved on this computer yet. Compare the number with the one they read "
                      "from their own screen.")
         if answer.get("grantable") is False:
             lines.append(f"{name} cannot be given access to vaults at the moment.")
+    elif note:
+        lines.append(note)
     for earlier in _rows(answer.get("earlier_identities")):
         if earlier.get("approved_here") and earlier.get("safety_number"):
             lines.append(f"Earlier identity of {name}: safety number {terminal_safe(earlier['safety_number'])} "
                          "(approved on this computer)")
+            if earlier.get("safety_number_older"):
+                lines.append(older_line(terminal_safe(earlier["safety_number_older"])))
         else:
             lines.append(f"Earlier identity of {name}: not approved on this computer, "
                          "so its safety number cannot be confirmed from here.")

@@ -10,9 +10,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tests.format2_position import only_off, only_on
 from servonaut.services.api_client import APIError
-from servonaut.services.vault import crypto
+from servonaut.services.vault import command_service, crypto
 from servonaut.services.vault.command_service import VaultCommandService, VaultSshLease
+from servonaut.services.vault.display import vault_key_rotated_first
 from servonaut.services.vault.errors import (
     OWN_SERVER_KEY_REFUSED,
     OWN_SERVER_PERSONAL_VAULT_ONLY,
@@ -25,6 +27,7 @@ from servonaut.services.vault.identity_client import DEVICE_PLATFORMS, device_pl
 from servonaut.services.vault.identity_store import IdentityStore
 from servonaut.services.vault.local_state import LocalStateError, VaultLocalState
 from servonaut.services.vault.state_lock import StateLockError
+from servonaut.services.vault.team_vault_client import VaultRotationBlockedError
 from servonaut.services.vault.team_vault_client import VaultStateError
 from servonaut.utils.validation import ValidationError
 
@@ -137,6 +140,7 @@ async def test_async_confirmation_is_supported() -> None:
     assert await VaultCommandService._confirmed(confirmation, "safety") is True
 
 
+@only_off("this fake service offers no format 2, so no computer can be added")
 @pytest.mark.asyncio
 async def test_add_device_returns_server_deadline_and_discards_on_bad_registration() -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
@@ -163,6 +167,20 @@ async def test_add_device_returns_server_deadline_and_discards_on_bad_registrati
         await service.add_device(device_name="new device", platform="linux")
     # The registration reached the service: withdraw it there, which also destroys the keys.
     identity.withdraw_pending_device.assert_awaited_once_with()
+
+
+@only_on("a service without format 2 cannot add a computer")
+@pytest.mark.asyncio
+async def test_a_service_without_format_2_gets_no_new_computer() -> None:
+    service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    identity = MagicMock()
+    identity.register_pending_device = AsyncMock()
+    service.identity = identity
+
+    with pytest.raises(RuntimeError, match="use the recovery key"):
+        await service.add_device(device_name="new device", platform="linux")
+
+    identity.register_pending_device.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -444,7 +462,7 @@ async def test_reset_poll_preserves_old_custody_until_confirmed(tmp_path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_reset_poll_failure_discards_replacement_and_preserves_old_custody(tmp_path) -> None:
+async def test_a_failed_reset_poll_keeps_the_replacement_and_preserves_old_custody(tmp_path) -> None:
     path = tmp_path / "vault" / "vault_keys.json"
     key = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
     store = IdentityStore(path, environment_key=key)
@@ -465,8 +483,8 @@ async def test_reset_poll_failure_discards_replacement_and_preserves_old_custody
     with pytest.raises(RuntimeError, match="reset read failed"):
         await service.poll_reset_identity()
 
-    identity.discard_reset_replacement.assert_called_once_with(replacement)
-    assert service._pending_identity_reset is None
+    identity.discard_reset_replacement.assert_not_called()
+    assert service.identity_reset_waiting
     assert store.load().fingerprint == old.fingerprint
 
 
@@ -996,13 +1014,45 @@ async def test_a_stop_after_the_vault_key_change_still_says_that_it_was_changed(
     said = str(stopped.value)
     assert "the server is not bound to this item" in said
     assert ("The vault key was rotated first" in said and '"Office safe" opens the vault' in said) is due
+    assert ("Not all of it was noted. Another key stays." in said) is due
 
 
 def _rotated_with_a_reported_key(world):
     async def rotate(*args, **kwargs):
         return {**(await world.rotate(*args, **kwargs) or {}),
-                "reported_recovery_keys": [{"escrow_id": "k", "label": "Office safe"}]}
+                "reported_recovery_keys": [{"escrow_id": "k", "label": "Office safe"}],
+                "state_note": "Not all of it was noted.", "recovery_key_change_notes": ["Another key stays."]}
     return rotate
+
+
+@pytest.mark.asyncio
+async def test_an_ssh_rotation_says_what_the_vault_key_change_before_it_found(monkeypatch) -> None:
+    world = _RotationWorld(("server-1",))
+    world.vault["rotation"] = {"required": True, "reasons": ["member_removed"]}
+    service = world.service(monkeypatch)
+    service.rotation.rotate = _rotated_with_a_reported_key(world)
+
+    said = vault_key_rotated_first(await _rotate_on(service, "server-1"))
+
+    assert '"Office safe" opens the vault' in said
+    assert said.endswith("Not all of it was noted. Another key stays.")
+
+
+@pytest.mark.asyncio
+async def test_a_retried_key_change_says_what_it_found() -> None:
+    rows = [{"escrow_id": "k", "label": "Office safe"}]
+    service = SimpleNamespace(rotation=SimpleNamespace(rotate=AsyncMock(return_value={
+        "reported_recovery_keys": rows, "state_note": "Not all of it was noted.",
+        "reported_items_note": "Items of Sam.", "earlier_change": "An earlier change was made."})))
+    run = {"vault": {"vault_id": "v"}, "recovery_key_change_notes": ["Another key stays."]}
+    blocked = {"v": VaultRotationBlockedError("refused")}
+
+    await command_service._retry_blocked_rotations(
+        service, [run, {"vault": {"vault_id": "w"}}], blocked, every_vault=False, rotating=lambda _vault_id: {})
+
+    assert blocked == {} and run["reported_recovery_keys"] == rows
+    assert run["recovery_key_change_notes"] == ["Another key stays.", "Not all of it was noted."]
+    assert (run["reported_items_note"], run["earlier_change"]) == ("Items of Sam.", "An earlier change was made.")
 
 
 @pytest.mark.asyncio
@@ -1206,13 +1256,17 @@ async def test_escrow_confirmation_happens_before_any_registration_request() -> 
     service.vaults = Vaults()
     service.store = SimpleNamespace(identity=SimpleNamespace(identity_id="identity"))
 
+    shown: list[str] = []
+
     with pytest.raises(RuntimeError, match="not confirmed"):
         await service.setup_escrow(
             vault_id="11111111-1111-4111-8111-111111111111", label="offline",
-            recovery_confirmation=lambda _key: False,
+            recovery_confirmation=lambda key: shown.append(key) or False,
         )
 
     assert calls == ["get"]
+    (key,) = shown
+    assert key.startswith("SVTR1-") and len(key.short_id) == 8  # the id goes on the sheet
 
 
 @pytest.mark.asyncio
@@ -1483,6 +1537,7 @@ def _approval_pair(tmp_path):
     return service, server, pending_side_sas
 
 
+@only_off("the app takes no part in a format 1 approval any more")
 @pytest.mark.asyncio
 async def test_approve_device_matches_pending_sas_without_server_echo_of_approver_nonce(tmp_path) -> None:
     service, server, pending_side_sas = _approval_pair(tmp_path)
@@ -1501,6 +1556,7 @@ async def test_approve_device_matches_pending_sas_without_server_echo_of_approve
     assert not any(path.endswith("/reject") for path in paths)
 
 
+@only_off("the app takes no part in a format 1 approval any more")
 @pytest.mark.asyncio
 async def test_approve_device_declined_safety_number_rejects_as_mismatch(tmp_path) -> None:
     service, server, _pending_side_sas = _approval_pair(tmp_path)
@@ -1512,6 +1568,21 @@ async def test_approve_device_declined_safety_number_rejects_as_mismatch(tmp_pat
     assert (method, path.rsplit("/", 1)[-1]) == ("POST", "reject")
     assert body == {"reason": "sas_mismatch"} or (isinstance(body, dict) and body.get("reason") == "sas_mismatch")
     assert not any(call_path.endswith("/approve") for _m, call_path, _b in server.calls)
+
+
+@only_on("a service without format 2 takes no approval from this app")
+@pytest.mark.asyncio
+async def test_no_approval_is_given_on_a_service_without_format_2(tmp_path, monkeypatch) -> None:
+    async def settings(_server, _path, **_kwargs):
+        return {}
+
+    monkeypatch.setattr(_ApprovalServer, "get", settings, raising=False)
+    service, server, _pending_side_sas = _approval_pair(tmp_path)
+
+    with pytest.raises(RuntimeError, match="use the recovery key"):
+        await service.approve_device(device_id=server.device_id, confirmation=lambda _value: True)
+
+    assert not any(path.endswith(("/approve", "/reject")) for _method, path, _body in server.calls)
 
 
 def _bind_service(monkeypatch, trusted: list[str]) -> VaultCommandService:
@@ -2324,7 +2395,9 @@ async def test_creatable_vaults_offer_personal_and_teams_the_user_runs_without_a
 
     options = await service.creatable_vaults([{"kind": "team", "team": {"slug": "web"}}])
 
-    assert options == [{"team": None, "label": "Personal vault"}, {"team": "ops", "label": "Team vault for Ops"}]
+    # The plain name comes along so that demo mode can hide it inside the label.
+    assert options == [{"team": None, "label": "Personal vault"},
+                       {"team": "ops", "label": "Team vault for Ops", "team_name": "Ops"}]
 
 
 @pytest.mark.asyncio
@@ -2882,9 +2955,11 @@ async def test_team_and_shared_server_choices_are_labelled_and_sorted() -> None:
         {"id": "s2", "name": "web-2", "hostname": "198.51.100.2"}, {"id": "s1", "name": "db\x07"}, {"name": "no id"},
     ])
 
-    assert await service.team_choices() == [{"slug": "ops", "label": "ops"}, {"slug": "zeta", "label": "Zeta (zeta)"}]
+    assert await service.team_choices() == [
+        {"slug": "ops", "label": "ops", "name": "ops"}, {"slug": "zeta", "label": "Zeta (zeta)", "name": "Zeta"}]
     assert await service.shared_server_choices(team="ops") == [
-        {"server_id": "s1", "label": "db"}, {"server_id": "s2", "label": "web-2 (198.51.100.2)"},
+        {"server_id": "s1", "label": "db", "name": "db"},
+        {"server_id": "s2", "label": "web-2 (198.51.100.2)", "name": "web-2"},
     ]
 
 
@@ -3039,6 +3114,7 @@ def test_an_unwritable_state_file_never_blocks_unlocking(tmp_path) -> None:
     assert service.unlock_existing_identity() is True
 
 
+@only_off("this fake service offers no format 2, so no computer can be added")
 @pytest.mark.asyncio
 async def test_add_device_names_this_computer_and_cancel_withdraws_the_request(monkeypatch) -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
@@ -3094,8 +3170,10 @@ _WELL_FORMED_KEY = crypto.format_recovery_key(b"r" * 32)
         (_WELL_FORMED_KEY[:-6], "has a typo"),  # a group short
         ("CEXNB-JZST3-XG7BP", "is not a recovery key"),
         ("", "is not a recovery key"),
+        # Typed another way it is read as meant, and a typo in it is still refused here.
+        (" " + _WELL_FORMED_KEY[:-6].replace("-", " \u2013 ") + " ", "has a typo"),
     ],
-    ids=["one-wrong-character", "group-missing", "no-prefix", "empty"],
+    ids=["one-wrong-character", "group-missing", "no-prefix", "empty", "typed-another-way"],
 )
 async def test_a_mistyped_key_is_refused_before_a_device_is_registered(typed: str, expected: str) -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
@@ -3169,7 +3247,7 @@ async def test_a_failing_marker_write_never_undoes_a_confirmed_reset() -> None:
     identity.status = AsyncMock(return_value={"identity": {"identity_id": "new"}})
     identity.finish_confirmed_reset.return_value = local
     service.identity = identity
-    replacement = object()
+    replacement = SimpleNamespace(identity_id="new", user_id=1)
     from servonaut.services.vault.command_service import PendingIdentityReset
     service._pending_identity_reset = PendingIdentityReset(replacement, "2999-01-01T00:00:00+00:00")
     service._remember_local_custody = MagicMock(side_effect=UnicodeDecodeError("utf-8", b"", 0, 1, "bad"))  # type: ignore[method-assign]
@@ -3744,6 +3822,7 @@ async def test_setup_on_a_mac_enrols_the_device_as_macos(tmp_path, on_a_mac) -> 
     assert store.identity is not None
 
 
+@only_off("this fake service offers no format 2, so no computer can be added")
 @pytest.mark.asyncio
 async def test_add_device_on_a_mac_registers_the_device_as_macos(tmp_path, on_a_mac) -> None:
     expiry = (datetime_module.datetime.now(datetime_module.timezone.utc) + datetime_module.timedelta(minutes=5)).isoformat()

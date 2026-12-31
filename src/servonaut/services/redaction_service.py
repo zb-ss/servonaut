@@ -202,6 +202,110 @@ _UUID_RE = re.compile(
 )
 
 
+# A fingerprint of an SSH key or certificate authority.  Lower-case
+# ``sha256:`` with 64 hex digits is an image digest and is not matched.
+_SHA256_RE = re.compile(r"SHA256:(?:[A-Za-z0-9+/]{43}(?![A-Za-z0-9+/=])|[A-Za-z0-9+/]{8,42}(?=…))")
+# The characters of a fingerprint that a shortened form still shows.
+_SHA256_HEAD = 12
+_ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+# Shapes of vault identifiers.  Not part of ``scrub_stream``: logs are full of
+# such strings.  The vault screens ask for them (see ``redact_vault_ids``).
+_VAULT_ID_RE = re.compile(
+    r"(?<![0-9A-Za-z])(?:"
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"|[0-9a-fA-F]{64}"
+    r"|[0-9a-fA-F]{4}(?:[ -][0-9a-fA-F]{4}){3,}"
+    r")(?![0-9A-Za-z])"
+)
+# Any long run of hex, for sentences a service wrote about a key or an identity.
+_LOOSE_HEX_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{8,}(?![0-9A-Za-z])")
+# An identifier is told apart by its first characters; a short form is just those.
+_ID_HEAD = 8
+
+# Names the app itself gives: hiding them would change ordinary sentences.
+_APP_NAMES = frozenset({
+    "Personal", "Personal vault", "Team vault", "Vault", "Unnamed", "Unnamed vault",
+    "Servonaut", "this computer",
+})
+_SHORTEST_NAME = 3
+# Text a learned name is never swapped inside: the email and URL rules handle it.
+_WHOLE_TOKENS = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|https?://[^\s'\"<>]+"
+
+
+def is_learnable_name(name: object) -> bool:
+    """Whether *name* is swapped wherever it appears in demo mode."""
+    if not isinstance(name, str):
+        return False
+    plain = name.strip()
+    return (
+        len(plain) >= _SHORTEST_NAME and not plain.isdigit() and plain not in _APP_NAMES
+        and _EMAIL_RE.fullmatch(plain) is None
+    )
+
+
+def _derived(value: str, alphabet: str, length: int) -> str:
+    """*length* characters of *alphabet*, always the same for *value*."""
+    out: list[str] = []
+    block = 0
+    while len(out) < length:
+        digest = hashlib.sha256(f"{block}:{value}".encode()).digest()
+        out.extend(alphabet[byte % len(alphabet)] for byte in digest)
+        block += 1
+    return "".join(out[:max(length, 0)])
+
+
+def _fake_hex(value: str, length: int) -> str:
+    # A letter every few digits: a long run of digits would read as an account id.
+    return "".join(
+        "abcdef"[int(char, 16) % 6] if index % 6 == 2 else char
+        for index, char in enumerate(_derived(value, "0123456789abcdef", length))
+    )
+
+
+class LearnedNames:
+    """The names and identifiers screens have read, kept in memory only.
+
+    Filled whether or not demo mode is on, so it can be switched on later.
+    Nothing here is written to disk or to a log.
+    """
+
+    def __init__(self) -> None:
+        #: Real name to the kind of stand-in it gets, in the order learned.
+        self.names: dict[str, str] = {}
+        self.ids: set[str] = set()
+        #: Another way a name is written to the name it shares a stand-in with.
+        self.aliases: dict[str, str] = {}
+        #: Changes whenever something new was learned.
+        self.version = 0
+
+    def learn(self, kind: str, names) -> None:
+        """Remember *names*; *kind* ``"key"`` gets a key stand-in, others a name."""
+        for name in names:
+            if is_learnable_name(name) and name.strip() not in self.names:
+                self.names[name.strip()] = kind
+                self.version += 1
+
+    def learn_forms(self, kind: str, forms) -> None:
+        """Remember one name in the several ways it is written."""
+        primary = None
+        for form in forms:
+            if not is_learnable_name(form):
+                continue
+            plain = form.strip()
+            if primary is None:
+                primary = plain
+            elif plain != primary and plain not in self.names:
+                self.aliases[plain] = primary
+            self.learn(kind, [plain])
+
+    def learn_ids(self, ids) -> None:
+        for value in ids:
+            if isinstance(value, str) and len(value) >= _ID_HEAD and value not in self.ids:
+                self.ids.add(value)
+                self.version += 1
+
+
 def _hash_int(value: str, modulo: int) -> int:
     """Deterministic hash of a string to an int in [0, modulo)."""
     digest = hashlib.sha256(value.encode()).hexdigest()
@@ -233,7 +337,15 @@ class RedactionService:
     same output, so the UI looks consistent across screens.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, learned: Optional[LearnedNames] = None) -> None:
+        self._learned = learned if learned is not None else LearnedNames()
+        # Stand-ins of learned names, and the pattern that swaps them.
+        self._learned_fakes: dict[str, str] = {}
+        self._learned_pattern: Optional[tuple[tuple[int, int], Optional[re.Pattern]]] = None
+        self._ids_pattern: Optional[tuple[int, re.Pattern]] = None
+        # Fingerprint and identifier stand-ins emitted (idempotence).
+        self._fake_sha256: set[str] = set()
+        self._fake_vault_ids: set[str] = set()
         self._ip_cache: dict[str, str] = {}
         self._ipv6_cache: dict[str, str] = {}
         self._name_cache: dict[str, str] = {}
@@ -286,6 +398,144 @@ class RedactionService:
     def keep_as_authored(self, *values: str) -> None:
         """Remember values typed during this demo session so they render as typed."""
         self._authored.update(v for v in values if isinstance(v, str) and v)
+
+    # -- learned names, fingerprints and identifiers ---------------------------
+
+    def use_names(self, learned: LearnedNames) -> None:
+        """Swap the names in *learned* from now on."""
+        if learned is not self._learned:
+            self._learned = learned
+            self._learned_pattern = self._ids_pattern = None
+
+    def learn_names(self, kind: str, names) -> None:
+        """Have ``scrub_stream`` swap *names* for stand-ins wherever they appear."""
+        self._learned.learn(kind, names)
+
+    def _stand_in_for(self, real: str, kind: str) -> str:
+        """One stand-in per learned name, never one that is itself a learned name."""
+        fake = self._learned_fakes.get(real)
+        if fake is not None and fake not in self._learned.names:
+            return fake
+        primary = self._learned.aliases.get(real)
+        if primary is not None and primary in self._learned.names:
+            fake = self._stand_in_for(primary, self._learned.names[primary])
+            self._learned_fakes[real] = fake
+            return fake
+        base = self.redact_key_name(real) if kind == "key" else self.redact_name(real)
+        if kind == "server":  # the fleet list shows this one, so it is never numbered
+            for name, issued in list(self._learned_fakes.items()):
+                if issued == base and self._learned.names.get(name) != "server":
+                    del self._learned_fakes[name]
+            self._learned_fakes[real] = base
+            return base
+        taken = set(self._learned_fakes.values()) | self._learned.names.keys()
+        # Also those of the fleet, and of servers not swapped yet.
+        taken |= {issued for name, issued in self._name_cache.items() if name != real}
+        taken |= {self.redact_name(name) for name, of in self._learned.names.items()
+                  if of == "server" and name != real}
+        fake, number = base, 1
+        while fake in taken:
+            number += 1
+            fake = f"{base}-{number}"
+        self._learned_fakes[real] = fake
+        self._fake_names.add(fake)
+        return fake
+
+    def _names_pattern(self) -> Optional[re.Pattern]:
+        key = (self._learned.version, len(self._authored))
+        if self._learned_pattern is None or self._learned_pattern[0] != key:
+            names = [name for name in self._learned.names if name not in self._authored]
+            pattern = None
+            if names:
+                # Servers first: theirs is the stand-in without a number.
+                names.sort(key=lambda name: self._learned.names[name] != "server")
+                fakes = [self._stand_in_for(name, self._learned.names[name]) for name in names]
+                longest_first = sorted(names, key=len, reverse=True)
+                # A stand-in is kept as it is, so a second pass changes nothing.
+                kept = "|".join(map(re.escape, sorted(set(fakes), key=len, reverse=True)))
+                pattern = re.compile(
+                    rf"(?P<keep>{_WHOLE_TOKENS}|(?<![\w-])(?:{kept})(?![\w-]))"
+                    rf"|(?<![\w-])(?:{'|'.join(map(re.escape, longest_first))})(?![\w-])"
+                )
+            self._learned_pattern = (key, pattern)
+        return self._learned_pattern[1]
+
+    def redact_learned_names(self, text: str) -> str:
+        """Swap every learned name in *text*: whole words, case as written."""
+        pattern = self._names_pattern()
+        if pattern is None:
+            return text
+
+        def swap(match: re.Match) -> str:
+            if match.group("keep") is not None:
+                return match.group(0)
+            return self._learned_fakes[match.group(0)]
+
+        return pattern.sub(swap, text)
+
+    def redact_sha256(self, text: str) -> str:
+        """``SHA256:…`` fingerprints as stand-ins of the same length.
+
+        A shortened fingerprint keeps agreeing with the whole one.
+        """
+        def swap(match: re.Match) -> str:
+            value = match.group(0)
+            body = value[len("SHA256:"):]
+            head = body[:_SHA256_HEAD]
+            if value in self._fake_sha256 or f"SHA256:{head}" in self._fake_sha256:
+                return value
+            fake = (_derived(head, _ALNUM, len(head))
+                    + _derived(body, _ALNUM, len(body) - len(head)))
+            self._fake_sha256.update((f"SHA256:{fake}", f"SHA256:{fake[:_SHA256_HEAD]}"))
+            return f"SHA256:{fake}"
+
+        return _SHA256_RE.sub(swap, text)
+
+    def redact_vault_id(self, value: str) -> str:
+        """A stand-in of the same shape for one identifier or fingerprint.
+
+        Separators and letter case are kept, and the first characters of the
+        stand-in depend only on the first characters of the real one, so a
+        short form and the whole identifier agree.
+        """
+        digits = "".join(char for char in value if char.isalnum()).lower()
+        if not digits or digits in self._fake_vault_ids:
+            return value
+        head = digits[:_ID_HEAD]
+        if len(digits) <= _ID_HEAD and head in self._fake_vault_ids:
+            return value
+        fake = _fake_hex(head, len(head)) + _fake_hex(digits, len(digits) - len(head))
+        self._fake_vault_ids.update((fake, fake[:_ID_HEAD]))
+        replacements = iter(fake)
+        out = []
+        for char in value:
+            if not char.isalnum():
+                out.append(char)
+                continue
+            new = next(replacements)
+            out.append(new.upper() if char.isupper() else new)
+        return "".join(out)
+
+    def redact_known_ids(self, text: str) -> str:
+        """Swap the identifiers screens have read; other hex strings stay."""
+        if not self._learned.ids:
+            return text
+        if self._ids_pattern is None or self._ids_pattern[0] != self._learned.version:
+            known = sorted(self._learned.ids, key=len, reverse=True)
+            pattern = re.compile(rf"(?<![0-9A-Za-z])(?:{'|'.join(map(re.escape, known))})(?![0-9A-Za-z])")
+            self._ids_pattern = (self._learned.version, pattern)
+        return self._ids_pattern[1].sub(lambda match: self.redact_vault_id(match.group(0)), text)
+
+    def redact_vault_ids(self, text: str, *, loose: bool = False) -> str:
+        """Identifiers and fingerprints in the text of a vault screen.
+
+        *loose* also takes any run of eight or more hex digits.
+        """
+        def swap(match: re.Match) -> str:
+            return self.redact_vault_id(match.group(0))
+
+        text = _VAULT_ID_RE.sub(swap, self.redact_known_ids(text))
+        return _LOOSE_HEX_RE.sub(swap, text) if loose else text
 
     def redact_name(self, name: str) -> str:
         """Map a real server name to a fake but realistic one."""
@@ -981,6 +1231,8 @@ class RedactionService:
 
         Composition order (tested, order matters — see below):
           1. memory.redaction.default_redactor — secrets first (API keys, JWTs …)
+          1b. self.redact_learned_names   — names the screens have read
+          1c. self.redact_sha256          — SHA256: fingerprints
           2. self.redact_text             — IPv4 → RFC 5737 doc-range
           2b. self.redact_dashed_ip       — ip-A-B-C-D fragments, same mapping
           3. self.redact_arn              — ARN account-id → 000000000000
@@ -1030,6 +1282,8 @@ class RedactionService:
         orig = text
         try:
             text = default_redactor(text)
+            text = self.redact_learned_names(text)
+            text = self.redact_sha256(text)
             text = self.redact_text(text)
             text = self.redact_dashed_ip(text)
             text = self.redact_ec2_ids(text)

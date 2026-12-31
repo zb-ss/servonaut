@@ -2,7 +2,7 @@
 boto3
 tabulate
 textual>=8.0.0
-cryptography>=42.0
+cryptography>=48.0.1
 bcrypt>=3.2
 pynacl>=1.5
 httpx>=0.25.0

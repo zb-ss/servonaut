@@ -30,7 +30,7 @@ def _register_recovery_key(vault, vault_id, owner) -> None:
     message = _lp("svn-tv-escrow-v1", vault_id, escrow_id, public_key, "Paper copy",
                          owner["identity"]["identity_id"])
     signature = SigningKey(base64.b64decode(owner["identity_signing_key"])).sign(message).signature
-    status, answer = vault.register_escrow(vault_id, {
+    status, answer = vault.register_recovery_key(vault_id, {
         "escrow_id": escrow_id, "label": "Paper copy", "signature": base64.b64encode(signature).decode(),
         "enc_public_key": base64.b64encode(public_key).decode(),
     }, _OWNER)
@@ -88,5 +88,6 @@ def test_a_reported_admin_lets_the_owner_in_and_changes_nothing_else(
     assert not [r for r in posted if r["path"].endswith("/rotate")]
     assert seeded["current_version"] == 1
     # Nobody sealed anything for the recovery key, alone or beside the owner.
-    assert seeded["escrow"] and all(row["grant"] is None for row in seeded["escrow"].values()), text
+    without_grant = vault.recovery_keys_without_grant(vault_id)
+    assert without_grant and all(without_grant), text
     assert len([r for r in posted if r["path"].endswith(f"/{vault_id}/grants")]) == 1, text

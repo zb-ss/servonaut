@@ -102,7 +102,7 @@ def _recover(journey: Any, home: Any, servonaut_cmd: list[str], recovery_key: st
     )
     screen = _PlainText()
     try:
-        _read_until(master, screen, lambda text: "recovery key:" in text, time.monotonic() + 30, "the key prompt")
+        _read_until(master, screen, lambda text: "recovery key (starts with" in text, time.monotonic() + 30, "the key prompt")
         os.write(master, f"{recovery_key}\n".encode("ascii"))
         _read_until(master, screen, lambda _text: False, time.monotonic() + 30, "recovery to end")
         assert process.wait(timeout=30) == 0, screen.text
