@@ -34,6 +34,9 @@ import pytest
 # how server-origin streaming data reaches the user in table screens.
 _GUARDED_ATTRS: Set[str] = {"write", "update", "append_output", "append_error", "add_row", "load_text"}
 
+# Demo-mode helpers whose names do not start with scrub or redact.
+_KEY_FIELD_DISPLAYS = {"display_fingerprint", "display_key_id"}
+
 # Root of the Python source tree
 _SRC_ROOT = Path(__file__).parent.parent / "src" / "servonaut"
 _SCREENS_DIR = _SRC_ROOT / "screens"
@@ -1149,10 +1152,6 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/aws_create.py", "_load_instance_types", "add_row",
                    "Renders EC2 instance type taxonomy (t3.micro, m6i.large etc.) "
                    "— provider-defined strings, not user PII."),
-    AllowlistEntry("screens/aws_create.py", "_load_key_pairs", "add_row",
-                   "Setup-wizard screen for launching a new EC2 instance; key pair "
-                   "names are shown as a selection UI before any demo recording "
-                   "begins — accepted limitation per demo-mode spec §7."),
     AllowlistEntry("screens/aws_create.py", "_load_subnets", "add_row",
                    "Renders VPC subnet IDs, AZs, and CIDR blocks "
                    "— provider-defined infrastructure taxonomy; setup wizard "
@@ -1304,6 +1303,7 @@ class _GuardedCallFinder(ast.NodeVisitor):
                 and (
                     n.func.id.startswith("scrub")
                     or n.func.id.startswith("redact")
+                    or n.func.id in _KEY_FIELD_DISPLAYS
                 )
             )
             or (
@@ -1428,7 +1428,6 @@ _REOPEN = (
 _TOGGLE_HOOK_ALLOWLIST = {
     ("screens/ai_analysis.py", "AIAnalysisScreen"): _REOPEN,
     ("screens/ai_conversations_screen.py", "AIConversationsScreen"): _REOPEN,
-    ("screens/aws_create.py", "AWSCreateScreen"): _REOPEN,
     ("screens/bug_report.py", "BugReportScreen"):
         "The preview is scrubbed of the server inventory in and out of demo "
         "mode, so nothing on it depends on the toggle.",
@@ -1630,3 +1629,52 @@ def test_settings_tables_redact_their_rows_in_demo_mode() -> None:
             if rows and "demo_mode" not in ast.unparse(func) and "redact" not in ast.unparse(func):
                 unguarded.append(f"{path.relative_to(_SRC_ROOT)}::{func.name}")
     assert not unguarded, f"Settings tables drawn without demo-mode redaction: {unguarded}"
+
+
+# Row fields that hold a key fingerprint or a provider's id of a key, and what
+# makes them safe to draw.  A name redactor alone does not cover them.
+_KEY_FIELDS = {"fingerprint", "public_fingerprint", "key_pair_id"}
+_DRAWS_CHOICES = {"add_row", "set_options", "append", "_refresh_select"}
+_KEY_FIELD_ALLOWLIST = {
+    "screens/ca.py::_break_glass_options":
+        "Builds the picker's labels; CAScreen scrubs every label when it is set.",
+    "screens/vault_import_modal.py::_record_import":
+        "Keeps the reference of an imported key; _display scrubs it where it is drawn.",
+}
+_KEY_FIELD_GUARDS = re.compile(
+    r"display_fingerprint|display_key_id|placement_display|redact_key_fingerprint"
+    r"|redact_key_id|redact_vault_id|scrub|_hidden\b|_display\b|_display_name\b|\('Hidden'\)"
+)
+
+
+def _reads_key_field(node: ast.AST) -> bool:
+    if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+        key = node.slice
+    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+          and node.func.attr == "get" and node.args):
+        key = node.args[0]
+    else:
+        return False
+    return isinstance(key, ast.Constant) and key.value in _KEY_FIELDS
+
+
+def test_drawn_key_fingerprints_and_ids_are_redacted_in_demo_mode() -> None:
+    """A function that lists a key's fingerprint or provider id passes it
+    through a redactor that knows these values."""
+    unguarded = []
+    for directory in _TARGET_DIRS:
+        for path in sorted((_SRC_ROOT / directory).rglob("*.py")):
+            for func in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                nodes = list(ast.walk(func))
+                draws = any(
+                    isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and n.func.attr in _DRAWS_CHOICES
+                    for n in nodes
+                )
+                if draws and any(map(_reads_key_field, nodes)) \
+                        and not _KEY_FIELD_GUARDS.search(ast.unparse(func)):
+                    unguarded.append(f"{path.relative_to(_SRC_ROOT)}::{func.name}")
+    unguarded = [name for name in unguarded if name not in _KEY_FIELD_ALLOWLIST]
+    assert not unguarded, f"Key fingerprints or ids drawn in clear in demo mode: {unguarded}"

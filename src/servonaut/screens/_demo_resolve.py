@@ -19,7 +19,8 @@ from servonaut.providers.descriptors import UNKNOWN, descriptor_for, row_family
 # Defined outside the screens package so services and widgets can show demo
 # text without importing the package (which imports them back).
 from servonaut.utils.demo_display import (  # noqa: F401
-    connection_instance, display_text, fleet_rows, real_fleet_rows, team_rows,
+    connection_instance, display_fingerprint, display_key_id, display_text, fleet_rows, real_fleet_rows,
+    team_rows,
 )
 
 logger = logging.getLogger(__name__)

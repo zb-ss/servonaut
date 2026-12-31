@@ -207,6 +207,14 @@ _UUID_RE = re.compile(
 _SHA256_RE = re.compile(r"SHA256:(?:[A-Za-z0-9+/]{43}(?![A-Za-z0-9+/=])|[A-Za-z0-9+/]{8,42}(?=…))")
 # The characters of a fingerprint that a shortened form still shows.
 _SHA256_HEAD = 12
+# The colon form of an MD5 fingerprint: exactly 16 pairs, so neither a MAC
+# address (6 pairs), a SHA-1 fingerprint (20) nor an IPv6 address matches.
+_MD5_RE = re.compile(
+    r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]{2}:)((?:MD5:)?)([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){15})"
+    r"(?![0-9A-Za-z]|:[0-9A-Fa-f]{2}(?![0-9A-Za-z]))"
+)
+# An AWS key pair id.
+_KEY_PAIR_ID_RE = re.compile(r"key-[0-9a-f]{8,}")
 _ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 # Shapes of vault identifiers.  Not part of ``scrub_stream``: logs are full of
@@ -345,6 +353,7 @@ class RedactionService:
         self._ids_pattern: Optional[tuple[int, re.Pattern]] = None
         # Fingerprint and identifier stand-ins emitted (idempotence).
         self._fake_sha256: set[str] = set()
+        self._fake_md5: set[str] = set()
         self._fake_vault_ids: set[str] = set()
         self._ip_cache: dict[str, str] = {}
         self._ipv6_cache: dict[str, str] = {}
@@ -490,6 +499,45 @@ class RedactionService:
             return f"SHA256:{fake}"
 
         return _SHA256_RE.sub(swap, text)
+
+    def redact_md5(self, text: str) -> str:
+        """MD5 fingerprints (``b7:2f:…``, also after ``MD5:``) as stand-ins of the same shape."""
+        def swap(match: re.Match) -> str:
+            prefix, pairs = match.group(1), match.group(2).lower()
+            if pairs in self._fake_md5:
+                return match.group(0)
+            digits = _fake_hex(pairs, 32)
+            fake = ":".join(digits[at:at + 2] for at in range(0, 32, 2))
+            self._fake_md5.add(fake)
+            return prefix + fake
+
+        return _MD5_RE.sub(swap, text)
+
+    def redact_key_fingerprint(self, value: str) -> str:
+        """A stand-in for a field that holds one key fingerprint, in any form.
+
+        ``SHA256:…`` and MD5 forms get the same stand-in as in free text.
+        Other forms (SHA-1 pairs, bare base64 or hex) keep their separators.
+        """
+        if not value:
+            return value
+        shown = self.redact_md5(self.redact_sha256(value))
+        if shown != value or _MD5_RE.fullmatch(value) or _SHA256_RE.fullmatch(value):
+            return shown
+        count = sum(char.isalnum() for char in value)
+        plain = "".join(char for char in value if char.isalnum())
+        if all(char in "0123456789abcdefABCDEF" for char in plain):
+            fake = _fake_hex(value, count)
+        else:
+            fake = _derived(value, _ALNUM, count)
+        replacements = iter(fake)
+        return "".join(next(replacements) if char.isalnum() else char for char in value)
+
+    def redact_key_id(self, value: str) -> str:
+        """A stand-in for a provider's id of an SSH key."""
+        if _KEY_PAIR_ID_RE.fullmatch(value):
+            return "key-" + _fake_hex(value, len(value) - len("key-"))
+        return self.redact_identifier(value)
 
     def redact_vault_id(self, value: str) -> str:
         """A stand-in of the same shape for one identifier or fingerprint.
@@ -1163,9 +1211,19 @@ class RedactionService:
                 return m.group(0)
             return f"2001:db8::/{prefix}"
 
-        text = _IPV6_CIDR_RE.sub(_replace_cidr, text)
-        text = _IPV6_COMPRESSED_RE.sub(_replace_compressed, text)
-        return _IPV6_RE.sub(_replace, text)
+        def _addresses(part: str) -> str:
+            part = _IPV6_CIDR_RE.sub(_replace_cidr, part)
+            part = _IPV6_COMPRESSED_RE.sub(_replace_compressed, part)
+            return _IPV6_RE.sub(_replace, part)
+
+        # An MD5 stand-in is colon-separated hex too: it is not read as an address.
+        out, done = [], 0
+        for match in _MD5_RE.finditer(text):
+            if match.group(2) in self._fake_md5:
+                out += (_addresses(text[done:match.start()]), match.group(0))
+                done = match.end()
+        out.append(_addresses(text[done:]))
+        return "".join(out)
 
     def redact_ecr_host(self, text: str) -> str:
         """Replace the AWS account-ID component in ECR hostnames.
@@ -1233,6 +1291,7 @@ class RedactionService:
           1. memory.redaction.default_redactor — secrets first (API keys, JWTs …)
           1b. self.redact_learned_names   — names the screens have read
           1c. self.redact_sha256          — SHA256: fingerprints
+          1d. self.redact_md5             — MD5 fingerprints (16 hex pairs)
           2. self.redact_text             — IPv4 → RFC 5737 doc-range
           2b. self.redact_dashed_ip       — ip-A-B-C-D fragments, same mapping
           3. self.redact_arn              — ARN account-id → 000000000000
@@ -1284,6 +1343,7 @@ class RedactionService:
             text = default_redactor(text)
             text = self.redact_learned_names(text)
             text = self.redact_sha256(text)
+            text = self.redact_md5(text)
             text = self.redact_text(text)
             text = self.redact_dashed_ip(text)
             text = self.redact_ec2_ids(text)
