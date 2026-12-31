@@ -235,7 +235,7 @@ _ID_HEAD = 8
 # Names the app itself gives: hiding them would change ordinary sentences.
 _APP_NAMES = frozenset({
     "Personal", "Personal vault", "Team vault", "Vault", "Unnamed", "Unnamed vault",
-    "Servonaut", "this computer",
+    "Servonaut", "this computer", "Recovery key", "Identity recovery key",
 })
 _SHORTEST_NAME = 3
 # Text a learned name is never swapped inside: the rules for email, URLs, home folders and log groups handle it.

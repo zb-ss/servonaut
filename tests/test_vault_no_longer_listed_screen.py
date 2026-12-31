@@ -275,6 +275,15 @@ def test_the_copy_with_stand_ins_keeps_all_but_the_names() -> None:
     assert for_demo(app, run) is run
 
 
+@pytest.mark.parametrize("label", ["Recovery key", "Identity recovery key"])
+def test_the_label_the_app_suggests_stays_readable(label: str) -> None:
+    """It says nothing about anybody, and the same words are on the screens."""
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+    text = f"{label}: the key {quoted_label(label)} opens the vault."
+
+    assert scrub_for_demo(app, text) == text
+
+
 @pytest.mark.parametrize("name", ["Qx", "42", "张伟"])
 @pytest.mark.parametrize("quotes", ['""', "“”"])
 def test_a_very_short_name_is_hidden_between_quotation_marks(name: str, quotes: str) -> None:
