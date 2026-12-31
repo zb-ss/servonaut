@@ -239,10 +239,11 @@ _APP_NAMES = frozenset({
 })
 _SHORTEST_NAME = 3
 Span = tuple[int, int]
-# What the rules after the one for learned names replace as a whole.
-_REPLACED_WHOLE = (_EMAIL_RE, _HOME_PATH_RE, _USERS_PATH_RE, _LOG_GROUP_RE, _S3_URI_RE, _ECR_HOST_RE, _IPV4_RE)
-# These leave some of what they match alone, a clock time for instance.
-_REPLACED_MOSTLY = (_IPV6_COMPRESSED_RE, _IPV6_RE, _SHA256_RE, _MD5_RE)
+# The rules after the one for learned names, with the group each of them always replaces.
+# Group 0 is for a rule that keeps nothing but fixed words ("/home/").
+_REPLACED = ((_EMAIL_RE, 0), (_HOME_PATH_RE, 0), (_USERS_PATH_RE, 0), (_LOG_GROUP_RE, 2), (_S3_URI_RE, 1))
+# These keep a part of what they match, or leave some of it alone: a region, a clock time, an example address.
+_REPLACED_MOSTLY = (_ECR_HOST_RE, _IPV4_RE, _IPV6_COMPRESSED_RE, _IPV6_RE, _SHA256_RE, _MD5_RE)
 
 
 class _Token(NamedTuple):
@@ -264,8 +265,8 @@ def _cut(one: Span, other: Span) -> bool:
 
 
 def _tokens(text: str) -> Iterator[_Token]:
-    for pattern in _REPLACED_WHOLE:
-        yield from (_Token(found.span(), (found.span(),)) for found in pattern.finditer(text))
+    for pattern, group in _REPLACED:
+        yield from (_Token(found.span(), (found.span(group),)) for found in pattern.finditer(text))
     for pattern in _REPLACED_MOSTLY:
         yield from (_Token(found.span()) for found in pattern.finditer(text))
     for link in _URL_RE.finditer(text):
@@ -559,9 +560,9 @@ class RedactionService:
                 longest_first = sorted(names, key=len, reverse=True)
                 # A stand-in is kept as it is, so a second pass changes nothing.
                 kept = "|".join(map(re.escape, sorted(set(fakes), key=len, reverse=True)))
+                real = f"(?:{'|'.join(map(re.escape, longest_first))})(?![\\w-])"
                 pattern = re.compile(  # looks ahead only: names that overlap are all found
-                    rf"(?<![\w-])(?=(?P<keep>(?:{kept})(?![\w-]))"
-                    rf"|(?P<name>(?:{'|'.join(map(re.escape, longest_first))})(?![\w-])))"
+                    rf"(?<![\w-])(?:(?=(?P<keep>(?:{kept})(?![\w-])))(?=(?P<longer>{real})?)|(?=(?P<name>{real})))"
                 )
             self._learned_pattern = (key, pattern)
         return self._learned_pattern[1]
@@ -602,9 +603,10 @@ class RedactionService:
         kept = 0
         for match in pattern.finditer(text):
             if match["keep"] is not None:
-                kept = match.end("keep")
-            elif match.start() >= kept:
-                names[match.span("name")] = self._learned_fakes[match["name"]]
+                kept = max(kept, match.end("keep"))
+            group = "name" if match["keep"] is None else "longer"
+            if match[group] is not None and match.end(group) > kept:  # else it is a part of a stand-in
+                names[match.span(group)] = self._learned_fakes[match[group]]
         if not names:
             return text
         out: list[str] = []

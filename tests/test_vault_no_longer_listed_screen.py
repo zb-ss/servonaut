@@ -223,14 +223,17 @@ def test_a_name_never_uncovers_what_another_rule_hides(name: str, text: str) -> 
     ("Zelda https://example.org/z", "Zelda https://example.org/z?token=quill"),
     ("Zelda zed@example.org", "Zelda zed@example.org.quill.example"),
     ("z Zelda", "https://quill.example.org/z Zelda"), ("/aws/lambda/zelda quill", "/aws/lambda/zelda quill"),
-], ids=["folder", "link goes on", "address goes on", "begins in a link", "log group"])
+    ("/aws/zelda/quill", "/aws/zelda/quill"), ("/aws/zelda", "/aws/zelda/quill"), ("zelda", "/aws/zelda/quill"),
+    ("s3://zelda", "s3://zelda.quill"), ("203.0.113.7", "203.0.113.7"),
+], ids=["folder", "link goes on", "address goes on", "begins in a link", "log group", "whole log group",
+        "start of a log group", "inside a log group", "start of a bucket", "example address"])
 def test_a_name_with_a_folder_a_link_or_an_address_in_it_goes_as_a_whole(name: str, text: str) -> None:
     app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
     learn(app, "key", name)
 
     shown = scrub_for_demo(app, f"The key ({text}) is ready.")
 
-    assert not re.search("zelda|quill", shown, re.IGNORECASE), shown
+    assert not re.search("zelda|quill", shown, re.IGNORECASE) and name not in shown, shown
     assert re.fullmatch(r"The key \(\S+\)? is ready\.", shown), shown
     assert scrub_for_demo(app, shown) == shown
 
@@ -253,6 +256,17 @@ def test_nothing_stays_of_what_a_name_cuts(names: list[str], text: str) -> None:
     assert not re.search(r"zelda|quill|mutton|10\.20|30\.40", shown, re.IGNORECASE), shown
     assert re.fullmatch(r"The key (at )?\S+ is ready\.", shown), shown
     assert scrub_for_demo(app, shown) == shown
+
+
+def test_a_name_that_begins_like_a_stand_in_is_hidden_whole() -> None:
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+    learn(app, "person", "Kim")
+    stand_in = scrub_for_demo(app, "Kim")
+    learn(app, "person", f"{stand_in} Zelda")
+
+    shown = scrub_for_demo(app, f"Kim, {stand_in} Zelda, {stand_in}")
+
+    assert "Zelda" not in shown and shown.startswith(f"{stand_in}, ") and shown.endswith(f", {stand_in}")
 
 
 def test_an_address_with_an_apostrophe_is_hidden_whole_and_quotation_marks_stay() -> None:
