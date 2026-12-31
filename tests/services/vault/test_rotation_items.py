@@ -110,6 +110,8 @@ class _Service:
                  people: tuple[_Person, ...] = (OWNER, ADMIN, MEMBER), signed_rows: bool = False,
                  vault_id: str = VAULT_ID) -> None:
         self.items = {item["item_id"]: item for item in items}
+        #: Whom the service says it made no grant for.
+        self.skips: Any = []
         self.signed_rows, self.fetched, self.rotations = signed_rows, [], []
         self.posts, self.deletes, self.listed = [], [], 0
         self.revisions: dict[str, int] = {}
@@ -194,7 +196,7 @@ class _Service:
             self.items[row["item_id"]].update(
                 key_version=2, wrapped_item_key=row["wrapped_item_key"], wrap_signature=row["wrap_signature"],
                 wrapper_identity_id=OWNER.identity_id)
-        return {"current_version": 2}
+        return {"current_version": 2, "skipped_recipients": self.skips}
 
     async def read(self, item_id: str = ITEM_ID) -> str:
         vault = await self.client.get_vault(self.vault_id)

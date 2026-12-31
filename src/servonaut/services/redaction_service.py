@@ -165,7 +165,8 @@ _S3_URI_RE = re.compile(r"s3://([a-z0-9][a-z0-9\-\.]{2,62}[a-z0-9])")
 # first by the URL regex (order matters in scrub_stream pipeline).
 # Idempotent: local parts already in _fake_names pass through unchanged.
 _EMAIL_RE = re.compile(
-    r"\b([A-Za-z0-9._%+\-]+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b"
+    # An apostrophe only between two letters (o'brien): elsewhere it is a quotation mark.
+    r"\b((?:[A-Za-z0-9._%+\-]|(?<=[A-Za-z0-9])['’](?=[A-Za-z0-9]))+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b"
 )
 
 
@@ -237,8 +238,16 @@ _APP_NAMES = frozenset({
     "Servonaut", "this computer",
 })
 _SHORTEST_NAME = 3
-# Text a learned name is never swapped inside: the email and URL rules handle it.
-_WHOLE_TOKENS = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|https?://[^\s'\"<>]+"
+# Text a learned name is never swapped inside: the rules for email, URLs, home folders and log groups handle it.
+_WHOLE_TOKENS = "|".join((
+    r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", r"https?://[^\s'\"<>]+",
+    r"/(?:home|Users)/[^/\s:'\"]+", r"/aws/[a-z0-9\-]+/[A-Za-z0-9\-_./]+",
+))
+
+
+def is_app_name(name: str) -> bool:
+    """Whether *name* is a word of the app, which says nothing about anybody."""
+    return name.strip() in _APP_NAMES
 
 
 def is_learnable_name(name: object) -> bool:
@@ -247,7 +256,7 @@ def is_learnable_name(name: object) -> bool:
         return False
     plain = name.strip()
     return (
-        len(plain) >= _SHORTEST_NAME and not plain.isdigit() and plain not in _APP_NAMES
+        len(plain) >= (_SHORTEST_NAME if plain.isascii() else 2) and not plain.isdigit() and plain not in _APP_NAMES
         and _EMAIL_RE.fullmatch(plain) is None
     )
 
@@ -281,6 +290,8 @@ class LearnedNames:
     def __init__(self) -> None:
         #: Real name to the kind of stand-in it gets, in the order learned.
         self.names: dict[str, str] = {}
+        #: Names too short or too plain to be swapped anywhere: only where they stand in quotation marks.
+        self.quoted: dict[str, str] = {}
         self.ids: set[str] = set()
         #: Another way a name is written to the name it shares a stand-in with.
         self.aliases: dict[str, str] = {}
@@ -290,15 +301,19 @@ class LearnedNames:
     def learn(self, kind: str, names) -> None:
         """Remember *names*; *kind* ``"key"`` gets a key stand-in, others a name."""
         for name in names:
-            if is_learnable_name(name) and name.strip() not in self.names:
-                self.names[name.strip()] = kind
-                self.version += 1
+            if is_learnable_name(name):
+                if name.strip() not in self.names:
+                    self.names[name.strip()] = kind
+                    self.version += 1
+            elif isinstance(name, str) and name.strip() and name.strip() not in _APP_NAMES:
+                self.quoted.setdefault(name.strip(), kind)
 
     def learn_forms(self, kind: str, forms) -> None:
         """Remember one name in the several ways it is written."""
         primary = None
         for form in forms:
             if not is_learnable_name(form):
+                self.learn(kind, [form])
                 continue
             plain = form.strip()
             if primary is None:
@@ -479,10 +494,24 @@ class RedactionService:
         plain = name.strip()
         if plain in self._learned.names:
             return self._stand_in_for(plain, self._learned.names[plain])
-        return self.redact_name(plain)
+        fake = self.redact_key_name(plain) if kind == "key" else self.redact_name(plain)
+        self._fake_names.add(fake)
+        return fake
+
+    def is_stand_in(self, name: str) -> bool:
+        return name.strip() in self._fake_names
+
+    def stand_in_number(self, user_id: object) -> int:
+        """Another number for a user's, always the same one."""
+        return 100 + _hash_int(f"user {user_id}", 9900)
 
     def redact_learned_names(self, text: str) -> str:
         """Swap every learned name in *text*: whole words, case as written."""
+        if quoted := self._learned.quoted:
+            names = "|".join(map(re.escape, sorted(quoted, key=len, reverse=True)))
+            text = re.sub(  # in quotation marks, straight or as the screens write them
+                f"(?<=[\"“„])(?:{names})(?=[\"“”])",
+                lambda match: self.whole_stand_in(quoted[match[0]], match[0]), text)
         pattern = self._names_pattern()
         if pattern is None:
             return text
@@ -1273,6 +1302,12 @@ class RedactionService:
             fake_local = self.redact_name(local)
             return f"{fake_local}@example.com"
         return _EMAIL_RE.sub(_replace, text)
+
+    def whole_email(self, address: str) -> str:
+        """The stand-in for *address* alone, also for one the pattern would only find a part of."""
+        if _EMAIL_RE.fullmatch(address):
+            return self.redact_email(address)
+        return f"{self.redact_name(address)}@example.com"
 
     def redact_resource_name(self, text: str) -> str:
         """Redact S3 bucket names via explicit s3:// URIs only.

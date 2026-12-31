@@ -83,10 +83,62 @@ async def test_a_key_changed_elsewhere_meanwhile_starts_the_list_anew(tmp_path: 
     vault = service.vault
     service.leaves(MEMBER)
     before = service.client._state.load()[key_holders.SECTION]
-    key_holders.note_change(service.client._state, vault, 2, [OWNER.user_id])
+    key_holders.note_change(service.client._state, vault, 2, [OWNER.user_id], {"skipped_recipients": []})
 
     assert before[VAULT_ID]["version"] == 1
     assert key_holders.no_longer_listed(service.client._state, {**vault, "current_version": 2}, 1) == []
+
+
+@pytest.mark.asyncio
+async def test_somebody_the_service_made_no_grant_for_is_never_named(tmp_path: Path) -> None:
+    """Taken off the team while the change waited for an answer: the new key never reached them."""
+    service = _team(tmp_path)
+    service.skips = [{"user_id": MEMBER.user_id, "status": "not_eligible"}]
+
+    result = await service.rotation.rotate(VAULT_ID)
+
+    assert MEMBER.user_id in {grant["recipient_user_id"] for grant in service.rotations[0]["grants"]}
+    held = _held(service)
+    assert held["version"] == 2 and _ids(held) == {str(OWNER.user_id), str(ADMIN.user_id)}
+    service.leaves(MEMBER)
+    now = {**service.vault, "current_version": 2}
+    assert key_holders.no_longer_listed(service.client._state, now, OWNER.user_id) == []
+    assert "no_longer_listed" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skips", [None, "nobody", [1], [{"user": 7}], [{"user_id": "7"}]], ids=repr)
+async def test_an_answer_that_does_not_say_who_was_left_out_leaves_it_to_the_next_read(tmp_path: Path, skips) -> None:
+    service = _team(tmp_path)
+    await service.client.get_vault(VAULT_ID)
+    service.skips = skips
+
+    await service.rotation.rotate(VAULT_ID)
+
+    assert _held(service)["version"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_read_since_the_change_stands(tmp_path: Path) -> None:
+    service = _team(tmp_path)
+    state, before = service.client._state, {**service.vault, "roster": [dict(row) for row in service.vault["roster"]]}
+    people = {str(OWNER.user_id): {"name": "Olive", "email": ""}}
+    state.update(lambda document: document.update(
+        {key_holders.SECTION: {VAULT_ID: {"version": 2, "people": people}}}))
+
+    key_holders.note_change(state, before, 2, [ADMIN.user_id, MEMBER.user_id], {"skipped_recipients": []})
+
+    assert _held(service)["people"] == people
+
+
+@pytest.mark.parametrize(
+    ("number", "end"), [(5, "Person 5 (user 5)."), (6, "Person 5 (user 5) and 1 more."), (500, " and 495 more.")])
+def test_a_long_list_is_counted_and_kept_whole_in_the_data(number: int, end: str) -> None:
+    gone = [{"user_id": at, "display_name": f"Person {at}", "email": ""} for at in range(1, number + 1)]
+
+    said = rotation_summary({"current_version": 2, "no_longer_listed": gone})
+
+    assert end in said and len(said) < 400
 
 
 @pytest.mark.asyncio
@@ -120,9 +172,9 @@ def test_a_grant_run_and_an_ssh_key_change_say_the_line() -> None:
     gone = [{"user_id": 7, "display_name": "Sam", "email": ""}]
     run = {"vault": {"kind": "team", "name": "Ops"}, "no_longer_listed": gone, "grants_processed": False}
 
-    assert f"{_LINE}Sam." in grant_summary([run])
-    assert f'In the vault "Ops": {_LINE}Sam.' in grant_summary([run, {**run, "no_longer_listed": []}])
-    assert f"{_LINE}Sam." in vault_key_rotated_first({"vault_key_rotated": True, "no_longer_listed": gone})
+    assert f"{_LINE}Sam (user 7)." in grant_summary([run])
+    assert f'In the vault "Ops": {_LINE}Sam (user 7).' in grant_summary([run, {**run, "no_longer_listed": []}])
+    assert f"{_LINE}Sam (user 7)." in vault_key_rotated_first({"vault_key_rotated": True, "no_longer_listed": gone})
 
 
 def _released_app() -> Any:
@@ -169,7 +221,7 @@ def test_an_upgrade_says_the_line() -> None:
     result = {"vault": "the vault", "version": 2, "recipients": ["you"], "own_user_id": 1, "personal": False,
               "no_longer_listed": [{"user_id": 7, "display_name": "Sam", "email": ""}]}
 
-    assert f"{_LINE}Sam." in upgrade.describe_done(result)
+    assert f"{_LINE}Sam (user 7)." in upgrade.describe_done(result)
 
 
 @pytest.mark.asyncio

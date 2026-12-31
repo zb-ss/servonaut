@@ -673,7 +673,8 @@ class RotationService:
         _add_left_out(result, vault, left_out, newer_rule=newer_rule)
         if gone:
             result["no_longer_listed"] = gone
-        key_holders.note_change(state, vault, new_version, [grant.get("recipient_user_id") for grant in grants])
+        key_holders.note_change(
+            state, vault, new_version, [grant.get("recipient_user_id") for grant in grants], result)
         # Which vault this was, from the vault read before the change.
         result["vault"] = {key: vault.get(key) for key in ("vault_id", "name", "kind")}
         return result

@@ -42,7 +42,7 @@ from servonaut.services.vault.team_vault_client import (
     VaultRotationBlockedError,
 )
 from servonaut.utils.markup import literal
-from servonaut.utils.vault_demo import learn, learn_ids, stand_in
+from servonaut.utils.vault_demo import for_demo, learn, learn_ids, stand_in
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
@@ -420,7 +420,7 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
             *words.cannot_yet(),
             *([gap(), *steps] if steps else []),
         ]
-        if gone := no_longer_listed_sentence((self._result or {}).get("no_longer_listed")):
+        if gone := no_longer_listed_sentence(for_demo(self.app, (self._result or {}).get("no_longer_listed"))):
             lines += [gap(), line(self._scrub(gone), "$warning")]
         for key in ("reported_items_note", "earlier_change", "state_note"):
             if (self._result or {}).get(key):

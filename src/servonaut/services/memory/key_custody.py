@@ -47,6 +47,7 @@ from servonaut.services.vault.crypto import IntegrityError
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.state_lock import StateLockError
 from servonaut.services.vault.items import MEMORY_KEY
+from servonaut.services.vault.team_vault_client import VaultNoAccessError
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +304,7 @@ class MemoryKeyCustody:
         except StateLockError as exc:
             return _VaultOutcome(Resolution(
                 ResolutionKind.UNAVAILABLE, reason="vault_records_busy", error=exc))
-        except PersonalVaultUnopenable as exc:
+        except (PersonalVaultUnopenable, VaultNoAccessError) as exc:
             return _vault_failed(exc)
         except VaultUserError:
             return _VaultOutcome()  # locked: handled like an absent vault
@@ -372,7 +373,7 @@ class MemoryKeyCustody:
         except StateLockError as exc:
             return _VaultOutcome(Resolution(
                 ResolutionKind.UNAVAILABLE, reason="vault_records_busy", error=exc))
-        except PersonalVaultUnopenable as exc:
+        except (PersonalVaultUnopenable, VaultNoAccessError) as exc:
             return _vault_failed(exc)
         except VaultUserError:
             return _VaultOutcome()
