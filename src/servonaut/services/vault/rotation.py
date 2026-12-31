@@ -453,7 +453,7 @@ class RotationService:
                     typed=kept, reported_answers=reported_answers, answered=answered,
                     record=record, unattended=unattended))
             except Exception as exc:
-                if not _changed_meanwhile(exc):
+                if record.key is KeyChange.MADE or not _changed_meanwhile(exc):
                     raise
                 first = exc
             try:
@@ -466,6 +466,9 @@ class RotationService:
                     raise VaultChangedMeanwhileError(_twice_ahead(first, exc) or _twice_differed(exc)) from exc
                 raise
         except BaseException as exc:
+            if isinstance(exc, Exception) and record.key is KeyChange.MADE:  # nothing after it may hide the change
+                logger.warning("After the vault key was changed: %s", type(exc).__name__)
+                return self._with_earlier(vault_id, record.result_without(not_noted(exc)))
             names, advice = record.removed_names(), record.paper_may_be_void()
             note_key_change(exc, record.key)
             if not isinstance(exc, Exception):  # stopped by the person
@@ -583,6 +586,8 @@ class RotationService:
             met = first_recipients.judge(
                 self._vaults, vault, first_recipients.sealed_to(grants, str(identity.identity_id)), newer=False,
                 approved=approved)
+        # Read before the change: notes that cannot be read must not hide what the service answers.
+        reported = self._reported_ids(vault)
         unremoved = await self._remove_declined(vault, declined, record)
         try:
             async def send() -> dict[str, Any]:
@@ -606,13 +611,13 @@ class RotationService:
             noted = getattr(self._vaults, "send_key_change", None)
             named = {"named": met.marks} if met and met.marks else {}
             result = await (send() if noted is None else noted(vault_id, new_version, sent_hash, send, **named))
-            record.key = KeyChange.MADE
+            record.made(
+                current_version=new_version, vault={key: vault.get(key) for key in ("vault_id", "name", "kind")})
             result = {"current_version": new_version} if result is None else result
         except APIError as exc:
             if clearly_refused(exc.status, exc.code):
                 record.key = KeyChange.NOT_SENT
-            refusal = _coverage_refusal(
-                vault, exc, reported=self._reported_ids(vault))
+            refusal = _coverage_refusal(vault, exc, reported=reported)
             if refusal is None:
                 raise
             raise VaultRotationBlockedError(refusal) from exc
@@ -630,7 +635,7 @@ class RotationService:
         if notes := [note for note in (*unremoved, unnoted) if note]:
             result["state_note"] = " ".join(notes)
         if escrow_grants and (keys := keys_of_reported_identities(
-                vault, {grant["escrow_id"] for grant in escrow_grants}, self._reported_ids(vault))):
+                vault, {grant["escrow_id"] for grant in escrow_grants}, reported)):
             result["reported_recovery_keys"] = keys
         if reported_items:
             result["reported_items_note"] = reported_items

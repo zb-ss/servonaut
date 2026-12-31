@@ -737,7 +737,7 @@ async def _send(run: _Run, body: dict[str, Any], record_hash: bytes, named: tupl
     try:
         await run.client.send_key_change(
             run.vault_id, body["version"]["version"], record_hash, send, named=named)
-        run.record.key = KeyChange.MADE
+        run.record.made(vault_id=run.vault_id, version=body["version"]["version"])
     except APIError as exc:
         if clearly_refused(exc.status, exc.code):
             run.record.key = KeyChange.NOT_SENT

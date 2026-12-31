@@ -7,12 +7,13 @@ import sys
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from servonaut.services.api_client import APIError
-from servonaut.services.vault import recovery_setup
+from servonaut.services.vault import recovery_setup, recovery_use
 from servonaut.services.vault.errors import done_before, vault_failure_reason
 from servonaut.services.vault.formats import TWO
 from servonaut.services.vault.local_state import LocalStateError
@@ -95,6 +96,22 @@ async def _recovery_with_a_removal_left(path: Path) -> Run:
     owner.state.note_removed_as(VAULT, owner.key, listed_digests(owner.keys())[owner.key])
     owner.state.owe_removal_rotation(VAULT, owner.key, version=1, user_id=ALICE.user_id)
     return owner, owner.key, lambda: owner.recover(ask=_no)
+
+
+async def _recovery_that_opens_no_item(path: Path) -> Run:
+    """The key the recovery key gave opens none of the items."""
+    owner = Loser(path)
+    await owner.lose()
+
+    def closed(*_args: Any) -> bytes:
+        raise recovery_use.VaultCryptoError("no")
+
+    async def run() -> Any:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(recovery_use, "newer_items", SimpleNamespace(unwrap=closed))
+            return await owner.recover(ask=_no)
+
+    return owner, owner.key, run
 
 
 def _oops() -> APIError:
@@ -190,6 +207,8 @@ class Watched:
         judge("key change hidden", made.get("rotate") and isinstance(outcome, Recovered) and not changed)
         judge("key change asked for again", made.get("rotate") and "vault rotate" in said)
         judge("key change denied", "rotate" in made and _DENIED.search(said))
+        judge("key change suggested that cannot work", NO_ITEM_OPENS.casefold() in said.casefold() and (
+            "vault rotate" in said))
         judge("key change made up", "rotate" not in made and re.search(r"key was changed\b", said))
         judge("other keys made up", other_keys and self.prepare is not _recovery_with_another_listed)
         if self.prepare is _recovery_with_another_listed and key in made:
@@ -206,8 +225,10 @@ _DENIED = re.compile(
 _MAKES_A_KEY = (_new_key, _new_key_after_a_lost_grant)
 _ALL = (
     _new_key, _new_key_after_a_lost_grant, _later_run, _key_change, _key_change_after_a_lost_grant, _removal,
-    _recovery, _recovery_with_another_listed, _recovery_with_a_removal_left,
+    _recovery, _recovery_with_another_listed, _recovery_with_a_removal_left, _recovery_that_opens_no_item,
 )
+_REMOVES_NOTHING = (_recovery_that_opens_no_item,)
+NO_ITEM_OPENS = "not one item of the vault opens"
 
 
 @pytest.mark.asyncio
@@ -243,7 +264,8 @@ async def test_a_run_that_stops_anywhere_says_what_was_done_and_no_more(
         outcome = await watched.outcome(run)
         wrong += [f"{stop_at}, {found}" for found in watched.wrong(outcome)]
         if len(watched.sent) <= stop_at:
-            assert ("DELETE", f"/escrow/{key}") in watched.sent, "nothing stopped this run, and it removed nothing"
+            assert prepare in _REMOVES_NOTHING or ("DELETE", f"/escrow/{key}") in watched.sent, (
+                "nothing stopped this run, and it removed nothing")
             break
     else:
         pytest.fail("the run sends more requests than this test stops at")
@@ -364,7 +386,7 @@ def _again(prepare: Any, maker: Any, ask: Any) -> Awaitable[Any]:
     (_new_key, False), (_new_key_after_a_lost_grant, False), (_later_run, True), (_key_change, True),
     (_key_change_after_a_lost_grant, False), (_removal, True), (_recovery, False), (_recovery, True),
     (_recovery_with_another_listed, False), (_recovery_with_another_listed, True),
-    (_recovery_with_a_removal_left, True),
+    (_recovery_with_a_removal_left, True), (_recovery_that_opens_no_item, True),
 ], ids=lambda value: ("once", "from then on")[value] if isinstance(value, bool) else value.__name__.strip("_"))
 async def test_notes_that_cannot_be_read_hide_nothing_that_was_done(
     tmp_path: Path, prepare: Callable[[Path], Awaitable[Run]], lasting: bool, lost: bool,

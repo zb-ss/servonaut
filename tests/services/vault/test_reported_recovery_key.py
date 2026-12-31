@@ -8,7 +8,7 @@ import pytest
 
 from servonaut.services.api_client import APIError
 from servonaut.services.format2_switch import Format2Switch
-from servonaut.services.vault import crypto
+from servonaut.services.vault import crypto, rotation
 from servonaut.services.vault.command_service import _after_key_change
 from servonaut.services.vault.display import (
     grant_summary,
@@ -18,7 +18,7 @@ from servonaut.services.vault.display import (
     vault_key_rotated_first,
 )
 from servonaut.services.vault.errors import VaultUserError
-from servonaut.services.vault.local_state import VaultLocalState
+from servonaut.services.vault.local_state import LocalStateError, VaultLocalState
 from servonaut.services.vault.recovery_key_admin import remove_key
 from servonaut.services.vault.removed_keys import remove_command
 from servonaut.services.vault.roster_pins import RosterPins
@@ -510,3 +510,47 @@ def test_an_approval_prompt_says_that_the_identity_is_listed_as_reported() -> No
 
     assert "The Servonaut service lists this vault identity as reported lost or stolen." in lines
     assert not any("reported" in line for line in member_approval_lines({"user_id": 3}, "1234", False))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lasting", [False, True], ids=["once", "from then on"])
+@pytest.mark.parametrize("on", [False, True], ids=["switch off", "switch on"])
+async def test_a_key_change_is_reported_wherever_the_notes_fail_after_it(tmp_path, on, lasting) -> None:
+    """Another recovery key stays, so that there is something to say about it afterwards."""
+    for fail_at in range(60):
+        service = _vault(tmp_path / str(fail_at), _escrow(OWNER, "stays"), on=on)
+        load, reads = service.client._state.load, []
+
+        def loading() -> dict:
+            if service.rotations:
+                reads.append(1)
+                if len(reads) - 1 == fail_at or lasting and len(reads) > fail_at:
+                    raise LocalStateError("the notes can't be read")
+            return load()
+
+        service.client._state.load = loading
+        done = await service.rotation.rotate(VAULT_ID, ask=_Person(*[True] * 9) if on else None)
+
+        assert done["current_version"] == 2 and "(now version 2)" in rotation_summary(done), fail_at
+        if len(reads) <= fail_at:
+            break
+    else:
+        pytest.fail("the notes are read more often than this test looks at")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [ValueError("a sentence that could not be put together"),
+                                     APIError(status=409, code="version_conflict", message="changed")],
+                         ids=["error", "conflict"])
+async def test_whatever_fails_after_a_key_change_neither_hides_nor_repeats_it(tmp_path, monkeypatch, failure) -> None:
+    service = _vault(tmp_path, _escrow(OWNER, "stays"))
+
+    def failing(*_args, **_kwargs) -> None:
+        raise failure
+
+    monkeypatch.setattr(rotation, "_add_left_out", failing)
+
+    done = await service.rotation.rotate(VAULT_ID, ask=_Person(*[True] * 9))
+
+    assert done["current_version"] == 2 and "The key was changed" in done["state_note"]
+    assert len(service.rotations) == 1

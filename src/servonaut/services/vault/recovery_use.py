@@ -100,6 +100,7 @@ _STOPPED = "the key change stopped unexpectedly"
 _LEFT_OPEN = (
     "The vault was recovered, but its key was not changed yet. Change it with `servonaut vault rotate --vault {vault}`."
 )
+_NOT_CHANGED = "The vault was recovered, but its key was not changed."
 _NO_ANSWER = (
     "No answer came to the recovery, so it is not known whether it went through. "
     "Run it again with the same recovery key: it goes on from there."
@@ -610,10 +611,13 @@ async def _change_key(
         reason = vault_failure_reason(exc)
         if reason == type(exc).__name__:  # never a class name as the reason
             reason = str(exc) if isinstance(exc, VaultStateError) else _STOPPED
+        # A key change would stop at the first item, or at the key that was not removed.
+        may_help = not isinstance(exc, (VaultNoItemOpensError, rotation2.OtherKeysNotRemovedError))
         try:
             changed_again = await _changed_again(service._vaults, vault_id)
         except asyncio.CancelledError as stop:
-            add_done_before(stop, [_where_the_key_stands(vault_id, record), *stands([reason])])
+            where = _where_the_key_stands(vault_id, record) if may_help else _NOT_CHANGED
+            add_done_before(stop, [where, *stands([f"{reason[:1].upper()}{reason[1:].rstrip('.')}."])])
             raise
         result["reason"] = _CHANGED_AGAIN.format(vault=terminal_safe(vault_id)) if changed_again else reason
         notes += _about_typed_key(vault_id, found, record)
@@ -621,8 +625,7 @@ async def _change_key(
                 rotation2.DO_NOT_RESET not in result["reason"]):
             said = result["reason"].rstrip(".")
             result["reason"] = f"{said}. {rotation2.DO_NOT_RESET}"
-        # A key change would stop at the first item, or at the new version.
-        if not isinstance(exc, (VaultNoItemOpensError, rotation2.OtherKeysNotRemovedError)) and not changed_again:
+        if may_help and not changed_again:
             result["next"] = f"servonaut vault rotate --vault {terminal_safe(vault_id)}"
     else:
         result["vault_key_changed"] = True

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
 
 class Why(Enum):
@@ -53,6 +54,19 @@ class ChangeRecord:
     #: What is said of removals this computer could not note.
     unnoted: list[str] = field(default_factory=list)
     key: KeyChange = KeyChange.NOT_SENT
+    #: The least a change that was made reports: which vault, and its new version.
+    done: dict[str, Any] = field(default_factory=dict)
+
+    def made(self, **done: Any) -> None:
+        """The vault key was changed."""
+        self.key, self.done = KeyChange.MADE, done
+
+    def result_without(self, unfinished: str) -> dict[str, Any]:
+        """The result of a change that was made where the rest of it could not be put together."""
+        result = {**self.done, "state_note": " ".join(dict.fromkeys([*self.unnoted, unfinished]))}
+        if self.taken_back:
+            result["recovery_key_change_notes"] = list(dict.fromkeys(self.taken_back))
+        return result
 
     def removal(self, escrow_id: str, named: str, label: str, why: Why = Why.ASKED) -> Removal:
         """A removal about to be asked for."""
