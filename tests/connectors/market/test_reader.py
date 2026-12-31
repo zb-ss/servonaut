@@ -378,14 +378,16 @@ def test_nothing_else_is_forgiven_when_showing(data, now, state, error):
 
 def _bounded(data: bytes, function=read_index) -> str:
     """The refusal of *data*, reached within a time and memory bound."""
+    # Processor time, and without the tracing: a slow or busy machine doesn't decide.
+    started = time.process_time()
+    error = _refusal(function, data, _NOW, _STATE, _SETTINGS)
+    assert time.process_time() - started < 20
     tracemalloc.start()
-    started = time.perf_counter()
     try:
-        error = _refusal(function, data, _NOW, _STATE, _SETTINGS)
+        assert _refusal(function, data, _NOW, _STATE, _SETTINGS) == error
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert time.perf_counter() - started < 20  # generous: traced, on a busy machine
     assert peak < 300 * 1024 * 1024
     return error
 
@@ -424,11 +426,11 @@ def test_as_many_entries_as_fit_are_dropped_in_bounds(entry):
     count = 1_500_000 // (len(_canonical(entry)) + 1)
     data = _index_file(*([entry] * count))
     assert len(data) <= INDEX_MAX_BYTES
-    started = time.perf_counter()
+    started = time.process_time()
 
     view = read_index(data, _NOW, _STATE, _SETTINGS)[1]
 
-    assert len(view.dropped) == count and time.perf_counter() - started < 15
+    assert len(view.dropped) == count and time.process_time() - started < 15
 
 
 # -- mutations -----------------------------------------------------------------

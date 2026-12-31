@@ -501,7 +501,7 @@ def test_random_damage_only_ever_refuses():
     rng = random.Random(20270123)
     good = wheel()
     reasons, accepted = set(), 0
-    started = time.perf_counter()
+    started = time.process_time()
     for _ in range(3000):
         data = bytearray(good)
         for _ in range(rng.randint(1, 3)):
@@ -515,7 +515,7 @@ def test_random_damage_only_ever_refuses():
         accepted += 1  # times, versions and attributes are not looked at
         assert checked.manifest_bytes == MANIFEST.encode()
     assert "broken_archive" in reasons and accepted < 3000
-    assert time.perf_counter() - started < 60
+    assert time.process_time() - started < 60
 
 
 def _four_bytes_for(data: bytes, checksum: int) -> bytes:
