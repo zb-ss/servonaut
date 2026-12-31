@@ -409,14 +409,14 @@ class RotationService:
     async def rotate(
         self, vault_id: str, *, approval: Approval | None = None, recovery_key: RecoveryKeyAnswer | None = None,
         ask: KeyChangeAnswer | None = None, typed: Mapping[str, bytes] | None = None, unattended: bool = False,
-        turned_down: Mapping[str, bytes] | None = None, removed_ids: set[str] | None = None,
+        turned_down: Mapping[str, bytes] | None = None, removals: recovery_key_admin.Removals | None = None,
     ) -> dict[str, Any]:
         """Give the vault a new key version; tried once more when the vault changed meanwhile.
 
         *typed* are the recovery keys of the newer format whose printed key was
         just typed, by the digest of their public keys, and *turned_down* those
-        the person said no to.  *removed_ids* gets the id of each recovery key
-        as it is removed, however the change ends.
+        the person said no to.  *removals* gets each removal of a recovery key
+        that is asked for, however the change ends.
 
         Raises:
             VaultChangedMeanwhileError: It changed on the second attempt too.
@@ -430,7 +430,7 @@ class RotationService:
         answered = {
             RecoveryKeyQuestion(escrow_id, None, None, "owner_unknown", keys_digest=digest): False
             for escrow_id, digest in (turned_down or {}).items()}
-        removed_ids = set() if removed_ids is None else removed_ids
+        removals = recovery_key_admin.Removals() if removals is None else removals
         removed: list[str] = []  # keys already removed, to be said if the change then stops
         other_keys: list[str] = []  # those of them that were listed with other keys than printed ones
         taken_back: list[str] = []  # what is said of kept keys that were removed; a stop says it too
@@ -441,7 +441,7 @@ class RotationService:
                 return self._with_earlier(vault_id, await self._rotate_once(
                     vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved,
                     typed=kept, reported_answers=reported_answers, answered=answered,
-                    removed=removed, other_keys=other_keys, taken_back=taken_back, removed_ids=removed_ids,
+                    removed=removed, other_keys=other_keys, taken_back=taken_back, removals=removals,
                     unattended=unattended))
             except Exception as exc:
                 if not _changed_meanwhile(exc):
@@ -451,7 +451,7 @@ class RotationService:
                 return self._with_earlier(vault_id, await self._rotate_once(
                     vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved,
                     typed=kept, reported_answers=reported_answers, answered=answered,
-                    removed=removed, other_keys=other_keys, taken_back=taken_back, removed_ids=removed_ids,
+                    removed=removed, other_keys=other_keys, taken_back=taken_back, removals=removals,
                     unattended=unattended))
             except Exception as exc:
                 if _changed_meanwhile(exc):
@@ -485,7 +485,8 @@ class RotationService:
         ask: KeyChangeAnswer | None, waits: _ReadWaits, approved: list[Mapping[str, Any]],
         typed: dict[str, bytes], reported_answers: dict[tuple[str, ...], bool],
         answered: dict[RecoveryKeyQuestion, bool], removed: list[str],
-        other_keys: list[str], taken_back: list[str], removed_ids: set[str], unattended: bool = False,
+        other_keys: list[str], taken_back: list[str], removals: recovery_key_admin.Removals,
+        unattended: bool = False,
     ) -> dict[str, Any]:
         vault = await self._vaults.get_vault(vault_id)
         if not may_change_vault_key(vault):
@@ -500,7 +501,7 @@ class RotationService:
             result = await rotation2.rotate_once(
                 self, vault, approval=approval, ask=ask, waits=waits, approved=approved, typed=typed,
                 answered=answered, removed=removed, other_removed=other_keys, taken_back=taken_back,
-                removed_ids=removed_ids, unattended=unattended)
+                removals=removals, unattended=unattended)
             result.pop("reported_recovery_keys", None)  # never taken from the service
             return result
         old_key = self._vaults.open_my_grant(vault)
@@ -573,7 +574,7 @@ class RotationService:
             met = first_recipients.judge(
                 self._vaults, vault, first_recipients.sealed_to(grants, str(identity.identity_id)), newer=False,
                 approved=approved)
-        unremoved = await self._remove_declined(vault, declined, removed)
+        unremoved = await self._remove_declined(vault, declined, removed, removals)
         try:
             async def send() -> dict[str, Any]:
                 return await self._vaults._signed(
@@ -711,6 +712,7 @@ class RotationService:
 
     async def _remove_declined(
         self, vault: Mapping[str, Any], declined: Mapping[str, str], removed: list[str],
+        removals: recovery_key_admin.Removals,
     ) -> list[str]:
         """Remove what the person did not keep; the sentences about removals that could not be noted."""
         unnoted = []
@@ -719,7 +721,8 @@ class RotationService:
             await self._require_as_decided(vault, escrow_id, public_key)
             try:
                 note = await recovery_key_admin.send_removal(
-                    self._vaults, str(vault["vault_id"]), escrow_id, keys_digest=None)  # of the newer format only
+                    self._vaults, str(vault["vault_id"]), escrow_id, removals=removals,
+                    keys_digest=None)  # of the newer format only
             except recovery_key_admin.RemovalRefused as exc:
                 raise VaultRotationBlockedError(f"The vault key was not changed: {exc}") from exc
             except APIError as exc:

@@ -10,7 +10,7 @@ import pytest
 
 from servonaut.services import format2_switch
 from servonaut.services.api_client import APIError
-from servonaut.services.vault import key_change_items, recovery_use
+from servonaut.services.vault import key_change_items, recovery_use, rotation2
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.display import grant_summary
 from servonaut.services.vault.errors import done_before
@@ -269,6 +269,22 @@ async def test_a_stop_at_a_question_of_the_key_change_says_what_was_done_and_is_
     await owner.rotate()
 
     assert await recovery_reminder.lines(owner.client) == []
+
+
+@pytest.mark.asyncio
+async def test_an_older_note_of_a_removal_says_nothing_about_the_keys_listed_now(tmp_path: Path) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    owner.state.owe_removal_rotation(VAULT, owner.key, version=1, user_id=ALICE.user_id)
+    owner.service.fail[("POST", "rotate")] = (APIError(status=500, code="server_error", message="oops"), False)
+
+    done = await owner.recover(ask=says_yes([]))
+
+    assert (done["recovered"], done["vault_key_changed"]) == (True, False)
+    assert owner.key in owner.state.removal_rotation_owed(VAULT, ALICE.user_id).escrow_ids
+    assert "on your paper" not in " ".join(done.get("notes", ())), done
+    assert "recovery_keys_removed" not in done
+    assert rotation2.DO_NOT_RESET in done["reason"]  # that removal may still go through
 
 
 @pytest.mark.asyncio

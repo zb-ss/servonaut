@@ -5,6 +5,7 @@ import inspect
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
@@ -74,7 +75,7 @@ _NEWER_FORMAT = (
 )
 _NOT_CONFIRMED = (
     "The service did not confirm the removal, so it is not known whether the key is removed. This computer "
-    "treats it as removed, and the vault key is still the old one. Run `servonaut vault escrow list --vault "
+    "{noted}, and the vault key is still the old one. Run `servonaut vault escrow list --vault "
     "{vault}`: if the key is still listed, repeat `servonaut vault escrow remove --vault {vault} --key {key}`; "
     "if not, run `servonaut vault rotate --vault {vault}`."
 )
@@ -92,6 +93,20 @@ _NO_VAULT = (
 
 class RemovalRefused(VaultUserError):
     """The service clearly said no to a removal; the text is safe to show."""
+
+
+@dataclass
+class Removals:
+    """The recovery keys one run asked the service to remove, by id, however the run ends.
+
+    Kept beside this computer's notes: those can be of an earlier run, and
+    they can fail to be read when they are needed.
+    """
+
+    #: The request was sent and not clearly refused.
+    sent: set[str] = field(default_factory=set)
+    #: The service confirmed it.
+    confirmed: set[str] = field(default_factory=set)
 
 
 def _holds_current(row: Mapping[str, Any], vault: Mapping[str, Any]) -> bool | None:
@@ -295,15 +310,18 @@ async def remove_key(
     return removed
 
 
-async def send_removal(vaults: Any, vault_id: str, escrow_id: str, *, keys_digest: bytes | None) -> str | None:
+async def send_removal(
+    vaults: Any, vault_id: str, escrow_id: str, *, keys_digest: bytes | None, removals: Removals | None = None,
+) -> str | None:
     """Send the removal and remember it; a sentence if it went through and could not be noted.
 
     For a vault of the newer format the change of its key is noted first, so
     that it is made also when this run stops, and with it the public keys the
     removal is for (*keys_digest*, ``None`` if they can't be read): only those are
     removed again unasked.  A clear refusal drops the first note and leaves the
-    key marked to be removed.
+    key marked to be removed.  *removals* gets what became of it in this run.
     """
+    made = Removals() if removals is None else removals
     path = f"/api/v1/vaults/{vault_id}/escrow/{escrow_id}"
     vaults.refuse_change("DELETE", path)  # what stops here was never sent
     vaults._state.note_removed_as(vault_id, escrow_id, keys_digest)
@@ -314,10 +332,14 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str, *, keys_diges
         owed = vaults._state.removal_rotation_owed(vault_id, user_id)
         earlier = owed is not None and escrow_id in owed.escrow_ids  # an accepted removal still owes its change
         vaults._state.owe_removal_rotation(vault_id, escrow_id, version=chain.head.version, user_id=user_id)
+    asked_before = escrow_id in made.sent
+    made.sent.add(escrow_id)
     try:
         await vaults._signed("DELETE", path)
     except APIError as exc:
         if removal_refused(exc.status, exc.code):
+            if not asked_before:
+                made.sent.discard(escrow_id)
             if chain is not None and not earlier:
                 vaults._state.forget_removal_rotation(
                     vault_id, escrow_id, user_id=user_id, status=exc.status, code=exc.code)
@@ -331,6 +353,7 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str, *, keys_diges
     except BaseException as exc:  # stopped while the request was out
         add_done_before(exc, [str(_not_confirmed(vaults, vault_id, escrow_id))])
         raise
+    made.confirmed.add(escrow_id)
     try:
         vaults._state.remember_removed_recovery_key(vault_id, escrow_id, confirmed_on=date.today().isoformat())
     except Exception as exc:  # noqa: BLE001 - the key is removed; only the note is missing
@@ -373,7 +396,10 @@ async def take_back_unused(vaults: Any, vault_id: str, escrow_id: str, *, keys_d
         confirmed = date.today().isoformat()
     except Exception as exc:  # noqa: BLE001 - the caller says that it may still be listed
         logger.warning("A recovery key was not removed: %s", type(exc).__name__)
-    vaults._state.remember_removed_recovery_key(vault_id, escrow_id, confirmed_on=confirmed)
+    try:
+        vaults._state.remember_removed_recovery_key(vault_id, escrow_id, confirmed_on=confirmed)
+    except Exception as exc:  # noqa: BLE001 - what became of the key is said either way
+        logger.warning("A removal could not be noted: %s", type(exc).__name__)
     return bool(confirmed)
 
 
@@ -410,5 +436,11 @@ def _newer_chain(vaults: Any, vault_id: str) -> VerifiedChain | None:
 
 
 def _not_confirmed(vaults: Any, vault_id: str, escrow_id: str) -> VaultUserError:
-    vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
-    return VaultUserError(_NOT_CONFIRMED.format(vault=terminal_safe(vault_id), key=command_key(escrow_id)))
+    noted = "treats it as removed"
+    try:
+        vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
+    except Exception as exc:  # noqa: BLE001 - that the removal may have gone through is said either way
+        logger.warning("A removal could not be noted: %s", type(exc).__name__)
+        noted = f"could not note that ({vault_failure_reason(exc).rstrip('.')})"
+    return VaultUserError(_NOT_CONFIRMED.format(
+        noted=noted, vault=terminal_safe(vault_id), key=command_key(escrow_id)))

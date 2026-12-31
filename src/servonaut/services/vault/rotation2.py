@@ -128,8 +128,8 @@ class _Run:
     other_removed: list[str] = field(default_factory=list)
     #: What is said of kept keys that were taken back; kept across attempts.
     taken_back: list[str] = field(default_factory=list)
-    #: The ids of all the keys removed; kept across attempts.
-    removed_ids: set[str] = field(default_factory=set)
+    #: Every removal asked for, by id; kept across attempts.
+    removals: recovery_key_admin.Removals = field(default_factory=recovery_key_admin.Removals)
 
     @property
     def vault_id(self) -> str:
@@ -156,7 +156,7 @@ class _Run:
 async def rotate_once(
     service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
     approved: list[Any], typed: dict[str, bytes], answered: dict[RecoveryKeyQuestion, bool], removed: list[str],
-    other_removed: list[str], taken_back: list[str], removed_ids: set[str], unattended: bool = False,
+    other_removed: list[str], taken_back: list[str], removals: recovery_key_admin.Removals, unattended: bool = False,
 ) -> dict[str, Any]:
     """Give a vault of the newer format a new key version.
 
@@ -172,7 +172,7 @@ async def rotate_once(
     identity = current_identity(client._identity_store)
     run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed,
                answered=answered, removed=removed, other_removed=other_removed, taken_back=taken_back,
-               removed_ids=removed_ids)
+               removals=removals)
     run.settle()
     _ask_everybody_after_recovery(run)
     if unattended:
@@ -615,14 +615,13 @@ async def _remove(run: _Run, escrow_id: str, keys_digest: bytes | None) -> None:
     recovery_key_admin.require_opens_here(run.client, run.vault)
     try:
         unnoted = await recovery_key_admin.send_removal(
-            run.client, run.vault_id, escrow_id, keys_digest=keys_digest)
+            run.client, run.vault_id, escrow_id, keys_digest=keys_digest, removals=run.removals)
     except recovery_key_admin.RemovalRefused as exc:
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}{exc}") from exc
     except APIError as exc:
         raise VaultRotationBlockedError(
             f"{_NOT_CHANGED}a recovery key could not be removed. Remove it with "
             f"{remove_command(run.vault, escrow_id)}.") from exc
-    run.removed_ids.add(escrow_id)
     if unnoted:
         run.unnoted.append(unnoted)
 

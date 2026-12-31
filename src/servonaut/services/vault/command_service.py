@@ -4301,8 +4301,8 @@ class VaultCommandService:
         if stopped or _verified_newer(self.vaults, vault_id):
             return await recovery_use.recover(
                 self.rotation, vault_id, escrow_key, ask=ask,
-                key_change=lambda answer, typed, declined, removed: self.rotation.rotate(
-                    vault_id, ask=answer, typed=typed, turned_down=declined, removed_ids=removed))
+                key_change=lambda answer, typed, declined, removals: self.rotation.rotate(
+                    vault_id, ask=answer, typed=typed, turned_down=declined, removals=removals))
         switch = getattr(self.vaults, "_switch", None)
         if switch is not None and switch.ready and escrow_key.strip().upper().startswith("SVTR2"):  # a step back
             raise VaultUserError(NEWER_KEY_OLDER_VAULT)

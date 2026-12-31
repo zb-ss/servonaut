@@ -17,8 +17,7 @@ from typing import Any
 from servonaut.services.api_client import APIError
 
 from . import key_change_items, recovery_key_admin, rotation2, upgrade
-from .chain import VaultRefused, VerifiedChain, VerifiedRecoveryKey
-from .crypto import VaultCryptoError
+from .chain import VerifiedChain, VerifiedRecoveryKey
 from .display import first_recipients_sentence, terminal_safe
 from .errors import CONTACT_URL, VaultUserError, add_done_before, vault_failure_reason
 from .format2_state import clearly_refused
@@ -647,11 +646,14 @@ async def _make_another(
             elif escrow_id not in done.other:
                 notes = [*notes, _TAKEN_NOT_AS_MADE]
         result["recovery_keys_line"] = after.line()
-    except (VaultRefused, VaultCryptoError, VaultUserError, APIError) as exc:
+    except Exception as exc:  # noqa: BLE001 - the new key is made, and what is known of it is said
         logger.warning("Which recovery keys open the vault could not be read: %s", type(exc).__name__)
     if notes:
         result["notes"] = notes
-    mark_told(client, vault_id, told)
+    try:
+        mark_told(client, vault_id, told)
+    except Exception as exc:  # noqa: BLE001 - it is said once more by the next run
+        logger.warning("What was said about recovery keys could not be noted: %s", type(exc).__name__)
     return result
 
 
