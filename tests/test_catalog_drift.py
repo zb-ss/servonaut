@@ -27,6 +27,8 @@ CATALOG_EXCLUDED_CLI_ONLY: frozenset[str] = frozenset({
     "mcp_tool_call",
     "check_status",
     "get_server_info",
+    # Connectors run on the user's computer; only the local MCP server has them.
+    "connector_tool_info",
     "hetzner_list_networks",
     "hetzner_get_network",
     "hetzner_get_network_action_status",

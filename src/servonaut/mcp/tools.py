@@ -14,10 +14,11 @@ import secrets
 import time
 from collections import deque
 from pathlib import PurePosixPath
-from typing import Any, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from servonaut.config.accounts import AWS, HETZNER, HETZNER_ROBOT, OVH, PROVIDER_TITLES, primary_label
 from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig, mutation_confirm_ttl_seconds
+from servonaut.connectors.hand_added import drop_hidden, hidden_custom_ids
 from servonaut.mcp.audit import note_call_host
 from servonaut.mcp.guards import log_path_problem
 from servonaut.mcp.hetzner_audit import ConfirmationDenied, audit_ids
@@ -141,6 +142,9 @@ from servonaut.utils.ssh_option_policy import SSHOptionRefused
 from servonaut.services.scan_service import ScanConnectionError
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from servonaut.connectors.tools import ConnectorTools
 
 
 # Headers agents may override on api_request. Everything else is dropped
@@ -529,6 +533,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                  shared_memory_reader=None,
                  team_merge=None) -> None:
         self._config_manager = config_manager
+        self._connector_tools: Optional["ConnectorTools"] = None  # made when asked
         # Runs the team-copy merge before a memory tool reads or changes a
         # record (a HeadlessTeamMerge). None in the app, which runs its own.
         self._team_merge = team_merge
@@ -667,6 +672,21 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         from servonaut.config.accounts import aws_enabled
 
         return aws_enabled(self._config_manager.get())
+
+    @property
+    def connector_tools(self) -> "ConnectorTools":
+        """The tools of installed connectors; one object for the session."""
+        if self._connector_tools is None:
+            from servonaut.connectors.tools import ConnectorTools
+
+            self._connector_tools = ConnectorTools(
+                self._config_manager.get, self._guard, self._audit,
+            )
+        return self._connector_tools
+
+    async def connector_tool_info(self, tool: str) -> str:
+        """What a connector says about one of its tools."""
+        return await self.connector_tools.info(tool)
 
     def refusal(self, name: str) -> Optional[str]:
         """Why tool *name* cannot run now (audited), or None.
@@ -1352,6 +1372,20 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         key = account.strip().lower()
         return [row for row in rows if row_account_key(row) == key]
 
+    def _without_hidden(self, rows: List[Dict], region: str, state: str) -> List[Dict]:
+        """*rows* without the hand-added servers the user hid.
+
+        Only a server this listing shows, with *region* and *state* applied,
+        can stand in for a hidden one.
+        """
+        shown = [
+            row for row in rows
+            if (not region or row.get('region') == region)
+            and (not state or row.get('state') == state)
+        ]
+        section = self._config_manager.get().connectors
+        return drop_hidden(rows, hidden_custom_ids(shown, section))
+
     async def list_instances(
         self, region: str = "", state: str = "", account: str = "",
     ) -> str:
@@ -1372,9 +1406,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         else:
             # A team's shared server that is also one of the user's own is
             # listed once, as the user's own server.
-            instances = fold_shared_rows(
-                await self._directory.all_instances() + await self._shared_server_rows()
-            )
+            instances = fold_shared_rows(self._without_hidden(
+                await self._directory.all_instances() + await self._shared_server_rows(),
+                region, state,
+            ))
         listed = instances  # before the filters below hide rows
         if region:
             instances = [i for i in instances if i.get('region') == region]

@@ -1,0 +1,34 @@
+contract = 1
+id = "community/harborcloud"
+family = "harborcloud"
+title = "Harbor Cloud"
+version = "0.1.0"
+summary = "Lists servers in every zone and starts, stops and reboots them."
+license = "MIT"
+source = "https://example.test/servonaut-harborcloud"
+capabilities = ["list", "state", "power.start", "power.stop", "power.reboot"]
+hosts = ["api.harborcloud.test"]
+
+[runtime]
+python = ">=3.11"
+module = "servonaut_harborcloud"
+
+[[settings]]
+key = "access_key"
+label = "Access key"
+kind = "secret"
+env = "HARBORCLOUD_ACCESS_KEY"
+required = true
+
+[[settings]]
+key = "secret_key"
+label = "Secret key"
+kind = "secret"
+env = "HARBORCLOUD_SECRET_KEY"
+required = true
+
+[[settings]]
+key = "zones"
+label = "Zones"
+kind = "list"
+env = "HARBORCLOUD_ZONES"

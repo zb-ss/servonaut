@@ -3,6 +3,7 @@
 from __future__ import annotations
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import importlib
 import logging
@@ -34,7 +35,11 @@ from servonaut.services.apt_runtime import (
 from servonaut.updates.status import UpdateCheckOutcome
 from servonaut.styles import CSS_FILES, widen_parse_cache
 from servonaut.styles.parse_cache import install_shared_parse_cache
-from servonaut.widgets.command_palette import CommandPalette, built_in_command
+from servonaut.widgets.command_palette import (
+    CommandPalette,
+    PlainSystemCommandsProvider,
+    built_in_command,
+)
 from servonaut.widgets.notice_start import NoticeStartApp
 from servonaut.widgets.workspace import WorkspaceScreen, WorkspaceState
 from servonaut.styles.user_themes import LoadResult, ThemeError, UserTheme, load_user_themes
@@ -115,6 +120,22 @@ def _configured_identities(app) -> List[str]:
         from servonaut.services.gcp.known_values import known_values
 
         return list(known_values(manager.get()))
+    except Exception:  # a display helper never breaks a notification
+        return []
+
+
+def _connector_values(app) -> List:
+    """What *app*'s connector accounts identify (demo scrubbing)."""
+    manager = getattr(app, "config_manager", None)
+    if manager is None:
+        return []
+    try:
+        section = manager.get().connectors
+        if not (section.providers or section.hidden_custom_servers or section.dismissed_matches):
+            return []
+        from servonaut.connectors.known_values import known_values
+
+        return known_values(dataclasses.asdict(section))
     except Exception:  # a display helper never breaks a notification
         return []
 
@@ -219,6 +240,7 @@ class ServonautApp(NoticeStartApp):
 
     CSS_PATH = CSS_FILES
     TITLE = "Servonaut"  # not-ui: product name
+    COMMANDS = {PlainSystemCommandsProvider}
     BINDINGS = [
         # Tooltips double as the key descriptions on the help screen.
         Binding("q", "quit_from_content", tr("Quit"), show=True, tooltip=tr("Quit Servonaut")),
@@ -415,6 +437,10 @@ class ServonautApp(NoticeStartApp):
         self.workspace_state = WorkspaceState()
         # States that last, drawn above the server list (see utils/lasting_notes).
         self.lasting_notes = LastingNotes()
+        # Pairs of servers listed twice whose review was closed without a choice.
+        self.listed_twice_waved: set = set()
+        # The connectors the list currently says are stopped.
+        self.stopped_note_sources: set = set()
         self.memory_first_connect_seen = set()
         self.memory_annotations_pulled_seen = set()
         self._initial_screen = initial_screen
@@ -493,6 +519,7 @@ class ServonautApp(NoticeStartApp):
                 redaction, self._instances_pristine or [],
                 [*redaction.real_ids_seen(), *_configured_identities(self)],
                 accounts=_configured_account_labels(self),
+                connector_values=_connector_values(self),
             )
             # Building may hand out stand-ins itself; key on the count after.
             key = (id(redaction), self._fleet_generation, redaction.stand_in_count())
@@ -620,6 +647,32 @@ class ServonautApp(NoticeStartApp):
         # Start background fleet auto-scan loop (sleeps first, so safe to
         # call here even before the instance list is fully populated).
         self._start_fleet_auto_scan_loop()
+        self.call_after_refresh(self._start_connector_upkeep)
+
+    def _start_connector_upkeep(self) -> None:
+        """Clean up after and look after installed connectors, off the UI thread.
+
+        Runs after the first screen is there. Without an installed connector it
+        looks at two paths and starts nothing.
+        """
+        from servonaut.connectors import upkeep
+
+        if upkeep.has_leftovers():
+            self.run_worker(
+                functools.partial(upkeep.sweep, self.config_manager),
+                name="connector_sweep", group="connector_sweep", thread=True,
+                exit_on_error=False,
+            )
+        self._look_after_connectors()
+        self.set_interval(
+            upkeep.interval_seconds(self.config_manager.get()),
+            self._look_after_connectors,
+        )
+
+    def _look_after_connectors(self) -> None:
+        from servonaut.connectors import upkeep
+
+        upkeep.start(self.config_manager.get())
 
     def _warn_refused_endpoint_overrides(self) -> None:
         """Show an error for each refused ``SERVONAUT_API_URL`` / ``SERVONAUT_MCP_URL``.
@@ -771,10 +824,15 @@ class ServonautApp(NoticeStartApp):
         the new accounts together instead of some keeping stale services.
         """
         # Providers whose rows are re-listed here, from the new accounts' caches.
-        relisted = ("hetzner-robot", *(descriptor.id for descriptor in registered()))
+        # Also the ones removed since: their rows have to go.
+        relisted = tuple(dict.fromkeys((
+            "hetzner-robot", *self._connector_families,
+            *(descriptor.id for descriptor in registered()),
+        )))
         had = {family for family in relisted if self.accounts.fleet(family) is not None}
         incomplete = self._incomplete_families()
         self.accounts.rebuild(self.config_manager.get())
+        self._note_connectors()
         for family in relisted:
             fleet = self.accounts.fleet(family)
             if family in had or fleet is not None:
@@ -785,6 +843,60 @@ class ServonautApp(NoticeStartApp):
         if tools is not None and hasattr(tools, "bind_accounts"):
             tools.bind_accounts(self.accounts)
         self._list_again(incomplete)
+
+    #: The connectors the accounts were built with.
+    _connector_families: Tuple[str, ...] = ()
+    _connector_generation = 0
+    _connector_accounts: Optional[Tuple[Any, ...]] = None
+
+    def _account_settings(self) -> Tuple[Any, ...]:
+        """What of the ``connectors`` section the accounts are built from."""
+        section = self.config_manager.get().connectors
+        return section.enabled, tuple(dataclasses.asdict(item) for item in section.providers)
+
+    def _note_connectors(self) -> None:
+        from servonaut.connectors import registration
+
+        self._connector_families = tuple(descriptor.id for descriptor in registered())
+        self._connector_generation = registration.generation()
+        self._connector_accounts = self._account_settings()
+
+    async def follow_connectors(self) -> Optional[Set[str]]:
+        """Move to the connectors and accounts that are saved now.
+
+        Another program may have changed what is installed or blocked, or the
+        accounts. None when nothing did, else the connectors that are gone.
+        """
+        from servonaut.connectors import registration
+
+        if getattr(self, "accounts", None) is None or not registration.may_have_connectors():
+            return None
+        manager = self.config_manager
+
+        def read() -> bool:
+            # The section first: the sync goes by it.
+            if not manager.refresh_connectors():
+                return False
+            registration.sync(manager.get())
+            return True
+
+        try:
+            if not await asyncio.to_thread(read):
+                return None  # today's accounts stay; the next refresh tries again
+        except Exception as exc:  # noqa: BLE001 - the list is shown all the same
+            logger.warning("The connectors could not be followed: %s", type(exc).__name__)
+            return None
+        if (
+            registration.generation() == self._connector_generation
+            and self._account_settings() == self._connector_accounts
+        ):
+            return None
+        from servonaut.screens.settings.accounts import rebuild_accounts
+
+        had = set(self._connector_families)
+        if not rebuild_accounts(self):
+            return None
+        return had - set(self._connector_families)
 
     def _incomplete_families(self) -> List[str]:
         """The registered providers whose last listing left servers out.
@@ -845,6 +957,7 @@ class ServonautApp(NoticeStartApp):
         # token resolves), so a provider without one stays None and the rest
         # of the app stays blind to it.
         self._bind_provider_aliases()
+        self._note_connectors()
         # AWS audit logger — always constructed.
         from servonaut.services.aws_audit import AWSAuditLogger
         self.aws_audit = AWSAuditLogger(config.aws.audit_path)
@@ -1481,6 +1594,10 @@ class ServonautApp(NoticeStartApp):
         if self.vault_command_service is not None:
             self.vault_command_service.close()
         await self._close_file_transfers()
+        from servonaut.connectors import registration
+
+        # In a thread: stopping a connector that will not end takes seconds.
+        await asyncio.to_thread(registration.shutdown)
         if self.relay_manager is not None:
             try:
                 await self.relay_manager.stop(grace_seconds=1.0)
@@ -3715,6 +3832,8 @@ class ServonautApp(NoticeStartApp):
          tr("Team SSH certificate authority and audit")),
         (tr("Go to BW SSH vault"), "nav_bw_vault",
          tr("Bitwarden SSH-key items and the servers using them")),
+        (tr("Go to Connectors"), "nav_connectors",
+         tr("Find, install and update provider connectors")),
         (tr("Go to Findings"), "nav_findings",
          tr("Proactive monitoring findings across the fleet")),
         (tr("Go to Agent activity"), "nav_agent_activity",
@@ -3770,7 +3889,7 @@ class ServonautApp(NoticeStartApp):
     def get_system_commands(self, screen):
         """Textual command palette entries: built-ins, navigation, settings, and quick tasks."""
         from textual.app import SystemCommand
-        from servonaut.screens.settings.registry import PANELS
+        from servonaut.screens.settings.registry import PANELS, with_connector_pages
         from servonaut.widgets.sidebar import Sidebar, _aws_switched_on, is_nav_route_visible
 
         yield from map(built_in_command, super().get_system_commands(screen))
@@ -3819,7 +3938,7 @@ class ServonautApp(NoticeStartApp):
 
             if isinstance(screen, HetznerManagerScreen):
                 yield from screen.project_workspace_commands()
-            for spec in PANELS:
+            for spec in with_connector_pages(PANELS, self):
                 kw = trc("between items of a list", ", ").join(spec.keywords[:5])
                 desc = f"{spec.group} — {kw}" if kw else spec.group
                 yield SystemCommand(
@@ -4469,6 +4588,9 @@ class ServonautApp(NoticeStartApp):
             # upgrade card, or the findings inbox).
             from servonaut.screens.findings import FindingsScreen
             self.switch_screen(FindingsScreen())
+        elif target_id == "nav_connectors":
+            from servonaut.screens.connectors import ConnectorsScreen
+            self.switch_screen(ConnectorsScreen())
         elif target_id == "nav_drift":
             self._open_fleet_memory_tab("drift")
         elif target_id == "nav_memory_export":

@@ -12,6 +12,8 @@ from rich.align import Align
 from rich.text import Text
 from textual import command
 from textual.app import SystemCommand
+from textual.content import Content
+from textual.system_commands import SystemCommandsProvider
 from textual.theme import ThemeProvider
 from textual.widgets.option_list import Option
 
@@ -49,6 +51,31 @@ def built_in_command(entry: SystemCommand) -> SystemCommand:
     )
 
 
+class PlainSystemCommandsProvider(SystemCommandsProvider):
+    """The app's commands, with their names shown as they are.
+
+    Textual reads a name as markup, in the opening list and in search results,
+    and a name can hold the title of a connector.
+    """
+
+    async def discover(self) -> command.Hits:
+        async for hit in super().discover():
+            yield command.DiscoveryHit(
+                Content(hit.text), hit.command, text=hit.text, help=hit.help,
+            )
+
+    async def search(self, query: str) -> command.Hits:
+        matcher = self.matcher(query)
+        for name, help_text, callback, *_ in self.app.get_system_commands(self.screen):
+            if (score := matcher.match(name)) > 0:
+                # Without a bracket nothing is markup, and every letter keeps
+                # its place, so the marks found here fit the real name.
+                marks = matcher.highlight(name.replace("[", "(")).spans
+                yield command.Hit(
+                    score, Content(name, spans=marks), callback, text=name, help=help_text,
+                )
+
+
 class CommandPalette(command.CommandPalette):
     """Textual's palette, with a translated line when nothing was found."""
 
@@ -82,4 +109,4 @@ class CommandPalette(command.CommandPalette):
         self._no_matches_timer = self.set_timer(self._NO_MATCHES_COUNTDOWN, show_no_matches)
 
 
-__all__ = ["CommandPalette", "built_in_command"]
+__all__ = ["CommandPalette", "PlainSystemCommandsProvider", "built_in_command"]

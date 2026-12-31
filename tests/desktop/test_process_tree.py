@@ -25,6 +25,7 @@ from servonaut.desktop.process_tree import (
     launch_and_handshake_desktop_child,
     spawn_desktop_child,
 )
+from servonaut.utils import windows_job
 
 
 def _bind_loopback() -> socket.socket:
@@ -69,6 +70,7 @@ def test_spawn_desktop_child_validates_argv() -> None:
         spawn_desktop_child(["valid", ""])  # type: ignore[list-item]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_posix_spawn_creates_owned_tree_with_new_session() -> None:
     sock = _bind_loopback()
     try:
@@ -90,6 +92,7 @@ def test_posix_spawn_creates_owned_tree_with_new_session() -> None:
         sock.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_posix_process_tree_graceful_terminate() -> None:
     cmd = [
         sys.executable,
@@ -106,6 +109,7 @@ def test_posix_process_tree_graceful_terminate() -> None:
         tree.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_posix_process_tree_forces_sigkill_on_stubborn_child() -> None:
     # Child ignores SIGTERM, reports that it does, and sleeps
     cmd = [
@@ -137,6 +141,7 @@ def test_posix_process_tree_forces_sigkill_on_stubborn_child() -> None:
         tree.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_posix_process_tree_close_is_idempotent() -> None:
     cmd = [sys.executable, "-c", "import time; time.sleep(10)"]
     tree = spawn_desktop_child(cmd, platform_name="posix")
@@ -149,6 +154,7 @@ def test_posix_process_tree_close_is_idempotent() -> None:
     tree.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 def test_posix_process_tree_reclaims_grandchildren() -> None:
     # Child spawns a grandchild in the same process group, writes grandchild PID, and sleeps
     script = (
@@ -426,6 +432,27 @@ def test_posix_kill_all_ends_a_running_group_and_reports_it_empty() -> None:
             os.kill(grandchild_pid, signal.SIGKILL)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+@pytest.mark.parametrize(("ends", "is_empty"), [(True, True), (False, False)])
+def test_posix_kill_all_collects_a_child_that_can_no_longer_be_signalled(
+    monkeypatch: pytest.MonkeyPatch, ends: bool, is_empty: bool,
+) -> None:
+    proc = MagicMock(spec=subprocess.Popen, pid=12345)
+    proc.poll.return_value = None
+
+    def wait(timeout: float) -> int:
+        if not ends:
+            raise subprocess.TimeoutExpired("child", timeout)
+        proc.poll.return_value = -9
+        return -9
+
+    proc.wait.side_effect = wait
+    tree = PosixProcessTree(proc)
+    monkeypatch.setattr(tree, "_signal_group", lambda sig: False)
+
+    assert tree.kill_all(0.05) is is_empty
+
+
 def test_windows_kill_all_without_a_job_reports_empty() -> None:
     mock_proc = MagicMock(spec=subprocess.Popen)
     mock_proc.poll.return_value = 0
@@ -452,6 +479,7 @@ def test_windows_kill_all_gives_up_after_the_timeout(monkeypatch: pytest.MonkeyP
     assert tree.kill_all(0.05) is False
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor passing")
 def test_launch_drains_child_output_after_ready(caplog: pytest.LogCaptureFixture) -> None:
     """Output written after the handshake must not fill the pipes and block the child."""
     script = _handshake_child_script(
@@ -486,6 +514,7 @@ def test_launch_drains_child_output_after_ready(caplog: pytest.LogCaptureFixture
     assert "child diagnostics end" in caplog.text
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor passing")
 def test_launch_logs_child_stderr_when_handshake_fails(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -607,3 +636,103 @@ def test_windows_spawn_hides_the_child_console(monkeypatch: pytest.MonkeyPatch) 
     sw_hide = 0
     assert startupinfo.dwFlags & startf_useshowwindow
     assert startupinfo.wShowWindow == sw_hide
+
+
+@pytest.mark.parametrize(("allow_breakaway", "flags"), [(False, 0x2000), (True, 0x2800)])
+def test_kill_on_close_job_sets_its_limits(
+    monkeypatch: pytest.MonkeyPatch, allow_breakaway: bool, flags: int,
+) -> None:
+    seen: list[int] = []
+    kernel = MagicMock()
+    kernel.SetInformationJobObject.side_effect = lambda _job, _class, info, _size: (
+        seen.append(info._obj.BasicLimitInformation.LimitFlags) or True
+    )
+    monkeypatch.setattr(windows_job, "_kernel32", lambda: kernel)
+    monkeypatch.setattr(windows_job, "_create_job_object", lambda: 7)
+
+    windows_job.create_kill_on_close_job(allow_breakaway=allow_breakaway)
+
+    assert seen == [flags]
+
+
+def test_kill_on_close_job_is_used_and_closed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple] = []
+    monkeypatch.setattr(windows_job, "_create_job_object", lambda: 7)
+    monkeypatch.setattr(windows_job, "_set_job_limits", lambda _handle, **_: None)
+    monkeypatch.setattr(
+        windows_job, "_assign_process_to_job", lambda handle, pid: calls.append(("assign", pid)),
+    )
+    monkeypatch.setattr(windows_job, "_terminate_job", lambda handle: calls.append(("terminate",)))
+    monkeypatch.setattr(windows_job, "_close_handle", lambda handle: calls.append(("close",)))
+    job = windows_job.create_kill_on_close_job(allow_breakaway=False)
+
+    job.assign(41)
+    job.terminate()
+    job.close()
+    job.close()
+    job.terminate()
+
+    assert calls == [("assign", 41), ("terminate",), ("close",)]
+    with pytest.raises(ProcessTreeError, match="job-closed"):
+        job.assign(42)
+
+
+def test_kill_on_close_job_closes_its_handle_when_the_limits_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed: list[int] = []
+
+    def refuse(_handle: object, **_: object) -> None:
+        raise ProcessTreeError("set-job-limits-failed:5")
+
+    monkeypatch.setattr(windows_job, "_create_job_object", lambda: 7)
+    monkeypatch.setattr(windows_job, "_set_job_limits", refuse)
+    monkeypatch.setattr(windows_job, "_close_handle", closed.append)
+
+    with pytest.raises(ProcessTreeError, match="set-job-limits-failed"):
+        windows_job.create_kill_on_close_job(allow_breakaway=False)
+    assert closed == [7]
+
+
+# Run inside the desktop job: a second job nested in it, without breakaway.
+_NESTED_JOB_SCRIPT = r"""
+import subprocess, sys
+from servonaut.utils.windows_job import create_kill_on_close_job
+
+assert sys.stdin.buffer.read(1) == b'g'
+job = create_kill_on_close_job(allow_breakaway=False)
+child = subprocess.Popen(
+    [sys.executable, '-c',
+     "import subprocess, sys, time\n"
+     "sys.stdin.read(1)\n"
+     "try:\n"
+     "    subprocess.Popen([sys.executable, '-c', ''], creationflags=0x01000000)\n"
+     "except OSError:\n"
+     "    print('refused', flush=True)\n"
+     "else:\n"
+     "    print('escaped', flush=True)\n"
+     "time.sleep(60)\n"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+)
+job.assign(child.pid)
+child.stdin.write(b'g')
+child.stdin.flush()
+breakaway = child.stdout.readline().decode().strip()
+job.close()
+child.wait(timeout=10)
+print(breakaway, flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows Job Object execution")
+def test_windows_native_nested_job_keeps_its_processes_and_ends_them() -> None:
+    tree = spawn_desktop_child([sys.executable, "-c", _NESTED_JOB_SCRIPT], platform_name="win32")
+    try:
+        assert tree.stdin is not None and tree.stdout is not None
+        tree.stdin.write(b"g")
+        tree.stdin.flush()
+        assert tree.stdout.readline().decode().strip() == "refused"
+        assert tree.wait(timeout=20) == 0
+    finally:
+        tree.close()
+

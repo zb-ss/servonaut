@@ -383,7 +383,7 @@ RESERVED_INSTANCE_IDS: frozenset = frozenset({
     "settings",
 })
 
-#: Valid pattern for user-chosen instance IDs per spec §3.2.
+#: Module names and envelope ids; server ids follow ``validate_server_id``.
 INSTANCE_ID_RE: re.Pattern = re.compile(r"^[A-Za-z0-9_\-]{1,128}$")
 
 

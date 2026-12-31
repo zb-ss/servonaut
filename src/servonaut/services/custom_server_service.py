@@ -6,7 +6,8 @@ import logging
 from typing import List, Optional
 
 from servonaut.config.manager import ConfigManager
-from servonaut.config.schema import CustomServer
+from servonaut.config.schema import ConnectorsConfig, CustomServer, HiddenCustomServer
+from servonaut.connectors.hand_added import Pair, dismissed_key
 from servonaut.services.interfaces import CustomServerServiceInterface
 from servonaut.utils.ssh_option_policy import option_entries
 
@@ -135,8 +136,50 @@ class CustomServerService(CustomServerServiceInterface):
             'extra_ssh_options': option_entries(server.extra_ssh_options),
         }
 
+    def hide(self, pair: Pair) -> None:
+        """Leave the hand-added server of *pair* out of listings.
+
+        Only the config's list of hidden servers is written; the entry itself
+        stays as it is. See ``connectors.hand_added.hidden_custom_ids`` for
+        when a listing shows it all the same.
+        """
+        hidden = HiddenCustomServer(pair.name, pair.family, pair.server_id)
+
+        def change(section: ConnectorsConfig) -> None:
+            if hidden not in section.hidden_custom_servers:
+                section.hidden_custom_servers.append(hidden)
+
+        self._config_manager.update_connectors(change)
+
+    def show_again(self, name: str) -> None:
+        """List the hand-added server *name* again, whatever it was hidden for."""
+
+        def change(section: ConnectorsConfig) -> None:
+            section.hidden_custom_servers = [
+                item for item in section.hidden_custom_servers if item.name != name
+            ]
+
+        self._config_manager.update_connectors(change)
+
+    def keep_both(self, pair: Pair) -> None:
+        """List both servers of *pair* and do not offer to hide one again."""
+        key = dismissed_key(pair.name, pair.family, pair.server_id)
+        hidden = HiddenCustomServer(pair.name, pair.family, pair.server_id)
+
+        def change(section: ConnectorsConfig) -> None:
+            if key not in section.dismissed_matches:
+                section.dismissed_matches.append(key)
+            section.hidden_custom_servers = [
+                item for item in section.hidden_custom_servers if item != hidden
+            ]
+
+        self._config_manager.update_connectors(change)
+
     def list_as_instances(self) -> List[dict]:
         """Return all custom servers as instance dicts.
+
+        Hidden ones included: what a listing leaves out depends on the other
+        servers it shows, so the listing decides (``connectors.hand_added``).
 
         Returns:
             List of instance dictionaries.

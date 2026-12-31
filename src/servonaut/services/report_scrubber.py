@@ -13,11 +13,14 @@ altogether, keeping only how many entries each had.
 
 from __future__ import annotations
 
+import functools
+import os
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from servonaut.services.redaction_service import RedactionService
+from servonaut.providers import descriptor_for
+from servonaut.services.redaction_service import RedactionService, is_connector_family
 
 # Config sections that list the user's servers, logins or accounts. The
 # snapshot keeps only their size: their structure is not worth the risk of a
@@ -38,6 +41,10 @@ INVENTORY_SECTIONS: tuple = (
     "gcp.accounts.project_ids",  # list entries share one dotted path
     "azure.subscription_ids",
     "azure.resource_groups",
+    # A connector's settings can hold anything; the report adds what it may say.
+    "connectors.providers",
+    "connectors.hidden_custom_servers",
+    "connectors.dismissed_matches",
     # Paths the user chose: directory names often name a site or customer.
     "default_scan_paths",
     "log_viewer_default_paths",
@@ -56,6 +63,9 @@ OMITTED_FIELDS: tuple = (
     "cloudwatch_log_group_prefix",
 )
 OMITTED_PREFIXES: tuple = ("aws.control_plane_",)
+
+# What a known secret is shown as.
+_SECRET_STAND_IN = "<redacted>"
 
 # Scalar fields named after what they hold, wherever they appear.
 _USERNAME_FIELDS = frozenset({"username", "default_username", "user", "bastion_user"})
@@ -165,6 +175,15 @@ _PERMISSION_RE = re.compile(
     r"(?:compute|iam|resourcemanager|serviceusage|storage)\.[A-Za-z]+\."
     r"(?:list|create|delete|update|start|stop|reset|insert)"
 )
+# -- installed connectors ----------------------------------------------------
+# A connector's release and its accounts' folders are named after it, and which
+# connectors somebody uses is not for a report.
+_CONNECTOR_FOLDER_RE = re.compile(
+    r"(?P<prefix>connectors[/\\]+(?:releases|homes)[/\\]+)(?!<connector>)[^/\\\s'\":]+"
+    r"(?:[/\\]+[^/\\\s'\":]+)*"
+)
+# ----------------------------------------------------------------------------
+
 # Documentation domains (RFC 2606), which is where the stand-ins live too.
 _DOC_DOMAIN_RE = re.compile(r"(?:^|\.)example\.(?:com|net|org)$", re.IGNORECASE)
 
@@ -190,6 +209,11 @@ class InventoryScrubber:
             and real.lower() not in _GENERIC_VALUES
             and real != fake
         }
+        # Secrets are also removed where they are only a part of a word.
+        self._secrets = sorted(
+            (value for value, fake in (identifiers or {}).items() if fake == _SECRET_STAND_IN),
+            key=len, reverse=True,
+        )
         # Values a run cannot hold whole (a name with a space) need a pattern.
         self._pattern = self._build_pattern({
             real: fake for real, fake in self._identifiers.items()
@@ -203,12 +227,15 @@ class InventoryScrubber:
         config: Optional[Dict[str, Any]],
         known_hosts: Iterable[str] = (),
         accounts: Iterable[str] = (),
+        connector_values: Iterable[Tuple[str, str]] = (),
     ) -> "InventoryScrubber":
         """Build a scrubber from the real fleet, the config (as a dict),
         other host names seen this session (DNS zones) and account labels
         the config does not list."""
         redaction = RedactionService()
         collector = _IdentifierCollector(redaction)
+        # First: a secret stays a secret whatever else it is also known as.
+        collector.add_connector_values(connector_values)
         for instance in instances or []:
             if isinstance(instance, dict):
                 collector.add_instance(instance)
@@ -232,6 +259,8 @@ class InventoryScrubber:
         """
         if not text:
             return text
+        # Before the other rules, which may rewrite a part of such a path.
+        text = _CONNECTOR_FOLDER_RE.sub(r"\g<prefix><connector>", text)
         text = self._replace_known(text)
         text = _ARN_RE.sub(_redact_arn, text)
         for rule in (
@@ -262,6 +291,8 @@ class InventoryScrubber:
         """
         if not text or not self._identifiers:
             return text
+        for secret in self._secrets:
+            text = text.replace(secret, _SECRET_STAND_IN)
         text = _TOKEN_RE.sub(lambda m: self._lookup(m.group(0)), text)
         if self._pattern is not None:
             text = self._pattern.sub(
@@ -296,6 +327,7 @@ class InventoryScrubber:
     def for_fleet(
         cls, redaction: RedactionService, rows: Iterable[Dict[str, Any]],
         ids: Iterable[str] = (), accounts: Iterable[str] = (),
+        connector_values: Iterable[Tuple[str, str]] = (),
     ) -> "InventoryScrubber":
         """Identifying values of *rows* (real records) -> the stand-ins
         *redaction* shows for them this session.
@@ -305,6 +337,7 @@ class InventoryScrubber:
         in running text.
         """
         collector = _IdentifierCollector(redaction)
+        collector.add_connector_values(connector_values)
         for row in rows or []:
             if isinstance(row, dict):
                 collector.add_instance(row, labels=False)
@@ -495,6 +528,12 @@ class _IdentifierCollector:
         # labels the team (a team's name often names a client).
         self.add_account(instance.get("team_name"))
         self.add_account(instance.get("team_slug"))
+        if is_connector_family(descriptor_for(instance)):
+            for field in ("region", "type"):
+                self.add(
+                    instance.get(field),
+                    functools.partial(self._redaction.redact_connector_field, field),
+                )
         self.add(instance.get("account_id"), self._redaction.redact_account_id)
         for field in ("public_ip", "private_ip", "host"):
             self.add_host(instance.get(field))
@@ -549,6 +588,7 @@ class _IdentifierCollector:
             self.add_username(db.get("user"))
             self.add_name(db.get("database"))
         self._add_provider_accounts(config)
+        self._add_connectors(config)
         for ban in _items(config, "ip_ban_configs"):
             self.add_account(ban.get("account"))
             self.add_name(ban.get("name"))
@@ -581,6 +621,38 @@ class _IdentifierCollector:
         ):
             self.add_username(username)
 
+
+    def _add_connectors(self, config: Dict[str, Any]) -> None:
+        section = _mapping(config, "connectors")
+        if not any(section.get(key) for key in
+                   ("providers", "hidden_custom_servers", "dismissed_matches")):
+            return  # without connectors nothing of them is loaded
+        from servonaut.connectors.known_values import known_values
+
+        self.add_connector_values(known_values(section))
+
+    def add_connector_values(self, values: Iterable[Tuple[str, str]]) -> None:
+        """Values as ``connectors.known_values`` lists them, by kind."""
+        redaction = self._redaction
+        hide = {
+            "account": redaction.redact_account_label,
+            "id": redaction.redact_identifier,
+            "name": redaction.redact_name,
+            "host": redaction.redact_server_hostname,
+            "path": redaction.redact_key_name,
+            "text": redaction.redact_name,
+            "url": lambda _: "https://example.com",
+            "secret": lambda _: _SECRET_STAND_IN,
+            "cache_file": lambda _: "connector_cache.json",
+            "connector": lambda _: "connector:local",
+        }
+        # Secrets first: the first stand-in a value gets is the one it keeps.
+        for kind, value in sorted(values, key=lambda item: item[0] != "secret"):
+            if kind == "path":
+                self.add_key(value)
+                self.add_key(os.path.expanduser(value))
+            else:
+                self.add(value, hide[kind])
 
     def _add_provider_accounts(self, config: Dict[str, Any]) -> None:
         """Account labels, AWS profiles and per-account keys and ids."""

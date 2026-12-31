@@ -8,6 +8,7 @@ from . import _home_isolation
 
 _HOME_ISOLATION = _home_isolation.isolate()
 
+import logging  # noqa: E402
 import os  # noqa: E402
 import sys  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -207,6 +208,15 @@ def _no_real_ssh_processes(request: pytest.FixtureRequest, monkeypatch: pytest.M
     if SSH_LAUNCH_VIOLATIONS:
         launched, SSH_LAUNCH_VIOLATIONS[:] = list(SSH_LAUNCH_VIOLATIONS), []
         pytest.fail(f"the test tried to start a real ssh client ({launched}); replace the subprocess seam")
+
+
+@pytest.fixture(autouse=True)
+def _log_level_put_back():
+    """A test that runs the real entry point leaves the app's own log level set."""
+    root = logging.getLogger()
+    level = root.level
+    yield
+    root.setLevel(level)
 
 
 @pytest.fixture(autouse=True)

@@ -55,6 +55,13 @@ screens/cloudtrail_browser.py
 screens/cloudwatch_browser.py
 screens/command_picker.py
 screens/confirm_action.py
+screens/connectors/__init__.py
+screens/connectors/_about.py
+screens/connectors/_text.py
+screens/connectors/ask.py
+screens/connectors/details.py
+screens/connectors/page.py
+screens/connectors/progress.py
 screens/console.py
 screens/copy_mode.py
 screens/custom_servers.py
@@ -132,6 +139,8 @@ screens/server_picker.py
 screens/settings/accounts.py
 screens/settings/aws_accounts.py
 screens/settings/base.py
+screens/settings/connector_accounts.py
+screens/settings/connector_form.py
 screens/settings/forms.py
 screens/settings/gcp_accounts.py
 screens/settings/hetzner_robot.py
@@ -143,6 +152,7 @@ screens/settings/panels/backups.py
 screens/settings/panels/bw_ssh.py
 screens/settings/panels/cloudtrail.py
 screens/settings/panels/cloudwatch.py
+screens/settings/panels/connector.py
 screens/settings/panels/connections.py
 screens/settings/panels/custom_servers.py
 screens/settings/panels/gcp.py
@@ -212,3 +222,5 @@ widgets/transfer_queue_panel.py
 widgets/upsell_modal.py
 widgets/workspace/controls.py
 widgets/workspace/screen.py
+screens/listed_twice.py
+screens/settings/connector_hidden.py

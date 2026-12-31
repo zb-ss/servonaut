@@ -395,6 +395,26 @@ async def test_multi_account_scenario_names_every_account(qa_sandbox):
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(JOURNEY_TIMEOUT)
+async def test_marketplace_scenario_serves_a_list_and_takes_a_switch(qa_sandbox):
+    before = _files(qa_sandbox.person.base)
+    current = await qa_sandbox.up("--scenario", state.MARKETPLACE)
+    assert {"registry", "connector_package_index"} <= set(current["urls"])
+
+    found = await qa_sandbox.command("run", "--", "connector", "search")
+    assert found.returncode == 0, found.stderr
+    assert "Journey Cloud 1.0.0" in found.stdout and "2 connectors match." in found.stdout
+
+    switched = await qa_sandbox.command("registry", "new-version")
+    assert switched.returncode == 0, switched.stderr
+    found = await qa_sandbox.command("run", "--", "connector", "search")
+    assert "Journey Cloud 1.1.0" in found.stdout, found.stdout + found.stderr
+
+    await qa_sandbox.down()
+    qa_sandbox.assert_gone(before)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(JOURNEY_TIMEOUT)
 @pytest.mark.parametrize("scenario", [state.SINGLE, state.MULTI_ACCOUNT])
 async def test_sandbox_load_balancers_are_seeded_for_the_configured_projects(qa_sandbox, scenario: str) -> None:
     before = _files(qa_sandbox.person.base)

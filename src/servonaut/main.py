@@ -722,12 +722,14 @@ def _relay_vault_runtime(api_client, auth_service, config, ssh_service, connecti
     return runtime
 
 
-async def _run_relay(listener, vault_runtime, team_policy) -> None:
-    """Run *listener* with its vault runtime, keeping the teams' agent rules fresh."""
+async def _run_relay(listener, vault_runtime, team_policy, load_config=None) -> None:
+    """Run *listener* with its vault runtime, keeping the teams' agent rules fresh
+    and the installed connectors looked after."""
+    from servonaut.connectors import upkeep
     from servonaut.services.team_policy_refresh import kept_fresh
     from servonaut.services.vault.background import run_relay_with_vault
 
-    async with kept_fresh(team_policy):
+    async with kept_fresh(team_policy), upkeep.kept_up(load_config):
         await run_relay_with_vault(listener, vault_runtime)
 
 
@@ -1022,7 +1024,9 @@ def _relay_run_foreground() -> None:
     log_relay_event("starting", mode="bg", client_id=listener.client_id)
 
     try:
-        asyncio.run(_run_relay(listener, vault_runtime, team_policy))
+        asyncio.run(_run_relay(
+            listener, vault_runtime, team_policy, config_manager.get,
+        ))
     finally:
         reason = (
             "update_required"
@@ -1497,7 +1501,7 @@ def _run_connect(args: argparse.Namespace) -> None:
 
 _TEXT_SUBCOMMANDS = frozenset({
     'ai', 'hetzner', 'secrets', 'vault', 'ca', 'ssh', 'servers', 'team',
-    'db', 'memory', 'login', 'logout', 'connect', 'mcp',
+    'db', 'memory', 'login', 'logout', 'connect', 'mcp', 'connector',
 })
 
 
@@ -1831,6 +1835,10 @@ def _main() -> None:
     add_login_parser(subparsers)
     add_logout_parser(subparsers)
 
+    # ---- connector subcommand (add a server provider from a folder) ----
+    from servonaut.cli.connector import add_connector_parser
+    add_connector_parser(subparsers)
+
     args = parser.parse_args()
 
     # Top-level --ai-provider / --no-tools flags propagate via env vars so
@@ -1851,6 +1859,7 @@ def _main() -> None:
     if subcommand in {
         'ai', 'hetzner', 'secrets', 'vault', 'ca', 'ssh',
         'servers', 'team', 'db', 'theme', 'memory', 'login', 'logout', 'mcp',
+        'connector',
     }:
         from servonaut.runtime import detect_runtime
         from servonaut.services.client_identity import configure_client_identity
@@ -1909,6 +1918,11 @@ def _main() -> None:
     if getattr(args, 'subcommand', None) == 'mcp':
         _setup_logging(debug=args.debug)
         sys.exit(handle_mcp_command(args))
+
+    if getattr(args, 'subcommand', None) == 'connector':
+        _setup_logging(debug=args.debug)
+        from servonaut.cli.connector import handle_connector_command
+        sys.exit(handle_connector_command(args))
 
     if getattr(args, 'subcommand', None) == 'memory':
         _setup_logging(debug=args.debug)

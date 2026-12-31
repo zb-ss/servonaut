@@ -32,6 +32,10 @@ API_URL_ENV: Final = "SERVONAUT_API_URL"
 MCP_URL_ENV: Final = "SERVONAUT_MCP_URL"
 ACCOUNT_ENDPOINT_ENVS: Final = (API_URL_ENV, MCP_URL_ENV)
 
+# Where the signed connector list and packages are fetched from. It moves the
+# address only: what is trusted is signed for the canonical one.
+CONNECTORS_URL_ENV: Final = "SERVONAUT_CONNECTORS_URL"
+
 # Config keys of the relay listener URLs, used as the name in refusals.
 RELAY_BASE_URL_KEY: Final = "relay.base_url"
 RELAY_MERCURE_URL_KEY: Final = "relay.mercure_url"

@@ -156,6 +156,24 @@ def test_the_app_may_take_the_names_it_reserves(family: str, title: str) -> None
         unregister_provider(family)
 
 
+# Blank though Python calls it printable, and spacing that would be trimmed.
+@pytest.mark.parametrize("title", [
+    "Other\u2800Cloud", "Other\u3164Cloud", "Other\u00a0Cloud", "Other\nCloud",
+    " Other Cloud", "Other Cloud ", "Other  Cloud", "\u0600", "x" * 65,
+])
+def test_a_title_outside_the_fixed_rule_is_refused(title: str) -> None:
+    _refused(ProviderDescriptor("othercloud", title, frozenset(("list",))))
+
+
+def test_a_title_does_not_depend_on_the_unicode_of_this_python() -> None:
+    # Unassigned today, so ``str.isprintable()`` says no; the fixed list allows it.
+    register_provider(
+        ProviderDescriptor("othercloud", "Other \u0378", frozenset(("list",))),
+        accounts=_no_accounts,
+    )
+    unregister_provider("othercloud")
+
+
 def test_a_title_in_any_script_is_allowed() -> None:
     register_provider(
         ProviderDescriptor("othercloud", "\u4e91\u670d\u52a1", frozenset(("list",))),

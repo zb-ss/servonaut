@@ -37,8 +37,9 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, TYPE_CHECKING
 
+from servonaut.providers.descriptors import registered
 from servonaut.services.api_client import (
     APIError,
     BatchTooLargeError,
@@ -52,7 +53,6 @@ from servonaut.services.api_client import (
 )
 from servonaut.services.memory.interfaces import (
     MemoryNotFound,
-    INSTANCE_ID_RE,
     RESERVED_INSTANCE_IDS,
     BackendMaintenance,
     BetaWaitlist,
@@ -81,6 +81,7 @@ from servonaut.services.memory.store import (
 from servonaut.services.memory.notes import has_notes
 from servonaut.services.memory.rate_limiter import RateLimitKey, RateLimiter
 from servonaut.services.memory.provider import index_entry_provider, instance_provider, provider_for_sync_record
+from servonaut.utils.validation import ValidationError, validate_server_id
 
 # Import at module level so tests can patch servonaut.services.memory.sync_service.encrypt_envelope
 # The actual function is in crypto.py; lazy import only if PyNaCl is available.
@@ -146,8 +147,7 @@ _QUEUE_WATCHDOG_WARN = 1000
 # Halt backoff multiplier for quota_exceeded (10× the normal interval)
 _QUOTA_BACKOFF_FACTOR = 10
 
-# Provider slugs the memory-instance endpoint accepts (exact match); any
-# other slug (e.g. a custom server's free-form provider label) is "custom".
+# Built-in provider slugs the memory-instance endpoint takes as they are.
 _SERVER_PROVIDERS = frozenset({"aws", "ovh", "hetzner", "gcp", "azure", "custom"})
 
 # Poison-pill envelopes (size-1 batch_too_large) get parked in this file,
@@ -179,6 +179,22 @@ def _now_iso() -> str:
     return datetime.now(tz=timezone.utc).isoformat()
 
 
+def _sent_provider(instance: Mapping[str, Any], instance_id: str) -> str:
+    """The provider the service is told: never a hand-added server's own label.
+
+    That label is free text, often the name of a hosting company. A registered
+    provider's server is known by its id, ``<family>-<native id>``.
+    """
+    provider = instance_provider(instance)
+    if provider in _SERVER_PROVIDERS:
+        return provider
+    if instance_id.startswith(f"{provider}-") and any(
+        descriptor.id == provider for descriptor in registered()
+    ):
+        return provider
+    return "custom"
+
+
 def _validate_reserved(instance_id: str) -> None:
     """Raise :class:`ReservedInstanceIdError` for reserved or malformed ids.
 
@@ -191,10 +207,10 @@ def _validate_reserved(instance_id: str) -> None:
         raise ReservedInstanceIdError(
             f"Instance ID {instance_id!r} is reserved by the server API"
         )
-    if not INSTANCE_ID_RE.match(instance_id):
-        raise ReservedInstanceIdError(
-            f"Instance ID {instance_id!r} does not match pattern [A-Za-z0-9_\\-]{{1,128}}"
-        )
+    try:
+        validate_server_id(instance_id)
+    except ValidationError as exc:
+        raise ReservedInstanceIdError(str(exc)) from None
 
 
 async def _pause(seconds: float) -> None:
@@ -1503,11 +1519,7 @@ class MemorySyncService:
         self._validate_instance_id(instance_id)
 
         display_name = instance.get("name", instance_id)
-        # Normalise to the slugs the server accepts (strict, lower-case):
-        # AWS dicts carry no provider key and OVH labels itself "OVH".
-        provider = instance_provider(instance)
-        if provider not in _SERVER_PROVIDERS:
-            provider = "custom"
+        provider = _sent_provider(instance, instance_id)
 
         payload = {
             "instance_id": instance_id,
